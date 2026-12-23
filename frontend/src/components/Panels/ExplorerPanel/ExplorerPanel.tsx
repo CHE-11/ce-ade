@@ -80,17 +80,17 @@ type Props = {
   project: string;
   projectName: string;
   roots?: Project[];
-  workspace: Workspace;
+  workspace: Pick<Workspace, "activePath" | "diff" | "diffLoading" | "reportError" | "openChange" | "revealChange" | "revealInExplorer"> & Partial<Pick<Workspace, "openInTerminal">>;
   chatFiles?: {
     active?: string;
-    attach: (path: string, folder: boolean) => void;
+    attach?: (path: string, folder: boolean) => void;
     checkClosed: (path: string) => void;
     move: (from: string, to: string, replace: boolean) => Promise<void>;
   };
   /** Path to expand to and select, with a nonce so the same path can be revealed twice. */
   reveal: { path: string; nonce: number; expand?: boolean } | null;
   visible?: boolean;
-  onOpenTerminal: (cwd: string) => void;
+  onOpenTerminal?: (cwd: string) => void;
   onOpenFile?: (path: string, options?: { preview?: boolean; group?: string }) => void;
   onClose?: () => void;
   instance?: string;
@@ -1700,12 +1700,12 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
                   onClick={run(() => void workspace.openChange(menuRoot, menuRel, "default"))}
                 />
               ) : null}
-              <ContextMenuItem
+              {(!chatFiles || chatFiles.attach) && <ContextMenuItem
                 id={sid("explorer-menu-agent")}
                 icon={<Sparkles />}
                 label={chatFiles ? "Attach to chat" : "Add to agent context"}
                 onClick={run(() => {
-                  if (chatFiles) return chatFiles.attach(menuRel, menu.folder);
+                  if (chatFiles) return chatFiles.attach?.(menuRel, menu.folder);
                   const agentRoot = useAgents.getState().project;
                   const crossProject = !agentRoot || !sameProject(agentRoot, menuRoot);
                   attachToAgent({
@@ -1717,13 +1717,13 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
                     folder: menu.folder,
                   });
                 })}
-              />
-              <ContextMenuItem
+              />}
+              {onOpenTerminal && <ContextMenuItem
                 id={sid("explorer-menu-terminal")}
                 icon={<SquareTerminal />}
                 label="Open in Terminal"
                 onClick={run(() => onOpenTerminal(joinPath(menuRoot, menu.folder ? menuRel : dirName(menuRel))))}
-              />
+              />}
               <ContextMenuItem id={sid("explorer-menu-reveal")} icon={<ExternalLink />} label="Reveal in file manager" onClick={run(() => void workspace.revealChange(menuRoot, menuRel))} />
               <ContextMenuSeparator id={sid("explorer-menu-separator-2")} />
               <ContextMenuItem id={sid("explorer-menu-copy-path")} icon={<Copy />} label="Copy path" onClick={run(() => void navigator.clipboard.writeText(joinPath(menuRoot, menuRel)))} />
@@ -1759,8 +1759,8 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
             <>
               <ContextMenuSeparator id={sid("explorer-menu-separator-root")} />
               <ContextMenuItem id={sid("explorer-menu-reveal-root")} icon={<ExternalLink />} label="Open in File Explorer" onClick={run(() => void workspace.revealInExplorer(menuRoot))} />
-              <ContextMenuItem id={sid("explorer-menu-native-terminal-root")} icon={<SquareTerminal />} label="Open in Native Terminal" onClick={run(() => void workspace.openInTerminal(menuRoot))} />
-              <ContextMenuItem id={sid("explorer-menu-terminal-root")} icon={<SquareTerminal />} label="Open in Terminal" onClick={run(() => onOpenTerminal(menuRoot))} />
+              {onOpenTerminal && workspace.openInTerminal && <ContextMenuItem id={sid("explorer-menu-native-terminal-root")} icon={<SquareTerminal />} label="Open in Native Terminal" onClick={run(() => void workspace.openInTerminal?.(menuRoot))} />}
+              {onOpenTerminal && <ContextMenuItem id={sid("explorer-menu-terminal-root")} icon={<SquareTerminal />} label="Open in Terminal" onClick={run(() => onOpenTerminal(menuRoot))} />}
             </>
           )}
         </ContextMenu>

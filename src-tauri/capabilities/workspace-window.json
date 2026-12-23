@@ -1,0 +1,6 @@
+{
+  "identifier": "workspace-window",
+  "description": "Reveal a workspace after its first render",
+  "webviews": ["main", "workspace-*"],
+  "permissions": ["core:window:allow-show"]
+}

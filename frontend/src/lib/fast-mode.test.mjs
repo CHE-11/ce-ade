@@ -46,6 +46,35 @@ test("AI Chat uses the native Gateway catalog including models beyond the old ca
   assert.equal((await api.listGatewayModels()).at(-1).fast, true);
 });
 
+test("Temporary chat streams the selected model, thinking and priority without a session or tools", async () => {
+  const calls = [];
+  const api = await isolatedModule("./ai-chat-gateway.ts", {
+    "./fast-mode": { gatewayTier },
+    "./chat-client": { aiChatGatewayKey: async () => "fake" },
+    ai: {
+      createGateway: () => model => model,
+      streamText(options) {
+        calls.push(options);
+        return { fullStream: [{ type: "reasoning-delta", text: "checking" }, { type: "text-delta", text: "done" }] };
+      },
+    },
+  });
+  const model = "openai/gpt-5.4";
+  const messages = [{ role: "user", text: "one" }, { role: "assistant", text: "two" }, { role: "user", text: "three" }];
+  const parts = [];
+  const reply = await api.streamGatewayReply({ model, messages, fast: true, thinking: "medium" },
+    new AbortController().signal, { onText: text => parts.push(text), onReasoning: text => parts.push(text) },
+    gatewayFast(model, []));
+  assert.equal(reply, "done");
+  assert.deepEqual(parts, ["checking", "done"]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].model, model);
+  assert.equal(calls[0].reasoning, "medium");
+  assert.deepEqual(calls[0].providerOptions.gateway, { serviceTier: "priority" });
+  assert.deepEqual(calls[0].messages, messages.map(({ role, text }) => ({ role, content: text })));
+  assert.equal(calls[0].tools, undefined);
+});
+
 test("Gateway retry keeps the base model and Fast, then reads served speed after streaming", async () => {
   const { readFile } = await import("node:fs/promises");
   const { default: ts } = await import("typescript");
@@ -141,19 +170,16 @@ async function isolatedModule(path, modules) {
 test("discarding a Fast draft leaves the saved default intact and saving preserves false", async () => {
   const identity = value => value;
   const api = await isolatedModule("../components/Settings/AgentSettings.tsx", {
-    react: { memo: identity },
+    react: { lazy: identity, memo: identity },
     "../../lib/agent-alerts": { normalizeAgentAlerts: identity },
     "../../lib/agent-security": { normalizePermissionMode: identity, normalizeAlwaysAsk: identity },
   });
   const old = { defaultAgent: "codex", models: {}, customAgents: [], policyJson: "", timeoutSecs: 300 };
   assert.deepEqual(api.agentDraftFrom(old).modelFast, {});
-  let restored = api.agentDraftFrom(old);
-  for (const runtime of ["acpx", "paseo", "acpx"]) {
-    const { settings } = api.agentSettingsFromDraft(restored, ["codex"], []);
-    restored = api.agentDraftFrom(settings);
-    assert.equal(restored.runtime, runtime);
-    restored.runtime = runtime === "acpx" ? "paseo" : "acpx";
-  }
+  const retired = api.agentDraftFrom({ ...old, runtime: "retired" });
+  const migrated = api.agentSettingsFromDraft(retired, ["codex"], []).settings;
+  assert.equal("runtime" in migrated, false);
+  assert.equal(migrated.defaultAgent, "codex");
   const saved = { ...old, modelFast: { codex: { a: true, b: true } } };
   const draft = api.agentDraftFrom(saved);
   draft.modelFast.codex.a = false;
@@ -220,32 +246,4 @@ test("Agent chat overrides survive store recreation without crossing projects or
   assert.equal(savedChatOptions("second", "codex", "shared").fast, true);
   assert.equal(savedChatOptions("first", "codex", "other").fast, true);
   assert.equal(savedChatOptions("first", "codex", "new").fast, null);
-});
-test("Paseo startup, refresh and switching skip ACPX CLI discovery and discard stale results", async () => {
-  const calls = [];
-  const stale = Promise.withResolvers();
-  const client = {
-    agentAdvertisedModels: async project => project === "old" ? stale.promise : [],
-    probeAgentModels: async (agent, project) => {
-      calls.push([agent, project]);
-      return {agent, cwd:project, session:"paseo", models:[]};
-    },
-  };
-  const {selectCatalog, useAgentCatalog} = await isolatedModule("./stores/agent-catalog.ts", {
-    zustand:await import("zustand"), "../git-client":client,
-  });
-  const store = useAgentCatalog.getState();
-  store.ensureLoaded(["gemini"], false);
-  selectCatalog("acpx", "old");
-  const pending = store.ensureModels(false);
-  selectCatalog("paseo", "new");
-  store.ensureLoaded(["gemini","codex"], false);
-  store.checkAuth("gemini");
-  await store.ensureModels(false);
-  store.refreshAll(["codex","gemini","copilot"], false);
-  stale.resolve([{agent:"gemini",models:[]}]);
-  await pending;
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(calls, [["codex","new"]]);
-  assert.equal(useAgentCatalog.getState().advertised[0].cwd, "new");
 });

@@ -1,30 +1,11 @@
 export type WindowActivity = { busy: boolean; unsavedDraft: boolean; lastWorkspace: boolean };
 export type StopProjectRuntime = { project: string };
-export type PaseoDaemonAction = "status" | "start" | "stop" | "reconnect";
-export interface PaseoDaemonStatus {
-  state: "starting" | "connected" | "unavailable" | "reconnecting" | "stopping" | "stopped" | "failed";
-  catalog: PaseoReport | null;
-  error: string | null;
-}
-
-export interface PaseoReport {
-  version: string;
-  models: string[];
-  modes: string[];
-}
-
-export interface PaseoInstallation {
-  path: string | null;
-  version: string | null;
-  sdkVersion: string;
-}
-
 export type ConversationKey =
   | { kind: "agent"; project: string; agent: string; session: string }
   | { kind: "chat"; folder: string | null; id: string };
 export type WriterAction = "open" | "take" | "release";
 export type SettingsWindowLabel = `settings-${string}`;
-export type WindowMode = "agent" | "chat";
+export type WindowMode = "agent" | "chat" | "dumb";
 export type TreeNodeKind = "folder" | "repo";
 
 export interface TreeNode {
@@ -272,7 +253,6 @@ export interface CommitRequest {
 export type CommitVerbosity = "quick" | "descriptive";
 
 export interface ChatTitleRequest {
-  runtime?: import("./agents").RuntimeId;
   project: string;
   agent: string;
   model: string | null;
@@ -1012,7 +992,6 @@ export interface CodeProgress {
 }
 
 export interface AgentSettings {
-  runtime?: "acpx" | "paseo";
   defaultAgent: string;
   permissionMode: AgentPermissionMode;
   /** JSON policy passed to acpx when `permissionMode` is `policy`. */
@@ -1504,7 +1483,6 @@ export type BrowserSurfaceLayout = {
 
 
 export interface DeleteAgentSession {
-  runtime?: import("./agents").RuntimeId;
   project: string;
   agent: string;
   name: string;

@@ -10,6 +10,7 @@ import {
   createTranscriptSearch,
   indexTranscript,
   groupTranscript,
+  startupWarning,
   type TranscriptGroup,
 } from "../../lib/agent-transcript-rows";
 import { observeResize } from "../../lib/observe-resize";
@@ -516,7 +517,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
             {open ? (
               <div id={`${runId}-details`} className="flex flex-col gap-2 border-t border-zinc-800 pt-2">
                 {groupTranscript(items, row.userIndex + 1, row.hasResult ? row.lastIndex : row.endIndex).map(detail =>
-                  detail.kind === "item" && detail.index === row.summaryIndex ? null : renderRow(detail)
+                  detail.kind === "item" && (detail.index === row.summaryIndex || startupWarning(detail.item)) ? null : renderRow(detail)
                 )}
               </div>
             ) : null}

@@ -8,14 +8,14 @@ import { readState } from "./workspace-state";
 type Request = { kind: "agent"; agent: string } | { kind: "terminal"; shell?: string } | { kind: "browser" };
 
 /** All user-initiated New Chat actions must check for an existing tab before provisioning a session. */
-export function openNewAgentChat(agent: string, groupId = useEditor.getState().activeGroup) {
+export function openNewAgentChat(agent: string, groupId = useEditor.getState().activeGroup, simple = false) {
   const editor = useEditor.getState();
   const agents = useAgents.getState();
   if (!editor.project || !agents.project || !sameProject(editor.project, agents.project)) return;
   window.dispatchEvent(new Event(AGENT_FLUSH_DRAFT_EVENT));
   let id = reuseEditorTab(groupId, { kind: "agent", agent });
   if (!id) {
-    const name = agents.createSession(agent);
+    const name = simple ? agents.createSession(agent, undefined, false, true) : agents.createSession(agent);
     if (!name) return;
     id = editor.openAgent(agent, name, { group: groupId });
   }

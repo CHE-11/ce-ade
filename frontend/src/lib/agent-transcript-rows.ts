@@ -24,6 +24,7 @@ export type TranscriptGroup =
 export function finalReplyIndex(items: readonly TranscriptItem[], turnId: string, end = items.length) {
   for (let i = end - 1; i >= 0; i--) {
     const item = items[i];
+    if (item.turnId === turnId && startupWarning(item)) continue;
     if (item.turnId !== turnId || item.kind === "user" || item.kind === "result" ||
         item.kind === "tool" || item.kind === "plan" || item.kind === "permission") break;
     if (item.kind === "message" && item.text.trim()) return i;
@@ -54,13 +55,19 @@ export function savedFinalReply(live: readonly TranscriptItem[], saved: readonly
 }
 
 /** Groups a transcript the same way the chat view does: live turns stay open, finished turns collapse. */
+export function startupWarning(item: TranscriptItem) {
+  if (item.kind !== "tool" || item.status !== "failed") return null;
+  const server = /^mcp__(.+)__startup$/i.exec(item.title.trim())?.[1];
+  return server ? `MCP server "${server}" failed to start. Its tools are unavailable.` : null;
+}
+
 export function groupTranscript(items: readonly TranscriptItem[], start = 0, end = items.length): TranscriptGroup[] {
   const rows: TranscriptGroup[] = [];
   for (let index = start; index < end; index += 1) {
     const item = items[index];
-    if (item.kind === "tool") {
+    if (item.kind === "tool" && !startupWarning(item)) {
       const activity = [item];
-      while (index + 1 < end && items[index + 1]?.kind === "tool" && items[index + 1].turnId === item.turnId) {
+      while (index + 1 < end && items[index + 1]?.kind === "tool" && items[index + 1].turnId === item.turnId && !startupWarning(items[index + 1])) {
         activity.push(items[++index] as typeof item);
       }
       rows.push({ kind: "activity", key: `activity-${item.turnId}-${item.id}`, items: activity });
@@ -79,7 +86,13 @@ export function groupTranscript(items: readonly TranscriptItem[], start = 0, end
     const hasResult = result.kind === "result";
     const summaryIndex = Math.max(index, finalReplyIndex(items, item.turnId, hasResult ? lastIndex : endIndex));
     const hasSummary = summaryIndex > index && items[summaryIndex]?.kind === "message";
-    const detailCount = lastIndex - index - (hasResult ? 1 : 0) - (hasSummary ? 1 : 0);
+    let detailCount = lastIndex - index - (hasResult ? 1 : 0) - (hasSummary ? 1 : 0);
+    for (let i = index + 1; i < endIndex; i++) {
+      const warning = items[i];
+      if (!startupWarning(warning)) continue;
+      rows.push({ kind: "item", key: warning.id, item: warning, index: i, showCompletionNote: false });
+      detailCount--;
+    }
     const groupKey = hasResult ? `run-${result.id}` : `run-${item.id}`;
     rows.push({
       kind: "run",
@@ -201,6 +214,8 @@ export function transcriptOffset(heights: readonly number[], index: number, gap 
 }
 
 export function toolLabel(item: Extract<TranscriptItem, { kind: "tool" }>) {
+  const warning = startupWarning(item);
+  if (warning) return warning;
   const input = item.rawInput && typeof item.rawInput === "object" ? item.rawInput as Record<string, unknown> : {};
   if (isAskQuestionTool(item)) {
     const rawTitle = typeof input.title === "string" && input.title.trim() ? input.title.trim() : null;

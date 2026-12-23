@@ -21,7 +21,7 @@ import { memo, useMemo, useState } from "react";
 import { outputText, errorText } from "../../lib/agent-commands";
 import { reviewPath, toolLocations } from "../../lib/agent-edits";
 import { cancelAgentFileChange } from "../../lib/agent-file-change";
-import { toolLabel } from "../../lib/agent-transcript-rows";
+import { startupWarning, toolLabel } from "../../lib/agent-transcript-rows";
 import { cn } from "../../lib/cn";
 import { relativeTo } from "../../lib/paths";
 import { useAgents, type ToolItem } from "../../lib/stores/agents";
@@ -78,6 +78,13 @@ export const ToolCallCard = memo(function ToolCallCard({ item, initiallyOpen = t
   const failure = item.status === "failed" ? (errorText(item.rawOutput) ?? text) || "Tool failed. Expand for available details." : null;
   const terminal = item.content.some((content) => content.type === "terminal");
   const id = `tool-${item.id.replace(/[^\w-]/g, "_")}`;
+  if (startupWarning(item)) {
+    return (
+      <p id={id} role="status" className="break-words text-xs text-amber-300">
+        {label}
+      </p>
+    );
+  }
   const hasBody = !questionSummary && (text.length > 0 || terminal || (item.rawInput !== undefined && diffs.length === 0));
 
   return (
@@ -175,7 +182,7 @@ export const ToolCallCard = memo(function ToolCallCard({ item, initiallyOpen = t
           })}
         </div>
       ) : null}
-      {failure ? (
+      {failure && !(open && hasBody && failure.trim() === text.trim()) ? (
         <p id={`${id}-error`} className="px-2 pb-1.5 pl-7 text-xs text-red-300" title={failure}>
           {failure.length > 240 ? `${failure.slice(0, 240)}…` : failure}
         </p>

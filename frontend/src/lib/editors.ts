@@ -17,7 +17,6 @@ export const EDITORS = [
   { id: "rubymine", label: "RubyMine", group: "JetBrains" },
   { id: "orca", label: "Orca", group: "Workspaces" },
   { id: "muxel", label: "Muxel", group: "Workspaces" },
-  { id: "paseo", label: "Paseo", group: "Workspaces" },
   { id: "emdash", label: "Emdash Classic", group: "Workspaces" },
   { id: "github-desktop", label: "GitHub Desktop", group: "Workspaces" },
   { id: "gitkraken", label: "GitKraken", group: "Workspaces" },

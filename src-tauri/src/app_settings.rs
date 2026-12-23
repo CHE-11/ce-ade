@@ -594,7 +594,6 @@ impl Default for AiChatSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentSettings {
-    pub runtime: String,
     pub default_agent: String,
     pub permission_mode: String,
     pub policy_json: String,
@@ -644,7 +643,6 @@ pub struct PermissionRule {
 impl Default for AgentSettings {
     fn default() -> Self {
         Self {
-            runtime: "acpx".into(),
             default_agent: DEFAULT_AGENT.to_string(),
             permission_mode: "read-project-strict".to_string(),
             policy_json: String::new(),
@@ -1128,29 +1126,6 @@ pub fn app_settings(app: &AppHandle) -> Result<AppSettings, String> {
     })
 }
 
-// Bind the grant and its file versions under the same cross-process lock.
-// A cached profile cannot authorize project access while storage is offline.
-#[cfg(windows)]
-pub(crate) fn with_paseo_settings<T>(
-    app: &AppHandle,
-    bind: impl FnOnce([PathBuf; 4], &dyn Fn() -> Result<AppSettings, String>) -> Result<T, String>,
-) -> Result<T, String> {
-    use tauri::Manager;
-    with_settings_lock(|| {
-        let folder = settings_folder(app)?;
-        let path = settings_path(&folder);
-        let profile = crate::local_config::directory(&path);
-        let pointer = app.path().app_data_dir().map_err(|e| e.to_string())?.join(POINTER_STORE);
-        bind([path, profile.join("machine.json"), pointer, profile.join("pending.json")], &|| {
-            let loaded = load_folder(&folder)?;
-            if !loaded.shared || loaded.warning.is_some() {
-                return Err("Paseo settings unavailable.".into());
-            }
-            Ok(view_of(&loaded))
-        })
-    })
-}
-
 pub fn preview_app_settings(settings_folder: String) -> Result<AppSettings, String> {
     with_settings_lock(|| preview_folder(&settings_folder))
 }
@@ -1196,8 +1171,6 @@ pub fn save_app_settings(
     with_settings_lock(|| {
         let loaded = load_locked(app)?;
         let mut next_folder = normalize_folder(&settings_folder);
-        #[cfg(windows)]
-        crate::agents::paseo_host::invalidate();
         if next_folder.is_empty() {
             next_folder = ensure_default_folder()?;
         } else if !is_default_folder(&next_folder) {
@@ -1357,10 +1330,6 @@ fn code_mode_compatibility() {
 
 pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<(), String> {
     with_settings_lock(|| {
-        #[cfg(windows)]
-        if patch.projects.is_some() || patch.agents.is_some() {
-            crate::agents::paseo_host::invalidate();
-        }
         let (path, mut file) = writable_file(app)?;
         if let Some(projects) = patch.projects {
             file.projects = merge_project_paths(projects, &file.projects, &current_machine_guid());
@@ -1522,16 +1491,6 @@ fn preview_folder(settings_folder: &str) -> Result<AppSettings, String> {
             file: PortableFile::default(),
         })),
     }
-}
-
-pub(crate) fn selected_paseo(app: &AppHandle) -> Result<bool, String> {
-    with_settings_lock(|| {
-        let loaded = load_locked(app)?;
-        if !loaded.shared && loaded.warning.is_some() {
-            return Err("Cannot determine the saved agent runtime.".into());
-        }
-        Ok(loaded.file.agents.runtime == "paseo")
-    })
 }
 
 fn load_locked(app: &AppHandle) -> Result<Loaded, String> {
@@ -2806,7 +2765,6 @@ pub(crate) fn normalize_permission_mode(value: &str) -> String {
 }
 
 fn normalize_agent_settings(agents: &mut AgentSettings) {
-    if agents.runtime != "paseo" { agents.runtime = "acpx".into(); }
     let default_agent = agents.default_agent.trim();
     agents.default_agent = if is_agent_name(default_agent) {
         default_agent.to_string()
@@ -4186,6 +4144,26 @@ mod tests {
         let again = super::read_portable_file(&path).unwrap().normalize();
         assert_eq!(again.agents.always_ask, cleaned.agents.always_ask);
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn agent_settings_ignore_retired_runtime_and_preserve_preferences() {
+        for selection in [serde_json::Value::Null, serde_json::json!("retired"), serde_json::json!("acpx")] {
+            let value = serde_json::json!({
+                "agents": {
+                    "runtime": selection,
+                    "defaultAgent": "claude",
+                    "models": {"claude": "custom-model"},
+                    "permissionMode": "edit-project-ask"
+                }
+            });
+            let loaded = serde_json::from_value::<super::PortableFile>(value).unwrap().normalize();
+            let saved = serde_json::to_value(&loaded).unwrap();
+            assert!(saved["agents"].get("runtime").is_none());
+            assert_eq!(saved["agents"]["defaultAgent"], "claude");
+            assert_eq!(saved["agents"]["models"]["claude"], "custom-model");
+            assert_eq!(saved["agents"]["permissionMode"], "edit-project-ask");
+        }
     }
 
     #[test]

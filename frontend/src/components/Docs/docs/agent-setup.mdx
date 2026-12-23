@@ -250,7 +250,7 @@ The thinking level is sent before each turn, but only when the agent advertises 
 - **Full Access to Read and Write on This Computer** overrides project limits. Always Ask rules still apply.
 - **Custom Policy** uses JSON rules subject to included project Read toggles.
 
-Outside Full Access, installs, environment access and credential operations are prohibited. Enforcement depends on which calls the provider submits to ce-ade. Independent tools and inherited provider credentials are not isolated. Use only trusted providers and projects. Paseo sessions remain unavailable.
+Outside Full Access, installs, environment access and credential operations are prohibited. Enforcement depends on which calls the provider submits to ce-ade. Independent tools and inherited provider credentials are not isolated. Use only trusted providers and projects.
 
 Older read modes and unknown values become Read Only. Both project edit modes become Read and Edit. Full Access and Custom Policy retain their settings. Changes apply on the next turn.
 
@@ -285,30 +285,6 @@ Saving writes each one to `~/.acpx/config.json` as `agents.<name>.argv` and keep
 **Turn timeout (seconds)** under **Defaults** stops a turn that runs too long. `0` lets a turn run until the agent finishes.
 
 **Settings → Notifications & Alerts** plays a sound and shows a Windows notification when a turn finishes, needs a permission answer, fails, or is cancelled. By default they only fire when the window is in the background or the chat is not on screen. Press **Test notification** to check that Windows allows them. If Windows blocks them, allow ce-ade under **Settings → System → Notifications** in Windows.
-
-## Paseo installation check
-
-Open **Settings → AI Agent → Runtimes** and choose **Check** beside Paseo. The check shows the detected executable and compares its version with the bundled SDK. It does not start a daemon, sign in or submit a prompt. For connection testing use Node.js 22+ and Paseo CLI 0.22.3. Only developers building ce-ade need the client package, which is pinned in frontend/package.json. Leave your project's dependencies unchanged.
-
-If the CLI version matches the SDK, choose **Test connection** to start a temporary loopback daemon, list the Codex models and modes, and stop the daemon. This requires Node.js 22 or newer. No project is opened and no prompt is sent. A successful check confirms discovery only. Each run keeps its diagnostic files under the local profile in `paseo-diagnostics`. Treat those files as private. If shutdown fails, inspect the reported home before retrying.
-
-The Windows probe used `@getpaseo/cli@0.22.1` with `@getpaseo/client@0.22.1`. If the CLI is missing, check that `paseo --version` works in a new terminal and restart ce-ade to refresh PATH. The Paseo external editor entry is independent.
-
-Chats still use ACPX. In a sandbox test, Codex through Paseo could read a generated file outside its assigned folder with read-only access enabled. ce-ade blocks Paseo chat requests while project isolation is unresolved.
-
-Use **Start daemon** to keep discovery connected while you work. **Reconnect** retries the connection to the same daemon. **Stop daemon** ends the managed run. Closing Settings leaves it running. Exiting ce-ade requests shutdown. Each launch uses a fresh private profile under `paseo-managed`.
-
-The model list can vary between checks. The modes shown come from the provider. None of them certifies project isolation.
-
-**What the Windows tests confirmed.** Stopping one test agent produced a cancellation event for its active turn. In a separate test, ACPX completed a prompt while a Paseo turn waited for permission to write a disposable file. Paseo confirmed the denial and the file stayed absent. The one-time approval test stopped because it could not verify the launcher. These tests used disposable directories. Simultaneous project chats remain disabled.
-
-**Why the connection test can pass while chat is disabled.** Discovery only lists models and modes. On the Windows test machine, the elevated sandbox required root read access and MXC failed during startup. With Codex 0.179.0, Windows policy blocked MXC and elevated setup reported `updateRequired`. Leave your global permissions unchanged.
-
-In a separate test with a scripted local provider, ce-ade supplied an isolated reviewer with one text snapshot and permission to create one specific file once. The reviewer could read the snapshot. The host rejected sibling access, unapproved writes and a second creation attempt. Regular coding sessions still need verified project access and interactive approvals.
-
-**Comparison availability.** Paired coding runs remain disabled. Separate Git worktrees keep file changes apart, but they share repository metadata and cannot enforce filesystem permissions. A connection test never runs a comparison or spends tokens on a prompt.
-
-**Rollback.** Stop using **Test connection** to leave Paseo inactive in ce-ade. No default runtime, ACPX history or external editor preference needs to be changed. The CLI remains a separate installation.
 
 ## Troubleshooting
 

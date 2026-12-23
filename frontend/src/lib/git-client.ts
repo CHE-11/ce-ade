@@ -368,27 +368,16 @@ export async function listAgentModels(refresh = false): Promise<AgentModelGroup[
   }));
 }
 
+let pendingAdvertisedModels: Promise<SessionModelCatalog[]> | null = null;
 
-
-export function paseoDaemon(action: import("../../../types/git").PaseoDaemonAction, project?: string | null) {
-  return invoke<import("../../../types/git").PaseoDaemonStatus>("paseo_daemon", { action, project });
-}
-
-export function paseoDiagnostics() {
-  return invoke<import("../../../types/git").PaseoReport>("paseo_diagnostics");
-}
-
-export function paseoInstallation() {
-  return invoke<import("../../../types/git").PaseoInstallation>("paseo_installation");
-}
-
-export function agentAdvertisedModels(project?: string | null) {
-  return invoke<SessionModelCatalog[]>("agent_advertised_models", { project });
+export function agentAdvertisedModels() {
+  return pendingAdvertisedModels ??= invoke<SessionModelCatalog[]>("agent_advertised_models")
+    .finally(() => { pendingAdvertisedModels = null; });
 }
 
 /** Starts the agent in a temp folder and returns the models it advertises. Takes seconds; npx adapters can take longer. */
-export function probeAgentModels(agent: string, project?: string | null) {
-  return invoke<SessionModelCatalog>("probe_agent_models", { agent, project });
+export function probeAgentModels(agent: string) {
+  return invoke<SessionModelCatalog>("probe_agent_models", { agent });
 }
 
 export function agentCliVersions(refresh = false, offline = false) {

@@ -11,3 +11,5 @@ mod draft;
 #[allow(dead_code)]
 #[path = "../src/agents/swarm/workspace.rs"]
 mod workspace;
+#[path = "../src/agents/swarm/worktree_types.rs"]
+mod worktree;

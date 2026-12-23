@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { useFileErrors, type FileErrors } from "../monaco/errors";
+import { useFileErrors, type FileErrors } from "../monaco/error-store";
 import { projectKey } from "../paths";
 import { useLsp, type LspFileDiagnostic } from "../stores/lsp";
 import { mergeProjectDiagnostics, type DiagnosticItem } from "./diagnostics";

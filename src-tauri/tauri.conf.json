@@ -28,7 +28,6 @@
     }
   },
   "bundle": {
-    "resources": ["paseo-resources/"],
     "active": true,
     "createUpdaterArtifacts": true,
     "targets": ["nsis"],

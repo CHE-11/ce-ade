@@ -2,14 +2,13 @@ import { setCodeMode } from "../../lib/git-client";
 import { useSettings } from "../../lib/stores/settings";
 import { SettingsSwitch } from "./SettingsSwitch";
 import { Plus } from "lucide-react";
-import { memo, useState } from "react";
+import { lazy, memo, Suspense, useState } from "react";
 import type { AgentSettings as AgentSettingsData, McpServer, ThinkingMode } from "../../../../types/git";
 import { normalizeAgentAlerts } from "../../lib/agent-alerts";
 import { isThinkingLevel } from "../../lib/agent-models";
 import { AGENT_PERMISSIONS, SECURITY_RULES, isSecurityToken, normalizeAlwaysAsk, normalizePermissionMode } from "../../lib/agent-security";
 import { cn } from "../../lib/cn";
 import { Button } from "../Button";
-import { JsonEditor } from "../Editor/JsonEditor";
 import { AgentSettingsPanel } from "./AgentSettingsPanel";
 import {
   joinCommand,
@@ -31,6 +30,8 @@ export {
   splitCommand,
   ThinkingSelect,
 } from "./agent-settings-shared";
+
+const JsonEditor = lazy(() => import("../Editor/JsonEditor").then(module => ({ default: module.JsonEditor })));
 
 function normalizeEnabledAgents(enabledAgents: readonly string[] | null | undefined) {
   if (enabledAgents == null) return null;
@@ -172,7 +173,7 @@ export function agentSettingsFromDraft(draft: AgentSettingsDraft, builtins: read
   const agentOrder = normalizeAgentOrder(draft.agentOrder);
   const allowed = enabledAgents === null ? known : new Set(enabledAgents.filter((name) => known.has(name)));
   const defaultAgent = allowed.has(draft.defaultAgent) ? draft.defaultAgent : [...allowed][0] ?? (known.has(draft.defaultAgent) ? draft.defaultAgent : builtins[0] ?? "codex");
-  return { settings: { runtime: draft.runtime ?? "acpx", defaultAgent, permissionMode: normalizePermissionMode(draft.permissionMode), policyJson, alwaysAsk: normalizeAlwaysAsk(draft.alwaysAsk), timeoutSecs, models, thinking, hiddenModels, modelThinking, modelFast: draft.modelFast, enabledAgents, agentOrder, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts), codeMode: draft.codeMode, computerUse: draft.computerUse !== false, permissionAllow: Array.isArray(draft.permissionAllow) ? draft.permissionAllow.filter((rule) => rule && typeof rule.key === "string" && rule.key.trim()) : [] } };
+  return { settings: { defaultAgent, permissionMode: normalizePermissionMode(draft.permissionMode), policyJson, alwaysAsk: normalizeAlwaysAsk(draft.alwaysAsk), timeoutSecs, models, thinking, hiddenModels, modelThinking, modelFast: draft.modelFast, enabledAgents, agentOrder, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts), codeMode: draft.codeMode, computerUse: draft.computerUse !== false, permissionAllow: Array.isArray(draft.permissionAllow) ? draft.permissionAllow.filter((rule) => rule && typeof rule.key === "string" && rule.key.trim()) : [] } };
 }
 
 type AgentSettingsProps = {
@@ -458,7 +459,9 @@ export const AgentSettings = memo(function AgentSettings({ headerActions, busy, 
           <label id="agent-settings-policy-label" htmlFor="agent-settings-policy" className={cn(labelClass, "mt-3")}>
             Policy JSON
           </label>
-          <JsonEditor id="agent-settings-policy" value={value.policyJson} disabled={busy} placeholder={POLICY_EXAMPLE} onChange={(policyJson) => onChange({ policyJson })} />
+          <Suspense fallback={<div id="agent-policy-loading" role="status" className="p-2 text-sm">Loading editor…</div>}>
+            <JsonEditor id="agent-settings-policy" value={value.policyJson} disabled={busy} placeholder={POLICY_EXAMPLE} onChange={(policyJson) => onChange({ policyJson })} />
+          </Suspense>
           <p id="agent-settings-policy-hint" className="mt-1 text-[11px] text-zinc-500">
             Custom Policy respects Read toggles. Installs, credentials and environment access are restricted. Provider isolation is incomplete. autoApprove, autoDeny, and escalate list tool kinds or titles; autoDeny wins over autoApprove. defaultAction (approve, deny, or escalate) covers the rest. An escalation is denied, and the transcript offers Allow and retry. Always ask rules are added to autoDeny on each prompt.
           </p>

@@ -5,6 +5,8 @@ mod desktop;
 use crate::window_registry::{Writer, acquire, label};
 use tauri::{AppHandle, Manager, Webview, WebviewWindow, WebviewWindowBuilder};
 
+pub struct MainMode(pub Option<crate::cli::Mode>);
+
 pub fn target(app: &AppHandle) -> Option<tauri::Window> {
     let windows = app.windows();
     windows.values().filter(|w| !w.label().starts_with("settings-")).find(|w| w.is_focused().unwrap_or(false)).or_else(|| windows.get("main"))
@@ -48,10 +50,27 @@ pub async fn open_settings_window(app: AppHandle, window: tauri::Window) -> Resu
 
 #[tauri::command]
 pub async fn new_window(app: AppHandle, window: tauri::Window, mode: String, launch: Option<crate::cli::CliOpen>) -> Result<String, String> {
+    // A mode-chip activation has no payload. Explicit CLI launches and New Window
+    // must still be able to create independent windows.
+    if mode == "dumb" && launch.is_none() {
+        let main_is_dumb = app.state::<MainMode>().0 == Some(crate::cli::Mode::Dumb);
+        let is_dumb = |label: &str| label.starts_with("workspace-dumb-") || (main_is_dumb && label == "main");
+        if !is_dumb(window.label()) {
+            let windows = app.windows();
+            if let Some(existing) = windows.values().find(|w| is_dumb(w.label())) {
+                // A second click during startup must not reveal an unpainted webview.
+                if existing.is_visible().map_err(|e| e.to_string())? {
+                    crate::reveal_main(existing).map_err(|e| e.to_string())?;
+                }
+                return Ok(existing.label().to_owned());
+            }
+        }
+    }
     let mut config = app.config().app.windows.first().cloned().ok_or("Missing window configuration")?;
     config.label = label(&mode)?;
-    config.visible = true;
-    config.focus = true;
+    // All modes reveal their window after React commits the themed workspace.
+    config.visible = false;
+    config.focus = false;
     if let (Ok(Some(monitor)), Ok(pos)) = (window.current_monitor(), window.outer_position()) {
         let scale = monitor.scale_factor();
         let area = monitor.work_area();
@@ -208,11 +227,6 @@ fn writer_transfer_is_exclusive() {
 
 static TURNS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
 pub struct Turn(String);
-
-pub(crate) fn turn_window(turn: &str) -> Result<String,String> {
-    TURNS.lock().map_err(|_| "Turn unavailable.")?.get(turn).cloned()
-        .ok_or_else(|| "Turn is no longer active.".to_owned())
-}
 impl Turn {
     pub fn new(label: &str, turn: &str) -> Self {
         TURNS.lock().unwrap_or_else(|e| e.into_inner()).insert(turn.into(), label.into());

@@ -5,8 +5,7 @@
   "scripts": {
     "dev": "pnpm --dir frontend dev",
     "check:encoding": "node --test frontend/src/lib/ui-encoding.test.mjs",
-    "build:paseo": "node scripts/build-paseo.mjs",
-    "build": "pnpm run check:encoding && pnpm run build:paseo && pnpm --dir frontend build",
+    "build": "pnpm run check:encoding && pnpm --dir frontend build",
     "ts:check": "pnpm run check:encoding && pnpm --dir frontend exec tsc --noEmit",
     "version:bump": "node scripts/bump-version.mjs",
     "build:exe": "node scripts/build-exe.mjs",
@@ -17,7 +16,6 @@
     "tauri": "tauri"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2",
-    "rolldown": "1.2.14"
+    "@tauri-apps/cli": "^2"
   }
 }

@@ -1,5 +1,5 @@
 import { agentFast, supportsFast } from "../fast-mode";
-import { selectCatalog, useAgentCatalog } from "./agent-catalog";
+import { useAgentCatalog } from "./agent-catalog";
 import { activeCheap, cheapPrompt } from "../git-client";
 import { validationFixMode } from "../agent/validation-policy";
 import { updateCheap, useCheap } from "./cheap";
@@ -99,7 +99,7 @@ import type {
 } from "../../../../types/agents";
 import type { ThinkingMode } from "../../../../types/git";
 import { releasePreview, type AgentMedia } from "../agent-media";
-import { formatAgentContext, type AgentContext } from "../agent-context";
+import { formatAgentContext, simpleAttachmentContext, type AgentContext } from "../agent-context";
 import { rulePaths, transcriptPrompt, withAttachments } from "../transcript-prompt";
 import { appendAttachments, sameContext, type ComposerTransfer } from "../composer-transfer";
 import {
@@ -174,7 +174,6 @@ export type ToolItem = {
 };
 
 export type AgentPermissionRequest = {
-  runtime?: import("../../../../types/agents").RuntimeId;
   turnId: string | null;
   requestId: string;
   project?: string | null;
@@ -285,7 +284,7 @@ type AgentStore = {
   remotePrompt: (project: string, agent: string, name: string, recordId: string, text: string, items: TranscriptItem[], plan?: ChatPlan, build?: boolean) => boolean;
   prepareSession: (agent: string, name: string) => Promise<void>;
   /** Allocates a chat immediately. The acpx session is created in the background. */
-  createSession: (agent: string, name?: string, detached?: boolean) => string | null;
+  createSession: (agent: string, name?: string, detached?: boolean, simple?: boolean) => string | null;
   pasteAttachments: (key: string, draft: ComposerTransfer) => void;
   closeSession: (agent: string, name: string) => Promise<void>;
   deleteSession: (target: import("../../../../types/git").DeleteAgentSession) => Promise<void>;
@@ -923,7 +922,8 @@ const agentStore = () => create<AgentStore>((set, get) => {
     if (current) return current;
     const job = (async () => {
       try {
-        const record = named ? await ensureAgentSession(project, agent, sessionName) : await newAgentSession(project, agent, sessionName);
+        const simple = get().states[key]?.workMode === "simple";
+        const record = named ? await ensureAgentSession(project, agent, sessionName, simple) : await newAgentSession(project, agent, sessionName, simple);
         patchOwnedSession(project, key, () => ({ recordId: record.recordId, historyLoaded: true, error: null }));
       } catch (caught) {
         const error = messageOf(caught);
@@ -1033,8 +1033,8 @@ const agentStore = () => create<AgentStore>((set, get) => {
       if (!active()) return;
       const permissionMode = modeForTurn.permission ?? permissions.permissionMode;
       const kept: AgentContext[] = [];
-      if (simple && (next.media.length || next.context.some(item => item.chat || item.folder || item.page))) {
-        throw new Error("Simple accepts project files and selections only. Remove other attachments or switch to Agent.");
+      if (simple && next.context.some(item => item.chat || item.folder)) {
+        throw new Error("Simple can't include folders or chats. Attach individual files or switch to Agent.");
       }
       let resolvedChat = false;
       let dropped: string | null = null;
@@ -1095,12 +1095,16 @@ const agentStore = () => create<AgentStore>((set, get) => {
           };
         });
       }
-      const context = kept.map(formatAgentContext).join("\n\n");
-      // Simple's native runner adds whole files in its own history block.
-      const selections = simple ? kept.filter(item => item.text != null) : [];
-      let prompt = withAttachments(next.text, selections.map(formatAgentContext).join("\n\n"), selections);
+      let prompt: string;
+      let paths: string[];
       let skillNames: string[] = [];
-      if (!simple) {
+      if (simple) {
+        const { files, inline, content } = simpleAttachmentContext(project, kept, keptMedia);
+        paths = files;
+        prompt = withAttachments(next.text, content, inline);
+      } else {
+        paths = rulePaths(next.text, kept, keptMedia);
+        const context = kept.map(formatAgentContext).join("\n\n");
         // Paths and examples inside an approved plan are not slash commands.
         const slash = slashEffects(next.buildPlan ? "" : next.text, skillsCatalog());
         if (modeForTurn.id !== next.workMode) {
@@ -1161,7 +1165,6 @@ const agentStore = () => create<AgentStore>((set, get) => {
         throw new Error("Switch from Swarm to Agent to work across projects.");
       }
       let result = await dispatch({
-        runtime: settings.runtime ?? "acpx",
         additionalProjects,
         turnId: next.turnId,
         project,
@@ -1169,7 +1172,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         session: sessionName,
         recordId: owner.recordId,
         prompt,
-        rulePaths: simple ? kept.filter(item => item.text == null).map(item => item.path) : rulePaths(next.text, kept, keptMedia),
+        rulePaths: paths,
         permissionMode,
         policyJson: permissions.policyJson,
         alwaysAsk: permissions.alwaysAsk,
@@ -1696,13 +1699,9 @@ const agentStore = () => create<AgentStore>((set, get) => {
       void loadHistory(active.agent, active.name);
     },
     refreshRuntime: async () => {
-      const saved = useSettings.getState();
-      if (!saved.settings) return;
-      const selected = saved.agents.runtime ?? "acpx";
       set({ runtimeLoading: true });
       try {
-        const runtime = await agentRuntimeStatus(selected);
-        if (selected === (useSettings.getState().agents.runtime ?? "acpx")) set({ runtime });
+        set({ runtime: await agentRuntimeStatus() });
       } catch (caught) {
         set({
           runtime: { ready: false, acpxPath: null, acpxVersion: null, viaNpx: false, nodePath: null, nodeVersion: null, builtinAgents: [], message: messageOf(caught) },
@@ -1797,13 +1796,14 @@ const agentStore = () => create<AgentStore>((set, get) => {
       return sessionsFor(project)?.[key]?.running?.turnId === turn.turnId;
     },
     prepareSession: loadHistory,
-    createSession: (agent, name, detached) => {
+    createSession: (agent, name, detached, simple) => {
       const project = get().project;
       if (!project) return null;
       const requested = name?.trim() ?? "";
       const sessionName = requested || newId("chat");
       const key = ensureState(agent, sessionName);
       if (!requested) patchSession(key, () => ({ historyLoaded: true }));
+      if (simple) get().setWorkMode("simple", { agent, session: sessionName });
       if (!detached) get().select(agent, sessionName);
       void provisionSession(project, agent, sessionName, requested.length > 0);
       return sessionName;
@@ -2195,7 +2195,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const key = ensureState(agent, name);
       patchSession(key, () => ({ model, thinking: null, fast: null }));
       if (project) saveChatOptions(project, get().states[key]);
-      if (!project || !model.trim() || useSettings.getState().agents.runtime === "paseo") return;
+      if (!project || !model.trim() || get().states[key].workMode === "simple") return;
       try {
         await setAgentModel(project, agent, name, model.trim());
       } catch {
@@ -2220,7 +2220,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const key = ensureState(agent, name);
       if (!project) return;
       try {
-        await setAgentMode(project, agent, name, mode);
+        await setAgentMode(project, agent, name, mode, get().states[key].workMode === "simple");
         patchSession(key, () => ({ mode, error: null }));
       } catch (caught) {
         patchSession(key, () => ({ error: messageOf(caught) }));
@@ -2241,8 +2241,6 @@ const agentStore = () => create<AgentStore>((set, get) => {
     },
     applyPermissionRequest: (request) => {
       const owner = request.turnId ? turnOwners.get(request.turnId) : null;
-      if (request.runtime === "paseo" && (!owner || request.agent !== owner.agent ||
-        request.session !== owner.session || !request.project || !sameProject(request.project, owner.project))) return;
       if (request.source !== "task" && !owner) return;
       if (get().pendingPermissions[request.requestId]) return;
       const agent = request.agent ?? owner?.agent ?? get().active.agent;
@@ -2286,7 +2284,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
     respondPermission: async (turnId, requestId, allow, decision) => {
       const request = get().pendingPermissions[requestId];
       const choice = decision ?? (allow ? "once" : "deny");
-      await respondAgentPermission(turnId, requestId, allow, choice, request?.runtime);
+      await respondAgentPermission(turnId, requestId, allow, choice);
       if (request && (choice === "deny" || choice === "never")) {
         const commands = useCommands.getState();
         const matches = Object.values(commands.running).filter(row => matchesCommandApproval(row.tool, request));
@@ -2458,25 +2456,6 @@ const agentStore = () => create<AgentStore>((set, get) => {
 });
 
 export const useAgents = agentStore();
-
-function syncAgentRuntime() {
-  const saved = useSettings.getState();
-  if (!saved.settings) return;
-  const store = useAgents.getState();
-  selectCatalog(saved.agents.runtime ?? "acpx", store.project);
-  if (saved.agents.runtime === "paseo" && store.project) {
-    void useAgentCatalog.getState().ensureModels(false);
-  }
-  void store.refreshRuntime().then(() => useAgents.getState().refreshSessions());
-}
-
-useSettings.subscribe((next, prev) => {
-  if (next.settings && (!prev.settings || next.agents.runtime !== prev.agents.runtime)) syncAgentRuntime();
-});
-useAgents.subscribe((next, prev) => {
-  if (next.project !== prev.project) syncAgentRuntime();
-});
-
 
 export async function denyCommand(command: Command) {
   const { running } = useCommands.getState();

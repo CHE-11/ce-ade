@@ -11,7 +11,6 @@ export interface AgentRuntimeStatus {
 }
 
 export interface AgentSession {
-  runtime?: RuntimeId;
   recordId: string;
   name: string;
   cwd: string;
@@ -52,10 +51,7 @@ export interface ChatProject {
   access: "read" | "edit";
 }
 
-export type RuntimeId = "acpx" | "paseo";
-
 export interface PromptRequest {
-  runtime?: RuntimeId;
   additionalProjects?: ChatProject[];
   turnId: string;
   project: string;

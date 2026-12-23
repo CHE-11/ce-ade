@@ -15,7 +15,7 @@ pub struct CliOpen {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Mode { Agent, Chat }
+pub enum Mode { Agent, Chat, Dumb }
 
 type Pending = HashMap<String, Vec<CliOpen>>;
 static PENDING: LazyLock<Mutex<Pending>> = LazyLock::new(Default::default);
@@ -25,12 +25,15 @@ fn pending_lock() -> std::sync::MutexGuard<'static, Pending> {
 }
 
 /// Queues folders from this process's own command line. The window reads them once it is ready.
-pub fn accept_current(label: &str) {
+pub fn accept_current(label: &str) -> Option<Mode> {
     let args: Vec<String> = std::env::args_os()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
     let cwd = std::env::current_dir().unwrap_or_default();
-    accept(label, &args, &cwd, false);
+    let open = cli_open_from_args(&args, &cwd);
+    let mode = open.mode;
+    enqueue(label, open);
+    mode
 }
 
 /// Queues folders from a command line. Relative paths resolve against `cwd`.
@@ -41,7 +44,7 @@ pub fn accept(label: &str, args: &[String], cwd: &Path, forwarded: bool) {
 }
 
 pub fn enqueue(label: &str, open: CliOpen) {
-    if open.folders.is_empty() && open.files.is_empty() && open.errors.is_empty() {
+    if open.folders.is_empty() && open.files.is_empty() && open.errors.is_empty() && open.mode != Some(Mode::Dumb) {
         return;
     }
     pending_lock().entry(label.into()).or_default().push(open);
@@ -60,6 +63,10 @@ fn cli_open_from_args(args: &[String], cwd: &Path) -> CliOpen {
             positional = true;
             continue;
         }
+        if !positional && arg == "--dumb-mode" {
+            open.mode = Some(Mode::Dumb);
+            continue;
+        }
         if !positional && (arg == "--mode" || arg.starts_with("--mode=")) {
             let value = arg.strip_prefix("--mode=").or_else(|| {
                 args.next_if(|value| !value.starts_with('-')).map(String::as_str)
@@ -67,8 +74,9 @@ fn cli_open_from_args(args: &[String], cwd: &Path) -> CliOpen {
             open.mode = match value {
                 Some("agent") => Some(Mode::Agent),
                 Some("chat") => Some(Mode::Chat),
+                Some("dumb") => Some(Mode::Dumb),
                 _ => {
-                    return CliOpen { errors: vec!["Use --mode agent or --mode chat.".into()], ..Default::default() };
+                    return CliOpen { errors: vec!["Use --mode agent, --mode chat or --dumb-mode.".into()], ..Default::default() };
                 }
             };
             continue;
@@ -300,6 +308,7 @@ mod tests {
         for (flags, expected) in [
             (vec!["--mode", "chat"], Mode::Chat),
             (vec!["--mode=agent"], Mode::Agent),
+            (vec!["--dumb-mode"], Mode::Dumb),
         ] {
             let args = ["ce-ade"].into_iter().chain(flags).chain(["."]).map(str::to_owned).collect::<Vec<_>>();
             let open = cli_open_from_args(&args, &cwd);
@@ -311,6 +320,16 @@ mod tests {
         let open = cli_open_from_args(&args, &cwd);
         assert!(open.folders.is_empty());
         assert_eq!(open.errors.len(), 1);
+    }
+
+    #[test]
+    fn dumb_mode_without_paths_still_opens_a_window() {
+        let args = ["ce-ade", "--dumb-mode"].map(str::to_owned);
+        let cwd = std::path::Path::new(".");
+        enqueue("cli-test-dumb", cli_open_from_args(&args, cwd));
+        assert_eq!(take("cli-test-dumb")[0].mode, Some(Mode::Dumb));
+        let literal = ["ce-ade", "--", "--dumb-mode"].map(str::to_owned);
+        assert_eq!(cli_open_from_args(&literal, cwd).mode, None);
     }
 
     #[test]

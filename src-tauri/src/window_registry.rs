@@ -4,7 +4,7 @@ use std::collections::HashMap;
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn label(mode: &str) -> Result<String, String> {
-    if !matches!(mode, "chat" | "agent") {
+    if !matches!(mode, "chat" | "agent" | "dumb") {
         return Err("Unknown window mode".into());
     }
     Ok(format!("workspace-{mode}-{}", NEXT.fetch_add(1, Ordering::Relaxed)))
@@ -47,6 +47,7 @@ mod tests {
     fn window_labels() {
         assert_ne!(label("chat").unwrap(), label("chat").unwrap());
         assert!(label("agent").unwrap().starts_with("workspace-agent-"));
+        assert!(label("dumb").unwrap().starts_with("workspace-dumb-"));
         assert!(label("main").is_err());
     }
 

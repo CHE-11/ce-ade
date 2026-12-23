@@ -1,9 +1,9 @@
 import type { editor } from "monaco-editor";
-import { create } from "zustand";
 import { monaco } from "./setup";
+import { useFileErrors } from "./error-store";
 
-export type FileErrors = { project: string; path: string; errors: editor.IMarker[] };
-export const useFileErrors = create<Record<string, FileErrors>>(() => ({}));
+export { useFileErrors, type FileErrors } from "./error-store";
+
 const watched = new Map<string, () => void>();
 
 monaco.editor.onDidChangeMarkers(resources => {

@@ -1,5 +1,6 @@
 import * as monaco from "monaco-editor";
 import type { editor } from "monaco-editor";
+import { themeCounters } from "./theme-metrics";
 
 export const MONACO_THEME = "ce-ade";
 
@@ -212,12 +213,9 @@ function tokenRules(s: Syntax): editor.ITokenThemeRule[] {
 }
 
 let lastPalette = "";
-let applications = 0;
-let requests = 0;
-export function themeMetrics() { return { requests, applications }; }
 
 export function applyMonacoTheme() {
-  requests++;
+  themeCounters.requests++;
   const light = document.documentElement.dataset.mode === "light";
   const page = cssColor("--app-zinc-950", light ? "#ffffff" : "#09090b");
   const panel = cssColor("--app-zinc-900", light ? "#f4f4f5" : "#18181b");
@@ -365,7 +363,7 @@ export function applyMonacoTheme() {
     },
   });
   monaco.editor.setTheme(MONACO_THEME);
-  applications++;
+  themeCounters.applications++;
   lastPalette = palette;
 }
 

@@ -1,4 +1,4 @@
-import { themeMetrics } from "./monaco/theme";
+import { themeCounters } from "./monaco/theme-metrics";
 import { invoke } from "./performance/ipc";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -467,7 +467,7 @@ function workspaceSection(input: DevWorkspaceInput) {
     })),
     dialogs: input.dialogs,
     workbench: input.workbench ?? null,
-    performance: { nowMs: Math.round(performance.now()), theme: themeMetrics(), interactions: interactionMetrics(), frameType, slowFrames },
+    performance: { nowMs: Math.round(performance.now()), theme: { ...themeCounters }, interactions: interactionMetrics(), frameType, slowFrames },
   };
 }
 

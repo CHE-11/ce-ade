@@ -1,8 +1,38 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "../frontend/node_modules/typescript/lib/typescript.js";
+
+test("opening Settings keeps the workbench, Monaco and unvisited panels off the startup path", async () => {
+  const root = new URL("../frontend/src/", import.meta.url);
+  const visited = new Set();
+  async function visit(url) {
+    if (visited.has(url.href) || !url.href.startsWith(root.href)) return;
+    visited.add(url.href);
+    const source = await readFile(url, "utf8");
+    const file = ts.createSourceFile(url.pathname, source, ts.ScriptTarget.Latest);
+    for (const node of file.statements) {
+      if (!ts.isImportDeclaration(node) && !ts.isExportDeclaration(node)) continue;
+      if (!node.moduleSpecifier || node.isTypeOnly || node.importClause?.isTypeOnly) continue;
+      const spec = node.moduleSpecifier.text;
+      assert.doesNotMatch(spec, /^(monaco-editor)(\/|$)|\/(Workbench\.page|DocsPanel|ShortcutsPanel)$/, url.pathname + " imports " + spec);
+      if (!spec.startsWith(".") && !spec.startsWith("@/")) continue;
+      const target = spec.startsWith("@/") ? new URL(spec.slice(2), root) : new URL(spec, url);
+      if (!target.href.startsWith(root.href)) continue;
+      for (const suffix of [".ts", ".tsx", "/index.ts", "/index.tsx"]) {
+        const child = new URL(target.href + suffix);
+        if (existsSync(child)) {
+          await visit(child);
+          break;
+        }
+      }
+    }
+  }
+  await visit(new URL("main.tsx", root));
+  await visit(new URL("components/Settings/SettingsWindow.tsx", root));
+});
 
 async function load(name, globals = {}, dependencies = {}) {
   const source = await readFile(new URL(`../frontend/src/lib/${name}.ts`, import.meta.url), "utf8");

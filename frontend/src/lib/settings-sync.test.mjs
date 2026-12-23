@@ -6,6 +6,52 @@ import { create } from "zustand";
 import { equalSettings } from "./settings-sync.ts";
 import assert from "node:assert/strict";
 import { withPreferences, refreshQueue } from "./settings-sync.ts";
+import { composerModels, providerModels } from "./agent-models.ts";
+
+test("Settings refresh reaches an open picker even when older workbench requests finish last", async () => {
+  const source = await readFile(new URL("./stores/agent-catalog.ts", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  function windowStore(client) {
+    const exports = {};
+    vm.runInNewContext(outputText, { exports, require: id => id === "zustand" ? { create } : client });
+    return exports;
+  }
+  const probe = id => ({ agent: "codex", session: "ce-ade-models", cwd: "", models: [{ id, name: id }] });
+  const pending = Promise.withResolvers();
+  const editor = windowStore({
+    agentAdvertisedModels: () => pending.promise.then(() => []),
+    listAgentModels: () => pending.promise.then(() => []),
+    probeAgentModels: () => pending.promise.then(() => probe("old")),
+  });
+  let model = "new";
+  const settings = windowStore({
+    agentAdvertisedModels: async () => [],
+    agentCliVersions: async () => [],
+    listAgentModels: async () => [{ agent: "codex", models: [{ id: "new" }] }],
+    probeAgentModels: async () => probe(model),
+  });
+  const stop = settings.watchModelUpdates(update => editor.receiveModelUpdate(structuredClone(update)));
+  const picker = () => {
+    const { catalog, advertised } = editor.useAgentCatalog.getState();
+    return composerModels(providerModels("codex", "", catalog.codex ?? [], advertised)).catalog.map(row => row.id);
+  };
+  editor.useAgentCatalog.getState().ensureModels(true);
+  editor.useAgentCatalog.getState().probeProvider("codex");
+  settings.useAgentCatalog.getState().refreshAll(["codex"], true);
+  await new Promise(setImmediate);
+  assert.deepEqual(picker(), ["new"]);
+  pending.resolve();
+  await new Promise(setImmediate);
+  assert.equal(editor.useAgentCatalog.getState().catalog.codex[0].id, "new");
+  assert.deepEqual(picker(), ["new"]);
+  model = "next";
+  settings.useAgentCatalog.getState().probeProvider("codex");
+  await new Promise(setImmediate);
+  assert.deepEqual(picker(), ["next"]);
+  stop();
+});
 
 const base = { defaultAgent: "a", models: { a: "one" }, thinking: {}, modelThinking: {}, modelFast: {},
   hiddenModels: {}, enabledAgents: null, agentOrder: [], permissionMode: "ask" };
@@ -14,7 +60,6 @@ test("only the shared fields refresh, preserving draft edits and explicit clears
   const remote = { defaultAgent: "b", models: { b: "two" }, thinking: { b: "high" },
     modelThinking: { b: { two: "high" } }, modelFast: { b: { two: true } }, hiddenModels: { b: ["old"] },
     enabledAgents: ["b"], agentOrder: ["b", "a"], permissionMode: "other" };
-  assert.equal(withPreferences(base, { ...remote, runtime: "paseo" }).runtime, "paseo");
   const synced = withPreferences(base, remote);
   assert.deepEqual(synced, { ...remote, permissionMode: "ask" });
   assert.equal(withPreferences(synced, remote), synced);

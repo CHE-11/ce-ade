@@ -81,12 +81,12 @@ export function AgentComposerToolbar({
   const freeHand = agent.startsWith("freehand-wsl-");
   const canFast = useAgentCatalog(state => supportsFast(state.advertised, agent, model));
   useEffect(() => {
-    if (!visible || agent !== "codex" || agentSettings.runtime === "paseo") return;
+    if (!visible || agent !== "codex") return;
     const store = useAgentCatalog.getState();
     if (!store.probing.includes(agent) && !store.advertised?.some(row => row.agent === agent && row.session === "ce-ade-models")) {
       store.probeProvider(agent, false);
     }
-  }, [agent, visible, agentSettings.runtime]);
+  }, [agent, visible]);
   const savedThinking = defaultThinking(agentSettings, agent, model);
   const savedThinkingLevel = savedThinking ? THINKING_LEVELS.find((level) => level.id === savedThinking) : undefined;
   const thinkingOverride = model === requested ? session?.thinking ?? null : null;

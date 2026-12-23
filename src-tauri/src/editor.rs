@@ -163,13 +163,6 @@ const WORKSPACES: &[EditorKind] = &[
         folders: &["muxel"],
     },
     EditorKind {
-        id: "paseo",
-        label: "Paseo",
-        commands: &["paseo"],
-        exe_names: &["Paseo.exe"],
-        folders: &["Paseo", "paseo"],
-    },
-    EditorKind {
         id: "emdash",
         label: "Emdash Classic",
         commands: &["emdash"],

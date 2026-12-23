@@ -2,15 +2,14 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { UpdateDialog } from "../Dialogs/UpdateDialog";
 import { SettingsActions, type SettingsContext, type SettingsAction } from "@/lib/settings-window";
+import { watchModelUpdates } from "@/lib/stores/agent-catalog";
 import { usePlugins } from "@/lib/stores/plugins";
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
 import { AppLogo } from "../AppLogo";
 import { DevModeChip } from "../DevModeChip";
 import { WindowControls } from "../WindowControls";
-import { DocsPanel } from "../Docs/DocsPanel";
-import { ShortcutsPanel } from "../Panels/ShortcutsPanel/ShortcutsPanel";
 import { AlertCircle, ArrowLeft, BookOpen, Keyboard, Settings, Check, Filter, FolderOpen, Loader2, PanelLeft, Search, X } from "lucide-react";
-import { useCallback, useContext, useDeferredValue, useEffect, useImperativeHandle, useMemo, useRef, useState, type MouseEvent, type Ref } from "react";
+import { lazy, Suspense, useCallback, useContext, useDeferredValue, useEffect, useImperativeHandle, useMemo, useRef, useState, type MouseEvent, type Ref } from "react";
 
 import { AgentSettings, agentDraftFrom, agentSettingsFromDraft, type AgentSettingsDraft } from "./AgentSettings";
 import { AiChatSettings } from "./AiChatSettings";
@@ -70,7 +69,6 @@ import {
 import {
   aiSettings,
   appExecutable,
-  appSettings,
   appVersion,
   gitCancelSignIn,
   gitSettings,
@@ -198,6 +196,9 @@ const views = [
 
 type View = SettingsContext["request"]["kind"];
 
+const DocsPanel = lazy(() => import("../Docs/DocsPanel").then(module => ({ default: module.DocsPanel })));
+const ShortcutsPanel = lazy(() => import("../Panels/ShortcutsPanel/ShortcutsPanel").then(module => ({ default: module.ShortcutsPanel })));
+
 export function SettingsWindow() {
   const [active, setActive] = useState<View>("settings");
   const [visited, setVisited] = useState<Partial<Record<View, boolean>>>({});
@@ -215,37 +216,11 @@ export function SettingsWindow() {
   }, [select]);
   // A reopened Settings window must not inherit a previous window's check result.
   const [owner] = useState(() => crypto.randomUUID());
-  const [channel] = useState(() => new BroadcastChannel(getCurrentWindow().label));
+  const channelRef = useRef<BroadcastChannel | null>(null);
   const [context, setContext] = useState<SettingsContext | null>(null);
-  const [ready, setReady] = useState(false);
+  const [initialSettings, setInitialSettings] = useState<AppSettingsData | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const send = useCallback((action: SettingsAction) => channel.postMessage(action), [channel]);
-
-  const canReveal = failure !== null || (ready && context !== null);
-  const revealed = useRef(false);
-  useEffect(() => {
-    if (revealed.current) return;
-    const reveal = async () => {
-      if (revealed.current) return;
-      revealed.current = true;
-      const host = getCurrentWindow();
-      await host.show();
-      await host.setFocus();
-    };
-    // Allow a themed frame to paint. Hidden webviews can suspend animation frames,
-    // so also reveal the loading or error view if startup takes longer.
-    const fallback = window.setTimeout(reveal, canReveal ? 150 : 1000);
-    let frame = 0;
-    if (canReveal) {
-      frame = requestAnimationFrame(() => {
-        frame = requestAnimationFrame(reveal);
-      });
-    }
-    return () => {
-      window.clearTimeout(fallback);
-      cancelAnimationFrame(frame);
-    };
-  }, [canReveal]);
+  const send = useCallback((action: SettingsAction) => channelRef.current?.postMessage(action), []);
 
   useEffect(() => {
     const find = (event: KeyboardEvent) => {
@@ -294,6 +269,10 @@ export function SettingsWindow() {
 
   useEffect(() => {
     document.title = "Settings — ce-ade";
+    const channel = new BroadcastChannel(getCurrentWindow().label);
+    channelRef.current = channel;
+    const stopWatching = watchModelUpdates(send);
+    const host = getCurrentWindow();
     channel.onmessage = ({ data }: MessageEvent<SettingsContext>) => {
       useEditor.setState({ project: data.project });
       setContext(data);
@@ -306,9 +285,15 @@ export function SettingsWindow() {
       select(data.request.kind);
     };
     send({ kind: "ready" });
-    void useSettings.getState().load().then(() => setReady(true), error => setFailure(messageOf(error)));
-    return () => channel.close();
-  }, [channel, send, select]);
+    void useSettings.getState().load().then(setInitialSettings, error => setFailure(messageOf(error)));
+    // The themed title bar and close handler are mounted. Hidden webviews can suspend animation frames.
+    void host.show().then(() => host.setFocus()).catch(error => console.warn("Could not focus Settings", error));
+    return () => {
+      stopWatching();
+      channelRef.current = null;
+      channel.close();
+    };
+  }, [send, select]);
 
   useEffect(() => {
     if (!visited.settings) return;
@@ -372,7 +357,7 @@ export function SettingsWindow() {
           {failure}
           <button id="settings-retry" className="ml-3 underline" onClick={() => location.reload()}>Retry</button>
         </div>
-      ) : ready && context ? (
+      ) : initialSettings && context ? (
         <SettingsActions.Provider value={send}>
           {views.map(({ id }) => (
             <section
@@ -385,6 +370,7 @@ export function SettingsWindow() {
               {visited[id] && (id === "settings" ? (
                 <SettingsContent
                   ref={settingsSave}
+                  initialSettings={initialSettings}
                   navigation={target.navigation}
                   initialTab={target.section}
                   selectedPrompt={context.selectedPrompt}
@@ -399,9 +385,13 @@ export function SettingsWindow() {
                   onCheckForUpdates={() => send({ kind: "check", owner })}
                 />
               ) : id === "shortcuts" ? (
-                <ShortcutsPanel ref={shortcutsSave} active={active === id} onSaved={shortcutsSaved} />
+                <Suspense fallback={<div id="shortcuts-loading" role="status" className="p-4 text-sm">Loading shortcuts…</div>}>
+                  <ShortcutsPanel ref={shortcutsSave} active={active === id} onSaved={shortcutsSaved} />
+                </Suspense>
               ) : (
-                <DocsPanel onOpenUrl={url => send({ kind: "link", url })} />
+                <Suspense fallback={<div id="docs-loading" role="status" className="p-4 text-sm">Loading docs…</div>}>
+                  <DocsPanel onOpenUrl={url => send({ kind: "link", url })} />
+                </Suspense>
               ))}
             </section>
           ))}
@@ -420,6 +410,7 @@ export function SettingsWindow() {
 }
 
 type SettingsContentProps = {
+  initialSettings: AppSettingsData;
   ref: Ref<() => Promise<boolean>>;
   onOpenShortcuts: () => void;
   navigation: number;
@@ -459,6 +450,7 @@ type LiveSettings = {
 };
 
 function SettingsContent({
+  initialSettings,
   ref,
   onOpenShortcuts,
   navigation,
@@ -800,15 +792,14 @@ function SettingsContent({
     let cancelled = false;
     void (async () => {
       const snapshot = openedSnapshot(openedAppearance.current.theme, openedAppearance.current.colorMode);
-      const [appResult, gitResult, aiResult] = await Promise.allSettled([
-        appSettings(),
+      const [gitResult, aiResult] = await Promise.allSettled([
         gitSettings(),
         aiSettings(),
       ]);
       if (cancelled) return;
 
-      if (appResult.status === "fulfilled") {
-        const settings = appResult.value;
+      {
+        const settings = initialSettings;
         useSettings.setState({
           linkTarget: normalizeLinkTarget(settings.linkTarget),
           chat: {
@@ -890,8 +881,6 @@ function SettingsContent({
           applyStatusBarMetrics(nextStatusBar);
           applyChatMetrics(nextChat);
         }
-      } else {
-        setAppError(messageOf(appResult.reason));
       }
 
       if (gitResult.status === "fulfilled") {

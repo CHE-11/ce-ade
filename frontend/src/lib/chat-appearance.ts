@@ -37,11 +37,13 @@ export function useChatTreeStyle() {
 }
 
 // Update in place so changing styles keeps the current model, selection and undo history.
-export function useChatEditorAppearance(ref: RefObject<monaco.editor.IStandaloneCodeEditor | null>, path: string) {
+export function useChatEditorAppearance(ref: RefObject<monaco.editor.IStandaloneCodeEditor | null>, path: string, disableInline = false) {
   const editor = useSettings(s => s.editor);
   const custom = useChatAppearance(s => s.sync ? undefined : s.custom?.editor);
   const zoom = useZoomLevel();
   useLayoutEffect(() => {
-    ref.current?.updateOptions(editorOptions({ ...editor, ...custom }, zoom, path));
-  }, [ref, editor, custom, zoom, path]);
+    const options = editorOptions({ ...editor, ...custom }, zoom, path);
+    if (disableInline) options.inlineSuggest = { enabled: false };
+    ref.current?.updateOptions(options);
+  }, [ref, editor, custom, zoom, path, disableInline]);
 }

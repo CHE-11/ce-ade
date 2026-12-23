@@ -442,7 +442,10 @@ test("Monaco style updates cannot feed back into theme registration", async () =
     },
     requestAnimationFrame: fn => { frame = fn; return 1; },
     cancelAnimationFrame() {},
-  }, { "monaco-editor": { editor: { defineTheme() { calls++; }, setTheme() {} } } });
+  }, {
+    "./theme-metrics": { themeCounters: { requests: 0, applications: 0 } },
+    "monaco-editor": { editor: { defineTheme() { calls++; }, setTheme() {} } },
+  });
   theme.applyMonacoTheme();
   const dispose = theme.watchMonacoTheme();
   frame();

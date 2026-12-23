@@ -177,7 +177,3 @@ test("OpenCode free and named models, Cursor version aliases, Muse and Gemini Pr
   assert.equal(gatewayMetadata(model("gemini-3.2-pro"), catalog).outputPerMillion, undefined);
   assert.equal(gatewayMetadata(model("muse-ember-1.2"), catalog).outputPerMillion, undefined);
 });
-test("Paseo project catalog supplies Codex models without an ACPX probe", () => {
-  const rows = [{agent:"codex", session:"paseo", cwd:"project", models:[model("native")]}];
-  assert.deepEqual(providerModels("codex", "", [], rows).rows.map(row => row.id), ["native"]);
-});

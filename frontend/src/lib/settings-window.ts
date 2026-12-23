@@ -4,6 +4,7 @@ import type { AppSettings } from "../../../types/git";
 import { appSettings, openSettingsWindow } from "./git-client";
 import { openAppLink } from "./open-link";
 import { useLayout } from "./stores/layout";
+import { receiveModelUpdate, type ModelUpdate } from "./stores/agent-catalog";
 import { useEditor, type SettingsRequest } from "./stores/editor";
 import { messageOf } from "./tree";
 import type { UpdateCheck, useAppUpdate } from "./use-app-update";
@@ -28,6 +29,7 @@ type Host = Omit<SettingsContext, "request" | "navigation"> & {
 };
 
 export type SettingsAction =
+  | ModelUpdate
   | { kind: "ready" | "saved" | "ai" | "plugins" | "companion" | "transcript" }
   | { kind: "check" | "dismissUpdate" | "installUpdate"; owner: string }
   | { kind: "file"; path: string }
@@ -61,6 +63,8 @@ export function useSettingsWindow(host: Host) {
           if (current.current.settingsDialog?.owner !== data.owner) return;
           return data.kind === "installUpdate" ? current.current.onInstallUpdate() : current.current.onDismissUpdate();
         case "ai": return current.current.onAiSaved();
+        case "modelCatalog":
+        case "modelProbe": return receiveModelUpdate(data);
         case "saved": {
           const next = ++revision;
           void appSettings().then(settings => {

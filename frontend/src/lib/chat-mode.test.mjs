@@ -43,12 +43,13 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
     "../interaction-metrics": { beginInteraction() {} },
   };
   const editor = await loadHelper("stores/editor", imports, globals);
+  const useSettings = createStore(() => ({ agents: { models: {} } }));
   let provisions = 0;
   const errors = [];
   const agents = await loadHelper("stores/agents", {
     ...imports, "./editor": editor,
     "../agent-summary": await loadHelper("agent-summary"),
-    "./settings": { useSettings: { getState: () => ({ agents: { models: {} } }) } },
+    "./settings": { useSettings },
     "../agent-work-modes": { workModeOf: () => ({ id: "agent" }) },
     "../agent-activity": { activityKey: (...parts) => parts.join("/") },
     "../tree": { messageOf: error => error.message },
@@ -62,7 +63,8 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
   agents.useAgents.setState({ project: "p" });
   const { openNewAgentChat } = await loadHelper("reuse-editor-tab", {
     "./chat-projects": { chatProjects: () => [], scopeKey: (...parts) => parts.join("/") },
-    "./stores/editor": editor, "./stores/agents": agents, "./agent-context": context,
+    "./agent-models": await import("./agent-models.ts"),
+    "./stores/settings": { useSettings }, "./stores/editor": editor, "./stores/agents": agents, "./agent-context": context,
     "./paths": paths, "./workspace-state": workspace,
   }, globals);
   const group = () => editor.useEditor.getState().groups[0];
@@ -100,7 +102,7 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
 test("Editor tab actions move only matching, untouched tabs in the requested pane", async () => {
   const group = { id: "g", tabs: ["chat", "term", "web", "file"] };
   const session = { historyLoaded: true, items: [], queue: [], recordId: "new" };
-  const agents = { project: "p", states: { chat: session }, attachments: {}, select() {} };
+  const agents = { project: "p", sessions: [], states: { chat: session }, attachments: {}, select() {} };
   const tabs = {
     chat: { kind: "agent", agent: "a", session: "chat" },
     term: { kind: "terminal", cwd: "p", program: "sh" },

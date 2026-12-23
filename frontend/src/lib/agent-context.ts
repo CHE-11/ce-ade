@@ -133,6 +133,23 @@ export type AgentContextRequest = {
   newChatForProject?: string;
 };
 
+/** A dropped or @mentioned image has both a path chip and a separate media block. */
+export function simpleAttachmentContext(project: string, context: AgentContext[], media: { path: string }[]) {
+  const key = (path: string) => normalizedProjectKey(fullProjectPath(project, path));
+  const mediaPaths = new Set(media.map(item => key(item.path)));
+  const files: string[] = [];
+  const inline: AgentContext[] = [];
+  for (const item of context) {
+    if (item.page || item.text != null) inline.push(item);
+    else if (!mediaPaths.has(key(item.path))) files.push(item.path);
+  }
+  // The regular page fallback suggests browser MCP tools which Simple doesn't load.
+  const content = inline.map(item => item.page && !item.text?.trim()
+    ? `Browser page: ${item.page.url}`
+    : formatAgentContext(item)).join("\n\n");
+  return { files, inline, content };
+}
+
 /** Formats a single attached context item into the prompt snippet sent to the agent. */
 export function formatAgentContext(item: AgentContextInput): string {
   if (item.page) {

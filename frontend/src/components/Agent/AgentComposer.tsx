@@ -532,7 +532,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
           placeholder={
             disabled ? "Set up acpx to talk to an agent"
               : running ? "Queue a follow-up"
-              : workMode === "simple" ? "Describe a small edit or continue this chat..."
+              : workMode === "simple" ? "Describe a quick edit, @ a file, or paste a screenshot..."
               : workMode === "cheap" ? "Describe the task. Cheap mode will route routine work to lower-cost models..."
               : workMode === "swarm" ? "Describe the goal. Swarm will coordinate research, changes and verification..."
               : workMode === "plan" ? (session?.plan ? "Ask for changes to the plan..." : "What should we plan?")

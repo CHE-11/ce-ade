@@ -32,16 +32,6 @@ static EMITTER: OnceLock<AppHandle> = OnceLock::new();
 /// Command lines and stdin in the agent log stop here so a pasted image does not fill the panel.
 const SENT_LIMIT: usize = 16 * 1024;
 pub mod freehand;
-pub mod runtime;
-pub mod paseo;
-pub(crate) mod paseo_chat;
-mod paseo_records;
-#[cfg(windows)]
-mod paseo_files;
-#[cfg(windows)]
-pub(crate) mod paseo_host;
-#[cfg(windows)]
-pub(crate) mod paseo_turn;
 
 pub const BUILTIN_AGENTS: &[&str] = &[
     "codex",
@@ -73,8 +63,6 @@ pub struct AgentRuntimeStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSession {
-    #[serde(default)]
-    pub runtime: runtime::RuntimeId,
     pub record_id: String,
     pub name: String,
     pub cwd: String,
@@ -109,8 +97,6 @@ pub struct AgentProcessStatus {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptRequest {
-    #[serde(default)]
-    pub runtime: runtime::RuntimeId,
     #[serde(default)]
     pub additional_projects: Vec<chat_projects::ChatProject>,
     pub turn_id: String,
@@ -396,7 +382,6 @@ pub(crate) fn resolve_task_turn(project: &str) -> Option<(String, String, String
 
 #[derive(Clone)]
 enum RunningChild {
-    Paseo,
     Process(Arc<Mutex<Child>>),
     Terminal(Arc<Mutex<Box<dyn portable_pty::Child + Send + Sync>>>),
 }
@@ -456,7 +441,6 @@ struct Acpx {
 }
 
 fn acpx() -> Result<Acpx, String> {
-    runtime::require_acpx()?;
     if let Ok(program) = crate::editor::resolve_program("acpx") {
         return Ok(Acpx {
             program,
@@ -711,7 +695,6 @@ fn use_cursor_launcher(args: &mut [String], config: &Value) {
 }
 
 fn runner_for(project: &str, agent: &str, args: &mut [String]) -> Result<Acpx, String> {
-    runtime::require_acpx()?;
     #[cfg(all(test, windows))]
     if std::env::var_os("CE_ADE_ROUTING_FIXTURE").is_some() {
         return Ok(Acpx {
@@ -761,7 +744,6 @@ fn invoke_acpx(project: &str, agent: &str, args: &[String], log: bool, input: Op
     grant_cursor_login(&mut command, args);
     command.envs(codex_env(args)?);
     hide_window(&mut command);
-    runtime::require_acpx()?;
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -924,13 +906,6 @@ pub fn runtime_status() -> AgentRuntimeStatus {
         builtin_agents: BUILTIN_AGENTS.iter().map(|name| name.to_string()).collect(),
         message: None,
     };
-    if runtime::paseo() {
-        status.builtin_agents = vec!["codex".into()];
-        status.ready = status.node_path.is_some() && crate::agent_cli::paseo_installation()
-            .is_some_and(|(_, version)| version == runtime::PASEO_VERSION);
-        if !status.ready { status.message = Some(format!("Paseo requires Node.js 22+ and Paseo CLI {}.",runtime::PASEO_VERSION)); }
-        return status;
-    }
     match acpx() {
         Ok(runner) => {
             status.acpx_path = Some(runner.program.display().to_string());
@@ -999,7 +974,6 @@ fn same_dir(left: &str, right: &str) -> bool {
 pub(crate) fn session_from(value: &Value) -> Option<AgentSession> {
     let record_id = find_record_id(value).or_else(|| string_field(value, &["id"]))?;
     Some(AgentSession {
-        runtime: runtime::RuntimeId::Acpx,
         record_id,
         name: string_field(value, &["name", "sessionName"]).unwrap_or_default(),
         cwd: string_field(value, &["cwd", "absoluteCwd"]).unwrap_or_default(),
@@ -1052,18 +1026,15 @@ pub fn sessions(project: &str, agent: &str) -> Result<Vec<AgentSession>, String>
 
 pub fn sessions_with_closed(project: &str, agent: &str, include_closed: bool) -> Result<Vec<AgentSession>, String> {
     validate_token(agent, "agent")?;
-    let mut rows = paseo_records::list(project,agent,include_closed)?;
     let cwd = record_project(project, agent)?;
     let project = cwd.as_str();
     let dir = record_dir(agent)?;
     let configured = configured_agent_command(agent);
-    let legacy = if include_closed {
+    if include_closed {
         local_sessions_with_closed(&dir, project, agent, configured.as_deref(), true)
     } else {
         local_sessions(&dir, project, agent, configured.as_deref())
-    }?;
-    rows.extend(legacy);
-    Ok(rows)
+    }
 }
 
 pub(crate) fn local_sessions(
@@ -1094,11 +1065,6 @@ pub fn session_presence(project: &str, agent: &str, names: Vec<String>, enabled:
     if enabled && Path::new(project).is_dir() && validate_token(agent, "agent").is_ok() {
         if let (Ok(dir), Ok(cwd)) = (record_dir(agent), record_project(project, agent)) {
             check_records(&dir, &cwd, agent, configured_agent_command(agent).as_deref(), &mut results);
-        }
-    }
-    if let Ok(rows)=paseo_records::list(project,agent,true) {
-        for row in rows.into_iter().rev(){
-            if let Some(v)=results.get_mut(&row.name){ *v=if row.closed{SessionPresence::Closed}else{SessionPresence::Present}; }
         }
     }
     results
@@ -1196,7 +1162,6 @@ fn local_sessions_with_closed(
         let request_summary =
             read_session_summary(dir, &header.record_id).or(header.request_summary);
         sessions.push(AgentSession {
-            runtime: if path.with_extension("paseo").is_file(){runtime::RuntimeId::Paseo}else{runtime::RuntimeId::Acpx},
             record_id: header.record_id,
             name: header.name,
             cwd: header.cwd,
@@ -2003,19 +1968,21 @@ fn session_command(
     Ok(session)
 }
 
+pub fn simple_session(project: &str, agent: &str, name: &str, new: bool) -> Result<AgentSession, String> {
+    session_command(project, agent, if new { "new" } else { "ensure" }, name, &[])
+}
+
 pub fn ensure_session(
     app: &AppHandle,
     project: &str,
     agent: &str,
     name: &str,
 ) -> Result<AgentSession, String> {
-    if runtime::paseo(){return paseo_records::ensure(project,agent,name)}
     let mcp = mcp_args(app, project, agent, name)?;
     session_command(project, agent, "ensure", name, &mcp)
 }
 
 fn selected_record_path(project: &str, agent: &str, name: &str, record_id: &str) -> Result<PathBuf, String> {
-    if paseo_records::native(record_id){return paseo_records::path(project,agent,name,record_id)}
     let path = session_file(agent, record_id)?;
     let header = read_session_header(&path).ok_or("Could not read the saved chat.")?;
     if header.record_id != record_id || header.name != name
@@ -2027,8 +1994,6 @@ fn selected_record_path(project: &str, agent: &str, name: &str, record_id: &str)
 }
 
 pub fn reopen_session(project: &str, agent: &str, name: &str, record_id: &str) -> Result<(), String> {
-    if paseo_records::native(record_id){return paseo_records::update(project,agent,name,record_id,|s|s.closed=false)}
-    runtime::require_acpx()?;
     let path = selected_record_path(project, agent, name, record_id)?;
     let mut record = read_session_file(&path)?;
     if record["closed"].as_bool() == Some(true) {
@@ -2052,15 +2017,12 @@ pub fn new_session(
     agent: &str,
     name: &str,
 ) -> Result<AgentSession, String> {
-    if runtime::paseo(){return paseo_records::ensure(project,agent,name)}
     let mcp = mcp_args(app, project, agent, name)?;
     session_command(project, agent, "new", name, &mcp)
 }
 
 /// Close never starts an agent, so it skips the MCP config and its port probes.
 pub fn close_session(project: &str, agent: &str, name: &str) -> Result<(), String> {
-    if let Some(row)=paseo_records::find(project,agent,name)?{return paseo_records::update(project,agent,name,&row.record_id,|s|s.closed=true)}
-    runtime::require_acpx()?;
     validate_token(agent, "agent")?;
     validate_token(name, "session name")?;
     let mut args = base_args(project, true);
@@ -2131,7 +2093,6 @@ fn close_local_session_records(
 }
 
 pub fn delete_session(app: &AppHandle, project: &str, agent: &str, name: &str, record_id: &str) -> Result<(), String> {
-    if !paseo_records::native(record_id){runtime::require_acpx()?;}
     if running_lock().values().any(|turn| same_dir(&turn.project, project) && turn.agent == agent && turn.session == name) {
         return Err("Stop the running chat before deleting it.".into());
     }
@@ -2143,7 +2104,7 @@ pub fn delete_session(app: &AppHandle, project: &str, agent: &str, name: &str, r
 }
 
 fn remove_session_files(path: &Path) -> Result<(), String> {
-    for ext in ["ce-ade-summary", "ce-ade-title", "ce-ade-closed", "ce-ade-requests", "paseo"] {
+    for ext in ["ce-ade-summary", "ce-ade-title", "ce-ade-closed", "ce-ade-requests"] {
         if let Err(error) = fs::remove_file(path.with_extension(ext))
             && error.kind() != std::io::ErrorKind::NotFound {
             return Err(format!("Could not delete chat metadata: {error}"));
@@ -2174,15 +2135,7 @@ pub fn discard_empty_session(project: &str, agent: &str, name: &str) -> Result<b
     else {
         return Ok(false);
     };
-    if paseo_records::native(&session.record_id){
-        let path=paseo_records::path(project,agent,name,&session.record_id)?;
-        if path.with_extension("paseo").exists() || running_lock().values().any(|r|r.session==name && r.project==project){return Ok(false)}
-        remove_session_files(&path)?;
-        return Ok(true)
-    }
-    if runtime::paseo(){return Ok(false)}
     let path = session_file(agent, &session.record_id)?;
-    if path.with_extension("paseo").exists() { return Ok(false); }
     let record = read_session_file(&path)?;
     let Some(messages) = record.get("messages").and_then(Value::as_array) else {
         return Ok(false);
@@ -2393,9 +2346,6 @@ pub fn generate_chat_title(
     request: &str,
     outcome: Option<&str>,
 ) -> Result<String, String> {
-    if runtime::paseo() {
-        return clip_summary(request).ok_or_else(||"Enter a chat title.".into());
-    }
     let data = json!({
         "request": request.chars().take(1800).collect::<String>(),
         "outcome": outcome.map(|text| text.chars().take(1200).collect::<String>()),
@@ -2461,8 +2411,6 @@ pub fn set_request_summary(
     let Some(summary) = clip_summary(summary) else {
         return Ok(());
     };
-    if paseo_records::native(record_id){return paseo_records::update(project,agent,name,record_id,|s|s.request_summary=Some(summary))}
-    runtime::require_acpx()?;
     let path = session_file(agent, record_id)?;
     let value = read_session_file(&path)?;
     if !record_matches(&value, &record_project(project, agent)?, name) {
@@ -2589,9 +2537,7 @@ pub fn truncate_session(
 ) -> Result<(), String> {
     validate_token(agent, "agent")?;
     validate_token(name, "session name")?;
-    runtime::require_acpx()?;
     let path = session_file(agent, record_id)?;
-    if path.with_extension("paseo").exists() { return Err("Start a new chat to branch a Paseo conversation.".into()); }
     let mut value = read_session_file(&path)?;
     if !record_matches(&value, &record_project(project, agent)?, name) {
         return Err("That chat record does not match this project.".into());
@@ -2641,8 +2587,6 @@ pub fn rename_session(
     validate_token(agent, "agent")?;
     validate_token(name, "session name")?;
     let title = clean_title(title)?;
-    if paseo_records::native(record_id){return paseo_records::update(project,agent,name,record_id,|s|s.title=title)}
-    runtime::require_acpx()?;
     let path = session_file(agent, record_id)?;
     let value = read_session_file(&path)?;
     if !record_matches(&value, &record_project(project, agent)?, name) {
@@ -2660,30 +2604,15 @@ pub fn session_history(
 ) -> Result<Value, String> {
     validate_token(agent, "agent")?;
     validate_token(name, "session name")?;
-    let native = match record_id {
-        Some(id) => paseo_records::native(id).then(||id.to_owned()),
-        None => paseo_records::find(project,agent,name)?.map(|s|s.record_id),
-    };
-    if let Some(id)=native {
-        return match paseo_chat::binding(project,agent,name,&id)? {
-            Some(provider)=>paseo_chat::history(project,&provider,limit),
-            None=>Ok(json!({"entries":[]})),
-        }
-    }
     let record = match record_id {
         Some(id) => Some(read_display_record(&selected_record_path(project, agent, name, id)?)?),
         None => saved_record(project, agent, name),
     };
     if let Some(record) = record {
-        if agent == "codex" && let Some(id) = record_id.map(String::from).or_else(|| paseo_chat::record_id(&record))
-            && let Some(agent_id) = paseo_chat::binding(project, agent, name, &id)? {
-            return paseo_chat::history(project, &agent_id, limit);
-        }
         if record.get("messages").and_then(Value::as_array).is_some() {
             return Ok(transcript_from_record(&record, project, limit));
         }
     }
-    if runtime::paseo(){return Ok(json!({"entries":[]}))}
     let mut args = base_args(project, true);
     args.extend([
         agent.to_string(),
@@ -3382,7 +3311,6 @@ pub fn set_model(
     model: &str,
 ) -> Result<Value, String> {
     validate_token(model, "model")?;
-    if runtime::paseo(){return Err("Select the model for the next Paseo prompt.".into())}
     control(app, project, agent, session, &["set", "model", model])
 }
 
@@ -3392,9 +3320,12 @@ pub fn set_mode(
     agent: &str,
     session: &str,
     mode: &str,
+    simple: bool,
 ) -> Result<Value, String> {
     validate_token(mode, "mode")?;
-    if runtime::paseo(){return Err("This mode is unavailable with Paseo project permissions.".into())}
+    if simple {
+        return control_with_mcp(project, agent, session, &["set-mode", mode], || Ok(Vec::new()));
+    }
     control(app, project, agent, session, &["set-mode", mode])
 }
 
@@ -3407,13 +3338,6 @@ pub fn status(
 ) -> Result<AgentProcessStatus, String> {
     validate_token(agent, "agent")?;
     validate_token(session, "session name")?;
-    if runtime::paseo() {
-        let running=running_lock().values().any(|r|r.project==project && r.agent==agent && r.session==session && matches!(r.child,RunningChild::Paseo));
-        let state=if running {AgentProcessState::Running}
-            else if paseo_records::find(project,agent,session)?.is_some(){AgentProcessState::Idle}
-            else{AgentProcessState::NoSession};
-        return Ok(AgentProcessStatus{state,summary:None,exit_code:None,signal:None,uptime:None});
-    }
     let mut args = base_args(project, true);
     args.push(agent.to_string());
     args.push("status".into());
@@ -3517,7 +3441,7 @@ fn int_field(value: &Value, keys: &[&str]) -> Option<i32> {
 
 /// Sends a cooperative cancel and optionally force-stops a stalled local process.
 pub fn cancel(
-    app: &AppHandle,
+    _app: &AppHandle,
     project: &str,
     agent: &str,
     session: &str,
@@ -3525,15 +3449,6 @@ pub fn cancel(
     cooperative_only: bool,
 ) -> Result<(), String> {
     let pending = turn_id.map(|id| prompt_stop::request(id, project, agent, session)).transpose()?.unwrap_or(false);
-    {
-        let mut runs = running_lock();
-        if let Some((_, run)) = runs.iter_mut().find(|(id, r)| turn_id.is_none_or(|t| t == id.as_str())
-            && matches!(r.child, RunningChild::Paseo) && r.project == project && r.agent == agent && r.session == session) {
-            run.cancelled = true;
-            return Ok(());
-        }
-    }
-    if runtime::paseo(){return Ok(())}
     let target = turn_id.map(|id| cheap::cancel(id, project, agent, session)).transpose()?.flatten();
     let session = target.as_deref().unwrap_or(session);
     if freehand::is(agent) {
@@ -3565,7 +3480,6 @@ pub fn cancel(
                 std::thread::sleep(CANCEL_GRACE);
                 if running_lock().contains_key(&turn_id) {
                     match child {
-                        RunningChild::Paseo => {},
                         RunningChild::Process(child) => {
                             let mut child = child.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                             stop_tree(&mut child);
@@ -3578,7 +3492,8 @@ pub fn cancel(
             });
         }
     }
-    control(app, project, agent, session, &["cancel"]).map(|_| ())
+    // Cancellation only addresses the existing owner. Never provision servers to stop it.
+    control_with_mcp(project, agent, session, &["cancel"], || Ok(Vec::new())).map(|_| ())
 }
 
 pub fn status_for(code: Option<i32>, cancelled: bool) -> TurnStatus {
@@ -4822,6 +4737,9 @@ fn run_turn(
     record_id: Option<&str>,
     quiet: bool,
 ) -> Result<(Attempt, String), String> {
+    if request.work_mode.as_deref() == Some("simple") {
+        return run_turn_with_mcp(app, request, record_id, quiet, || Ok(Vec::new()));
+    }
     let _scope = crate::codemode::enter(app, request, quiet);
     run_turn_with_mcp(app, request, record_id, quiet, || {
         mcp_args(app, &request.project, &request.agent, &request.session)
@@ -4846,7 +4764,9 @@ fn run_turn_with_mcp(
         return Err("FreeHand cannot enforce restricted background or swarm permissions. Start a FreeHand chat instead.".into());
     }
     if !wsl {
-        apply_speed(app, request)?;
+        if request.work_mode.as_deref() != Some("simple") {
+            apply_speed(app, request)?;
+        }
         apply_thinking(request, &mcp)?;
     }
     let (permission, policy_file) = if wsl {
@@ -4859,7 +4779,7 @@ fn run_turn_with_mcp(
         permission_args(request)?
     };
     let _policy_file = policy_file.map(TurnFile);
-    if !quiet {
+    if !quiet && request.work_mode.as_deref() != Some("simple") {
         prepare_dev_servers(app, &request.project);
     }
     let mut args = prompt_args(request, record_id, &permission, &mcp()?);
@@ -4913,7 +4833,6 @@ fn run_turn_with_mcp(
     grant_cursor_login(&mut command, &args);
     command.envs(codex_env(&args)?);
     hide_window(&mut command);
-    runtime::require_acpx()?;
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -5453,7 +5372,6 @@ fn run_interactive_turn(
         for (key, value) in codex_env(&args)? {
             command.env(key, value);
         }
-        runtime::require_acpx()?;
         let child = Arc::new(Mutex::new(pair.slave.spawn_command(command)
             .map_err(|error| format!("Could not run acpx: {error}"))?));
         drop(pair.slave);
@@ -6166,7 +6084,11 @@ fn run_turn_with_session(
                 ),
             },
         );
-        let session = ensure_session(app, &request.project, &request.agent, &request.session)?;
+        let session = if request.work_mode.as_deref() == Some("simple") {
+            simple_session(&request.project, &request.agent, &request.session, false)?
+        } else {
+            ensure_session(app, &request.project, &request.agent, &request.session)?
+        };
         *record_id = Some(session.record_id);
         cheap::retry_session(app, request)?;
         let (retry, _) = run_turn(app, request, record_id.as_deref(), false)?;
@@ -6241,16 +6163,7 @@ fn prepare_prompt(app: &AppHandle, request: &mut PromptRequest) -> Result<Vec<St
     Ok(rules)
 }
 
-pub fn prompt(app: &AppHandle, request: PromptRequest) -> Result<TurnResult, String> {
-    let mut request = request;
-    if runtime::paseo() != (request.runtime == runtime::RuntimeId::Paseo) {
-        return Err("Agent runtime changed. Refresh this chat before sending.".into());
-    }
-    paseo_chat::route(&mut request)?;
-    runtime::dispatch(&request)(app, request)
-}
-
-fn prompt_acpx(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult, String> {
+pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult, String> {
     let rules = prepare_prompt(app, &mut request)?;
     let _ = crate::windows::emit_turn(app, &request.turn_id, "agent-event", AgentEvent {
         turn_id: &request.turn_id,
@@ -6299,7 +6212,6 @@ fn prompt_acpx(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult
             },
         );
         let follow_up = PromptRequest {
-            runtime: request.runtime,
             turn_id: request.turn_id.clone(),
             project: request.project.clone(),
             agent: request.agent.clone(),
@@ -6371,7 +6283,6 @@ pub fn ask(
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
     let request = PromptRequest {
-        runtime: runtime::RuntimeId::Acpx,
         turn_id: format!("git-{nanos}"),
         project: project.to_string(),
         agent: agent.to_string(),
@@ -6450,7 +6361,6 @@ pub fn stop_matching(project: Option<&str>) {
         crate::plugins::lifecycle::cancel(&id);
         crate::tasks::cancel_approvals_for_turn(&id);
         match child {
-            RunningChild::Paseo => {},
             RunningChild::Process(child) => {
                 let mut child = child.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 stop_tree(&mut child);
@@ -6674,59 +6584,6 @@ fn grok_entry_is_generic(entry: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(windows)]
-    #[test]
-    fn paseo_host_requires_registered_turn_and_current_policy() {
-        paseo_host_fixture(false);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore = "starts the installed Paseo daemon and a local Codex scripted Responses fixture"]
-    fn paseo_daemon_restricted_file_fixture() {
-        paseo_host_fixture(true);
-    }
-
-    #[cfg(windows)]
-    fn paseo_host_fixture(daemon: bool) {
-        use super::{paseo_host::Scope, prompt_stop};
-        use crate::app_settings::Project;
-        let base = std::env::current_dir().unwrap().join("target")
-            .join(format!("paseo-{}",uuid::Uuid::new_v4()));
-        let projects = ["main","included"].map(|name| {
-            let path = base.join(name);
-            std::fs::create_dir_all(&path).unwrap();
-            std::fs::write(path.join("example.txt"),"initial").unwrap();
-            Project {id:name.into(),local_path:true,path:path.display().to_string(),..Default::default()}
-        });
-        let req: super::PromptRequest = serde_json::from_value(serde_json::json!({
-            "agent":"codex","session":"test","turnId":uuid::Uuid::new_v4().to_string(),
-            "runtime":"paseo","permissionMode":"edit-project-ask","prompt":"fixture",
-            "project":projects[0].path,
-            "additionalProjects":[{"id":"included","path":projects[1].path,"access":"read"}]
-        })).unwrap();
-        let scope = Scope::for_test(&req,"edit-project-ask",&projects).unwrap();
-        assert!(scope.select(0,"example.txt",false).is_err());
-        let end = prompt_stop::Guard::register(&req).unwrap().run(|| {
-            assert!(scope.select(0,"auth.json",true).is_err());
-            assert!(scope.select(1,"new.txt",true).is_err());
-            let read = scope.select(1,"example.txt",false)?;
-            assert_eq!(read.text(),Some("initial"));
-            super::paseo_turn::simulate(Scope::for_test(&req,"edit-project-ask",&projects)?, daemon);
-            assert!(read.propose("bad".into()).is_err());
-            let strict = Scope::for_test(&req,"read-project-strict",&projects)?;
-            assert!(strict.select(0,"new.txt",true).is_err());
-            let edit = || scope.select(0,"example.txt",false)?.propose("approved".into());
-            assert!(edit()?.decide(&req.clone(),true).is_err());
-            edit()?.decide(&req,true)?;
-            let stale = edit()?;
-            super::paseo_host::invalidate();
-            assert!(stale.decide(&req,true).is_err());
-            Err("fixture finished".to_owned())
-        });
-        assert_eq!(end.err().as_deref(),Some("fixture finished"));
-        assert_eq!(std::fs::read_to_string(base.join("main/example.txt")).unwrap(),"approved");
-    }
     #[test]
     fn history_recovers_a_request_clipped_inside_multi_project_security() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target")
@@ -6903,7 +6760,6 @@ mod tests {
 
     fn request() -> PromptRequest {
         PromptRequest {
-            runtime: super::runtime::RuntimeId::Acpx,
             turn_id: "t1".into(),
             project: "/repo".into(),
             agent: "codex".into(),

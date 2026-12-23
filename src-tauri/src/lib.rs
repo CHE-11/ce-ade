@@ -339,12 +339,9 @@ async fn list_agent_models(refresh: bool) -> Result<Vec<agent_models::AgentModel
 
 #[tauri::command]
 async fn agent_advertised_models(
-    project: Option<String>,
     app: tauri::AppHandle,
 ) -> Result<Vec<agents::SessionModelCatalog>, String> {
-    blocking(move || if agents::runtime::paseo() {
-        agents::paseo::managed::models(&app,project.as_deref(),false)
-    } else {load_advertised_models(&app)}).await
+    blocking(move || load_advertised_models(&app)).await
 }
 
 fn load_advertised_models(app: &tauri::AppHandle) -> Result<Vec<agents::SessionModelCatalog>, String> {
@@ -364,11 +361,8 @@ fn load_advertised_models(app: &tauri::AppHandle) -> Result<Vec<agents::SessionM
 }
 
 #[tauri::command]
-async fn probe_agent_models(app: tauri::AppHandle, project: Option<String>, agent: String) -> Result<agents::SessionModelCatalog, String> {
-    tauri::async_runtime::spawn_blocking(move || if agents::runtime::paseo() {
-        if agent!="codex"{return Err("Provider unavailable with Paseo project permissions.".into())}
-        agents::paseo::managed::models(&app,project.as_deref(),true)?.pop().ok_or("Open a project to refresh Paseo models.".into())
-    }else{agents::probe_agent_models(&agent)})
+async fn probe_agent_models(agent: String) -> Result<agents::SessionModelCatalog, String> {
+    tauri::async_runtime::spawn_blocking(move || agents::probe_agent_models(&agent))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -1582,7 +1576,6 @@ async fn lsp_stop(id: u64) -> Result<(), String> {
 async fn stop_project_runtime(project: String) -> Result<(), String> {
     blocking(move || {
         agents::stop_matching(Some(&project));
-        agents::paseo::managed::release_project(&project);
         tasks::stop_matching(Some(&project));
         validation::cancel_matching(Some(&project));
         lsp::stop_project(&project);
@@ -1861,46 +1854,18 @@ async fn freehand_setup(target: Option<agents::freehand::Target>, disconnect: Op
 }
 
 #[tauri::command]
-async fn paseo_daemon(app: tauri::AppHandle, project: Option<String>, action: agents::paseo::managed::Action) -> Result<agents::paseo::managed::Status, String> {
-    blocking(move || if agents::runtime::paseo(){
-        agents::paseo::managed::project_control(&app,project.as_deref(),action)
-    }else{agents::paseo::managed::control(&app, action)}).await
-}
-
-#[tauri::command]
-async fn paseo_diagnostics(app: tauri::AppHandle) -> Result<agents::paseo::Report, String> {
-    blocking(move || agents::paseo::diagnose(&app)).await
-}
-
-#[tauri::command]
-async fn paseo_installation() -> Result<agents::runtime::Installation, String> {
-    blocking(|| Ok(agents::runtime::installation())).await
-}
-
-async fn agent_operation<T: Send + 'static>(
-    runtime: Option<agents::runtime::RuntimeId>,
-    work: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    blocking(move || {
-        agents::runtime::validate(runtime)?;
-        work()
-    }).await
-}
-
-#[tauri::command]
-async fn agent_runtime_status(runtime: Option<crate::agents::runtime::RuntimeId>) -> Result<agents::AgentRuntimeStatus, String> {
-    agent_operation(runtime, || Ok(agents::runtime_status())).await
+async fn agent_runtime_status() -> Result<agents::AgentRuntimeStatus, String> {
+    blocking(|| Ok(agents::runtime_status())).await
 }
 
 #[tauri::command]
 async fn agent_session_presence(
-    runtime: Option<crate::agents::runtime::RuntimeId>,
     app: tauri::AppHandle,
     project: String,
     agent: String,
     names: Vec<String>,
 ) -> Result<std::collections::HashMap<String, agents::SessionPresence>, String> {
-    agent_operation(runtime, move || {
+    blocking(move || {
         let enabled = app_settings::app_settings(&app)
             .is_ok_and(|settings| app_settings::agent_enabled(&settings.agents, &agent));
         Ok(agents::session_presence(&project, &agent, names, enabled))
@@ -1910,13 +1875,12 @@ async fn agent_session_presence(
 
 #[tauri::command]
 async fn agent_sessions(
-    runtime: Option<crate::agents::runtime::RuntimeId>,
     app: tauri::AppHandle,
     project: String,
     agent: String,
     include_closed: Option<bool>,
 ) -> Result<Vec<agents::AgentSession>, String> {
-    agent_operation(runtime, move || {
+    blocking(move || {
         // A settings read failure still lists, so a broken file does not hide chats.
         if let Ok(settings) = app_settings::app_settings(&app) {
             if !app_settings::agent_enabled(&settings.agents, &agent) {
@@ -1934,54 +1898,59 @@ async fn agent_sessions(
 
 #[tauri::command]
 async fn agent_session_ensure(
-    runtime: Option<crate::agents::runtime::RuntimeId>,
     app: tauri::AppHandle,
     project: String,
     agent: String,
     name: String,
+    simple: Option<bool>,
 ) -> Result<agents::AgentSession, String> {
-    agent_operation(runtime, move || agents::ensure_session(&app, &project, &agent, &name)).await
+    if simple.unwrap_or_default() {
+        return blocking(move || agents::simple_session(&project, &agent, &name, false)).await;
+    }
+    blocking(move || agents::ensure_session(&app, &project, &agent, &name)).await
 }
 
 #[tauri::command]
-async fn agent_session_reopen(runtime: Option<crate::agents::runtime::RuntimeId>, project: String, agent: String, name: String, record_id: String) -> Result<(), String> {
-    agent_operation(runtime, move || agents::reopen_session(&project, &agent, &name, &record_id)).await
+async fn agent_session_reopen(project: String, agent: String, name: String, record_id: String) -> Result<(), String> {
+    blocking(move || agents::reopen_session(&project, &agent, &name, &record_id)).await
 }
 
 #[tauri::command]
 async fn agent_session_new(
-    runtime: Option<crate::agents::runtime::RuntimeId>,
     window: tauri::Webview,
     app: tauri::AppHandle,
     project: String,
     agent: String,
     name: String,
+    simple: Option<bool>,
 ) -> Result<agents::AgentSession, String> {
     let _write = windows::agent(&window, &project, &agent, &name)?;
-    agent_operation(runtime, move || agents::new_session(&app, &project, &agent, &name)).await
+    if simple.unwrap_or_default() {
+        return blocking(move || agents::simple_session(&project, &agent, &name, true)).await;
+    }
+    blocking(move || agents::new_session(&app, &project, &agent, &name)).await
 }
 
 #[tauri::command]
-async fn agent_session_close(runtime: Option<crate::agents::runtime::RuntimeId>, window: tauri::Webview, project: String, agent: String, name: String) -> Result<(), String> {
+async fn agent_session_close(window: tauri::Webview, project: String, agent: String, name: String) -> Result<(), String> {
     let _write = windows::agent(&window, &project, &agent, &name)?;
-    agent_operation(runtime, move || agents::close_session(&project, &agent, &name)).await
+    blocking(move || agents::close_session(&project, &agent, &name)).await
 }
 
 #[tauri::command]
-async fn agent_session_delete(runtime: Option<crate::agents::runtime::RuntimeId>, app: tauri::AppHandle, window: tauri::Webview, project: String, agent: String, name: String, record_id: String) -> Result<(), String> {
+async fn agent_session_delete(app: tauri::AppHandle, window: tauri::Webview, project: String, agent: String, name: String, record_id: String) -> Result<(), String> {
     let _write = windows::agent(&window, &project, &agent, &name)?;
-    agent_operation(runtime, move || agents::delete_session(&app, &project, &agent, &name, &record_id)).await
+    blocking(move || agents::delete_session(&app, &project, &agent, &name, &record_id)).await
 }
 
 #[tauri::command]
-async fn agent_session_discard_empty(runtime: Option<crate::agents::runtime::RuntimeId>, window: tauri::Webview, project: String, agent: String, name: String) -> Result<bool, String> {
+async fn agent_session_discard_empty(window: tauri::Webview, project: String, agent: String, name: String) -> Result<bool, String> {
     let _write = windows::agent(&window, &project, &agent, &name)?;
-    agent_operation(runtime, move || agents::discard_empty_session(&project, &agent, &name)).await
+    blocking(move || agents::discard_empty_session(&project, &agent, &name)).await
 }
 
 #[tauri::command]
 async fn agent_session_rename(
-    runtime: Option<crate::agents::runtime::RuntimeId>,
     window: tauri::Webview,
     project: String,
     agent: String,
@@ -1990,49 +1959,45 @@ async fn agent_session_rename(
     title: String,
 ) -> Result<(), String> {
     let _write = windows::agent(&window, &project, &agent, &name)?;
-    agent_operation(runtime, move || agents::rename_session(&project, &agent, &name, &record_id, &title)).await
+    blocking(move || agents::rename_session(&project, &agent, &name, &record_id, &title)).await
 }
 
 #[tauri::command]
 async fn generate_chat_title(
-    runtime: Option<crate::agents::runtime::RuntimeId>,
     project: String,
     agent: String,
     model: Option<String>,
     request: String,
     outcome: Option<String>,
 ) -> Result<String, String> {
-    agent_operation(runtime, move || agents::generate_chat_title(&project, &agent, model, &request, outcome.as_deref())).await
+    blocking(move || agents::generate_chat_title(&project, &agent, model, &request, outcome.as_deref())).await
 }
 
 #[tauri::command]
 async fn agent_session_summary(
-    runtime: Option<crate::agents::runtime::RuntimeId>,
     project: String,
     agent: String,
     name: String,
     record_id: String,
     summary: String,
 ) -> Result<(), String> {
-    agent_operation(runtime, move || agents::set_request_summary(&project, &agent, &name, &record_id, &summary))
+    blocking(move || agents::set_request_summary(&project, &agent, &name, &record_id, &summary))
         .await
 }
 
 #[tauri::command]
 async fn agent_session_history(
-    runtime: Option<crate::agents::runtime::RuntimeId>,
     project: String,
     agent: String,
     name: String,
     limit: u32,
     record_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    agent_operation(runtime, move || agents::session_history(&project, &agent, &name, limit, record_id.as_deref())).await
+    blocking(move || agents::session_history(&project, &agent, &name, limit, record_id.as_deref())).await
 }
 
 #[tauri::command]
 async fn agent_session_truncate(
-    runtime: Option<crate::agents::runtime::RuntimeId>,
     window: tauri::Webview,
     project: String,
     agent: String,
@@ -2044,7 +2009,7 @@ async fn agent_session_truncate(
     drop_last_reply: bool,
 ) -> Result<(), String> {
     let _write = windows::agent(&window, &project, &agent, &name)?;
-    agent_operation(runtime, move || {
+    blocking(move || {
         agents::truncate_session(
             &project,
             &agent,
@@ -2224,7 +2189,6 @@ async fn agent_prompt(
 
 #[tauri::command]
 async fn agent_cancel(
-    runtime: Option<crate::agents::runtime::RuntimeId>,
     window: tauri::Webview,
     app: tauri::AppHandle,
     project: String,
@@ -2234,7 +2198,6 @@ async fn agent_cancel(
     cooperative_only: Option<bool>,
     preparation_only: Option<bool>,
 ) -> Result<(), String> {
-    let _ = runtime;
     let _write = windows::agent(&window, &project, &agent, &session)?;
     if preparation_only.unwrap_or_default() {
         if let Some(id) = turn_id {
@@ -2248,35 +2211,19 @@ async fn agent_cancel(
 }
 
 #[tauri::command]
-fn agent_question_respond(runtime: Option<crate::agents::runtime::RuntimeId>, window: tauri::Webview, request_id: String, answers: Vec<agent_questions::QuestionAnswer>, cancelled: bool, note: Option<String>) -> Result<(), String> {
-    let _ = runtime;
+fn agent_question_respond(window: tauri::Webview, request_id: String, answers: Vec<agent_questions::QuestionAnswer>, cancelled: bool, note: Option<String>) -> Result<(), String> {
     agent_questions::verify_owner(window.label(), &request_id)?;
     agent_questions::agent_question_respond(request_id, answers, cancelled, note)
 }
 
 #[tauri::command]
-fn agent_permission_respond(runtime: Option<crate::agents::runtime::RuntimeId>, window: tauri::Webview, turn_id: Option<String>, request_id: String, allow: bool, decision: Option<String>) -> Result<(), String> {
-    if request_id.starts_with("paseo-chat-") {
-        let turn = turn_id.as_deref().ok_or("Missing Paseo turn.")?;
-        windows::verify_turn(window.label(), turn)?;
-        return agents::paseo_chat::answer(turn, &request_id, allow, decision.as_deref());
-    }
-    #[cfg(windows)]
-    if runtime == Some(agents::runtime::RuntimeId::Paseo) {
-        let turn = turn_id.as_deref().ok_or("Missing Paseo turn.")?;
-        if windows::turn_window(turn)? != window.label() {
-            return Err("Respond in the window running this turn.".into());
-        }
-        return agents::paseo_turn::respond(turn, &request_id, allow, decision.as_deref());
-    }
-    let _ = runtime;
+fn agent_permission_respond(window: tauri::Webview, turn_id: Option<String>, request_id: String, allow: bool, decision: Option<String>) -> Result<(), String> {
     if let Some(id) = &turn_id { windows::verify_turn(window.label(), id)?; }
     agents::respond_permission(turn_id.as_deref(), &request_id, allow, decision)
 }
 
 #[tauri::command]
 async fn agent_set_model(
-    runtime: Option<crate::agents::runtime::RuntimeId>,
     window: tauri::Webview,
     app: tauri::AppHandle,
     project: String,
@@ -2285,32 +2232,31 @@ async fn agent_set_model(
     model: String,
 ) -> Result<serde_json::Value, String> {
     let _write = windows::agent(&window, &project, &agent, &session)?;
-    agent_operation(runtime, move || agents::set_model(&app, &project, &agent, &session, &model)).await
+    blocking(move || agents::set_model(&app, &project, &agent, &session, &model)).await
 }
 
 #[tauri::command]
 async fn agent_set_mode(
-    runtime: Option<crate::agents::runtime::RuntimeId>,
     window: tauri::Webview,
     app: tauri::AppHandle,
     project: String,
     agent: String,
     session: String,
     mode: String,
+    simple: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     let _write = windows::agent(&window, &project, &agent, &session)?;
-    agent_operation(runtime, move || agents::set_mode(&app, &project, &agent, &session, &mode)).await
+    blocking(move || agents::set_mode(&app, &project, &agent, &session, &mode, simple.unwrap_or_default())).await
 }
 
 #[tauri::command]
 async fn agent_status(
-    runtime: Option<crate::agents::runtime::RuntimeId>,
     app: tauri::AppHandle,
     project: String,
     agent: String,
     session: String,
 ) -> Result<agents::AgentProcessStatus, String> {
-    agent_operation(runtime, move || agents::status(&app, &project, &agent, &session)).await
+    blocking(move || agents::status(&app, &project, &agent, &session)).await
 }
 
 #[tauri::command]
@@ -2529,6 +2475,15 @@ pub fn run() {
         }
     }
 
+    let main_mode = cli::accept_current("main");
+    // Build a visible-requested Dumb launch ourselves so it can paint before showing.
+    // Leave intentionally hidden debug launches under the normal Tauri configuration.
+    let deferred_main = context.config_mut().app.windows.iter_mut()
+        .find(|window| window.label == "main" && window.visible && main_mode == Some(cli::Mode::Dumb))
+        .map(|window| {
+            window.create = false;
+            window.clone()
+        });
     let mut builder = tauri::Builder::default();
     // Registered first so a second launch exits before the other plugins start.
     // Its folder arguments are delivered to this window.
@@ -2569,8 +2524,15 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
-        .setup(|app| {
-            cli::accept_current("main");
+        .setup(move |app| {
+            app.manage(windows::MainMode(main_mode));
+            if let Some(config) = deferred_main {
+                tauri::WebviewWindowBuilder::from_config(app, &config)?
+                    .visible(false)
+                    .focused(false)
+                    .initialization_script("window.__ceDumbMain = true;")
+                    .build()?;
+            }
             let _ = app_settings::with_settings_lock(|| app_storage::migrate(app.handle(),"",""));
             settings_backup::start(app.handle().clone());
             browser::install(app.handle());
@@ -2844,9 +2806,6 @@ pub fn run() {
             validation_cancel,
             freehand_setup,
             agent_runtime_status,
-            paseo_installation,
-            paseo_daemon,
-            paseo_diagnostics,
             open_acpx_config,
             agent_sessions,
             agent_session_presence,
@@ -2915,7 +2874,6 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
-                agents::paseo::managed::shutdown();
                 browser::shutdown();
                 agent_questions::shutdown();
                 agents::stop_all();

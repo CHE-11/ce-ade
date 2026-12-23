@@ -4,7 +4,6 @@ import sqlServers from "../../../../types/sql-servers.json";
 import { Check, Copy, Plus, RotateCw, Trash2 } from "lucide-react";
 import type { LanguageServerConfig, LspDetection } from "../../../../types/git";
 import { cn } from "@/lib/cn";
-import { restartServers } from "@/lib/lsp/manager";
 import { useEditor } from "@/lib/stores/editor";
 import { lspKey, useLsp, type LspState } from "@/lib/stores/lsp";
 import { DEFAULT_LANGUAGE_SERVERS } from "@/lib/stores/settings";
@@ -420,7 +419,7 @@ export function LanguageServersSection({ busy, enabled, servers, onEnabledChange
                     type="button"
                     disabled={busy || !enabled || !server.enabled}
                     title="Restart for this project"
-                    onClick={() => void restartServers(project, server.id)}
+                    onClick={() => void import("@/lib/lsp/manager").then(({ restartServers }) => restartServers(project, server.id))}
                     className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-40"
                   >
                     <RotateCw id={`${rowId}-restart-icon`} className="size-3.5" />

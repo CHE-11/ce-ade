@@ -183,7 +183,9 @@ function useBootstrap() {
   return { ready, error };
 }
 
-export function WorkbenchPage() {
+export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeof takeCliOpen>> }) {
+  const pendingLaunches = useRef(launches);
+  const openingDumb = useRef(false);
   const boot = useBootstrap();
   const active = useActiveProject();
   const projects = useProjects((state) => state.projects);
@@ -366,8 +368,10 @@ export function WorkbenchPage() {
     const apply = () => {
       applying = applying.then(async () => {
         if (cancel) return;
-        const requests = await takeCliOpen();
+        const incoming = await takeCliOpen();
+        pendingLaunches.current.push(...incoming);
         if (cancel) return;
+        const requests = pendingLaunches.current.splice(0);
         if (!restored) {
           restored = true;
           const previousFile = restoreFiles();
@@ -375,6 +379,10 @@ export function WorkbenchPage() {
         }
         for (const { folders, files, errors, forwarded, mode } of requests) {
           if (cancel) return;
+          if (mode === "dumb") {
+            await newWindow("dumb", { folders, files, errors, mode, forwarded: false });
+            continue;
+          }
           if (errors.length) workspaceRef.current.reportError(errors.join(" "));
           if (folders.length && mode !== "chat") {
             modeRef.current = "agent";
@@ -1111,6 +1119,13 @@ export function WorkbenchPage() {
         onNewWindow={openWindow.run}
         mode={mode}
         onModeChange={(next) => {
+          if (next === "dumb") {
+            if (openingDumb.current) return;
+            openingDumb.current = true;
+            void newWindow("dumb").catch(error => workspace.reportError(messageOf(error)))
+              .finally(() => { openingDumb.current = false; });
+            return;
+          }
           if (next === "chat") setChatStarted(true);
           modeRef.current = next;
           setMode(next);

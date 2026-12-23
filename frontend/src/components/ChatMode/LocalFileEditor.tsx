@@ -29,7 +29,7 @@ const stopModels = useFiles.subscribe((state, old) => {
 });
 import.meta.hot?.dispose(stopModels);
 
-function TextEditor({ path }: {path: string}) {
+function TextEditor({ path, temporary }: {path: string; temporary: boolean}) {
   const host = useRef<HTMLDivElement>(null);
   const instance = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   useLayoutEffect(() => {
@@ -60,7 +60,7 @@ function TextEditor({ path }: {path: string}) {
       editor.dispose();
     };
   }, [path]);
-  useChatEditorAppearance(instance, path);
+  useChatEditorAppearance(instance, path, temporary);
   return <div id="single-text" ref={host} className="min-h-0 flex-1" />;
 }
 
@@ -101,7 +101,7 @@ export function FileDiff({ before, after, id = "single-diff" }: { before: string
   return <div id={id} className="min-h-0 flex-1" ref={host}/>;
 }
 
-export function LocalFileEditor({ path, close, run, agentMode = false }: { path: string; agentMode?: boolean; close: () => void; run?: () => void }) {
+export function LocalFileEditor({ path, close, run, agentMode = false, temporary = false }: { path: string; temporary?: boolean; agentMode?: boolean; close: () => void; run?: () => void }) {
   const doc = useFiles(s => s.docs.get(path));
   const { useAiChat } = useChatSession();
   const conversation = useAiChat(s => s.conversation?.id);
@@ -114,7 +114,7 @@ export function LocalFileEditor({ path, close, run, agentMode = false }: { path:
   }, [path]);
   if (!doc) return null;
   const dirty = dirtyFile(doc);
-  const proposal = !agentMode && doc.proposal && doc.proposal.conversation === conversation && doc.proposal.snapshot === doc.draft && !doc.error ? doc.proposal : null;
+  const proposal = !temporary && !agentMode && doc.proposal && doc.proposal.conversation === conversation && doc.proposal.snapshot === doc.draft && !doc.error ? doc.proposal : null;
   const reviewing = proposal && review === proposal.text;
   const apply = () => {
     const model = monaco.editor.getModel(fileUri(path));
@@ -130,9 +130,9 @@ export function LocalFileEditor({ path, close, run, agentMode = false }: { path:
       <div id="single-actions" className="flex items-center gap-2 border-b border-zinc-800 px-3 py-1">
         <FileIcon id="single-icon" path={path}/>
         <span id="single-name" className="flex-1 truncate">{dirty ? "● " : ""}{fileName(path)}</span>
-        <button id="single-run" type="button" title="Run file" aria-label="Run file" disabled={!run} onClick={run} className={action}>
+        {!temporary && <button id="single-run" type="button" title="Run file" aria-label="Run file" disabled={!run} onClick={run} className={action}>
           <Play id="single-run-icon" size={15} />
-        </button>
+        </button>}
         <button id="single-reload" className={action} onClick={() => void refreshFile(path,true)}>Reload</button>
         <button id="single-save" disabled={!dirty || doc.saving} className={action} onClick={() => void saveFile(path)}>Save</button>
         <button id="single-close-file" aria-label="Close file" disabled={doc.saving} onClick={close} className={action}><X id="single-close-file-icon" size={14} /></button>
@@ -147,7 +147,7 @@ export function LocalFileEditor({ path, close, run, agentMode = false }: { path:
       </div>}
       {reviewing && <FileDiff before={doc.draft} after={proposal.text}/>}
       {media ? <Media key={path} path={path} mtime={doc.file.mtimeMs}/> : doc.file.binary || doc.file.tooLarge ?
-        <p id="single-unsupported" className="p-4">This binary or oversized file cannot be edited or sent as text.</p> : !reviewing && <TextEditor key={path} path={path}/>}
+        <p id="single-unsupported" className="p-4">This binary or oversized file cannot be edited or sent as text.</p> : !reviewing && <TextEditor key={path} path={path} temporary={temporary}/>}
     </section>
   );
 }

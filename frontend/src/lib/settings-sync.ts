@@ -1,6 +1,6 @@
 import type { AgentSettings } from "../../../types/git";
 
-const keys = ["runtime", "defaultAgent", "models", "thinking", "modelFast", "modelThinking", "hiddenModels", "enabledAgents", "agentOrder"] as const;
+const keys = ["defaultAgent", "models", "thinking", "modelFast", "modelThinking", "hiddenModels", "enabledAgents", "agentOrder"] as const;
 type Preferences = Pick<AgentSettings, typeof keys[number]>;
 
 export function equalSettings(a: unknown, b: unknown) {
@@ -29,9 +29,7 @@ function rebase(base: unknown, local: unknown, remote: unknown): unknown {
 export function withPreferences<T extends Preferences>(local: T, remote: Preferences, base: Preferences = local): T {
   const next = { ...local };
   for (const key of keys) {
-    const value = rebase(base[key], local[key], remote[key]);
-    if (key === "runtime" && value === undefined) delete next.runtime;
-    else Object.assign(next, { [key]: value });
+    Object.assign(next, { [key]: rebase(base[key], local[key], remote[key]) });
   }
   return equalSettings(local, next) ? local : next;
 }

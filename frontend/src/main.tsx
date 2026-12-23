@@ -1,9 +1,8 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { BrowserWindow, installBrowserWindows } from "./components/Editor/BrowserWindow";
 import { resourceSnapshot } from "./lib/performance/resource-tracker";
 import { installProfiler, profiling, sample } from "./lib/performance/profiler";
 import { invoke } from "./lib/performance/ipc";
-import { Profiler, StrictMode } from "react";
+import { Profiler, StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { installAgentAlertAudio } from "./lib/agent-alerts";
 import { applyAppearance, readAppearance } from "./lib/appearance";
@@ -16,8 +15,7 @@ import { applySearchMetrics, readSearchMetrics } from "./lib/search-metrics";
 import { applyStatusBarMetrics, readStatusBarMetrics } from "./lib/status-bar-metrics";
 import { applyTerminalMetrics, readTerminalMetrics } from "./lib/terminal-metrics";
 import { applyZoom, readBaseFont, readZoom } from "./lib/zoom";
-import { SettingsWindow } from "./components/Settings/SettingsWindow";
-import { WorkbenchPage } from "./pages/Workbench.page";
+import { takeCliOpen } from "./lib/git-client";
 import "./index.css";
 
 installDisableInputSuggestions();
@@ -26,10 +24,8 @@ installProfiler(resourceSnapshot);
 const label = getCurrentWindow().label;
 const floating = label.startsWith("float-browser-");
 const settings = label.startsWith("settings-");
-if (!floating && !settings) {
-  installAgentAlertAudio();
-  installBrowserWindows();
-}
+const deferredDumb = label.startsWith("workspace-dumb-") || "__ceDumbMain" in window;
+const deferredWorkspace = label.startsWith("workspace-") || deferredDumb;
 
 if (import.meta.env.DEV) {
   installDevConsole();
@@ -59,12 +55,64 @@ if (!root) {
   throw new Error("Root element is missing");
 }
 
-createRoot(root).render(
-  settings ? <SettingsWindow /> : floating ? <BrowserWindow /> : <StrictMode>
+const app = createRoot(root);
+
+function RevealWindow() {
+  useEffect(() => {
+    const host = getCurrentWindow();
+    // Hidden webviews may suspend animation frames. Yield after the first themed commit.
+    const timer = window.setTimeout(() => {
+      void host.show().then(() => host.setFocus()).catch(error => console.warn("Could not reveal window", error));
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return null;
+}
+
+async function startWindow() {
+  // Each native window has its own JS runtime. Only load the requested surface.
+  if (settings) {
+    const { SettingsWindow } = await import("./components/Settings/SettingsWindow");
+    app.render(<SettingsWindow />);
+    return;
+  }
+  if (floating) {
+    const { BrowserWindow } = await import("./components/Editor/BrowserWindow");
+    app.render(<BrowserWindow />);
+    return;
+  }
+  // Decide before mounting any project, session or history restoration hooks.
+  const launches = await takeCliOpen();
+  if (deferredDumb || launches[0]?.mode === "dumb") {
+    // A cold launch owns the main label but must use the same in-memory state as secondary windows.
+    Object.assign(window, { __ceSecondary: true });
+    const { DumbPage } = await import("./pages/Dumb.page");
+    app.render(<StrictMode>
+      <DumbPage launches={launches} />
+      {deferredWorkspace && <RevealWindow />}
+    </StrictMode>);
+    return;
+  }
+  const [{ WorkbenchPage }, { installBrowserWindows }] = await Promise.all([
+    import("./pages/Workbench.page"),
+    import("./components/Editor/BrowserWindow"),
+  ]);
+  installAgentAlertAudio();
+  installBrowserWindows();
+  const workbench = <WorkbenchPage launches={launches} />;
+  app.render(<StrictMode>
     {profiling ? (
       <Profiler id="workbench" onRender={(_, phase, duration, __, start) => sample("react." + phase, start, duration)}>
-        <WorkbenchPage />
+        {workbench}
       </Profiler>
-    ) : <WorkbenchPage />}
-  </StrictMode>,
-);
+    ) : workbench}
+    {deferredWorkspace && <RevealWindow />}
+  </StrictMode>);
+}
+
+void startWindow().catch(error => {
+  app.render(<>
+    <p id="startup-error">{String(error)}</p>
+    {(settings || deferredWorkspace) && <RevealWindow />}
+  </>);
+});

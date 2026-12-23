@@ -1,5 +1,4 @@
 import { FastToggle } from "../FastToggle";
-import { PaseoSettings } from "./PaseoSettings";
 import { FreeHandSettings } from "./FreeHandSettings";
 import {
   AlertCircle,
@@ -54,7 +53,6 @@ import {
   type CustomAgentDraft,
 } from "./agent-settings-shared";
 import { AgentCombobox } from "./AgentCombobox";
-import { ModelDateLabel } from "./ModelDateLabel";
 import { ModelSortSelect } from "./ModelSortSelect";
 import { ModelGroupToggle } from "./ModelGroupToggle";
 import { ModelCombobox, ModelPrice } from "./ModelCombobox";
@@ -197,7 +195,8 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
 
   useEffect(() => () => stopProviderDrag.current?.(), []);
 
-  const builtins = value.runtime === "paseo" ? ["codex"] : runtime?.builtinAgents.length ? runtime.builtinAgents : BUILTIN_AGENTS;
+  const defaultAgent = value.defaultAgent;
+  const builtins = runtime?.builtinAgents.length ? runtime.builtinAgents : BUILTIN_AGENTS;
   const customNames = useMemo(
     () => value.customAgents.map((agent) => agent.name.trim().toLowerCase()).filter(Boolean),
     [value.customAgents],
@@ -214,23 +213,23 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
   useEffect(() => {
     ensureLoaded(listed, online);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [online, value.runtime]);
+  }, [online]);
 
   useEffect(() => {
-    if (value.defaultAgent && !auth[value.defaultAgent] && !authErrors[value.defaultAgent] && !authChecking.includes(value.defaultAgent)) {
-      checkAuth(value.defaultAgent);
+    if (defaultAgent && !auth[defaultAgent] && !authErrors[defaultAgent] && !authChecking.includes(defaultAgent)) {
+      checkAuth(defaultAgent);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [value.defaultAgent]);
+  }, [defaultAgent]);
 
   const agentOn = (name: string) => value.enabledAgents === null || value.enabledAgents.includes(name);
   const labelFor = (name: string) =>
     value.customAgents.find((custom) => custom.name.trim().toLowerCase() === name)?.label.trim() || builtinAgentLabel(name);
 
   const provider = ordered.includes(selectedProvider) ? selectedProvider : (ordered[0] ?? "");
-  const defaultOptions = !value.defaultAgent || value.defaultAgent === "openclaw" || listed.includes(value.defaultAgent)
+  const defaultOptions = !defaultAgent || defaultAgent === "openclaw" || listed.includes(defaultAgent)
     ? listed
-    : [value.defaultAgent, ...listed];
+    : [defaultAgent, ...listed];
 
   const stats = useMemo(() => {
     const enabledCount = ordered.filter((name) => agentOn(name)).length;
@@ -257,7 +256,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
     providerModels(agent, value.models[agent] ?? "", catalog[agent] ?? [], advertised, catalog);
 
   const activeData = useMemo(() => modelsForProvider(provider), [provider, advertised, catalog, value.models]);
-  const defaultAgentData = useMemo(() => modelsForProvider(value.defaultAgent), [value.defaultAgent, advertised, catalog, value.models]);
+  const defaultAgentData = useMemo(() => modelsForProvider(defaultAgent), [defaultAgent, advertised, catalog, value.models]);
   const providerHidden = useMemo(() => new Set(value.hiddenModels[provider] ?? []), [value.hiddenModels, provider]);
   const providerThinking = value.thinking?.[provider] ?? "";
   const providerThinkingLabel = THINKING_LEVELS.find((level) => level.id === providerThinking)?.label;
@@ -613,16 +612,15 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
           {/* Runtime and defaults */}
           <section id="agent-providers-overview" className="flex flex-col gap-2.5">
             <section id="agent-runtimes" aria-labelledby="agent-runtimes-heading" className="divide-y divide-zinc-800 rounded-lg border border-zinc-800 bg-zinc-950/60">
-              <h3 id="agent-runtimes-heading" className="px-3 py-2 text-sm font-medium text-zinc-100">Runtimes</h3>
+              <h3 id="agent-runtimes-heading" className="px-3 py-2 text-sm font-medium text-zinc-100">Agent runtime</h3>
               <section id="agent-providers-runtime" aria-labelledby="agent-providers-runtime-label" className="flex w-full items-center justify-between gap-3 px-3 py-3">
                 <div id="agent-providers-runtime-text" className="min-w-0 flex-1">
                   <h4 id="agent-providers-runtime-label" className="flex items-center gap-2 text-sm font-medium text-zinc-100">
-                    <input id="acpx-radio" type="radio" name="agent-runtime" value="acpx" aria-label="ACPX" checked={value.runtime !== "paseo"} onChange={() => onChange({ runtime: "acpx" })} className="size-3.5 shrink-0 accent-sky-500" />
                     <img id="acpx-icon" src="/acpx.svg" alt="" className="size-5 shrink-0" />
                     ACPX
                   </h4>
-                  <div id="agent-providers-runtime-status" className="mt-1 ml-5.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-                    {value.runtime === "paseo" ? <span className="text-xs text-zinc-400">Inactive</span> : runtime?.ready ? (
+                  <div id="agent-providers-runtime-status" className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+                    {runtime?.ready ? (
                       <p id="agent-providers-runtime-ready" className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-emerald-400">
                         <CircleCheck id="agent-providers-runtime-ready-icon" size={13} className="shrink-0" />
                         <span id="agent-providers-runtime-version">{runtime.acpxVersion ? `v${runtime.acpxVersion}` : "Ready"}</span>
@@ -633,13 +631,13 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                         <span id="agent-providers-runtime-missing-label">{runtime ? "Not ready" : "Checking..."}</span>
                       </p>
                     )}
-                    {value.runtime !== "paseo" && <span
+                    <span
                       id="agent-providers-runtime-path"
                       className="min-w-0 truncate font-mono text-[11px] text-zinc-500"
                       title={runtime?.acpxPath ?? runtime?.message ?? undefined}
                     >
                       {runtime?.acpxPath?.trim() || runtime?.message || "Path not found"}
-                    </span>}
+                    </span>
                   </div>
                 </div>
                 <Button
@@ -647,7 +645,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                   size="xs"
                   variant="ghost"
                   type="button"
-                  disabled={runtimeLoading || value.runtime === "paseo"}
+                  disabled={runtimeLoading}
                   title="Re-check acpx installation"
                   onClick={() => void useAgents.getState().refreshRuntime()}
                 >
@@ -655,7 +653,6 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                   Check
                 </Button>
               </section>
-              <PaseoSettings selected={value.runtime === "paseo"} select={() => onChange({ runtime: "paseo" })} copyCommand={copyCommand} copiedCmd={copiedCmd} />
             </section>
 
             <div id="agent-providers-default-row" className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
@@ -666,7 +663,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                 <div id="agent-providers-default-select-wrap" className="mt-1">
                   <AgentCombobox
                     id="agent-providers-default-select"
-                    value={value.defaultAgent}
+                    value={defaultAgent}
                     agents={defaultOptions}
                     labelFor={labelFor}
                     disabled={busy}
@@ -685,16 +682,16 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                     value={defaultAgentData.defaultModelId}
                     models={defaultAgentData.rows}
                     loading={modelsLoading}
-                    disabled={busy || !value.defaultAgent}
+                    disabled={busy || !defaultAgent}
                     allowCustom={false}
                     dense
                     emptyLabel="Let the agent decide"
-                    title={`${labelFor(value.defaultAgent)} default model`}
+                    title={`${labelFor(defaultAgent)} default model`}
                     className="min-w-0 w-full"
-                    onChange={(model) => onChange({ models: { ...value.models, [value.defaultAgent]: model } })}
+                    onChange={(model) => onChange({ models: { ...value.models, [defaultAgent]: model } })}
                   />
                 </div>
-                {value.defaultAgent === "codex" && defaultAgentData.accessible && defaultAgentData.defaultModelId && !defaultAgentData.quotes.some((model) => model.id === defaultAgentData.defaultModelId) ? (
+                {defaultAgent === "codex" && defaultAgentData.accessible && defaultAgentData.defaultModelId && !defaultAgentData.quotes.some((model) => model.id === defaultAgentData.defaultModelId) ? (
                   <p id="agent-providers-default-model-unavailable" className="mt-1 text-[11px] text-amber-300">Saved model is no longer offered by Codex. Choose a current model.</p>
                 ) : null}
               </div>
@@ -706,11 +703,11 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                 <div id="agent-providers-default-thinking-wrap" className="mt-1">
                   <ThinkingCombobox
                     id="agent-providers-default-thinking"
-                    label={`${labelFor(value.defaultAgent)} default thinking`}
-                    value={value.thinking?.[value.defaultAgent] ?? ""}
-                    disabled={busy || !value.defaultAgent}
+                    label={`${labelFor(defaultAgent)} default thinking`}
+                    value={value.thinking?.[defaultAgent] ?? ""}
+                    disabled={busy || !defaultAgent}
                     defaultLabel="Agent default"
-                    onChange={(level) => setAgentThinking(value.defaultAgent, level)}
+                    onChange={(level) => setAgentThinking(defaultAgent, level)}
                   />
                 </div>
               </div>
@@ -858,7 +855,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                   const fullIndex = ordered.indexOf(agent);
                   const selected = agent === provider;
                   const enabled = agentOn(agent);
-                  const isDefault = value.defaultAgent === agent;
+                  const isDefault = defaultAgent === agent;
                   const cli = clis[agent];
                   const data = modelsForProvider(agent);
                   const hidden = new Set(value.hiddenModels[agent] ?? []);
@@ -1039,7 +1036,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
                               <h3 className="truncate text-base font-medium text-zinc-100">{labelFor(provider)}</h3>
-                              {value.defaultAgent === provider ? (
+                              {defaultAgent === provider ? (
                                 <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-300">
                                   <Star size={11} className="fill-sky-400 text-sky-400" />
                                   Default agent
@@ -1059,7 +1056,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
-                          {value.defaultAgent !== provider ? (
+                          {defaultAgent !== provider ? (
                             <Button
                               id={`agent-providers-set-default-${provider}`}
                               size="xs"
@@ -1469,7 +1466,11 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                                     ) : null}
                                   </div>
                                   <p className="truncate font-mono text-[11px] text-zinc-500">{model.id}</p>
-                                  <ModelDateLabel id={rowId} model={model} />
+                                  {model.releaseDate && (
+                                    <p id={`${rowId}-dates`} className="mt-px text-[8px] leading-3 text-zinc-400">
+                                      {model.releaseDate}
+                                    </p>
+                                  )}
                                 </div>
                               </div>
 

@@ -353,16 +353,15 @@ export function AgentHistoryPanel({ project, active }: Props) {
   const customAgents = useSettings((state) => state.agents.customAgents);
   const enabledAgents = useSettings((state) => state.agents.enabledAgents);
   const agentOrder = useSettings((state) => state.agents.agentOrder);
-  const paseo = useSettings(state => state.agents.runtime === "paseo");
   const agentNames = useMemo(() => {
-    const names = new Set<string>(paseo ? BUILTIN_AGENTS : runtime?.builtinAgents.length ? runtime.builtinAgents : BUILTIN_AGENTS);
+    const names = new Set<string>(runtime?.builtinAgents.length ? runtime.builtinAgents : BUILTIN_AGENTS);
     for (const agent of customAgents) {
       if (agent.name.trim()) names.add(agent.name);
     }
     const enabled = selectableAgents([...names], enabledAgents, agentOrder);
-    return !paseo && runtime && !runtime.ready ? enabled.filter(name => name.startsWith("freehand-wsl-")) : enabled;
-  }, [paseo, runtime, customAgents, enabledAgents, agentOrder]);
-  const historyReady = paseo || runtime?.ready || agentNames.some(name => name.startsWith("freehand-wsl-"));
+    return runtime && !runtime.ready ? enabled.filter(name => name.startsWith("freehand-wsl-")) : enabled;
+  }, [runtime, customAgents, enabledAgents, agentOrder]);
+  const historyReady = runtime?.ready || agentNames.some(name => name.startsWith("freehand-wsl-"));
   const [agents, setAgents] = useState<AgentChats[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -649,7 +648,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
         project={project}
         agent={agentName}
         session={session}
-        provider={[provider, session.runtime === "paseo" ? "Paseo" : "ACPX"].filter(Boolean).join(" / ")}
+        provider={provider}
         running={Boolean(current.states[sessionKey(agentName, session.name)]?.running)}
         hasApproval={Boolean(project && approvals.includes(activityKey(project, agentName, session.name)))}
         hasQuestion={Boolean(project && questions.includes(activityKey(project, agentName, session.name)))}

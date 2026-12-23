@@ -1,7 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildLayout, layoutBlock, rowOffset, visibleRange } from "../transcript-layout.ts";
-import { copyForTextBatch, finalReplyIndex, savedFinalReply, groupTranscript, indexTranscript, transcriptWindow, transcriptOffset } from "../agent-transcript-rows.ts";
+import { startupWarning, copyForTextBatch, finalReplyIndex, savedFinalReply, groupTranscript, indexTranscript, transcriptWindow, transcriptOffset } from "../agent-transcript-rows.ts";
+
+test("failed MCP startup is a system warning between real tool calls", () => {
+  const tool = { kind: "tool", turnId: "turn", title: "Read", status: "completed", id: "read" };
+  const startup = { ...tool, id: "startup", title: "mcp__ce-ade__startup", status: "failed" };
+  const rows = groupTranscript([tool, startup, { ...tool, id: "edit" }]);
+  assert.deepEqual(rows.map(row => row.kind), ["activity", "item", "activity"]);
+  const saved = groupTranscript([
+    { kind: "user", id: "greeting", turnId: "history" },
+    { ...startup, turnId: "history" },
+    { kind: "message", id: "reply", text: "Hello", turnId: "history" },
+  ]);
+  assert.deepEqual(saved.map(row => row.kind), ["item", "item", "run"]);
+  assert.equal(saved[2].detailCount, 0);
+  assert.match(startupWarning(startup), /ce-ade/);
+  assert.equal(startupWarning({ ...startup, title: "mcp__ce-ade__workspace" }), null);
+  assert.equal(startupWarning({ ...startup, status: "completed" }), null);
+});
 
 test("completion waits for a reply after the last action from this turn", () => {
   const live = [

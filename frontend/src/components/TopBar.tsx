@@ -1,4 +1,4 @@
-import { AppWindow, Bot, Command, FolderSearch, MessageSquare, PanelBottom, PanelLeft, PanelRight, Search } from "lucide-react";
+import { AppWindow, Bot, Command, FilePenLine, FolderSearch, MessageSquare, PanelBottom, PanelLeft, PanelRight, Search } from "lucide-react";
 import { WindowControls } from "./WindowControls";
 import type { Project } from "../../../types/git";
 import { cn } from "../lib/cn";
@@ -12,6 +12,7 @@ import { DevModeChip } from "./DevModeChip";
 const modes = [
   { id: "agent", label: "Agent", Icon: Bot },
   { id: "chat", label: "Chat", Icon: MessageSquare },
+  { id: "dumb", label: "Dumb", Icon: FilePenLine },
 ] as const;
 
 export type WorkspaceMode = (typeof modes)[number]["id"];
@@ -20,11 +21,11 @@ type Props = {
   onNewWindow: () => void;
   mode: WorkspaceMode;
   onModeChange: (mode: WorkspaceMode) => void;
-  active: Project | null;
-  onQuickOpen: () => void;
-  onDeepSearch: () => void;
-  canDeepSearch: boolean;
-  onCommands: () => void;
+  active?: Project | null;
+  onQuickOpen?: () => void;
+  onDeepSearch?: () => void;
+  canDeepSearch?: boolean;
+  onCommands?: () => void;
 };
 
 const toggleClass = "flex size-7 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200";
@@ -60,14 +61,14 @@ export function TopBar({ onNewWindow, mode, onModeChange, active, onQuickOpen, o
               )}
             >
               <Icon id={`top-bar-mode-${id}-icon`} size={id === "chat" ? 14 : 16} aria-hidden="true" />
-              <span>{label}</span>
+              <span id={`top-bar-mode-${id}-label`}>{label}</span>
             </button>
           ))}
         </div>
 
         {/* {mode === "agent" && <AppMenuBar commands={commands} />} */}
 
-        <DevModeChip id="tab-strip-dev-mode" />
+        {mode !== "dumb" && <DevModeChip id="tab-strip-dev-mode" />}
       </div>
       <div id="top-bar-drag-left" data-tauri-drag-region className="h-full min-w-2 flex-1" />
       {mode === "agent" && <><div id="top-bar-center" className="flex shrink-0 items-center gap-1">

@@ -78,15 +78,6 @@ pub(super) fn request(id: &str, project: &str, agent: &str, session: &str) -> Re
     Ok(true)
 }
 
-#[cfg(windows)]
-pub(super) fn owns_live_turn(req: &PromptRequest) -> bool {
-    let worker = thread::current().id();
-    PENDING.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| {
-        p.worker == Some(worker) && !p.stopped && p.id == req.turn_id &&
-            p.project == req.project && p.agent == req.agent && p.session == req.session
-    })
-}
-
 pub(super) fn stopped() -> bool {
     let worker = thread::current().id();
     PENDING.lock().unwrap_or_else(|e| e.into_inner()).iter()

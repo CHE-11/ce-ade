@@ -14,7 +14,7 @@ test("older state and distinct same-name files restore safely", () => {
   assert.deepEqual(fileHistory({active:recent[1], recent:[...recent, recent[0]]}), {active:recent[1], recent});
   assert.equal(fileHistory({active:"missing", recent}).active, "");
 });
-import { buildErrorAgentContext, fileContext, formatAgentContext, insertMentionTokens, insertPathMentions, pathMentionToken, projectFolders, projectTabDrop, resolveAttachedPath } from "./agent-context.ts";
+import { buildErrorAgentContext, fileContext, formatAgentContext, insertMentionTokens, insertPathMentions, pathMentionToken, projectFolders, projectTabDrop, resolveAttachedPath, simpleAttachmentContext } from "./agent-context.ts";
 
 test("dropped skills work in empty drafts and preserve surrounding text", () => {
   const tokens = ["skill:react-2"];
@@ -28,6 +28,33 @@ test("drops in a draft preserve the suffix and leave the caret after the chips",
   assert.deepEqual(insertPathMentions("Read next", 4, tokens), { text: prefix + "next", caret: prefix.length });
   assert.deepEqual(insertPathMentions("Readnext", 4, tokens), { text: prefix + "next", caret: prefix.length });
   assert.equal(insertPathMentions("", 0, tokens), null);
+});
+
+test("Simple sends a dropped image once alongside the source file, selection and picked UI", () => {
+  const root = "C:\\repo";
+  const source = fileContext(root, false, "src/Button.tsx");
+  const image = fileContext(root, false, "assets/button.png");
+  const selection = { ...source, text: "const size = 12", startLine: 7 };
+  const element = { ...source, path: "https://example.test/", text: "padding: 8px",
+    page: { url: "https://example.test/", selector: "#save", name: "Save", title: "Form" } };
+  const result = simpleAttachmentContext(root, [source, image, selection, element], [
+    { path: "C:\\repo\\assets\\button.png" }, { path: "C:\\captures\\cropped.png" },
+  ]);
+  assert.deepEqual(result.files, ["src/Button.tsx"]);
+  assert.deepEqual(result.inline, [selection, element]);
+  assert.match(result.content, /Button\.tsx:7/);
+  assert.match(result.content, /#save/);
+  assert.match(result.content, /padding: 8px/);
+  assert.doesNotMatch(result.content, /button\.png|cropped\.png/);
+});
+
+test("Simple leaves plain prompts alone and never asks for browser tools for an empty page", () => {
+  assert.deepEqual(simpleAttachmentContext("/repo", [], []), { files: [], inline: [], content: "" });
+  const page = { url: "https://example.test/", selector: "body", name: "Page", title: "Page" };
+  const context = [{ path: page.url, page, text: "" }];
+  const { files, content } = simpleAttachmentContext("/repo", context, []);
+  assert.deepEqual(files, []);
+  assert.equal(content, "Browser page: https://example.test/");
 });
 
 test("disk file context preserves external PDFs and resolves arbitrary local files", () => {

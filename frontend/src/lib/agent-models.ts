@@ -88,8 +88,7 @@ export function selectableAgents(known: readonly string[], enabledAgents: readon
 export function advertisedModelsFor(rows: readonly SessionModelCatalog[], agent: string): AdvertisedModel[] | null {
   const mine = rows.filter((row) => row.agent.toLowerCase() === agent.trim().toLowerCase());
   if (agent.trim().toLowerCase() === "codex") {
-    const probe = mine.find(row => row.session === "paseo" && row.cwd)
-      ?? mine.find((row) => row.session === "ce-ade-models" && !row.cwd);
+    const probe = mine.find((row) => row.session === "ce-ade-models" && !row.cwd);
     return probe?.models ?? null;
   }
   if (mine.length === 0) return null;

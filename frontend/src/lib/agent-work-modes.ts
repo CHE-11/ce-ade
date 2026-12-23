@@ -60,7 +60,7 @@ export const WORK_MODES: readonly WorkMode[] = [
   {
     id: "simple",
     label: "Simple",
-    hint: "Continue a saved chat without adding ce-ade rules, skills or task guidance.",
+    hint: "Chat or edit files without ce-ade rules, skills, task guidance or MCP servers.",
     directive: "",
     permission: null,
   },
