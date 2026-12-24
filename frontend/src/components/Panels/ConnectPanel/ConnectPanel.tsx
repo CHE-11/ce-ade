@@ -1,14 +1,14 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { LoaderCircle, Monitor, QrCode, Settings2, Smartphone } from "lucide-react";
+import { LoaderCircle, Monitor, QrCode, Smartphone, Unplug } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { Hosted, type Grant } from "../../../../../companion/src/components/Hosted";
 import { identity, relayClient, type Identity, type Phone } from "../../../../../companion/src/lib/relay";
 import { bridge, connectSources, observe, SharingControls, sharingSummary } from "./SharingControls";
 import { Button } from "../../Button";
 import { DeviceList } from "./DeviceList";
-import { NotificationTest } from "./NotificationTest";
+import { useNotificationTest } from "./NotificationTest";
 import { PairDevice } from "./PairDevice";
 import { RelaySettings } from "./RelaySettings";
 
@@ -148,6 +148,7 @@ export function ConnectRuntime() {
   }, [relay]);
   const state = relay?.state;
   const ready = state?.ready;
+  const notification = useNotificationTest(ready && phones.length ? relay : undefined, phones);
   const connecting = state?.status === "Connecting…";
   const reconnecting = state?.status.includes("Reconnecting") || state?.status.startsWith("Waiting");
   const failed = relay && !ready && !connecting && !reconnecting;
@@ -175,6 +176,7 @@ export function ConnectRuntime() {
     requestAnimationFrame(() => document.getElementById("connect-invite")?.focus());
   }
   function stop() {
+    relay?.stopRelay();
     setRelay(undefined);
     setPairError("");
     setSettings(false);
@@ -186,13 +188,8 @@ export function ConnectRuntime() {
     {connection && <Hosted key={session} relay={connection} observe={observe} bridge={bridge} sources={connectSources()}
       sharing={SharingControls} render={view => sharing ? createPortal(view, sharing) : null} />}
     {createPortal(<section id="connect-controls" className="mx-auto max-w-2xl px-3 pb-4 text-xs text-zinc-200 [overflow-wrap:anywhere] [&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-sky-500 [&_button:active]:brightness-90 [&_button]:motion-reduce:transition-none">
-      <header id="connect-header" className="flex h-10 items-center justify-between">
+      <header id="connect-header" className="flex h-10 items-center">
         <h2 id="connect-title" className="text-sm font-medium text-zinc-100">Connect</h2>
-        <Button id="connect-settings-button" size="xs" variant="ghost" title="Relay settings" aria-label="Relay settings"
-          aria-controls="connect-settings" onClick={() => {
-            setSettings(true);
-            requestAnimationFrame(() => document.getElementById("connect-settings-toggle")?.focus());
-          }}><Settings2 size={16}/></Button>
       </header>
       <div id="connect-summary" className="flex items-start gap-2 pb-3 pt-1">
         <Monitor size={16} className="shrink-0 text-zinc-400"/>
@@ -210,6 +207,9 @@ export function ConnectRuntime() {
             : <p id="connect-intro" className="mt-1 text-zinc-400">Connect to your relay, then pair a phone or tablet with Companion.</p>}
         </div>
       </div>
+      {ready && <Button id="connect-quick-stop" size="sm" className="mb-3 w-full" onClick={stop}>
+        <Unplug size={14}/> Stop Relay
+      </Button>}
       {!relay && !expanded && <Button id="connect-quick-start" size="sm" className="mb-3 w-full" variant="primary"
         disabled={!self} onClick={() => relayUrl ? startRelay() : setSettings(true)}>{relayUrl ? "Connect" : "Set up connection"}</Button>}
       {relay && !ready && <Button id="connect-recovery" size="sm" className="mb-3" onClick={() => failed ? startRelay(true) : stop()}>
@@ -217,6 +217,10 @@ export function ConnectRuntime() {
       </Button>}
       {notice && <p id="connect-notice" role="status">{notice}</p>}
       {error && !expanded && <p id="connect-summary-error" role="alert" className="text-red-400">{error}</p>}
+      <RelaySettings open={expanded} toggle={() => setSettings(!expanded)} origin={relayUrl}
+        setOrigin={value => { setRelayUrl(value); setError(""); }} name={label} setName={setLabel}
+        desktopId={self?.id} paired={!!phones.length} running={!!relay} start={() => startRelay()} stop={stop} error={error}/>
+      <div id="connect-grants" ref={setSharing}/>
       {pairError && <p id="connect-pair-error" role="alert" className="text-red-400">{pairError}</p>}
       {showPairing && relay && (waiting && !pending ? <p id="connect-generating" role="status">Creating invitation…</p> :
         <PairDevice key={pending || offer?.token} relay={relay} access={sharingSummary(connection?.grant, true)}
@@ -226,6 +230,7 @@ export function ConnectRuntime() {
           }}/>)}
       {(!!phones.length || ready) && <section id="connect-device-list" className="border-t border-zinc-800 py-3">
         <DeviceList phones={phones} connected={state?.connected ?? []} visible={!!target} revoke={revokeRelay}
+          notification={ready ? notification : undefined}
           disconnect={key => relay?.disconnect(key)} rename={(key, name) => {
             if (relay) relay.rename(key, name);
             else savePhones(phones.map(p => p.key === key ? {...p, name} : p));
@@ -235,16 +240,10 @@ export function ConnectRuntime() {
           <strong id="connect-empty-title" className="font-medium">No devices paired</strong>
           <p id="connect-empty-hint" className="text-zinc-400">Pair a phone or tablet to use Companion.</p>
         </div>}
-        {ready && relay && <div id="connect-invite-actions" className="mt-2 grid grid-cols-1 gap-2 @min-[240px]:grid-cols-2">
-          {!showPairing && <Button id="connect-invite" size="sm" variant="primary" className={cn("px-1", !phones.length && "col-span-full")}
-            onClick={() => offer ? setPairing(true) : invite}><QrCode size={14}/>{offer ? "Show QR" : "Pair device"}</Button>}
-          {!!phones.length && <NotificationTest key={session} relay={relay} phones={phones}/>}
-        </div>}
+        {ready && !showPairing && <Button id="connect-invite" size="sm" variant="primary" className="mt-2 w-full px-1"
+          onClick={offer ? () => setPairing(true) : invite}><QrCode size={14}/>{offer ? "Show QR" : "Pair device"}</Button>}
+        {ready && !!phones.length && notification.feedback}
       </section>}
-      <div id="connect-grants" ref={setSharing}/>
-      <RelaySettings open={expanded} toggle={() => setSettings(!expanded)} origin={relayUrl}
-        setOrigin={value => { setRelayUrl(value); setError(""); }} name={label} setName={setLabel}
-        desktopId={self?.id} paired={!!phones.length} running={!!relay} start={() => startRelay()} stop={stop} error={error}/>
     </section>, root)}
   </>;
 }

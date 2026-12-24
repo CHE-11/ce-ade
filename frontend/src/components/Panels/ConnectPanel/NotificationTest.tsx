@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Bell, X } from "lucide-react";
+import { X } from "lucide-react";
 import type { Phone, relayClient } from "../../../../../companion/src/lib/relay";
 import { Button } from "../../Button";
 
@@ -12,25 +12,29 @@ const messages = {
   "no reply": "No reply. Reconnect Companion and retry",
 };
 
-export function NotificationTest({relay, phones}: {relay: Relay; phones: Phone[]}) {
+export function useNotificationTest(relay: Relay | undefined, phones: Phone[]) {
   const [sending, setSending] = useState(false);
   const [results, setResults] = useState<Awaited<ReturnType<Relay["testNotifications"]>>>([]);
   const [error, setError] = useState("");
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const generation = useRef(0);
   const recipients = useRef(new Set<string>());
-  useEffect(() => () => { generation.current++; clearTimeout(timer.current); }, [relay]);
-  const online = phones.filter(p => relay.state.connected.includes(p.key));
-  const connected = relay.state.connected;
+  useEffect(() => {
+    setSending(false);
+    setError("");
+    return () => { generation.current++; clearTimeout(timer.current); };
+  }, [relay]);
+  const connected = relay?.state.connected;
+  const online = phones.filter(p => connected?.includes(p.key));
   useEffect(() => {
     for (const key of recipients.current) {
-      if (!connected.includes(key)) recipients.current.delete(key);
+      if (!connected?.includes(key)) recipients.current.delete(key);
     }
-    setResults(previous => previous.some(r => !connected.includes(r.key))
-      ? previous.filter(r => connected.includes(r.key)) : previous);
+    setResults(previous => previous.some(r => !connected?.includes(r.key))
+      ? previous.filter(r => connected?.includes(r.key)) : previous);
   }, [connected]);
   async function send() {
-    if (sending) return;
+    if (!relay || sending || !online.length) return;
     const ticket = ++generation.current;
     recipients.current = new Set(online.map(phone => phone.key));
     clearTimeout(timer.current);
@@ -49,13 +53,9 @@ export function NotificationTest({relay, phones}: {relay: Relay; phones: Phone[]
     }
   }
   const visible = results.filter(r => online.some(p => p.key === r.key));
-  return <>
-    <Button id="connect-test-notification" size="sm" aria-label="Send test notification" title="Send to all connected devices"
-      disabled={!online.length || sending} onClick={send}>
-      <Bell size={14}/>{sending ? "Sending…" : "Test alert"}
-    </Button>
-    {!online.length && <p id="connect-notification-help" className="col-span-full text-zinc-400">Connect a device to test alerts.</p>}
-    <div id="connect-notification-result" role="status" className="col-span-full flex gap-1 text-zinc-300 empty:hidden">
+  const feedback = (
+    <div id="connect-notification-result" role="status" className="mt-2 flex gap-1 text-zinc-300 empty:hidden">
+      {sending && "Sending test alert…"}
       {(!!visible.length || error) && <>
         <div id="connect-notification-lines" className="min-w-0 flex-1">{error}
           {visible.map(({key, status}, i) => <p id={"connect-reply-"+i} key={key} className={status === "accepted" ? "text-emerald-400" : "text-amber-400"}>
@@ -66,5 +66,6 @@ export function NotificationTest({relay, phones}: {relay: Relay; phones: Phone[]
           onClick={() => { setResults([]); setError(""); }}><X size={14}/></Button>
       </>}
     </div>
-  </>;
+  );
+  return { send, sending, feedback };
 }

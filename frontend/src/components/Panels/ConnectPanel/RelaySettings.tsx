@@ -85,15 +85,18 @@ export function RelaySettings({ open, toggle, origin, setOrigin, name, setName, 
           {failure || (latency !== undefined && "Reachable · " + latency + " ms")}
         </span>
       </div>
-      <details id="connect-register" className="col-span-full min-w-0 text-zinc-400">
-        <summary id="connect-register-title" className="cursor-pointer text-zinc-200">Register this desktop</summary>
-        <p id="connect-register-info" className="mt-2">Add this public ID to COMPANION_DESKTOP_IDS on the relay once.</p>
-        <p id="connect-desktop-id" className="my-2 select-text font-mono">{desktopId}</p>
-        <Button id="connect-copy-id" size="sm" disabled={!desktopId} onClick={() => desktopId && void writeText(desktopId).then(
+      <div id="connect-register" className="col-span-full grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+        <p id="connect-register-info" className="col-span-full text-zinc-400">Add this public ID to COMPANION_DESKTOP_IDS on the relay once.</p>
+        <code id="connect-desktop-id" className="select-text break-all font-mono">{desktopId}</code>
+        <Button id="connect-copy-id" size="sm" className="whitespace-nowrap" disabled={!desktopId} onClick={() => desktopId && void writeText(desktopId).then(
           () => setCopy("Copied"), () => setCopy("Select the ID and copy it manually."))}><Copy size={14}/> Copy ID</Button>
-        <span id="connect-id-result" role="status" className="ml-2">{copy}</span>
-      </details>
-      {running ? <Button id="connect-relay-stop" size="sm" className="col-span-full" onClick={stop}><Unplug size={14}/> Stop relay</Button>
+        <span id="connect-id-result" role="status" className="col-span-full text-zinc-400 empty:hidden">{copy}</span>
+      </div>
+      {running ? <Button id="connect-relay-stop" size="sm" className="col-span-full" onClick={event => {
+        // React can reuse this button as the Connect submitter before click activation finishes.
+        event.preventDefault();
+        stop();
+      }}><Unplug size={14}/> Stop relay</Button>
         : <Button id="connect-relay-start" size="sm" className="col-span-full" variant="primary" type="submit" disabled={!desktopId}>Connect</Button>}
     </form>
   </section>;

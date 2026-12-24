@@ -208,7 +208,7 @@ export function relayClient(config:Config){
   function reset(){
     for(const test of tests.values())test.finish("no reply");
     clearTimeout(watch);clearTimeout(retry);socket?.close();socket=undefined;
-    peers.clear();pending=offer=state.offer=undefined;state.ready=false;state.match="";
+    peers.clear();pending=offer=state.offer=undefined;state.ready=false;state.match="";state.name="";state.connected=[];
   }
   function dial(){
     reset();
@@ -243,13 +243,20 @@ export function relayClient(config:Config){
       if(!stopped)retry=setTimeout(dial,Math.min(15000,500*2**attempt++));
     };
   }
+  let timer:ReturnType<typeof setInterval>|undefined;
+  // A consumed invitation cannot be replayed on visibility change. Leave
+  // its existing socket alive while the desktop operator compares the code.
+  const resume=()=>{if(!document.hidden&&!stopped&&!desktop&&!config.code){dial();update();}};
+  function stop(){
+    stopped=true;
+    reset();
+    clearInterval(timer);
+    if(!desktop)document.removeEventListener("visibilitychange",resume);
+  }
   function start(){
     stopped=false;dial();
-    // A consumed invitation cannot be replayed on visibility change. Leave
-    // its existing socket alive while the desktop operator compares the code.
-    const resume=()=>{if(!document.hidden&&!stopped&&!desktop&&!config.code){dial();update();}};
     if(!desktop)document.addEventListener("visibilitychange",resume);
-    const timer=desktop?setInterval(()=>{
+    timer=desktop?setInterval(()=>{
       if(offer&&offer.expires<=Date.now()){
         offer=state.offer=undefined;
         if(pending)deny(pending);
@@ -257,12 +264,7 @@ export function relayClient(config:Config){
       }
       if(state.offer)config.update();
     },1000):undefined;
-    return ()=>{
-      stopped=true;
-      reset();
-      clearInterval(timer);
-      if(!desktop)document.removeEventListener("visibilitychange",resume);
-    };
+    return stop;
   }
   const client:DesktopClient={
     start(events){
@@ -277,6 +279,17 @@ export function relayClient(config:Config){
     }
   };
   return {client,state,start,phones,
+    stopRelay(){
+      // Only a deliberate stop should suppress phone retries. Hosted also
+      // runs its ordinary cleanup when sharing permissions change.
+      if(desktop&&socket?.readyState===1){
+        try{
+          for(const p of peers.values())send({type:"pause",to:p.sid});
+        }catch{ /* A busy or closing socket must not prevent local shutdown. */ }
+      }
+      stop();
+      state.status="Relay stopped";
+    },
     async testNotifications(){
       if(!desktop||tests.size)return [];
       return Promise.all([...peers.values()].filter(active).map(async p=>({

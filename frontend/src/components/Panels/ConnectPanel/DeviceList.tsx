@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Ellipsis, Pencil, Smartphone, Unplug, X } from "lucide-react";
+import { Bell, Check, Ellipsis, Pencil, Smartphone, Unplug, X } from "lucide-react";
 import type { Phone } from "../../../../../companion/src/lib/relay";
 import { Button } from "../../Button";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../../ContextMenu";
@@ -9,6 +9,7 @@ import { cn } from "@/lib/cn";
 type Props = {
   phones: Phone[];
   connected: string[];
+  notification?: { send: () => void; sending: boolean };
   rename: (key: string, name: string) => void;
   disconnect: (key: string) => void;
   revoke: (key?: string) => void;
@@ -24,7 +25,7 @@ export function lastSeen(time: number) {
   return "Last seen " + new Intl.RelativeTimeFormat(undefined, {numeric:"auto"}).format(-amount, unit);
 }
 
-export function DeviceList({phones, connected, rename, disconnect, revoke, visible}: Props) {
+export function DeviceList({phones, connected, notification, rename, disconnect, revoke, visible}: Props) {
   const [menu, setMenu] = useState<{phone?: Phone; x: number; y: number}>();
   const [confirm, setConfirm] = useState<Phone | "all">();
   const [editing, setEditing] = useState<{key: string; name: string}>();
@@ -38,6 +39,7 @@ export function DeviceList({phones, connected, rename, disconnect, revoke, visib
     return () => clearInterval(timer);
   }, [visible]);
   const online = (p: Phone) => connected.includes(p.key);
+  const onlineCount = phones.filter(online).length;
   const rows = [...phones].sort((a,b) => Number(online(b)) - Number(online(a)) || b.lastSeen - a.lastSeen);
   const current = menu?.phone;
   function restore() {
@@ -59,7 +61,7 @@ export function DeviceList({phones, connected, rename, disconnect, revoke, visib
     <div id="connect-device-heading" className="flex items-center gap-1">
       <h3 id="connect-devices" ref={heading} tabIndex={-1} className="mr-auto font-medium">Devices</h3>
       {!!phones.length && <>
-        <span id="connect-device-count" className="tabular-nums text-zinc-400" title="Connected devices">{phones.filter(online).length} of {phones.length}</span>
+        <span id="connect-device-count" className="tabular-nums text-zinc-400" title="Connected devices">{onlineCount} of {phones.length}</span>
         {actions()}
       </>}
     </div>
@@ -95,6 +97,16 @@ export function DeviceList({phones, connected, rename, disconnect, revoke, visib
     {feedback && <p id="connect-device-feedback" role="status">{feedback}</p>}
     {visible && menu && <ContextMenu id="connect-device-menu" x={menu.x} y={menu.y} label="Device actions"
       scrollParentId="connect-panel" onClose={() => { setMenu(undefined); restore(); }}>
+      {!current && notification && <>
+        <ContextMenuItem id="connect-test-notification" icon={<Bell/>} label={notification.sending ? "Sending…" : "Test alert"}
+          title={onlineCount ? "Send to all connected devices" : "Connect a device to test alerts"}
+          disabled={!onlineCount || notification.sending} onClick={() => {
+            setMenu(undefined);
+            restore();
+            notification.send();
+          }}/>
+        <ContextMenuSeparator id="connect-alert-divider"/>
+      </>}
       {current && <>
         <ContextMenuItem id="connect-rename" label="Rename" icon={<Pencil/>} onClick={() => { setEditing(current); setMenu(undefined); }}/>
         {online(current) && <ContextMenuItem id="connect-disconnect" label="Disconnect (keep paired)" icon={<Unplug/>} onClick={() => {

@@ -2,6 +2,7 @@ import { useState, useLayoutEffect, useRef } from "react";
 import Markdown from "react-markdown";
 import { ArrowUp, ArrowDown, Copy } from "lucide-react";
 import { AttentionActions } from "./AttentionActions";
+import { focusComposerOnTap } from "../hooks/useMobileViewport";
 import type { Chat, Request } from "../lib/catalog";
 
 function CopyText({ text, label }: { text: () => string; label: string }) {
@@ -192,6 +193,7 @@ export function ChatComposer({
           maxLength={32000}
           placeholder="Message…"
           aria-label="Message"
+          onPointerUp={focusComposerOnTap}
           value={draft}
           onChange={(e) => write(e.target.value)}
           onKeyDown={(e) => {

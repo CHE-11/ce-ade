@@ -72,6 +72,12 @@ function session(options:{computer?:Computer;code:string;name:string},update:(fe
 export default function Page(){
   const [legacy,showLegacy]=useState(false);
   const [saved,setSaved]=useState<Computer[]>([]);
+  const [forgetId,requestForget]=useState("");
+  const forgetDialog=useRef<HTMLDialogElement>(null);
+  const pendingDesktop=saved.find(pc=>pc.owner===forgetId);
+  useEffect(()=>{
+    if(pendingDesktop)forgetDialog.current?.showModal();
+  },[pendingDesktop]);
   const [code,setCode]=useState("");
   const [name,setName]=useState("My phone");
   const [current,select]=useState("");
@@ -82,6 +88,15 @@ export default function Page(){
     sessions.current.get(id)?.stop();
     sessions.current.delete(id);
     setLinks(old=>{const next={...old};delete next[id];return next;});
+  }
+  function forget(id:string){
+    const next=computers().filter(pc=>pc.owner!==id);
+    localStorage.setItem(storage,JSON.stringify(next));
+    if(localStorage.getItem(last)===id)localStorage.removeItem(last);
+    remove(id);
+    setSaved(next);
+    if(current===id)select("");
+    if(returnTo===id)setReturnTo("");
   }
   function connect(options:Parameters<typeof session>[0]){
     let id=options.computer?.owner ?? "pair";
@@ -152,13 +167,28 @@ export default function Page(){
   const items=saved.map(pc=>({id:pc.owner,name:pc.name || "Desktop",
     status:links[pc.owner]?.feed.online?"Connected":links[pc.owner]?.message || "Connect"}));
   return <div className="companion">
+    <dialog ref={forgetDialog} aria-labelledby="forget-title" aria-describedby="forget-description"
+      className="m-auto w-[min(22rem,90vw)] rounded-xl bg-[var(--bg)] p-5 text-[var(--ink)] backdrop:bg-black/40"
+      onClose={()=>requestForget("")}>
+      <h2 id="forget-title" className="text-lg font-semibold">Forget {pendingDesktop?.name || "Desktop"}?</h2>
+      <p id="forget-description" className="mt-2 text-sm text-[var(--muted)]">
+        This removes the desktop from this device. You’ll need to pair again to reconnect. Desktop history stays intact.
+      </p>
+      <div className="mt-4 flex justify-end gap-2">
+        <button className="px-3" onClick={()=>forgetDialog.current?.close()}>Cancel</button>
+        <button className="danger px-3" onClick={()=>{
+          if(pendingDesktop)forget(pendingDesktop.owner);
+          forgetDialog.current?.close();
+        }}>Forget desktop</button>
+      </div>
+    </dialog>
     {Object.entries(links).map(([owner,connection])=>owner!=="pair" &&
       <Activity key={owner} mode={owner===current?"visible":"hidden"}>
         <CompanionShell client={connection.client} feed={connection.feed}
           error={connection.feed.online?"":connection.message} disconnect={disconnect}
           onAddDesktop={()=>{setReturnTo(owner);setCode("");select("");}}
           picker={{
-            owner,current,items,
+            owner,current,items,requestForget,
             choose:id=>connect({computer:saved.find(pc=>pc.owner===id)!,name,code:""}),
           }}/>
       </Activity>)}
@@ -172,12 +202,7 @@ export default function Page(){
         {link?<><p role="status">{link.message}</p><button onClick={disconnect}>{returnTo?"Cancel":"Back to computers"}</button></>:<>
           {!returnTo && saved.map(pc=><div key={pc.owner}>
             <button onClick={()=>connect({computer:pc,name,code:""})}>{pc.name} · {links[pc.owner]?.feed.online?"Resume":"Relay · Connect"}</button>{" "}
-            <button onClick={()=>{
-              remove(pc.owner);
-              if(localStorage.getItem(last)===pc.owner)localStorage.removeItem(last);
-              const next=saved.filter(x=>x.owner!==pc.owner);
-              localStorage.setItem(storage,JSON.stringify(next));setSaved(next);
-            }}>Forget</button>
+            <button aria-haspopup="dialog" onClick={()=>requestForget(pc.owner)}>Forget</button>
           </div>)}
           <label>Phone name <input maxLength={40} value={name} onChange={e=>setName(e.target.value)}/></label>
           {code.length===36 ? (

@@ -8,6 +8,8 @@ export const metadata = {
 export const viewport = {
   width: "device-width",
   initialScale: 1,
+  maximumScale: 1,
+  userScalable: false,
   viewportFit: "cover",
   interactiveWidget: "resizes-content",
   themeColor: [
@@ -18,7 +20,15 @@ export const viewport = {
 export default function Layout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <head><script dangerouslySetInnerHTML={{__html:`try{const t=localStorage.getItem("appearance");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch{}`}}/></head>
+      <head>
+        <script dangerouslySetInnerHTML={{__html:`try{const t=localStorage.getItem("appearance");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch{}`}}/>
+        {/* Mobile Safari can ignore the viewport zoom limit. */}
+        <script dangerouslySetInnerHTML={{__html:`
+          if (navigator.maxTouchPoints > 1) {
+            document.addEventListener("gesturestart", event => event.preventDefault(), { passive: false });
+          }
+        `}}/>
+      </head>
       <body>{children}</body>
     </html>
   );

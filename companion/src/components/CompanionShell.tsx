@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMobileViewport } from "../hooks/useMobileViewport";
-import { ArrowLeft, ChevronRight, Plus, Check, Monitor, Square } from "lucide-react";
+import { ArrowLeft, ChevronRight, Plus, Check, Monitor, Square, Trash2 } from "lucide-react";
 import { Combobox } from "./Combobox";
 import { ChatOptions, availableChoice } from "./ChatOptions";
 import { CatalogList, DesktopField, useListing } from "./CatalogList";
@@ -124,6 +124,7 @@ export type DesktopPicker = {
   current: string;
   items: { id: string; name: string; status: string }[];
   choose: (id: string) => void;
+  requestForget: (id: string) => void;
 };
 
 export function CompanionShell({ client, feed, error, disconnect, picker: relay, onAddDesktop }: MobileProps & {
@@ -539,11 +540,17 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
               )}
               {items.map(item => {
                 const active = item.id === (relay?.current ?? (device || (items.length === 1 ? items[0].id : "")));
-                return <button key={item.id} className="chatRow" aria-pressed={active}
-                  title={item.name} onClick={() => openDesktop(item.id)}>
-                  <Monitor size={18}/><span>{item.name}<small>{item.status}</small></span>
-                  {active ? <Check size={18}/> : <ChevronRight size={16}/>}
-                </button>;
+                return <div key={item.id} className="flex items-center gap-2">
+                  <button className="chatRow min-w-0" aria-pressed={active}
+                    title={item.name} onClick={() => openDesktop(item.id)}>
+                    <Monitor size={18}/><span>{item.name}<small>{item.status}</small></span>
+                    {active ? <Check size={18}/> : <ChevronRight size={16}/>}
+                  </button>
+                  {relay && <button className="danger shrink-0" aria-label={`Forget ${item.name}`}
+                    title="Forget desktop" aria-haspopup="dialog" onClick={() => relay.requestForget(item.id)}>
+                    <Trash2 size={18}/>
+                  </button>}
+                </div>;
               })}
               {!items.length && <p>Open ce-ade on a desktop and enable Companion.</p>}
             </>}

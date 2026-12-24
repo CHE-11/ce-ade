@@ -366,7 +366,7 @@ test("Connect uses only the relay, keeps independent approvals and stays running
     ["connect.sharing.v2", JSON.stringify({thread:"projects"})],
   ]);
   const slots = [], controls = new Map(), starts = [];
-  let i, mount, panel, sharing;
+  let i, mount, panel, sharing, stops=0;
   const client = {};
   function jsx(type, props) {
     if (props.id) controls.set(props.id, props);
@@ -394,9 +394,10 @@ test("Connect uses only the relay, keeps independent approvals and stays running
       identity: async () => ({id:"desktop"}),
       relayClient(config) {
         starts.push(config);
-        return {client, state:{ready:true,status:"Connected to relay",connected:[]}};
+        return {client, stopRelay(){stops++;}, state:{ready:true,status:"Connected to relay",connected:[]}};
       },
     },
+    "./NotificationTest": { useNotificationTest: () => ({}) },
     "./SharingControls": { connectSources: () => ({}) },
   };
   const exports = {};
@@ -453,7 +454,9 @@ test("Connect uses only the relay, keeps independent approvals and stays running
   panel();
   render();
   assert.equal(controls.get("settings").running,true);
+  assert.equal(stops,0);
   controls.get("settings").stop();
+  assert.equal(stops,1);
   render();
   assert.equal(sharing,undefined);
   assert.equal(starts.length,1);
@@ -497,10 +500,20 @@ async function panelFixture(name, fetchMock) {
   return props=>{
     index=0;
     controls.clear();
-    exports[name](props);
+    if (name === "NotificationTest") controls.set("notification", exports.useNotificationTest(props.relay, props.phones));
+    else exports[name](props);
     return controls;
   };
 }
+
+test("Stop relay cancels form activation before switching to Connect",async()=>{
+  const render=await panelFixture("RelaySettings");
+  const actions=[];
+  const controls=render({open:true,running:true,stop:()=>actions.push("stop")});
+  controls.get("connect-relay-stop").onClick({preventDefault:()=>actions.push("prevent")});
+  assert.deepEqual(actions,["prevent","stop"]);
+  assert.equal(render({open:true,running:false}).get("connect-relay-start").type,"submit");
+});
 
 test("relay diagnostics reject failures and discard delayed results after changing endpoints",async()=>{
   let resolve;
@@ -591,7 +604,7 @@ test("late notification replies cannot follow a device into a new session",async
   let finish;
   const props={phones:[{key:"a",name:"Phone"}],relay:{state:{connected:["a"]},
     testNotifications:()=>new Promise(resolve=>{finish=resolve;})}};
-  const request=render(props).get("connect-test-notification").onClick();
+  const request=render(props).get("notification").send();
   props.relay.state.connected=[];
   render(props);
   props.relay.state.connected=["a"];
@@ -601,7 +614,7 @@ test("late notification replies cannot follow a device into a new session",async
   assert.ok(!render(props).has("connect-reply-0"));
   for (const [status,message] of [["unsupported",/unavailable/],["failed",/Failed/],["no reply",/Reconnect/]]) {
     props.relay.testNotifications=async()=>[{key:"a",status}];
-    await render(props).get("connect-test-notification").onClick();
+    await render(props).get("notification").send();
     assert.match(render(props).get("connect-reply-0").children.join(""),message);
     render(props).get("connect-dismiss-results").onClick();
     assert.ok(!render(props).has("connect-reply-0"));
@@ -612,12 +625,23 @@ test("alert results distinguish browser acceptance and blocked devices and hide 
   const render=await panelFixture("NotificationTest");
   const props={phones:[{key:"a",name:"A"},{key:"b",name:"B"}],relay:{state:{connected:[]},
     testNotifications:async()=>[{key:"a",status:"accepted"},{key:"b",status:"blocked"}]}};
-  const button=()=>render(props).get("connect-test-notification");
+  const devices=await panelFixture("DeviceList");
+  const menu=()=>devices({...props,visible:true,connected:props.relay.state.connected,
+    notification:render(props).get("notification")});
+  const open=id=>menu().get(id).onClick({currentTarget:{getBoundingClientRect:()=>({left:0,bottom:10})}});
+  const button=()=>menu().get("connect-test-notification");
+  assert.equal(button(),undefined);
+  open("connect-device-actions-0");
+  assert.equal(button(),undefined);
+  open("connect-manage");
   assert.equal(button().disabled,true);
   props.relay.state.connected=["a","b"];
-  const request=button().onClick();
+  assert.equal(button().disabled,false);
+  button().onClick();
+  assert.equal(button(),undefined);
+  open("connect-manage");
   assert.equal(button().disabled,true);
-  await request;
+  await Promise.resolve();
   assert.match(render(props).get("connect-reply-0").children.join(""),/A · Browser accepted/);
   props.relay.state.connected=["b"];
   assert.match(render(props).get("connect-reply-0").children.join(""),/B · Enable notifications/);

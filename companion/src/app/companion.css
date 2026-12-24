@@ -14,7 +14,7 @@
 .companion > .computers {
   display: grid;
   gap: 16px;
-  padding: 20px;
+  padding: 30px 20px 20px;
   margin-block: 5vh;
 }
 .companion .computers button {
@@ -105,7 +105,7 @@ body:has(#companion-shell) {
   height: var(--view, 100dvh);
   display: flex;
   flex-direction: column;
-  padding-top: env(safe-area-inset-top);
+  padding-top: calc(env(safe-area-inset-top) + 10px);
   padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
 }
 .shell section,
@@ -167,7 +167,7 @@ body:has(#companion-shell) {
   position: static;
   flex: none;
   gap: 0;
-  touch-action: pinch-zoom;
+  touch-action: none;
   overscroll-behavior: none;
   padding: 4px 0 calc(4px + var(--bottom, env(safe-area-inset-bottom))) !important;
   background: var(--surface);
@@ -306,7 +306,7 @@ body:has(#companion-shell) {
   flex: 1;
   text-transform: capitalize;
 }
-.shell .danger,
+.companion .danger,
 .companion [role="alert"] {
   color: light-dark(#ae2730, #ff9898);
 }
@@ -334,7 +334,7 @@ body:has(#companion-shell) {
   font-size: max(1rem, 17px);
   -webkit-text-size-adjust: 100%;
   scroll-margin-block: 0;
-  touch-action: manipulation;
+  touch-action: pan-x pan-y;
   overflow-y: auto;
   max-height: max(44px, calc(var(--view, 100dvh) * 0.23));
   resize: none;

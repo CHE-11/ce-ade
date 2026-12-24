@@ -1,6 +1,23 @@
 import { useLayoutEffect, useRef } from "react";
 import { useInstalledMobileApp } from "./useInstalledMobileApp";
 
+// On touch, pointerup precedes the compatibility mouse events that focus the
+// field. WebKit skips its zoom-to-reveal step for preventScroll focus. Keep
+// the default tap action for native caret placement and text selection.
+export function focusComposerOnTap({
+  currentTarget: field, pointerType, isPrimary,
+}: Pick<React.PointerEvent<HTMLTextAreaElement>, "currentTarget" | "pointerType" | "isPrimary">) {
+  if (pointerType === "touch" && isPrimary && field.ownerDocument.activeElement !== field) {
+    field.focus({ preventScroll: true });
+  }
+}
+
+export function viewportHeight(viewport: Pick<VisualViewport, "height" | "scale">) {
+  // Measure keyboard occlusion in unzoomed pixels so a pinch alone can't
+  // trigger keyboard mode or freeze subsequent keyboard resize events.
+  return viewport.height * (viewport.scale || 1);
+}
+
 export function viewportBounds(resting: number, height: number, offset: number, focused: boolean) {
   const keyboard = focused && resting - height > 120;
   return {
@@ -21,9 +38,8 @@ export function useMobileViewport() {
     let resting = window.innerHeight;
     let frame = 0;
     const update = () => {
-      if (viewport && viewport.scale > 1) return;
       const focused = !!document.activeElement?.matches("input,textarea,[contenteditable=true]");
-      const height = viewport?.height ?? window.innerHeight;
+      const height = viewport ? viewportHeight(viewport) : window.innerHeight;
       if (!focused) resting = Math.max(window.innerHeight, height);
       const box = viewportBounds(resting, height, viewport?.offsetTop ?? 0, focused);
       root.style.setProperty("--view", box.height + "px");
