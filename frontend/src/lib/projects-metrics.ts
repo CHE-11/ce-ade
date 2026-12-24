@@ -9,7 +9,7 @@ export const MAX_PROJECTS_ROW_HEIGHT = 40;
 export const DEFAULT_PROJECTS_PADDING = 8;
 export const MIN_PROJECTS_PADDING = 0;
 export const MAX_PROJECTS_PADDING = 24;
-export const MAX_PROJECT_BOTTOM_PADDING = 20;
+export const MAX_PROJECT_BOTTOM_PADDING = 50;
 
 /** Matches the file explorer so both trees share one default. */
 export const DEFAULT_PROJECTS_TEXT_SIZE = 13;

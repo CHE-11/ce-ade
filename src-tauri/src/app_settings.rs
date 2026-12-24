@@ -50,6 +50,7 @@ const MIN_PROJECTS_ROW_HEIGHT: u32 = 16;
 const MAX_PROJECTS_ROW_HEIGHT: u32 = 40;
 const DEFAULT_PROJECTS_PADDING: u32 = 8;
 const MAX_PROJECTS_PADDING: u32 = 24;
+const MAX_PROJECTS_BOTTOM_PADDING: u32 = 50;
 const DEFAULT_PROJECTS_TEXT_SIZE: u32 = 13;
 const MIN_PROJECTS_TEXT_SIZE: u32 = 8;
 const MAX_PROJECTS_TEXT_SIZE: u32 = 18;
@@ -608,6 +609,8 @@ pub struct AgentSettings {
     pub codex_idle_secs: u32,
     pub keep_codex_catalog_warm: bool,
     pub cache_chat_pages: bool,
+    pub suggest_worktree_names: bool,
+    pub worktree_name_model: String,
     /// Agent name to model id. Missing agents use the adapter default.
     pub models: BTreeMap<String, String>,
     /// Agent name to reasoning effort. Missing agents use the adapter default.
@@ -674,6 +677,8 @@ impl Default for AgentSettings {
             codex_idle_secs: 30,
             keep_codex_catalog_warm: false,
             cache_chat_pages: false,
+            suggest_worktree_names: false,
+            worktree_name_model: String::new(),
             models: BTreeMap::new(),
             thinking: BTreeMap::new(),
             hidden_models: BTreeMap::new(),
@@ -2297,7 +2302,7 @@ impl PortableFile {
             DEFAULT_PROJECTS_ROW_HEIGHT,
         );
         self.projects_padding = self.projects_padding.min(MAX_PROJECTS_PADDING);
-        self.projects_bottom_padding = self.projects_bottom_padding.min(20);
+        self.projects_bottom_padding = self.projects_bottom_padding.min(MAX_PROJECTS_BOTTOM_PADDING);
         self.projects_text_size = clamp_explorer(
             self.projects_text_size,
             MIN_PROJECTS_TEXT_SIZE,
@@ -2405,7 +2410,7 @@ fn read_status_bar_task_gap<'de, D: serde::Deserializer<'de>>(deserializer: D) -
 
 fn read_project_bottom_padding<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(value.as_u64().unwrap_or_default().min(20) as u32)
+    Ok(value.as_u64().unwrap_or_default().min(u64::from(MAX_PROJECTS_BOTTOM_PADDING)) as u32)
 }
 
 const MAX_KEYBINDINGS: usize = 200;
@@ -3913,7 +3918,7 @@ mod tests {
 
         std::fs::write(
             &path,
-            br#"{"projectsRowHeight":30,"projectsBottomPadding":30,"projectsPadding":10,"projectsTextSize":15,"explorerRowHeight":22,"explorerPadding":8,"explorerTextSize":13}"#,
+            br#"{"projectsRowHeight":30,"projectsBottomPadding":60,"projectsPadding":10,"projectsTextSize":15,"explorerRowHeight":22,"explorerPadding":8,"explorerTextSize":13}"#,
         )
         .unwrap();
         let customized = super::read_portable_file(&path).unwrap().normalize();
@@ -3929,7 +3934,7 @@ mod tests {
         assert_eq!(again.projects_row_height, customized.projects_row_height);
         assert_eq!(again.explorer_row_height, customized.explorer_row_height);
         assert_eq!(again.projects_padding, customized.projects_padding);
-        assert_eq!(again.projects_bottom_padding, 20);
+        assert_eq!(again.projects_bottom_padding, 50);
         assert_eq!(again.explorer_padding, customized.explorer_padding);
         assert_eq!(again.projects_text_size, customized.projects_text_size);
         assert_eq!(again.explorer_text_size, customized.explorer_text_size);
@@ -4492,12 +4497,16 @@ mod tests {
         let old: super::AgentSettings = serde_json::from_str(r#"{"timeoutSecs":91}"#).unwrap();
         assert_eq!((old.timeout_secs, old.codex_idle_secs, old.cache_chat_pages), (91,30,false));
         assert!(!old.keep_codex_catalog_warm);
-        let mut configured = super::AgentSettings { codex_idle_secs: 300, cache_chat_pages: true, keep_codex_catalog_warm: true, ..old };
+        assert!(!old.suggest_worktree_names && old.worktree_name_model.is_empty());
+        let mut configured = super::AgentSettings { suggest_worktree_names: true,
+            worktree_name_model: "provider/model".into(), codex_idle_secs: 300, cache_chat_pages: true, keep_codex_catalog_warm: true, ..old };
         super::normalize_agent_settings(&mut configured);
         let saved = serde_json::to_value(&configured).unwrap();
         assert_eq!(saved["codexIdleSecs"],300);
         assert_eq!(saved["keepCodexCatalogWarm"],true);
         assert_eq!(saved["cacheChatPages"],true);
+        assert_eq!(saved["suggestWorktreeNames"], true);
+        assert_eq!(saved["worktreeNameModel"], "provider/model");
         assert_eq!(saved["timeoutSecs"],91);
         assert_eq!(serde_json::from_value::<super::AgentSettings>(saved).unwrap(),configured);
     }

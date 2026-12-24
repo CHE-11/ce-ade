@@ -32,7 +32,8 @@ it("authenticates desktops, matches before approval, routes encrypted commands a
     const bad=relayClient({origin,self:other,name:"Other",phones:[],update});
     stops.push(bad.start());
     await wait(()=>bad.state.status.includes("Register"));
-    const host=relayClient({origin,self:desktop,name:"Work",phones,update});
+    const sender=Promise.resolve({sign:other.sign,publicKey:Buffer.from(other.publicKey,"base64").subarray(-65).toString("base64url")});
+    const host=relayClient({origin,self:desktop,name:"Work",phones,update,sender});
     const calls:unknown[]=[];
     stops.push(host.client.start({state:update,fatal:update,command:async(_,value)=>{calls.push(value);return true;}}));
     await wait(()=>host.state.ready);
@@ -55,7 +56,13 @@ it("authenticates desktops, matches before approval, routes encrypted commands a
     const code=host.state.offer!.code;
     let computer:Computer|undefined;
     const notify=vi.fn(async()=>"accepted" as const);
-    const client=relayClient({origin,self:phone,name:"Phone",code,update,notify,remember:pc=>{computer=pc;}});
+    const subscription={endpoint:"https://fcm.googleapis.com/test",keys:{
+      auth:Buffer.alloc(16).toString("base64url"),p256dh:Buffer.from(phone.key,"base64").toString("base64url"),
+    }};
+    const post=vi.fn(async()=>new Response(null,{status:201}));
+    vi.stubGlobal("fetch",post);
+    const client=relayClient({origin,self:phone,name:"Phone",code,update,notify,remember:pc=>{computer=pc;},
+      onPushKey:(_, _key,save)=>{void save(subscription);}});
     stops.push(client.start());
     await wait(()=>!!client.state.match&&client.state.match===host.state.match);
     expect(await host.testNotifications()).toEqual([]);
@@ -75,6 +82,16 @@ it("authenticates desktops, matches before approval, routes encrypted commands a
     expect(await host.testNotifications()).toEqual([{key:phone.key,status:"failed"}]);
     expect(calls).toEqual([]);
     expect(frames.join("")).not.toContain("notification-test");
+    await wait(()=>!!phones[0].subscription);
+    expect(frames.join("")).not.toContain(subscription.endpoint);
+    await host.push("done",()=>false);
+    expect(post).not.toHaveBeenCalled();
+    await host.push("approval",()=>true);
+    await wait(()=>post.mock.calls.length===1);
+    expect(post).toHaveBeenCalledWith(new URL(subscription.endpoint),expect.objectContaining({
+      method:"POST",redirect:"error",headers:expect.objectContaining({"Content-Encoding":"aes128gcm"}),
+    }));
+    expect(frames.join("")).not.toContain('"approval"');
     const replay=relayClient({origin,self:other,name:"Other",code,update});
     stops.push(replay.start());
     await wait(()=>replay.state.status.includes("denied"));
@@ -110,9 +127,15 @@ it("authenticates desktops, matches before approval, routes encrypted commands a
     expect(calls).toEqual(["private prompt","after restart"]);
     host.disconnect(phone.key);
     await wait(()=>client.state.status.includes("Disconnected by desktop"));
-    const restored=relayClient({origin,self:phone,name:"Phone",computer,update});
+    await host.push("error",()=>true);
+    await wait(()=>post.mock.calls.length===2);
+    const restored=relayClient({origin,self:phone,name:"Phone",computer,update,
+      onPushKey:(_, _key,save)=>{void save(null);}});
     stops.push(restored.start());
     await wait(()=>restored.state.ready);
+    await wait(()=>!phones[0].subscription);
+    await host.push("done",()=>true);
+    expect(post).toHaveBeenCalledTimes(2);
     host.invite();
     await wait(()=>!!host.state.offer);
     host.stopRelay();

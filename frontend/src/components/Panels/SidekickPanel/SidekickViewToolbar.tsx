@@ -8,7 +8,7 @@ const icons = {
   Overview: PanelsTopLeft, Plan: ListChecks, Agents: Bot, Commands: SquareTerminal,
   Changes: Files, Worktrees: GitBranch, Activity, "Chat Stats": ChartNoAxesColumn,
 };
-const views = Object.values(groups).flat();
+const allViews = Object.values(groups).flat();
 
 function useRunningCount() {
   return useCommands(state => Object.keys(state.running).length);
@@ -19,9 +19,10 @@ export function RunningCount({ id }: { id: string }) {
   return count ? <span id={id} className="text-[11px] text-sky-400 tabular-nums">{count} running</span> : null;
 }
 
-type Props = { id: string; view: SidekickView; go: (view: SidekickView) => void };
+type Props = { worktrees: boolean; id: string; view: SidekickView; go: (view: SidekickView) => void };
 
-export function SidekickViewToolbar({ id, view, go }: Props) {
+export function SidekickViewToolbar({ id, view, go, worktrees }: Props) {
+  const views = allViews.filter(name => name !== "Worktrees" || worktrees);
   const running = useRunningCount();
   const [focused, setFocused] = useState<SidekickView | null>(null);
   return (

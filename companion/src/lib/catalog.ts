@@ -1,4 +1,4 @@
-export type Access = { create: boolean; send: boolean; decide: boolean; stop?: boolean };
+export type Access = { create: boolean; send: boolean; decide: boolean; stop?: boolean; archive?: boolean };
 // Desktop-only allowlist. Never include local project IDs in a published catalog.
 export type SharingScope = { projects: "all" | string[] };
 export type Question = {
@@ -62,6 +62,7 @@ export type Catalog = {
 export type Request =
   | { kind: "worktree"; id: string; segment?: string; project: string; worktree: WorktreeChoice | null }
   | { kind: "stop"; id: string; turn: string }
+  | { kind: "archive"; id: string; segment: string }
   | { kind: "read"; id: string; limit: number }
   | { kind: "send"; id: string; text: string; inference?: Inference; segment?: string }
   | { kind: "switchProvider"; id: string; segment: string; agent: string; text: string; inference?: Inference }
@@ -91,6 +92,6 @@ export function permitted(access: Access, command: Request) {
   if (command.kind === "worktree" || command.kind === "switchProvider") return access.create === true && access.send === true;
   return (
     command.kind === "read" ||
-    ((["create", "send", "decide", "stop"] as string[]).includes(command.kind) && access[command.kind] === true)
+    ((["create", "send", "decide", "stop", "archive"] as string[]).includes(command.kind) && access[command.kind] === true)
   );
 }

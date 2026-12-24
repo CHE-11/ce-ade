@@ -155,6 +155,34 @@ test("Agent tool calls reach review through the AI SDK without leaking grants or
   assert.equal(calls.length, 1);
 });
 
+test("worktree names use only bounded draft text and reject unsafe or incomplete output", async () => {
+  const calls = [];
+  let text = "Fix-Chat-Focus";
+  const api = await isolatedModule("./ai-chat-gateway.ts", {
+    "./chat-client": { aiChatGatewayKey: async () => "mock" },
+    ai: {
+      createGateway: () => model => model,
+      generateText: async request => {
+        calls.push(request);
+        return { text, finishReason: "stop" };
+      },
+    },
+  });
+  const controller = new AbortController();
+  const suggest = draft => api.generateWorktreeNames("test/model", draft, controller.signal);
+  assert.equal(await suggest("  "), null);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await suggest("x".repeat(4100)), { branch: "fix-chat-focus", folder: "worktree-fix-chat-focus" });
+  assert.equal(calls[0].prompt, "x".repeat(4000));
+  assert.equal(calls[0].model, "test/model");
+  for (text of ["../outside", "-flag", "bad name", "fix-" + "a".repeat(60)]) {
+    await assert.rejects(suggest("fix"), /Invalid worktree name/);
+  }
+  controller.abort();
+  await assert.rejects(suggest("fix"), { name: "AbortError" });
+  assert.equal(calls.length, 5);
+});
+
 async function isolatedModule(path, modules) {
   const { readFile } = await import("node:fs/promises");
   const { default: ts } = await import("typescript");
@@ -180,6 +208,11 @@ test("discarding a Fast draft leaves the saved default intact and saving preserv
   const migrated = api.agentSettingsFromDraft(retired, ["codex"], []).settings;
   assert.equal("runtime" in migrated, false);
   assert.equal(migrated.defaultAgent, "codex");
+  assert.equal(migrated.suggestWorktreeNames, false);
+  const naming = api.agentDraftFrom({ ...old, suggestWorktreeNames: true, worktreeNameModel: "test/model" });
+  const settings = api.agentSettingsFromDraft(naming, ["codex"], []).settings;
+  assert.equal(settings.suggestWorktreeNames, true);
+  assert.equal(settings.worktreeNameModel, "test/model");
   const saved = { ...old, modelFast: { codex: { a: true, b: true } } };
   const draft = api.agentDraftFrom(saved);
   draft.modelFast.codex.a = false;

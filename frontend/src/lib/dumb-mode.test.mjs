@@ -1,0 +1,61 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
+import { temporaryQuestion } from "./temporary-attachments.ts";
+
+const reader = {
+  name: path => path.split("/").at(-1),
+  media: path => path.endsWith(".png"),
+  binary: async (parent, name) => {
+    assert.equal(parent + name, "/project/test.png");
+    return { mime: "image/png", base64: "YWJj" };
+  },
+  document: async () => ({ file: { text: "saved" }, draft: "unsaved" }),
+};
+
+test("temporary questions include selected drafts and image bytes without absolute paths", async () => {
+  const items = ["a.txt", "test.png"].map(name => ({ path: "/project/" + name }));
+  const message = await temporaryQuestion("Explain", items, reader, new AbortController().signal);
+  assert.match(message.text, /unsaved/);
+  assert.doesNotMatch(message.text, /project/);
+  assert.equal(message.display, "Explain\na.txt\ntest.png");
+  assert.deepEqual(message.images, [{ mime: "image/png", data: "YWJj" }]);
+});
+
+test("empty drafts stay empty and binary files or cancellation prevent sending", async () => {
+  const items = [{ path: "a.txt" }];
+  const controller = new AbortController();
+  const prepare = document => temporaryQuestion("Explain", items, { ...reader, document }, controller.signal);
+  const message = await prepare(async () => ({ file: { text: "saved" }, draft: "" }));
+  assert.doesNotMatch(message.text, /saved/);
+  await assert.rejects(prepare(async () => ({ file: { binary: true } })), /binary/);
+  controller.abort();
+  await assert.rejects(prepare(reader.document), { name: "AbortError" });
+});
+
+test("batch rename checks all local tabs before moving anything and permits a closed-file swap", async () => {
+  const source = await readFile(new URL("../components/Panels/ExplorerPanel/BatchRename.ts", import.meta.url), "utf8");
+  const moves = [];
+  const imports = {
+    paths: { fileName: path => path, projectKey: path => path, joinPath: (root, path) => root + "/" + path },
+    editor: { useEditor: { getState: () => ({ project: null }) } },
+    "workbench-client": {
+      statPath: async () => ({ exists: true, folder: false }),
+      renameProjectPath: async (_, from, to) => moves.push([from, to]),
+    },
+  };
+  const exports = {};
+  runInNewContext(ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText, { exports, crypto, require: id => imports[id.split("/").at(-1)] });
+  const files = ["a", "b"].map(relativePath => ({ rootProject: "root", relativePath, isFolder: false }));
+  await assert.rejects(exports.batchRename(files, "b\na", path => {
+    if (path === "b") throw Error("Close b first");
+  }), /Close b first/);
+  assert.deepEqual(moves, []);
+  await exports.batchRename(files, "b\na", () => {});
+  assert.equal(moves.length, 4);
+  assert.deepEqual(moves.slice(2), [[moves[0][1], "b"], [moves[1][1], "a"]]);
+});

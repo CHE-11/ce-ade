@@ -30,6 +30,7 @@ type Props = {
   active: boolean;
   /** Prefixes field ids when a second search panel is open. */
   instance?: string;
+  onOpenLocal?: (path: string, hit?: SearchHit) => void;
 };
 
 function fieldId(instance: string | undefined, id: string) {
@@ -88,7 +89,8 @@ function searchRowStyle(paddingLeft: string, kind: "row" | "hit" | "detail" = "r
 
 const DEFAULT_OPTIONS: SearchOptions = { regex: false, caseSensitive: false, wholeWord: false, include: "", exclude: "" };
 
-let nextToken = 1;
+// Search events and cancellation are shared across all native windows.
+let nextToken = Math.floor(Math.random() * 2 ** 52) + 1;
 
 function Highlighted({ id, hit, replacement }: { id: string; hit: SearchHit; replacement: string | null }) {
   const parts: ReactNode[] = [];
@@ -136,7 +138,7 @@ function dragSearchPath(event: PointerEvent<HTMLElement>, project: string, path:
   startPathDrag(event, { panelId, project, path, relativePath: path, folder, label: fileName(path) });
 }
 
-export function SearchPanel({ project: current, projects: defaults, seed, active, instance }: Props) {
+export function SearchPanel({ project: current, projects: defaults, seed, active, instance, onOpenLocal }: Props) {
   const panelId = fieldId(instance, "search-panel");
   const pickerId = useId();
   const picker = useRef<HTMLDivElement>(null);
@@ -158,7 +160,7 @@ export function SearchPanel({ project: current, projects: defaults, seed, active
   const project = current && (!selection || (selected.length === 1 && sameProject(selected[0].path, current))) ? current : null;
   const scope = project ?? selected.map(item => item.path).join("\0");
   useEffect(() => () => cancelPathDrag(panelId), [panelId, scope, active]);
-  const saved = readState<Saved | null>("search", null);
+  const saved = onOpenLocal ? null : readState<Saved | null>("search", null);
   const [query, setQuery] = useState(saved?.query ?? "");
   const [replacement, setReplacement] = useState(saved?.replace ?? "");
   const [options, setOptions] = useState<SearchOptions>({ ...DEFAULT_OPTIONS, ...(saved?.options ?? {}) });
@@ -180,8 +182,9 @@ export function SearchPanel({ project: current, projects: defaults, seed, active
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (onOpenLocal) return;
     writeState("search", { query, replace: replacement, options, showReplace, showDetails, showContext, asTree } satisfies Saved);
-  }, [query, replacement, options, showReplace, showDetails, showContext, asTree]);
+  }, [query, replacement, options, showReplace, showDetails, showContext, asTree, onOpenLocal]);
 
   useEffect(() => {
     if (!active) return;
@@ -401,6 +404,7 @@ export function SearchPanel({ project: current, projects: defaults, seed, active
   };
 
   const openSearchFile = (file: FileHits, preview: boolean, hit?: SearchHit) => {
+    if (onOpenLocal) return onOpenLocal(file.path, hit);
     const first = hit?.ranges[0];
     const location = hit
       ? { preview, line: hit.line, column: hit.column, endColumn: first ? hit.column + (first[1] - first[0]) : undefined }
@@ -442,7 +446,7 @@ export function SearchPanel({ project: current, projects: defaults, seed, active
         <span id="search-title" className="flex-1 text-[10px] font-semibold tracking-wide text-zinc-400 uppercase">
           {current || selection ? "Search" : "All projects"}
         </span>
-        <button id={pickerId + "-trigger"} type="button" popoverTarget={pickerId}
+        {!onOpenLocal && <><button id={pickerId + "-trigger"} type="button" popoverTarget={pickerId}
           aria-label={`Select projects to search, ${selected.length} selected`}
           title={selected.length ? `Search projects · ${selected.map(item => item.name).join(", ")}` : "Select projects"}
           className="flex h-6 items-center gap-1 rounded px-1 text-xs text-zinc-300 hover:bg-zinc-800 focus-visible:outline-sky-500"
@@ -497,11 +501,11 @@ export function SearchPanel({ project: current, projects: defaults, seed, active
               </span>
             </label>
           ))}
-        </div>
+        </div></>}
         {running ? <Loader2 id="search-running" size={13} className="animate-spin text-zinc-500" /> : null}
       </div>
       <div id="search-form" className="flex shrink-0 gap-1 px-2 pb-2">
-        <button
+        {!onOpenLocal && <button
           id="search-toggle-replace"
           type="button"
           aria-label={showReplace ? "Hide replace" : "Show replace"}
@@ -510,7 +514,7 @@ export function SearchPanel({ project: current, projects: defaults, seed, active
           className="flex w-4 shrink-0 items-start justify-center pt-1.5 text-zinc-500 hover:text-zinc-200"
         >
           {showReplace ? <ChevronDown id="search-toggle-replace-icon" size={13} /> : <ChevronRight id="search-toggle-replace-icon" size={13} />}
-        </button>
+        </button>}
         <div id="search-fields" className="flex min-w-0 flex-1 flex-col gap-1">
           <div id="search-query-box" className="flex items-center rounded border border-zinc-700 bg-zinc-950 focus-within:border-sky-500">
             <input

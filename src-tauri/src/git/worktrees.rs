@@ -56,6 +56,25 @@ pub fn linked_name(cwd: &Path) -> Option<String> {
     Some(root.file_name()?.to_string_lossy().into_owned())
 }
 
+// Keep the host path independent of the portable settings and project folders.
+fn storage(repo: &Path) -> Result<PathBuf, String> {
+    use sha2::{Digest, Sha256};
+    #[cfg(not(test))]
+    let base = crate::app_settings::state_folder();
+    #[cfg(test)]
+    let base = repo.parent().ok_or("Missing fixture directory")?.join("host");
+    let key = Sha256::digest(repo.as_os_str().as_encoded_bytes());
+    let folder = base.join("worktrees").join(format!("{key:x}")[..20].to_owned());
+    if folder.starts_with(repo) {
+        return Err("Host storage must be outside the repository".into());
+    }
+    Ok(folder)
+}
+
+fn managed(repo: &Path, path: &Path) -> bool {
+    storage(repo).is_ok_and(|folder| path.parent() == Some(folder.as_path()))
+}
+
 pub fn list(project: &str, relative: &str) -> Result<Vec<Checkout>, String> {
     let repo = repository(project, relative)?;
     let root = Path::new(project).canonicalize().map_err(|e| e.to_string())?;
@@ -63,9 +82,11 @@ pub fn list(project: &str, relative: &str) -> Result<Vec<Checkout>, String> {
     let mut rows = parse_list(&output);
     for row in &mut rows {
         let path = Path::new(&row.path);
-        row.external = !path.starts_with(crate::files::display_path(&root));
+        let local = managed(&repo, path);
+        row.external = !local && !path.starts_with(crate::files::display_path(&root));
         if !row.external {
             match path.canonicalize() {
+                Ok(p) if local => row.external = crate::files::display_path(&p) != path || p.starts_with(&root),
                 Ok(p) => row.external = !p.starts_with(&root) || p == root && !row.main,
                 Err(_) => row.missing = true,
             }
@@ -81,8 +102,9 @@ fn authorized(project: &str, relative: &str, expected: &Checkout) -> Result<Path
     let path = Path::new(&expected.path);
     let root = Path::new(project).canonicalize().map_err(|e| e.to_string())?;
     let actual = path.canonicalize().map_err(|e| e.to_string())?;
-    if !actual.starts_with(&root) || crate::files::display_path(&actual) != path
-        || !same_repository(&repository(project,relative)?,path)? {
+    let repo = repository(project, relative)?;
+    if (!actual.starts_with(&root) && !managed(&repo, path)) || crate::files::display_path(&actual) != path
+        || !same_repository(&repo,path)? {
         return Err("Checkout is outside the repository or project".into());
     }
     Ok(path.to_owned())
@@ -94,8 +116,12 @@ pub(crate) fn chat_directory(project: &str, cwd: &str) -> Result<String, String>
     let root = Path::new(project).canonicalize().map_err(|e| e.to_string())?;
     let path = Path::new(cwd);
     let unavailable = "Worktree unavailable. Select another worktree or the project folder.";
-    let relative = path.strip_prefix(crate::files::display_path(&root))
-        .ok().and_then(Path::to_str).ok_or(unavailable)?;
+    let relative = if path.starts_with(crate::files::display_path(&root)) {
+        path.strip_prefix(crate::files::display_path(&root))
+            .ok().and_then(Path::to_str).ok_or(unavailable)?
+    } else {
+        "."
+    };
     let rows = list(project, relative).map_err(|_| unavailable)?;
     let row = rows.iter().find(|r| Path::new(&r.path) == path && !r.main &&
         !r.external && !r.missing && r.prunable.is_none()).ok_or(unavailable)?;
@@ -138,17 +164,28 @@ pub fn change(project: &str, relative: &str, row: Checkout, action: &str, reason
     Ok(())
 }
 
-pub fn create(project:&str, relative:&str, destination:&str, branch:&str, base:Option<String>) -> Result<(),String> {
+pub fn create(project:&str, relative:&str, destination:&str, branch:&str, base:Option<String>) -> Result<String,String> {
     let _guard = MANAGEMENT.lock().map_err(|_| "Worktree operation unavailable")?;
     let repo = repository(project,relative)?;
-    let root = Path::new(project).canonicalize().map_err(|e| e.to_string())?;
-    if destination.is_empty() || !Path::new(destination).components().all(|c| matches!(c,std::path::Component::Normal(n) if !n.eq_ignore_ascii_case(".git") && !n.eq_ignore_ascii_case(".ce-ade"))) {
-        return Err("Choose a project-relative destination".into());
+    if relative != "." {
+        return Err("Open the Git repository itself to create a worktree".into());
     }
+    if destination.is_empty() || destination.starts_with('.') || destination.ends_with(['.', ' '])
+        || destination.contains(['/', '\\', ':']) || destination.chars().any(char::is_control)
+        || Path::new(destination).file_name() != Some(destination.as_ref()) {
+        return Err("Choose a single folder name without a path".into());
+    }
+    let root = storage(&repo)?;
+    // Check each existing ancestor before creating anything through a redirect.
+    let ancestor = root.ancestors().find(|p| p.exists()).ok_or("Host storage unavailable")?;
+    if crate::files::display_path(&ancestor.canonicalize().map_err(|e| e.to_string())?) != ancestor {
+        return Err("Host worktree storage is redirected".into());
+    }
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     let path = root.join(destination);
-    let parent = path.parent().ok_or("Missing parent")?;
-    if parent.canonicalize().map_err(|_| "Choose an existing parent folder")? != parent || path.try_exists().map_err(|e| e.to_string())? || path.is_symlink() {
-        return Err("Choose a new directory inside the project".into());
+    if crate::files::display_path(&root.canonicalize().map_err(|e| e.to_string())?) != root
+        || path.try_exists().map_err(|e| e.to_string())? || path.is_symlink() {
+        return Err("Choose an unused host worktree folder name".into());
     }
     let display = crate::files::display_path(&path);
     let target = display.to_str().ok_or("Invalid destination")?;
@@ -163,7 +200,7 @@ pub fn create(project:&str, relative:&str, destination:&str, branch:&str, base:O
         git(&repo,&["show-ref","--verify",&format!("refs/heads/{branch}")])?;
         git(&repo,&["worktree","add","--",target,branch])?;
     }
-    Ok(())
+    Ok(target.to_owned())
 }
 
 #[test]
@@ -177,10 +214,15 @@ fn sidekick_checkout_lifecycle() {
     std::fs::create_dir(&repo).unwrap();
     git(&repo,&["init","-b","main"]).unwrap();
     git(&repo,&["-c","user.name=Sidekick","-c","user.email=test@example.invalid","-c","commit.gpgSign=false","commit","--allow-empty","-m","initial"]).unwrap();
-    assert!(create(project,"nested","../outside","bad",Some("HEAD".into())).is_err());
+    assert!(create(project,"nested","inside","bad",Some("HEAD".into())).is_err());
+    let project = repo.to_str().unwrap();
+    for invalid in ["../outside", "sub/folder", "sub\\folder", ".", "C:outside"] {
+        assert!(create(project,".",invalid,"bad",Some("HEAD".into())).is_err());
+    }
     assert!(repository(project,"..").is_err());
-    create(project,"nested","test λ","topic",Some("HEAD".into())).unwrap();
-    let linked = || list(project,"nested").unwrap().into_iter().find(|r| !r.main).unwrap();
+    let created = create(project,".","test \u{03bb}","topic",Some("HEAD".into())).unwrap();
+    assert!(!Path::new(&created).starts_with(&repo));
+    let linked = || list(project,".").unwrap().into_iter().find(|r| !r.main).unwrap();
     let row = linked();
     assert!(!row.external);
     assert_eq!(chat_directory(project, &row.path).unwrap(), row.path);
@@ -188,10 +230,10 @@ fn sidekick_checkout_lifecycle() {
     assert!(chat_directory(project, "../outside").is_err());
     let mut fake = row.clone();
     fake.head.clear();
-    assert!(change(project,"nested",fake,"remove","").is_err());
-    change(project,"nested",row.clone(),"lock","test").unwrap();
-    assert!(change(project,"nested",row.clone(),"remove","").is_err());
-    change(project,"nested",linked(),"unlock","").unwrap();
+    assert!(change(project,".",fake,"remove","").is_err());
+    change(project,".",row.clone(),"lock","test").unwrap();
+    assert!(change(project,".",row.clone(),"remove","").is_err());
+    change(project,".",linked(),"unlock","").unwrap();
     let dir = Path::new(&row.path);
     assert_eq!(linked_name(&repo), None);
     assert_eq!(linked_name(dir).as_deref(), Some("test λ"));
@@ -199,22 +241,23 @@ fn sidekick_checkout_lifecycle() {
     assert_eq!(linked_name(&dir.join("subfolder")).as_deref(), Some("test λ"));
     assert_eq!(linked_name(&dir.join("missing")), None);
     std::fs::write(dir.join("local"),"keep").unwrap();
-    assert!(change(project,"nested",linked(),"remove","").is_err());
+    assert!(change(project,".",linked(),"remove","").is_err());
     git(dir,&["add","local"]).unwrap();
-    assert!(change(project,"nested",linked(),"remove","").is_err());
+    assert!(change(project,".",linked(),"remove","").is_err());
     git(dir,&["-c","user.name=Sidekick","-c","user.email=test@example.invalid","-c","commit.gpgSign=false","commit","-m","tracked"]).unwrap();
     std::fs::write(dir.join("local"),"changed").unwrap();
-    assert!(change(project,"nested",linked(),"remove","").is_err());
+    assert!(change(project,".",linked(),"remove","").is_err());
     std::fs::write(dir.join("local"),"keep").unwrap();
     std::fs::write(repo.join(".git/info/exclude"),"ignored\n").unwrap();
     std::fs::write(dir.join("ignored"),"keep").unwrap();
-    assert!(change(project,"nested",linked(),"remove","").is_err());
+    assert!(change(project,".",linked(),"remove","").is_err());
     std::fs::remove_file(dir.join("ignored")).unwrap();
-    let restricted = repo.to_str().unwrap();
-    let external = list(restricted,".").unwrap().pop().unwrap();
-    assert!(external.external);
-    assert!(change(restricted,".",external,"remove","").is_err());
-    change(project,"nested",linked(),"remove","").unwrap();
+    let outside = root.join("unmanaged");
+    git(&repo, &["worktree","add","--detach",outside.to_str().unwrap(),"HEAD"]).unwrap();
+    let external = list(project,".").unwrap().into_iter().find(|row| row.external).unwrap();
+    assert!(chat_directory(project, &external.path).is_err());
+    assert!(change(project,".",external,"remove","").is_err());
+    change(project,".",linked(),"remove","").unwrap();
     assert!(git(&repo,&["show-ref","--verify","refs/heads/topic"]).is_ok());
 }
 

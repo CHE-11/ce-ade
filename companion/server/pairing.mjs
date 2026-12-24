@@ -2,6 +2,23 @@ import ws from "next/dist/compiled/ws/index.js";
 import {createHash,createPublicKey,randomUUID,verify} from "node:crypto";
 import {validFrame,maxFrame} from "../src/lib/protocol.ts";
 
+// Only registered desktops can submit encrypted Web Push records. Never follow
+// redirects or let a subscription turn the relay into a general HTTP proxy.
+export async function forwardPush({endpoint,authorization,body}) {
+  if(typeof endpoint!=="string" || endpoint.length>4096 ||
+    typeof authorization!=="string" || !/^vapid t=[\w.-]{1,1500}, k=B[\w-]{86}$/.test(authorization) ||
+    typeof body!=="string" || !/^[\w-]{1,512}$/.test(body))return;
+  const url=new URL(endpoint);
+  if(url.protocol!=="https:" || url.port || url.username || url.password ||
+    !["fcm.googleapis.com","updates.push.services.mozilla.com","web.push.apple.com"].includes(url.hostname)
+    && !/^[a-z0-9-]+\.notify\.windows\.com$/.test(url.hostname))return;
+  const response=await fetch(url,{method:"POST",redirect:"error",signal:AbortSignal.timeout(10000),
+    headers:{authorization,"Content-Encoding":"aes128gcm","Content-Type":"application/octet-stream",TTL:"300"},
+    body:Buffer.from(body,"base64url")});
+  await response.body?.cancel();
+  return response.status;
+}
+
 export function pairing(owners) {
   const hub=new ws.WebSocketServer({noServer:true,maxPayload:maxFrame,perMessageDeflate:false});
   const desktops=new Map(), invitations=new Map(), attempts=new Map();
@@ -42,6 +59,7 @@ export function pairing(owners) {
     s.on("close",()=>remove(s));
     s.on("error",()=>s.terminate());
     send(s,{type:"challenge",sid:s.sid});
+    let pushes=0;
     let budget=100,start=Date.now();
     s.on("message",(raw,binary)=>{
       if(s.readyState!==1)return;
@@ -78,6 +96,14 @@ export function pairing(owners) {
           host.phones.set(s.sid,s);s.host=host;
           send(host,{type:"join",sid:s.sid,key:s.key,code:f.code||""});
           return send(s,{type:"host",sid:host.sid,key:host.key,owner:host.owner});
+        }
+        if(s.owner && f.type==="push"){
+          if(pushes>=24)return;
+          pushes++;
+          void forwardPush(f).then(status=>{
+            if(!status || status>=300)send(s,{type:"push-error",status});
+          }).catch(()=>send(s,{type:"push-error"})).finally(()=>pushes--);
+          return;
         }
         if(s.owner&&f.type==="cancel")return cancel(s);
         if(s.owner&&f.type==="invite"){

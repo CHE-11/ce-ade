@@ -1,7 +1,6 @@
-import { useState } from "react";
 import { ProcessesPanelView } from "./ProcessesPanelView";
 import { Activity, Eraser, Pause, Play } from "lucide-react";
-import { appCpu, clearUsageHistory, setUsagePaused, useUsage, type UsageSample } from "../../../lib/usage";
+import { appCpu, clearUsageHistory, setUsagePaused, type useUsage, type UsageSample } from "../../../lib/usage";
 
 function percent(value: number | null | undefined) {
   return value == null ? "Unavailable" : `${value.toFixed(1)}%`;
@@ -37,10 +36,9 @@ function clues(sample: UsageSample) {
   return result;
 }
 
-export function UsagePanel({ visible, instance }: { visible: boolean; instance: string }) {
-  const state = useUsage(visible);
-  const id = `usage-${instance}`;
-  const [showProcesses, setShowProcesses] = useState(false);
+export function UsagePanelView({ state, id, showProcesses }: {
+  state: ReturnType<typeof useUsage>; id: string; showProcesses: boolean;
+}) {
   const sample = state.samples.at(-1);
   const native = sample?.native;
   const processes = native?.processes ?? [];
@@ -58,22 +56,13 @@ export function UsagePanel({ visible, instance }: { visible: boolean; instance: 
     <section id={id} data-text-find="" className="flex min-h-0 min-w-0 flex-1 flex-col text-xs">
       <header id={`${id}-header`} className="flex shrink-0 items-center gap-2 border-b border-zinc-800 px-3 py-2">
         <Activity size={14} className="text-zinc-400" />
-        <h2 className="flex-1 font-medium text-zinc-200">Usage</h2>
+        <h2 className="flex-1 font-medium text-zinc-200">{showProcesses ? "Processes (" + processes.length + ")" : "Usage"}</h2>
         <button id={`${id}-pause`} type="button" aria-label={state.paused ? "Resume usage sampling" : "Pause usage sampling"} title={state.paused ? "Resume" : "Pause"} onClick={() => setUsagePaused(!state.paused)} className="rounded p-1 text-zinc-400 hover:bg-zinc-800">
           {state.paused ? <Play size={14} /> : <Pause size={14} />}
         </button>
         <button id={`${id}-clear`} type="button" aria-label="Clear usage history" title="Clear history" onClick={clearUsageHistory} className="rounded p-1 text-zinc-400 hover:bg-zinc-800"><Eraser size={14} /></button>
       </header>
-      <div className="flex shrink-0 gap-4 border-b border-zinc-800 px-3">
-        {["Overview", "Processes"].map((label, index) => (
-          <button key={label} type="button" id={`${id}-${label.toLowerCase()}-view`}
-            aria-pressed={showProcesses === Boolean(index)} onClick={() => setShowProcesses(Boolean(index))}
-            className="border-b-2 border-transparent py-2 text-zinc-400 hover:text-zinc-100 focus-visible:outline focus-visible:outline-sky-500 aria-pressed:border-sky-500 aria-pressed:text-zinc-100">
-            {label}{index === 1 && native ? ` (${processes.length})` : ""}
-          </button>
-        ))}
-      </div>
-      <div key={String(showProcesses)} className="min-h-0 flex-1 space-y-4 overflow-auto p-3">
+      <div id={`${id}-content`} className="min-h-0 flex-1 space-y-4 overflow-auto p-3">
         <p id={`${id}-status`} className="text-[11px] text-zinc-500">
           {state.paused ? "Paused" : state.collecting ? "Sampling every ~2 seconds" : "Sampling stopped"}
           {sample ? ` · Last ${new Date(sample.time).toLocaleTimeString()}` : " · Waiting for first sample"}

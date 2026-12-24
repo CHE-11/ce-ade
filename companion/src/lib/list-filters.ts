@@ -21,7 +21,7 @@ export const blank = {
 };
 export type Filters = typeof blank;
 export function preferences(raw: string | null, attention: boolean) {
-  const defaults = { compact: false, sort: sorts[attention ? 2 : 0] };
+  const defaults = { compact: false, sort: attention ? "Priority" : "Project name" };
   try {
     const saved = JSON.parse(raw || "{}");
     return {

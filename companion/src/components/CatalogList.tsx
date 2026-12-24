@@ -24,6 +24,7 @@ import {
   ShieldCheck,
   ShieldQuestion,
   Square,
+  Archive,
   Star,
   X,
   ChevronsUpDown,
@@ -70,6 +71,7 @@ const permissions = [
   ["send", "Send", Send, "Send messages"],
   ["decide", "Decide", ShieldCheck, "Answer questions and review requests"],
   ["stop", "Stop", Square, "Stop running agents"],
+  ["archive", "Archive", Archive, "Archive chats"],
 ] as const;
 
 export function DesktopField({

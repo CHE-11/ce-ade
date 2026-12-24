@@ -20,9 +20,8 @@ import { activityKey, chatStatus, pollSessionStatuses } from "../agent-activity"
 import { planBuildAction } from "../agent-work-modes";
 import { builtinAgentLabel, composerModels, defaultThinking, isThinkingLevel, providerModels, selectableAgents, THINKING_LEVELS } from "../agent-models";
 import { chatLabel } from "../agent-summary";
-import { createWorktree, discoverRepos, listWorktrees } from "../git-client";
-import { collectRepos } from "../tree";
-import { joinPath, relativeTo, fileName, projectKey, sameProject, newId } from "../paths";
+import { createWorktree, listWorktrees } from "../git-client";
+import { fileName, projectKey, sameProject, newId } from "../paths";
 type Target = {
   path: string;
   cwd?: string;
@@ -70,6 +69,21 @@ async function identity(...parts: unknown[]) {
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(parts)));
   return Array.from(new Uint8Array(bytes), (v) => v.toString(16).padStart(2, "0")).join("");
 }
+export type CompanionAlert = { project: string; agent: string; session: string; event: string };
+
+export function sharesAlert(grant: import("../../../../companion/src/components/Hosted").Grant | undefined,
+  { project, agent, session }: CompanionAlert) {
+  if (!grant || !project || session.startsWith("synced-")) return false;
+  if (!grant.access) {
+    const record = state().projectSessions(project)?.[sessionKey(agent, session)]?.recordId;
+    return !!record && grant.label === "Agent Chat" && grant.identity === JSON.stringify([project, agent, record]);
+  }
+  const scope = grant.scope === undefined ? "all" : grant.scope?.projects;
+  return agents().includes(agent) && useProjects.getState().projects.some(p =>
+    p.localPath !== false && !!p.path && sameProject(p.path, project) &&
+    (scope === "all" || (Array.isArray(scope) && scope.includes(p.id))));
+}
+
 function agents() {
   const { customAgents, enabledAgents, agentOrder } = useSettings.getState().agents;
   return selectableAgents(
@@ -229,18 +243,13 @@ async function actions(t: Target, respond?: Decision, active = () => false) {
 async function locations(path: string, pid: string, active: () => boolean) {
   const repos = [];
   const worktrees = [];
-  const root = await discoverRepos(path).catch(() => null);
-  if (root) for (const node of collectRepos(root)) {
-    if (!active()) break;
-    const relative = relativeTo(path, node.path);
-    if (relative === null) continue;
-    const repo = relative || ".";
-    const rows = await listWorktrees(path, repo).catch(() => []);
-    if (!rows.some(row => row.main && !row.external && !row.missing && sameProject(row.path, node.path))) continue;
+  const repo = ".";
+  const rows = await listWorktrees(path, repo).catch(() => []);
+  if (active() && rows.some(row => row.main && !row.external && !row.missing && sameProject(row.path, path))) {
     repos.push({ id: await identity(pid, "repo", repo), name: repo });
     for (const row of rows) {
       if (row.main || row.external || row.missing || row.prunable != null || sameProject(row.path, path)) continue;
-      const folder = relativeTo(path, row.path);
+      const folder = fileName(row.path);
       if (!folder) continue;
       worktrees.push({
         id: await identity(pid, "checkout", projectKey(row.path), row.branch),
@@ -416,8 +425,7 @@ export function desktopBridge(): Bridge {
               || branch.includes("..") || branch.includes("//") || branch.endsWith("/")) return false;
             const folder = "worktree-" + branch.replaceAll("/", "-");
             if (existing && !idle()) return false;
-            await createWorktree(path, repo.name, folder, branch, "HEAD");
-            cwd = joinPath(path, folder);
+            cwd = await createWorktree(path, repo.name, folder, branch, "HEAD");
             cache.delete(cmd.project);
             if (!active()) return false;
           }
@@ -443,6 +451,25 @@ export function desktopBridge(): Bridge {
         return ok;
       }
       const target = targets.get(cmd.id);
+      if (cmd.kind === "archive") {
+        const current = catalog.chats.find(c => c.id === cmd.id);
+        if (!target || !current || current.segment !== cmd.segment ||
+            current.status === "running" || current.actions.length) return false;
+        const records = parts.get(cmd.id) ?? [target];
+        const idle = (t: Target) => {
+          const live = state().projectSessions(t.path)?.[sessionKey(t.agent, t.name)];
+          return available(t) && !live?.running && !live?.queue?.length &&
+            (!live?.recordId || live.recordId === t.record);
+        };
+        if (!records.every(idle)) return false;
+        // Close the latest provider first so the chain can't fall back to an older chat.
+        for (const t of [...records].reverse()) {
+          if (!active() || !idle(t)) return false;
+          const { closed } = await state().closeChats(t.path, t.agent, [t.name]);
+          if (!closed.includes(t.name)) return false;
+        }
+        return true;
+      }
       if (cmd.kind === "stop") {
         if (!cmd.turn || !catalog.chats.some((chat) => chat.id === cmd.id && chat.stopTurn === cmd.turn)) return false;
         if (target && available(target)) {
@@ -568,7 +595,7 @@ export function desktopBridge(): Bridge {
   // Serialize competing mutations before catalog discovery so another device
   // cannot switch providers while a worktree is being created or rebound.
   return async (access, active, cmd, receipt, scope) => {
-    if (cmd?.kind !== "worktree" && cmd?.kind !== "switchProvider" && cmd?.kind !== "send")
+    if (cmd?.kind !== "worktree" && cmd?.kind !== "switchProvider" && cmd?.kind !== "send" && cmd?.kind !== "archive")
       return execute(access, active, cmd, receipt, scope);
     const { id } = cmd;
     if (dispatching.has(id) || (cmd.segment ?? id) !== (chain(id).at(-1) ?? id)) return false;

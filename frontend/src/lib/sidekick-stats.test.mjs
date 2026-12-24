@@ -17,7 +17,7 @@ test("stats totals distinguish missing and zero, reset is isolated by project an
   }});
   try {
     const { totalsOf, projectTotals, emptyUsage, formatTokens } = await import("./chat-stats.ts");
-    const { useChatStats } = await import("./stores/chat-stats.ts");
+    const { useChatStats, lastRunDuration } = await import("./stores/chat-stats.ts");
     const turn = {status:"done",usage:{...emptyUsage(),total:12},durationMs:1,toolCalls:{},sources:[],permissionRequests:0};
     const chat = {agent:"agent",session:"one",turns:[turn],cost:null};
     assert.equal(totalsOf([]).usage.total,null);
@@ -30,5 +30,8 @@ test("stats totals distinguish missing and zero, reset is isolated by project an
     assert.deepEqual(Object.keys(useChatStats.getState().chats),["agent/two"]);
     state.hydrate("B");
     assert.deepEqual(useChatStats.getState().chats,{});
+    assert.equal(lastRunDuration("A", "agent/one"), undefined);
+    assert.equal(lastRunDuration("A", "agent/two"), 1);
+    assert.equal(lastRunDuration("B", "agent/two"), undefined);
   } finally { hooks.deregister(); }
 });

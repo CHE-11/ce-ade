@@ -4,6 +4,7 @@ import { discoverRepos, repoStatuses, swarmWorktreeTasks } from "../../lib/git-c
 import type { TreeNode, SwarmWorktreeTasks } from "../../../../types/git";
 import { SwarmEstimate } from "./SwarmEstimate";
 import { allowsSwarmDrafts } from "../../lib/agent-security";
+import { useWorktreeProject } from "../../lib/use-worktree-project";
 import { useSettings } from "../../lib/stores/settings";
 import type { SwarmOptions, AdvertisedModel } from "../../../../types/git";
 import { configure, preferences, usePreferences } from "../../lib/stores/swarm";
@@ -67,6 +68,7 @@ export function SwarmControls({ id, project, agent, scope, active, multiProject,
     if(JSON.stringify(config.models)!==ids) configure(scope,{ models:JSON.parse(ids) });
   },[ids,scope,config.models]);
   const allowed = useSettings(s => allowsSwarmDrafts(s.agents)) && !multiProject;
+  const canUseWorktrees = useWorktreeProject(active && allowed ? project : null);
   if(!active) return null;
   return <details id={id} className="mx-2 mb-1 rounded-md border border-violet-400/20 bg-violet-500/5 text-[11px] text-zinc-400">
     <summary id={id+"-summary"} className="cursor-pointer px-2 py-1 text-violet-200">
@@ -97,11 +99,11 @@ export function SwarmControls({ id, project, agent, scope, active, multiProject,
         Parallel coding
       </label>
       {allowed && config.coding && <>
-        <label>Workspace <Combobox id={id+"-workspace"} className="max-w-40" value={config.worktree?"git":"draft"}
+        <label>Workspace <Combobox id={id+"-workspace"} className="max-w-40" value={canUseWorktrees && config.worktree?"git":"draft"}
           onValueChange={picked =>change({worktree:picked==="git"?{repo:"",check:"",autoMerge:true}:undefined})}>
-          <option value="draft">File drafts</option><option value="git">Git worktrees</option>
+          <option value="draft">File drafts</option>{canUseWorktrees && <option value="git">Git worktrees</option>}
         </Combobox></label>
-        {config.worktree && <>
+        {canUseWorktrees && config.worktree && <>
           {project && <WorktreeFields key={scope} id={id} project={project} value={config.worktree} change={change}/>}
           <label>Workflow <Combobox className="max-w-40" value={config.worktree.strategy??"Feature"}
             onValueChange={picked =>change({worktree:{...config.worktree!,strategy:picked}})}>
@@ -115,7 +117,7 @@ export function SwarmControls({ id, project, agent, scope, active, multiProject,
         {multiProject
           ? "Specialists can read across member projects. The lead handles edits. Open a single project for parallel coding."
           : allowed && config.coding
-          ? config.worktree
+          ? canUseWorktrees && config.worktree
           ? "Each worker can edit up to 16 assigned source files. Setup and checks run with local privileges in every worker and integration worktree. Select only trusted tasks. Worktrees are retained."
           : "Each worker drafts up to three files in memory. Reviewed drafts apply automatically. The lead verifies changes and handles unresolved work. Eligible chats save draft edits locally for restart recovery."
           : allowed ? "Specialists research. The lead edits and verifies." : "Parallel coding requires project edit access with no additional approval rules."}

@@ -47,6 +47,15 @@ test("remote composer choices reach the queued turn of the inactive project", as
   assert.equal(send("high"),false);
   assert.deepEqual(saved,[["other","chat","two","high"]]);
 });
+test("push alerts respect selected projects even for background turns", async () => {
+  const {sharesAlert} = await setup();
+  const grant = {access, scope:{projects:["b"]}};
+  const alert = {project:"two", agent:"Agent", session:"chat", event:"done"};
+  assert.equal(sharesAlert(grant, alert), true);
+  assert.equal(sharesAlert(grant, {...alert, project:"one"}), false);
+  assert.equal(sharesAlert(grant, {...alert, session:"synced-private"}), false);
+  assert.equal(sharesAlert(undefined, alert), false);
+});
 async function setup() {
   const calls = [];
   const projects = [
@@ -92,8 +101,11 @@ async function setup() {
     },
     "../git-client": {
       discoverRepos: async path => ({path}),
-      listWorktrees: async path => [{path, main:true}, {path:path+"/fix", branch:"fix"}, {path:path+"/gone", missing:true}],
-      createWorktree: async (...args) => calls.push(["create", ...args]),
+      listWorktrees: async (path, repo) => [{path, main:repo === "."}, {path:path==="two" ? "host/local/fix" : path+"/fix", branch:"fix"}, {path:path+"/gone", missing:true}],
+      createWorktree: async (...args) => {
+        calls.push(["create", ...args]);
+        return "host/local/" + args[2];
+      },
     },
     "../tree": {collectRepos: root => [root]},
     "../agent-client": {
@@ -127,12 +139,12 @@ async function setup() {
       },
     },
   };
-  const { desktopBridge } = await load("./desktop.ts", mocks);
+  const { desktopBridge, sharesAlert } = await load("./desktop.ts", mocks);
   const bridge = desktopBridge();
   const run = (cmd, permissions = access, active = () => true, scope) => bridge(permissions, active, cmd, "receipt", scope);
   const catalog = await run();
   const chat = catalog.chats.find((c) => c.project === catalog.projects[1].id);
-  return { state, calls, run, catalog, chat, plan, projects, client:mocks["../agent-client"],desktopBridge };
+  return { state, calls, run, catalog, chat, plan, projects, sharesAlert, client:mocks["../agent-client"],desktopBridge };
 }
 test("a provider change keeps one conversation, history, worktree and routing across reconnects", async()=>{
   const {state,calls,run,catalog,client,desktopBridge}=await setup();
@@ -201,7 +213,7 @@ test("Companion lists only visible models and validates selections against the t
   assert.equal(await run({...create,inference}),true);
   assert.deepEqual(calls.map(call=>call[8]),[inference,inference]);
 });
-test("worktree creation and binding stay inside the selected project and precede dispatch", async () => {
+test("worktree creation binds the host path for the selected project before dispatch", async () => {
   const { run, catalog, chat, calls } = await setup();
   const [first, second] = catalog.projects;
   assert.equal(chat.worktree, "fix");
@@ -212,11 +224,11 @@ test("worktree creation and binding stay inside the selected project and precede
   assert.equal(await create({repo:second.repos[0].id,branch:"../escape"}), false);
   assert.deepEqual(calls, []);
   assert.equal(await create({id:second.worktrees[0].id}), true);
-  assert.deepEqual(calls[0], ["bind","two","Agent","fresh","new","two/fix"]);
+  assert.deepEqual(calls[0], ["bind","two","Agent","fresh","new","host/local/fix"]);
   assert.equal(calls[1][4], "start");
   assert.equal(await create({repo:second.repos[0].id,branch:"feature/one"}), true);
   assert.deepEqual(calls[2], ["create","two",".","worktree-feature-one","feature/one","HEAD"]);
-  assert.equal(calls[3].at(-1), "two/worktree-feature-one");
+  assert.equal(calls[3].at(-1), "host/local/worktree-feature-one");
   assert.equal(calls[4][4], "start");
 });
 test("a pending worktree bind excludes competing provider changes and releases on failure", async () => {
@@ -274,6 +286,25 @@ test("selected sharing excludes other records, commands and Chat Mode even with 
   const ai = await run(undefined, access, undefined, {projects:[], ai:true});
   assert.deepEqual(ai.chats, []);
 });
+test("archive requires an explicit grant and closes only the idle shared record", async () => {
+  const { state, calls, run, catalog, chat } = await setup();
+  state.closeChats = async (...args) => { calls.push(args); return {closed:args[2]}; };
+  const allowed = {...access, archive:true};
+  const first = catalog.chats.find(c => c.project === catalog.projects[0].id);
+  const archive = {kind:"archive", id:first.id, segment:first.segment};
+  assert.equal(await run(archive), false);
+  assert.equal(await run(archive, allowed, undefined, {projects:["b"]}), false);
+  assert.equal(await run({...archive, segment:"old"}, allowed), false);
+  assert.equal(await run({kind:"archive", id:chat.id, segment:chat.segment}, allowed), false);
+  state.projectSessions = () => ({"":{running:{turnId:"live"}}});
+  assert.equal(await run(archive, allowed), false);
+  state.projectSessions = () => undefined;
+  assert.equal(await run(archive, allowed), true);
+  assert.deepEqual(calls, [["one","Agent",["chat"]]]);
+  state.closeChats = async () => ({closed:[], error:"failed"});
+  assert.equal(await run(archive, allowed), false);
+});
+
 test("stop requires permission and the exact live turn in the selected project", async () => {
   const { state, run, chat, calls } = await setup();
   const live = {recordId:"rectwo", running:{turnId:"current"}};

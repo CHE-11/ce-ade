@@ -36,6 +36,11 @@ export function runtimeAgents(known: readonly string[], runtime: AgentSettings["
   return runtime === "paseo" ? known.filter((name) => PASEO_AGENTS.includes(name)) : [...known];
 }
 
+/** Providers shown by Settings → Agents, including custom names and runtime restrictions. */
+export function settingsProviders(known: readonly string[], runtime: AgentSettings["chatRuntime"]) {
+  return runtimeAgents(known.filter(name => name.trim().toLowerCase() !== "openclaw"), runtime);
+}
+
 const BUILTIN_AGENT_LABELS: Record<string, string> = {
   codex: "Codex",
   claude: "Claude Code",

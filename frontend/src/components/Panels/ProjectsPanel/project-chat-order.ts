@@ -14,9 +14,24 @@ export function orderProjectChats<T extends { name: string; sessions: ChatListIt
   shown: T[],
   { agents, chatSort, runningFirst }: Pick<ProjectsTreeView, "agents" | "chatSort" | "runningFirst">,
   rank: (agent: string, session: ChatListItem) => number,
+  tabs: readonly { agent: string; session: string }[],
 ) {
-  const compare = (a: ChatListItem, b: ChatListItem) => {
+  const positions = new Map<string, number>();
+  if (chatSort === "tab") {
+    for (const { agent, session } of tabs) {
+      const key = agent + "\0" + session;
+      if (!positions.has(key)) positions.set(key, positions.size);
+    }
+  }
+  const position = (agent: string, session: ChatListItem) =>
+    positions.get(agent + "\0" + session.name) ?? positions.size;
+  const compare = (agentA: string, a: ChatListItem, agentB: string, b: ChatListItem) => {
+    if (runningFirst) {
+      const difference = rank(agentA, a) - rank(agentB, b);
+      if (difference) return difference;
+    }
     switch (chatSort) {
+      case "tab": return position(agentA, a) - position(agentB, b) || recentFirst(a, b);
       case "name": return names.compare(chatLabel(a), chatLabel(b));
       case "nameDesc": return names.compare(chatLabel(b), chatLabel(a));
       case "recent": return recentFirst(a, b);
@@ -27,13 +42,12 @@ export function orderProjectChats<T extends { name: string; sessions: ChatListIt
   };
   for (const { name, sessions } of shown) {
     if (agents === "provider") {
-      sessions.sort((a, b) => (runningFirst && rank(name, a) - rank(name, b)) || compare(a, b));
+      sessions.sort((a, b) => compare(name, a, name, b));
     }
   }
   const flatChats = shown.flatMap(agent => agent.sessions.map(session => ({ agentName: agent.name, session })));
   if (agents === "flat") {
-    flatChats.sort((a, b) =>
-      (runningFirst && rank(a.agentName, a.session) - rank(b.agentName, b.session)) || compare(a.session, b.session));
+    flatChats.sort((a, b) => compare(a.agentName, a.session, b.agentName, b.session));
   }
   return { shown, flatChats };
 }

@@ -33,7 +33,7 @@ async function load(name, imports) {
   return exports;
 }
 
-test("Logs has five accessible tabs with keyboard navigation and scoped runtime actions", async () => {
+test("Logs has seven accessible tabs with keyboard navigation and scoped runtime actions", async () => {
   const buttons = new Map();
   let focused;
   const layout = { logsTab: "completion", update: patch => Object.assign(layout, patch) };
@@ -52,6 +52,8 @@ test("Logs has five accessible tabs with keyboard navigation and scoped runtime 
     "../../../lib/agent/runtime-logs": { filterRuntimeLogs },
     "../../../lib/cn": { cn: () => "" },
     "../../../lib/tree": { domId: (prefix, id) => prefix + "-" + id },
+    "../../../lib/usage": { useUsage: visible => ({ visible }) },
+    "./UsagePanelView": { UsagePanelView: ({ state, showProcesses }) => state.visible ? (showProcesses ? "Process list" : "CPU history") : "Inactive" },
     "./CompletionLogPanelView": { CompletionLogPanelView: ({ project }) => "Suggestions for " + project },
     "./SessionsPanelView": { SessionsPanelView: ({ project }) => "Sessions for " + project },
     "./FocusLogPanelView": { FocusLogPanelView: () => "Focus requests" },
@@ -66,7 +68,7 @@ test("Logs has five accessible tabs with keyboard navigation and scoped runtime 
   const first = render();
   assert.match(first, /Suggestions for repo/);
   assert.deepEqual([...buttons.values()].filter(b => b.role === "tab").map(b => b.children),
-    ["Completion", "Focus", "Paseo", "ACPX", "Sessions"]);
+    ["Completion", "Focus", "Paseo", "ACPX", "Sessions", "Usage", "Processes"]);
   assert.equal((first.match(/aria-selected="true"/g) ?? []).length, 1);
   buttons.get("logs-tab-focus").onClick();
   assert.match(render(), /Focus requests/);
@@ -83,9 +85,11 @@ test("Logs has five accessible tabs with keyboard navigation and scoped runtime 
   buttons.get("paseo-log-clear").onClick();
   assert.match(render(), /Paseo activity and errors/);
   assert.match(key("ArrowRight", "acpx"), /Paseo unavailable/);
-  assert.match(key("End", "sessions"), /Sessions for repo/);
+  assert.match(key("ArrowRight", "sessions"), /Sessions for repo/);
+  assert.match(key("ArrowRight", "usage"), /CPU history/);
+  assert.match(key("End", "processes"), /Process list/);
   key("ArrowRight", "completion");
-  key("ArrowLeft", "sessions");
+  key("ArrowLeft", "processes");
   key("Home", "completion");
   assert.match(render("editor"), /id="editor-logs-tab-completion"/);
   buttons.get("editor-logs-tab-acpx").onClick();

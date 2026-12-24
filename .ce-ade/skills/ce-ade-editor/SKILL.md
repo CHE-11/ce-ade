@@ -1,4 +1,5 @@
 ---
+enabled: true
 name: ce-ade-editor
 description: Develop ce-ade's own editor, panels, agent UI and tab interactions. Use for toolbar changes, lost view state, focus regressions or background results appearing in another ce-ade project.
 metadata:

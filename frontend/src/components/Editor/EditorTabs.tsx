@@ -133,32 +133,55 @@ function useChatLabels(project: string, tabs: Record<string, Tab>) {
   const activeAgent = useAgents(state => state.project && sameProject(state.project, project) ? state.active.agent : null);
   const sessions = useAgents(state => state.sessions);
   const stamp = useAgents(state => state.summaryStamp);
-  // The store only lists the selected agent. Load other open agents once per group.
-  const others = new Set<string>();
-  for (const tab of Object.values(tabs)) {
-    if (tab.kind === "agent" && tab.agent !== activeAgent) others.add(tab.agent);
-  }
-  const agentsKey = JSON.stringify([...others].sort());
-  const [background, setBackground] = useState<{ project: string; labels: Map<string, string> }>();
+  // The store clears sessions on provider changes. Keep open titles through both reloads.
+  const openKey = JSON.stringify(Object.values(tabs).filter(tab => tab.kind === "agent")
+    .map(tab => [tab.agent, tab.session]).sort());
+  const open = useMemo(() => JSON.parse(openKey) as [string, string][], [openKey]);
+  const [cache, setCache] = useState<{ project: string; labels: Map<string, string> }>();
+  const live = useMemo(() => new Map(sessions.map(session => [session.name, chatLabel(session)])), [sessions]);
   useEffect(() => {
-    if (!activeAgent || agentsKey === "[]") return;
+    setCache(previous => {
+      const labels = new Map<string, string>();
+      for (const [agent, session] of open) {
+        const key = sessionKey(agent, session);
+        const current = agent === activeAgent ? live.get(session) : undefined;
+        const label = current ?? (previous?.project === project ? previous.labels.get(key) : undefined);
+        if (label !== undefined) labels.set(key, label);
+      }
+      return { project, labels };
+    });
+  }, [project, open, activeAgent, live]);
+
+  useEffect(() => {
+    if (!activeAgent) return;
     let cancelled = false;
-    const agents: string[] = JSON.parse(agentsKey);
+    const agents = new Set(open.map(([agent]) => agent));
+    agents.delete(activeAgent);
+    if (!agents.size) return;
+    const keys = new Set(open.map(([agent, session]) => sessionKey(agent, session)));
     const labels = new Map<string, string>();
-    void Promise.all(agents.map(async agent => {
+    void Promise.all([...agents].map(async agent => {
       const listed = await agentSessions(project, agent).catch(() => []);
-      for (const session of listed) labels.set(sessionKey(agent, session.name), chatLabel(session));
+      for (const session of listed) {
+        const key = sessionKey(agent, session.name);
+        if (keys.has(key)) labels.set(key, chatLabel(session));
+      }
     })).then(() => {
-      if (!cancelled) setBackground({ project, labels });
+      if (cancelled || !labels.size) return;
+      setCache(previous => {
+        if (previous?.project !== project) return previous;
+        const merged = new Map(previous.labels);
+        for (const [key, label] of labels) merged.set(key, label);
+        return { project, labels: merged };
+      });
     });
     return () => { cancelled = true; };
-  }, [project, activeAgent, agentsKey, stamp]);
+  }, [project, activeAgent, open, stamp]);
 
-  const live = useMemo(() => new Map(sessions.map(session => [session.name, chatLabel(session)])), [sessions]);
   return (tab: Extract<Tab, { kind: "agent" }>) => {
-    const label = tab.agent === activeAgent ? live.get(tab.session)
-      : background?.project === project ? background.labels.get(sessionKey(tab.agent, tab.session)) : undefined;
-    return label ?? chatLabel({ name: tab.session });
+    const label = tab.agent === activeAgent ? live.get(tab.session) : undefined;
+    const cached = cache?.project === project ? cache.labels.get(sessionKey(tab.agent, tab.session)) : undefined;
+    return label ?? cached ?? chatLabel({ name: tab.session });
   };
 }
 
@@ -267,7 +290,7 @@ const EditorTabItem = memo(function EditorTabItem({
         dragging && "opacity-40",
       )}
     >
-      {iconOnly && tab.kind === "agent" && (hasApproval || hasQuestion || showPlan || status) && <TabIcon tab={tab} />}
+      {tab.kind === "agent" && (hasApproval || hasQuestion || showPlan || status) && <TabIcon tab={tab} />}
       {hasApproval ? <AgentTaskApprovalIcon id={domId("editor-tab-approval", tab.id)} size={13} /> :
         hasQuestion ? <AgentQuestionIcon id={domId("editor-tab-question", tab.id)} size={13} /> :
         showPlan ? <AgentPlanIcon id={domId("editor-tab-plan", tab.id)} size={13} /> : <TabIcon tab={tab} status={status} />}

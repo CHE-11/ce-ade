@@ -6,8 +6,8 @@ import { sameProject } from "../../lib/paths";
 import { useProjects } from "../../lib/stores/projects";
 import { useSettings } from "../../lib/stores/settings";
 
-export function ChatProjects({ id, project, agent, session, recordId, running, readOnly }: {
-  id: string; project: string; agent: string; session: string; recordId: string | null; running: boolean; readOnly: boolean;
+export function ChatProjects({ draft, id, project, agent, session, recordId, running, readOnly }: {
+  draft: string; id: string; project: string; agent: string; session: string; recordId: string | null; running: boolean; readOnly: boolean;
 }) {
   useProjectScopeRevision();
   const projects = useProjects(s => s.projects);
@@ -77,7 +77,7 @@ export function ChatProjects({ id, project, agent, session, recordId, running, r
         <FolderPlus id={id + "-icon"} size={14} />Add project
       </button>
       {primary && !agent.startsWith("freehand-wsl-") && (
-        <ChatWorktree key={key + recordId} id={id + "-worktree"} project={project} agent={agent}
+        <ChatWorktree draft={draft} key={key + recordId} id={id + "-worktree"} project={project} agent={agent}
           session={session} recordId={recordId} running={running} />
       )}
       <div id={id + "-panel"} ref={panel} popover="auto" aria-label="Add project"

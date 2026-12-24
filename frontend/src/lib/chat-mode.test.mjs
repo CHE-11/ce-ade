@@ -26,10 +26,11 @@ test("New chat moves an empty tab to the end without disturbing stored or live w
 test("Repeated New Chat actions reuse one editor tab before and after provisioning and flush live edits", async () => {
   const { createStore } = await import("zustand/vanilla");
   const window = Object.assign(new EventTarget(), { setTimeout: () => 0 });
-  const globals = { window, Event, crypto, performance };
+  const globals = { window, Event, CustomEvent, crypto, performance };
   const values = new Map();
   const workspace = {
     beforeWorkspaceFlush() {},
+    flushWorkspaceState() {},
     readState: (key, fallback) => values.get(key) ?? fallback,
     writeState: (key, value) => values.set(key, value),
   };
@@ -38,6 +39,7 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
   const imports = {
     zustand: { create: createStore },
     "../paths": paths,
+    "../monaco/view-state": { dropViewState() {} },
     "../runtime/resource-subscriptions": { resourceSubscriptions() {} },
     "../workspace-state": workspace,
     "../interaction-metrics": { beginInteraction() {} },
@@ -62,7 +64,8 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
   }, globals);
   editor.useEditor.setState({ project: "p" });
   agents.useAgents.setState({ project: "p" });
-  const { openNewAgentChat } = await loadHelper("reuse-editor-tab", {
+  const { openNewAgentChat, switchAgentProvider } = await loadHelper("reuse-editor-tab", {
+    "./agent-summary": await loadHelper("agent-summary"),
     "./chat-projects": { chatProjects: () => [], scopeKey: (...parts) => parts.join("/") },
     "./agent-models": await import("./agent-models.ts"),
     "./stores/settings": { useSettings }, "./stores/editor": editor, "./stores/agents": agents, "./agent-context": context,
@@ -98,6 +101,40 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
   assert.equal(failedChatStart(state), true);
   assert.equal(failedChatStart({ ...state, recordId: "saved" }), false);
   assert.deepEqual(errors, [["Sign in first", "Could not start claude chat"]]);
+
+  editor.useEditor.getState().activate(first, group().id);
+  const source = { agent: "codex", session: name };
+  const from = agents.sessionKey("codex", name);
+  const files = { context: [{ id: "file" }], media: [{ id: "image", previewUrl: "blob:preview" }] };
+  agents.useAgents.setState({ attachments: { [from]: files } });
+  live = "last keystroke ";
+  assert.equal(switchAgentProvider("p", source, "codex"), undefined);
+  const moved = switchAgentProvider("p", source, "other");
+  const next = editor.useEditor.getState().tabs[moved];
+  const to = agents.sessionKey("other", next.session);
+  const nextKey = agents.composerDraftKey("p", "other", next.session);
+  assert.equal(group().active, moved);
+  assert.ok(!group().tabs.includes(first));
+  assert.equal(values.get(key), "");
+  assert.equal(values.get(nextKey), live);
+  assert.equal(agents.useAgents.getState().attachments[from], undefined);
+  assert.equal(agents.useAgents.getState().attachments[to], files);
+
+  live = "";
+  agents.useAgents.getState().states[to].items.push({ kind: "user", text: "earlier" });
+  assert.equal(switchAgentProvider("p", next, "codex"), second);
+  assert.ok(group().tabs.includes(moved));
+  assert.equal(values.get(nextKey), "");
+  const reused = editor.useEditor.getState().tabs[second];
+  assert.equal(values.get(agents.composerDraftKey("p", "codex", reused.session)), "last keystroke ");
+  assert.equal(agents.useAgents.getState().attachments[agents.sessionKey("codex", reused.session)], files);
+
+  values.set(agents.composerDraftKey("p", "codex", reused.session), "");
+  const attachmentsOnly = switchAgentProvider("p", reused, "other");
+  assert.notEqual(attachmentsOnly, moved);
+  assert.ok(!group().tabs.includes(second));
+  const last = editor.useEditor.getState().tabs[attachmentsOnly];
+  assert.equal(agents.useAgents.getState().attachments[agents.sessionKey("other", last.session)], files);
 });
 
 test("Editor tab actions move only matching, untouched tabs in the requested pane", async () => {

@@ -38,7 +38,7 @@ server.on("upgrade",(_request,socket)=>{
 const app=next({dev,hostname,port,httpServer:server});
 await app.prepare();
 server.on("request",app.getRequestHandler());
-server.listen(port,hostname,()=>console.log("Companion ready on port",server.address().port));
+server.listen(port,hostname,()=>console.log(`Companion ready at http://localhost:${server.address().port}`));
 
 
 if(smoke){

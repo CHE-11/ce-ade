@@ -372,6 +372,11 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
         keywords: "wsl wsl2 distribution linux acpx executable provider model",
       }] : []),
       {
+        id: "agent-settings-worktree",
+        label: "Worktree names",
+        keywords: "git branch folder draft generate suggest model gateway",
+      },
+      {
         id: "agent-settings-security",
         label: "Security",
         keywords: "permission policy",

@@ -1,3 +1,4 @@
+import { visualGroupIds } from "../editor-group-order";
 import { migrateViewTab, type SidekickView } from "../sidekick-navigation";
 import { create } from "zustand";
 import { useCallback, useSyncExternalStore } from "react";
@@ -329,12 +330,13 @@ export function saveBackgroundBrowser(project: string, tab: BrowserEditorTab, se
 }
 
 /** Agent tabs saved for a project, in sidebar order. */
-export function listedAgentTabs(projectPath: string) {
+export function listedAgentTabs(projectPath: string, visualOrder = false) {
   const state = useEditor.getState();
   const live = state.project !== null && sameProject(state.project, projectPath);
   const source = live ? state : restore(projectPath);
   const tabs: AgentEditorTab[] = [];
-  for (const group of source.groups) {
+  const groups = visualOrder ? visualGroupIds(source.tree).map(id => source.groups.find(group => group.id === id)!) : source.groups;
+  for (const group of groups) {
     for (const id of group.tabs) {
       const tab = source.tabs[id];
       if (tab?.kind === "agent") tabs.push(tab);

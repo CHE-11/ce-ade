@@ -61,6 +61,8 @@ import type { AgentProcessStatus, AgentSession } from "../../../../../types/agen
 import type { LinkedWorktreeNames, Project, ProjectGroup, RepoStatus } from "../../../../../types/git";
 import { activityKey, chatStatus, pollSessionStatuses, projectChatStatuses, rollupActivity, type AgentActivity, type AgentActivityKind } from "../../../lib/agent-activity";
 import { chatLabel } from "../../../lib/agent-summary";
+import { formatDuration } from "../../../lib/chat-stats";
+import { lastRunDuration } from "../../../lib/stores/chat-stats";
 import { selectableAgents } from "../../../lib/agent-models";
 import { agentSessions, agentSessionPresence, type SessionPresence } from "../../../lib/agent-client";
 import { cn } from "../../../lib/cn";
@@ -167,6 +169,30 @@ type ChatCache = {
 const TREE_KEY = "projects-tree";
 const HIDDEN_CHATS = "projects-tree-hidden-chats";
 type HiddenChats = Record<string, string[]>;
+
+const chatRowBackground = "odd:bg-zinc-800/15 even:bg-zinc-800/40 odd:hover:bg-zinc-800/75 even:hover:bg-zinc-800/75";
+
+function ChatRunTime({ id, project, agent, name }: { id: string; project: string; agent: string; name: string }) {
+  const key = sessionKey(agent, name);
+  const startedAt = useAgents(state => state.projectSessions(project)?.[key]?.running?.startedAt);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (startedAt == null) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [startedAt]);
+
+  const ms = startedAt == null ? lastRunDuration(project, key) : now - startedAt;
+  if (ms == null) return null;
+  const time = formatDuration(ms);
+  const label = startedAt == null ? `Last run took ${time}` : `Running for ${time}`;
+  return (
+    <span id={id} title={label} aria-label={label} className="shrink-0 text-[11px] font-normal whitespace-nowrap text-zinc-400 tabular-nums">
+      {time}
+    </span>
+  );
+}
 
 function closingKey(projectPath: string, agent: string, name: string) {
   return `${projectKey(projectPath)}\0${agent}\0${name}`;
@@ -527,15 +553,16 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
     window.addEventListener(AGENT_DRAFT_PRESENCE_EVENT, refresh);
     return () => window.removeEventListener(AGENT_DRAFT_PRESENCE_EVENT, refresh);
   }, [treeVisible]);
+  const tabLayout = useEditor(state => view.chatSort === "tab" && treeVisible ? state.tree : null);
   const agentTabsByProject = useMemo(() => {
     const byProject = new Map<string, ReturnType<typeof listedAgentTabs>>();
     if (!treeVisible) return byProject;
     for (const project of ordered) {
-      const tabs = listedAgentTabs(project.path);
+      const tabs = listedAgentTabs(project.path, tabLayout !== null);
       if (tabs.length) byProject.set(project.id, tabs);
     }
     return byProject;
-  }, [treeVisible, ordered, tabStamp, savedRevision, editorProject]);
+  }, [treeVisible, ordered, tabStamp, tabLayout, savedRevision, editorProject]);
   const lastTabsByProjectRef = useRef(new Map<string, ReturnType<typeof listedTabs>>());
   const tabsByProject = useMemo(() => {
     if (!activityVisible) return lastTabsByProjectRef.current;
@@ -992,7 +1019,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
         !session.transcript || !hiddenChats[project.id]?.includes(session.transcript.id),
       ),
     })).filter((agent) => agent.sessions.length || agent.error);
-    return orderProjectChats(visible, view, rank);
+    return orderProjectChats(visible, view, rank, tabs);
   };
 
   const openChat = async (project: Project, agent: string, name: string) => {
@@ -1135,9 +1162,26 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
     })();
   };
 
+  const hasRunningAgents = (ids: string[]) => {
+    const store = useAgents.getState();
+    const { projects, allProjectsPath } = useProjects.getState();
+    const paths = projects.filter(project => ids.includes(project.id)).map(project => project.path);
+    if (allProjectsPath && projects.length >= 2 && projects.length - paths.length < 2) paths.push(allProjectsPath);
+    return paths.some(path => {
+      if (Object.values(store.projectSessions(path) ?? {}).some(chat => chat.running || chat.queue.length)) return true;
+      const prefix = projectOwner(path) + "\0";
+      return Object.keys(store.activity).some(key => key.startsWith(prefix) && store.activity[key].activity.kind === "running")
+        || Object.keys(processRef.current).some(key => key.startsWith(prefix) && processRef.current[key].state === "running");
+    });
+  };
+
   const removeProject = (project: Project) => {
     void (async () => {
       if (project.id === useProjects.getState().activeId && !(await confirmLeaveProject("remove this project"))) return;
+      if (hasRunningAgents([project.id])) {
+        setPendingRemoval([project.id]);
+        return;
+      }
       await useProjects.getState().remove(project.id);
     })();
   };
@@ -1346,6 +1390,8 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
       closing.current.add(key);
     }
     const hidden = new Set(names);
+    const records = new Map(chatsRef.current[projectKey(project.path)]?.agents
+      .find(item => item.name === agent)?.sessions.map(row => [row.name, row.recordId]));
     setChats((cache) => {
       const key = projectKey(project.path);
       const entry = cache[key];
@@ -1364,7 +1410,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
     });
     closeAgentEditorTabs(project.path, agent, names);
     void (async () => {
-      const result = await useAgents.getState().closeChats(project.path, agent, names);
+      const result = await useAgents.getState().closeChats(project.path, agent, names, records);
       for (const key of keys) closing.current.delete(key);
       loadProject(project);
       if (result.error) notice(result.error);
@@ -1507,6 +1553,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
   const [selection, setSelection] = useState<Set<string> | null>(null);
   const anchor = useRef<string | null>(null);
   const [pendingRemoval, setPendingRemoval] = useState<string[]>([]);
+  const removingRunning = pendingRemoval.length === 1 || (pendingRemoval.length > 1 && hasRunningAgents(pendingRemoval));
   const selectedIds = selectableIds.filter(id => selection?.has(id));
   useEffect(() => {
     if (selection && selectedIds.length !== selection.size) setSelection(selectedIds.length ? new Set(selectedIds) : null);
@@ -2469,9 +2516,9 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                 const item = session.transcript;
                 if (item) return (
                   <div id={domId("project-saved-row", project.id + item.id)} key={item.id}
-                    className="flex items-center gap-1 hover:bg-zinc-800/60" style={projectsRowStyle(depth, view.chatDetails)}>
+                    className={cn("flex items-center gap-1", chatRowBackground)} style={projectsRowStyle(depth, view.chatDetails)}>
                     <SavedChatRow id={domId("project-saved", project.id + item.id)}
-                      item={item} grouped={view.agents === "provider"} wrap={view.chatDetails}
+                      item={item} grouped={false} wrap={view.chatDetails}
                       style={{ minWidth: 0, alignSelf: "stretch" }}
                       onOpen={details => conversation.open({
                         details,
@@ -2517,12 +2564,18 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                       if (event.key === "Enter" && event.target === event.currentTarget) void openChat(project, agentName, session.name);
                     }}
                     className={cn(
-                      "group flex w-full cursor-pointer items-center gap-1 text-left hover:bg-zinc-800/60",
+                      "group/chat flex w-full cursor-pointer items-center gap-1 text-left focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-400",
+                      chatRowBackground,
                       view.chatDetails && "py-1",
                       focused ? "font-bold text-zinc-100" : "text-zinc-400 hover:text-zinc-200",
                     )}
                     style={projectsRowStyle(depth, view.chatDetails)}
                   >
+                    {hasAgentBrand(agentName) ? (
+                      <AgentBrandIcon id={domId("project-chat-icon", chatKey)} agent={agentName} className="size-3 shrink-0" />
+                    ) : (
+                      <Sparkles id={domId("project-chat-icon", chatKey)} size={12} className="shrink-0 text-violet-300" />
+                    )}
                     {editing ? (
                       <input
                         id={domId("project-chat-rename-input", chatKey)}
@@ -2564,10 +2617,13 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                     ) : (
                       <span
                         id={domId("project-chat-name", chatKey)}
-                        className={cn("min-w-0 flex-1", view.chatDetails ? "break-words whitespace-normal" : "truncate", focused && "underline decoration-zinc-100 underline-offset-2")}
+                        className={cn("min-w-0 flex-1", view.chatDetails ? "break-all whitespace-normal" : "truncate", focused && "underline decoration-zinc-100 underline-offset-2")}
                       >
                         {chatLabel(session)}
                       </span>
+                    )}
+                    {view.chatDetails && !editing && !session.draft && (
+                      <ChatRunTime id={domId("project-chat-time", chatKey)} project={project.path} agent={agentName} name={session.name} />
                     )}
                     {session.draft && !editing && (
                       <span id={domId("project-chat-draft", chatKey)} className="shrink-0 text-xs font-medium text-zinc-400">Draft</span>
@@ -2582,8 +2638,23 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                       title={extras.map(row => row.path).join("\n")} className="shrink-0 whitespace-nowrap text-[10px] text-zinc-400">
                       {extras.length + 1} projects
                     </span>}
-                    <RowIcons id={domId("project-chat-icons", chatKey)}>
-                      <span id={domId("project-chat-status-slot", chatKey)} className="grid place-items-center">
+                    <div id={domId("project-chat-icons", chatKey)} className="flex shrink-0 items-center gap-1">
+                      <div id={domId("project-chat-actions", chatKey)}
+                        className="pointer-events-none flex gap-1 opacity-0 group-hover/chat:pointer-events-auto group-hover/chat:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
+                        {editing ? null : (
+                          <>
+                            {session.recordId && (
+                              <RowAction id={domId("project-chat-rename", chatKey)} label="Rename chat" onClick={() => startRename(chatKey, session)}>
+                                <Pencil id={domId("project-chat-rename-icon", chatKey)} size={12} />
+                              </RowAction>
+                            )}
+                            <RowAction id={domId("project-chat-close", chatKey)} label="Archive chat" onClick={() => removeChat(project, agentName, session)}>
+                              <Archive id={domId("project-chat-close-icon", chatKey)} size={12} />
+                            </RowAction>
+                          </>
+                        )}
+                      </div>
+                      <span id={domId("project-chat-status-slot", chatKey)} className="grid size-4 place-items-center">
                         {editing || (!status && !hasApproval && !hasQuestion && !hasPlan) ? null : (
                           <StatusMark
                             id={domId("project-chat-status", chatKey)}
@@ -2597,28 +2668,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                           />
                         )}
                       </span>
-                      <span id={domId("project-chat-badge-slot", chatKey)} className="grid place-items-center">
-                        {view.agents === "flat" ? (
-                          hasAgentBrand(agentName) ? (
-                            <AgentBrandIcon id={domId("project-chat-icon", chatKey)} agent={agentName} className="size-3" />
-                          ) : (
-                            <Sparkles id={domId("project-chat-icon", chatKey)} size={12} className="shrink-0 text-violet-300" />
-                          )
-                        ) : null}
-                      </span>
-                      {editing ? null : (
-                        <>
-                          {session.recordId && (
-                            <RowAction id={domId("project-chat-rename", chatKey)} label="Rename chat" onClick={() => startRename(chatKey, session)}>
-                              <Pencil id={domId("project-chat-rename-icon", chatKey)} size={12} />
-                            </RowAction>
-                          )}
-                          <RowAction id={domId("project-chat-close", chatKey)} label="Close chat" onClick={() => removeChat(project, agentName, session)}>
-                            <Archive id={domId("project-chat-close-icon", chatKey)} size={12} />
-                          </RowAction>
-                        </>
-                      )}
-                    </RowIcons>
+                    </div>
                   </div>
                 );
               };
@@ -3198,9 +3248,13 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
       {openedMenu()}
       <ActionConfirmDialog
         id="projects-remove-selected-dialog"
-        title={`Remove ${pendingRemoval.length} projects from the tree?`}
-        copy="Your files and folders will stay on disk."
-        confirmLabel="Remove"
+        title={removingRunning
+          ? pendingRemoval.length === 1 ? "Stop running agents and remove project?" : "Stop running agents and remove projects?"
+          : `Remove ${pendingRemoval.length} projects from the tree?`}
+        copy={removingRunning
+          ? "Running chats will stop and queued messages will be cleared. Your files and folders will stay on disk."
+          : "Your files and folders will stay on disk."}
+        confirmLabel={removingRunning ? "Stop and remove" : "Remove"}
         confirmTone="destructive"
         open={pendingRemoval.length > 0}
         onClose={() => setPendingRemoval([])}
@@ -3211,7 +3265,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
             const leaving = activeId === ALL_PROJECTS_ID
               ? projects.filter(p => !pendingRemoval.includes(p.id)).length < 2
               : activeId && pendingRemoval.includes(activeId);
-            if (leaving && !(await confirmLeaveProject("remove these projects"))) return;
+            if (pendingRemoval.length > 1 && leaving && !(await confirmLeaveProject("remove these projects"))) return;
             setSelection(null);
             await useProjects.getState().remove(pendingRemoval);
           })().catch(caught => notice(messageOf(caught)));

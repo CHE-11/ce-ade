@@ -35,7 +35,7 @@ test("new tab keys follow displayed actions and grouped shells", async () => {
   assert.deepEqual(chosen, ["chat", "browser", "terminal", "cmd", "bash"]);
 });
 
-test("icon-only tabs keep provider and status together and leave file labels visible", async () => {
+test("named and icon-only tabs keep provider before status", async () => {
   const source = await readFile(new URL("../../components/Editor/EditorTabs.tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
@@ -72,8 +72,11 @@ test("icon-only tabs keep provider and status together and leave file labels vis
       assert.equal(nodes.has("editor-tab-title-" + kind), !enabled || ["file", "docs"].includes(kind));
     }
     assert.equal(nodes.get("editor-tab-status-agent").type, "Loader2");
+    assert.equal(nodes.get("editor-tab-icon-agent").type, "AgentBrandIcon");
+    const children = nodes.get("editor-tab-agent").children.filter(Boolean);
+    assert.equal(children[0].id, "editor-tab-icon-agent");
+    assert.equal(children[1].id, "editor-tab-status-agent");
     if (enabled) {
-      assert.equal(nodes.get("editor-tab-icon-agent").type, "AgentBrandIcon");
       assert.equal(nodes.get("editor-tab-agent").title, "Chat title");
       assert.equal(nodes.get("editor-tab-settings")["aria-label"], "settings");
     }
@@ -85,7 +88,7 @@ test("icon-only tabs keep provider and status together and leave file labels vis
     exports.EditorTabs({ group, project: "repo" });
     assert.equal(nodes.get("editor-tab-plan-agent").type, "AgentPlanIcon");
     assert.equal(nodes.has("editor-tab-status-agent"), false);
-    assert.equal(nodes.has("editor-tab-icon-agent"), enabled);
+    assert.equal(nodes.has("editor-tab-icon-agent"), true);
   }
   imports.usePlanChats = () => [];
   settings.tabStyle = { showTitle: false, width: 144, padding: 6, verticalPadding: 8, textSize: 16 };
@@ -100,6 +103,45 @@ test("icon-only tabs keep provider and status together and leave file labels vis
   assert.equal(file.style.paddingLeft, 6);
   assert.equal(file.style.paddingBlock, 8);
   assert.equal(nodes.get("editor-tabs-g").style.height, "calc(2.25rem + 16px)");
+});
+
+test("chat titles survive provider switches in both directions while lists reload", async () => {
+  const source = await readFile(new URL("../../components/Editor/EditorTabs.tsx", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source + "\nexport { useChatLabels };", {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  });
+  const tabs = ["codex", "claude"].map(agent => ({ kind: "agent", agent, session: "shared" }));
+  const state = { project: "repo", active: { agent: "codex" }, sessions: [{ name: "shared", title: "First" }] };
+  let cache;
+  const effects = [];
+  const imports = {
+    memo: fn => fn, useMemo: fn => fn(), useAgents: select => select(state),
+    useState: () => [cache, update => { cache = update(cache); }],
+    useEffect: fn => effects.push(fn), sameProject: (a, b) => a === b,
+    sessionKey: (agent, name) => agent + "/" + name, chatLabel: session => session.title ?? "New chat",
+    agentSessions: async () => [{ name: "shared", title: "Second" }],
+  };
+  const exports = {};
+  vm.runInNewContext(outputText, { exports, require: () => imports });
+  function render(project = "repo") {
+    return tabs.map(exports.useChatLabels(project, tabs));
+  }
+  render();
+  effects.splice(0).forEach(effect => effect());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(render(), ["First", "Second"]);
+  effects.length = 0;
+  state.active.agent = "claude";
+  state.sessions = [];
+  assert.deepEqual(render(), ["First", "Second"]);
+  effects.splice(0).forEach(effect => effect()?.());
+  state.sessions = [{ name: "shared", title: "Renamed" }];
+  assert.deepEqual(render(), ["First", "Renamed"]);
+  effects.splice(0).forEach(effect => effect()?.());
+  state.active.agent = "codex";
+  state.sessions = [];
+  assert.deepEqual(render(), ["First", "Renamed"]);
+  assert.deepEqual(render("other"), ["New chat", "New chat"]);
 });
 
 // Exercise EditorGroup's JSX decisions without creating native WebViews or Monaco.
@@ -122,6 +164,7 @@ test("each pane emits only its selected chat, utility or ready code host", async
     useState: initial => [initial, () => {}],
     useRef: current => ({ current }), useCallback: fn => fn,
     useDocumentSlice: (path, select) => select(path === null ? undefined : state.docs[path]),
+    useSettings: select => select({}),
     useEditor: select => select(state), cn: () => "", domId: id => id, jsx, jsxs: jsx,
   };
   vm.runInNewContext(outputText, { exports, require: () => new Proxy(imports, {

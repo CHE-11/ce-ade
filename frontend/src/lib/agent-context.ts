@@ -96,6 +96,7 @@ export function projectFolders(projects: readonly { id: string; localPath: boole
 export const AGENT_CONTEXT_EVENT = "ce-ade:agent-context";
 export const AGENT_FOCUS_EVENT = "ce-ade:agent-focus";
 export const AGENT_FLUSH_DRAFT_EVENT = "ce-ade:agent-flush-draft";
+export const AGENT_MOVE_DRAFT_EVENT = "ce-ade:agent-move-draft";
 export const AGENT_DRAFT_PRESENCE_EVENT = "ce-ade:agent-draft-presence";
 
 export function requestAgentFocus() {

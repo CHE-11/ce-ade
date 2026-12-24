@@ -1,9 +1,10 @@
-import { AGENT_FLUSH_DRAFT_EVENT, requestAgentFocus } from "./agent-context";
+import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, AGENT_MOVE_DRAFT_EVENT, requestAgentFocus } from "./agent-context";
+import { chatLabel } from "./agent-summary";
 import { chatProjects, scopeKey } from "./chat-projects";
 import { sameProject } from "./paths";
 import { composerDraftKey, sessionKey, useAgents } from "./stores/agents";
-import { useEditor } from "./stores/editor";
-import { readState } from "./workspace-state";
+import { agentTabFor, useEditor } from "./stores/editor";
+import { readState, writeState } from "./workspace-state";
 
 type Request = { kind: "agent"; agent: string } | { kind: "terminal"; shell?: string } | { kind: "browser" };
 
@@ -23,6 +24,52 @@ export function openNewAgentChat(agent: string, groupId = useEditor.getState().a
   return id;
 }
 
+function emptyChat(project: string, agent: string, name: string) {
+  const session = useAgents.getState().states[sessionKey(agent, name)];
+  return session?.historyLoaded && !session.items.length && !session.running && !session.queue.length &&
+    !session.error && !session.plan && !session.rewind && !chatProjects(scopeKey(project, agent, name)).length;
+}
+
+export function switchAgentProvider(project: string, source: { agent: string; session: string }, nextAgent: string,
+  groupId = useEditor.getState().activeGroup, simple = false) {
+  const agents = useAgents.getState();
+  const { agent, session } = source;
+  if (agent === nextAgent || !agents.project || !sameProject(project, agents.project)) return;
+  const from = sessionKey(agent, session);
+  const tab = agentTabFor(useEditor.getState().tabs, agent, session);
+  const saved = agents.active.agent === agent && agents.sessions.find(item => item.name === session);
+  const closeSource = tab && !tab.pinned && emptyChat(project, agent, session) &&
+    chatLabel(saved || { name: session }) === "New Chat";
+
+  // Opening flushes pending input and only reuses a destination with no draft.
+  const id = openNewAgentChat(nextAgent, groupId, simple);
+  const destination = id && useEditor.getState().tabs[id];
+  if (!destination || destination.kind !== "agent" || destination.agent !== nextAgent) return;
+  if (simple) agents.setWorkMode("simple", { agent: nextAgent, session: destination.session });
+  const to = sessionKey(nextAgent, destination.session);
+  const oldKey = composerDraftKey(project, agent, session);
+  const newKey = composerDraftKey(project, nextAgent, destination.session);
+  const text = readState<string>(oldKey, "");
+  if (text) {
+    writeState(newKey, text);
+    writeState(oldKey, "");
+    agents.clearRewind(from);
+  }
+  if (text || agents.attachments[from]) {
+    window.dispatchEvent(new CustomEvent(AGENT_MOVE_DRAFT_EVENT, { detail: [oldKey, newKey] }));
+    window.dispatchEvent(new Event(AGENT_DRAFT_PRESENCE_EVENT));
+  }
+  // Transfer ownership of media previews without revoking their object URLs.
+  useAgents.setState(state => {
+    if (!state.attachments[from]) return state;
+    const attachments = { ...state.attachments, [to]: state.attachments[from] };
+    delete attachments[from];
+    return { attachments };
+  });
+  if (closeSource) useEditor.getState().closeTabs([tab.id]);
+  return id;
+}
+
 export function reuseEditorTab(groupId: string, request: Request) {
   const editor = useEditor.getState();
   const group = editor.groups.find(item => item.id === groupId);
@@ -35,10 +82,8 @@ export function reuseEditorTab(groupId: string, request: Request) {
       const agents = useAgents.getState();
       if (!agents.project || !sameProject(agents.project, project) || tab.agent !== request.agent) continue;
       const key = sessionKey(tab.agent, tab.session);
-      const session = agents.states[key];
       const attachments = agents.attachments[key];
-      if (chatProjects(scopeKey(project, tab.agent, tab.session)).length || !session?.historyLoaded || session.items.length || session.running || session.queue.length ||
-          session.error || session.plan || session.rewind || attachments?.context.length || attachments?.media.length ||
+      if (!emptyChat(project, tab.agent, tab.session) || attachments?.context.length || attachments?.media.length ||
           agents.composerDraft?.key === key || readState(composerDraftKey(project, tab.agent, tab.session), "")) continue;
       agents.select(tab.agent, tab.session);
     } else if (tab.kind === "terminal" && request.kind === "terminal") {

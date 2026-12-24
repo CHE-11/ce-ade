@@ -17,7 +17,7 @@ export function initialCatalog(snapshot: Snapshot): Catalog {
   return {
     version: 2,
     seen: 1,
-    access: { create: true, send: true, decide: true, stop: true },
+    access: { create: true, send: true, decide: true, stop: true, archive: true },
     // Fixture choices stay local to the demo. Connected clients use the desktop catalog.
     providers: snapshot.agents.map(({id}) => ({
       id, label:id, defaultModel:id+"-standard", defaultThinking:"medium",
@@ -61,6 +61,12 @@ export function simulate(previous: Catalog, request: Request, id: string, update
     chat = catalog.chats.find(c => c.id === request.id);
   }
   if (!chat) return previous;
+  if (request.kind === "archive") {
+    if (!catalog.access.archive || request.segment !== (chat.segment ?? chat.id) ||
+        chat.status === "running" || chat.actions.length) return previous;
+    catalog.chats = catalog.chats.filter(c => c.id !== request.id);
+    return catalog;
+  }
   if ((request.kind === "send" || request.kind === "worktree") &&
       (request.segment ?? request.id) !== (chat.segment ?? chat.id)) return previous;
   if (request.kind === "worktree" || request.kind === "create") {

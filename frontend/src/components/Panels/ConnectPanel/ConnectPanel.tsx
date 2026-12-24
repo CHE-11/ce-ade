@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 import { createPortal } from "react-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { LoaderCircle, Monitor, QrCode, Smartphone, Unplug } from "lucide-react";
+import { sharesAlert, type CompanionAlert } from "@/lib/companion/desktop";
 import { cn } from "@/lib/cn";
 import { Hosted, type Grant } from "../../../../../companion/src/components/Hosted";
 import { identity, relayClient, type Identity, type Phone } from "../../../../../companion/src/lib/relay";
@@ -90,10 +91,12 @@ export function ConnectRuntime() {
   const [relayUrl, setRelayUrl] = useState("");
   const [label, setLabel] = useState("My desktop");
   const [phones, setPhones] = useState<Phone[]>([]);
+  const [alerts, setAlerts] = useState(true);
   const [, redraw] = useState(0);
   useEffect(() => {
     if (!main) return;
     const savedOrigin = localStorage.getItem("relay.origin") ?? "";
+    setAlerts(localStorage.getItem("relay.alerts") !== "off");
     setRelayUrl(savedOrigin);
     setSettings(!savedOrigin);
     setLabel(localStorage.getItem("relay.name") ?? "My desktop");
@@ -117,7 +120,10 @@ export function ConnectRuntime() {
       if (phones.length && origin !== localStorage.getItem("relay.origin"))
         throw Error("Revoke relay devices before changing relay server.");
       const name = label.trim() || "My desktop";
-      const transport = relayClient({ origin, self, phones: [...phones], name,
+      const pushError = () => setNotice("Could not deliver an alert. Check notification settings on the paired device.");
+      const sender = identity("web-push").then(keys => ({ sign: keys.sign, publicKey: keys.pushKey }));
+      void sender.catch(pushError);
+      const transport = relayClient({ origin, self, phones: [...phones], name, sender, pushError,
         update: () => redraw(n => n + 1), save: savePhones });
       localStorage.setItem("relay.origin", origin);
       localStorage.setItem("relay.name", name);
@@ -146,6 +152,17 @@ export function ConnectRuntime() {
       redraw(n => n + 1);
     }};
   }, [relay]);
+  useEffect(() => {
+    if (!relay || !alerts || !connection) return;
+    let active = true;
+    function notify(e: Event) {
+      const detail = (e as CustomEvent<CompanionAlert>).detail;
+      const allowed = () => active && sharesAlert(connection?.grant, detail);
+      if (allowed()) void relay?.push(detail.event, allowed).catch(() => setNotice("Could not send a chat notification."));
+    }
+    window.addEventListener("companion-alert", notify);
+    return () => { active = false; window.removeEventListener("companion-alert", notify); };
+  }, [relay, connection, alerts]);
   const state = relay?.state;
   const ready = state?.ready;
   const notification = useNotificationTest(ready && phones.length ? relay : undefined, phones);
@@ -221,6 +238,16 @@ export function ConnectRuntime() {
         setOrigin={value => { setRelayUrl(value); setError(""); }} name={label} setName={setLabel}
         desktopId={self?.id} paired={!!phones.length} running={!!relay} start={() => startRelay()} stop={stop} error={error}/>
       <div id="connect-grants" ref={setSharing}/>
+      <label id="connect-alerts-label" className="flex items-start gap-2 border-t border-zinc-800 py-3">
+        <input id="connect-alerts" type="checkbox" checked={alerts} className="mt-0.5" onChange={e => {
+          const enabled = e.currentTarget.checked;
+          localStorage.setItem("relay.alerts", enabled ? "on" : "off");
+          setAlerts(enabled);
+        }}/>
+        <span id="connect-alerts-text">Send chat notifications
+          <span id="connect-alerts-hint" className="mt-1 block text-zinc-400">Shared chats only. Enable notifications in Companion settings on each device.</span>
+        </span>
+      </label>
       {pairError && <p id="connect-pair-error" role="alert" className="text-red-400">{pairError}</p>}
       {showPairing && relay && (waiting && !pending ? <p id="connect-generating" role="status">Creating invitation…</p> :
         <PairDevice key={pending || offer?.token} relay={relay} access={sharingSummary(connection?.grant, true)}

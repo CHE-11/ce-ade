@@ -1237,7 +1237,10 @@ fn missing_command(spec: &Spec) -> &'static str {
 pub(crate) fn usage_program(name: &str) -> Option<PathBuf> {
     // Background polling must never resolve commands from the working directory
     // or a project-local package manager shim.
-    let spec = SPECS.iter().find(|spec| spec.agent == name)?;
+    let programs: &[&str] = match name {
+        "tokscale" => &["tokscale"],
+        _ => SPECS.iter().find(|spec| spec.agent == name)?.programs,
+    };
     let mut dirs = extra_cli_dirs();
     dirs.extend(search_dirs());
     for dir in dirs {
@@ -1247,7 +1250,7 @@ pub(crate) fn usage_program(name: &str) -> Option<PathBuf> {
         }) {
             continue;
         }
-        for name in spec.programs {
+        for name in programs {
             for candidate in candidate_names(&dir, name) {
                 if candidate.is_file() && runnable_program(&candidate) {
                     return Some(candidate);

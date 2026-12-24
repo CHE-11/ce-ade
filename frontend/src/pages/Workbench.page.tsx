@@ -896,8 +896,9 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     { id: "show-code-graph", label: "Show Code Graph", group: "View", keywords: "symbols dependencies references callers", run: () => useLayout.getState().showTool("codeGraph") },
     { id: "show-sidekick", label: "Show Sidekick", group: "View", keywords: "agent sessions workspace rename", run: () => useLayout.getState().toggleTool("sidekick") },
     { id: "show-chat-stats", label: "Show Chat Stats", group: "View", keywords: "tokens usage cost context sources agent chat statistics", run: () => { const layout = useLayout.getState(); layout.update({ sidekickView: "Chat Stats" }); layout.showTool("sidekick"); } },
-    { id: "show-logs", label: "Show Logs", group: "View", keywords: "completion focus agent paseo acpx runtime sessions", run: () => useLayout.getState().toggleTool("logs") },
-    { id: "show-usage", label: "Show Usage", group: "View", keywords: "cpu gpu memory performance lag diagnostics resources", run: () => useLayout.getState().toggleTool("usage") },
+    { id: "show-logs", label: "Show Logs", group: "View", keywords: "completion focus agent paseo acpx runtime sessions cpu gpu memory processes performance resources", run: () => useLayout.getState().toggleTool("logs") },
+    { id: "show-usage", label: "Show resource usage in Logs", group: "View", keywords: "cpu gpu memory performance lag diagnostics resources", run: () => { const layout = useLayout.getState(); layout.update({ logsTab: "usage" }); layout.showTool("logs"); } },
+    { id: "show-ai-usage", label: "Show AI Usage", group: "View", keywords: "providers quotas limits credits tokens costs reset weekly", run: () => useLayout.getState().toggleTool("usage") },
     { id: "settings-shortcuts", label: "Keyboard shortcuts", group: "View", keywords: "keybindings hotkeys settings shortcuts", run: () => useEditor.getState().openShortcuts() },
     { id: "reveal-active", label: "Reveal active file in Explorer", group: "View", disabled: !hasTabs, run: () => {
       const tab = activeTabOf(useEditor.getState());

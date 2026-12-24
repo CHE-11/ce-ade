@@ -6,6 +6,7 @@ import { invitation } from "../lib/invitation";
 import {Hosted} from "../components/Hosted";
 import {CompanionShell} from "../components/CompanionShell";
 import {identity,relayClient,type Computer} from "../lib/relay";
+import {linkPush, unlinkPush, setPush} from "../lib/push";
 import {showTestNotification} from "../lib/notifications";
 import type {Feed,MobileClient} from "../lib/hosted";
 
@@ -29,7 +30,7 @@ function session(options:{computer?:Computer;code:string;name:string},update:(fe
   void identity("phone").then(self=>{
     if(closed)return;
     const transport=relay=relayClient({...options,origin:location.origin,self,
-      notify:showTestNotification,
+      notify:showTestNotification, onPushKey:linkPush,
       remember(pc){
         if(closed)return;
         device=pc.name || "Desktop";
@@ -40,6 +41,7 @@ function session(options:{computer?:Computer;code:string;name:string},update:(fe
         const s=transport.state;
         status(s.match?"Match "+s.match+" and approve this phone in Connect.":s.status);
         if(!s.ready){
+          if(feed.me)unlinkPush(feed.me);
           feed={...feed,online:false,threads:[],peers:[]};
           for(const id of pending.keys())finish(id,"uncertain");
           update({...feed});
@@ -67,7 +69,7 @@ function session(options:{computer?:Computer;code:string;name:string},update:(fe
       catch{finish(id,"uncertain");}
     },{id});
   }};
-  return {client,feed,stop(){closed=true;stop?.();for(const item of pending.values())clearTimeout(item.timer);pending.clear();}};
+  return {client,feed,stop(){closed=true;if(feed.me)unlinkPush(feed.me);stop?.();for(const item of pending.values())clearTimeout(item.timer);pending.clear();}};
 }
 export default function Page(){
   const [legacy,showLegacy]=useState(false);
@@ -90,6 +92,7 @@ export default function Page(){
     setLinks(old=>{const next={...old};delete next[id];return next;});
   }
   function forget(id:string){
+    void setPush(id,false).catch(()=>{});
     const next=computers().filter(pc=>pc.owner!==id);
     localStorage.setItem(storage,JSON.stringify(next));
     if(localStorage.getItem(last)===id)localStorage.removeItem(last);
@@ -147,7 +150,9 @@ export default function Page(){
       }
       const list = computers();
       setSaved(list);
-      const pc = list.find(x => x.owner === localStorage.getItem(last));
+      const target = new URLSearchParams(location.search).get("desktop");
+      const pc = list.find(x => x.owner === target) ?? list.find(x => x.owner === localStorage.getItem(last));
+      if (target) history.replaceState(null, "", "/");
       if (pc && !invite) resume(pc);
       else if (!invite && !list.length && location.hash) showLegacy(true);
     });

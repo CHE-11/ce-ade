@@ -1,6 +1,7 @@
 import { Combobox } from "@/components/Combobox";
 import { setCodeMode } from "../../lib/git-client";
 import { useSettings } from "../../lib/stores/settings";
+import { CompletionModelSelector } from "./CompletionModelSelector";
 import { SettingsSwitch } from "./SettingsSwitch";
 import { Plus } from "lucide-react";
 import { lazy, memo, Suspense, useState } from "react";
@@ -174,7 +175,10 @@ export function agentSettingsFromDraft(draft: AgentSettingsDraft, builtins: read
   const agentOrder = normalizeAgentOrder(draft.agentOrder);
   const allowed = enabledAgents === null ? known : new Set(enabledAgents.filter((name) => known.has(name)));
   const defaultAgent = allowed.has(draft.defaultAgent) ? draft.defaultAgent : [...allowed][0] ?? (known.has(draft.defaultAgent) ? draft.defaultAgent : builtins[0] ?? "codex");
-  return { settings: { defaultAgent, permissionMode: normalizePermissionMode(draft.permissionMode), policyJson, alwaysAsk: normalizeAlwaysAsk(draft.alwaysAsk), timeoutSecs, codexIdleSecs: draft.codexIdleSecs ?? 30, cacheChatPages: draft.cacheChatPages === true, models, thinking, hiddenModels, modelThinking, modelFast: draft.modelFast, enabledAgents, agentOrder, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts), codeMode: draft.codeMode, chatRuntime: draft.chatRuntime, computerUse: draft.computerUse !== false, permissionAllow: Array.isArray(draft.permissionAllow) ? draft.permissionAllow.filter((rule) => rule && typeof rule.key === "string" && rule.key.trim()) : [] } };
+  return { settings: { defaultAgent, permissionMode: normalizePermissionMode(draft.permissionMode), policyJson, alwaysAsk: normalizeAlwaysAsk(draft.alwaysAsk), timeoutSecs, codexIdleSecs: draft.codexIdleSecs ?? 30, cacheChatPages: draft.cacheChatPages === true,
+    suggestWorktreeNames: draft.suggestWorktreeNames === true,
+    worktreeNameModel: draft.worktreeNameModel?.trim() ?? "",
+    models, thinking, hiddenModels, modelThinking, modelFast: draft.modelFast, enabledAgents, agentOrder, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts), codeMode: draft.codeMode, chatRuntime: draft.chatRuntime, computerUse: draft.computerUse !== false, permissionAllow: Array.isArray(draft.permissionAllow) ? draft.permissionAllow.filter((rule) => rule && typeof rule.key === "string" && rule.key.trim()) : [] } };
 }
 
 type AgentSettingsProps = {
@@ -235,6 +239,28 @@ export const AgentSettings = memo(function AgentSettings({ headerActions, busy, 
       />
 
       <CodeModeSelector />
+
+      <section id="agent-settings-worktree" className={sectionClass}>
+        <h3 id="agent-settings-worktree-heading" className={headingClass}>Worktree names</h3>
+        <label id="agent-settings-worktree-label" htmlFor="agent-settings-worktree-enabled" className="mt-3 flex cursor-pointer items-start gap-2">
+          <SettingsSwitch id="agent-settings-worktree-enabled" className="mt-0.5" disabled={busy}
+            checked={value.suggestWorktreeNames === true}
+            onChange={event => onChange({ suggestWorktreeNames: event.target.checked })} />
+          <span id="agent-settings-worktree-text" className="flex flex-col gap-1">
+            <span id="agent-settings-worktree-title" className="text-sm text-zinc-100">Suggest branch and folder names</span>
+            <span id="agent-settings-worktree-hint" className="text-xs text-zinc-400">
+              Opening Create worktree sends up to 4,000 characters of your chat draft to Vercel AI Gateway using the key in AI Chat settings. You can edit both names before creating. Charges may apply.
+            </span>
+          </span>
+        </label>
+        {value.suggestWorktreeNames && (
+          <div id="agent-settings-worktree-model-field" className="mt-3 min-w-0">
+            <CompletionModelSelector id="agent-settings-worktree-model" dense disabled={busy}
+              emptyLabel="Choose a model for worktree names" value={value.worktreeNameModel ?? ""}
+              onChange={worktreeNameModel => onChange({ worktreeNameModel })} />
+          </div>
+        )}
+      </section>
 
       <section id="agent-settings-computer-use-section" className={sectionClass}>
         <h3 id="agent-settings-computer-use-heading" className={headingClass}>

@@ -44,7 +44,7 @@ it("combines action search, tree, agent, time and status without changing routin
 });
 it("orders groups and counts each actionable conversation once", () => {
   const list = fixture();
-  expect(list({}, "Project name").groups[0].project.id).toBe("empty");
+  expect(list({}, preferences(null, false).sort).groups[0].project.id).toBe("empty");
   expect(list({}, "Running first").groups[0].running).toBe(1);
   const model = list({}, "Priority", true);
   expect(model.matching.map((e) => section(e.chat))).toEqual([
@@ -61,7 +61,8 @@ it("loads saved views defensively", () => {
     compact: true,
     sort: "Project name",
   });
-  expect(preferences('{"sort":"Recent"}', false).sort).toBe("Updated");
+  expect(preferences('{"sort":"Recent"}', false).sort).toBe("Project name");
+  expect(preferences('{"sort":"Updated"}', false).sort).toBe("Updated");
 });
 it("respects permissions and simulates worktrees without changing the original catalog", () => {
   const data = initialCatalog(demo());

@@ -31,7 +31,7 @@ import {
   selectableAgents,
   orderAgents,
   reorderShown,
-  runtimeAgents,
+  settingsProviders,
   THINKING_LEVELS,
 } from "../../lib/agent-models";
 import { cn } from "../../lib/cn";
@@ -215,7 +215,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
   const customSet = useMemo(() => new Set(customNames), [customNames]);
   const agents = useMemo(() => [...new Set([...builtins, ...customNames])], [builtins, customNames]);
   const everyAgent = useMemo(() => agents.filter((name) => name !== "openclaw"), [agents]);
-  const visibleAgents = useMemo(() => runtimeAgents(everyAgent, chatRuntime), [everyAgent, chatRuntime]);
+  const visibleAgents = useMemo(() => settingsProviders(agents, chatRuntime), [agents, chatRuntime]);
   const ordered = useMemo(() => orderAgents(visibleAgents, value.agentOrder), [visibleAgents, value.agentOrder]);
   const listed = useMemo(
     () => selectableAgents(visibleAgents, value.enabledAgents, value.agentOrder),

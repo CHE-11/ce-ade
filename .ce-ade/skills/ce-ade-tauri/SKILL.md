@@ -1,4 +1,5 @@
 ---
+enabled: true
 name: ce-ade-tauri
 description: Maintain ce-ade itself across the TypeScript and Rust boundary. Use for ce-ade Tauri command registration, invoke failures, payload mismatches, project-scoped native operations and backend error handling.
 metadata:

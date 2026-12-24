@@ -1,5 +1,16 @@
 import type { AppSettingsPatch, ConversationKey, WriterAction } from "../../../types/git";
 
+export async function providerUsage(provider: string, localSessions = false) {
+  const snapshot = await invoke<import("../../../types/git").ProviderUsage>("provider_usage", { provider, localSessions });
+  for (const row of snapshot.windows) {
+    if (row.resetsAt == null && "resetDate" in row && typeof row.resetDate === "string") {
+      const ms = Date.parse(row.resetDate);
+      if (Number.isFinite(ms)) row.resetsAt = ms;
+    }
+  }
+  return snapshot;
+}
+
 export function conversationAccess(key: ConversationKey, action: WriterAction, dirty: boolean) {
   return invoke<boolean>("conversation_access", { key, action, dirty });
 }
@@ -63,7 +74,7 @@ export function worktreeStatus(project:string, repo:string, row:Checkout) {
   return invoke<import("../../../types/git").CheckoutChange[]>("worktree_status",{project,repo,row});
 }
 export function createWorktree(project:string, repo:string, destination:string, branch:string, base:string|null) {
-  return invoke<void>("create_worktree",{project,repo,destination,branch,base});
+  return invoke<string>("create_worktree",{project,repo,destination,branch,base});
 }
 export function changeWorktree(project:string, repo:string, row:Checkout, action:"lock"|"unlock"|"remove", reason="") {
   return invoke<void>(action+"_worktree",{project,repo,row,reason});

@@ -56,6 +56,7 @@ mod tasks;
 mod terminal;
 mod update;
 mod usage;
+mod provider_usage;
 mod validation;
 mod watcher;
 mod workspace_discovery;
@@ -2174,7 +2175,7 @@ async fn worktree_status(project:String, repo:String, row:git::worktrees::Checko
 }
 
 #[tauri::command]
-async fn create_worktree(project:String, repo:String, destination:String, branch:String, base:Option<String>) -> Result<(),String> {
+async fn create_worktree(project:String, repo:String, destination:String, branch:String, base:Option<String>) -> Result<String,String> {
     blocking(move || git::worktrees::create(&project,&repo,&destination,&branch,base)).await
 }
 
@@ -2676,6 +2677,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             usage::usage_snapshot,
+            provider_usage::provider_usage,
             drag_folder,
             git_available,
             git::sync_token::github_sync_auth,

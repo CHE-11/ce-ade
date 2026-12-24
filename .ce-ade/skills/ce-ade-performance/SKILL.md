@@ -1,4 +1,5 @@
 ---
+enabled: true
 name: ce-ade-performance
 description: Investigate performance in ce-ade itself. Use for slow project switches, typing lag, growing memory use, terminal backlog, lingering processes or measuring whether a ce-ade change caused a regression.
 metadata:

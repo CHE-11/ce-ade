@@ -11,7 +11,7 @@ Setting up an agent takes three steps: install acpx once, install and sign in to
 
 ## AI Usage
 
-Choose **Show AI Usage** from the command palette or select the gauge on the right rail. The panel follows the enabled providers and order in **Settings → Agents**. You can open it without a project.
+Choose **Show AI Usage** from the command palette or select the gauge on the right rail. Resource monitoring lives under **Logs → Usage** and **Logs → Processes**. The AI Usage panel follows the enabled providers and order in **Settings → Agents**. You can open it without a project.
 
 Choose **Used** or **Remaining** to change the meters. Colors reflect consumption. Hover over a reset countdown for the local date and time. Refresh one card or the whole list with the circular arrows. While visible, the panel checks account data every five minutes and after agent turns. Failed refreshes can leave a previous reading on screen with its timestamp.
 
@@ -19,9 +19,16 @@ Choose **Used** or **Remaining** to change the meters. Colors reflect consumptio
 | --- | --- |
 | Codex | Usage windows and credit balance reported by the signed-in Codex app server. API key sessions do not expose subscription limits. |
 | GitHub Copilot | Request quotas from CLI versions supporting the quota RPC. |
-| OpenClaw | Usage windows reported by the CLI for its configured providers. These may overlap other cards. |
+| Gemini CLI | Daily token count from an offline Tokscale report or retained ce-ade turns. Antigravity quotas belong to a different client. |
 | Claude Code | Sign-in and plan from the CLI. Usage windows require the optional status line setup below. |
-| Gemini CLI, Cursor, OpenCode, Pi, Antigravity, Grok Build and custom providers | Local statistics when reported. Use the provider dashboard or CLI for account limits. |
+| Cursor and Grok Build | Recent Tokscale subscription reports when available, then daily token counts. Grok Build uses the Grok report, excluding Grok Bot. |
+| OpenCode, Pi, Antigravity and custom providers | Local statistics when reported. Use the provider dashboard or CLI for account limits. |
+
+When a provider has no account meter, the row shows available daily counts and retained ce-ade activity over the last seven local calendar days. A count of zero retained turns describes this workspace history only. It does not mean the account is unused.
+
+Select **Include local sessions** to check local records for enabled providers when no quota or daily report is available. The choice lasts for this window. Claude Code, Gemini CLI and Grok Build use local session reports, Copilot uses recorded telemetry when enabled, OpenCode uses its local database or message files, and Cursor can read existing dashboard usage JSON in the local Cursor report cache. Antigravity checks the CLI usage command. No Tokscale installation is required for these readers. A latest reading may be a single response or a cumulative snapshot. The date is the report modification time. It is never added to daily totals or used as a subscription percentage.
+
+For Cursor and Grok Build, ce-ade checks the default Tokscale subscription cache for readings up to five minutes old. Refreshing AI Usage rereads the cache. It does not sign in or refresh Tokscale subscriptions. If quotas are missing and Tokscale is on PATH, ce-ade requests an offline models report for the selected client and local day. This also works for Gemini CLI. Without a report, the row shows retained ce-ade tokens for today when available. The two sources may overlap, so their totals are never added together.
 
 Expand **Local ce-ade usage** to see tokens and costs across projects for today, the last seven calendar days or the current month. Periods use the local start time of each turn. Counts cover retained Chat Stats records, up to 200 turns per session. Missing metrics stay blank and mixed currencies have no combined cost. Local totals can be incomplete and never determine the subscription meters.
 

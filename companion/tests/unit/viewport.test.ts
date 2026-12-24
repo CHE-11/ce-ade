@@ -21,13 +21,19 @@ it("tracks keyboard opening and closing even at non-unit viewport scale", () => 
     viewportBounds(810, viewportHeight({ height, scale: 1.25 }), 0, true);
   expect(bounds(648).keyboard).toBe(false);
   expect(bounds(360)).toEqual({ height: 450, top: 0, keyboard: true });
-  expect(bounds(648).height).toBe(810);
+  expect(bounds(648).height).toBeNull();
+});
+
+it("uses the full CSS viewport at 80% scale and after blur with a stale measurement", () => {
+  const height = viewportHeight({ height: 810, scale: 0.8 });
+  expect(viewportBounds(810, height, 0, true)).toEqual({ height: null, top: 0, keyboard: false });
+  expect(viewportBounds(810, 648, 0, false).height).toBeNull();
 });
 
 it("tracks keyboard overlap separately from panning and browser chrome", () => {
   expect(viewportBounds(810, 450, 35.6, true)).toEqual({ height: 450, top: 36, keyboard: true });
   expect(viewportBounds(810, 450, 0, false).keyboard).toBe(false);
-  expect(viewportBounds(810, 744, -3, true)).toEqual({ height: 744, top: 0, keyboard: false });
+  expect(viewportBounds(810, 744, -3, true)).toEqual({ height: null, top: 0, keyboard: false });
 });
 
 it("keeps the shell anchored during overscroll and bounds keyboard panning", () => {

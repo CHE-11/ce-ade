@@ -127,6 +127,7 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
           options={[
             { id: "recent", label: "Last modified", title: "Show the most recently modified chats first" },
             { id: "creation", label: "Creation", title: "Show the newest chats first by creation date" },
+            { id: "tab", label: "Tab order", title: "Show open chats left to right, top to bottom, then other chats by last modified time" },
             { id: "name", label: "Name (A-Z)", title: "Sort chats by name from A to Z" },
             { id: "nameDesc", label: "Name (Z-A)", title: "Sort chats by name from Z to A" },
           ]}

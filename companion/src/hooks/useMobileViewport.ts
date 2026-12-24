@@ -15,13 +15,14 @@ export function focusComposerOnTap({
 export function viewportHeight(viewport: Pick<VisualViewport, "height" | "scale">) {
   // Measure keyboard occlusion in unzoomed pixels so a pinch alone can't
   // trigger keyboard mode or freeze subsequent keyboard resize events.
-  return viewport.height * (viewport.scale || 1);
+  return viewport.height * Math.max(1, viewport.scale || 1);
 }
 
 export function viewportBounds(resting: number, height: number, offset: number, focused: boolean) {
   const keyboard = focused && resting - height > 120;
   return {
-    height: Math.round(height),
+    // Let CSS track the full dynamic viewport unless the keyboard covers it.
+    height: keyboard ? Math.round(height) : null,
     // Ignore elastic page motion. Only keyboard panning can move the fixed shell.
     top: keyboard ? Math.max(0, Math.min(Math.round(offset), Math.round(resting) - Math.round(height))) : 0,
     keyboard,
@@ -42,7 +43,8 @@ export function useMobileViewport() {
       const height = viewport ? viewportHeight(viewport) : window.innerHeight;
       if (!focused) resting = Math.max(window.innerHeight, height);
       const box = viewportBounds(resting, height, viewport?.offsetTop ?? 0, focused);
-      root.style.setProperty("--view", box.height + "px");
+      if (box.height === null) root.style.removeProperty("--view");
+      else root.style.setProperty("--view", box.height + "px");
       root.style.setProperty("--top", box.top + "px");
       root.dataset.keyboard = String(box.keyboard);
     };

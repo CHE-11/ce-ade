@@ -21,8 +21,8 @@ import { PlanPanelView, action } from "./PlanPanelView";
 import { delegated, ownsRequest, uniqueActivity } from "./sidekick-model";
 import { cn } from "../../../lib/cn";
 
-type Props = { project:string; agent:string; name:string; id:string };
-export function DashboardPanelView({project,agent,name,id,view,go,all}:Props & {view:View;go:(v:View)=>void;all:boolean}) {
+type Props = { worktrees?:boolean; project:string; agent:string; name:string; id:string };
+export function DashboardPanelView({worktrees,project,agent,name,id,view,go,all}:Props & {view:View;go:(v:View)=>void;all:boolean}) {
   const key = sessionKey(agent,name);
   const position = all ? project : key;
   const summary = view==="Overview" || view==="Agents" || view==="Plan" || view==="Activity";
@@ -46,7 +46,7 @@ export function DashboardPanelView({project,agent,name,id,view,go,all}:Props & {
 
       {summary && view!=="Activity" && [...chats].map(([k,c],i)=>{
         const listed=c.agent===agent ? listing.find(x=>x.name===c.name) : null;
-        return <Chat key={k} id={id+"-chat-"+i} project={project} agent={c.agent} name={c.name} title={chatLabel(listed??c)} last={listed?.lastUsedAt} view={view} go={go} all={all}/>;
+        return <Chat worktrees={worktrees} key={k} id={id+"-chat-"+i} project={project} agent={c.agent} name={c.name} title={chatLabel(listed??c)} last={listed?.lastUsedAt} view={view} go={go} all={all}/>;
       })}
       {view==="Overview" && <>
         <div id={id+"-links"} className="grid gap-0.5 border-b border-zinc-800 py-2">
@@ -72,7 +72,7 @@ function Usage({id,project,agent,name,go}:Props & {go:(view:View)=>void}) {
   </button>;
 }
 
-function Chat({project,agent,name,id,title,last,view,go,all}:Props&{title:string;last?:string|null;view:View;go:(v:View)=>void;all:boolean}) {
+function Chat({worktrees,project,agent,name,id,title,last,view,go,all}:Props&{title:string;last?:string|null;view:View;go:(v:View)=>void;all:boolean}) {
   const key=sessionKey(agent,name);
   const {running,plan,error,model,items,count,status,latest,attention,queued}=useAgents(useShallow(s=>{
     const c=s.states[key];
@@ -107,7 +107,7 @@ function Chat({project,agent,name,id,title,last,view,go,all}:Props&{title:string
       </button>}
       <button id={id+"-agents"} className={action} onClick={()=>go("Agents")}>Agents</button>
       <button id={id+"-files"} className={action} onClick={()=>go("Changes")}>{count} edits</button>
-      <button id={id+"-trees"} className={action} onClick={()=>go("Worktrees")}>Worktrees</button>
+      {worktrees && <button id={id+"-trees"} className={action} onClick={()=>go("Worktrees")}>Worktrees</button>}
     </>}
     {view==="Plan" && <PlanPanelView id={id+"-plan"} project={project} agent={agent} name={name} title={title}/>}
     {view==="Agents" && <details id={id+"-lead"} open>

@@ -14,7 +14,7 @@ import { cn } from "../../lib/cn";
 import { sessionKey, useSessionSlice, useAgents, type AgentPermissionRequest, type TranscriptItem } from "../../lib/stores/agents";
 import { CodeModeCard } from "./CodeMode/CodeModeCard";
 import { useEditor } from "../../lib/stores/editor";
-import { openNewAgentChat } from "../../lib/reuse-editor-tab";
+import { openNewAgentChat, switchAgentProvider } from "../../lib/reuse-editor-tab";
 import { useLayout } from "../../lib/stores/layout";
 import { useSettings } from "../../lib/stores/settings";
 import { useOnline } from "../../lib/use-online";
@@ -310,14 +310,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
 
   const pick = (nextAgent: string) => {
     setMenu(null);
-    if (nextAgent === agent) return;
-    const id = openNewAgentChat(nextAgent, groupId, header.workMode === "simple");
-    if (header.workMode === "simple") {
-      const tab = id && useEditor.getState().tabs[id];
-      if (tab && tab.kind === "agent" && tab.agent === nextAgent) {
-        useAgents.getState().setWorkMode("simple", { agent: nextAgent, session: tab.session });
-      }
-    }
+    if (project) switchAgentProvider(project, target, nextAgent, groupId, header.workMode === "simple");
   };
 
   const createChat = () => openNewAgentChat(agent, groupId, header.workMode === "simple");

@@ -53,6 +53,8 @@ test("old chat age preferences retire on save without losing other tree settings
   assert.equal(view.readProjectsTreeView({ chatSort: "oldest" }).chatSort, "recent");
   view.writeProjectsTreeView({ hideTerminals: true, chatSort: "nameDesc" });
   assert.equal(view.readProjectsTreeView().chatSort, "nameDesc");
+  view.writeProjectsTreeView({ chatSort: "tab" });
+  assert.equal(view.readProjectsTreeView().chatSort, "tab");
   assert.equal("chatAge" in saved, false);
   assert.equal(saved.agents, "flat");
   assert.equal(saved.recentFirst, true);
@@ -74,7 +76,8 @@ test("inside project sorting respects layout, visible labels, drafts and running
       ] },
     ];
     const result = orderProjectChats(groups, { chatSort, agents, runningFirst },
-      (agent, session) => agent === "one" && session.name === "a" ? 0 : 1);
+      (agent, session) => agent === "one" && session.name === "a" ? 0 : 1,
+      [{ agent: "two", session: "a" }, { agent: "two", session: "c" }, { agent: "one", session: "a" }]);
     return result.flatChats.map(row => row.session.name).join("");
   }
   assert.equal(order("creation"), "dcab");
@@ -83,6 +86,18 @@ test("inside project sorting respects layout, visible labels, drafts and running
   assert.equal(order("nameDesc"), "abdc");
   assert.equal(order("name"), "cdba");
   assert.equal(order("name", "provider"), "bacd");
+  assert.equal(order("tab"), "cadb");
+  assert.equal(order("tab", "provider"), "abcd");
   assert.equal(order("recent", "flat", true), "adbc");
   assert.equal(order("recent", "provider", true), "abdc");
+});
+
+test("tab order reads across split columns before moving down", async () => {
+  const { visualGroupIds } = await load("./editor-group-order.ts", {});
+  const group = id => ({ kind: "group", id });
+  const column = (ratio, first, second) => ({ kind: "split", orientation: "column", ratio, first: group(first), second: group(second) });
+  const tree = { kind: "split", orientation: "row", ratio: 0.5, first: column(0.5, "d", "a"), second: column(0.5, "b", "c") };
+  assert.equal(visualGroupIds(tree).join(""), "dbac");
+  tree.second.ratio = 0.3;
+  assert.equal(visualGroupIds(tree).join(""), "dbca");
 });

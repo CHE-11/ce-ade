@@ -3,30 +3,47 @@ import { useTheme } from "../hooks/useTheme";
 import { useEffect, useState } from "react";
 import { notificationPermission } from "../lib/notifications";
 
-function NotificationSettings() {
+import { pushSettings, setPush } from "../lib/push";
+
+function NotificationSettings({ owner }: { owner: string }) {
+  const [settings, update] = useState(() => pushSettings(owner));
+  const [busy, setBusy] = useState(false);
   const [permission, setPermission] = useState(notificationPermission);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    const refresh = () => setPermission(notificationPermission());
+    const refresh = () => {
+      setPermission(notificationPermission());
+      update(pushSettings(owner));
+    };
+    window.addEventListener("push-settings", refresh);
     window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
-  }, []);
+    return () => {
+      window.removeEventListener("push-settings", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [owner]);
+  const unsupported = permission === "unsupported" || !("PushManager" in window);
   return (
     <details id="companion-notifications" open>
       <summary id="companion-notifications-title">Notifications</summary>
       <p id="companion-notifications-status" role="status">
-        {permission === "unsupported" ? "Notifications unavailable. On iPhone, open this app from your Home Screen."
+        {unsupported ? "Notifications unavailable. On iPhone, open this app from your Home Screen."
           : permission === "denied" ? "Allow notifications in your browser or device settings."
-          : permission === "granted" ? "Ready for test notifications while connected."
-          : failed ? "Permission unavailable. Check your browser settings and try again."
-          : "Allow test notifications from connected desktops."}
+          : failed ? "Could not update notifications. Reconnect and try again."
+          : settings.enabled ? "Chat alerts are on for this desktop. Keep the desktop connected to the relay."
+          : !settings.connected ? "Connect to an updated desktop to enable alerts."
+          : "Get alerts when shared chats finish, fail, or need your attention."}
       </p>
-      {permission === "default" && <button id="companion-enable-notifications" onClick={async () => {
-        try {
-          setPermission(await Notification.requestPermission());
-          setFailed(false);
-        } catch { setFailed(true); }
-      }}>Enable notifications</button>}
+      {(settings.enabled || (!unsupported && permission !== "denied")) &&
+        <button id="companion-enable-notifications" disabled={busy || (!settings.enabled && !settings.connected)}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              await setPush(owner, !settings.enabled);
+              setFailed(false);
+            } catch { setFailed(true); }
+            finally { setPermission(notificationPermission()); setBusy(false); }
+          }}>{busy ? "Updating…" : settings.enabled ? "Disable notifications" : "Enable notifications"}</button>}
     </details>
   );
 }
@@ -44,8 +61,10 @@ export function SettingsView({
   const [theme, choose] = useTheme();
   return (
     <>
-      <h1>Settings</h1>
-      {me.length === 64 && <NotificationSettings />}
+      <header>
+        <h1>Settings</h1>
+      </header>
+      {me.length === 64 && <NotificationSettings key={me} owner={me} />}
       <details open>
         <summary>Appearance</summary>
         <div className="choices">

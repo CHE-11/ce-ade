@@ -80,6 +80,15 @@ test("an open legacy agent log retains the original sidebar settings", () => {
   assert.deepEqual(savedLayout(), layout);
 });
 
+test("resource tabs restore without changing the AI Usage tool", () => {
+  for (const logsTab of ["usage", "processes"]) {
+    writeState("layout", { logsTab });
+    const layout = savedLayout();
+    assert.equal(layout.logsTab, logsTab);
+    assert.ok(layout.right.order.includes("usage"));
+  }
+});
+
 test("an invalid log selection falls back without moving an explicitly docked Logs panel", () => {
   writeState("layout", { logsTab: "old", bottomTab: "logs", bottomTools: ["logs", "terminal", "errors"] });
   const layout = savedLayout();

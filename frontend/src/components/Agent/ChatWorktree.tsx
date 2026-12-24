@@ -1,18 +1,64 @@
-import { Combobox } from "@/components/Combobox";
+import { useWorktreeProject } from "../../lib/use-worktree-project";
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Folder, Plus, Search, TreePine } from "lucide-react";
 import type { WorktreeCheckout } from "../../../../types/git";
 import { agentSessions, ensureAgentSession, setSessionWorktree } from "../../lib/agent-client";
-import { createWorktree, discoverRepos, listWorktrees } from "../../lib/git-client";
-import { joinPath, relativeTo, sameProject } from "../../lib/paths";
+import { createWorktree, listWorktrees } from "../../lib/git-client";
+import { fileName, relativeTo, sameProject } from "../../lib/paths";
 import { sessionKey, useAgents } from "../../lib/stores/agents";
-import { collectRepos } from "../../lib/tree";
+import { useSettings } from "../../lib/stores/settings";
+import { generateWorktreeNames } from "../../lib/ai-chat-gateway";
+
 
 const item = "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-zinc-800 focus-visible:bg-zinc-800 focus-visible:outline-sky-500 disabled:opacity-50";
 const field = "h-7 w-full rounded border border-zinc-700 bg-zinc-900 px-2 outline-sky-500";
 
-export function ChatWorktree({ id, project, agent, session, recordId: pinned, running }: {
-  id: string; project: string; agent: string; session: string; recordId: string | null; running: boolean;
+function WorktreeFields({ id, draft }: { id: string; draft: string }) {
+  const [request] = useState(() => {
+    const settings = useSettings.getState().agents;
+    return settings.suggestWorktreeNames && draft.trim()
+      ? { model: settings.worktreeNameModel ?? "", draft } : null;
+  });
+  const [branch, setBranch] = useState<string | null>(null);
+  const [folder, setFolder] = useState<string | null>(null);
+  const [suggestion, setSuggestion] = useState<{ branch: string; folder: string } | null>(null);
+  const [existing, setExisting] = useState(false);
+  const [hint, setHint] = useState("");
+  useEffect(() => {
+    if (!request) return;
+    if (!request.model) {
+      setHint("Choose a model in AI Agent settings or enter names manually.");
+      return;
+    }
+    const controller = new AbortController();
+    setHint("Suggesting names...");
+    void generateWorktreeNames(request.model, request.draft, controller.signal).then(names => {
+      if (!names || controller.signal.aborted) return;
+      setSuggestion(names);
+
+      setHint("");
+    }).catch(() => {
+      if (!controller.signal.aborted) setHint("Could not suggest names. Enter them manually or check AI Chat and model settings.");
+    });
+    return () => controller.abort();
+  }, [request]);
+
+  return <>
+    <input id={id + "-branch"} autoFocus className={field} required name="branch" aria-label="Branch" placeholder="Branch name"
+      value={branch ?? (existing ? "" : suggestion?.branch ?? "")} onChange={event => setBranch(event.target.value)} />
+    <label id={id + "-existing-label"} className="flex items-center gap-2">
+      <input id={id + "-existing"} type="checkbox" name="existing" checked={existing}
+        onChange={event => setExisting(event.target.checked)} />Use existing local branch
+    </label>
+    <input id={id + "-folder"} className={field} required name="folder" aria-label="Host worktree folder name" placeholder="Folder name on this computer"
+      value={folder ?? (existing ? "" : suggestion?.folder ?? "")} onChange={event => setFolder(event.target.value)} />
+    <p id={id + "-storage"} className="text-zinc-400">Stored in local app data on this computer, outside the project.</p>
+    {!existing && hint && <p id={id + "-hint"} role="status" className="text-zinc-400">{hint}</p>}
+  </>;
+}
+
+export function ChatWorktree({ draft, id, project, agent, session, recordId: pinned, running }: {
+  draft: string; id: string; project: string; agent: string; session: string; recordId: string | null; running: boolean;
 }) {
   const listed = useAgents(s => s.project === project && s.active.agent === agent
     ? s.sessions.find(row => row.name === session && (!pinned || row.recordId === pinned)) : undefined);
@@ -31,8 +77,7 @@ export function ChatWorktree({ id, project, agent, session, recordId: pinned, ru
   const selected = cwd && !sameProject(cwd, project) ? cwd : null;
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
-  const [repos, setRepos] = useState<string[]>([]);
-  const [repo, setRepo] = useState("");
+  const eligible = useWorktreeProject(project);
   const [rows, setRows] = useState<WorktreeCheckout[]>([]);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -40,22 +85,16 @@ export function ChatWorktree({ id, project, agent, session, recordId: pinned, ru
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const locked = running;
-  const hint = running ? "Switch worktrees after this turn" :
-    "Git worktree · " + (selected || project);
+  const label = selected ? fileName(selected) : "Project directory";
+  const hint = `Git worktree · ${label}\n${selected || project}` +
+    (running ? "\nSwitch worktrees after this turn" : "");
 
-  async function load(relative?: string) {
+  async function load() {
     setBusy("Loading worktrees…");
     setError("");
     setRows([]);
     try {
-      if (!relative) {
-        const paths = collectRepos(await discoverRepos(project)).map(node => relativeTo(project, node.path))
-          .filter(path => path !== null).map(path => path || ".");
-        setRepos(paths);
-        relative = paths.includes(repo) ? repo : paths[0];
-      }
-      setRepo(relative || "");
-      if (relative) setRows(await listWorktrees(project, relative));
+      setRows(await listWorktrees(project, "."));
     } catch (e) {
       setError(String(e));
     } finally {
@@ -76,8 +115,7 @@ export function ChatWorktree({ id, project, agent, session, recordId: pinned, ru
       if (!id) throw new Error("Reopen the chat to select a worktree.");
       if (data) {
         const folder = String(data.get("folder")).trim();
-        await createWorktree(project, repo, folder, String(data.get("branch")).trim(), data.has("existing") ? null : "HEAD");
-        path = joinPath(project, folder);
+        path = await createWorktree(project, ".", folder, String(data.get("branch")).trim(), data.has("existing") ? null : "HEAD");
         created = true;
         setCreating(false);
       }
@@ -95,6 +133,7 @@ export function ChatWorktree({ id, project, agent, session, recordId: pinned, ru
     }
   }
 
+  if (!eligible) return null;
   const matches = rows.filter(row => !row.main && !sameProject(row.path, project) &&
     (row.branch + " " + row.path).toLowerCase().includes(query.trim().toLowerCase()));
   return (
@@ -113,14 +152,16 @@ export function ChatWorktree({ id, project, agent, session, recordId: pinned, ru
             maxHeight: Math.max(r.top, innerHeight - r.bottom) - 8 + "px",
           });
         }}>
-        <TreePine id={id + "-icon"} size={14} className="shrink-0" />
-        {selected && <span id={id + "-name"} className="truncate text-xs">{selected.split(/[\\/]/).at(-1)}</span>}
+        {selected ? <TreePine id={id + "-icon"} size={14} className="shrink-0" />
+          : <Folder id={id + "-icon"} size={14} className="shrink-0" />}
+        <span id={id + "-name"} className="truncate text-xs">{label}</span>
         <ChevronDown id={id + "-arrow"} size={12} className="shrink-0" />
       </button>
       <div id={id + "-panel"} ref={panel} popover="auto" role="dialog" aria-label="Git worktree"
         className="fixed inset-auto m-0 w-[340px] max-w-[96vw] overflow-auto rounded-lg border border-zinc-700 bg-zinc-900 text-xs text-zinc-200 shadow-xl"
         onToggle={event => {
           setOpen(event.newState === "open");
+          if (event.newState === "closed") setCreating(false);
           if (event.newState === "open") {
             setQuery("");
             void load();
@@ -136,22 +177,16 @@ export function ChatWorktree({ id, project, agent, session, recordId: pinned, ru
           const i = items.indexOf(document.activeElement as HTMLElement);
           items[(i + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
         }}>
-        {repos.length > 1 && <Combobox id={id + "-repo"} aria-label="Repository" value={repo} disabled={!!busy || creating}
-          className="w-full" onValueChange={picked => void load(picked)}>
-          {repos.map(path => <option key={path} value={path}>{path === "." ? "Project repository" : path}</option>)}
-        </Combobox>}
         {creating ? (
           <form id={id + "-form"} className="grid gap-2 p-3" onSubmit={e => {
             e.preventDefault();
             void select(null, new FormData(e.currentTarget));
           }}>
             <strong className="font-medium">Create worktree</strong>
-            <input autoFocus className={field} required name="branch" aria-label="Branch" placeholder="Branch name" />
-            <label className="flex items-center gap-2"><input type="checkbox" name="existing" />Use existing local branch</label>
-            <input className={field} required name="folder" aria-label="New project-relative folder" placeholder="New folder inside project" />
+            <WorktreeFields id={id} draft={draft} />
             <div className="flex justify-end gap-2">
               <button type="button" disabled={!!busy} onClick={() => setCreating(false)}>Cancel</button>
-              <button type="submit" disabled={locked || !!busy || !repo} className="rounded bg-sky-700 px-2 py-1 text-white disabled:opacity-50">Create and use</button>
+              <button type="submit" disabled={locked || !!busy} className="rounded bg-sky-700 px-2 py-1 text-white disabled:opacity-50">Create and use</button>
             </div>
           </form>
         ) : <>
@@ -165,24 +200,33 @@ export function ChatWorktree({ id, project, agent, session, recordId: pinned, ru
           </div>
           <div id={id + "-list"} role="listbox" aria-label="Working directory" className="max-h-[36vh] overflow-y-auto p-1">
             <button id={id + "-root"} type="button" role="option" aria-selected={!selected} className={item} disabled={locked || !!busy}
-              onClick={() => void select(null)}><Folder size={14} />Project folder{!selected && <Check size={14} className="ml-auto" />}</button>
+              title={project} onClick={() => void select(null)}>
+              <Folder size={14} className="shrink-0" />
+              <span id={id + "-root-info"} className="min-w-0 flex-1">
+                <span id={id + "-root-name"} className="block truncate">Project directory</span>
+                <span id={id + "-root-path"} className="block truncate text-zinc-400">{project}</span>
+              </span>
+              {!selected && <Check size={14} />}
+            </button>
             {matches.map((row, i) => {
               const active = !!selected && sameProject(row.path, selected);
-              const reason = row.external ? "Outside project" : row.missing || row.prunable !== null ? "Unavailable" : "";
+              const reason = row.external ? "Unmanaged worktree" : row.missing || row.prunable !== null ? "Unavailable" : "";
               return <button id={id + "-option-" + i} key={row.path} type="button" data-checkout role="option" aria-selected={active}
-                title={row.path} disabled={locked || !!busy || !!reason} className={item} onClick={() => void select(row.path)}>
+                title={`${row.branch || row.head}\n${row.path}`} disabled={locked || !!busy || !!reason} className={item} onClick={() => void select(row.path)}>
                 <TreePine size={14} className="shrink-0" />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate">{row.branch || row.head.slice(0, 8)}</span>
-                  <span className="block truncate text-zinc-400">{relativeTo(project, row.path) || row.path}</span>
+                <span id={id + "-info-" + i} className="min-w-0 flex-1">
+                  <span id={id + "-name-" + i} className="block truncate">{fileName(row.path)}</span>
+                  <span id={id + "-details-" + i} className="block truncate text-zinc-400">
+                    {row.branch || row.head.slice(0, 8)} · {relativeTo(project, row.path) || row.path}
+                  </span>
                 </span>
                 {reason || (active && <Check size={14} />)}
               </button>;
             })}
-            {!matches.length && !busy && !error && <p className="p-2 text-zinc-400">{repo ? "No matching linked worktrees" : "No Git repositories found"}</p>}
+            {!matches.length && !busy && !error && <p className="p-2 text-zinc-400">No matching linked worktrees</p>}
           </div>
           <div className="border-t border-zinc-800 p-1">
-            <button id={id + "-create"} type="button" disabled={locked || !!busy || !repo} className={item}
+            <button id={id + "-create"} type="button" disabled={locked || !!busy} className={item}
               onClick={() => setCreating(true)}><Plus size={14} />Create worktree</button>
           </div>
         </>}

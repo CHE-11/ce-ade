@@ -40,7 +40,7 @@ export function WorktreesPanelView({project,id,changes,all,chat}:Props) {
     setFiles({});
     const fail = (error:unknown) => { if(!cancelled) setErrors(old=>[...old,String(error)]); };
     async function load() {
-      const repos = collectRepos(await discoverRepos(project));
+      const repos = changes ? collectRepos(await discoverRepos(project)) : [{ path: project, name: project }];
       const found:Group[] = [];
       const seen = new Set<string>();
       for(const node of repos) {
@@ -69,8 +69,8 @@ export function WorktreesPanelView({project,id,changes,all,chat}:Props) {
     }
     void load().catch(fail).finally(()=>{if(!cancelled) setLoading(false);});
     return ()=>{cancelled=true;};
-  },[project,refresh,tracked,runs]);
-  async function run(job:()=>Promise<void>) {
+  },[project,refresh,tracked,runs,changes]);
+  async function run(job:()=>Promise<unknown>) {
     if(busy) return;
     setBusy(true);
     try { await job(); setCreating(false); reload(n=>n+1); }
@@ -102,10 +102,10 @@ export function WorktreesPanelView({project,id,changes,all,chat}:Props) {
       e.preventDefault();
       const data = new FormData(e.currentTarget);
       const read = (key:string)=>String(data.get(key)??"").trim();
-      void run(()=>createWorktree(project,read("repo"),read("destination"),read("branch"),data.has("existing")?null:read("base")||"HEAD"));
+      void run(()=>createWorktree(project,".",read("destination"),read("branch"),data.has("existing")?null:read("base")||"HEAD"));
     }}>
-      <Combobox id={id+"-repo"} className="w-full" aria-label="Repository" name="repo">{groups.map(({repo},i)=><option id={id+"-repo-"+i} key={repo}>{repo}</option>)}</Combobox>
-      {["branch","base","destination"].map((field,i)=><input id={id+"-"+field} key={field} name={field} aria-label={field} required={i!==1} className="min-w-0 rounded bg-zinc-900 p-1" placeholder={["Branch","Base revision (HEAD)","New folder relative to project"][i]}/>)}
+      <p id={id+"-storage"} className="text-zinc-400">Worktrees stay in local app data on this computer, outside the project.</p>
+      {["branch","base","destination"].map((field,i)=><input id={id+"-"+field} key={field} name={field} aria-label={field} required={i!==1} className="min-w-0 rounded bg-zinc-900 p-1" placeholder={["Branch","Base revision (HEAD)","Folder name in host app data"][i]}/>)}
       <label id={id+"-existing-label"}><input id={id+"-existing"} name="existing" type="checkbox"/> Use existing branch (ignore base)</label>
       <button id={id+"-submit"} disabled={busy} className={action}>Create worktree</button>
     </form>}

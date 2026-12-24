@@ -19,7 +19,7 @@ import { SourceControlPanel } from "../Panels/SourceControlPanel/SourceControlPa
 import { IssuesPanel } from "../Panels/IssuesPanel/IssuesPanel";
 import { PullRequestsPanel } from "../Panels/PullRequestsPanel/PullRequestsPanel";
 import { TasksPanel } from "../Panels/TasksPanel/TasksPanel";
-import { UsagePanel } from "../Panels/UsagePanel/UsagePanel"
+import { AIUsagePanel } from "../Panels/AIUsagePanel/AIUsagePanel"
 
 type Props = {
   id: string;
@@ -70,7 +70,7 @@ export function ViewTab({ id, tabId, sidekickView, tool, project, projectName, w
       body = active ? <ConnectPanel editor /> : null;
       break;
     case "usage":
-      body = <UsagePanel visible={active} instance={id} />;
+      body = <AIUsagePanel settings={() => ui.openSettings("agents")} visible={active} instance={id} />;
       break;
     case "logs":
       body = <LogsPanel project={root} instance={id} visible={active} />;

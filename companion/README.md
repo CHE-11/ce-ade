@@ -14,6 +14,14 @@ Open **Connect**, enter your relay's HTTPS address and select **Connect to relay
 6. Open a shared chat over cellular. Restart the service and verify both endpoints reconnect. Trust the deployed website and its operators as they deliver client JavaScript. The relay sees routing metadata and temporary offers. Chat payloads are encrypted between endpoints. It keeps no durable chat history or offline queue. No database, persistent volume, VPN or inbound home port is needed.
 7. Return to the same HTTPS origin in the same browser profile. Use Settings to disconnect and My computers to select another machine. To remove authorization, revoke it on the desktop. Forgetting a shortcut alone does not revoke access. Home screen apps may have separate site storage. Pair again if needed.
 
+### Chat notifications
+
+Deploy the updated relay and Companion together and update the desktop. Keep ce-ade awake and connected with **Connect → Send chat notifications** checked. Choose which chats to share. On each paired device open the desktop in Companion and choose **Settings → Notifications → Enable notifications**. On iPhone, first add Companion to the Home Screen and launch it there.
+
+Opt-in applies to that desktop and browser profile. Closing the phone app or disconnecting the live session leaves alerts enabled. Disable them in Companion settings, revoke the device, or turn off sending in Connect. The existing **Test alert** checks browser permission while connected. To check background delivery, close Companion and finish a shared chat.
+
+The desktop stores a separate signing key and the paired devices' subscriptions locally. The relay forwards encrypted event types to supported browser push services and sees the push endpoint and timing. It needs outbound HTTPS access. No chat text, project names or new server secrets are required.
+
 ### Upgrading from local connections
 
 Use the relay website on Wi-Fi and cellular. The desktop no longer serves a phone website or listens on a local port. Existing standalone relay approvals still work. Pair phones that used a local connection or a linked approval again through the relay. Replace any old home-screen shortcut with the relay URL.

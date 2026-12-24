@@ -3,12 +3,12 @@ import type { SkillEntry, SkillRoots, SkillScope } from "../../../../types/workb
 import { projectKey } from "../paths";
 import { messageOf } from "../tree";
 import { readTextFile, listSkills, readSkillBody, writeTextFile } from "../workbench-client";
-import { readState, writeState } from "../workspace-state";
+import { readState, stateEntries, writeState } from "../workspace-state";
 
 export type { SkillScope };
 
 /** A skill folder plus whether it is sent with agent messages. */
-export type Skill = SkillEntry & { id: string };
+export type Skill = SkillEntry & { id: string; linked?: boolean };
 
 export const SKILL_FILE = "SKILL.md";
 /** Where project skills live, relative to the project. */
@@ -145,10 +145,41 @@ async function migrateLegacy(project: string | null, listing: { roots: SkillRoot
   writeState(MIGRATED_KEY, migrated);
 }
 
+const LINK_PREFIX = "skill-links:";
+
+function linkedFolders(project: string) {
+  const folders = readState<unknown>(LINK_PREFIX + projectKey(project), []);
+  return new Set<string>(Array.isArray(folders) ? folders.filter(item => typeof item === "string") : []);
+}
+
+// Workspace state resolves project paths to saved IDs, including after a project moves.
+export function setProjectSkills(project: string, selection: Skill[], add: boolean) {
+  const state = useSkills.getState();
+  if (!sameProjectScope(project, state.project)) return;
+  const folders = linkedFolders(project);
+  const local = new Set(state.skills.filter(skill => skill.scope === "project").map(skill => skill.folder));
+  for (const skill of selection) {
+    if (!add) folders.delete(skill.folder);
+    else if (skill.scope === "library" && skill.hasSkillFile && !local.has(skill.folder)) folders.add(skill.folder);
+  }
+  writeState(LINK_PREFIX + projectKey(project), [...folders]);
+  useSkills.setState({ skills: withState(state.skills, project) });
+}
+
+export function retargetSkillLinks(from: string, to?: string) {
+  for (const [key, folders] of stateEntries(LINK_PREFIX)) {
+    if (!Array.isArray(folders) || !folders.includes(from)) continue;
+    writeState(key, folders.flatMap(folder => folder !== from ? [folder] : to ? [to] : []));
+  }
+}
+
 function withState(entries: SkillEntry[], project: string | null): Skill[] {
+  const links = project ? linkedFolders(project) : new Set<string>();
+  for (const entry of entries) if (entry.scope === "project") links.delete(entry.folder);
   return entries.map((entry) => {
     const id = skillKey(project, entry.scope, entry.folder);
-    return { ...entry, id };
+    const linked = entry.scope === "library" && links.has(entry.folder);
+    return { ...entry, id, linked, enabled: entry.scope === "project" || entry.enabled };
   });
 }
 
@@ -160,7 +191,7 @@ export async function chatLibrary() {
 
 /** True when this skill is listed for the agent with each message. */
 export function skillIsSent(skill: Skill) {
-  return skill.enabled && skill.hasSkillFile && !skill.error;
+  return (skill.scope === "project" || skill.linked || skill.enabled) && skill.hasSkillFile && !skill.error;
 }
 
 export function useSentSkillCount() {
@@ -253,7 +284,7 @@ export const useSkills = create<SkillsStore>((set, get) => ({
     set({ saving: true, error: null });
     try {
       for (const skill of selected) {
-        if (!available.has(skill) || !skill.hasSkillFile || skill.error || skill.enabled === enabled) continue;
+        if (skill.scope !== "library" || !available.has(skill) || !skill.hasSkillFile || skill.error || skill.enabled === enabled) continue;
         const { base, path } = skillFileTarget(roots, project, skill.scope, skill.folder + "/" + SKILL_FILE);
         try {
           const file = await readTextFile(base, path);

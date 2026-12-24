@@ -11,7 +11,7 @@ export function secondaryWindow() {
 const SAVE_DELAY_MS = 400;
 
 let state: State = {};
-const ownedKey = /^(editor:|agent:|agent-projects:|agent-draft:|agent-work-mode:|agent-plan:agent-work-mode:|agent-plan:|agent-chat-options:|chat-stats:|agent-skills:|ade-validation-prefs:)([^\0]+)(.*)$/s;
+const ownedKey = /^(editor:|agent:|agent-projects:|agent-draft:|agent-work-mode:|agent-plan:agent-work-mode:|agent-plan:|agent-chat-options:|chat-stats:|agent-skills:|skill-links:|ade-validation-prefs:)([^\0]+)(.*)$/s;
 
 function storageKey(key: string) {
   const match = ownedKey.exec(key);

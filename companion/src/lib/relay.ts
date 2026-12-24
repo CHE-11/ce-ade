@@ -1,3 +1,4 @@
+import {base64url, pushRequest, validSubscription, type Sender, type Subscription} from "./web-push";
 import type {DesktopClient} from "./hosted";
 import {maxFrame} from "./protocol";
 
@@ -27,18 +28,22 @@ export async function identity(scope:string){
   });
   db.close();
   const der=await crypto.subtle.exportKey("spki",keys.sign.publicKey);
-  return {id:await hash(new Uint8Array(der)),publicKey:encode(der),sign:keys.sign.privateKey,
+  return {pushKey:base64url(new Uint8Array(await crypto.subtle.exportKey("raw",keys.sign.publicKey))),
+    id:await hash(new Uint8Array(der)),publicKey:encode(der),sign:keys.sign.privateKey,
     key:encode(await crypto.subtle.exportKey("raw",keys.box.publicKey)),box:keys.box.privateKey};
 }
-export type Identity=Awaited<ReturnType<typeof identity>>;
+export type Identity=Omit<Awaited<ReturnType<typeof identity>>,"pushKey">;
 export type Computer={owner:string;key:string;name:string};
-export type Phone={key:string;name:string;lastSeen:number};
+export type Phone={key:string;name:string;lastSeen:number;subscription?:Subscription};
 export type Offer={code:string;token:string;expires:number;link:string};
 type Frame={type:string;sid:string;key:string;from:string;to:string;body:string;owner:string;code:string;token:string;id:string;thread:string};
 type Peer={outbound:Promise<void>;sid:string;key:string;nonce:string;secret:CryptoKey;counter:number;sent:number;active:boolean;code:string;owner:string};
 export type NotificationResult="accepted"|"blocked"|"unsupported"|"failed";
 type TestResult=NotificationResult|"no reply";
 type Config={origin:string;self:Identity;name:string;computer?:Computer;code?:string;phones?:Phone[];
+  sender?:Promise<Sender>;
+  pushError?:()=>void;
+  onPushKey?:(owner:string,key:string,save:(subscription:Subscription|null)=>Promise<void>)=>void;
   notify?:(desktop:string)=>Promise<NotificationResult>;
   update:()=>void;remember?:(computer:Computer)=>void;save?:(phones:Phone[])=>void};
 export function relayClient(config:Config){
@@ -102,8 +107,12 @@ export function relayClient(config:Config){
     await seal(p,"allow",config.name);
     if(peers.get(p.sid)!==p)return;
     p.active=true;update();
+    void config.sender?.then(({publicKey})=>{
+      if(active(p))return seal(p,"update",{kind:"push-key",publicKey});
+    }).catch(()=>{});
   }
   async function receive(f:Frame,ws:WebSocket){
+    if(desktop && f.type==="push-error"){config.pushError?.();return;}
     if(f.type==="heartbeat")return;
     if(f.type==="challenge"){
       sid=f.sid;
@@ -175,6 +184,21 @@ export function relayClient(config:Config){
       update();deliver(JSON.stringify({type:"ready",device:p.owner}));return;
     }
     if(!active(p))return;
+    if(!desktop && f.type==="update" && data?.kind==="push-key"){
+      config.onPushKey?.(p.owner,data.publicKey,async subscription=>{
+        if(!active(p))throw Error("Reconnect to the desktop.");
+        await seal(p,"command",{kind:"push-subscription",subscription});
+      });
+      return;
+    }
+    if(desktop && f.type==="command" && data?.kind==="push-subscription"){
+      const phone=phones?.find(x=>x.key===p.key);
+      if(phone && (data.subscription===null || validSubscription(data.subscription))){
+        phone.subscription=data.subscription ?? undefined;
+        config.save?.(phones!);
+      }
+      return;
+    }
     // Use the v3 update/command envelopes without publishing a chat or invoking an agent.
     if(data?.kind==="notification-test"){
       if(data.id!==f.id)return;
@@ -289,6 +313,17 @@ export function relayClient(config:Config){
       }
       stop();
       state.status="Relay stopped";
+    },
+    async push(event:string,allowed:()=>boolean){
+      if(!config.sender || !state.ready)return;
+      const sender=await config.sender;
+      await Promise.all(phones?.map(async phone=>{
+        const sub=phone.subscription;
+        if(!sub)return;
+        const request=await pushRequest(sender,sub,event,origin);
+        if(state.ready && phones.includes(phone) && phone.subscription===sub && allowed())
+          send({type:"push",...request});
+      }) ?? []);
     },
     async testNotifications(){
       if(!desktop||tests.size)return [];

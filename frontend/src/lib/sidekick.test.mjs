@@ -56,6 +56,7 @@ test("restored Sidekick editor tabs have distinct host, panel and toolbar IDs", 
     react: React, "react/jsx-runtime": jsxRuntime, "lucide-react": icons,
     "../../../lib/cn": {cn: (...parts) => parts.join(" ")},
     "../../../lib/sidekick-navigation": {groups},
+    "../../../lib/use-worktree-project": {useWorktreeProject: () => false},
     "../../../lib/stores/commands": {useCommands: select => select({running:{}})},
     "../../../lib/stores/agents": {useAgents: select => select({active:{agent:"codex",name:"main"}})},
     "../../../lib/stores/chat-stats": {useChatStats: select => select({project:null})},
@@ -90,8 +91,9 @@ test("Sidekick exposes eight direct buttons with one selection and keyboard focu
   };
   const {SidekickViewToolbar} = loadComponent("Panels/SidekickPanel/SidekickViewToolbar", modules);
   const calls = [];
-  const render = view => SidekickViewToolbar({id:"left",view,go:name=>calls.push(name)}).children.children;
+  const render = (view, worktrees = true) => SidekickViewToolbar({id:"left",view,worktrees,go:name=>calls.push(name)}).children.children;
   const names = ["Overview","Plan","Agents","Commands","Changes","Worktrees","Activity","Chat Stats"];
+  assert.deepEqual(render("Overview", false).map(b=>b["aria-label"]), names.filter(name=>name!=="Worktrees"));
   const buttons = render("Overview");
   assert.deepEqual(buttons.map(b=>b["aria-label"]), names);
   for (const button of buttons) {

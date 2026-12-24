@@ -23,6 +23,9 @@ export function withSavedChats(groups: Group[], items: PortableTranscript[], pro
   for (const transcript of items) {
     const { agent, id, title, updatedAt, archived } = transcript;
     const group = merged.get(agent) ?? { name: agent, sessions: [] as ChatListItem[], error: null };
+    if (projectTree && archived && transcript.localRecord) {
+      group.sessions = group.sessions.filter(session => session.recordId !== transcript.localRecord);
+    }
     if (transcript.replacedRecords?.length) {
       group.sessions = group.sessions.filter(session => !transcript.replacedRecords?.includes(session.recordId));
     }

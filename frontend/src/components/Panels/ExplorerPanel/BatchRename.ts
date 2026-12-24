@@ -12,7 +12,7 @@ function suffix(name: string, count: number) {
   return name.slice(0, split) + "_" + count + name.slice(split);
 }
 
-export async function batchRename(files: BatchFile[], text: string) {
+export async function batchRename(files: BatchFile[], text: string, checkClosed?: (path: string) => void) {
   const names = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (names.length !== files.length || !files.length) {
     throw new Error('Expected ' + files.length + ' names, found ' + names.length + '.');
@@ -59,6 +59,13 @@ export async function batchRename(files: BatchFile[], text: string) {
   }
 
   if (useEditor.getState().project !== workspace) throw new Error("The project has changed.");
+  // Validate the whole batch before moving any open document or its parent.
+  for (const plan of levels.values()) {
+    for (const { from, to } of plan) {
+      checkClosed?.(from);
+      checkClosed?.(to);
+    }
+  }
   const history: { root: string; from: string; to: string }[] = [];
   async function move(root: string, from: string, to: string) {
     const path = (relative: string) => workspace && sameProject(workspace, root) ? relative : joinPath(root, relative);
@@ -66,6 +73,8 @@ export async function batchRename(files: BatchFile[], text: string) {
     if (workspace && workspace === editor.project && editor.docs[path(to)]) {
       throw new Error("Close the existing tab for " + to + " before renaming.");
     }
+    checkClosed?.(from);
+    checkClosed?.(to);
     await renameProjectPath(root, from, to);
     history.push({ root, from, to });
     if (workspace && useEditor.getState().project === workspace) {

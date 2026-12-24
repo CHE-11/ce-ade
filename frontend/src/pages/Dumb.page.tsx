@@ -1,3 +1,6 @@
+import { Search } from "lucide-react";
+import type { SearchHit } from "../../../types/workbench";
+import { SearchPanel } from "@/components/Panels/SearchPanel/SearchPanel";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -6,12 +9,12 @@ import type { CliOpen, WindowMode } from "../../../types/git";
 import { LocalFileEditor } from "@/components/ChatMode/LocalFileEditor";
 import { ExplorerPanel } from "@/components/Panels/ExplorerPanel/ExplorerPanel";
 import { Splitter } from "@/components/Splitter";
-import { TemporaryChat } from "@/components/TemporaryChat";
+import { TemporaryChat, type TemporaryAttachment } from "@/components/TemporaryChat";
 import { TopBar } from "@/components/TopBar";
 import { cn } from "@/lib/cn";
 import { useDevFeedback } from "@/lib/dev-feedback";
 import { newWindow, openChange, revealChange, revealInExplorer, takeCliOpen } from "@/lib/git-client";
-import { fileName, joinPath, projectKey, relativeTo } from "@/lib/paths";
+import { fileName, joinPath, projectKey, relativeTo, sameProject } from "@/lib/paths";
 import { acquireProjectWatch } from "@/lib/project-watch";
 import { closeLocalFile, confirmFileExit, dirtyFile, openFiles, useFiles } from "@/lib/standalone";
 import { installWindowClose } from "@/lib/window-lifecycle";
@@ -24,6 +27,31 @@ export function DumbPage({ launches }: { launches: CliOpen[] }) {
   const [root, setRoot] = useState(initial?.folders[0] ?? initial?.files[0]?.replace(/[^\\/]+$/, "") ?? "");
   const [error, setError] = useState(initial?.errors.join(" ") ?? "");
   const [chat, setChat] = useState(false);
+  const [attachments, setAttachments] = useState<TemporaryAttachment[]>([]);
+  const [search, setSearch] = useState<{ text: string; nonce: number } | null>(null);
+  const [target, setTarget] = useState<SearchHit>();
+  const currentRoot = useRef(root);
+  currentRoot.current = root;
+  function showSearch() {
+    setSearch({ text: "", nonce: Date.now() });
+  }
+  useEffect(() => {
+    function shortcut(event: KeyboardEvent) {
+      if (root && (event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        showSearch();
+      }
+    }
+    window.addEventListener("keydown", shortcut, true);
+    return () => window.removeEventListener("keydown", shortcut, true);
+  }, [root]);
+  async function openResult(relative: string, hit?: SearchHit) {
+    const path = joinPath(root, relative);
+    await openFiles([path]);
+    if (currentRoot.current === root && sameProject(useFiles.getState().active, path) && hit) {
+      setTarget({ ...hit, path });
+    }
+  }
   const [viewport, setViewport] = useState(window.innerWidth);
   const [left, setLeft] = useState(260);
   const [right, setRight] = useState(360);
@@ -39,6 +67,7 @@ export function DumbPage({ launches }: { launches: CliOpen[] }) {
   const rightMax = Math.max(304, overlay ? viewport - 48 : viewport - leftWidth - 360);
   const rightWidth = Math.min(right, rightMax);
   function closeChat() {
+    setAttachments([]);
     setChat(false);
     document.getElementById("dumb-chat-toggle")?.focus();
   }
@@ -118,11 +147,21 @@ export function DumbPage({ launches }: { launches: CliOpen[] }) {
     </div>}
     <main id="dumb-workspace" className="relative flex min-h-0 flex-1">
       <aside id="dumb-explorer" style={{ width: leftWidth }} className="flex shrink-0 flex-col overflow-hidden bg-chrome">
-        <div id="dumb-open" className="flex h-9 shrink-0 items-center gap-1 border-b border-zinc-800 px-1">
+        <div id="dumb-open" className="flex h-9 shrink-0 items-center gap-1 border-b border-zinc-800 px-1 [&>button]:px-1">
           <button id="dumb-folder" className={action} onClick={() => void pick(true).catch(report)}>Open folder</button>
           <button id="dumb-file" className={action} onClick={() => void pick(false).catch(report)}>Open file</button>
+          <button id="dumb-search" disabled={!root} aria-pressed={!!search} aria-label={search ? "Show Explorer" : "Search folder"}
+            title={search ? "Show Explorer" : "Search folder (Ctrl+Shift+F)"}
+            className={cn(action, "ml-auto disabled:opacity-40", search && "bg-zinc-800 text-sky-400")}
+            onClick={() => search ? setSearch(null) : showSearch()}>
+            <Search id="dumb-search-icon" size={15} />
+          </button>
         </div>
-        {root && <ExplorerPanel key={root} project={root} projectName={fileName(root) || root} reveal={null}
+        {root && <div id="dumb-search-panel" className={cn("flex min-h-0 flex-1 flex-col", !search && "hidden")}>
+          <SearchPanel key={root} project={root} projects={[]} seed={search} active={!!search} onOpenLocal={openResult} />
+        </div>}
+        <div id="dumb-tree" className={cn("flex min-h-0 flex-1 flex-col", search && "hidden")}>
+        {root && <ExplorerPanel visible={!search} key={root} project={root} projectName={fileName(root) || root} reveal={null}
           workspace={{
             diff: null, activePath: null, diffLoading: false, reportError: setError,
             revealChange: async (repo, path) => { await revealChange(repo, path).catch(report); },
@@ -130,6 +169,12 @@ export function DumbPage({ launches }: { launches: CliOpen[] }) {
             openChange: async (repo, path, mode) => { await openChange(repo, path, mode).catch(report); },
           }}
           chatFiles={{
+            standalone: true,
+            attach: relative => {
+              setChat(true);
+              const path = joinPath(root, relative);
+              setAttachments(items => items.some(item => item.path && sameProject(item.path, path)) ? items : [...items, { path }]);
+            },
             active: relativeTo(root, active) ?? undefined, checkClosed,
             move: async (from, to, replace) => {
               checkClosed(from);
@@ -138,6 +183,7 @@ export function DumbPage({ launches }: { launches: CliOpen[] }) {
             },
           }}
           onOpenFile={path => void openFiles([joinPath(root, path)])} />}
+        </div>
       </aside>
       <Splitter id="dumb-explorer-resize" label="Resize explorer" orientation="vertical"
         min={180} max={leftMax} size={leftWidth} onResize={setLeft} onReset={() => setLeft(260)} />
@@ -151,13 +197,13 @@ export function DumbPage({ launches }: { launches: CliOpen[] }) {
           </div>
           <button id="dumb-chat-toggle" aria-expanded={chat} title={chat ? "Clear and close temporary chat" : "Open temporary chat"} className={action} onClick={() => chat ? closeChat() : setChat(true)}>Temporary chat</button>
         </div>
-        {active ? <LocalFileEditor temporary path={active} close={() => void closeFile().catch(report)} /> :
+        {active ? <LocalFileEditor temporary path={active} target={target && sameProject(target.path, active) ? target : undefined} onReveal={() => setTarget(undefined)} close={() => void closeFile().catch(report)} /> :
           <p id="dumb-empty" className="m-auto text-sm text-zinc-400">Open a file to start editing.</p>}
       </section>
       {chat && <div id="dumb-chat-panel" className={cn("flex min-h-0 shrink-0", overlay && "absolute inset-y-0 right-0 z-10")}>
         <Splitter id="dumb-chat-resize" label="Resize chat" orientation="vertical" invert
           min={304} max={rightMax} size={rightWidth} onResize={setRight} onReset={() => setRight(360)} />
-        <TemporaryChat close={closeChat} width={rightWidth} />
+        <TemporaryChat active={active} attachments={attachments} setAttachments={setAttachments} close={closeChat} width={rightWidth} />
       </div>}
     </main>
   </div>;

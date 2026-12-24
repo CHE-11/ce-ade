@@ -3,7 +3,7 @@ import { readText as readClipboardText } from "@tauri-apps/plugin-clipboard-mana
 import { pluginCommands } from "@/lib/plugins/configuration";
 import { memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, insertMentionTokens, insertPathMentions, pathMentionToken, type AgentContext } from "../../lib/agent-context";
+import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, AGENT_MOVE_DRAFT_EVENT, insertMentionTokens, insertPathMentions, pathMentionToken, type AgentContext } from "../../lib/agent-context";
 import { mediaInfo, mediaFromFile, releasePreview, type AgentMedia } from "../../lib/agent-media";
 import { ComposerHistory } from "../../lib/composer-history";
 import { pastedDraft, type ComposerTransfer } from "../../lib/composer-transfer";
@@ -322,10 +322,22 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
       setMention(null);
       setSlash(null);
     }
+    // Both tabs can stay mounted. Update the ref before an unmount can flush stale text.
+    const reloadMovedDraft = (event: Event) => {
+      if (!draftId || !(event as CustomEvent<string[]>).detail.includes(draftId)) return;
+      history.current = new ComposerHistory();
+      mentionRef.current = null;
+      textRef.current = readDraft(draftId);
+      setTextState(textRef.current);
+      setMention(null);
+      setSlash(null);
+    };
+    window.addEventListener(AGENT_MOVE_DRAFT_EVENT, reloadMovedDraft);
     // A keyboard shortcut can open a chat before blur or the draft timer fires.
     window.addEventListener(AGENT_FLUSH_DRAFT_EVENT, flushDraft);
     return () => {
       window.removeEventListener(AGENT_FLUSH_DRAFT_EVENT, flushDraft);
+      window.removeEventListener(AGENT_MOVE_DRAFT_EVENT, reloadMovedDraft);
       flushDraft();
     };
   }, [draftId]);
@@ -501,7 +513,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
         />
       )}
       {queue.length > 0 && session && target ? <AgentQueue id={sid("agent-queue")} queue={queue} target={target} /> : null}
-      {project && session && !multiProject && <ChatProjects readOnly={workMode === "plan" || workMode === "ask"} id={sid("agent-projects")} project={project}
+      {project && session && !multiProject && <ChatProjects draft={text} readOnly={workMode === "plan" || workMode === "ask"} id={sid("agent-projects")} project={project}
         agent={session.agent} session={session.name} recordId={session.recordId} running={running} />}
       <div id={sid("agent-composer-box")} className={cn("relative rounded-lg border border-zinc-700 focus-within:border-zinc-500", (pathOver || tabOver || pointerOver) && "border-sky-500 bg-sky-500/5")}>
         {notice ? (

@@ -15,14 +15,12 @@ export function panelSkills(skills: Skill[]) {
   });
 }
 
-/** Section-wide Library copies keep their relative paths. Folder drops use the leaf name. */
+/** Folder drops use the leaf name. */
 export function skillDropTarget(skill: Skill, scope: SkillScope, parent: string) {
-  const moving = skill.scope === scope;
-  if (!moving && skill.scope !== "library") return null;
-  if (!moving && !parent) return skill.folder;
+  if (skill.scope !== scope || (scope === "project" && skill.linked)) return null;
   const leaf = skill.folder.slice(skill.folder.lastIndexOf("/") + 1);
   const target = parent ? `${parent}/${leaf}` : leaf;
-  if (moving && (target === skill.folder || target.startsWith(`${skill.folder}/`))) return null;
+  if (target === skill.folder || target.startsWith(`${skill.folder}/`)) return null;
   return target;
 }
 
@@ -61,25 +59,4 @@ export function skillCounts(skills: Skill[]) {
     total: files.length,
     enabled: files.filter((skill) => skill.enabled && !skill.error).length,
   };
-}
-
-/** Copy complete skill folders in order, including descendants hidden by filters. */
-export async function copyLibrarySkills(selection: Skill[], destination: Skill[], copy: (folder: string) => Promise<unknown>) {
-  const existing = new Set(destination.map((skill) => skill.folder));
-  let copied = 0;
-  let skipped = 0;
-  const failures: string[] = [];
-  for (const skill of selection) {
-    if (!skill.hasSkillFile || existing.has(skill.folder)) {
-      skipped++;
-      continue;
-    }
-    try {
-      await copy(skill.folder);
-      copied++;
-    } catch (error) {
-      failures.push(`${skill.folder} — ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-  return { copied, skipped, failures };
 }

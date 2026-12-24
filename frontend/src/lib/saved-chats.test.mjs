@@ -62,6 +62,14 @@ test("a closed continuation stays out of Projects along with its local ancestor"
   assert.equal(withSavedChats(local, saved)[0].sessions[1].transcript, saved[0]);
 });
 
+test("synced archives hide matching open records only in Projects", async () => {
+  const { withSavedChats } = await component("SavedTranscripts");
+  const local = [{ name: "codex", sessions: [{ recordId: "match" }, { recordId: "keep" }] }];
+  const saved = [{ ...item, archived: true, localRecord: "match" }];
+  assert.deepEqual(Array.from(withSavedChats(local, saved, true)[0].sessions, s => s.recordId), ["keep"]);
+  assert.equal(withSavedChats(local, saved)[0].sessions.length, 2);
+});
+
 test("a continued chat replaces only its local ancestor", async () => {
   const { withSavedChats } = await component("SavedTranscripts");
   const local = [{ name: "codex", sessions: [{ recordId: "old" }, { recordId: "other" }] }];

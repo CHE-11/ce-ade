@@ -12,9 +12,9 @@ import { batchRename, type BatchFile } from "./BatchRename";
 
 export type { BatchFile };
 
-type Props = { id: string; files: BatchFile[]; onClose: () => void; onApplied: () => void };
+type Props = { id: string; files: BatchFile[]; checkClosed?: (path: string) => void; onClose: () => void; onApplied: () => void };
 
-export function BatchRenameDialog({ id, files, onClose, onApplied }: Props) {
+export function BatchRenameDialog({ id, files, checkClosed, onClose, onApplied }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<ReturnType<typeof monaco.editor.create> | null>(null);
   const [error, setError] = useState("");
@@ -29,7 +29,7 @@ export function BatchRenameDialog({ id, files, onClose, onApplied }: Props) {
     setError("");
     instance.updateOptions({ readOnly: true });
     try {
-      await batchRename(files, instance.getValue());
+      await batchRename(files, instance.getValue(), checkClosed);
       onApplied();
     } catch (cause) {
       saving.current = false;

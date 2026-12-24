@@ -130,6 +130,8 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   timeoutSecs: 0,
   codexIdleSecs: 30,
   cacheChatPages: false,
+  suggestWorktreeNames: false,
+  worktreeNameModel: "",
   models: {},
   thinking: {},
   hiddenModels: {},

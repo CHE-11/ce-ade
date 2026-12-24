@@ -8,6 +8,29 @@ export type ProcessUsage = {
   residentBytes: number | null;
 };
 
+export type QuotaWindow = {
+  id: string;
+  label: string;
+  usedPercent: number | null;
+  used: number | null;
+  limit: number | null;
+  unlimited: boolean;
+  unit: string | null;
+  windowMinutes: number | null;
+  resetsAt: number | null;
+};
+
+export type ProviderUsage = {
+  status: "ok" | "unsupported" | "unauthenticated" | "unavailable" | "failed";
+  plan: string | null;
+  credits: string | null;
+  measuredAt: number;
+  source: string;
+  windows: QuotaWindow[];
+  todayTokens: number | null;
+  recentTokens: number | null;
+};
+
 export type NativeUsage = {
   pid: number;
   debug: boolean;
@@ -1037,6 +1060,8 @@ export interface AgentSettings {
   codexIdleSecs?: number;
   keepCodexCatalogWarm?: boolean;
   cacheChatPages?: boolean;
+  suggestWorktreeNames?: boolean;
+  worktreeNameModel?: string;
   /** Agent name to model id. A missing agent uses the adapter default. */
   models: Record<string, string>;
   /** Agent name to default thinking level. A missing agent uses the adapter default. */

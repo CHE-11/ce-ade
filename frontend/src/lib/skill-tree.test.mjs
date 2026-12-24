@@ -5,7 +5,7 @@ import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
 import { createStore } from "zustand/vanilla";
-import { copyLibrarySkills, panelSkills, skillCounts, skillDropTarget, skillGroupChecked, skillTree } from "./skill-tree.ts";
+import { panelSkills, skillCounts, skillDropTarget, skillGroupChecked, skillTree } from "./skill-tree.ts";
 
 const hook = registerHooks({
   resolve(name, context, next) {
@@ -50,7 +50,7 @@ test("a skill owns its entire subtree before panel search, counts and folder gro
   assert.deepEqual(panelSkills([nested, other, root, sibling]), [other, root]);
 });
 
-test("skill drops move within a section and copy from Library to a chosen group", () => {
+test("only physical skills moving within their own section get a filesystem target", () => {
   const source = { ...board, scope: "library" };
   for (const scope of ["library", "always", "project"]) {
     const local = { ...source, scope };
@@ -59,8 +59,9 @@ test("skill drops move within a section and copy from Library to a chosen group"
     assert.equal(skillDropTarget(local, scope, "Hardware tools/boards"), null);
     assert.equal(skillDropTarget(local, scope, source.folder + "/assets"), null);
   }
-  assert.equal(skillDropTarget(source, "always", "Tools"), "Tools/esp32");
-  assert.equal(skillDropTarget(source, "project", ""), source.folder);
+  assert.equal(skillDropTarget(source, "project", "Tools"), null);
+  assert.equal(skillDropTarget(source, "project", ""), null);
+  assert.equal(skillDropTarget({ ...source, scope: "project", linked: true }, "project", "Tools"), null);
   assert.equal(skillDropTarget({ ...source, scope: "project" }, "always", "Tools"), null);
 });
 
@@ -89,23 +90,54 @@ test("section counts exclude empty directories and count only usable enabled ski
   assert.deepEqual(skillCounts([{ ...board, scope: "library" }]), { total: 1, enabled: 1 });
 });
 
-test("a Library folder copies missing descendants by full path and skips existing skills", async () => {
-  const extra = skill("Hardware tools/boards/arduino", "Arduino");
-  const direct = skill("Hardware tools/bom", "BOM");
-  const [folder] = skillTree([board, extra, direct, second].map(item => ({ ...item, scope: "library" })));
-  const copied = [];
-  const result = await copyLibrarySkills(folder.skills, [second, extra], async path => copied.push(path));
-  assert.deepEqual(copied, [board.folder, direct.folder]);
-  assert.deepEqual(result, { copied: 2, skipped: 1, failures: [] });
-});
-
-test("a failed skill copy does not block the rest of the folder", async () => {
-  const result = await copyLibrarySkills([board, { ...second, hasSkillFile: false }, flat], [], async path => {
-    if (path === board.folder) throw new Error("Access denied");
-  });
-  assert.equal(result.copied, 1);
-  assert.equal(result.skipped, 1);
-  assert.match(result.failures[0], /boards\/esp32.*Access denied/);
+test("project links follow saved IDs and live Library files without copying or enabling them globally", async () => {
+  const imports = {
+    zustand: { create: createStore },
+    "../paths": { projectKey: value => value },
+    "./paths": { projectKey: value => value, projectOwners: new Map() },
+    "../tree": { messageOf: error => error.message },
+    "../workbench-client": { listSkills: async () => ({ roots: {}, skills: [local, library], rootSkills: [] }) },
+  };
+  async function load(path) {
+    const source = await readFile(new URL(path, import.meta.url), "utf8");
+    const { outputText } = ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    });
+    const exports = {};
+    vm.runInNewContext(outputText, { exports, require: name => imports[name], window: { setTimeout: () => 1, clearTimeout() {}, addEventListener() {} } });
+    return exports;
+  }
+  const workspace = imports["../workspace-state"] = await load("./workspace-state.ts");
+  workspace.registerSavedProjects([{ path: "repo", id: "A" }, { path: "other", id: "B" }]);
+  const { useSkills, setProjectSkills, skillsForPrompt, retargetSkillLinks } = await load("./stores/skills.ts");
+  const local = { ...flat, scope: "project", enabled: false };
+  const library = { ...board, scope: "library", enabled: false };
+  const open = async project => {
+    useSkills.setState({ project });
+    await useSkills.getState().refresh();
+  };
+  const names = () => Array.from(skillsForPrompt(), skill => skill.name);
+  await open("repo");
+  assert.deepEqual(names(), [local.name]);
+  setProjectSkills("repo", [library, library], true);
+  assert.deepEqual(Array.from(workspace.readState("skill-links:A", [])), [board.folder]);
+  assert.deepEqual(names(), [local.name, board.name]);
+  await open("other");
+  assert.deepEqual(names(), [local.name]);
+  retargetSkillLinks(board.folder, "renamed");
+  library.folder = "renamed";
+  library.name = "Updated";
+  workspace.registerSavedProjects([{ path: "moved", id: "A" }]);
+  await open("moved");
+  assert.deepEqual(names(), [local.name, "Updated"]);
+  assert.equal(skillsForPrompt()[1].enabled, false);
+  library.enabled = true;
+  await open("moved");
+  assert.deepEqual(names(), [local.name, "Updated"]);
+  setProjectSkills("moved", [library], false);
+  library.enabled = false;
+  await open("moved");
+  assert.deepEqual(names(), [local.name]);
 });
 
 test("manual mentions include disabled Library skills without shadowing installed copies", () => {

@@ -14,6 +14,10 @@ import { MONACO_THEME } from "@/lib/monaco/theme";
 import { FileIcon } from "../Editor/FileIcon";
 import { PdfPreview } from "../Editor/PdfPreview";
 
+import type { SearchHit } from "../../../../types/workbench";
+
+type Reveal = { target?: SearchHit; onReveal?: () => void };
+
 const action = "rounded px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-40";
 const fileUri = (path: string) => monaco.Uri.from({ scheme: "standalone", path: "/" + path.replaceAll("\\", "/") });
 
@@ -29,7 +33,7 @@ const stopModels = useFiles.subscribe((state, old) => {
 });
 import.meta.hot?.dispose(stopModels);
 
-function TextEditor({ path, temporary }: {path: string; temporary: boolean}) {
+function TextEditor({ path, temporary, target, onReveal }: Reveal & {path: string; temporary: boolean}) {
   const host = useRef<HTMLDivElement>(null);
   const instance = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   useLayoutEffect(() => {
@@ -60,6 +64,16 @@ function TextEditor({ path, temporary }: {path: string; temporary: boolean}) {
       editor.dispose();
     };
   }, [path]);
+  useLayoutEffect(() => {
+    const editor = instance.current;
+    if (!editor || !target) return;
+    const { line, column, ranges } = target;
+    const length = ranges.length ? ranges[0][1] - ranges[0][0] : 0;
+    editor.setSelection({ startLineNumber: line, endLineNumber: line, startColumn: column, endColumn: column + length });
+    editor.revealLineInCenter(line);
+    editor.focus();
+    onReveal?.();
+  }, [target, onReveal]);
   useChatEditorAppearance(instance, path, temporary);
   return <div id="single-text" ref={host} className="min-h-0 flex-1" />;
 }
@@ -101,7 +115,7 @@ export function FileDiff({ before, after, id = "single-diff" }: { before: string
   return <div id={id} className="min-h-0 flex-1" ref={host}/>;
 }
 
-export function LocalFileEditor({ path, close, run, agentMode = false, temporary = false }: { path: string; temporary?: boolean; agentMode?: boolean; close: () => void; run?: () => void }) {
+export function LocalFileEditor({ path, close, run, agentMode = false, temporary = false, target, onReveal }: Reveal & { path: string; temporary?: boolean; agentMode?: boolean; close: () => void; run?: () => void }) {
   const doc = useFiles(s => s.docs.get(path));
   const { useAiChat } = useChatSession();
   const conversation = useAiChat(s => s.conversation?.id);
@@ -147,7 +161,7 @@ export function LocalFileEditor({ path, close, run, agentMode = false, temporary
       </div>}
       {reviewing && <FileDiff before={doc.draft} after={proposal.text}/>}
       {media ? <Media key={path} path={path} mtime={doc.file.mtimeMs}/> : doc.file.binary || doc.file.tooLarge ?
-        <p id="single-unsupported" className="p-4">This binary or oversized file cannot be edited or sent as text.</p> : !reviewing && <TextEditor key={path} path={path} temporary={temporary}/>}
+        <p id="single-unsupported" className="p-4">This binary or oversized file cannot be edited or sent as text.</p> : !reviewing && <TextEditor key={path} target={target} onReveal={onReveal} path={path} temporary={temporary}/>}
     </section>
   );
 }

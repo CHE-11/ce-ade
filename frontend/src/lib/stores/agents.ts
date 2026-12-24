@@ -302,7 +302,7 @@ type AgentStore = {
   closeSession: (agent: string, name: string) => Promise<void>;
   deleteSession: (target: import("../../../../types/git").DeleteAgentSession) => Promise<void>;
   /** Soft-closes every named chat. Chats that fail to close stay in `error`. */
-  closeChats: (project: string, agent: string, names: string[]) => Promise<{ closed: string[]; error: string | null }>;
+  closeChats: (project: string, agent: string, names: string[], records?: ReadonlyMap<string, string>) => Promise<{ closed: string[]; error: string | null }>;
   /** Sets the chat title shown in the projects tree. An empty title clears it. */
   renameChat: (project: string, agent: string, name: string, recordId: string, title: string) => Promise<void>;
   /**
@@ -1389,6 +1389,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
     );
     remember(project, agent, session, outcomeOf(result.status, result.message), result.status === "done" ? watching : true);
     if (result.status !== "done" || !hasQueuedTurns) {
+      window.dispatchEvent(new CustomEvent("companion-alert", { detail: { project, agent, session, event: result.status } }));
       void alertAgentTurn(useSettings.getState().agents, {
         agent,
         session,
@@ -1954,7 +1955,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       }
       noteClosed(project, agent, [name]);
     },
-    closeChats: async (project, agent, names) => {
+    closeChats: async (project, agent, names, records) => {
       const closed: string[] = [];
       let error: string | null = null;
       for (const name of names) {
@@ -1963,7 +1964,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
           await closeAgentSession(project, agent, name);
           saveChatProjects(scopeKey(project, agent, name), []);
           const state = sessionsFor(project)?.[sessionKey(agent, name)];
-          const record=state?.recordId ?? (get().project===project && get().active.agent===agent ? get().sessions.find(item=>item.name===name)?.recordId : null);
+          const record = state?.recordId ?? records?.get(name) ?? (get().project===project && get().active.agent===agent ? get().sessions.find(item=>item.name===name)?.recordId : null);
           if (record) void saveTranscript(transcriptDestination(),project,agent,record);
           closed.push(name);
         } catch (caught) {
@@ -2382,6 +2383,9 @@ const agentStore = () => create<AgentStore>((set, get) => {
       }
       reconcileCommands();
       const watching = Boolean(current && (!project || sameProject(current, project)) && get().active.agent === agent && get().active.name === session);
+      if (project && request.source !== "task") {
+        window.dispatchEvent(new CustomEvent("companion-alert", { detail: { project, agent, session, event: "approval" } }));
+      }
       void alertAgentApproval(useSettings.getState().agents, {
         agent,
         session,
@@ -2423,6 +2427,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
           (running && (running.turnId !== turnId || running.cancelling))) return;
       set((state) => ({ pendingQuestions: { ...state.pendingQuestions, [requestId]: request } }));
       const watching = Boolean(document.querySelector(`[data-visible-agent-turn="${CSS.escape(turnId)}"]`));
+      window.dispatchEvent(new CustomEvent("companion-alert", { detail: { project, agent, session, event: "question" } }));
       void alertAgentQuestion(useSettings.getState().agents, {
         agent,
         session,

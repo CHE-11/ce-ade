@@ -1,4 +1,6 @@
-import { Activity, useState, type KeyboardEvent } from "react";
+import { Activity, useEffect, useState, type KeyboardEvent } from "react";
+import { UsagePanelView } from "./UsagePanelView";
+import { useUsage } from "../../../lib/usage";
 import { Logs } from "lucide-react";
 import { cn } from "../../../lib/cn";
 import { useLayout, type LogsTab } from "../../../lib/stores/layout";
@@ -7,8 +9,8 @@ import { CompletionLogPanelView } from "./CompletionLogPanelView";
 import { FocusLogPanelView } from "./FocusLogPanelView";
 import { SessionsPanelView } from "./SessionsPanelView";
 
-const tabs = ["completion", "focus", "paseo", "acpx", "sessions"] as const;
-const labels: Record<LogsTab, string> = { completion: "Completion", focus: "Focus", paseo: "Paseo", acpx: "ACPX", sessions: "Sessions" };
+const tabs = ["completion", "focus", "paseo", "acpx", "sessions", "usage", "processes"] as const;
+const labels: Record<LogsTab, string> = { completion: "Completion", focus: "Focus", paseo: "Paseo", acpx: "ACPX", sessions: "Sessions", usage: "Usage", processes: "Processes" };
 
 type Props = { project: string | null; instance?: string; visible?: boolean };
 
@@ -18,6 +20,25 @@ export function LogsPanel({ project, instance, visible = true }: Props) {
   // Editor copies can inspect a different log while the rail keeps its saved selection.
   const [editorTab, setEditorTab] = useState(() => useLayout.getState().logsTab);
   const tab = useLayout(state => instance ? editorTab : state.logsTab);
+  const resources = useUsage(visible && (tab === "usage" || tab === "processes"));
+  useEffect(() => {
+    if (!visible) return;
+    const selected = document.getElementById(id + "-tab-" + tab);
+    const list = selected?.parentElement;
+    if (!selected || !list) return;
+    const reveal = () => {
+      const button = selected.getBoundingClientRect();
+      const bounds = list.getBoundingClientRect();
+      if (button.right > bounds.right) list.scrollLeft += Math.ceil(button.right - bounds.right);
+      else if (button.left < bounds.left) list.scrollLeft -= Math.ceil(bounds.left - button.left);
+    };
+    const timer = window.setTimeout(reveal, 0);
+    const observer = new ResizeObserver(reveal);
+    observer.observe(list);
+    observer.observe(selected);
+    return () => { window.clearTimeout(timer); observer.disconnect(); };
+  }, [visible, id, tab]);
+
   function select(next: LogsTab) {
     if (instance) setEditorTab(next);
     else useLayout.getState().update({ logsTab: next });
@@ -36,18 +57,18 @@ export function LogsPanel({ project, instance, visible = true }: Props) {
   return (
     <section id={id + "-panel"} aria-labelledby={id + "-title"} data-text-find=""
       className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto text-xs [&_button]:focus-visible:outline-1 [&_button]:focus-visible:outline-sky-500">
-      <header id={id + "-header"} className="flex shrink-0 flex-col border-b border-zinc-800 @min-[450px]:flex-row">
+      <header id={id + "-header"} className="flex shrink-0 flex-col border-b border-zinc-800 @min-[600px]:flex-row">
         <h2 id={id + "-title"} className="flex h-8 items-center gap-2 px-3 font-medium text-zinc-200">
           <Logs id={id + "-icon"} size={14} aria-hidden="true" className="text-zinc-400" />
           Logs
         </h2>
         <div id={id + "-tabs"} role="tablist" aria-labelledby={id + "-title"}
-          className="grid grid-cols-2 px-1 @min-[240px]:grid-cols-3 @min-[350px]:flex">
+          className="flex min-w-0 overflow-x-auto px-1">
           {tabs.map((item, index) => (
             <button id={id + "-tab-" + item} key={item} type="button" role="tab"
               aria-selected={tab === item} aria-controls={id + "-view-" + item} tabIndex={tab === item ? 0 : -1}
               onClick={() => select(item)} onKeyDown={event => navigate(event, index)}
-              className={cn("h-7 border-b-2 px-2 font-medium focus-visible:-outline-offset-2 @min-[450px]:h-8",
+              className={cn("h-7 shrink-0 border-b-2 px-2 font-medium focus-visible:-outline-offset-2 @min-[450px]:h-8",
                 tab === item ? "border-sky-500 text-zinc-100" : "border-transparent text-zinc-400 hover:text-zinc-200")}>
               {labels[item]}
             </button>
@@ -64,6 +85,8 @@ export function LogsPanel({ project, instance, visible = true }: Props) {
             {item === "completion" ? <CompletionLogPanelView key={project} scope={scope} project={project} />
               : item === "focus" ? <FocusLogPanelView scope={scope} />
               : item === "sessions" ? <SessionsPanelView key={project} root={id} project={project} />
+              : item === "usage" || item === "processes"
+                ? <UsagePanelView state={resources} id={id + "-resources-" + item} showProcesses={item === "processes"} />
               : <AgentLogPanelView key={project} scope={scope} runtime={item} />}
           </Activity>
         </div>

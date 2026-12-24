@@ -1,0 +1,115 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { setImmediate as flush } from "node:timers/promises";
+import { settingsProviders, selectableAgents } from "./agent-models.ts";
+import { countdown, createUsageStore, meter } from "./provider-usage.ts";
+
+test("only enabled Settings providers are listed in saved order, including custom providers", () => {
+  const known = ["codex","openclaw","cursor","gemini","grok-build","local","cursor"];
+  const selected = (enabled, runtime = "acpx") => selectableAgents(settingsProviders(known, runtime), enabled, ["local","cursor"]);
+  assert.deepEqual(selected(["cursor","local","openclaw"]), ["local","cursor"]);
+  assert.deepEqual(selected([]), []);
+  assert.deepEqual(selected(null), ["local","cursor","codex","gemini","grok-build"]);
+  assert.deepEqual(selected(["cursor","grok-build","local"], "paseo"), ["grok-build"]);
+});
+
+test("quota meters preserve zero, unknown and unlimited with reset boundaries", () => {
+  assert.equal(meter({usedPercent:0}, false).text, "0%");
+  assert.equal(meter({usedPercent:null}, true).text, "Unavailable");
+  assert.equal(meter({usedPercent:100}, true).text, "0%");
+  assert.equal(meter({usedPercent:25,used:25,limit:100}, true).text, "75 / 100 · 75%");
+  assert.equal(meter({unlimited:true}, false).text, "Unlimited");
+  assert.equal(countdown(-1), "Reset due");
+  assert.equal(countdown(90000000), "1d 1h");
+});
+
+test("two panels share probes, queue turn updates and isolate stale responses", async t => {
+  globalThis.window = new EventTarget();
+  const calls = [];
+  const store = createUsageStore(name => new Promise(resolve => calls.push({ name, resolve })));
+  const one = store.watch(["codex","custom"]);
+  const two = store.watch(["codex"]);
+  let three;
+  t.after(() => { one(); two(); three?.(); delete globalThis.window; });
+  store.refresh("codex");
+  assert.deepEqual(calls.map(c => c.name), ["codex"]);
+  window.dispatchEvent(new CustomEvent("ce-ade:usage-changed",{detail:"codex"}));
+  calls[0].resolve({status:"ok", windows:[], plan:"one"});
+  await flush();
+  assert.equal(calls.length,2);
+  calls[1].resolve({status:"failed"});
+  await flush();
+  assert.equal(store.snapshot().get("codex").data.plan, "one");
+  assert.equal(store.snapshot().get("codex").stale,true);
+  one();
+  store.refresh("codex");
+  two();
+  window.dispatchEvent(new CustomEvent("ce-ade:usage-changed",{detail:"codex"}));
+  assert.equal(calls.length,3);
+  three = store.watch(["codex"]);
+
+  calls[3].resolve({status:"ok", windows:[], plan:"new"});
+  calls[2].resolve({status:"ok", windows:[], plan:"old"});
+  await flush();
+  assert.equal(store.snapshot().get("codex").data.plan,"new");
+});
+
+test("only watched report clients refresh and disabled names cannot request data", async t => {
+  globalThis.window = new EventTarget();
+  const calls = [];
+  const store = createUsageStore(async name => {
+    calls.push(name);
+    return {status:"unavailable",windows:[]};
+  });
+  const stop = store.watch(["gemini","grok-build"]);
+  t.after(() => { stop(); delete globalThis.window; });
+  store.refresh("cursor");
+  await flush();
+  assert.deepEqual(calls,["gemini","grok-build"]);
+  stop();
+  const next = store.watch(["cursor"]);
+  try {
+    window.dispatchEvent(new CustomEvent("ce-ade:usage-changed",{detail:"gemini"}));
+    await flush();
+    assert.deepEqual(calls,["gemini","grok-build","cursor"]);
+    assert.equal(store.snapshot().has("gemini"),false);
+  } finally { next(); }
+});
+
+test("local session access is opt in and late results are discarded after disabling", async t => {
+  globalThis.window = new EventTarget();
+  const probes = [];
+  const store = createUsageStore((name, local) => new Promise(resolve => probes.push({ name, local, resolve })));
+  const stop = store.watch(["gemini"]);
+  t.after(() => { stop(); delete globalThis.window; });
+  store.setLocalSessions(true);
+  store.setLocalSessions(false);
+  assert.deepEqual(probes.map(p => p.local), [false, true, false]);
+  probes[2].resolve({ status: "unavailable", windows: [] });
+  probes[1].resolve({ status: "ok", windows: [], recentTokens: 123 });
+  probes[0].resolve({ status: "unavailable", windows: [] });
+  await flush();
+  assert.equal(store.snapshot().get("gemini").data.recentTokens, undefined);
+});
+
+test("visible intervals refresh once and stop after the last viewer leaves", async t => {
+  globalThis.window = new EventTarget();
+  t.after(() => { delete globalThis.window; });
+  t.mock.timers.enable({apis:["Date","setInterval"],now:1000000});
+  let calls = 0;
+  const store = createUsageStore(async () => {
+    calls++;
+    return {status:"ok",windows:[{resetsAt:1060000}]};
+  });
+  const stop = store.watch(["claude"]);
+  await flush();
+  t.mock.timers.tick(60000);
+  await flush();
+  assert.equal(calls,2);
+  t.mock.timers.tick(300000);
+  await flush();
+  assert.equal(calls,3);
+  stop();
+  t.mock.timers.tick(600000);
+  assert.equal(calls,3);
+});

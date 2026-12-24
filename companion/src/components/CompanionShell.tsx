@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMobileViewport } from "../hooks/useMobileViewport";
-import { ArrowLeft, ChevronRight, Plus, Check, Monitor, Square, Trash2 } from "lucide-react";
+import { Archive, ArrowLeft, ChevronRight, Plus, Check, Monitor, Square, Trash2 } from "lucide-react";
 import { Combobox } from "./Combobox";
 import { ChatOptions, availableChoice } from "./ChatOptions";
 import { CatalogList, DesktopField, useListing } from "./CatalogList";
@@ -25,6 +25,7 @@ function resolveLocation(selectedProject: Project | undefined, location: string,
 type Selection = { location: string; branch: string };
 function locationFields(selectedProject: Project | undefined, location: string, branch: string,
   updateLocation: (change: Partial<Selection>) => void, blocked: boolean, fresh: boolean) {
+  if (!selectedProject?.repos?.length) return null;
   const { repo, checkout, locationError } = resolveLocation(selectedProject, location, branch);
   return <>
     <div className="setupField">
@@ -43,7 +44,7 @@ function locationFields(selectedProject: Project | undefined, location: string, 
         <input disabled={!!blocked} autoCapitalize="none" autoCorrect="off" maxLength={100}
           placeholder="feature/search" value={branch} onChange={e => updateLocation({ branch: e.target.value })}/>
       </label>
-      <small>Creates {locationError ? "a worktree" : "worktree-" + branch.replaceAll("/", "-")} from HEAD{fresh ? " when you send" : ""}.</small>
+      <small>Creates {locationError ? "a worktree" : "worktree-" + branch.replaceAll("/", "-")} on the host from HEAD{fresh ? " when you send" : ""}.</small>
     </>}
   </>;
 }
@@ -271,6 +272,26 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
       go(tab, opened.key);
     }
   }
+  useEffect(() => {
+    for (const n of [0, 1]) {
+      const key = views[n];
+      const receipt = pending[key];
+      if (receipt?.request.kind !== "archive" || !receipt.id) continue;
+      if (feed.commands.some(c => c.id === receipt.id && c.status === "submitted")) {
+        track(old => {
+          if (old[key] !== receipt) return old;
+          const next = { ...old };
+          delete next[key];
+          return next;
+        });
+        setViews(old => old[n] === key ? { ...old, [n]: "" } : old);
+        if (n === tab) requestAnimationFrame(() => {
+          const list = document.getElementById("companion-list-" + n);
+          list?.querySelector<HTMLElement>("header button")?.focus({ preventScroll: true });
+        });
+      }
+    }
+  }, [views, pending, feed.commands, tab]);
   const selected = entries.find((e) => e.key === views[tab]);
   const readDevice = selected?.desktop.device,
     thread = selected?.desktop.thread,
@@ -381,6 +402,20 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
                 .join(" · ")}
             </small>
           </div>
+          {entry && d?.catalog && d.data.access.archive && chat && chat.status !== "running" && (
+            <button
+              aria-label="Archive chat"
+              title={chat.actions.length ? "Resolve pending requests before archiving" : "Archive chat"}
+              disabled={!!blocked || offline || !!chat.actions.length}
+              onClick={() => {
+                if (window.confirm("Archive “" + chat.title + "”?\n\nThis closes the chat on " + d.device +
+                    ". You can reopen it from desktop history."))
+                  void submit(key, d, { kind: "archive", id: chat.id, segment: chat.segment ?? chat.id });
+              }}
+            >
+              <Archive size={18} />
+            </button>
+          )}
           {d && chat?.stopTurn && d.data.access.stop && (
             <button
               className="danger"
@@ -418,7 +453,7 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
               </div>
             )}
             {entry && chat && owner?.worktrees && canCreate(d) && !chat.agent.startsWith("freehand-wsl-") &&
-              (!!owner.worktrees.length || !!owner.repos?.length || !!chat.worktree) && (
+              !!owner.repos?.length && (
                 <SwitchWorktree key={JSON.stringify([entry.key, chat.segment, chat.worktree])} project={owner} chat={chat}
                   blocked={!!blocked || offline || chat.status === "running" || !!chat.actions.length}
                   submit={request => void submit(key, d, request)} />

@@ -31,7 +31,7 @@
 "Hosted Companion":
   command: "pnpm --dir companion dev"
   isBackground: true
-  readyPattern: "Companion ready on port"
+  readyPattern: "Companion ready at http://localhost:"
 
 "Hosted Companion Tests":
   command: "pnpm --dir companion test"

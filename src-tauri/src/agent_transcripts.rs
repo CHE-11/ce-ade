@@ -306,6 +306,11 @@ fn closing_a_continuation_does_not_restore_its_parent_in_projects() {
         filter_history(&mut items, "project", &[("codex".into(), "local".into())], tree);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].replaced_records.contains(&"local".to_string()), tree);
+
+        let mut archived = vec![chat(&parent, None, true)];
+        filter_history(&mut archived, "project", &[("codex".into(), "local".into())], tree);
+        assert_eq!(archived.len(), usize::from(tree));
+        if tree { assert_eq!(archived[0].local_record.as_deref(), Some("local")); }
     }
 }
 
@@ -338,7 +343,9 @@ fn filter_history(items: &mut Vec<Transcript>, project: &str, records: &[(String
         }
         chat.messages.clear();
     }
-    items.retain(|chat| chat.local_record.is_none() || !chat.replaced_records.is_empty());
+    // Projects needs archived matches to suppress stale open sessions on this device.
+    items.retain(|chat| chat.local_record.is_none() || !chat.replaced_records.is_empty()
+        || (project_tree && chat.archived));
 }
 
 fn created_after(value: &serde_json::Value, since: u64) -> bool {

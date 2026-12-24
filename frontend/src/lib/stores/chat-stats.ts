@@ -28,6 +28,14 @@ function storageKey(project: string) {
   return `chat-stats:${projectKey(project)}`;
 }
 
+/** Only finished turns are persisted. Read just the last one for tree rows. */
+export function lastRunDuration(project: string, key: string) {
+  const chats = readState<Record<string, ChatStats> | null>(storageKey(project), null);
+  const turns = chats?.[key]?.turns;
+  const ms = Array.isArray(turns) ? turns.at(-1)?.durationMs : undefined;
+  return typeof ms === "number" && Number.isFinite(ms) && ms >= 0 ? ms : undefined;
+}
+
 function savedChats(project: string): Record<string, ChatStats> {
   const raw = readState<unknown>(storageKey(project), null);
   const chats: Record<string, ChatStats> = {};
@@ -92,6 +100,7 @@ export const useChatStats = create<ChatStatsStore>((set, get) => {
       if (turns.length > 0 || chat.context || chat.cost) saved[key] = { ...chat, turns };
     }
     writeState(storageKey(project), saved);
+    window.dispatchEvent(new Event("ce-ade:chat-stats-saved"));
   };
 
   return {

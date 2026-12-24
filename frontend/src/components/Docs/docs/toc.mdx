@@ -1,4 +1,4 @@
-﻿---
+---
 title: Contents
 order: 2
 ---
@@ -75,15 +75,19 @@ Source Control lists every git repository under the open project, including nest
 
 ce-ade runs the `git` binary on your PATH, so pushes and pulls use your SSH keys and Git Credential Manager. To publish to GitHub, install the GitHub CLI and run `gh auth login`.
 
-## Usage
+## AI Usage
 
-Open **View → Show Usage** to investigate slowdowns. Usage works without a project and can move to either side or open as an editor tab from its rail menu.
+Choose **Show AI Usage** for [provider quotas, resets and local token costs](agent-setup.mdx#ai-usage).
+
+## Resource usage in Logs
+
+Open **View → Show Logs** and select **Usage** for the resource timeline or **Processes** for individual processes. These tabs follow Completion, Focus, Paseo, ACPX and Sessions. Both work without a project. You can also choose **Show resource usage in Logs**.
 
 On Windows, it shows CPU and resident memory for this app and its current child processes, plus system CPU and memory. GPU readings show the busiest engine when Windows exposes usable counters. A missing reading means unavailable or warming up, not zero. Detached processes may be absent, and summing resident memory can count shared pages more than once.
 
 The timeline marks UI frame gaps over 50 ms. Compare those gaps with the process list, main-thread long tasks and recent unhandled UI errors while reproducing a slowdown. These measurements suggest where to investigate; they do not identify a faulty component or prove causation. Native resource counters are Windows-only; UI measurements remain available on other platforms.
 
-Sampling runs about every two seconds while any Usage view is visible and the window is not hidden. All Usage views share one sampler. Pause freezes collection, and Clear removes history. History is kept in memory for up to 120 samples and 20 errors. Debug and installed app instances report their own processes separately.
+Sampling runs about every two seconds while either resource tab is visible and the window is not hidden. All resource views share one sampler. AI Usage refreshes independently. Pause freezes collection, and Clear removes history. History is kept in memory for up to 120 samples and 20 errors. Debug and installed app instances report their own processes separately.
 
 ## Settings
 

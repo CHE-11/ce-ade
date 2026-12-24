@@ -2,6 +2,20 @@ import { expect, test } from "vitest";
 import { initialCatalog, simulate } from "../../src/app/demo/DemoShell";
 import { demo } from "../../src/lib/demo";
 import { demo as disabled } from "../../src/lib/no-demo";
+import { permitted } from "../../src/lib/catalog";
+
+test("archive removes only the confirmed idle chat with current access and segment", () => {
+  const original = initialCatalog(demo());
+  const created = simulate(original, {
+    kind: "create", project: "ade", agent: "Codex", text: "Archive me",
+  }, "new", 1);
+  const archive = { kind: "archive", id: "new", segment: "new" } as const;
+  expect(permitted({ ...created.access, archive: undefined }, archive)).toBe(false);
+  expect(permitted(created.access, archive)).toBe(true);
+  expect(simulate(created, { ...archive, segment: "old" }, "stale", 2)).toBe(created);
+  expect(simulate(created, archive, "accepted", 3).chats).toEqual(original.chats);
+  expect(created.chats).toHaveLength(original.chats.length + 1);
+});
 
 test("the fallback has no preview data", () => {
   expect(disabled()).toBeNull();

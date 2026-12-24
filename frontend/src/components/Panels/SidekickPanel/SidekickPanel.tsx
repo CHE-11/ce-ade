@@ -19,6 +19,8 @@ import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../../Contex
 import { useChatRename } from "../../Agent/useChatRename";
 import { DashboardPanelView } from "./DashboardPanelView";
 
+import { useWorktreeProject } from "../../../lib/use-worktree-project";
+
 type Props = { project: string | null; scope: string; visible: boolean; view?: SidekickView; tabId?: string };
 
 // Only mount visited views. React disconnects effects and external subscriptions while hidden.
@@ -32,7 +34,9 @@ export function SidekickPanel(props: Props) {
   return <Retained active={props.visible}><Shell {...props}/></Retained>;
 }
 
-function Shell({ project, scope, view = "Overview", tabId }: Props) {
+function Shell({ project, scope, view: requested = "Overview", tabId }: Props) {
+  const worktrees = useWorktreeProject(project);
+  const view = requested === "Worktrees" && !worktrees ? "Overview" : requested;
   const { agent, name } = useAgents(state => state.active);
   const current = useAgents(state => state.project);
   const stats = useChatStats(state => state.project);
@@ -49,7 +53,7 @@ function Shell({ project, scope, view = "Overview", tabId }: Props) {
       <h2 id={scope+"-title"} className="text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">Sidekick</h2>
       {view === "Commands" && <RunningCount id={scope+"-views-running"}/>}
     </div>
-    <SidekickViewToolbar id={scope+"-views"} view={view} go={go}/>
+    <SidekickViewToolbar worktrees={worktrees} id={scope+"-views"} view={view} go={go}/>
     <Retained active={view === "Commands"}><CommandsPanelView visible instance={scope}/></Retained>
     {ready && project ? <>
       {view !== "Commands" && <SidekickSession key={owner} project={project} scope={scope} agent={agent} sessionName={name}/>}
@@ -63,7 +67,7 @@ function Shell({ project, scope, view = "Overview", tabId }: Props) {
       </Retained> : view === "Chat Stats" && <p id={scope+"-loading"} className="p-3">Loading chat stats...</p>}
       {(["Overview","Plan","Agents","Changes","Worktrees","Activity"] as const).map(item =>
         <Retained key={item} active={view === item}>
-          <DashboardPanelView key={all ? project : owner} project={project} agent={agent} name={name}
+          <DashboardPanelView worktrees={worktrees} key={all ? project : owner} project={project} agent={agent} name={name}
             view={item} all={all} go={go} id={scope+"-dashboard-"+item}/>
         </Retained>)}
     </> : view !== "Commands" && <p id={scope+"-empty"} className="p-3 text-zinc-400">Open a project to manage chats.</p>}

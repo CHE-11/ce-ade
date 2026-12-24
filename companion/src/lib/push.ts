@@ -1,59 +1,71 @@
-import { api } from "./api";
-type PushState = { events: string[]; endpoint: string | null };
-const pending = "ce-ade:unsubscribe";
-export function notificationTarget() {
-  return (
-    new URLSearchParams(location.hash.slice(1)).get("chat") ??
-    new URLSearchParams(location.search).get("chat")
-  );
+import type { Subscription } from "./web-push";
+
+type Link = { key: string; save: (subscription: Subscription | null) => Promise<void> };
+const links = new Map<string, Link>();
+const preference = (owner: string) => "relay.push." + owner;
+const scope = (owner: string) => "/push/" + owner + "/";
+const refresh = () => window.dispatchEvent(new Event("push-settings"));
+
+export function pushSettings(owner: string) {
+  return { enabled: localStorage.getItem(preference(owner)) === "on", connected: links.has(owner) };
 }
-export async function reconcilePush(key: string) {
-  if (!("serviceWorker" in navigator) || !("PushManager" in window)) return [];
-  if (localStorage.getItem(pending)) {
-    await push(key, []);
-    return [];
-  }
-  const state = await api<PushState>("push/subscriptions");
-  if (!state.events.length) return [];
-  const worker = await navigator.serviceWorker.getRegistration("/");
-  const subscription = await worker?.pushManager.getSubscription();
-  if (Notification.permission !== "granted") {
-    await push(key, []);
-    return [];
-  }
-  if (!subscription || subscription.endpoint !== state.endpoint)
-    await push(key, state.events);
-  return state.events;
+
+export function unlinkPush(owner: string) {
+  links.delete(owner);
+  refresh();
 }
-export async function updateBadge(count: number) {
-  if ("setAppBadge" in navigator)
-    await (
-      count ? navigator.setAppBadge(count) : navigator.clearAppBadge()
-    ).catch(() => {});
-}
-export async function push(key: string, events: string[]) {
-  if (!("serviceWorker" in navigator) || !("PushManager" in window))
-    throw Error("Install this app on your Home Screen to receive alerts.");
-  if (
-    events.length &&
-    Notification.permission !== "granted" &&
-    (await Notification.requestPermission()) !== "granted"
-  )
-    throw Error("Notifications are disabled.");
-  const worker = await navigator.serviceWorker.register("/sw.js");
-  await navigator.serviceWorker.ready;
-  const old = await worker.pushManager.getSubscription();
-  const subscription = events.length
-    ? (old ??
-      (await worker.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: key,
-      })))
-    : old;
-  if (!events.length) {
-    localStorage.setItem(pending, "1");
-    await old?.unsubscribe();
+
+export function linkPush(owner: string, key: string, save: Link["save"]) {
+  const link = { key, save };
+  links.set(owner, link);
+  refresh();
+  if (!pushSettings(owner).enabled || typeof Notification === "undefined" || Notification.permission !== "granted") {
+    localStorage.removeItem(preference(owner));
+    void save(null).catch(() => {});
+    refresh();
+    return;
   }
-  await api("push/subscriptions", { subscription, events });
-  localStorage.removeItem(pending);
+  // Reconcile a rotated endpoint without requesting permission on reconnect.
+  void setPush(owner, true, true).catch(() => {
+    // Keep the user's preference on transient failures. Retry on reconnect.
+    if (links.get(owner) === link) unlinkPush(owner);
+  });
+}
+
+export async function setPush(owner: string, enabled: boolean, restoring = false) {
+  const link = links.get(owner);
+  if (!enabled) {
+    // A root worker for test alerts may also match this URL.
+    const reg = await navigator.serviceWorker?.getRegistration(scope(owner));
+    if (reg && new URL(reg.scope).pathname === scope(owner)) {
+      const sub = await reg.pushManager.getSubscription();
+      await sub?.unsubscribe();
+      await reg.unregister();
+    }
+    localStorage.removeItem(preference(owner));
+    refresh();
+    await links.get(owner)?.save(null);
+    return;
+  }
+  if (!link) throw Error("Reconnect to an updated desktop.");
+  if (Notification.permission !== "granted" && await Notification.requestPermission() !== "granted")
+    throw Error("Allow notifications in your device settings.");
+  // Each desktop keeps its own VAPID key and needs its own worker registration.
+  const reg = await navigator.serviceWorker.register("/sw.js", { scope: scope(owner) });
+  if (!reg.active && reg.installing) {
+    const worker = reg.installing;
+    await new Promise<void>((resolve, reject) => {
+      worker.onstatechange = () => {
+        if (worker.state === "activated") resolve();
+        if (worker.state === "redundant") reject(Error("Could not activate notifications."));
+      };
+    });
+  }
+  const sub = await reg.pushManager.getSubscription() ??
+    await reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:link.key});
+  if (restoring && !pushSettings(owner).enabled) return;
+  if (links.get(owner) !== link) throw Error("Reconnect and try again.");
+  await link.save(sub.toJSON() as Subscription);
+  localStorage.setItem(preference(owner), "on");
+  refresh();
 }

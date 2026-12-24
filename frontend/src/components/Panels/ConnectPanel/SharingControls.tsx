@@ -47,6 +47,7 @@ const permissions = {
   create: "Start chats and create or switch worktrees",
   decide: "Answer questions and approve actions",
   stop: "Stop running chats",
+  archive: "Archive chats",
 };
 const permissionKeys = Object.keys(permissions) as (keyof Access)[];
 const consequences: Record<keyof Access, string> = {
@@ -54,6 +55,7 @@ const consequences: Record<keyof Access, string> = {
   create: "Includes sending prompts and changing the active worktree.",
   decide: "Devices can authorize actions awaiting your approval.",
   stop: "Devices can interrupt an agent response.",
+  archive: "Devices can close idle chats. You can reopen them from desktop history.",
 };
 const field = "w-full min-w-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5";
 const action = "rounded px-2 py-1.5 hover:bg-zinc-700/40 disabled:opacity-50";

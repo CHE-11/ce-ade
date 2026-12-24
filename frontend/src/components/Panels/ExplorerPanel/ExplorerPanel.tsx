@@ -89,6 +89,7 @@ type Props = {
   workspace: Pick<Workspace, "activePath" | "diff" | "diffLoading" | "reportError" | "openChange" | "revealChange" | "revealInExplorer"> & Partial<Pick<Workspace, "openInTerminal">>;
   chatFiles?: {
     active?: string;
+    standalone?: boolean;
     attach?: (path: string, folder: boolean) => void;
     checkClosed: (path: string) => void;
     move: (from: string, to: string, replace: boolean) => Promise<void>;
@@ -1746,11 +1747,17 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
                   onClick={run(() => void workspace.openChange(menuRoot, menuRel, "default"))}
                 />
               ) : null}
-              {(!chatFiles || chatFiles.attach) && <ContextMenuItem
+              {(!chatFiles || (chatFiles.attach && (!chatFiles.standalone || !menu.folder))) && <ContextMenuItem
                 id={sid("explorer-menu-agent")}
                 icon={<Sparkles />}
                 label={chatFiles ? "Attach to chat" : "Add to agent context"}
                 onClick={run(() => {
+                  if (chatFiles?.standalone) {
+                    for (const item of explorerChatItems(rows, selectedPaths, menu.path)) {
+                      if (!item.folder) chatFiles.attach?.(item.path, false);
+                    }
+                    return;
+                  }
                   if (chatFiles) return chatFiles.attach?.(menuRel, menu.folder);
                   const agentRoot = useAgents.getState().project;
                   const crossProject = !agentRoot || !sameProject(agentRoot, menuRoot);
@@ -1776,7 +1783,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
               <ContextMenuItem id={sid("explorer-menu-copy-relative")} icon={<Copy />} label="Copy relative path" onClick={run(() => void navigator.clipboard.writeText(menuRel))} />
               <ContextMenuSeparator id={sid("explorer-menu-separator-3")} />
               <ContextMenuItem id={sid("explorer-menu-rename")} icon={<Pencil />} label="Rename…" trailing={<span id={sid("explorer-menu-rename-key")} className="text-[0.85em] text-zinc-500">F2</span>} onClick={() => startDraft("rename", menu.path, menu.folder)} />
-              {!chatFiles && (
+              {(!chatFiles || chatFiles.standalone) && (
                 <ContextMenuItem
                   id={sid("explorer-menu-batch-rename")}
                   icon={<Pencil />}
@@ -1816,6 +1823,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         <BatchRenameDialog
           id={sid("explorer-batch-rename")}
           files={batch}
+          checkClosed={chatFiles?.checkClosed}
           onClose={() => setBatch(null)}
           onApplied={() => {
             setBatch(null);
