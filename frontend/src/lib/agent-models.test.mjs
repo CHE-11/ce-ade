@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { tokenPrice, composerModels, providerModels, sortModels, gatewayMetadata } from "./agent-models.ts";
+import { tokenPrice, composerModels, providerModels, sortModels, gatewayMetadata, orderAgents, PASEO_AGENTS, reorderShown, runtimeAgents } from "./agent-models.ts";
 
 const model = id => ({ id, name: id });
 
@@ -176,4 +176,22 @@ test("OpenCode free and named models, Cursor version aliases, Muse and Gemini Pr
   assert.equal(gatewayMetadata(model("composer-2.6"), catalog).outputPerMillion, undefined);
   assert.equal(gatewayMetadata(model("gemini-3.2-pro"), catalog).outputPerMillion, undefined);
   assert.equal(gatewayMetadata(model("muse-ember-1.2"), catalog).outputPerMillion, undefined);
+});
+
+test("each runtime offers only the providers it can run", () => {
+  const known = ["codex", "gemini", "claude", "my-agent", "grok-build"];
+  assert.deepEqual(runtimeAgents(known, "acpx"), known);
+  assert.deepEqual(runtimeAgents(known, "paseo"), ["codex", "claude", "grok-build"]);
+});
+
+test("reordering the shown providers leaves the hidden ones in place", () => {
+  const all = orderAgents(["codex", "gemini", "claude", "cursor"], []);
+  assert.deepEqual(reorderShown(all, ["claude", "codex"]), ["claude", "gemini", "codex", "cursor"]);
+});
+
+test("the Paseo list matches the one Rust uses", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const rust = await readFile(new URL("../../../src-tauri/src/agents/paseo.rs", import.meta.url), "utf8");
+  const [, list] = rust.match(/const AGENTS: &\[&str\] = &\[([^\]]+)\]/);
+  assert.deepEqual([...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]), [...PASEO_AGENTS]);
 });

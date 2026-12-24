@@ -2367,7 +2367,9 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
               const terminals = projectTerminals?.panel ?? [];
               const showTabs = !view.agentsOnly && tabs.length > 0;
               const showTerminals = !view.hideTerminals && (editorTerminals.length > 0 || terminals.length > 0);
-              const hasChildren = live || showTabs || showTerminals || flatChats.length > 0
+              const savedError = live && liveSaved.error;
+              const hasChildren = showTabs || showTerminals || flatChats.length > 0
+                || Boolean(savedError)
                 || Boolean(cache?.error && !absent)
                 || shown.some(agent => agent.error && (view.agents === "provider" || !absent));
               const terminalSummary = projectTerminals && summarizeTerminals(projectTerminals.statuses);
@@ -2816,7 +2818,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                           {cache.error}
                         </p>
                       ) : null}
-                      {live && liveSaved.error && <p id="tree-saved-error" role="alert" className="px-3 text-xs text-red-300">{liveSaved.error}</p>}
+                      {savedError && <p id="tree-saved-error" role="alert" className="px-3 text-xs text-red-300">{savedError}</p>}
                       {view.agents === "provider" ? shown.map((agent) => {
                         const agentKey = `${project.id}:${agent.name}`;
                         const agentOpen = !collapsedAgents[agentKey];

@@ -892,9 +892,10 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     { id: "show-plugins", label: "Show Plugins", group: "View", keywords: "extensions skills mcp install github", run: () => useLayout.getState().toggleTool("plugins") },
     { id: "show-skills", label: "Show Skills", group: "View", keywords: "agent instructions knowledge context", run: () => useLayout.getState().toggleTool("skills") },
     { id: "show-history", label: "Show Agent History", group: "View", keywords: "chats sessions conversations", run: () => useLayout.getState().toggleTool("history") },
-    { id: "show-commands", label: "Show Commands", group: "View", keywords: "running agent shell terminal output", run: () => useLayout.getState().toggleTool("commands") },
+    { id: "show-commands", label: "Show Commands", group: "View", keywords: "running agent shell terminal output", run: () => { const layout = useLayout.getState(); layout.update({ sidekickView: "Commands" }); layout.showTool("sidekick"); } },
+    { id: "show-code-graph", label: "Show Code Graph", group: "View", keywords: "symbols dependencies references callers", run: () => useLayout.getState().showTool("codeGraph") },
     { id: "show-sidekick", label: "Show Sidekick", group: "View", keywords: "agent sessions workspace rename", run: () => useLayout.getState().toggleTool("sidekick") },
-    { id: "show-chat-stats", label: "Show Chat Stats", group: "View", keywords: "tokens usage cost context sources agent chat statistics", run: () => useLayout.getState().toggleTool("chatstats") },
+    { id: "show-chat-stats", label: "Show Chat Stats", group: "View", keywords: "tokens usage cost context sources agent chat statistics", run: () => { const layout = useLayout.getState(); layout.update({ sidekickView: "Chat Stats" }); layout.showTool("sidekick"); } },
     { id: "show-acpx-test", label: "Show ACPX Test", group: "View", keywords: "acpx terminal command error debug agent cli", run: () => useLayout.getState().toggleTool("acpx") },
     { id: "show-usage", label: "Show Usage", group: "View", keywords: "cpu gpu memory performance lag diagnostics resources", run: () => useLayout.getState().toggleTool("usage") },
     { id: "settings-shortcuts", label: "Keyboard shortcuts", group: "View", keywords: "keybindings hotkeys settings shortcuts", run: () => useEditor.getState().openShortcuts() },
@@ -1068,7 +1069,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     },
   });
 
-  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "projects" || tool === "search" || tool === "skills" || tool === "plugins" || tool === "history" || tool === "sidekick" || tool === "chatstats" || tool === "acpx" || tool === "usage" || tool === "companion";
+  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "codeGraph" || tool === "projects" || tool === "search" || tool === "skills" || tool === "plugins" || tool === "history" || tool === "sidekick" || tool === "acpx" || tool === "usage" || tool === "companion";
   const showLeft = leftPane.open && !zen && leftPane.count > 0 && (hasProject || showsWithoutProject(leftPane.active));
   const showRight = rightPane.open && rightPane.count > 0 && !zen && (hasProject || showsWithoutProject(rightPane.active));
   const hasProjectsExplorerTarget = useMemo(

@@ -20,6 +20,8 @@ import type { GitUi, Workspace } from "../../lib/use-git-ui";
 import type { AppUpdates } from "../../lib/use-git-ui";
 import { checkOnline, useOnlineState } from "../../lib/use-online";
 import { indexStatus } from "../../lib/workbench-client";
+import { codeGraphStatus, rebuildCodeGraph, setCodeGraph } from "../../lib/git-client";
+import type { CodeGraphStatus } from "../../../../types/git";
 import { TaskStatusItems } from "./TaskStatusItems";
 import { CompletionModelSelector } from "../Settings/CompletionModelSelector";
 import { NumberInput } from "../NumberInput";
@@ -183,6 +185,69 @@ function projectIndexSummary(localPath: boolean, status: IndexStatus | null | un
   return "Not indexed";
 }
 
+function GraphDetails({ project }: { project: string }) {
+  const [status, setStatus] = useState<CodeGraphStatus>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [revision, refresh] = useState(0);
+  useEffect(() => {
+    let active = true;
+    let latest = 0;
+    const read = async () => {
+      const id = ++latest;
+      try {
+        const result = await codeGraphStatus(project);
+        if (active && id === latest) {
+          setStatus(result);
+          setError("");
+        }
+      } catch {
+        if (active && id === latest) setError("Unable to read graph status.");
+      }
+    };
+    const subscription = listen<CodeGraphStatus>("code-graph-status", () => { if (active) void read(); });
+    void subscription.then(read, read);
+    return () => { active = false; void subscription.then(stop => stop(), () => {}); };
+  }, [project, revision]);
+  const enabled = status?.state !== "disabled";
+  async function update(toggle: boolean) {
+    setBusy(true);
+    try {
+      if (toggle) {
+        await setCodeGraph(!enabled);
+        useSettings.setState(s => ({ agents: { ...s.agents, codeGraph: !enabled } }));
+      } else await rebuildCodeGraph(project);
+      refresh(n => n + 1);
+    } catch {
+      setError("Could not update the graph. Try again.");
+    } finally { setBusy(false); }
+  }
+  return (
+    <section id="status-code-graph" className="mt-3 border-t border-zinc-700/70 pt-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium text-zinc-100">Code graph</span>
+        <span role="status">{status?.state ?? "Loading…"}</span>
+      </div>
+      {enabled && status?.generation != null && <>
+        <div>{status.files.toLocaleString()} files · {status.symbols.toLocaleString()} symbols · {status.edges.toLocaleString()} links</div>
+        {status.updated && <div>Last updated {new Date(status.updated).toLocaleString()}</div>}
+      </>}
+      {(error || status?.error) && <div role="alert" className="text-amber-400">{error || status?.error}</div>}
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={enabled} disabled={busy || !status} onChange={() => void update(true)} />
+          Enable for all projects
+        </label>
+        <button type="button" disabled={busy || !enabled || status?.state === "indexing"}
+          className="rounded px-2 hover:bg-zinc-800 focus-visible:outline disabled:opacity-50"
+          onClick={() => status ? void update(false) : refresh(n => n + 1)}>
+          {status ? "Rebuild" : "Retry"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
 function IndexStatusItem({ index }: { index: IndexStatus | null }) {
   const currentProject = useActiveProject();
   const projects = useProjects((state) => state.projects);
@@ -292,6 +357,8 @@ function IndexStatusItem({ index }: { index: IndexStatus | null }) {
             <dt className="text-zinc-500">Last indexed</dt>
             <dd id="status-index-last" className="text-right">{index?.lastIndexedAtMs ? new Date(index.lastIndexedAtMs).toLocaleString() : "Never"}</dd>
           </dl>
+          {index?.project && <GraphDetails key={index.project} project={index.project} />}
+          <button type="button" className="mt-2 hover:underline" onClick={() => {setAnchor(null); useLayout.getState().showTool("codeGraph");}}>Open Code Graph</button>
           {!ready && index?.currentFile ? (
             <div className="mt-2 border-t border-zinc-700/70 pt-2">
               <div className="text-zinc-500">Recently scanned</div>
@@ -533,3 +600,4 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
     </StatusBar>
   );
 }
+import { useLayout } from "../../lib/stores/layout";

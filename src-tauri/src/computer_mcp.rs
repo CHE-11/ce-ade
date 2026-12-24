@@ -14,6 +14,8 @@ const META: ServerMeta<'_> = ServerMeta {
 };
 
 pub fn serve() {
+    #[cfg(windows)]
+    let _marker = crate::usage::mark_mcp("computer");
     computer::init_dpi_awareness();
     let stdin = std::io::stdin();
     let mut reader = stdin.lock();

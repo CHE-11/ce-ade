@@ -1,5 +1,12 @@
+import { Activity, useMemo, useState, useLayoutEffect, type ReactNode } from "react";
+import { useLayout } from "../../../lib/stores/layout";
+import { useChatStats } from "../../../lib/stores/chat-stats";
+import type { SidekickView } from "../../../lib/sidekick-navigation";
+import { RunningCount, SidekickViewToolbar } from "./SidekickViewToolbar";
+import { ChatStatsPanelView } from "./ChatStatsPanelView";
+import { CommandsPanelView } from "./CommandsPanelView";
 import { Check, ChevronDown, Loader2, MessageSquarePlus, Pencil, Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
+
 import { sessionKey, useSessionSlice, useAgents } from "../../../lib/stores/agents";
 import { sameProject } from "../../../lib/paths";
 import { domId } from "../../../lib/tree";
@@ -9,17 +16,58 @@ import { chatLabel } from "../../../lib/agent-summary";
 import { useEditor } from "../../../lib/stores/editor";
 import { openNewAgentChat } from "../../../lib/reuse-editor-tab";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../../ContextMenu";
-import { AgentWorkspaceStrip, type WorkspaceDrawerTab } from "../../Agent/AgentWorkspaceStrip";
 import { useChatRename } from "../../Agent/useChatRename";
 import { DashboardPanelView } from "./DashboardPanelView";
 
-export function SidekickPanel({ project, scope }: { project: string | null; scope: string }) {
+type Props = { project: string | null; scope: string; visible: boolean; view?: SidekickView; tabId?: string };
+
+// Only mount visited views. React disconnects effects and external subscriptions while hidden.
+function Retained({ active, children }: { active: boolean; children: ReactNode }) {
+  const [visited, setVisited] = useState(active);
+  useLayoutEffect(() => { if (active) setVisited(true); }, [active]);
+  return active || visited ? <Activity mode={active ? "visible" : "hidden"}>{children}</Activity> : null;
+}
+
+export function SidekickPanel(props: Props) {
+  return <Retained active={props.visible}><Shell {...props}/></Retained>;
+}
+
+function Shell({ project, scope, view = "Overview", tabId }: Props) {
   const { agent, name } = useAgents(state => state.active);
   const current = useAgents(state => state.project);
-  if (!project || !current || !sameProject(project, current)) {
-    return <p id={scope + "-empty"} className="p-3 text-xs text-zinc-400">Open a project to manage chats and workspace checks.</p>;
-  }
-  return <SidekickSession key={JSON.stringify([project, agent, name])} project={project} scope={scope} agent={agent} sessionName={name} />;
+  const stats = useChatStats(state => state.project);
+  const ready = project && current && sameProject(project, current);
+  const [all, setAll] = useState(false);
+  const go = (next: SidekickView) => {
+    if (tabId) useEditor.getState().selectSidekick(tabId, next);
+    else useLayout.getState().update({ sidekickView: next });
+  };
+  const dashboard = view !== "Commands" && view !== "Chat Stats";
+  const owner = JSON.stringify([project, agent, name]);
+  return <section id={tabId ? scope + "-panel" : scope} className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-xs text-zinc-300 [&_button]:focus-visible:outline-1 [&_button]:focus-visible:outline-sky-500">
+    <div id={scope+"-heading"} className="flex shrink-0 items-center gap-2 px-3 pt-2 pr-10 pb-1">
+      <h2 id={scope+"-title"} className="text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">Sidekick</h2>
+      {view === "Commands" && <RunningCount id={scope+"-views-running"}/>}
+    </div>
+    <SidekickViewToolbar id={scope+"-views"} view={view} go={go}/>
+    <Retained active={view === "Commands"}><CommandsPanelView visible instance={scope}/></Retained>
+    {ready && project ? <>
+      {view !== "Commands" && <SidekickSession key={owner} project={project} scope={scope} agent={agent} sessionName={name}/>}
+      {dashboard && <div id={scope+"-scope"} className="mx-3 mb-2 flex shrink-0 rounded-md bg-zinc-900 p-0.5">
+        {["Chat","Project"].map((label,i) => <button id={scope+"-"+label} key={label} aria-pressed={all===!!i}
+          className="h-7 flex-1 rounded text-zinc-400 hover:text-zinc-100 aria-pressed:bg-zinc-800 aria-pressed:font-medium aria-pressed:text-zinc-100"
+          onClick={() => setAll(!!i)}>{label}</button>)}
+      </div>}
+      {stats && sameProject(stats,project) ? <Retained active={view === "Chat Stats"}>
+        <ChatStatsPanelView key={owner} project={project} visible instance={scope}/>
+      </Retained> : view === "Chat Stats" && <p id={scope+"-loading"} className="p-3">Loading chat stats...</p>}
+      {(["Overview","Plan","Agents","Changes","Worktrees","Activity"] as const).map(item =>
+        <Retained key={item} active={view === item}>
+          <DashboardPanelView key={all ? project : owner} project={project} agent={agent} name={name}
+            view={item} all={all} go={go} id={scope+"-dashboard-"+item}/>
+        </Retained>)}
+    </> : view !== "Commands" && <p id={scope+"-empty"} className="p-3 text-zinc-400">Open a project to manage chats.</p>}
+  </section>;
 }
 
 function SidekickSession({ project, scope, agent, sessionName }: { project: string; scope: string; agent: string; sessionName: string }) {
@@ -30,12 +78,11 @@ function SidekickSession({ project, scope, agent, sessionName }: { project: stri
     running: Boolean(session?.running), syncedTitle: session?.synced?.title,
   })));
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  useLayoutEffect(() => { setMenu(null); }, []);
   const sessionMenuOpen = !!menu;
   const sessionMenuStamp = useAgents(state =>
     sessionMenuOpen ? sessionSummary(state.states).menu.get(agent) ?? "" : null,
   );
-  const [drawerOpen, setDrawerOpen] = useState(true);
-  const [drawerTab, setDrawerTab] = useState<WorkspaceDrawerTab>("checks");
   const sessionNames = useMemo(() => !sessionMenuOpen ? [] : [
     ...new Set([
       "main",
@@ -58,9 +105,8 @@ function SidekickSession({ project, scope, agent, sessionName }: { project: stri
     useAgents.getState().select(agent, name);
   };
   return (
-    <section id={scope} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
-      <h2 id={sid("title")} className="px-3 py-2 text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">Sidekick</h2>
-      <div id={sid("session")} className="flex items-center gap-1 px-2 pb-2">
+    <>
+      <div id={sid("session")} className="flex shrink-0 items-center gap-1 px-3 pb-2">
         {input ?? (
           <button
             id={sid("session-picker")}
@@ -72,7 +118,7 @@ function SidekickSession({ project, scope, agent, sessionName }: { project: stri
               const rect = event.currentTarget.getBoundingClientRect();
               setMenu({ x: rect.left, y: rect.bottom + 4 });
             }}
-            className="flex h-6 min-w-0 flex-1 items-center gap-1 rounded px-1.5 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+            className="-ml-1.5 flex h-7 min-w-0 flex-1 items-center gap-1 rounded px-1.5 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
           >
             <span id={sid("session-picker-label")} className="flex-1 truncate text-left">
               {title}
@@ -85,32 +131,16 @@ function SidekickSession({ project, scope, agent, sessionName }: { project: stri
           <Pencil id={sid("rename-icon")} size={14} />
         </button>
       </div>
-      <DashboardPanelView id={sid("dashboard")} project={project} agent={agent} name={sessionName} workspace={<AgentWorkspaceStrip
-        scope={scope}
-        project={project}
-        agent={agent}
-        sessionName={sessionName}
-        open={drawerOpen}
-        tab={drawerTab}
-        onToggleOpen={(nextTab) => {
-          if (nextTab) {
-            setDrawerTab(nextTab);
-            setDrawerOpen(true);
-          } else {
-            setDrawerOpen((v) => !v);
-          }
-        }}
-        onTabChange={setDrawerTab}
-      />}/>
+
       {menu ? (
-        <ContextMenu id={sid("session-picker-menu")} label="Sessions" x={menu.x} y={menu.y} onClose={() => setMenu(null)} className="w-64">
+        <ContextMenu id={sid("session-picker-menu")} label="Sessions" x={menu.x} y={menu.y} onClose={() => { setMenu(null); document.getElementById(sid("session-picker"))?.focus(); }} className="w-64">
           {sessionNames.map((name) => {
             const title = titleOf(name);
             return (
               <ContextMenuItem
                 id={domId(sid("session-picker-item"), name)}
                 key={name}
-                icon={name === sessionName ? <Check /> : runningNames.has(name) ? <Loader2 className="animate-spin" /> : <MessageSquarePlus className="opacity-40" />}
+                icon={name === sessionName ? <Check /> : runningNames.has(name) ? <Loader2 className="motion-safe:animate-spin" /> : <MessageSquarePlus className="opacity-40" />}
                 label={title && title !== name ? title : name}
                 onClick={() => pick(name)}
               />
@@ -136,6 +166,6 @@ function SidekickSession({ project, scope, agent, sessionName }: { project: stri
           />
         </ContextMenu>
       ) : null}
-    </section>
+    </>
   );
 }

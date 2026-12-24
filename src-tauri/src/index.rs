@@ -591,7 +591,11 @@ pub fn apply_watcher_changes(project: &Path, changes: &[(String, bool)]) -> bool
             entry
                 .files
                 .retain(|file| !file.to_lowercase().starts_with(&prefix));
-            changed |= entry.files.len() != before;
+            if entry.files.len() != before {
+                // A directory disappeared. A single path event cannot describe all removals.
+                entry.ready = false;
+                changed = true;
+            }
         }
     }
     if changed {
@@ -1296,6 +1300,18 @@ fn empty_folders(folders: &[String], recent: &[String], limit: usize) -> Vec<Men
 }
 
 /// Paths the index holds, for `@` mentions and other lists. `None` while the index is building.
+pub(crate) fn graph_inventory(project: &Path, changed: Option<&std::collections::BTreeSet<String>>) -> Option<Vec<String>> {
+    let map = lock();
+    let entry = map.get(&project_key(project))?;
+    if !entry.ready || entry.truncated { return None; }
+    let Some(paths) = changed else { return Some(entry.files.clone()) };
+    Some(paths.iter().filter(|path| {
+        let key = path.to_lowercase();
+        let i = entry.files.partition_point(|p| p.to_lowercase() < key);
+        entry.files[i..].iter().take_while(|p| p.to_lowercase() == key).any(|p| p == *path)
+    }).cloned().collect())
+}
+
 pub fn indexed_files(project: &Path) -> Option<Vec<String>> {
     let map = lock();
     let entry = map.get(&project_key(project))?;

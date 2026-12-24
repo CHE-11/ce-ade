@@ -63,7 +63,7 @@ const CASES: [Scenario; 2] = [
 fn models(root: &Path) -> Result<[String; 2], String> {
     let probe = request(root, "catalog");
     session_command(&probe.project, "codex", "new", &probe.session, &[])?;
-    let advertised = advertised_config(&probe.project, "codex", &probe.session);
+    let advertised = advertised_config(&probe, None);
     let _ = close_session(&probe.project, "codex", &probe.session);
     let config = advertised
         .unwrap_or_default()

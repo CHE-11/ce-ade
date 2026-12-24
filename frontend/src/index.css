@@ -1,6 +1,10 @@
 @import "tailwindcss";
 @import "./themes.css";
 
+html:not([data-mode="light"]) img[src="/paseo.svg"] {
+  filter: invert(1);
+}
+
 /* Custom disclosure rows already supply their own layout and icons. */
 details > summary:not(.list-none, .flex) {
   list-style: none;

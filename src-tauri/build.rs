@@ -1,18 +1,12 @@
 fn main() {
-    // The lib test harness does not use the desktop binary's Tauri manifest.
-    println!("cargo:rerun-if-env-changed=CE_ADE_TEST_MANIFEST");
-    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
-        && std::env::var("CE_ADE_TEST_MANIFEST").as_deref() == Ok("1")
+    // Cargo's link-arg-tests only covers integration tests. The library
+    // harness also needs Common Controls v6 before the Windows loader
+    // resolves TaskDialogIndirect. Tauri supplies its own binary resource.
+    #[cfg(target_env = "msvc")]
     {
         println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
-        let file = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("test.manifest");
-        std::fs::write(&file, r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <dependency><dependentAssembly>
-    <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*" />
-  </dependentAssembly></dependency>
-</assembly>"#).unwrap();
-        println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}",file.display());
+        println!("cargo:rustc-link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'");
+        println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
     }
     tauri_build::build()
 }

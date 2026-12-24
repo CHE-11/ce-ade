@@ -10,6 +10,8 @@ mod agent_ignore;
 mod agent_models;
 mod agent_rules;
 mod agents;
+mod agent_cache;
+mod agent_runtime;
 mod ai;
 
 #[tauri::command]
@@ -1267,6 +1269,32 @@ async fn index_project(
 }
 
 #[tauri::command]
+async fn code_graph_panel(project:String, request:code_graph::panel::Request)->Result<serde_json::Value,String>{
+    spawn_git(move || {
+        let root=Path::new(&project).canonicalize().map_err(|_|"Project unavailable")?;
+        code_graph::panel::get(&root,request,|p|{
+            let path=codemode::project::path(&root,p)?;
+            codemode::project::text(&path)
+        }).map_err(|_|"Graph data unavailable. Refresh the index and retry.".to_string())
+    }).await?
+}
+
+#[tauri::command]
+fn code_graph_status(service:tauri::State<'_,code_graph::Service>,project:String)->code_graph::Status {
+    service.status(Path::new(&project))
+}
+
+#[tauri::command]
+fn rebuild_code_graph(service:tauri::State<'_,code_graph::Service>,project:String) {
+    service.rebuild(Path::new(&project));
+}
+
+#[tauri::command]
+fn refresh_code_graph(service:tauri::State<'_,code_graph::Service>,project:String) {
+    service.schedule(Path::new(&project),None);
+}
+
+#[tauri::command]
 fn index_status(project: String) -> index::IndexStatus {
     index::index_status(Path::new(&project))
 }
@@ -1875,11 +1903,18 @@ async fn agent_session_presence(
 }
 
 #[tauri::command]
+async fn agent_recent_sessions(app: tauri::AppHandle, project: String, agent: String)
+    -> Result<Vec<agents::AgentSession>, String> {
+    blocking(move || agents::history::recent(&app, project, agent)).await
+}
+
+#[tauri::command]
 async fn agent_sessions(
     app: tauri::AppHandle,
     project: String,
     agent: String,
     include_closed: Option<bool>,
+    index_history: Option<bool>,
 ) -> Result<Vec<agents::AgentSession>, String> {
     blocking(move || {
         // A settings read failure still lists, so a broken file does not hide chats.
@@ -1888,11 +1923,11 @@ async fn agent_sessions(
                 return Ok(Vec::new());
             }
         }
-        if include_closed.unwrap_or(false) {
-            agents::sessions_with_closed(&project, &agent, true)
-        } else {
-            agents::sessions(&project, &agent)
+        let sessions = agents::sessions_with_closed(&project, &agent, include_closed.unwrap_or(false))?;
+        if index_history == Some(true) && let Some(root) = agents::page_root(&app) {
+            agents::history::schedule(&app,root,&project,&agent,&sessions);
         }
+        Ok(sessions)
     })
     .await
 }
@@ -1905,15 +1940,25 @@ async fn agent_session_ensure(
     name: String,
     simple: Option<bool>,
 ) -> Result<agents::AgentSession, String> {
-    if simple.unwrap_or_default() {
-        return blocking(move || agents::simple_session(&project, &agent, &name, false)).await;
-    }
-    blocking(move || agents::ensure_session(&app, &project, &agent, &name)).await
+    blocking(move || {
+        let chat = agents::backend::Chat { project: &project, agent: &agent, session: &name };
+        agents::backend::pick(&app, &chat)?.start(&app, &chat, simple.unwrap_or_default())
+    }).await
 }
 
 #[tauri::command]
 async fn agent_session_reopen(project: String, agent: String, name: String, record_id: String) -> Result<(), String> {
     blocking(move || agents::reopen_session(&project, &agent, &name, &record_id)).await
+}
+
+#[tauri::command]
+async fn paseo_status(app: tauri::AppHandle) -> Result<agents::paseo::PaseoStatus, String> {
+    blocking(move || agents::paseo::status(&app)).await
+}
+
+#[tauri::command]
+async fn paseo_install(app: tauri::AppHandle) -> Result<agents::paseo::PaseoStatus, String> {
+    blocking(move || agents::paseo::install(&app)).await
 }
 
 #[tauri::command]
@@ -1926,10 +1971,10 @@ async fn agent_session_new(
     simple: Option<bool>,
 ) -> Result<agents::AgentSession, String> {
     let _write = windows::agent(&window, &project, &agent, &name)?;
-    if simple.unwrap_or_default() {
-        return blocking(move || agents::simple_session(&project, &agent, &name, true)).await;
-    }
-    blocking(move || agents::new_session(&app, &project, &agent, &name)).await
+    blocking(move || {
+        let chat = agents::backend::Chat { project: &project, agent: &agent, session: &name };
+        agents::backend::new(&app, &chat, simple.unwrap_or_default())
+    }).await
 }
 
 #[tauri::command]
@@ -1988,13 +2033,43 @@ async fn agent_session_summary(
 
 #[tauri::command]
 async fn agent_session_history(
+    app: tauri::AppHandle,
     project: String,
     agent: String,
     name: String,
     limit: u32,
     record_id: Option<String>,
+    paged: Option<bool>,
+    cursor: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
-    blocking(move || agents::session_history(&project, &agent, &name, limit, record_id.as_deref())).await
+    blocking(move || {
+        if agent == "codex" && let Some(id) = record_id.as_deref().filter(|v|!v.is_empty())
+            && let Some(page) = agents::native::history(&app,&project,&name,id,cursor.as_ref(),(paged!=Some(true)).then_some(limit))? {
+            return Ok(page);
+        }
+        if paged == Some(true) && let Some(id) = record_id.as_deref() {
+            return agents::history::page(&app,&project,&agent,&name,id,cursor.as_ref());
+        }
+        agents::session_history(&project,&agent,&name,limit,record_id.as_deref())
+    }).await
+}
+
+#[tauri::command]
+async fn agent_history_detail(app: tauri::AppHandle, project: String, agent: String, name: String,
+    cursor: serde_json::Value) -> Result<serde_json::Value,String> {
+    blocking(move || agents::history::detail(&app,&project,&agent,&name,&cursor)).await
+}
+
+#[tauri::command]
+async fn agent_history_search(app: tauri::AppHandle, project: String, agent: String, text: String, offset: u32)
+    -> Result<serde_json::Value,String> {
+    blocking(move || agents::history::search(&app,project,agent,text,offset)).await
+}
+
+#[tauri::command]
+async fn agent_history_context(app: tauri::AppHandle, project: String, agent: String, name: String,
+    record_id: String, seq: u32, revision: String) -> Result<Vec<serde_json::Value>,String> {
+    blocking(move || agents::history::context(&app,&project,&agent,&name,&record_id,seq,&revision)).await
 }
 
 #[tauri::command]
@@ -2097,7 +2172,7 @@ async fn save_agent_media(
 
 #[tauri::command]
 async fn swarm_prompt(app: tauri::AppHandle, request: agents::PromptRequest, options: agents::swarm::Options) -> Result<agents::TurnResult, String> {
-    blocking(move || agents::swarm::start(&app, request, options)).await
+    blocking(move || agents::backend::guarded(&app, request, |request| agents::swarm::start(&app, request, options))).await
 }
 
 #[tauri::command]
@@ -2168,7 +2243,7 @@ fn swarm_control(turn_id: String, action: agents::swarm::Action) -> Result<(), S
 
 #[tauri::command]
 async fn cheap_prompt(app: tauri::AppHandle, request: agents::PromptRequest, brief: String) -> Result<agents::TurnResult, String> {
-    blocking(move || agents::cheap::start(&app, request, brief)).await
+    blocking(move || agents::backend::guarded(&app, request, |request| agents::cheap::start(&app, request, brief))).await
 }
 
 #[tauri::command]
@@ -2180,12 +2255,25 @@ async fn cheap_active(project: String, agent: String, session: String) -> Result
 async fn agent_prompt(
     window: tauri::Webview,
     app: tauri::AppHandle,
-    request: agents::PromptRequest,
+    mut request: agents::PromptRequest,
+    profile: Option<bool>,
 ) -> Result<agents::TurnResult, String> {
     let _write = windows::agent(&window, &request.project, &request.agent, &request.session)?;
     let stop = agents::prompt_stop::Guard::register(&request)?;
     let _turn = windows::Turn::new(window.label(), &request.turn_id);
-    blocking(move || stop.run(|| agents::prompt(&app, request))).await
+    blocking(move || stop.run(|| {
+        let (project, agent, name) = (request.project.clone(), request.agent.clone(), request.session.clone());
+        let _active = agents::backend::enter(&app, &request)?;
+        let chat = agents::backend::Chat { project: &project, agent: &agent, session: &name };
+        let backend = agents::backend::pick(&app, &chat)?;
+        if !backend.owns(request.record_id.as_deref()) {
+            // The empty chat this turn was meant for has just moved to the other runtime.
+            request.record_id = Some(backend.start(&app, &chat, request.work_mode.as_deref() == Some("simple"))?.record_id);
+        }
+        let result = backend.send(&app, request, profile.unwrap_or(false))?;
+        agents::history::completed(&app, project, agent, name, &result);
+        Ok(result)
+    })).await
 }
 
 #[tauri::command]
@@ -2207,7 +2295,8 @@ async fn agent_cancel(
         return Ok(());
     }
     blocking(move || {
-        agents::cancel(&app, &project, &agent, &session, turn_id.as_deref(), cooperative_only.unwrap_or_default())
+        let chat = agents::backend::Chat { project: &project, agent: &agent, session: &session };
+        agents::backend::of(&chat).cancel(&app, &chat, turn_id.as_deref(), cooperative_only.unwrap_or_default())
     }).await
 }
 
@@ -2233,7 +2322,10 @@ async fn agent_set_model(
     model: String,
 ) -> Result<serde_json::Value, String> {
     let _write = windows::agent(&window, &project, &agent, &session)?;
-    blocking(move || agents::set_model(&app, &project, &agent, &session, &model)).await
+    blocking(move || {
+        let chat = agents::backend::Chat { project: &project, agent: &agent, session: &session };
+        agents::backend::of(&chat).set_model(&app, &chat, &model)
+    }).await
 }
 
 #[tauri::command]
@@ -2613,6 +2705,14 @@ pub fn run() {
             theme_css,
             patch_app_settings,
             app_settings::set_code_mode,
+            app_settings::set_agent_runtime,
+            paseo_status,
+            paseo_install,
+            app_settings::set_code_graph,
+            code_graph_status,
+            code_graph_panel,
+            rebuild_code_graph,
+            refresh_code_graph,
             codemode::journal::code_progress,
             codemode::journal::code_decide,
             workspace_state,
@@ -2821,6 +2921,10 @@ pub fn run() {
             agent_session_summary,
             generate_chat_title,
             agent_session_history,
+            agent_history_search,
+            agent_recent_sessions,
+            agent_history_detail,
+            agent_history_context,
             agent_session_truncate,
             agent_path_blocked,
             all_projects_workspace,
@@ -2876,6 +2980,9 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
+                agent_cli::shutdown_catalog();
+                agents::native::shutdown();
+                agents::paseo::shutdown();
                 _app.state::<code_graph::Service>().stop();
                 browser::shutdown();
                 agent_questions::shutdown();

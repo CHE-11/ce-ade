@@ -3,6 +3,29 @@
 use serde_json::json;
 #[path = "../src/agent_ignore.rs"]
 mod agent_ignore;
+// Exercise the production graph storage, parser, scheduler and query engine
+// without starting a desktop watcher or accessing the app settings directory.
+#[path = "../src/code_graph/mod.rs"]
+mod code_graph;
+#[test]
+fn graph_unwatched_projects_are_waiting() {
+    let status:code_graph::Status=code_graph::Service::default().status(std::path::Path::new("."));
+    assert_eq!(status.state,"waiting");
+    assert_eq!(status.generation,None);
+}
+mod index {
+    use std::{path::Path,collections::BTreeSet};
+    pub struct Inventory { pub ready:bool, pub truncated:bool }
+    pub fn project_key(p:&Path)->String {p.to_string_lossy().into_owned()}
+    pub fn index_status(_: &Path)->Inventory {Inventory{ready:false,truncated:false}}
+    pub fn index_project(_: &tauri::AppHandle,_:&Path)->Result<(),()> {unreachable!()}
+    pub fn graph_inventory(_: &Path,_:Option<&BTreeSet<String>>)->Option<Vec<String>> {unreachable!()}
+}
+mod app_settings {
+    pub struct Settings {pub agents:Agents}
+    pub struct Agents {pub code_graph:bool}
+    pub fn app_settings(_: &tauri::AppHandle)->Result<Settings,()>{unreachable!()}
+}
 #[path = "../src/git/command.rs"]
 pub mod command;
 #[path = "../src/files.rs"]

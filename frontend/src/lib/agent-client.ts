@@ -1,8 +1,25 @@
 import { invoke } from "./performance/ipc";
-import type { AgentAttachment, AgentPermissionDecision, AgentProcessStatus, AgentQuestionAnswer, AgentRuntimeStatus, AgentSession, PromptRequest, TurnResult } from "../../../types/agents";
+import { timedAgentRead } from "./performance/agent-timing";
+import type { AgentHistoryCursor, AgentHistoryHit, AgentHistoryMatch, AgentHistoryPage } from "../../../types/git";
+import { profiling } from "./performance/profiler";
+import type { AgentAttachment, AgentPermissionDecision, AgentProcessStatus, AgentQuestionAnswer, AgentRuntimeStatus, AgentSession, PaseoStatus, PromptRequest, TurnResult } from "../../../types/agents";
 
 export function agentRuntimeStatus() {
   return invoke<AgentRuntimeStatus>("agent_runtime_status");
+}
+
+export function paseoStatus() {
+  return invoke<PaseoStatus>("paseo_status");
+}
+
+/** Downloads the pinned Paseo version with npm. Resolves at once when it is already there. */
+export function installPaseo() {
+  return invoke<PaseoStatus>("paseo_install");
+}
+
+/** Rust gives every Paseo chat an ID with this prefix. */
+export function isPaseoChat(recordId: string | null | undefined) {
+  return recordId?.startsWith("paseo-") === true;
 }
 
 export type SessionPresence = "present" | "closed" | "missing" | "inconclusive";
@@ -11,8 +28,30 @@ export function agentSessionPresence(project: string, agent: string, names: stri
   return invoke<Record<string, SessionPresence>>("agent_session_presence", { project, agent, names });
 }
 
-export function agentSessions(project: string, agent: string, includeClosed = false) {
-  return invoke<AgentSession[]>("agent_sessions", { project, agent, includeClosed });
+export function agentRecentSessions(project: string, agent: string) {
+  return timedAgentRead("list", () => invoke<AgentSession[]>("agent_recent_sessions", { project, agent }));
+}
+
+export function agentSessions(project: string, agent: string, includeClosed = false, indexHistory = false) {
+  return timedAgentRead("list", () => invoke<AgentSession[]>("agent_sessions", { project, agent, includeClosed, indexHistory }));
+}
+
+export function agentHistoryDetail(project: string, agent: string, name: string, cursor: AgentHistoryCursor & { recordId: string }) {
+  return invoke<AgentHistoryPage>("agent_history_detail", { project, agent, name, cursor });
+}
+
+export function agentHistoryPage(project: string, agent: string, name: string, recordId: string, cursor?: AgentHistoryCursor) {
+  return timedAgentRead("history", () => invoke<AgentHistoryPage>("agent_session_history", {
+    project, agent, name, recordId, cursor, limit: 40, paged: true,
+  }));
+}
+
+export function agentHistorySearch(project: string, agent: string, text: string, offset: number) {
+  return invoke<{ hits: AgentHistoryHit[]; more: boolean }>("agent_history_search", { project, agent, text, offset });
+}
+
+export function agentHistoryContext(project: string, agent: string, name: string, recordId: string, seq: number, revision: string) {
+  return invoke<AgentHistoryMatch[]>("agent_history_context", { project, agent, name, recordId, seq, revision });
 }
 
 export function ensureAgentSession(project: string, agent: string, name: string, simple = false) {
@@ -44,7 +83,7 @@ export function setAgentSessionSummary(project: string, agent: string, name: str
 }
 
 export function agentSessionHistory(project: string, agent: string, name: string, limit = 50, recordId: string | null = null) {
-  return invoke<unknown>("agent_session_history", { project, agent, name, limit, recordId });
+  return timedAgentRead("history", () => invoke<unknown>("agent_session_history", { project, agent, name, limit, recordId }));
 }
 
 /** Drops saved turns after one user message. `dropLastReply` also drops that message's answer. */
@@ -72,7 +111,7 @@ export function saveAgentMedia(name: string, mime: string, dataBase64: string) {
 }
 
 export function sendAgentPrompt(request: PromptRequest) {
-  return invoke<TurnResult>("agent_prompt", { request });
+  return invoke<TurnResult>("agent_prompt", { request, profile: profiling });
 }
 
 export function cancelAgentTurn(project: string, agent: string, session: string, turnId: string | null, cooperativeOnly = false, preparationOnly = false) {

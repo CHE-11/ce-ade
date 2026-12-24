@@ -283,10 +283,20 @@ function skillFilePath(skill: Skill) {
   return `${skill.path.replace(/[\\/]+$/, "")}${skill.path.includes("\\") ? "\\" : "/"}${SKILL_FILE}`;
 }
 
+// The store replaces skills on refresh. Weak keys let old projects fall out
+// of the cache, and membership is still selected independently for each turn.
+const catalogBlocks = new WeakMap<Skill, string>();
+
 /** Name, description, and SKILL.md path for each skill. The agent reads the files it needs. */
 export function skillsCatalogPrompt(skills: Skill[]) {
   if (skills.length === 0) return "";
-  const blocks = skills.map((skill) => [`### ${skill.name.trim() || skill.folder}`, skill.description.trim() || "No description.", `SKILL.md: ${skillFilePath(skill)}`].join("\n"));
+  const blocks = skills.map((skill) => {
+    const cached = catalogBlocks.get(skill);
+    if (cached) return cached;
+    const block = [`### ${skill.name.trim() || skill.folder}`, skill.description.trim() || "No description.", `SKILL.md: ${skillFilePath(skill)}`].join("\n");
+    catalogBlocks.set(skill, block);
+    return block;
+  });
   return `${CATALOG_LEAD}\n\n${blocks.join("\n\n")}\n\n${GROUP_END}`;
 }
 

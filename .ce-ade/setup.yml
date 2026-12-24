@@ -1,0 +1,2 @@
+# setup.yml
+# setup runs once after the worktree is created and .worktreeinclude files are copied. Use it to install dependencies or initialize the project. 

@@ -18,6 +18,16 @@ test("overlap and duplicate events cannot inflate local time or imply inference"
   assert.throws(()=>measureTurn({...rows[0],calls:[a,{...a,end:7}]}));
 });
 
+test("counts graph calls and batch members separately and rejects aborted trials",()=>{
+  const turn=measureTurn({...rows[0],calls:[{...a,kind:"graph"},{...b,kind:"readMany",members:5}]});
+  assert.equal(turn.graph,1);
+  assert.equal(turn.readManyMembers,5);
+  assert.equal(turn.discoveryCalls,2);
+  const result=compareTrials([{...rows[0],outcome:"cancelled"},...rows.slice(1)]);
+  assert.equal(result.outcomes.cancelled,1);
+  assert.equal(result.meetsTargets,false);
+});
+
 test("gates require paired controls with the same digest and preserved accuracy",()=>{
   const result=compareTrials(rows);
   assert.equal(result.meetsTargets,true);

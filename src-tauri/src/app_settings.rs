@@ -603,6 +603,9 @@ pub struct AgentSettings {
     pub always_ask: Vec<String>,
     /// Zero means no `--timeout`.
     pub timeout_secs: u32,
+    pub codex_idle_secs: u32,
+    pub keep_codex_catalog_warm: bool,
+    pub cache_chat_pages: bool,
     /// Agent name to model id. Missing agents use the adapter default.
     pub models: BTreeMap<String, String>,
     /// Agent name to reasoning effort. Missing agents use the adapter default.
@@ -627,9 +630,27 @@ pub struct AgentSettings {
     pub computer_use: bool,
     #[serde(default, deserialize_with = "crate::codemode::deserialize_mode")]
     pub code_mode: crate::codemode::Mode,
+    /// What runs new Codex and Claude chats. A saved chat stays on the one it started with.
+    #[serde(default, deserialize_with = "read_runtime")]
+    pub chat_runtime: AgentRuntime,
+    #[serde(default = "default_true", deserialize_with = "graph_preference")]
+    pub code_graph: bool,
     /// Commands and tools the user allowed for every project.
     #[serde(default)]
     pub permission_allow: Vec<PermissionRule>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentRuntime {
+    #[default]
+    Acpx,
+    Paseo,
+}
+
+// A value from a newer version must not make the whole settings file unreadable.
+fn read_runtime<'de, D: serde::Deserializer<'de>>(input: D) -> Result<AgentRuntime, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(input)?).unwrap_or_default())
 }
 
 /// One remembered agent permission. `key` is the match used on later requests.
@@ -648,6 +669,9 @@ impl Default for AgentSettings {
             policy_json: String::new(),
             always_ask: default_always_ask(),
             timeout_secs: 0,
+            codex_idle_secs: 30,
+            keep_codex_catalog_warm: false,
+            cache_chat_pages: false,
             models: BTreeMap::new(),
             thinking: BTreeMap::new(),
             hidden_models: BTreeMap::new(),
@@ -660,6 +684,8 @@ impl Default for AgentSettings {
             alerts: AgentAlerts::default(),
             computer_use: true,
             code_mode: Default::default(),
+            chat_runtime: AgentRuntime::Acpx,
+            code_graph: true,
             permission_allow: Vec::new(),
         }
     }
@@ -1122,6 +1148,7 @@ pub fn app_settings(app: &AppHandle) -> Result<AppSettings, String> {
         let migration = crate::app_storage::migrate(app,"","");
         let mut loaded = load_locked(app)?;
         if let Err(error)=migration {loaded.warning.get_or_insert(error);}
+        crate::agents::configure_performance(&loaded.file.agents);
         Ok(view_of(&loaded))
     })
 }
@@ -1210,6 +1237,7 @@ pub fn save_app_settings(
                 let file = read_active_file(&path)?.normalize();
                 write_pointer(app, &next_folder)?;
                 cache_settings_file(&next_folder, Some(&cached_settings_path()), &file);
+                crate::agents::configure_performance(&file.agents);
                 Ok(view_of(&Loaded {
                     folder: next_folder,
                     shared: true,
@@ -1263,6 +1291,7 @@ pub fn save_app_settings(
 
                 write_pointer(app, &next_folder)?;
                 cache_settings_file(&next_folder, Some(&cached_settings_path()), &file);
+                crate::agents::configure_performance(&file.agents);
                 Ok(view_of(&Loaded {
                     folder: next_folder,
                     shared: true,
@@ -1301,6 +1330,22 @@ fn merge_agent_edit(current: &AgentSettings, base: &AgentSettings, edit: &AgentS
     serde_json::from_value(value).map_err(|e| format!("Couldn't merge agent preferences: {e}"))
 }
 
+fn graph_preference<'de,D:serde::Deserializer<'de>>(d:D)->Result<bool,D::Error>{
+    Ok(serde_json::Value::deserialize(d)?.as_bool().unwrap_or(true))
+}
+
+#[tauri::command]
+pub async fn set_code_graph(app: AppHandle, service:tauri::State<'_,crate::code_graph::Service>, enabled:bool)->Result<(),String>{
+    with_settings_lock(||{
+        let (path,mut file)=writable_file(&app)?;
+        file.agents.code_graph=enabled;
+        write_portable_file(&path,&file)?;
+        if let Some(dir)=path.parent(){cache_settings_file(&dir.to_string_lossy(),Some(&cached_settings_path()),&file);}
+        service.enable(&app,enabled);
+        Ok(())
+    })
+}
+
 #[tauri::command]
 pub async fn set_code_mode(app: AppHandle, mode: crate::codemode::Mode) -> Result<(), String> {
     crate::codemode::change_mode(mode, || with_settings_lock(|| {
@@ -1314,8 +1359,36 @@ pub async fn set_code_mode(app: AppHandle, mode: crate::codemode::Mode) -> Resul
     }))
 }
 
+/// Saves at once. New chats use the choice, and open chats keep theirs.
+#[tauri::command]
+pub async fn set_agent_runtime(app: AppHandle, runtime: AgentRuntime) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || with_settings_lock(|| {
+        let (path, mut file) = writable_file(&app)?;
+        file.agents.chat_runtime = runtime;
+        write_portable_file(&path, &file)?;
+        if let Some(dir) = path.parent() {
+            cache_settings_file(&dir.to_string_lossy(), Some(&cached_settings_path()), &file);
+        }
+        Ok(())
+    })).await.map_err(|e| e.to_string())?
+}
+
+#[test]
+fn agent_runtime_defaults_to_acpx() {
+    for raw in ["{}", r#"{"chatRuntime":"next"}"#, r#"{"chatRuntime":null}"#, r#"{"chatRuntime":3}"#] {
+        assert_eq!(serde_json::from_str::<AgentSettings>(raw).unwrap().chat_runtime, AgentRuntime::Acpx);
+    }
+    let saved: AgentSettings = serde_json::from_str(r#"{"chatRuntime":"paseo"}"#).unwrap();
+    assert_eq!(serde_json::to_value(saved).unwrap()["chatRuntime"], "paseo");
+}
+
 #[test]
 fn code_mode_compatibility() {
+    for raw in ["{}", r#"{"codeGraph":null}"#, r#"{"codeGraph":"invalid"}"#] {
+        assert!(serde_json::from_str::<AgentSettings>(raw).unwrap().code_graph);
+    }
+    let off:AgentSettings=serde_json::from_str(r#"{"codeGraph":false}"#).unwrap();
+    assert_eq!(serde_json::to_value(off).unwrap()["codeGraph"],false);
     for raw in ["{}", r#"{"codeMode":"on"}"#, r#"{"codeMode":42}"#, r#"{"codeMode":null}"#] {
         let settings: AgentSettings = serde_json::from_str(raw).unwrap();
         assert_eq!(settings.code_mode, crate::codemode::Mode::Off);
@@ -1345,11 +1418,15 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
         }
         if let Some(agents) = patch.agents {
             let mode = file.agents.code_mode;
+            let graph = file.agents.code_graph;
+            let runtime = file.agents.chat_runtime;
             file.agents = match patch.agent_baseline {
                 Some(base) => merge_agent_edit(&file.agents, &base, &agents)?,
                 None => agents,
             };
             file.agents.code_mode = mode;
+            file.agents.code_graph = graph;
+            file.agents.chat_runtime = runtime;
         }
         if let Some(paths) = patch.removed_repos {
             file.removed_repos = clean_paths(paths);
@@ -1395,6 +1472,7 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
         }
         file.normalize_in_place();
         write_portable_file(&path, &file)?;
+        crate::agents::configure_performance(&file.agents);
         if let Some(dir) = path.parent() {
             cache_settings_file(&dir.to_string_lossy(), Some(&cached_settings_path()), &file);
         }
@@ -2778,6 +2856,7 @@ fn normalize_agent_settings(agents: &mut AgentSettings) {
     }
     agents.always_ask = normalize_always_ask(std::mem::take(&mut agents.always_ask));
     agents.timeout_secs = agents.timeout_secs.min(24 * 60 * 60);
+    agents.codex_idle_secs = agents.codex_idle_secs.clamp(10, 600);
     agents.models = std::mem::take(&mut agents.models)
         .into_iter()
         .map(|(name, model)| (name.trim().to_string(), model.trim().to_string()))
@@ -3944,6 +4023,8 @@ mod tests {
         assert_eq!(loaded.agents.permission_mode, "read-project-strict");
         assert_eq!(loaded.agents.always_ask, super::default_always_ask());
         assert_eq!(loaded.agents.timeout_secs, 24 * 60 * 60);
+        assert_eq!(loaded.agents.codex_idle_secs, 30);
+        assert!(!loaded.agents.cache_chat_pages);
         assert_eq!(loaded.agents.custom_agents.len(), 1);
         assert_eq!(loaded.agents.custom_agents[0].label, "mine");
         assert!(loaded.agents.mcp_servers.is_empty());
@@ -4326,6 +4407,21 @@ mod tests {
         let fallback = super::read_portable_file(&path).unwrap().normalize();
         assert_eq!(fallback.link_target, "internal");
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn chat_cache_and_idle_settings_preserve_existing_values() {
+        let old: super::AgentSettings = serde_json::from_str(r#"{"timeoutSecs":91}"#).unwrap();
+        assert_eq!((old.timeout_secs, old.codex_idle_secs, old.cache_chat_pages), (91,30,false));
+        assert!(!old.keep_codex_catalog_warm);
+        let mut configured = super::AgentSettings { codex_idle_secs: 300, cache_chat_pages: true, keep_codex_catalog_warm: true, ..old };
+        super::normalize_agent_settings(&mut configured);
+        let saved = serde_json::to_value(&configured).unwrap();
+        assert_eq!(saved["codexIdleSecs"],300);
+        assert_eq!(saved["keepCodexCatalogWarm"],true);
+        assert_eq!(saved["cacheChatPages"],true);
+        assert_eq!(saved["timeoutSecs"],91);
+        assert_eq!(serde_json::from_value::<super::AgentSettings>(saved).unwrap(),configured);
     }
 
     #[test]

@@ -1,6 +1,6 @@
+import type { SidekickView } from "../../lib/sidekick-navigation";
 import { SidekickPanel } from "../Panels/SidekickPanel/SidekickPanel";
 import { EndpointerPanel } from "../Panels/EndpointerPanel/EndpointerPanel";
-import { CommandsPanel } from "../Panels/CommandsPanel/CommandsPanel";
 import { useMemo } from "react";
 import { TOOL_LABELS, useLayout, type EditorToolId } from "../../lib/stores/layout";
 import { useAllProjectsActive, useProjects } from "../../lib/stores/projects";
@@ -8,7 +8,6 @@ import type { GitUi, Workspace } from "../../lib/use-git-ui";
 import { ACPXTestPanel } from "../Panels/ACPXTestPanel/ACPXTestPanel";
 import { AgentHistoryPanel } from "../Panels/AgentHistoryPanel/AgentHistoryPanel";
 import { CompanionPanel } from "../Panels/CompanionPanel/CompanionPanel";
-import { ChatStatsPanel } from "../Panels/ChatStatsPanel/ChatStatsPanel";
 import { ExplorerPanel } from "../Panels/ExplorerPanel/ExplorerPanel";
 import { MultiRootExplorerPanel } from "../Panels/MultiRootExplorerPanel/MultiRootExplorerPanel";
 import { ProjectsFilesPanel, resolveProjectsExplorerTarget } from "../Panels/ProjectsFilesPanel/ProjectsFilesPanel";
@@ -24,6 +23,8 @@ import { UsagePanel } from "../Panels/UsagePanel/UsagePanel"
 
 type Props = {
   id: string;
+  tabId: string;
+  sidekickView?: SidekickView;
   tool: EditorToolId;
   project: string | null;
   projectName: string;
@@ -49,7 +50,7 @@ function NeedsProject({ id, label }: { id: string; label: string }) {
 }
 
 /** A second copy of a sidebar tool. The rail icon and the side panel stay as they were. */
-export function ViewTab({ id, tool, project, projectName, workspace, ui, onReveal, explorerReveal, searchSeed, active, onOpenTerminal, onAddProject }: Props) {
+export function ViewTab({ id, tabId, sidekickView, tool, project, projectName, workspace, ui, onReveal, explorerReveal, searchSeed, active, onOpenTerminal, onAddProject }: Props) {
   const projects = useProjects((state) => state.projects);
   const groups = useProjects((state) => state.groups);
   const group = useProjects((state) => groups.find((item) => item.id === state.activeId) ?? null);
@@ -125,14 +126,11 @@ export function ViewTab({ id, tool, project, projectName, workspace, ui, onRevea
     case "history":
       body = <AgentHistoryPanel project={root} active={active} />;
       break;
-    case "commands":
-      body = <CommandsPanel visible={active} instance={id} />;
-      break;
     case "sidekick":
-      body = active && <SidekickPanel project={root} scope={id} />;
+      body = <SidekickPanel project={root} scope={id} visible={active} tabId={tabId} view={sidekickView} />;
       break;
-    case "chatstats":
-      body = <ChatStatsPanel project={root} visible={active} instance={id} />;
+    case "codeGraph":
+      body = active ? <CodeGraphPanel project={allProjects ? null : root} instance={id} /> : null;
       break;
     case "acpx":
       body = <ACPXTestPanel project={root} visible={active} instance={id} />;
@@ -153,3 +151,4 @@ export function ViewTab({ id, tool, project, projectName, workspace, ui, onRevea
   );
 }
 
+import { CodeGraphPanel } from "../Panels/CodeGraphPanel/CodeGraphPanel";

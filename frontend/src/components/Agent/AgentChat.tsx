@@ -688,7 +688,7 @@ const ChatBody = memo(function ChatBody({
     const edited = new Set(Object.keys(session.changed).map((p) => normalizePath(p).toLowerCase()));
     return diagnostics.filter((d) => d.severity === "error" && edited.has(normalizePath(d.path).toLowerCase())).length;
   }, [changedCount, session?.changed, diagnostics]);
-  const sessionIdentity = session ? `${session.agent}:${session.name}` : "";
+  const sessionIdentity = session ? JSON.stringify([project, session.key, session.recordId]) : "";
   const [filesOpen, setFilesOpen] = useState(false);
   const [filesOpenFor, setFilesOpenFor] = useState(sessionIdentity);
   if (filesOpenFor !== sessionIdentity) {
@@ -697,8 +697,16 @@ const ChatBody = memo(function ChatBody({
   }
   const fileDiffs = useMemo(() => filesOpen && session ? latestFileDiffs(project, session.items) : null, [filesOpen, project, session?.items]);
   // Streamed output renders at low priority so keystrokes in the composer are never queued behind the transcript.
-  const deferredSession = useDeferredValue(session);
-  const transcriptSession = deferredSession?.key === session?.key ? deferredSession : session;
+  const current = useMemo(() => ({ session, sessionIdentity }), [session, sessionIdentity]);
+  const deferred = useDeferredValue(current);
+  const deferredSession = deferred.sessionIdentity === sessionIdentity ? deferred.session : undefined;
+  const tail = session?.items.at(-1);
+  const previousTail = deferredSession?.items.at(-1);
+  // A new row (including the first assistant fragment) is immediately visible.
+  // Further deltas for the same row can yield to typing.
+  const transcriptSession = session?.running && deferredSession?.running?.turnId === session.running.turnId &&
+    (tail?.kind === "message" || tail?.kind === "thought") &&
+    previousTail?.kind === tail.kind && previousTail.id === tail.id ? deferredSession : session;
   const pendingPermissions = useAgents((state) => state.pendingPermissions);
   const [answeringPermission, setAnsweringPermission] = useState(false);
   const activeSession = useAgents((state) => state.active);
@@ -760,7 +768,7 @@ const ChatBody = memo(function ChatBody({
       {transcriptSession?.running?.workMode==="swarm" && <SwarmRunCard project={project} id={sid("agent-swarm-live")} turn={transcriptSession.running.turnId} compact />}
       {transcriptSession ? (
         <AgentTranscript
-          key={transcriptSession.key}
+          key={sessionIdentity}
           scope={scope}
           session={transcriptSession}
           project={project}

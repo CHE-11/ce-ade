@@ -2,6 +2,7 @@ import { SwarmRunCard } from "./SwarmRunCard";
 import { CheapRunCard } from "./CheapRunCard";
 import { buildLayout, layoutBlock, rowOffset, visibleRange, type TranscriptLayout } from "../../lib/transcript-layout";
 import { profiling, sample } from "../../lib/performance/profiler";
+import { markTurn } from "../../lib/performance/agent-timing";
 import { ArrowDown, Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Film, Loader2, MessageCircle, RotateCcw, ShieldAlert, TriangleAlert } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction, type ReactNode } from "react";
 import {
@@ -25,7 +26,7 @@ import { planBuildAction } from "../../lib/agent-work-modes";
 import { savedPlans, TURN_LABELS, useAgents, type SessionState, type TranscriptItem } from "../../lib/stores/agents";
 import { useWorkspace } from "../../lib/stores/workspace";
 import { projectKey } from "../../lib/paths";
-import { useCommandClock } from "../Panels/CommandsPanel/CommandsPanel";
+import { useCommandClock } from "../../lib/useCommandClock";
 import { useEditor } from "../../lib/stores/editor";
 import { Button } from "../Button";
 import { AgentMarkdown } from "./AgentMarkdown";
@@ -191,7 +192,14 @@ const views = new Map<string, ViewState>();
 export const AgentTranscript = memo(function AgentTranscript({ session, project, onRetry, onOpenDiff, scope = "", visible = true }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const viewKey = JSON.stringify([project, scope, session.key]);
+  const anchor = useRef<{ key: string; y: number; items: TranscriptItem[] } | null>(null);
+  const [showLoading, setShowLoading] = useState(false);
+  useEffect(() => {
+    if (!visible || !session.readingHistory) { setShowLoading(false); return; }
+    const timer = window.setTimeout(() => setShowLoading(true), 150);
+    return () => window.clearTimeout(timer);
+  }, [session.readingHistory, visible, session.key]);
+  const viewKey = JSON.stringify([project, scope, session.key, session.recordId]);
   const [saved] = useState(() => views.get(viewKey));
   const stickRef = useRef(saved?.stick ?? true);
   const [awayFromBottom, setAwayFromBottom] = useState(false);
@@ -239,6 +247,11 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
   }, [session.key, visible]);
 
   const items = session.items;
+  useLayoutEffect(() => {
+    if (!profiling || !visible) return;
+    const last = items.at(-1);
+    if (last?.kind === "message" && last.turnId && last.text) markTurn(last.turnId, "messageCommit");
+  }, [items, visible]);
   const previous = useRef<ReturnType<typeof indexTranscript> | undefined>(undefined);
   const index = useMemo(() => {
     const start = profiling ? performance.now() : 0;
@@ -252,6 +265,20 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
     previous.current = index;
   }, [index, search]);
   const rows = index.rows;
+  const loadEarlier = () => {
+    if (!session.older || session.readingOlder || session.running || session.rewind || session.queue.length) return;
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const top = scroller.getBoundingClientRect().top;
+    const node = Array.from(scroller.querySelectorAll<HTMLElement>("[data-transcript-row]"))
+      .find(element => element.getBoundingClientRect().bottom > top);
+    const row = rows[Number(node?.dataset.transcriptRow)];
+    if (row && node) {
+      anchor.current = { key: row.key, y: node.getBoundingClientRect().top - top, items };
+      stickRef.current = false;
+    }
+    void useAgents.getState().loadOlder(session.agent, session.name);
+  };
   const virtual = rows.length > TRANSCRIPT_VIRTUAL_THRESHOLD;
   const dirty = useRef(new Set<number>());
   const cachedLayout = useRef<{ layout: TranscriptLayout; runs: typeof expandedRuns; rows: TranscriptGroup[] } | undefined>(undefined);
@@ -529,7 +556,10 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
 
   // Start at the tail when following output. Mounting the first page and then
   // jumping to the last page would parse two sets of Markdown before paint.
-  const offset = virtual && stickRef.current
+  const pending = anchor.current;
+  const anchoredRow = pending && pending.items !== items && items.length > pending.items.length &&
+    items.at(-1) === pending.items.at(-1) ? rows.findIndex(row => row.key === pending.key) : -1;
+  const offset = anchoredRow >= 0 ? rowOffset(layout, anchoredRow) : virtual && stickRef.current
     ? Math.max(0, rowOffset(layout, rows.length) - viewport)
     : scrollTop;
   const overscan = stickRef.current ? 2 : undefined;
@@ -587,17 +617,26 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
         changed = true;
       }
     });
-    if (becameVisible) {
+    const anchoredNode = anchoredRow >= 0 ? scroller.querySelector<HTMLElement>(`[data-transcript-row="${anchoredRow}"]`) : null;
+    if (anchoredNode && pending) {
+      scroller.scrollTop += anchoredNode.getBoundingClientRect().top - scroller.getBoundingClientRect().top - pending.y;
+      if (!changed) anchor.current = null;
+      setAwayFromBottom(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 140);
+    } else if (becameVisible) {
       scroller.scrollTop = stickRef.current ? scroller.scrollHeight : savedScrollTopRef.current;
     } else {
       if (aboveDelta && !stickRef.current) scroller.scrollTop += aboveDelta;
       if (stickRef.current) scroller.scrollTop = scroller.scrollHeight;
     }
     savedScrollTopRef.current = scroller.scrollTop;
-    if (virtual) setScrollTop(scroller.scrollTop);
+    if (virtual || anchoredNode) setScrollTop(scroller.scrollTop);
     if (scroller.clientHeight > 0) setViewport(scroller.clientHeight);
     if (changed) setHeightTick((tick) => tick + 1);
-  }, [visible, session.items, runningTurn, heightTick, expandedRuns, expandedLogs, virtual, rows, gap, session.key, windowRange.start, windowRange.end]);
+  }, [visible, session.items, runningTurn, heightTick, expandedRuns, expandedLogs, virtual, rows, gap, session.key, windowRange.start, windowRange.end, anchoredRow, pending]);
+
+  useLayoutEffect(() => {
+    if (!session.readingOlder && anchoredRow < 0) anchor.current = null;
+  }, [session.readingOlder, anchoredRow, session.key]);
 
   const runningLabel = useMemo(() => {
     if (!session.running) return "";
@@ -612,8 +651,16 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
       if (item.kind === "thought") return `${session.agent} is thinking…`;
       if (item.kind === "message") return `${session.agent} is writing…`;
     }
+    if (session.running.stage && now - session.running.startedAt >= 500) {
+      switch (session.running.stage) {
+        case "preparing": return "Preparing message…";
+        case "starting": return `Starting ${session.agent}…`;
+        case "integration": return "Waiting for the project server…";
+        case "launched": return `Waiting for ${session.agent}…`;
+      }
+    }
     return `${session.agent} is working…`;
-  }, [items, session.agent, session.running]);
+  }, [items, session.agent, session.running, now]);
 
   const jumpToBottom = () => {
     const scroller = scrollRef.current;
@@ -640,10 +687,21 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
           setAwayFromBottom(distance > 140);
           setScrollTop(target.scrollTop);
           setViewport(target.clientHeight);
+          if (target.scrollTop < 64 && distance > 140 && !session.olderError && !anchor.current) loadEarlier();
         }}
         className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
       >
-        {items.length === 0 && !session.running ? (
+        {session.older && !session.running ? (
+          <div className="mb-2 text-center text-xs text-zinc-400">
+            <button id={sid("agent-history-earlier")} type="button" className="rounded px-2 py-1 hover:bg-zinc-800 hover:text-zinc-200 focus-visible:outline-2 disabled:opacity-60"
+              disabled={Boolean(session.readingOlder || session.rewind || session.queue.length)} onClick={loadEarlier}>
+              {session.readingOlder ? "Loading earlier messages…" : session.olderError ? "Retry earlier messages" : "Load earlier messages"}
+            </button>
+            {session.olderError && <p role="alert">{session.olderError}</p>}
+          </div>
+        ) : null}
+        {items.length === 0 && session.readingHistory && showLoading && <p role="status" className="text-xs text-zinc-400">Opening chat…</p>}
+        {items.length === 0 && !session.running && !session.readingHistory && !session.older ? (
           <div id={sid("agent-transcript-empty")} className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
             <div className="flex flex-col items-center gap-1.5">
               <p id={sid("agent-transcript-empty-title")} className="text-sm font-medium text-zinc-200">
@@ -677,7 +735,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
           {renderedItems}
           {session.running ? (
             <div id={sid("agent-working")} className="flex items-center gap-2 text-xs text-violet-300">
-              <Loader2 id={sid("agent-working-icon")} size={12} className="animate-spin" />
+              <Loader2 id={sid("agent-working-icon")} size={12} className="animate-spin motion-reduce:animate-none" />
               <span id={sid("agent-working-label")}>{runningLabel}</span>
               <span className="text-[11px] text-zinc-500 tabular-nums">
                 {formatDuration(Math.max(0, now - session.running.startedAt))}

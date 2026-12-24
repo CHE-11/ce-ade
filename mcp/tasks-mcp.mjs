@@ -138,6 +138,7 @@ async function call(path, body) {
     headers: {
       "x-ce-ade-session": process.env.CE_ADE_TASK_SESSION ?? "",
       authorization: `Bearer ${file.token}`,
+      "x-ce-ade-mcp-pid": String(process.pid),
       "content-type": "application/json",
     },
     body: body ? JSON.stringify({ ...body, project }) : undefined,

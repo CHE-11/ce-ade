@@ -78,6 +78,7 @@ import { useCommands } from "./commands";
 import { reuseStreamSummary } from "../agent/session-summary";
 import { streamScheduler } from "../agent/stream-scheduler";
 import { profiling, sample } from "../performance/profiler";
+import { beginTurnTrace, markTurn } from "../performance/agent-timing";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useSyncExternalStore } from "react";
 import { resourceSubscriptions } from "../runtime/resource-subscriptions";
@@ -97,7 +98,8 @@ import type {
   TurnResult,
   TurnStatus,
 } from "../../../../types/agents";
-import type { ThinkingMode } from "../../../../types/git";
+import type { AgentHistoryCursor, AgentHistoryPage, ThinkingMode } from "../../../../types/git";
+import { inactiveHistories, retainTail, type HistoryBoundary } from "../performance/history-retention";
 import { releasePreview, type AgentMedia } from "../agent-media";
 import { formatAgentContext, simpleAttachmentContext, type AgentContext } from "../agent-context";
 import { rulePaths, transcriptPrompt, withAttachments } from "../transcript-prompt";
@@ -105,6 +107,7 @@ import { appendAttachments, sameContext, type ComposerTransfer } from "../compos
 import {
   agentRuntimeStatus,
   agentSessionHistory,
+  agentHistoryPage,
   agentSessions,
   agentPathBlocked,
   cancelAgentTurn,
@@ -158,6 +161,7 @@ import { currentAgentPermissions, useSettings } from "./settings";
 import { workspaceProjects } from "./projects";
 
 export type ToolItem = {
+  deferred?: AgentHistoryCursor & { recordId: string };
   metadata?: Record<string, unknown>;
   kind: "tool";
   id: string;
@@ -213,7 +217,7 @@ function queueOptions(chat: Pick<SessionState, "agent" | "model" | "thinking" | 
   };
 }
 
-type Queued = QueueOptions & { modeCommand?: WorkModeId; swarm?: SwarmOptions; validationFiles?: string[]; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; policyOverride: string | null; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } };
+type Queued = QueueOptions & { fromComposer?: boolean; modeCommand?: WorkModeId; swarm?: SwarmOptions; validationFiles?: string[]; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; policyOverride: string | null; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } };
 
 let flushAgentEvents: ((turnId: string) => void) | undefined;
 
@@ -228,9 +232,14 @@ export type SessionState = {
   recordId: string | null;
   synced?: import("../../../../types/git").PortableTranscript;
   items: TranscriptItem[];
-  running: { turnId: string; startedAt: number; prompt: string; context: AgentContext[]; cancelling: boolean; awaitingSummary?: boolean; workMode: WorkModeId; buildPlan?: boolean } | null;
+  running: { stage?: "preparing" | "starting" | "integration" | "launched"; turnId: string; startedAt: number; prompt: string; context: AgentContext[]; cancelling: boolean; awaitingSummary?: boolean; workMode: WorkModeId; buildPlan?: boolean } | null;
   queue: Queued[];
   historyLoaded: boolean;
+  older?: AgentHistoryCursor | null;
+  pageBoundary?: HistoryBoundary;
+  readingOlder?: boolean;
+  olderError?: string;
+  readingHistory?: boolean;
   error: string | null;
   rewind?: { notice: string | null };
   mode: string | null;
@@ -283,6 +292,7 @@ type AgentStore = {
   projectSessions: (project: string) => Record<string, SessionState> | undefined;
   remotePrompt: (project: string, agent: string, name: string, recordId: string, text: string, items: TranscriptItem[], plan?: ChatPlan, build?: boolean) => boolean;
   prepareSession: (agent: string, name: string) => Promise<void>;
+  loadOlder: (agent: string, name: string) => Promise<void>;
   /** Allocates a chat immediately. The acpx session is created in the background. */
   createSession: (agent: string, name?: string, detached?: boolean, simple?: boolean) => string | null;
   pasteAttachments: (key: string, draft: ComposerTransfer) => void;
@@ -298,9 +308,9 @@ type AgentStore = {
    */
   rewindChat: (itemId: string, mode: "edit" | "keep", target?: { agent: string; session: string }) => Promise<void>;
   /** A message moved into the composer by `rewindChat`. */
-  composerDraft: { key: string; text: string; nonce: number } | null;
+  composerDraft: { key: string; text: string; nonce: number; recover?: boolean } | null;
   clearRewind: (key: string) => void;
-  send: (text: string, options?: { cheap?: CheapLimits; resumeSwarm?: string; repairs?: SwarmOptions['repairs']; validationFiles?: string[]; policyOverride?: string | null; context?: AgentContext[]; media?: AgentAttachment[]; agent?: string; session?: string; workMode?: WorkModeId; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } }) => void;
+  send: (text: string, options?: { fromComposer?: boolean; cheap?: CheapLimits; resumeSwarm?: string; repairs?: SwarmOptions['repairs']; validationFiles?: string[]; policyOverride?: string | null; context?: AgentContext[]; media?: AgentAttachment[]; agent?: string; session?: string; workMode?: WorkModeId; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } }) => void;
   usePlan: (key: string, id: string, build: boolean) => void;
   editPlan: (key: string, markdown: string | null) => void;
   setWorkMode: (mode: WorkModeId, target?: { agent: string; session: string }) => void;
@@ -585,6 +595,7 @@ export function historyItems(raw: unknown): TranscriptItem[] {
       const output = typeof record.output === "string" ? record.output : "";
       items.push({
         kind: "tool",
+        deferred: record.deferred as ToolItem["deferred"],
         id,
         turnId: "history",
         title: typeof record.title === "string" && record.title ? record.title : "Tool call",
@@ -691,6 +702,24 @@ const agentStore = () => create<AgentStore>((set, get) => {
   // No agent owns the session during preparation or final transcript recovery.
   const localStops = new Map<string, () => void>();
   const restoredHistory = new Set<string>();
+  const lastViewed = new Map<string, number>();
+  function releaseInactiveHistories(requested?: string) {
+    const { active, states } = get();
+    const keep = new Set([sessionKey(active.agent, active.name)]);
+    if (requested) keep.add(requested);
+    for (const tab of Object.values(useEditor.getState().tabs)) {
+      if (tab.kind === "agent" || tab.kind === "plan") keep.add(sessionKey(tab.agent, tab.session));
+    }
+    const expired = inactiveHistories(states, keep, lastViewed);
+    if (!expired.length) return;
+    const next = { ...states };
+    for (const key of expired) {
+      next[key] = { ...next[key], items: [], historyLoaded: false, older: null, pageBoundary: undefined, olderError: undefined };
+      restoredHistory.delete(key);
+      lastViewed.delete(key);
+    }
+    set({ states: next });
+  }
   let projectGeneration = 0;
   const patchSession = (key: string, patch: (state: SessionState) => Partial<SessionState>) => {
     const current = get().states[key];
@@ -746,7 +775,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
 
   const readHistory = async (project: string, agent: string, name: string, key: string, generation: number, recordId: SessionState["recordId"]) => {
     const restoredCount = restoredHistory.has(key) ? get().states[key].items.length : 0;
-    patchSession(key, () => ({ historyLoaded: true }));
+    patchSession(key, () => ({ historyLoaded: true, readingHistory: true, older: null, pageBoundary: undefined, readingOlder: false, olderError: undefined }));
     try {
       // A tab can be restored before its first local reply has created a record.
       if (!recordId && /^synced-[a-f0-9]{64}$/.test(name)) {
@@ -762,8 +791,10 @@ const agentStore = () => create<AgentStore>((set, get) => {
           return;
         }
       }
+      const paged = recordId && useSettings.getState().agents.cacheChatPages;
       const [raw, active, cheap] = await Promise.all([
-        agentSessionHistory(project, agent, name, 40, recordId),
+        paged && recordId ? agentHistoryPage(project, agent, name, recordId)
+          : agentSessionHistory(project, agent, name, 40, recordId),
         activeSwarm(project, agent, name).catch(() => null),
         activeCheap(project, agent, name).catch(() => null),
       ]);
@@ -771,7 +802,11 @@ const agentStore = () => create<AgentStore>((set, get) => {
       if (get().states[key]?.recordId !== recordId) return;
       restoredHistory.delete(key);
       const history = historyItems(raw);
-      if (history.length > 0) patchSession(key, (state) => ({ items: [...history, ...state.items.slice(restoredCount)] }));
+      const page = paged ? raw as AgentHistoryPage : undefined;
+      if (profiling && page) sample(page.cacheHit ? "agent.history.hit" : "agent.history.miss", performance.now(), 0);
+      if (history.length > 0 || page?.older) patchSession(key, (state) => ({
+        older: page?.older, items: [...history, ...state.items.slice(restoredCount)],
+      }));
       if (cheap && !get().states[key]?.running && !turnOwners.has(cheap.progress.turnId)) {
         const { turnId, startedAt } = cheap.progress;
         turnOwners.set(turnId, { project, agent, session: name, title: null });
@@ -845,6 +880,11 @@ const agentStore = () => create<AgentStore>((set, get) => {
     } catch (caught) {
       if (get().project === project && generation === projectGeneration && (recordId || name.startsWith("synced-")) && get().states[key]?.recordId === recordId) {
         patchSession(key, () => ({ historyLoaded: false, error: messageOf(caught) }));
+      }
+    } finally {
+      if (get().project === project && generation === projectGeneration && get().states[key]?.recordId === recordId) {
+        patchSession(key, () => ({ readingHistory: false }));
+        releaseInactiveHistories(key);
       }
     }
   };
@@ -985,6 +1025,10 @@ const agentStore = () => create<AgentStore>((set, get) => {
       }
     }
     const [next, ...rest] = state.queue;
+    if (profiling) {
+      beginTurnTrace(next.turnId);
+      markTurn(next.turnId, "dequeued");
+    }
     const settings = useSettings.getState().agents;
     const startedAt = Date.now();
     if (!next.handoff && !remoteProject) {
@@ -994,8 +1038,8 @@ const agentStore = () => create<AgentStore>((set, get) => {
     patchOwnedSession(project, key, (current) => ({
       queue: rest,
       error: null,
-      running: { turnId: next.turnId, startedAt, prompt: next.text, context: next.context, cancelling: false, workMode: next.workMode, buildPlan: next.buildPlan },
-      items: [...current.items, { kind: "user" as const, cheapId: next.workMode === "cheap" ? next.turnId : undefined, planId: next.buildPlan ? current.plan?.turnId : undefined, id: newId("user"), turnId: next.turnId, text: next.text, context: next.context, media: next.media, at: startedAt }].slice(-ITEM_LIMIT),
+      running: { stage: "preparing", turnId: next.turnId, startedAt, prompt: next.text, context: next.context, cancelling: false, workMode: next.workMode, buildPlan: next.buildPlan },
+      ...retainTail(current, [...current.items, { kind: "user" as const, cheapId: next.workMode === "cheap" ? next.turnId : undefined, planId: next.buildPlan ? current.plan?.turnId : undefined, id: newId("user"), turnId: next.turnId, text: next.text, context: next.context, media: next.media, at: startedAt }], ITEM_LIMIT),
     }));
     remember(project, agentName, sessionName, { kind: "running", label: "Running", detail: null }, true);
     const resolved = queueOptions({ ...next, agent: agentName });
@@ -1022,6 +1066,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
     const stopLocal = () => finish(project, agentName, sessionName, key, {
       turnId: next.turnId, status: "cancelled", code: null, stopReason: null, recordId: null, message: null, stderr: "", argv: [],
     }, next, startedAt);
+    let dispatched = false;
     localStops.set(next.turnId, () => {
       void cancelAgentTurn(project, agentName, sessionName, next.turnId, false, true).catch(() => undefined);
       stopLocal();
@@ -1030,6 +1075,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const modeForTurn = workModeOf(next.workMode);
       const additionalProjects = chatProjects(scopeKey(project, agentName, sessionName));
       const permissions = await currentAgentPermissions();
+      if (profiling) markTurn(next.turnId, "permissions");
       if (!active()) return;
       const permissionMode = modeForTurn.permission ?? permissions.permissionMode;
       const kept: AgentContext[] = [];
@@ -1114,9 +1160,15 @@ const agentStore = () => create<AgentStore>((set, get) => {
         }
         const invoked = new Set(slash.skills.map((skill) => skill.id));
         const standing = skillsForPrompt().filter((skill) => !invoked.has(skill.id));
-        const recall = active() ? await pluginMemory(project, agentName, "recall", next.text, next.turnId) : "";
         const sessionStart = !state.items.some(item => item.kind === "user");
-        const skills = [recall, active() && await pluginContext(project, agentName, next.buildPlan ? "" : next.text, sessionStart), skillsCatalogPrompt(standing), await invokedSkillsPrompt(project, slash.skills)].filter(Boolean).join("\n\n");
+        if (!active()) return;
+        const [recall, plugin, invokedText] = await Promise.all([
+          pluginMemory(project, agentName, "recall", next.text, next.turnId),
+          pluginContext(project, agentName, next.buildPlan ? "" : next.text, sessionStart),
+          invokedSkillsPrompt(project, slash.skills),
+        ]);
+        if (!active()) return;
+        const skills = [recall, plugin, skillsCatalogPrompt(standing), invokedText].filter(Boolean).join("\n\n");
         const directive = next.handoff
           ? modeForTurn.directive
           : planDirective(modeForTurn.directive, modeForTurn.id, state.plan?.markdown, next.buildPlan);
@@ -1127,7 +1179,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         if (buildPlan) body += `\n<!-- ce-ade-build:${buildPlan.turnId} -->`;
         if (modeForTurn.id === "swarm") body += `\n<!-- ce-ade-swarm:${next.turnId} -->`;
         if (modeForTurn.id === "cheap") body += `\n<!-- ce-ade-cheap:${next.turnId} -->`;
-        const compressed = active() && modeForTurn.id !== "cheap" ? await compressAttachments(project, agentName, context, next.turnId) : undefined;
+        const compressed = context && active() && modeForTurn.id !== "cheap" ? await compressAttachments(project, agentName, context, next.turnId) : undefined;
         if (!active()) return;
         const content = withAttachments(body, compressed || context, kept);
         prompt = composePrompt(syncedPrompt(state.synced, content), [], instruction, skills);
@@ -1135,12 +1187,14 @@ const agentStore = () => create<AgentStore>((set, get) => {
       }
       useChatStats.getState().noteInputs(next.turnId, kept, keptMedia, skillNames);
       const creating = pendingSession.get(activityKey(project, agentName, sessionName));
+      if (profiling) markTurn(next.turnId, "prepared");
       if (creating) await creating;
       if (!active()) return;
       const owner = sessionsFor(project)?.[key];
       if (owner?.running?.turnId !== next.turnId || owner.running.cancelling) return;
       localStops.delete(next.turnId);
       patchOwnedSession(project, key, current => ({
+        running: current.running && { ...current.running, stage: "starting" },
         items: current.items.map(item => item.kind === "user" && item.turnId === next.turnId
           ? { ...item, skills: skillNames } : item),
       }));
@@ -1164,6 +1218,8 @@ const agentStore = () => create<AgentStore>((set, get) => {
       if (additionalProjects.length && modeForTurn.id === "swarm") {
         throw new Error("Switch from Swarm to Agent to work across projects.");
       }
+      if (profiling) markTurn(next.turnId, "dispatch");
+      dispatched = true;
       let result = await dispatch({
         additionalProjects,
         turnId: next.turnId,
@@ -1192,6 +1248,16 @@ const agentStore = () => create<AgentStore>((set, get) => {
       finish(project, agentName, sessionName, key, result, { ...next, workMode: modeForTurn.id, context: kept, media: keptMedia }, startedAt);
     })().catch((caught) => {
       if (sessionsFor(project)?.[key]?.running?.turnId !== next.turnId) return;
+      // Only restore a local preparation failure. Once submitted, a transport
+      // error cannot prove the request was never accepted.
+      if (!dispatched && next.fromComposer && get().project === project && !get().states[key]?.queue.length &&
+          !readState<string>(composerDraftKey(project, agentName, sessionName), "") &&
+          !attachmentsFor(key).context.length && !attachmentsFor(key).media.length) {
+        patchAttachments(key, { context: next.context, media: next.media.map(file => ({
+          ...file, id: newId("media"), previewUrl: null,
+        })) });
+        set({ composerDraft: { key, text: next.text, nonce: ++draftNonce, recover: true } });
+      }
       finish(project, agentName, sessionName, key, {
         turnId: next.turnId, status: "error", code: null, stopReason: null, recordId: null, message: messageOf(caught), stderr: "", argv: [],
       }, next, startedAt);
@@ -1364,10 +1430,10 @@ const agentStore = () => create<AgentStore>((set, get) => {
           running: bgSession.running?.turnId === result.turnId ? null : bgSession.running,
           synced: result.status === "done" ? undefined : bgSession.synced,
           recordId: result.recordId ?? bgSession.recordId,
-          items: [
+          ...retainTail(bgSession, [
             ...settleTools(bgSession.items, result.turnId),
             { kind: "result" as const, id: newId("result"), turnId: result.turnId, result, prompt: turn.text, context: turn.context, media: turn.media, durationMs: Date.now() - startedAt },
-          ].slice(-ITEM_LIMIT),
+          ], ITEM_LIMIT),
           ...(result.status !== "done" && result.status !== "cancelled" ? { error: result.message ?? `The agent stopped (${result.status}).` } : {}),
         };
         expireBackgroundHistory(projectKey(project), key, result.turnId);
@@ -1381,10 +1447,10 @@ const agentStore = () => create<AgentStore>((set, get) => {
       running: state.running?.turnId === result.turnId ? null : state.running,
       synced: result.status === "done" ? undefined : state.synced,
       recordId: result.recordId ?? state.recordId,
-      items: [
+      ...retainTail(state, [
         ...settleTools(state.items, result.turnId),
         { kind: "result" as const, id: newId("result"), turnId: result.turnId, result, prompt: turn.text, context: turn.context, media: turn.media, durationMs: Date.now() - startedAt },
-      ].slice(-ITEM_LIMIT),
+      ], ITEM_LIMIT),
     }));
     if (result.status !== "done" && result.status !== "cancelled") {
       patchSession(key, () => ({ error: result.message ?? `The agent stopped (${result.status}).` }));
@@ -1642,13 +1708,14 @@ const agentStore = () => create<AgentStore>((set, get) => {
         const states = Object.fromEntries(Object.entries(previous.states)
           .filter(([, state]) => !state.running && state.queue.length === 0 && state.historyLoaded && state.items.length <= 200)
           .slice(-4)
-          .map(([key, state]) => [key, { ...state, historyLoaded: false }]));
+          .map(([key, state]) => [key, { ...state, historyLoaded: false, readingOlder: false, readingHistory: false }]));
         projectSnapshots.delete(prevKey);
         projectSnapshots.set(prevKey, { at: Date.now(), states, sessions: previous.sessions, agent: previous.active.agent });
         while (projectSnapshots.size > 2) projectSnapshots.delete(projectSnapshots.keys().next().value!);
       }
       projectGeneration += 1;
       restoredHistory.clear();
+      lastViewed.clear();
       useChatStats.getState().hydrate(project);
       if (!project) {
         releaseAttachments(get().attachments);
@@ -1733,16 +1800,20 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const project = current.project;
       const previousAgent = current.active.agent;
       const sKey = sessionKey(agent, name);
+      lastViewed.set(sKey, performance.now());
       const aKey = project ? activityKey(project, agent, name) : "";
       const record = aKey ? current.activity[aKey] : undefined;
       const needsSeen = Boolean(record && !record.seen && record.activity.kind === "done");
       const hasSession = Boolean(current.states[sKey]);
       if (recordId) {
         ensureState(agent, name);
-        patchSession(sKey, (state) => ({
-          recordId,
-          historyLoaded: state.historyLoaded && (state.recordId === recordId || state.items.length > 0 || Boolean(state.running)),
-        }));
+        patchSession(sKey, (state) => {
+          if (state.running || state.queue.length || state.rewind) return {};
+          if (state.recordId && state.recordId !== recordId) {
+            return { recordId, historyLoaded: false, readingHistory: false, readingOlder: false, older: null, pageBoundary: undefined, items: [] };
+          }
+          return { recordId, historyLoaded: state.historyLoaded && (state.recordId === recordId || state.items.length > 0) };
+        });
       }
       if (current.active.agent === agent && current.active.name === name && hasSession && !needsSeen) {
         void loadHistory(agent, name);
@@ -1763,6 +1834,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       if (project) writeState(`agent:${project}`, { agent, name });
       if (agent !== previousAgent) void get().refreshSessions();
       void loadHistory(agent, name);
+      releaseInactiveHistories();
 
     },
     projectSessions: sessionsFor,
@@ -1796,6 +1868,29 @@ const agentStore = () => create<AgentStore>((set, get) => {
       return sessionsFor(project)?.[key]?.running?.turnId === turn.turnId;
     },
     prepareSession: loadHistory,
+    loadOlder: async (agent, name) => {
+      const { project, states } = get();
+      const key = sessionKey(agent, name);
+      const state = states[key];
+      if (!project || !state?.older || !state.recordId || state.readingOlder || state.readingHistory ||
+          state.rewind || state.running || state.queue.length) return;
+      const { older, recordId } = state;
+      const generation = projectGeneration;
+      const owns = () => generation === projectGeneration && project === get().project &&
+        get().states[key]?.recordId === recordId && get().states[key]?.older === older;
+      patchSession(key, () => ({ readingOlder: true, olderError: undefined }));
+      try {
+        const page = await agentHistoryPage(project, agent, name, recordId, older);
+        if (!owns()) return;
+        const rows = historyItems(page);
+        patchSession(key, current => current.running || current.rewind || current.items !== state.items
+          ? { readingOlder: false }
+          : { readingOlder: false, older: page.older, items: [...rows, ...current.items],
+              pageBoundary: current.pageBoundary ?? (current.items.length ? { first: current.items[0], cursor: older } : undefined) });
+      } catch (error) {
+        if (owns()) patchSession(key, () => ({ readingOlder: false, olderError: messageOf(error) }));
+      }
+    },
     createSession: (agent, name, detached, simple) => {
       const project = get().project;
       if (!project) return null;
@@ -1966,7 +2061,8 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const modeCommand = options.cheap || options.buildPlan || options.isAutoFix || (options.workMode ?? chat.workMode) === "simple" ? undefined : slashEffects(trimmed, skillsCatalog()).mode ?? undefined;
       const workMode = options.cheap ? "cheap" : modeCommand ?? options.workMode ?? chat.workMode;
       const turnId = newId("turn");
-      patchSession(key, (state) => ({ queue: [...state.queue, { turnId, ...queueOptions(chat, options.cheap), modeCommand, validationFiles: options.validationFiles, swarm: { ...preferences(JSON.stringify([project, agent, name])), resumeFrom: options.resumeSwarm, repairs: options.repairs }, text: trimmed, context, media, policyOverride: options.policyOverride ?? null, workMode, buildPlan: options.buildPlan, validationAttempt: options.validationAttempt, isAutoFix: options.isAutoFix, handoff: options.handoff }] }));
+      if (profiling) beginTurnTrace(turnId);
+      patchSession(key, (state) => ({ queue: [...state.queue, { turnId, fromComposer: options.fromComposer, ...queueOptions(chat, options.cheap), modeCommand, validationFiles: options.validationFiles, swarm: { ...preferences(JSON.stringify([project, agent, name])), resumeFrom: options.resumeSwarm, repairs: options.repairs }, text: trimmed, context, media, policyOverride: options.policyOverride ?? null, workMode, buildPlan: options.buildPlan, validationAttempt: options.validationAttempt, isAutoFix: options.isAutoFix, handoff: options.handoff }] }));
       const patch: Partial<ComposerAttachments> = {};
       if (!options.context) patch.context = [];
       if (!options.media) {
@@ -2241,7 +2337,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
     },
     applyPermissionRequest: (request) => {
       const owner = request.turnId ? turnOwners.get(request.turnId) : null;
-      if (request.source !== "task" && !owner) return;
+      if (request.source !== "task" && (!owner || (request.agent && request.agent !== owner.agent))) return;
       if (get().pendingPermissions[request.requestId]) return;
       const agent = request.agent ?? owner?.agent ?? get().active.agent;
       const session = request.session ?? owner?.session ?? get().active.name;
@@ -2345,6 +2441,14 @@ const agentStore = () => create<AgentStore>((set, get) => {
         const known = target && states[sessionKey(target.agent, target.session)];
         const owner = known?.running?.turnId === event.turnId ? known : target && target.project !== project ? null : turnIdFor(states, event.turnId);
         const updateKind = event.message.params?.update?.sessionUpdate;
+        if (updateKind === "ce_ade_progress") {
+          const stage = (event.message.params?.update as { stage?: unknown }).stage;
+          if (owner?.running && (stage === "integration" || stage === "launched")) {
+            if (states === before) states = { ...before };
+            states[owner.key] = { ...owner, running: { ...owner.running, stage } };
+          }
+          continue;
+        }
         if (!owner) {
           const bgOwner = turnOwners.get(event.turnId);
           if (bgOwner) {
@@ -2355,7 +2459,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
               stats.applyEvent(event);
               const items = applyUpdate(bgSession.items, event.turnId, event, owned, bgOwner);
               if (items !== bgSession.items || items.length > ITEM_LIMIT) {
-                let nextSession: SessionState = { ...bgSession, items: items.length > ITEM_LIMIT ? items.slice(-ITEM_LIMIT) : items };
+                let nextSession: SessionState = { ...bgSession, ...retainTail(bgSession, items, ITEM_LIMIT) };
                 const update = event.message.params?.update;
                 if (update && (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")) {
                   const toolId = (update as { toolCallId: string }).toolCallId;
@@ -2386,7 +2490,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         const items = applyUpdate(owner.items, event.turnId, event, owned, target);
         if (items !== owner.items || items.length > ITEM_LIMIT) {
           if (states === before) states = { ...before };
-          states[owner.key] = { ...owner, items: items.length > ITEM_LIMIT ? items.slice(-ITEM_LIMIT) : items };
+          states[owner.key] = { ...owner, ...retainTail(owner, items, ITEM_LIMIT) };
           if (project && (updateKind === "agent_message_chunk" || updateKind === "plan")) {
             livePlanTurns.set(owner.key, { project, turnId: event.turnId });
           }
@@ -2544,6 +2648,21 @@ export function startAgentEventPump() {
   const unlistenCheap = listen<CheapProgress>("cheap-state", event => updateCheap(event.payload));
   const unlistenEvent = listen<AgentEvent>("agent-event", (event) => {
     if (observeSwarm(event.payload)) return;
+    const { turnId, message } = event.payload;
+    const update = message.params?.update;
+    const kind = update?.sessionUpdate;
+    if (kind === "ce_ade_timing") {
+      for (const field of ["prepareMs", "configurationMs", "mcpMs", "launchMs", "promptBytes"]) {
+        const value = (update as Record<string, unknown>)[field];
+        if (typeof value === "number") markTurn(turnId, field, value);
+      }
+      return;
+    }
+    if (profiling && kind && !kind.startsWith("ce_ade_")) markTurn(turnId, "firstUpdate");
+    if (profiling && (kind === "agent_message_chunk" || kind === "agent_message")) {
+      const content = update?.content as AcpContent | AcpContent[] | undefined;
+      if (Array.isArray(content) ? content.some(textOf) : textOf(content)) markTurn(turnId, "firstText");
+    }
     streams.push(event.payload);
   });
   const unlistenLog = listen<AgentLog>("agent-log", (event) => {

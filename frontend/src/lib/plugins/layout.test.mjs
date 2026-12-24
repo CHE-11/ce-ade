@@ -12,6 +12,7 @@ test("migrated Plugins moves to either rail and survives reload", async () => {
   `;
   const hooks = registerHooks({
     resolve(name, context, next) {
+      if (name === "../sidekick-navigation") return next(name + ".ts", context);
       return name === "../workspace-state" ? {shortCircuit:true,url:"data:text/javascript,"+encodeURIComponent(mock)} : next(name, context);
     },
   });
@@ -22,7 +23,7 @@ test("migrated Plugins moves to either rail and survives reload", async () => {
     assert.equal(sideOf(before, "plugins"), "right");
     assert.ok(![...before.left.order, ...before.right.order].includes("aichat"));
     assert.equal(before.right.active, "skills");
-    assert.deepEqual(before.right.order.slice(before.right.topCount), ["history"]);
+    assert.deepEqual(before.right.order.slice(before.right.topCount), ["history", "acpx"]);
     assert.equal(before.left.open, false);
     assert.equal(before.right.open, false);
     assert.equal(before.left.active, "tasks");
@@ -55,6 +56,16 @@ test("migrated Plugins moves to either rail and survives reload", async () => {
     assert.deepEqual(savedLayout().bottomTools, [...before.bottomTools, "plugins"]);
     assert.equal(savedLayout().bottomTab, "terminal");
     assert.equal(sideOf(savedLayout(), "projects"), "right");
+    for (const sidekickView of ["Commands", "Chat Stats"]) {
+      const layout = useLayout.getState();
+      layout.update({sidekickView});
+      layout.showTool("sidekick");
+      const state = savedLayout();
+      const slot = state[sideOf(state,"sidekick")];
+      assert.equal(slot.open,true);
+      assert.equal(slot.active,"sidekick");
+      assert.equal(state.sidekickView,sidekickView);
+    }
   } finally {
     hooks.deregister();
   }

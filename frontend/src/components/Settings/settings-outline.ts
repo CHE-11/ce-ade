@@ -354,7 +354,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
         keywords: "provider model thinking price composer studio enable reorder cli version auth status default timeout",
         controls: [
           { id: "agent-providers-overview", label: "Providers & Studio", keywords: "enable reorder cli version auth status default" },
-          { id: "agent-runtimes", label: "Agent runtime", keywords: "ACPX CLI install connection" },
+          { id: "agent-runtimes", label: "Agent runtime", keywords: "ACPX Paseo beta CLI install connection" },
           { id: "agent-providers-default-agent-field", label: "Default agent" },
           { id: "agent-providers-default-model-field", label: "Default model", keywords: "default agent model" },
           { id: "agent-providers-default-thinking-field", label: "Default thinking", keywords: "default agent thinking reasoning" },

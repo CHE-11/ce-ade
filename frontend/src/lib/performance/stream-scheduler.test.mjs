@@ -15,6 +15,22 @@ function setup(t) {
   return { streams, frames, timers, batches };
 }
 
+test("first text flushes its own FIFO immediately and subsequent text batches", t => {
+  const {streams, frames, batches} = setup(t);
+  const send = text => streams.push({turnId:"a", message:{params:{update:{
+    sessionUpdate:"agent_message_chunk", content:{text}
+  }}}});
+  streams.push({turnId:"b", message:{}});
+  send("");
+  assert.equal(batches.length, 0);
+  send("first");
+  assert.deepEqual(batches[0].events.map(e => e.turnId), ["a", "a"]);
+  send("second");
+  assert.equal(batches.length, 1);
+  [...frames][0]();
+  assert.deepEqual(batches[1].events.map(e => e.turnId), ["b", "a"]);
+});
+
 test("completion and approval flush only their own turn before the next frame", t => {
   const {streams, frames, timers, batches} = setup(t);
   streams.push({turnId:"a", message:{}});

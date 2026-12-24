@@ -173,7 +173,7 @@ export function agentSettingsFromDraft(draft: AgentSettingsDraft, builtins: read
   const agentOrder = normalizeAgentOrder(draft.agentOrder);
   const allowed = enabledAgents === null ? known : new Set(enabledAgents.filter((name) => known.has(name)));
   const defaultAgent = allowed.has(draft.defaultAgent) ? draft.defaultAgent : [...allowed][0] ?? (known.has(draft.defaultAgent) ? draft.defaultAgent : builtins[0] ?? "codex");
-  return { settings: { defaultAgent, permissionMode: normalizePermissionMode(draft.permissionMode), policyJson, alwaysAsk: normalizeAlwaysAsk(draft.alwaysAsk), timeoutSecs, models, thinking, hiddenModels, modelThinking, modelFast: draft.modelFast, enabledAgents, agentOrder, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts), codeMode: draft.codeMode, computerUse: draft.computerUse !== false, permissionAllow: Array.isArray(draft.permissionAllow) ? draft.permissionAllow.filter((rule) => rule && typeof rule.key === "string" && rule.key.trim()) : [] } };
+  return { settings: { defaultAgent, permissionMode: normalizePermissionMode(draft.permissionMode), policyJson, alwaysAsk: normalizeAlwaysAsk(draft.alwaysAsk), timeoutSecs, codexIdleSecs: draft.codexIdleSecs ?? 30, cacheChatPages: draft.cacheChatPages === true, models, thinking, hiddenModels, modelThinking, modelFast: draft.modelFast, enabledAgents, agentOrder, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts), codeMode: draft.codeMode, chatRuntime: draft.chatRuntime, computerUse: draft.computerUse !== false, permissionAllow: Array.isArray(draft.permissionAllow) ? draft.permissionAllow.filter((rule) => rule && typeof rule.key === "string" && rule.key.trim()) : [] } };
 }
 
 type AgentSettingsProps = {

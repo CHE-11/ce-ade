@@ -128,6 +128,8 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   policyJson: "",
   alwaysAsk: [...DEFAULT_ALWAYS_ASK],
   timeoutSecs: 0,
+  codexIdleSecs: 30,
+  cacheChatPages: false,
   models: {},
   thinking: {},
   hiddenModels: {},
@@ -140,6 +142,7 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   alerts: DEFAULT_AGENT_ALERTS,
   computerUse: true,
   codeMode: "off",
+  chatRuntime: "acpx",
   permissionAllow: [],
 };
 
@@ -219,6 +222,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
         ...settings.agents,
         permissionMode: normalizePermissionMode(settings.agents.permissionMode),
         codeMode: settings.agents.codeMode === "full" || settings.agents.codeMode === "readOnly" ? settings.agents.codeMode : "off",
+        chatRuntime: settings.agents.chatRuntime === "paseo" ? "paseo" : "acpx",
         computerUse: settings.agents.computerUse !== false,
         models: settings.agents.models ?? {},
         thinking: settings.agents.thinking ?? {},

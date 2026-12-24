@@ -11,16 +11,9 @@ import { stopTask } from "../../../lib/workbench-client";
 import { denyCommand, reconcileCommands } from "../../../lib/stores/agents";
 import { useCommands } from "../../../lib/stores/commands";
 
-export function useCommandClock(enabled: boolean) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!enabled) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [enabled]);
-  return now;
-}
+import { useCommandClock } from "../../../lib/useCommandClock";
+import { ContextMenu, ContextMenuItem } from "../../ContextMenu";
+import { MoreHorizontal } from "lucide-react";
 
 const CommandRow = memo(function CommandRow({ command, task, id, now, selected, onSelect }: {
   command: Command; task?: { name: string; runId: number }; id: string; now: number; selected: boolean;
@@ -56,20 +49,20 @@ const CommandRow = memo(function CommandRow({ command, task, id, now, selected, 
       if (event.shiftKey || event.ctrlKey || event.metaKey) return onSelect(key, event);
       useCommands.getState().inspect(key);
     }}
-      className="flex min-w-0 flex-1 items-start gap-2 px-3 py-2 text-left focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-sky-500">
+      className="flex min-w-0 flex-1 items-start gap-1.5 px-1.5 py-2 text-left focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-sky-500">
       {status === "approval" || status === "pending" ? <Clock3 size={16} className="mt-0.5 shrink-0 text-amber-400" />
         : status === "in_progress" ? <Loader2 size={16} className="mt-0.5 shrink-0 motion-safe:animate-spin text-sky-400" />
         : tool.status === "completed" ? <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-emerald-400" />
         : <CircleAlert size={16} className={cn("mt-0.5 shrink-0", tool.status === "failed" ? "text-red-400" : "text-amber-400")} />}
       <span id={`${id}-info`} className="min-w-0 flex-1">
-        <span id={`${id}-text`} className="line-clamp-3 font-mono text-sm leading-5 whitespace-pre-wrap wrap-anywhere text-zinc-200">{preview}</span>
-        <span id={`${id}-owner`} className="mt-1 flex gap-2 text-[13px] text-zinc-400">
+        <span id={`${id}-text`} className="line-clamp-2 font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere text-zinc-200">{preview}</span>
+        <span id={`${id}-owner`} className="mt-1 flex gap-2 text-xs text-zinc-400">
           <span id={`${id}-project`} className="max-w-1/2 shrink-0 truncate text-sky-300" title={project}>{fileName(project) || project}</span>
           <span id={`${id}-chat`} className="truncate" title={session}>{title ? `${title} · ` : ""}{session}</span>
         </span>
         {error && action && <span id={`${id}-stop-error`} role="alert" className="block text-sm wrap-anywhere text-amber-400">{error}</span>}
       </span>
-      <span id={`${id}-status`} className="shrink-0 text-right text-[13px] text-zinc-400 tabular-nums">
+      <span id={`${id}-status`} className="shrink-0 text-right text-[11px] text-zinc-400 tabular-nums">
         {commandStatusLabel(status)}
         <span id={`${id}-duration`} className="mt-1 block normal-case">{formatDuration(now - startedAt)}</span>
       </span>
@@ -77,7 +70,7 @@ const CommandRow = memo(function CommandRow({ command, task, id, now, selected, 
     {action && <button id={`${id}-stop`} type="button" disabled={busy} onClick={stop}
       title={live ? `Stop ${task?.name} (#${task?.runId})` : "Deny this command request"}
       aria-label={`${action} · ${task?.name ?? summary}`}
-      className="mr-2 shrink-0 rounded px-2 py-1 text-sm text-red-400 hover:bg-red-500/10 focus-visible:outline-sky-500 disabled:opacity-50">
+      className="mr-2 shrink-0 rounded px-2 py-1 text-xs text-red-400 hover:bg-red-500/10 focus-visible:outline-sky-500 disabled:opacity-50">
       {busy ? (live ? "Stopping…" : "Denying…") : action}
     </button>}
     </div>
@@ -85,10 +78,10 @@ const CommandRow = memo(function CommandRow({ command, task, id, now, selected, 
 });
 
 const CURRENT_PROJECT = ":current-project:";
-const control = "min-w-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-sm text-zinc-200 focus-visible:outline-sky-500";
+const control = "min-w-0 rounded border border-zinc-700 bg-zinc-900 px-2 h-7 py-1 text-xs text-zinc-200 focus-visible:outline-sky-500";
 const emptySelection: CommandSelection = { keys: new Set(), anchor: null };
 
-export function CommandsPanel({ visible, instance }: { visible: boolean; instance?: string }) {
+export function CommandsPanelView({ visible, instance }: { visible: boolean; instance?: string }) {
   useEffect(() => {
     if (visible) reconcileCommands();
   }, [visible]);
@@ -100,7 +93,12 @@ export function CommandsPanel({ visible, instance }: { visible: boolean; instanc
   const activeProject = useActiveProject();
   const projectPath = project === CURRENT_PROJECT ? activeProject?.path : project;
   const [status, setStatus] = useState("");
+  const [menu, setMenu] = useState<{x:number;y:number;anchorRight:number} | null>(null);
   const [confirm, setConfirm] = useState(false);
+  useEffect(() => {
+    setMenu(null);
+    setConfirm(false);
+  }, [activeProject?.path, project, query, status]);
   const [selection, setSelection] = useState(emptySelection);
   const [feedback, setFeedback] = useState("");
   const all = useMemo(() => [
@@ -160,24 +158,34 @@ export function CommandsPanel({ visible, instance }: { visible: boolean; instanc
   const id = instance ? `${instance}-commands` : "commands";
   return (
     <div id={`${id}-panel`} data-text-find="" className="flex min-h-0 flex-1 flex-col">
-      <div id={`${id}-header`} className="flex min-h-8 shrink-0 flex-wrap items-center gap-2 px-3 text-[13px] text-zinc-400">
-        <span id={`${id}-count`} className="mr-auto font-semibold tracking-wide uppercase">Commands {rows.length}</span>
+      <div id={`${id}-header`} className="flex min-h-8 shrink-0 flex-wrap items-center gap-2 px-3 text-xs text-zinc-400">
+        <span id={`${id}-count`} className="mr-auto tabular-nums">{rows.length} {rows.length === 1 ? "command" : "commands"}</span>
         {selected.length < rows.length && <button id={`${id}-select-all`} className="hover:text-sky-300"
           onClick={() => setSelection({ keys: new Set(rows.map(row => row.key)), anchor: rows[0].key })}>Select All</button>}
-        {confirm && <button id={`${id}-cancel`} onClick={() => setConfirm(false)}>Cancel</button>}
-        <button id={`${id}-clear`} disabled={!Object.keys(history ?? {}).length}
-          title="Clear finished commands from all projects" className="hover:text-red-400 disabled:opacity-40"
+        {confirm && <button id={`${id}-cancel`} autoFocus onClick={() => setConfirm(false)}>Cancel</button>}
+        <button id={id+"-actions"} title="Command actions" aria-label="Command actions" aria-haspopup="menu" aria-expanded={!!menu}
+          className="absolute top-1 right-2 grid size-7 place-items-center rounded hover:bg-zinc-800"
+          onClick={event => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            setMenu({x:rect.left,y:rect.bottom+4,anchorRight:rect.right});
+          }}><MoreHorizontal size={16}/></button>
+        {menu && <ContextMenu id={id+"-menu"} label="Command actions" {...menu} onClose={()=>{setMenu(null); document.getElementById(id+"-actions")?.focus();}}>
+          <ContextMenuItem id={id+"-clear-history"} label="Clear history..." danger disabled={!Object.keys(history ?? {}).length}
+            onClick={()=>{setMenu(null); setConfirm(true);}}/>
+        </ContextMenu>}
+        {confirm && <button id={id+"-clear"} disabled={!Object.keys(history ?? {}).length}
+          title="Clear finished commands from all projects" className="text-red-400 hover:underline disabled:opacity-40"
           onClick={() => {
-            if (!confirm) return setConfirm(true);
+
             useCommands.getState().clearHistory();
             if (project !== CURRENT_PROJECT) setProject("");
             setConfirm(false);
-          }}>{confirm ? "Clear all projects?" : "Clear history"}</button>
+          }}>Clear finished commands from all projects?</button>}
       </div>
       {storageError && <div id={`${id}-error`} role="alert" className="px-3 pb-2 text-sm text-amber-400">Could not sync command history with local storage.</div>}
       <div id={`${id}-filters`} className="flex flex-wrap gap-1.5 px-3 pb-2">
         <input id={`${id}-search`} type="search" aria-label="Search commands, projects or chats" placeholder="Search command, project or chat"
-          className={cn(control, "grow basis-52")} value={query} onChange={event => setQuery(event.target.value)} />
+          className={cn(control, "w-full basis-full")} value={query} onChange={event => setQuery(event.target.value)} />
         <select id={`${id}-project`} aria-label="Project" className={cn(control, "flex-1 basis-24 truncate")}
           title={projectPath || undefined} value={project} onChange={event => setProject(event.target.value)}>
           <option id={`${id}-all-projects`} value="">All projects</option>

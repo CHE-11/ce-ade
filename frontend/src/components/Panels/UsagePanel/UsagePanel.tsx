@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { ProcessesPanelView } from "./ProcessesPanelView";
 import { Activity, Eraser, Pause, Play } from "lucide-react";
 import { appCpu, clearUsageHistory, setUsagePaused, useUsage, type UsageSample } from "../../../lib/usage";
 
@@ -38,6 +40,7 @@ function clues(sample: UsageSample) {
 export function UsagePanel({ visible, instance }: { visible: boolean; instance: string }) {
   const state = useUsage(visible);
   const id = `usage-${instance}`;
+  const [showProcesses, setShowProcesses] = useState(false);
   const sample = state.samples.at(-1);
   const native = sample?.native;
   const processes = native?.processes ?? [];
@@ -61,13 +64,25 @@ export function UsagePanel({ visible, instance }: { visible: boolean; instance: 
         </button>
         <button id={`${id}-clear`} type="button" aria-label="Clear usage history" title="Clear history" onClick={clearUsageHistory} className="rounded p-1 text-zinc-400 hover:bg-zinc-800"><Eraser size={14} /></button>
       </header>
-      <div className="min-h-0 flex-1 space-y-4 overflow-auto p-3">
+      <div className="flex shrink-0 gap-4 border-b border-zinc-800 px-3">
+        {["Overview", "Processes"].map((label, index) => (
+          <button key={label} type="button" id={`${id}-${label.toLowerCase()}-view`}
+            aria-pressed={showProcesses === Boolean(index)} onClick={() => setShowProcesses(Boolean(index))}
+            className="border-b-2 border-transparent py-2 text-zinc-400 hover:text-zinc-100 focus-visible:outline focus-visible:outline-sky-500 aria-pressed:border-sky-500 aria-pressed:text-zinc-100">
+            {label}{index === 1 && native ? ` (${processes.length})` : ""}
+          </button>
+        ))}
+      </div>
+      <div key={String(showProcesses)} className="min-h-0 flex-1 space-y-4 overflow-auto p-3">
         <p id={`${id}-status`} className="text-[11px] text-zinc-500">
           {state.paused ? "Paused" : state.collecting ? "Sampling every ~2 seconds" : "Sampling stopped"}
           {sample ? ` · Last ${new Date(sample.time).toLocaleTimeString()}` : " · Waiting for first sample"}
           {native ? ` · ${native.debug ? "Debug" : "Release"} PID ${native.pid}` : ""}
         </p>
         {sample?.nativeError ? <p id={`${id}-error`} role="status" className="rounded border border-amber-900 p-2 text-amber-300">Native metrics: {sample.nativeError}</p> : null}
+        {showProcesses ? (
+          <ProcessesPanelView id={id} native={native} waiting={!sample} />
+        ) : <>
         <div id={`${id}-metrics`} className="grid grid-cols-2 gap-2">
           <Metric id={`${id}-cpu`} label="App CPU" value={percent(cpu)} detail="App + current child processes" />
           <Metric id={`${id}-memory`} label="App resident memory" value={bytes(resident)} detail="Sum; shared pages may repeat" />
@@ -105,19 +120,12 @@ export function UsagePanel({ visible, instance }: { visible: boolean; instance: 
           </ul>
           <p className="mt-2 text-[10px] text-zinc-500">These are clues, not proof of a cause. Measurements do not identify individual React components.</p>
         </div>
-        <div id={`${id}-processes`}>
-          <h3 className="mb-2 font-medium text-zinc-300">App processes ({processes.length})</h3>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-[11px] tabular-nums">
-              <thead className="text-zinc-500"><tr><th className="pb-2 font-normal">Process / PID</th><th className="px-2 pb-2 text-right font-normal">CPU</th><th className="pb-2 text-right font-normal">Memory</th></tr></thead>
-              <tbody>{processes.map((row) => <tr id={`${id}-process-${row.pid}`} key={row.pid} className="border-t border-zinc-800/60 text-zinc-400"><td className="py-2"><span className="break-all text-zinc-300">{row.name}</span><div className="text-[10px] text-zinc-500">{row.pid}{row.pid === native?.pid ? " · app" : " · child"}</div></td><td className="whitespace-nowrap px-2 text-right">{percent(row.cpuPercent)}</td><td className="whitespace-nowrap text-right">{bytes(row.residentBytes)}</td></tr>)}</tbody>
-            </table>
-          </div>
-        </div>
+
         <div id={`${id}-errors`}>
           <h3 className="mb-2 font-medium text-zinc-300">Unhandled UI errors ({state.errors.length})</h3>
           {state.errors.length ? state.errors.slice().reverse().map((error, index) => <p key={index} className="mb-2 break-words text-[11px] text-amber-300"><span className="text-zinc-500">{new Date(error.time).toLocaleTimeString()} </span>{error.message}</p>) : <p className="text-[11px] text-zinc-500">None captured while sampling. Keeps the latest 20 errors.</p>}
         </div>
+        </>}
       </div>
     </section>
   );

@@ -11,6 +11,7 @@ test("bottom panel shares the right rail slot and remembers its dock across clos
   `;
   const hooks = registerHooks({
     resolve(name, context, next) {
+      if (name === "../sidekick-navigation") return next(name + ".ts", context);
       return name === "../workspace-state"
         ? { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(mock) }
         : next(name, context);

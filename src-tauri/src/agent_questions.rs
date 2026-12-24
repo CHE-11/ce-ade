@@ -105,6 +105,42 @@ pub fn install(app: &AppHandle) {
     }
 }
 
+/// Asks for a provider's own question tool. Returns one answer per question, in the
+/// provider's exact wording. `None` marks a question the user left open.
+pub(crate) fn ask_turn(owner: &crate::agents::QuestionOwner, raw: &Value) -> Result<Vec<Option<String>>, String> {
+    let (title, questions) = normalize_questions(raw)?;
+    let bridge = current().ok_or("Questions are unavailable.")?;
+    let reply = bridge.wait(owner, title, &questions, || crate::agents::turn_active(&owner.turn_id))?;
+    Ok(provider_answers(raw, &questions, &reply))
+}
+
+fn provider_answers(raw: &Value, questions: &[QuestionItem], reply: &Value) -> Vec<Option<String>> {
+    questions.iter().enumerate().map(|(index, question)| {
+        let answer = reply["answers"].as_array()?.iter().find(|answer| answer["id"] == question.id.as_str())?;
+        let options = raw["questions"][index]["options"].as_array().map(Vec::as_slice).unwrap_or_default();
+        // The chat shows a shortened label. The provider only knows its own.
+        let original = |shown: &str| options.iter()
+            .find(|option| normalize_option(option).is_some_and(|o| o.label == shown))
+            .and_then(|option| option.as_str().or_else(|| option["label"].as_str()))
+            .unwrap_or(shown).to_owned();
+        let mut parts: Vec<String> = answer["selected"].as_array().into_iter().flatten().filter_map(Value::as_str).map(original).collect();
+        parts.extend(answer["other"].as_str().map(str::to_owned));
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }).collect()
+}
+
+#[test]
+fn provider_answers_keep_the_providers_wording() {
+    let raw = json!({"questions": [
+        {"question": "Colour?", "options": [{"label": "Teal (Recommended)"}, {"label": "Amber"}]},
+        {"question": "Size?", "options": []}, {"question": "Name?", "options": ["Ann"]}]});
+    let (_, questions) = normalize_questions(&raw).unwrap();
+    let reply = json!({"status": "answered", "answers": [
+        {"id": "q3", "question": "Name?", "selected": [], "other": "Bo"}, {"id": "q1", "question": "Colour?", "selected": ["Teal"]}]});
+    assert_eq!(provider_answers(&raw, &questions, &reply), [Some("Teal (Recommended)".into()), None, Some("Bo".into())]);
+    assert_eq!(provider_answers(&raw, &questions, &json!({"status": "skipped"})), [None, None, None]);
+}
+
 pub fn shutdown() {
     cancel_all();
     let Some(bridge) = current() else {
@@ -475,11 +511,16 @@ impl QuestionBridge {
         let owner = crate::agents::resolve_question_turn(&project, key)
             .ok_or("No unique active chat for this question. Reconnect the agent session and try again.")?;
 
+        self.wait(&owner, title, &questions, || crate::agents::resolve_question_turn(&project, key).as_ref() == Some(&owner))
+    }
+
+    /// Shows the questions in the owner's chat and waits for the answer.
+    fn wait(&self, owner: &crate::agents::QuestionOwner, title: Option<String>, questions: &[QuestionItem], active: impl Fn() -> bool) -> Result<Value, String> {
         let request_id = format!("question-{}", random_id());
         let (tx, rx) = mpsc::channel();
         registry().insert(request_id.clone(), Some(owner.turn_id.clone()), tx);
         // Cancellation between lookup and insertion could otherwise strand this waiter.
-        if crate::agents::resolve_question_turn(&project, key).as_ref() != Some(&owner) {
+        if !active() {
             registry().remove(&request_id);
             return Err("The requesting turn is no longer active.".into());
         }

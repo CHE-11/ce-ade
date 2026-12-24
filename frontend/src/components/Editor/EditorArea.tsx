@@ -149,14 +149,14 @@ const EditorGroup = memo(function EditorGroup({
   // tab or allocating a new selection on those store notifications.
   const selectHosts = useMemo(() => {
     let previous: Record<string, Tab> | undefined;
-    let hosts: (BrowserEditorTab | TerminalEditorTab)[] = [];
+    let hosts: (BrowserEditorTab | TerminalEditorTab | Extract<Tab, {kind:"view"}>)[] = [];
     return (state: { tabs: Record<string, Tab> }) => {
       if (previous !== state.tabs) {
         previous = state.tabs;
         hosts = [];
         for (const id of group.tabs) {
           const item = state.tabs[id];
-          if (item?.kind === "browser" || item?.kind === "terminal") hosts.push(item);
+          if (item?.kind === "browser" || item?.kind === "terminal" || item?.kind === "view") hosts.push(item);
         }
       }
       return hosts;
@@ -199,6 +199,7 @@ const EditorGroup = memo(function EditorGroup({
 
   const browserTabs = hosts.filter((item): item is BrowserEditorTab => item.kind === "browser");
   const terminalTabs = hosts.filter((item): item is TerminalEditorTab => item.kind === "terminal");
+  const viewTabs = hosts.filter(item => item.kind === "view").filter(item => item.tool === "sidekick" || item.id === group.active);
   const agentTab = tab?.kind === "agent" ? tab : null;
 
   let body: ReactNode = null;
@@ -302,9 +303,11 @@ const EditorGroup = memo(function EditorGroup({
             />
           </div>
         ))}
-        {tab?.kind === "view" ? (
-          <div id={domId("editor-view-host", tab.id)} key={tab.id} className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {viewTabs.map(tab => (
+          <div id={domId("editor-view-host", tab.id)} key={tab.id} className={tab.id === group.active ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
             <ViewTab
+              tabId={tab.id}
+              sidekickView={tab.sidekickView}
               id={domId("editor-view", tab.id)}
               tool={tab.tool}
               project={project || null}
@@ -314,12 +317,12 @@ const EditorGroup = memo(function EditorGroup({
               onReveal={onReveal}
               explorerReveal={explorerReveal}
               searchSeed={searchSeed}
-              active
+              active={tab.id === group.active}
               onOpenTerminal={onOpenTerminal}
               onAddProject={onAddProject}
             />
           </div>
-        ) : null}
+        ))}
         {activeFile ? (
           <div id={domId("editor-file-chrome", group.id)} className={activeFileReady ? "flex shrink-0 flex-col" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
             <Breadcrumbs

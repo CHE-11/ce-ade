@@ -24,7 +24,9 @@ import { cancelAgentFileChange } from "../../lib/agent-file-change";
 import { startupWarning, toolLabel } from "../../lib/agent-transcript-rows";
 import { cn } from "../../lib/cn";
 import { relativeTo } from "../../lib/paths";
-import { useAgents, type ToolItem } from "../../lib/stores/agents";
+import { historyItems, useAgents, type ToolItem } from "../../lib/stores/agents";
+import { agentHistoryDetail } from "../../lib/agent-client";
+import { messageOf } from "../../lib/tree";
 import { useEditor } from "../../lib/stores/editor";
 import { FileChangeCard } from "./FileChangeCard";
 import { TaskProgressCard } from "./TaskProgressCard";
@@ -66,8 +68,26 @@ function StatusIcon({ id, status, title }: { id: string; status: string; title?:
   return <CircleDashed id={id} size={12} className="shrink-0 text-zinc-500" />;
 }
 
-export const ToolCallCard = memo(function ToolCallCard({ item, initiallyOpen = true, project, agent, session }: Props) {
-  const [open, setOpen] = useState(initiallyOpen);
+export const ToolCallCard = memo(function ToolCallCard({ item: source, initiallyOpen = true, project, agent, session }: Props) {
+  const [open, setOpen] = useState(initiallyOpen && !source.deferred);
+  const [detail, setDetail] = useState<{ source: ToolItem; item?: ToolItem; error?: string }>();
+  const current = detail?.source === source ? detail : undefined;
+  const item = current?.item ?? source;
+  const loading = !!current && !current.item && !current.error;
+  async function toggle() {
+    if (!item.deferred) return setOpen(value => !value);
+    if (!project || !agent || !session || loading) return;
+    setDetail({ source });
+    try {
+      const page = await agentHistoryDetail(project, agent, session, item.deferred);
+      const [tool] = historyItems(page);
+      if (tool?.kind !== "tool" || tool.id !== source.id) throw new Error("Tool details unavailable.");
+      setDetail(previous => previous?.source === source ? { source, item: tool } : previous);
+      setOpen(true);
+    } catch (error) {
+      setDetail(previous => previous?.source === source ? { source, error: messageOf(error) } : previous);
+    }
+  }
   const label = toolLabel(item);
   const text = outputText(item.content);
   const questionSummary = useMemo(() => questionSummaryFrom(item, text), [item.title, item.status, item.rawInput, item.rawOutput, text]);
@@ -85,7 +105,7 @@ export const ToolCallCard = memo(function ToolCallCard({ item, initiallyOpen = t
       </p>
     );
   }
-  const hasBody = !questionSummary && (text.length > 0 || terminal || (item.rawInput !== undefined && diffs.length === 0));
+  const hasBody = !!item.deferred || (!questionSummary && (text.length > 0 || terminal || (item.rawInput !== undefined && diffs.length === 0)));
 
   return (
     <div id={id} className={cn("overflow-hidden rounded-lg border bg-zinc-900/20 text-xs", item.status === "failed" ? "border-red-500/30" : "border-zinc-800")}>
@@ -93,8 +113,9 @@ export const ToolCallCard = memo(function ToolCallCard({ item, initiallyOpen = t
         id={`${id}-header`}
         type="button"
         aria-expanded={open}
-        disabled={!hasBody}
-        onClick={() => setOpen((current) => !current)}
+        disabled={!hasBody || loading}
+        aria-busy={loading}
+        onClick={toggle}
         className="flex w-full min-w-0 items-center gap-1 px-2 py-1.5 text-left hover:bg-zinc-800/40 disabled:hover:bg-transparent"
       >
         {hasBody ? (
@@ -111,7 +132,9 @@ export const ToolCallCard = memo(function ToolCallCard({ item, initiallyOpen = t
           {label}
         </span>
         {item.status !== "completed" ? <StatusIcon id={`${id}-status`} status={item.status} title={failure ?? undefined} /> : null}
+        {loading && <Loader2 className="motion-safe:animate-spin" size={12} aria-label="Loading tool details" />}
       </button>
+      {current?.error && <p role="alert" className="px-2 pb-2 text-amber-400">{current.error} Select the tool to retry.</p>}
       {project && task ? <TaskProgressCard id={`${id}-task`} project={project} initial={task} /> : null}
       {questionSummary ? (
         <div id={`${id}-questions`} className="flex flex-col gap-1.5 border-t border-zinc-800/70 px-2.5 py-2 text-xs">

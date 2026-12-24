@@ -51,6 +51,15 @@ impl Drop for Worker {
 pub fn stop(id:&str){
     if let Ok(mut children)=CHILDREN.lock(){children.remove(id);}
 }
+#[cfg(windows)]
+pub(crate) fn usage_owners(owners: &mut crate::usage::Owners) {
+    if let Ok(children) = CHILDREN.try_lock() {
+        for (id, worker) in children.iter() {
+            owners.insert(worker.child.id(), format!("Plugin {id}"));
+        }
+    }
+}
+
 pub fn shutdown(){
     if let Ok(mut children)=CHILDREN.lock(){children.clear();}
 }

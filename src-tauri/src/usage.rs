@@ -1,5 +1,46 @@
 use serde::Serialize;
 
+#[cfg(windows)]
+pub(crate) type Owners = std::collections::HashMap<u32, String>;
+
+#[cfg(windows)]
+static TASK_SERVERS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u32, (u64, String)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+#[cfg(windows)]
+pub(crate) fn note_tasks_mcp(pid: u32, project: &str) {
+    if let Ok(mut servers) = TASK_SERVERS.lock() {
+        // Windows FILETIME counts 100 ns intervals since 1601.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let observed = 116444736000000000 + (now.as_nanos() / 100) as u64;
+        if servers.len() >= 256 && !servers.contains_key(&pid) {
+            if let Some(oldest) = servers.iter().min_by_key(|(_, v)| v.0).map(|(k, _)| *k) {
+                servers.remove(&oldest);
+            }
+        }
+        servers.insert(pid, (observed, format!("MCP tasks · {}", project.chars().take(512).collect::<String>())));
+    }
+}
+
+#[cfg(windows)]
+fn marker_name(pid: u32, role: &str) -> Vec<u16> {
+    format!("Local\\ce-ade-mcp-{pid}-{role}\0").encode_utf16().collect()
+}
+
+// Lifetime follows the server. No command line inspection or extra worker.
+#[cfg(windows)]
+pub(crate) fn mark_mcp(role: &str) -> Option<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    let name = marker_name(std::process::id(), role);
+    // SAFETY: name is NUL terminated and the returned handle has one owner.
+    unsafe {
+        let handle = windows_sys::Win32::System::Threading::CreateEventW(
+            std::ptr::null(), 0, 0, name.as_ptr(),
+        );
+        (!handle.is_null()).then(|| OwnedHandle::from_raw_handle(handle))
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessUsage {
@@ -7,6 +48,9 @@ pub struct ProcessUsage {
     name: String,
     cpu_percent: Option<f64>,
     resident_bytes: Option<u64>,
+    parent_pid: Option<u32>,
+    owner: Option<String>,
+    idle_seconds: Option<u64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -301,9 +345,52 @@ mod windows {
             .then(|| ((current - previous) as f64 / total as f64 * 100.0).clamp(0.0, 100.0))
     }
 
+    fn mcp_role(pid: u32) -> Option<&'static str> {
+        ["browser", "computer", "questions", "swarm"].into_iter().find(|role| {
+            let name = super::marker_name(pid, role);
+            // SAFETY: NUL terminated name. Only open for synchronization and close immediately.
+            unsafe {
+                let event = windows_sys::Win32::System::Threading::OpenEventW(0x00100000, 0, name.as_ptr());
+                if event.is_null() { return false; }
+                windows_sys::Win32::Foundation::CloseHandle(event);
+                true
+            }
+        })
+    }
+
+    type Reading = (u64, u64, Instant);
+
+    fn idle_since(previous: Option<&Reading>, birth: u64, ticks: u64, now: Instant) -> Instant {
+        previous.filter(|(start, cpu, _)| *start == birth && *cpu == ticks)
+            .map_or(now, |(_, _, last)| *last)
+    }
+
+    fn attribute(rows: &mut [ProcessUsage], root: u32, owners: &super::Owners, readings: &HashMap<u32, Reading>) {
+        let parents: HashMap<_, _> = rows.iter().map(|r| (r.pid, r.parent_pid)).collect();
+        for row in rows {
+            let mut pid = row.pid;
+            let mut labels = Vec::new();
+            for _ in 0..parents.len() {
+                if pid == root {
+                    if row.pid == root { labels.push("ce-ade".to_owned()); }
+                    break;
+                }
+                if let Some(label) = owners.get(&pid) {
+                    labels.push(label.clone());
+                    if !label.starts_with("MCP ") { break; }
+                }
+                let Some(&Some(parent)) = parents.get(&pid) else { break };
+                // Windows can recycle the PID of a parent that already exited.
+                if !matches!((readings.get(&parent), readings.get(&pid)), (Some(p), Some(c)) if p.0 <= c.0) { break; }
+                pid = parent;
+            }
+            if !labels.is_empty() { row.owner = Some(labels.join(" · ")); }
+        }
+    }
+
     #[derive(Default)]
     struct Sampler {
-        previous: HashMap<u32, (u64, u64)>,
+        previous: HashMap<u32, Reading>,
         system: Option<(u64, u64)>,
         gpu: Option<GpuQuery>,
         last: Option<Instant>,
@@ -391,8 +478,23 @@ mod windows {
             });
         let mut next = HashMap::new();
         let mut processes = Vec::new();
-        for (pid, _, name) in entries.into_iter().filter(|(pid, _, _)| pids.contains(pid)) {
+        let mut owners = super::Owners::new();
+        crate::terminal::usage_owners(&mut owners);
+        crate::agents::usage_owners(&mut owners);
+        crate::lsp::usage_owners(&mut owners);
+        crate::plugins::services::usage_owners(&mut owners);
+        let now = Instant::now();
+        let app_name = entries.iter().find(|e| e.0 == root).map(|e| e.2.clone());
+        for (pid, parent, name) in entries.into_iter().filter(|(pid, _, _)| pids.contains(pid)) {
+            if pid != root && Some(&name) == app_name.as_ref() {
+                if let Some(role) = mcp_role(pid) {
+                    owners.insert(pid, format!("MCP {role}"));
+                }
+            }
             let mut row = ProcessUsage {
+                parent_pid: (pid != root).then_some(parent),
+                owner: None,
+                idle_seconds: None,
                 pid,
                 name,
                 cpu_percent: None,
@@ -413,9 +515,13 @@ mod windows {
                     row.cpu_percent = state
                         .previous
                         .get(&pid)
-                        .filter(|(birth, _)| *birth == created.ticks())
-                        .and_then(|(_, previous)| percent(ticks, *previous, delta));
-                    next.insert(pid, (created.ticks(), ticks));
+                        .filter(|(birth, _, _)| *birth == created.ticks())
+                        .and_then(|(_, previous, _)| percent(ticks, *previous, delta));
+                    let since = idle_since(state.previous.get(&pid), created.ticks(), ticks, now);
+                    if row.cpu_percent.is_some() {
+                        row.idle_seconds = Some(now.duration_since(since).as_secs());
+                    }
+                    next.insert(pid, (created.ticks(), ticks, since));
                 }
                 let mut memory = ProcessMemory {
                     size: size_of::<ProcessMemory>() as u32,
@@ -434,6 +540,15 @@ mod windows {
             }
             processes.push(row);
         }
+        if let Ok(servers) = super::TASK_SERVERS.lock() {
+            for row in &processes {
+                if !row.name.eq_ignore_ascii_case("node.exe") { continue; }
+                if let (Some((observed, label)), Some((birth, _, _))) = (servers.get(&row.pid), next.get(&row.pid)) {
+                    if birth <= observed { owners.entry(row.pid).or_insert_with(|| label.clone()); }
+                }
+            }
+        }
+        attribute(&mut processes, root, &owners, &next);
         processes.sort_by(|left, right| {
             right
                 .cpu_percent
@@ -470,6 +585,33 @@ mod windows {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn idle_resets_on_activity_and_pid_reuse() {
+            let now = Instant::now();
+            let old = now - std::time::Duration::from_secs(8);
+            let prev = Some(&(1, 12, old));
+            assert_eq!(idle_since(prev, 1, 12, now), old);
+            assert_eq!(idle_since(prev, 2, 12, now), now);
+            assert_eq!(idle_since(prev, 1, 13, now), now);
+            assert_eq!(idle_since(None, 1, 12, now), now);
+        }
+
+        #[test]
+        fn inherits_nearest_owner_unless_parent_pid_was_reused() {
+            let row = |pid, parent_pid| ProcessUsage { pid, parent_pid, name: String::new(),
+                owner: None, idle_seconds: None, cpu_percent: None, resident_bytes: None };
+            let mut rows = [row(1, None), row(2, Some(1)), row(3, Some(2)), row(4, Some(3))];
+            let now = Instant::now();
+            let mut readings = HashMap::from([(2, (2, 0, now)), (3, (3, 0, now)), (4, (4, 0, now))]);
+            let owners = HashMap::from([(2, "Agent a".into()), (3, "MCP browser".into())]);
+            attribute(&mut rows, 1, &owners, &readings);
+            assert_eq!(rows[3].owner.as_deref(), Some("MCP browser · Agent a"));
+            readings.insert(3, (5, 0, now));
+            rows[3].owner = None;
+            attribute(&mut rows, 1, &owners, &readings);
+            assert!(rows[3].owner.is_none());
+        }
 
         #[test]
         fn cpu_requires_valid_interval() {

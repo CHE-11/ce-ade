@@ -50,6 +50,137 @@ async function load(name, globals = {}, dependencies = {}) {
   return exports;
 }
 
+test("graph activity pauses while hidden, serializes reads and disposes late results", async () => {
+  let dispose, pending, timer, reads = 0, interval;
+  const values = [];
+  const document = new EventTarget();
+  document.hidden = true;
+  const { useQuery } = await load("../components/Panels/CodeGraphPanel/useCodeGraph", {
+    document,
+    window: {
+      setTimeout(fn, delay) { timer = {fn, delay}; return 1; },
+      clearTimeout() { timer = undefined; },
+      setInterval(fn) { interval = fn; return 2; },
+      clearInterval() { interval = undefined; },
+    },
+  }, {
+    react: {
+      useState: () => [undefined, value => values.push(value.value)],
+      useEffect(setup) { dispose = setup(); },
+    },
+    "@tauri-apps/api/event": {},
+    "@/lib/git-client": {
+      graphPanel() {
+        reads++;
+        return new Promise((resolve, reject) => { pending = {resolve, reject}; });
+      },
+    },
+  });
+  function visibility(hidden) {
+    document.hidden = hidden;
+    document.dispatchEvent(new Event("visibilitychange"));
+  }
+  function tick() {
+    const next = timer;
+    timer = undefined;
+    next?.fn();
+  }
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  useQuery("A", {op:"activity"}, "1");
+  tick();
+  for (let i = 0; i < 240; i++) interval?.();
+  assert.equal(reads, 0);
+  assert.equal(timer, undefined);
+  visibility(false);
+  tick();
+  assert.equal(reads, 1);
+  assert.equal(timer, undefined);
+  visibility(true);
+  visibility(false);
+  tick();
+  assert.equal(reads, 1);
+  pending.reject(new Error("offline"));
+  await flush();
+  assert.equal(values[0].unavailable, true);
+  assert.equal(timer.delay, 2500);
+  tick();
+  pending.resolve({activity:[]});
+  await flush();
+  assert.equal(values[1].activity.length, 0);
+  visibility(true);
+  assert.equal(timer, undefined);
+  visibility(false);
+  tick();
+  dispose();
+  pending.resolve({activity:[{}]});
+  await flush();
+  visibility(true);
+  visibility(false);
+  tick();
+  assert.equal(values.length, 2);
+  assert.equal(reads, 3);
+  assert.equal(timer, undefined);
+});
+
+test("graph status releases polling, ignores stale projects and recovers from failed reads", async () => {
+  const values = [];
+  const requests = [];
+  let index = 0, dispose, notify, timer, releases = 0;
+  const { useStatus } = await load("../components/Panels/CodeGraphPanel/useCodeGraph", {
+    window: {
+      setTimeout(fn) { timer = fn; return 1; },
+      clearTimeout() { timer = undefined; },
+    },
+  }, {
+    react: {
+      useState() {
+        const slot = index++;
+        return [values[slot], value => { values[slot] = value; }];
+      },
+      useEffect(setup) { dispose = setup(); },
+    },
+    "@tauri-apps/api/event": {
+      async listen(_, listener) { notify = listener; return () => releases++; },
+    },
+    "@/lib/git-client": {
+      codeGraphStatus(project) {
+        return new Promise((resolve, reject) => requests.push({project, resolve, reject}));
+      },
+    },
+  });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  useStatus("A", 0);
+  await flush();
+  const old = requests.shift();
+  dispose();
+  index = 0;
+  useStatus("B", 0);
+  await flush();
+  for (const state of ["waiting","indexing","updating","ready","stale","failed","disabled","ready"]) {
+    const next = requests.shift();
+    assert.equal(next.project, "B");
+    next.resolve({state,project:"B"});
+    await flush();
+    assert.equal(values[0].state,state);
+    assert.equal(!!timer, ["waiting","indexing","updating"].includes(state));
+    (timer ?? notify)();
+  }
+  requests.shift().reject(new Error("offline"));
+  await flush();
+  assert.equal(values[0], undefined);
+  assert.equal(values[1], true);
+  notify();
+  requests.shift().resolve({state:"ready",project:"B"});
+  old.resolve({state:"ready",project:"A"});
+  await flush();
+  assert.equal(values[0].project, "B");
+  assert.equal(values[1], false);
+  dispose();
+  await flush();
+  assert.equal(releases, 2);
+  assert.equal(timer, undefined);
+});
+
 test("completed turns without a closing reply receive an honest completion note", async () => {
   const { completionNote } = await load("agent-completion");
   const result = { kind: "result", turnId: "turn", result: { status: "done" } };
@@ -728,12 +859,25 @@ test("layout showTool is a no-op when tool is already open and active outside ze
   };
   const { useLayout } = await load("stores/layout", {}, {
     zustand: { create },
+    "../sidekick-navigation": await load("sidekick-navigation"),
     "../workspace-state": {
       flushWorkspaceState: async () => {},
-      readState: (_key, fallback) => fallback,
+      readState: (key, fallback) => key === "layout" ? {
+        left: { active: "explorer", open: true, width: 350, order: ["explorer","scm"] },
+        right: { active: "search", open: false, width: 390, order: ["search","sidekick"] },
+      } : fallback,
       writeState: () => {},
     },
   });
+  useLayout.getState().hydrate();
+  sets.length = 0;
+  const { left, right } = useLayout.getState();
+  assert.equal(left.width, 350);
+  assert.equal(right.width, 390);
+  assert.equal(right.open, false);
+  assert.equal(right.active, "search");
+  assert.equal(left.order.filter(tool => tool === "codeGraph").length, 1);
+  assert.equal(right.order.includes("codeGraph"), false);
   useLayout.getState().showTool("scm");
   const countAfterFirst = sets.length;
   assert.equal(countAfterFirst, 1);
@@ -748,6 +892,8 @@ test("layout showTool is a no-op when tool is already open and active outside ze
   assert.equal(useLayout.getState().zen, false);
   useLayout.getState().showTool("explorer");
   assert.equal(useLayout.getState().left.active, "explorer");
+  useLayout.getState().showTool("codeGraph");
+  assert.equal(useLayout.getState().left.active, "codeGraph");
 });
 
 test("terminal selection, suspension and replay preserve order and inspect readiness once", async () => {

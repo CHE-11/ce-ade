@@ -27,6 +27,8 @@ struct Endpoint {
 }
 
 pub fn serve() {
+    #[cfg(windows)]
+    let _marker = crate::usage::mark_mcp("browser");
     let stdin = std::io::stdin();
     let mut reader = stdin.lock();
     let mut stdout = std::io::stdout();

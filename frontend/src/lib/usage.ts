@@ -2,26 +2,8 @@ import { invoke } from "./performance/ipc";
 import { useEffect, useSyncExternalStore } from "react";
 import { clearInteractionMetrics, interactionMetrics, type InteractionKind, type InteractionMetric } from "./interaction-metrics";
 
-export type ProcessUsage = {
-  pid: number;
-  name: string;
-  cpuPercent: number | null;
-  residentBytes: number | null;
-};
-
-export type NativeUsage = {
-  pid: number;
-  debug: boolean;
-  systemCpuPercent: number | null;
-  systemMemoryUsed: number | null;
-  systemMemoryTotal: number | null;
-  appGpuPercent: number | null;
-  systemGpuPercent: number | null;
-  gpuNote: string;
-  gpuDisabledByEnvironment: boolean;
-  processes: ProcessUsage[];
-  note: string;
-};
+import type { NativeUsage } from "../../../types/git";
+export type { NativeUsage, ProcessUsage } from "../../../types/git";
 
 export type UsageSample = {
   time: number;

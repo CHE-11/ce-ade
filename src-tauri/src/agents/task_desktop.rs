@@ -35,6 +35,8 @@ impl Client {
             next: 0,
         };
         running_lock().insert(turn.into(), Running {
+            #[cfg(windows)]
+            pid: Some(child.id()),
             child: RunningChild::Process(Arc::new(Mutex::new(child))),
             cancelled: false,
             project: project.into(),

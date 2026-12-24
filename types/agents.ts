@@ -22,6 +22,15 @@ export interface AgentSession {
   requestSummary: string | null;
 }
 
+/** The private Paseo install that ce-ade manages. */
+export interface PaseoStatus {
+  version: string;
+  installed: boolean;
+  running: boolean;
+  /** Agents that can run on it. */
+  agents: string[];
+}
+
 /** Local queue-owner health. `running` includes acpx's JSON `alive`. */
 export type AgentProcessState = "running" | "idle" | "dead" | "no-session";
 
@@ -92,10 +101,13 @@ export interface TurnResult {
 /** One NDJSON line from `acpx --format json`: an ACP JSON-RPC message. */
 export interface AgentEvent {
   turnId: string;
+  /** ce-ade's own chat ID. It stays the same when the provider session changes. */
+  chatId?: string;
+  agent?: string;
   message: AcpMessage;
 }
 
-/** One agent-log line. `sent` is a command line or stdin body ce-ade gave acpx. */
+/** One agent-log line. `sent` is what ce-ade gave the runtime: a command line, a Paseo turn, or a stdin body. */
 export interface AgentLog {
   turnId: string;
   stream: "stderr" | "stdout" | "ce-ade" | "sent";

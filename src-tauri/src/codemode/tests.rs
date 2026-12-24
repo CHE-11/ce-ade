@@ -127,7 +127,35 @@ fn ancestor_and_stale_patch_rejected() {
     assert_eq!(r.git(&["show", ":a"]), "base");
 }
 #[test]
+fn code_graph_replay_checks_live_authorization_and_generation() {
+    let call = json!({"name":"project.graph","member":1,"args":["context","run"]});
+    let value = json!({"available":true,"fresh":true,"generation":1,"items":[{"site":"run()"}]});
+    let step = json!({"call":call,"result":value});
+    for resume in [true,false] {
+        assert_eq!(project::replay_read(&step,&call,resume,|| Ok(value.clone())).unwrap(),value);
+        for key in ["generation","items","available"] {
+            let mut changed = value.clone();
+            changed[key] = serde_json::Value::Null;
+            assert!(project::replay_read(&step,&call,resume,|| Ok(changed)).is_err());
+        }
+        assert!(project::replay_read(&step,&call,resume,|| Err("Restricted".into())).is_err());
+        let stale=json!({"available":true,"fresh":false});
+        let saved=json!({"call":call,"result":stale});
+        assert!(project::replay_read(&saved,&call,resume,|| Ok(stale)).is_err());
+    }
+    let write=json!({"name":"project.patch"});
+    let saved=json!({"call":write,"result":true});
+    assert_eq!(project::replay_read(&saved,&write,false,|| unreachable!()).unwrap(),true);
+}
+
+#[test]
 fn discovery_is_restricted() {
+    let query=json!({"name":"project.graph","args":["context","watch_project"]});
+    let root=std::path::Path::new(".");
+    assert!(project::call(Mode::Off,root,&query,&||Ok(())).is_err());
+    assert!(project::call(Mode::ReadOnly,root,&query,&||Err("expired".into())).is_err());
+    assert_eq!(project::call(Mode::ReadOnly,root,&query,&||Ok(())).unwrap()["available"],false);
+    assert!(project::describe(Mode::ReadOnly,"callers",false).unwrap().to_string().contains("project.graph"));
     assert_eq!(
         project::describe(Mode::ReadOnly, "git.commit", true).unwrap(),
         json!([])

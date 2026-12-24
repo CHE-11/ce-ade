@@ -9,9 +9,10 @@ import { SwarmControls } from "./SwarmControls";
 import { ArrowUp, Bot, Bug, Check, CheckSquare, Coins, FileText, Library, List, ListOrdered, ListPlus, ListTree, MessageCircle, Paperclip, Shield, Square, Users } from "lucide-react";
 import { memo, useEffect, useCallback, useState, type ReactNode, type RefObject } from "react";
 import type { AgentPermissionMode, ThinkingMode } from "../../../../types/git";
-import { defaultThinking, THINKING_LEVELS } from "../../lib/agent-models";
+import { defaultThinking, PASEO_AGENTS, THINKING_LEVELS } from "../../lib/agent-models";
 import { AGENT_PERMISSIONS } from "../../lib/agent-security";
 import { WORK_MODES, type WorkModeId } from "../../lib/agent-work-modes";
+import { isPaseoChat } from "../../lib/agent-client";
 import { cn } from "../../lib/cn";
 import { useAgents, type SessionState } from "../../lib/stores/agents";
 import { useLayout } from "../../lib/stores/layout";
@@ -73,6 +74,10 @@ export function AgentComposerToolbar({
     inputRef.current?.focusAtLastCaret();
   }, [target, inputRef]);
   const agentSettings = useSettings((state) => state.agents);
+  // A chat without a record starts on the runtime chosen in Settings.
+  const onPaseo = session?.recordId
+    ? isPaseoChat(session.recordId)
+    : agentSettings.chatRuntime === "paseo" && PASEO_AGENTS.includes(agent);
   const permission = AGENT_PERMISSIONS.find((item) => item.mode === agentSettings.permissionMode) ?? AGENT_PERMISSIONS.find(item => item.mode === "read-project-strict")!;
   const { accessible, catalog, modelsLoading, modelsError, resolve } = useAgentComposerModels(agent);
   const requested = session?.model ?? agentSettings.models[agent] ?? "";
@@ -209,6 +214,13 @@ export function AgentComposerToolbar({
           <Shield id={sid("agent-permission-icon")} size={13} />
         </button>
         </>}
+        <span
+          id={sid("agent-runtime")}
+          title={`This chat runs on ${onPaseo ? "Paseo" : "ACPX"}. A chat with messages stays on the runtime it started with. Settings > AI Agent picks the runtime for new Codex and Claude chats.`}
+          className="shrink-0 cursor-default rounded border border-zinc-700 px-1 text-[10px] leading-4 text-zinc-400"
+        >
+          {onPaseo ? "Paseo" : "ACPX"}
+        </span>
         <div id={sid("agent-toolbar-spacer")} className="flex-1" />
         <button
           id={sid("agent-summarize")}

@@ -1,4 +1,5 @@
 import { confirm } from "@tauri-apps/plugin-dialog";
+import { MessageMatches } from "./MessageMatches";
 import { agentTranscripts, transcriptSettings } from "../../../lib/git-client";
 import { useSavedChats, withSavedChats, type ChatListItem } from "../../Agent/SavedTranscripts";
 import { SavedChatRow, useSyncedChat } from "../../Agent/SavedChatRow";
@@ -18,9 +19,9 @@ import { PanelRows, usePanelScroll } from "../../PanelRows";
 import { ChevronDown, ChevronRight, CircleX, List, ListTree, Loader2, MessageSquare, MessageSquarePlus, Pencil, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentSession } from "../../../../../types/agents";
-import { agentSessions, reopenAgentSession } from "../../../lib/agent-client";
+import { agentRecentSessions, agentSessions, isPaseoChat, reopenAgentSession } from "../../../lib/agent-client";
 import { chatLabel } from "../../../lib/agent-summary";
-import { BUILTIN_AGENTS, selectableAgents } from "../../../lib/agent-models";
+import { BUILTIN_AGENTS, PASEO_AGENTS, selectableAgents } from "../../../lib/agent-models";
 import { AgentBrandIcon, hasAgentBrand } from "../../Agent/AgentBrandIcon";
 import { cn } from "../../../lib/cn";
 import { sameProject } from "../../../lib/paths";
@@ -200,7 +201,11 @@ function ChatRow({
   const cancel = useRef<(() => void) | null>(null);
   const dragged = useRef(false);
   useEffect(() => () => cancel.current?.(), [project, agent, session.name]);
-  const tip = [provider, label, session.closed ? "Closed — select to reopen" : "", session.lastUsedAt ? absoluteTime(session.lastUsedAt) : ""].filter(Boolean).join(" · ");
+  const onPaseo = useSettings((state) => session.recordId
+    ? isPaseoChat(session.recordId)
+    : state.agents.chatRuntime === "paseo" && PASEO_AGENTS.includes(agent));
+  const runtime = onPaseo ? "Paseo" : "ACPX";
+  const tip = [provider, `Runs on ${runtime}`, label, session.closed ? "Closed — select to reopen" : "", session.lastUsedAt ? absoluteTime(session.lastUsedAt) : ""].filter(Boolean).join(" · ");
   return (
     <div
       id={chatId}
@@ -334,6 +339,13 @@ function ChatRow({
           {session.closed ? (
             <CircleX id={`${chatId}-closed`} size={12} role="img" aria-label="Closed" className="shrink-0 text-zinc-500" />
           ) : null}
+          <img
+            id={`${chatId}-runtime`}
+            src={onPaseo ? "/paseo.svg" : "/acpx.svg"}
+            alt={runtime}
+            draggable={false}
+            className="size-4 shrink-0"
+          />
           {when ? (
             <span id={`${chatId}-time`} className="shrink-0 text-zinc-600">
               {when}
@@ -370,12 +382,14 @@ export function AgentHistoryPanel({ project, active }: Props) {
   const [collapsedTimes, setCollapsedTimes] = useState<Partial<Record<TimeGroup, boolean>>>({});
   const [grouped, setGrouped] = useState(readGroupedByProvider);
   const [query, setQuery] = useState("");
+  const indexed = useSettings(state => state.agents.cacheChatPages === true);
   const [menu, setMenu] = useState<{ agent: string; session: ChatListItem; x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState<{ key: string; value: string } | null>(null);
   const renamingRef = useRef<{ key: string; value: string } | null>(null);
   const renameArmed = useRef(false);
   const ticket = useRef(0);
   const seenProject = useRef(project);
+  const loadedProject = useRef<string | null>(null);
 
   const listedSessions = useAgents(state => state.sessions);
   const listProject = useAgents(state => state.project);
@@ -413,25 +427,36 @@ export function AgentHistoryPanel({ project, active }: Props) {
     }
     setLoading(true);
     setError(null);
+    // Race a bounded index preview for the active provider against the full
+    // directory scan. Never overwrite a finished refresh with its preview.
+    if (indexed && loadedProject.current !== project && agentNames.includes(listAgent)) {
+      void agentRecentSessions(project, listAgent).then(sessions => {
+        if (sessions.length && request === ticket.current && loadedProject.current !== project) {
+          setAgents([{ name: listAgent, sessions, error: null }]);
+        }
+      }).catch(() => { /* The full listing below remains authoritative. */ });
+    }
     void (async () => {
       const next = await Promise.all(
         agentNames.map(async (name) => {
           try {
-            return { name, sessions: await agentSessions(project, name, true), error: null };
+            return { name, sessions: await agentSessions(project, name, true, indexed), error: null };
           } catch (caught) {
             return { name, sessions: [] as AgentSession[], error: messageOf(caught) };
           }
         }),
       );
       if (ticket.current !== request) return;
+      loadedProject.current = project;
       setAgents(next);
       setLoading(false);
     })();
-  }, [project, runtime, agentNames, historyReady]);
+  }, [project, runtime, agentNames, historyReady, indexed, listAgent]);
 
   useEffect(() => {
     if (seenProject.current === project) return;
     seenProject.current = project;
+    loadedProject.current = null;
     setAgents([]);
     setError(null);
     setNotice(null);
@@ -454,8 +479,9 @@ export function AgentHistoryPanel({ project, active }: Props) {
   }, [active, load, listStamp]);
 
   const displayed = useMemo(() => {
-    if (!active) return [];
+    if (!active || seenProject.current !== project) return [];
     const store = useAgents.getState();
+    if (!project || !store.project || !sameProject(store.project, project)) return agents;
     const running = new Set<string>();
     const extras = new Map<string, SessionState[]>();
     for (const item of Object.values(store.states)) {
@@ -464,14 +490,14 @@ export function AgentHistoryPanel({ project, active }: Props) {
       if (list) list.push(item);
       else extras.set(item.agent, [item]);
     }
-    return agents.map((agent) => {
+    return agents.filter(agent => agentNames.includes(agent.name)).map((agent) => {
       const extra = extras.get(agent.name) ?? [];
       const sessions = mergeSessions(agent.sessions, extra).sort(byRecent(agent.name, running));
       return { ...agent, sessions };
     });
-  }, [active, agents, listStamp, runningStamp]);
+  }, [active, agents, listStamp, runningStamp, project, agentNames]);
 
-  const saved = useSavedChats(active && !loading ? project : null, displayed);
+  const saved = useSavedChats(active ? project : null, displayed);
   const conversation = useSyncedChat("history-conversation");
   const groups = useMemo(() => {
     const running = new Set(runningStamp ? runningStamp.split("|").filter(Boolean) : []);
@@ -712,8 +738,8 @@ export function AgentHistoryPanel({ project, active }: Props) {
             type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search chats"
-            aria-label="Search chats"
+            placeholder={indexed ? "Search chats and messages" : "Search chats"}
+            aria-label={indexed ? "Search chats and messages" : "Search chats"}
             className="min-w-0 flex-1 bg-transparent text-xs text-zinc-200 outline-none placeholder:text-zinc-600"
           />
         </label>
@@ -781,6 +807,8 @@ export function AgentHistoryPanel({ project, active }: Props) {
 
       <div id="agent-history-list" ref={scrollRef} data-panel-scroll="" className="min-h-0 flex-1 overflow-y-auto pb-2 text-base">
         {conversation.dialog}
+        {indexed && project && query.trim() && <MessageMatches key={JSON.stringify([project,query.trim()])}
+          project={project} groups={groups} query={query.trim()} onOpen={openChat} />}
         {saved.error && <p id="saved-transcript-error" role="alert" className="px-3 text-xs text-red-300">{saved.error}</p>}
         {grouped
           ? filteredGroups.map((agent) => {

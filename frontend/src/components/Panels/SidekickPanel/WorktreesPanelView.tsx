@@ -86,15 +86,15 @@ export function WorktreesPanelView({project,id,changes,all,chat}:Props) {
     <div id={id+"-tools"} className="flex flex-wrap gap-1">
       <button id={id+"-refresh"} className={action} disabled={busy} onClick={()=>reload(n=>n+1)}>Refresh</button>
       {!changes && <button id={id+"-create"} className={action} disabled={!groups.length || busy} onClick={()=>setCreating(!creating)}>New worktree</button>}
-      {changes && all && <select id={id+"-source"} className="max-w-full bg-zinc-900" value={owner} aria-label="Changes source" onChange={e=>setOwner(e.target.value)}>
+      {changes && all && <select id={id+"-source"} className="max-w-full bg-zinc-900 h-7 rounded px-2" value={owner} aria-label="Changes source" onChange={e=>setOwner(e.target.value)}>
         <option id={id+"-working"} value="">Working changes · all repositories</option>
         {sessions.split("\n").filter(Boolean).map((key,i)=><option id={id+"-chat-"+i} key={key} value={key}>{useAgents.getState().states[key]?.name} · chat edits</option>)}
       </select>}
-      {!tracked && <select id={id+"-filter"} className="bg-zinc-900" aria-label="Worktree filter" value={filter} onChange={e=>setFilter(e.target.value)}>
+      {!tracked && <select id={id+"-filter"} className="bg-zinc-900 h-7 rounded px-2" aria-label="Worktree filter" value={filter} onChange={e=>setFilter(e.target.value)}>
         {["All","Current chat","Active workers","Dirty","Locked","External"].map((f,i)=><option id={id+"-f"+i} key={f}>{f}</option>)}
       </select>}
     </div>
-    <input id={id+"-search"} className="w-full rounded bg-zinc-900 px-2 py-1" type="search" placeholder="Repository, worker, branch or file" aria-label="Filter changes and worktrees" value={query} onChange={e=>setQuery(e.target.value)}/>
+    <input id={id+"-search"} className="h-7 w-full rounded bg-zinc-900 px-2 py-1" type="search" placeholder="Repository, worker, branch or file" aria-label="Filter changes and worktrees" value={query} onChange={e=>setQuery(e.target.value)}/>
     {loading && <p id={id+"-loading"}>Reading repositories…</p>}
     {errors.map((e,i)=><p id={id+"-error-"+i} key={i} role="alert" className="text-amber-400">{e}</p>)}
     {creating && <form id={id+"-form"} className="grid gap-2 border-y border-zinc-800 py-2" onSubmit={e=>{
@@ -103,7 +103,7 @@ export function WorktreesPanelView({project,id,changes,all,chat}:Props) {
       const read = (key:string)=>String(data.get(key)??"").trim();
       void run(()=>createWorktree(project,read("repo"),read("destination"),read("branch"),data.has("existing")?null:read("base")||"HEAD"));
     }}>
-      <select id={id+"-repo"} className="min-w-0 bg-zinc-900" aria-label="Repository" name="repo">{groups.map(({repo},i)=><option id={id+"-repo-"+i} key={repo}>{repo}</option>)}</select>
+      <select id={id+"-repo"} className="min-w-0 bg-zinc-900 h-7 rounded px-2" aria-label="Repository" name="repo">{groups.map(({repo},i)=><option id={id+"-repo-"+i} key={repo}>{repo}</option>)}</select>
       {["branch","base","destination"].map((field,i)=><input id={id+"-"+field} key={field} name={field} aria-label={field} required={i!==1} className="min-w-0 rounded bg-zinc-900 p-1" placeholder={["Branch","Base revision (HEAD)","New folder relative to project"][i]}/>)}
       <label id={id+"-existing-label"}><input id={id+"-existing"} name="existing" type="checkbox"/> Use existing branch (ignore base)</label>
       <button id={id+"-submit"} disabled={busy} className={action}>Create worktree</button>

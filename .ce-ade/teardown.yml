@@ -1,0 +1,2 @@
+# teardown.yml
+# teardown runs during workspace archive, before the worktree directory is removed.

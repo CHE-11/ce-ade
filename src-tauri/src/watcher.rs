@@ -148,7 +148,7 @@ fn handle(
     }) {
         let _ = app.emit("explorer-ignore-changed", project);
     }
-    let policy_changed=pending.keys().any(|p|p.eq_ignore_ascii_case(crate::agent_ignore::RULES));
+    let policy_changed=pending.keys().any(|p|p.eq_ignore_ascii_case(crate::agent_ignore::RULES)||p.ends_with("tsconfig.json"));
     let changes: Vec<(String, bool)> = pending
         .into_iter()
         .filter(|(path, _)| is_index_rule_file(path) || !crate::index::is_ignored(root, path))
@@ -302,9 +302,9 @@ pub fn watch_project(app: AppHandle, owner: &str, project: &str) -> Result<(), S
         }
         return Err(format!("Could not watch {project}: {error}"));
     }
+    crate::index::invalidate_project(&path);
     shared.graph.attach(&path);
     drop(service);
-    crate::index::invalidate_project(&path);
     Ok(())
 }
 

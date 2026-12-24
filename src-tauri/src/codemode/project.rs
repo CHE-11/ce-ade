@@ -45,6 +45,7 @@ pub fn member_call(
 }
 
 const METHODS: &[&str] = &[
+    "project.graph(operation:string,target?:string,limit?:number,depth?:number): status | symbols | definition | context | callers | callees | references | dependencies | dependents. Use prefix* for symbols, names for incoming calls, paths for imports. Check fresh and truncated. Verify hints with read and search.",
     "project.read(path:string,startLine?:number,count?:number): {path,lines,truncated}",
     "project.readMany(paths:string[]): File[] (up to 8)",
     "project.search(text:string,offset?:number): {items:[{path,line,text}],truncated}",
@@ -75,7 +76,7 @@ pub fn describe(mode: super::Mode, query: &str, exact: bool) -> Result<Value, St
             if exact {
                 name == q
             } else {
-                q.split_whitespace().all(|term| name.contains(term))
+                q.split_whitespace().all(|term| name.contains(term) || name=="project.graph" && m.to_lowercase().contains(term))
             }
         })
         .collect();
@@ -138,7 +139,7 @@ pub fn path(root: &Path, name: &str) -> Result<PathBuf, String> {
     }
     Ok(real)
 }
-fn text(p: &Path) -> Result<String, String> {
+pub(crate) fn text(p: &Path) -> Result<String, String> {
     let f = fs::File::open(p).map_err(|e| e.to_string())?;
     let mut s = String::new();
     f.take(524289)
@@ -155,6 +156,30 @@ fn read(root: &Path, name: &str, start: usize, count: usize) -> Result<Value, St
     let lines: Vec<_> = iter.by_ref().take(count.min(2000)).collect();
     Ok(json!({"path":name,"lines":lines,"truncated":iter.next().is_some()}))
 }
+// Replaying graph evidence must never resurrect an old generation or a
+// previously authorized source line, even inside a running approval loop.
+pub fn replay_read(
+    step: &Value,
+    call: &Value,
+    recovering: bool,
+    read: impl FnOnce() -> Result<Value, String>,
+) -> Result<Value, String> {
+    if step["call"] != *call {
+        return Err("Replay diverged".into());
+    }
+    let graph = call["name"] == "project.graph";
+    if recovering || graph {
+        let actual = read()?;
+        let expected = if graph { &step["result"] } else {
+            step.get("expected").unwrap_or(&step["result"])
+        };
+        if actual != *expected || (graph && actual["available"] == true && actual["fresh"] != true) {
+            return Err("Workspace changed during recovery".into());
+        }
+    }
+    Ok(step["result"].clone())
+}
+
 pub fn call(
     mode: super::Mode,
     root: &Path,
@@ -172,6 +197,7 @@ pub fn call(
         "codemode.search" | "codemode.describe" => {
             describe(mode, arg, method.ends_with("describe"))
         }
+        "project.graph" => crate::code_graph::query::call(root,a,check,|root,p|text(&path(root,p)?)),
         "project.read" => read(
             root,
             arg,

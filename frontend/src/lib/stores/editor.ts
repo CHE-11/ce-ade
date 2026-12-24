@@ -1,3 +1,4 @@
+import { migrateViewTab, type SidekickView } from "../sidekick-navigation";
 import { create } from "zustand";
 import { useCallback, useSyncExternalStore } from "react";
 import { resourceSubscriptions } from "../runtime/resource-subscriptions";
@@ -67,7 +68,7 @@ export type TerminalEditorTab = TabBase & {
   used?: boolean;
 };
 /** A sidebar tool opened beside the rail. Each open is its own tab; the side panel stays mounted. */
-export type ViewEditorTab = TabBase & { kind: "view"; tool: EditorToolId; key: string };
+export type ViewEditorTab = TabBase & { kind: "view"; tool: EditorToolId; sidekickView?: SidekickView; key: string };
 /** A file in the settings folder's `skills` folder, outside the project. `root` is that folder; `path` is relative to it. */
 export type SkillEditorTab = TabBase & { kind: "skill"; root: string; path: string };
 export type Tab =
@@ -149,6 +150,7 @@ type EditorStore = {
   /** Closes skill file tabs for `path` and everything under it. */
   closeSkillFiles: (root: string, path: string) => void;
   /** Opens another copy of a sidebar tool as an editor tab. The sidebar is left alone. */
+  selectSidekick: (id: string, view: SidekickView) => void;
   openView: (tool: EditorToolId, options?: { group?: string; index?: number }) => string;
   /** Opens another browser tab. An empty address starts blank. Returns "" when the address is refused or 12 tabs are already open. */
   openBrowser: (url: string, options?: OpenOptions) => string;
@@ -254,7 +256,7 @@ export function tabTitle(tab: Tab) {
     case "plan":
       return planFileName(tab.session);
     case "view":
-      return TOOL_LABELS[tab.tool];
+      return tab.tool === "sidekick" ? "Sidekick / " + (tab.sidekickView ?? "Overview") : TOOL_LABELS[tab.tool];
     case "skill": {
       const parts = tab.path.split("/");
       const name = parts[parts.length - 1] ?? tab.path;
@@ -583,7 +585,8 @@ function restoreUncached(saved: Saved | null) {
     const ids: string[] = [];
     let restoredActive: string | undefined;
     const items = Array.isArray(raw.tabs) ? raw.tabs : [];
-    for (const [position, item] of items.entries()) {
+    for (const [position, savedTab] of items.entries()) {
+      const item = migrateViewTab(savedTab);
       if (!isSavedTab(item)) continue;
       // Older workspaces saved these right-panel views as editor tabs.
       if (item.kind === "settings" || item.kind === "docs" || item.kind === "shortcuts") continue;
@@ -961,6 +964,13 @@ export const useEditor = create<EditorStore>((set, get) => {
         .filter((tab) => tab.kind === "skill" && tab.root === root && insidePath(tab.path, path))
         .map((tab) => tab.id);
       if (ids.length > 0) get().closeTabs(ids);
+    },
+    selectSidekick(id, sidekickView) {
+      const { tabs } = get();
+      const tab = tabs[id];
+      if (tab?.kind !== "view" || tab.tool !== "sidekick") return;
+      set({ tabs: { ...tabs, [id]: { ...tab, sidekickView } } });
+      schedulePersist();
     },
     openView: (tool, options) => {
       const state = get();

@@ -229,6 +229,8 @@ fn route(raw: &str, app: &AppHandle, token: &str) -> (u16, String) {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let mut authorization = "";
     let mut session = "";
+    #[cfg(windows)]
+    let mut mcp_pid = None;
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             continue;
@@ -237,6 +239,9 @@ fn route(raw: &str, app: &AppHandle, token: &str) -> (u16, String) {
             authorization = value.trim();
         } else if name.eq_ignore_ascii_case("x-ce-ade-session") {
             session = value.trim();
+        } else if name.eq_ignore_ascii_case("x-ce-ade-mcp-pid") {
+            #[cfg(windows)]
+            { mcp_pid = value.trim().parse::<u32>().ok(); }
         }
     }
     if !bearer_matches(authorization, token) {
@@ -258,6 +263,10 @@ fn route(raw: &str, app: &AppHandle, token: &str) -> (u16, String) {
     let Some(project) = project else {
         return (400, r#"{"error":"project is required"}"#.into());
     };
+    #[cfg(windows)]
+    if let Some(pid) = mcp_pid {
+        crate::usage::note_tasks_mcp(pid, &project);
+    }
     let caller = crate::agents::task_caller(&project, session);
     if method == "GET" && path == "/tasks" {
         if let Some(name) = query_value(query, "name") {

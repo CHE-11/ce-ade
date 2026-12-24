@@ -10,7 +10,7 @@ use std::sync::{
 mod changes;
 mod executor;
 pub mod journal;
-mod project;
+pub(crate) mod project;
 mod safety;
 mod server;
 pub(crate) mod sessions;
@@ -135,7 +135,7 @@ fn tools() -> Value {
         (
             "codemode_execute",
             "code",
-            "Run async JS, e.g. async () => (await project.search('example')).items.slice(0,5). Use project.read(path), project.readMany(paths), git.status().",
+            "Run async JS. For structure start with async () => project.graph('context','symbol'). Check availability and freshness. Verify hints with project.read(path,line,count) before edits or claims. Use project.search for literals, missing links or unavailable graphs. Also project.readMany(paths), git.status().",
         ),
     ];
     Value::Array(tools.into_iter().map(|(name,key,description)| json!({

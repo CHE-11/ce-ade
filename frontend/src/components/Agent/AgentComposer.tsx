@@ -347,9 +347,10 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
   useEffect(() => {
     if (!composerDraft || !session || composerDraft.key !== session.key || composerDraft.nonce === appliedDraft.current) return;
     appliedDraft.current = composerDraft.nonce;
+    if (composerDraft.recover && (textRef.current || draftIdRef.current !== draftId)) return;
     setDraftText(composerDraft.text);
-    inputRef.current?.focus();
-  }, [composerDraft, session]);
+    if (visible && !composerDraft.recover) inputRef.current?.focus();
+  }, [composerDraft, session, visible, draftId]);
 
   const updateMention = (value: string, caret: number) => {
     let next = parseMention(value.slice(0, caret));
@@ -444,7 +445,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
 
   const send = () => {
     if (disabled || (!text.trim() && media.length === 0)) return;
-    useAgents.getState().send(text, target);
+    useAgents.getState().send(text, { ...target, fromComposer: true });
     clearDraft();
   };
 

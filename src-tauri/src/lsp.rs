@@ -417,6 +417,13 @@ pub fn stop_project(project: &str) {
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn usage_owners(owners: &mut crate::usage::Owners) {
+    for server in sessions().values() {
+        owners.insert(server.child.id(), format!("Language server {} · {}", server.server_id, server.project));
+    }
+}
+
 pub fn stop_all() {
     let drained: Vec<Session> = sessions().drain().map(|(_, session)| session).collect();
     for session in drained {

@@ -465,7 +465,7 @@ fn execute_scoped(
                 || Ok(mcp.clone()),
             )?;
         }
-        let options = advertised_config(&req.project, &req.agent, &req.session).unwrap_or_default();
+        let options = advertised_config(&req, Some(&session.record_id)).unwrap_or_default();
         req.thinking = req
             .thinking
             .take()
@@ -495,7 +495,7 @@ fn execute_scoped(
             return Err("Empty response".into());
         }
         let reported =
-            advertised_config(&req.project, &req.agent, &req.session).unwrap_or_default();
+            advertised_config(&req, Some(&session.record_id)).unwrap_or_default();
         Ok(Report {
             branch: None,
             text,

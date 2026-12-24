@@ -28,6 +28,14 @@ export function defaultThinking(settings: Pick<AgentSettings, "thinking" | "mode
 /** Built-in acpx agents. Used when the runtime list has not arrived yet. */
 export const BUILTIN_AGENTS = ["codex", "claude", "gemini", "copilot", "cursor", "opencode", "pi", "openclaw", "antigravity", "grok-build"];
 
+/** Agents that can run on Paseo. Must match `AGENTS` in src-tauri/src/agents/paseo.rs. */
+export const PASEO_AGENTS: readonly string[] = ["codex", "claude", "copilot", "opencode", "grok-build", "antigravity"];
+
+/** The agents among `known` that the selected runtime can run. ACPX runs all of them. */
+export function runtimeAgents(known: readonly string[], runtime: AgentSettings["chatRuntime"]) {
+  return runtime === "paseo" ? known.filter((name) => PASEO_AGENTS.includes(name)) : [...known];
+}
+
 const BUILTIN_AGENT_LABELS: Record<string, string> = {
   codex: "Codex",
   claude: "Claude Code",
@@ -68,6 +76,12 @@ export function orderAgents(known: readonly string[], order: readonly string[] |
     .map((name, index) => ({ name, index, rank: rank.get(name.toLowerCase()) ?? Number.MAX_SAFE_INTEGER }))
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
     .map((item) => item.name);
+}
+
+/** `order` with the agents in `shown` rearranged. The others keep their places. */
+export function reorderShown(order: readonly string[], shown: readonly string[]) {
+  const next = [...shown];
+  return order.map((name) => (shown.includes(name) ? next.shift()! : name));
 }
 
 /** A missing list means every agent, matching a settings file that has no enabled list. */

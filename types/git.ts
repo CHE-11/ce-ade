@@ -1,3 +1,27 @@
+export type ProcessUsage = {
+  pid: number;
+  name: string;
+  cpuPercent: number | null;
+  parentPid: number | null;
+  owner: string | null;
+  idleSeconds: number | null;
+  residentBytes: number | null;
+};
+
+export type NativeUsage = {
+  pid: number;
+  debug: boolean;
+  systemCpuPercent: number | null;
+  systemMemoryUsed: number | null;
+  systemMemoryTotal: number | null;
+  appGpuPercent: number | null;
+  systemGpuPercent: number | null;
+  gpuNote: string;
+  gpuDisabledByEnvironment: boolean;
+  processes: ProcessUsage[];
+  note: string;
+};
+
 export type WindowActivity = { busy: boolean; unsavedDraft: boolean; lastWorkspace: boolean };
 export type StopProjectRuntime = { project: string };
 export type ConversationKey =
@@ -1003,6 +1027,9 @@ export interface AgentSettings {
   alwaysAsk: string[];
   /** Zero means no turn timeout. */
   timeoutSecs: number;
+  codexIdleSecs?: number;
+  keepCodexCatalogWarm?: boolean;
+  cacheChatPages?: boolean;
   /** Agent name to model id. A missing agent uses the adapter default. */
   models: Record<string, string>;
   /** Agent name to default thinking level. A missing agent uses the adapter default. */
@@ -1028,6 +1055,9 @@ export interface AgentSettings {
   /** Expose the built-in computer use MCP server (`ce-ade-computer`) to agents. */
   computerUse: boolean;
   codeMode: "off" | "readOnly" | "full";
+  /** What runs new Codex and Claude chats. A saved chat stays on the one it started with. */
+  chatRuntime: "acpx" | "paseo";
+  codeGraph?: boolean;
   /** Commands and tools the user allowed for every project. Missing from an older settings file. */
   permissionAllow: AgentPermissionRule[];
 }
@@ -1312,6 +1342,43 @@ export interface AppSettingsPatch {
   tabStyle?: TabStyle;
 }
 
+export interface CodeGraphStatus {
+  progress: { total:number; processed:number; reused:number; changed:number; skipped:number; failed:number; elapsed:number };
+  project: string;
+  state: "waiting" | "indexing" | "updating" | "ready" | "failed" | "stale" | "disabled";
+  generation: number | null;
+  files: number;
+  symbols: number;
+  edges: number;
+  updated: number | null;
+  error: string | null;
+}
+
+export interface AgentHistoryCursor {
+  message: number;
+  part: number;
+  id: string;
+}
+
+export interface AgentHistoryPage {
+  entries: unknown[];
+  older?: AgentHistoryCursor | null;
+  cacheHit?: boolean;
+}
+
+export interface AgentHistoryHit {
+  revision: string;
+  recordId: string;
+  name: string;
+  seq: number | null;
+}
+
+export interface AgentHistoryMatch {
+  seq: number;
+  kind: "user" | "message";
+  text: string;
+}
+
 export interface AppSettings {
   settingsFolder: string;
   settingsFile: string;
@@ -1547,3 +1614,28 @@ export type PageSelection = {
 };
 
 export type HostedEnrollmentAction = "read" | "save" | "forget";
+export interface GraphSymbol {
+  path:string; id:string; name:string; kind:string; signature:string; docs:string; line:number; column:number;
+}
+export interface GraphLink {
+  source:GraphSymbol; target:GraphSymbol|null; candidates:GraphSymbol[];
+  relation:string; spelling:string; line:number; column:number;
+  confidence:"exact"|"inferred"|"ambiguous"|"unresolved";
+}
+export interface GraphActivity {
+  reads?:number;
+  unique?:number;
+  time:number; agent:string; session:string; turn:string; op:string; target:string;
+  count:number; bytes:number; baseline:number|null; ms:number; outcome:string;
+  generation:number|null; fresh:boolean|null; truncated:boolean|null;
+}
+export interface GraphRequest {
+  op:"search"|"links"|"statistics"|"activity"|"clear"|"location";
+  term?:string; path?:string; id?:string; offset?:number; direction?:string;
+  language?:string; kind?:string; relation?:string;
+}
+export interface GraphReply {
+  generation?:number; items?:GraphSymbol[]; links?:GraphLink[]; next?:number;
+  activity?:GraphActivity[]; stale?:boolean; unavailable?:boolean;
+  stats?:Record<string,Record<string,number>>; size?:number;
+}

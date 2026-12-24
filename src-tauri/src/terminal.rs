@@ -16,7 +16,20 @@ const MAX_SESSIONS: usize = 32;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
+#[cfg(windows)]
+pub(crate) fn usage_owners(owners: &mut crate::usage::Owners) {
+    for session in lock().values() {
+        if let Some(pid) = session.pid {
+            owners.insert(pid, session.owner.clone());
+        }
+    }
+}
+
 struct Session {
+    #[cfg(windows)]
+    pid: Option<u32>,
+    #[cfg(windows)]
+    owner: String,
     app: AppHandle,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
@@ -1153,6 +1166,13 @@ pub fn open_session(
     lock().insert(
         id,
         Session {
+            #[cfg(windows)]
+            pid: child.process_id(),
+            #[cfg(windows)]
+            owner: match &task {
+                Some((task, _)) => format!("Task {} #{} · Terminal {id} · {}", task.name, task.run_id, task.project),
+                None => format!("Terminal {id} · {}", info.cwd),
+            },
             app: app.clone(),
             writer: Arc::new(Mutex::new(writer)),
             master: Arc::new(Mutex::new(pair.master)),

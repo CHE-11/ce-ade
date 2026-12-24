@@ -345,7 +345,7 @@ impl Sessions<'_> {
         check(&stage.turn_id)?;
         set_model(app, &stage.project, &stage.agent, &stage.session, model)?;
         let options =
-            advertised_config(&stage.project, &stage.agent, &stage.session).unwrap_or_default();
+            advertised_config(&stage, stage.record_id.as_deref()).unwrap_or_default();
         if options
             .iter()
             .find(|opt| opt.id == "model")
@@ -476,7 +476,7 @@ fn execute(
     let mut models = Vec::new();
     if !freehand::is(&root.agent) {
         let options =
-            advertised_config(&root.project, &root.agent, &root.session).unwrap_or_default();
+            advertised_config(&root, root.record_id.as_deref()).unwrap_or_default();
         models = routing::models(&root, &options);
         let current = options
             .iter()

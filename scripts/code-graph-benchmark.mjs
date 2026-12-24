@@ -59,11 +59,42 @@ function source(path) {
   return readFileSync(file,"utf8").split(/\r?\n/);
 }
 
-export function investigate([id,,terms,key], files, read=source) {
+export function investigate([id,,terms,key], files, read=source, graph=null) {
   const start=performance.now();
   let bytes=0, reads=0, scanned=0;
   const pages=new Map(), evidence=new Map();
-  for (const term of terms) {
+  // A graph site already identifies a line. Fetch nearby context, merging
+  // overlapping reads. The MCP investigation needs the full function body.
+  const ranges=new Map();
+  if(graph) {
+    const authorized=new Set(files);
+    for(const reply of graph) {
+      bytes+=Buffer.byteLength(JSON.stringify(reply));
+      for(const {path,line,site} of reply.items) {
+        if(!authorized.has(path)||!Number.isSafeInteger(line)||line<1) throw Error("Invalid graph location");
+        // A single site answers occurrence questions. Tracing behavior still
+        // requires reading surrounding source, even when the site is present.
+        if(typeof site==="string" && !["definition","ipc","mcp"].includes(id)) {
+          if(!evidence.has(path)) evidence.set(path,new Map());
+          evidence.get(path).set(line,site);
+          continue;
+        }
+        if(!ranges.has(path)) ranges.set(path,[]);
+        ranges.get(path).push([Math.max(0,line-4),line+(id==="mcp"?80:5)]);
+      }
+    }
+  }
+  for(const [path,windows] of ranges) {
+    let current;
+    for(const [start,end] of windows.sort((a,b)=>a[0]-b[0])) {
+      if(current && start<=current[1]+4) current[1]=Math.max(current[1],end);
+      else {
+        current=[start,end];
+        pages.set(path+":"+start,[path,current]);
+      }
+    }
+  }
+  for (const term of graph?[]:terms) {
     const hits=[];
     for (const path of files) {
       const lines=read(path);
@@ -79,18 +110,19 @@ export function investigate([id,,terms,key], files, read=source) {
     bytes+=Buffer.byteLength(JSON.stringify(hits));
   }
   for (const [path,page] of pages.values()) {
-    const lines=read(path).slice(page*80,page*80+80);
+    const [start,end]=Array.isArray(page)?page:[page*80,page*80+80];
+    const lines=read(path).slice(start,end);
     reads++;
     bytes+=Buffer.byteLength(lines.join("\n"));
     if (!evidence.has(path)) evidence.set(path,new Map());
-    lines.forEach((line,i)=>evidence.get(path).set(page*80+i+1,line));
+    lines.forEach((line,i)=>evidence.get(path).set(start+i+1,line));
   }
   const localMs=performance.now()-start;
   const answers=key.map(([path,needle,count])=>{
     const locations=[...evidence.get(path)??[]].filter(([,line])=>line.includes(needle)).map(([n])=>n);
     return {path,needle,locations,found:count===undefined?locations.length>0:locations.length===count};
   });
-  return {id,searchCalls:terms.length,fileReads:reads,scanned,bytes,estimatedTokens:Math.ceil(bytes/4),
+  return {id,searchCalls:graph?0:terms.length,graphCalls:graph?.length??0,fileReads:reads,scanned,bytes,estimatedTokens:Math.ceil(bytes/4),
     localMs,inferenceMs:null,answers,complete:answers.every(a=>a.found)};
 }
 
@@ -130,6 +162,27 @@ export function benchmark(n=10) {
   return report;
 }
 
+function snapshot() {
+  const files=inventory(), hash=createHash("sha256");
+  for(const path of files) hash.update(JSON.stringify([path,source(path)]));
+  return {files,digest:hash.digest("hex")};
+}
+
 if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
-  console.log(JSON.stringify(benchmark(),null,2));
+  if(process.argv[2]==="--inventory") console.log(JSON.stringify(snapshot()));
+  else if(process.argv[2]==="--graph") {
+    const {digest,replies}=JSON.parse(readFileSync(0,"utf8"));
+    const current=snapshot();
+    if(current.digest!==digest) throw Error("Graph source changed");
+    const results=tasks.map(task=>{
+      const control=investigate(task,current.files);
+      const graph=investigate(task,current.files,source,replies[task[0]]);
+      if(!control.complete) throw Error("Incomplete control "+task[0]);
+      const compact=({complete,searchCalls,graphCalls,fileReads,bytes,localMs,answers})=>
+        ({complete,searchCalls,graphCalls,fileReads,bytes,localMs,missing:answers.filter(a=>!a.found).map(a=>a.needle)});
+      return {id:task[0],control:compact(control),graph:compact(graph)};
+    });
+    if(snapshot().digest!==digest) throw Error("Source changed");
+    console.log(JSON.stringify({digest,results}));
+  } else console.log(JSON.stringify(benchmark(),null,2));
 }

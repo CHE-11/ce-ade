@@ -6,6 +6,7 @@ type Entry = AgentEvent | AgentLog;
 // rotating busy producers behind their peers after a bounded slice.
 export function streamScheduler(publish: (events: AgentEvent[], logs: AgentLog[]) => void) {
   const queues = new Map<string, Entry[]>();
+  const started = new Set<string>();
   let pending = 0;
   let frame: number | undefined;
   let fallback: number | undefined;
@@ -61,7 +62,16 @@ export function streamScheduler(publish: (events: AgentEvent[], logs: AgentLog[]
       queue.push(item);
       queues.set(item.turnId, queue);
       pending++;
-      if ("message" in item && item.message.method === "session/request_permission") {
+      const update = "message" in item ? item.message.params?.update : undefined;
+      const first = !started.has(item.turnId) &&
+        (update?.sessionUpdate === "agent_message_chunk" || update?.sessionUpdate === "agent_message") &&
+        [update.content].flat().some(part => part && typeof part === "object" &&
+          "text" in part && typeof part.text === "string" && part.text.length > 0);
+      if (first) {
+        if (started.size >= 256) started.delete(started.values().next().value!);
+        started.add(item.turnId);
+      }
+      if (first || ("message" in item && item.message.method === "session/request_permission")) {
         drain(Infinity, item.turnId);
       } else if (pending >= 512) {
         drain(256);

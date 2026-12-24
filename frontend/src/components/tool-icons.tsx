@@ -1,5 +1,5 @@
 import { Bot, CircleAlert, Focus, Sparkles, PanelRightOpen, CircleDot, GitPullRequest, Route, Smartphone } from "lucide-react";
-import { Activity, SquareTerminal, Bug, ChartNoAxesColumn, Files, Folders, GitBranch, History, Puzzle, Library, ListTodo, Search, type LucideIcon } from "lucide-react";
+import { Activity, SquareTerminal, Bug, Files, Folders, GitBranch, History, Puzzle, Library, ListTodo, Search, type LucideIcon } from "lucide-react";
 import type { ToolId } from "../lib/stores/layout";
 
 export const TOOL_ICONS: Record<ToolId, LucideIcon> = {
@@ -11,6 +11,7 @@ export const TOOL_ICONS: Record<ToolId, LucideIcon> = {
   projects: Folders,
   explorer: Files,
   search: Search,
+  codeGraph: GraphIcon,
   scm: GitBranch,
   pullRequests: GitPullRequest,
   issues: CircleDot,
@@ -19,10 +20,9 @@ export const TOOL_ICONS: Record<ToolId, LucideIcon> = {
   plugins: Puzzle,
   history: History,
   sidekick: PanelRightOpen,
-  chatstats: ChartNoAxesColumn,
-  commands: SquareTerminal,
   acpx: Bug,
   companion: Smartphone,
   usage: Activity,
   endpointer: Route,
 };
+import { Network as GraphIcon } from "lucide-react";

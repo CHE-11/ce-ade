@@ -62,11 +62,27 @@ fn applies(text: &str, paths: &[String]) -> bool {
             None => return true,
         }
     }
-    let Ok(meta) = serde_yaml::from_str::<serde_yaml::Value>(&header) else {
-        return true;
-    };
+    // Cache only the selector. Rule bodies and referenced paths change independently.
+    type Selector = Option<ignore::overrides::Override>;
+    static SELECTORS: std::sync::Mutex<Vec<(String, Selector)>> = std::sync::Mutex::new(Vec::new());
+    let cached = SELECTORS.lock().ok().and_then(|entries| {
+        entries.iter().find(|(key, _)| key == &header).map(|(_, value)| value.clone())
+    });
+    let selector = cached.unwrap_or_else(|| {
+        let compiled = compile_selector(&header);
+        if header.len() <= 8192 && let Ok(mut entries) = SELECTORS.lock() {
+            if entries.len() >= 64 { entries.remove(0); }
+            entries.push((header, compiled.clone()));
+        }
+        compiled
+    });
+    selector.is_none_or(|set| paths.iter().any(|path| set.matched(path, false).is_whitelist()))
+}
+
+fn compile_selector(header: &str) -> Option<ignore::overrides::Override> {
+    let meta = serde_yaml::from_str::<serde_yaml::Value>(header).ok()?;
     if meta["alwaysApply"].as_bool() != Some(false) {
-        return true;
+        return None;
     }
     let globs = &meta["globs"];
     let patterns = globs.as_sequence().map(Vec::as_slice).unwrap_or(std::slice::from_ref(globs));
@@ -88,9 +104,7 @@ fn applies(text: &str, paths: &[String]) -> bool {
         }
     }
     // Preserve legacy rules with missing, empty or unreadable metadata.
-    !any || builder.build().map_or(true, |set| {
-        paths.iter().any(|path| set.matched(path, false).is_whitelist())
-    })
+    if any { builder.build().ok() } else { None }
 }
 
 pub(crate) fn read(root: &Path, paths: &[String]) -> String {
@@ -303,6 +317,14 @@ fn next_rules_block(body: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cached_selectors_follow_header_and_path_changes() {
+        let rule = "---\nalwaysApply: false\nglobs: '*.rs'\n---\nbody";
+        assert!(super::applies(rule, &["main.rs".into()]));
+        assert!(!super::applies(rule, &["main.ts".into()]));
+        assert!(super::applies(&rule.replace("*.rs", "*.ts"), &["main.ts".into()]));
+    }
+
     use super::{prepend, unwrap_prompt};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};

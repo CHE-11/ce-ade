@@ -262,19 +262,29 @@ pub fn run(
             if crate::agent_permissions::has_project_denials(&owner.project) {
                 return Err("Project permissions changed".into());
             }
+            let read = || {
+                if let Some(roots) = members {
+                    let current = || {
+                        deadline()?;
+                        if crate::all_projects::workspace_roots(&owner.project) != roots {
+                            return Err("Workspace membership changed. Start a new turn.".into());
+                        }
+                        Ok(())
+                    };
+                    project::member_call(roots, call, &current, |p| {
+                        p.to_str().is_none_or(crate::agent_permissions::has_project_denials)
+                    })
+                } else {
+                    if call.get("member").is_some() || name == "workspace.members" {
+                        return Err("Use project or git directly in a single project".into());
+                    }
+                    project::call(mode, root, call, &deadline)
+                }
+            };
             if let Some(step) = data["steps"].get(pos) {
-                if step["call"] != *call {
-                    return Err("Replay diverged".into());
-                }
-                if !changes::mutation(name)
-                    && resume.is_some()
-                    && project::call(mode, root, call, &deadline)?
-                        != *step.get("expected").unwrap_or(&step["result"])
-                {
-                    return Err("Workspace changed during recovery".into());
-                }
+                let result = project::replay_read(step, call, resume.is_some() && !changes::mutation(name), read)?;
                 pos += 1;
-                return Ok(step["result"].clone());
+                return Ok(result);
             }
             if let Some(r) = LIVE
                 .lock()
@@ -295,22 +305,19 @@ pub fn run(
                 pending = Some((call.clone(), preview));
                 return Err("Approval required".into());
             }
-            let value = if let Some(roots) = members {
-                let current = || {
-                    deadline()?;
-                    if crate::all_projects::workspace_roots(&owner.project) != roots {
-                        return Err("Workspace membership changed. Start a new turn.".into());
-                    }
-                    Ok(())
-                };
-                project::member_call(roots, call, &current, |p| {
-                    p.to_str().is_none_or(crate::agent_permissions::has_project_denials)
-                })?
-            } else {
-                if call.get("member").is_some() || name == "workspace.members" {
-                    return Err("Use project or git directly in a single project".into());
+            let target = match members {
+                None => Some(root),
+                Some(roots) => call["member"].as_u64().and_then(|i|roots.get(i as usize)).map(|p|p.as_path()),
+            };
+            let value = match (name,target) {
+                ("project.graph",Some(path)) => crate::code_graph::activity::measure(path,&owner.agent,&owner.session,&owner.turn_id,call,read)?,
+                ("project.read" | "project.readMany",Some(path)) => {
+                    let value = read()?;
+                    let start = call["args"][1].as_u64().unwrap_or(1);
+                    crate::code_graph::activity::source_read(path,&owner.agent,&owner.session,&owner.turn_id,start,&value);
+                    value
                 }
-                project::call(mode, root, call, &deadline)?
+                _ => read()?,
             };
             deadline()?;
             data["steps"]
@@ -395,7 +402,9 @@ pub fn run(
         // Revalidate inputs after approval, even when the destination is unchanged.
         for step in data["steps"].as_array().ok_or("Invalid journal")? {
             let input = &step["call"];
-            if !changes::mutation(input["name"].as_str().unwrap_or(""))
+            if input["name"] == "project.graph" {
+                project::replay_read(step, input, true, || project::call(mode, root, input, &check))?;
+            } else if !changes::mutation(input["name"].as_str().unwrap_or(""))
                 && project::call(mode, root, input, &check)?
                     != *step.get("expected").unwrap_or(&step["result"])
             {

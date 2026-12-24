@@ -44,7 +44,6 @@ CREATE TABLE edges(
     FOREIGN KEY(dst_path,dst) REFERENCES symbols(path,id) DEFERRABLE INITIALLY DEFERRED
 );
 CREATE INDEX outgoing ON edges(src_path,src);
-CREATE INDEX incoming ON edges(dst_path,dst);
 PRAGMA user_version=1;
 ";
 
@@ -118,7 +117,19 @@ impl Store {
             return Err("Invalid graph state".into());
         }
         tx.prepare("SELECT files.hash,symbols.id,edges.site_end FROM files,symbols,edges LIMIT 0")?;
+        // Most edges are syntax hints with no destination. Avoid indexing the
+        // NULL pairs. Name lookups already have edge_spelling, only ALIAS
+        // needs a separate scan by relation. Upgrade existing caches in place.
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS resolved_incoming ON edges(dst_path,dst)
+                WHERE dst_path IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS alias_edges ON edges(relation) WHERE relation='ALIAS';
+             CREATE INDEX IF NOT EXISTS symbol_id ON symbols(id);
+             DROP INDEX IF EXISTS incoming;
+             DROP INDEX IF EXISTS edge_kind;"
+        )?;
         tx.commit()?;
+        db.execute_batch("PRAGMA journal_mode=WAL;")?;
         Ok(Self { db })
     }
 
@@ -129,8 +140,9 @@ impl Store {
     }
 
     pub(super) fn reusable(&self, path: &str, hash: &[u8; 32], parser: &str) -> Result<bool> {
-        Ok(self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM files WHERE path=? AND hash=? AND parser=?)",
+        Ok(self.db.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM files WHERE path=? AND hash=? AND parser=?)"
+        )?.query_row(
             params![path, &hash[..], parser],
             |r| r.get(0),
         )?)
@@ -138,8 +150,23 @@ impl Store {
 
     // Rebuilds and incremental changes share one commit boundary. A stale worker
     // cannot overwrite a newer generation even if it holds another connection.
+    #[cfg(test)]
     pub(super) fn publish(
         &mut self,
+        expected: i64,
+        rebuild: bool,
+        removed: &[&str],
+        files: &[File<'_>],
+        cancel: &AtomicBool,
+    ) -> Result<i64> {
+        let tx = self.db.unchecked_transaction()?;
+        let generation = self.apply_batch(expected, rebuild, removed, files, cancel)?;
+        tx.commit()?;
+        Ok(generation)
+    }
+
+    pub(super) fn apply_batch(
+        &self,
         expected: i64,
         rebuild: bool,
         removed: &[&str],
@@ -153,9 +180,8 @@ impl Store {
             Ok(())
         };
         check()?;
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = &self.db;
+        debug_assert!(!tx.is_autocommit());
         if tx.execute(
             "UPDATE state SET generation=generation+1 WHERE generation=?",
             [expected],
@@ -176,7 +202,7 @@ impl Store {
                 "INSERT INTO files VALUES(?,?,?,?,?)",
                 params![f.path, &f.hash[..], f.modified_ms, f.size, f.parser],
             )?;
-            let mut insert = tx.prepare("INSERT INTO symbols VALUES(?,?,?,?,?,?,?,?)")?;
+            let mut insert = tx.prepare_cached("INSERT INTO symbols VALUES(?,?,?,?,?,?,?,?)")?;
             for s in f.symbols {
                 check()?;
                 if s.end_byte > f.size {
@@ -208,7 +234,7 @@ impl Store {
             }
         }
         for f in files {
-            let mut insert = tx.prepare("INSERT INTO edges VALUES(?,?,?,?,?,?,?,?,?)")?;
+            let mut insert = tx.prepare_cached("INSERT INTO edges VALUES(?,?,?,?,?,?,?,?,?)")?;
             for e in f.edges {
                 check()?;
                 let (path, id) = e.target.unzip();
@@ -239,7 +265,6 @@ impl Store {
             super::resolver::resolve(&tx, path)?;
         }
         check()?;
-        tx.commit()?;
         Ok(expected + 1)
     }
 

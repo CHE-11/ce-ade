@@ -20,6 +20,22 @@ test("separate scans and page reads, deduplicate pages and count UTF-8",()=>{
   assert.deepEqual(result.answers[0].locations,[1,2]);
 });
 
+test("graph evidence is scoped, paged and scored against the same source",()=>{
+  const task=["fixture","prompt",["needle"],[["a","needle"]]];
+  const graph=[{items:[{path:"a",line:1},{path:"a",line:2}]}];
+  const result=investigate(task,["a"],()=>["needle"],graph);
+  assert.equal(result.complete,true);
+  assert.equal(result.graphCalls,1);
+  assert.equal(result.fileReads,1);
+  assert.equal(result.searchCalls,0);
+  const inline=investigate(task,["a"],()=>{throw Error("unexpected read")},[{items:[{path:"a",line:4,site:"needle"}]}]);
+  assert.equal(inline.complete,true);
+  assert.equal(inline.fileReads,0);
+  assert.deepEqual(inline.answers[0].locations,[4]);
+  assert.throws(()=>investigate(task,[],()=>[],graph),/Invalid graph location/);
+  assert.equal(investigate(task,["a"],()=>["needle"],[]).complete,false);
+});
+
 test("missing or misplaced evidence fails even with identical symbol names",()=>{
   for(const task of tasks) assert.equal(investigate(task,[],()=>[]).complete,false);
   const task=["fixture","prompt",["needle"],[["a","needle",2]]];

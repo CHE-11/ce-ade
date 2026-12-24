@@ -1,6 +1,6 @@
 [package]
 name = "ce-ade"
-version = "1.0.94"
+version = "1.0.95"
 description = "Agentic development environment"
 authors = ["you"]
 edition = "2024"
@@ -12,8 +12,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
-[dependencies]
+[dev-dependencies]
+tempfile = "3"
 
+[dependencies]
 jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
 sha2 = "0.10"
 arboard = { version = "3.7", default-features = false }

@@ -13,7 +13,7 @@ import { useShallow } from "zustand/react/shallow";
 
 type Draft = { base: string; value: string; turn: string };
 const drafts = create<Record<string, Draft | undefined>>(() => ({}));
-export const action = "rounded px-1.5 py-1 text-xs hover:bg-zinc-800 focus-visible:outline-sky-400 disabled:opacity-40 aria-pressed:bg-zinc-800 aria-pressed:text-sky-400";
+export const action = "min-h-7 rounded px-2 py-1 text-xs hover:bg-zinc-800 focus-visible:outline-sky-400 disabled:opacity-40 aria-pressed:bg-zinc-800 aria-pressed:text-sky-400";
 type Props = { project: string; id: string; agent: string; name: string; title: string };
 
 export function PlanPanelView({ project, id, agent, name, title }: Props) {
@@ -94,7 +94,7 @@ export function PlanPanelView({ project, id, agent, name, title }: Props) {
     </div>}
     {!!steps.length && <div id={id+"-options"} className="flex flex-wrap items-center gap-1">
       <button id={id+"-mode"} className={action} onClick={() => setFull(!full)}>{full ? "Checklist" : "Full plan"}</button>
-      {!full && <select id={id+"-filter"} aria-label="Step status" className="bg-zinc-900" value={filter} onChange={e => setFilter(e.target.value)}>
+      {!full && <select id={id+"-filter"} aria-label="Step status" className="bg-zinc-900 h-7 rounded px-2" value={filter} onChange={e => setFilter(e.target.value)}>
         {["All","Incomplete","Completed"].map(v => <option id={id+"-"+v} key={v}>{v}</option>)}
       </select>}
       {target && !conflict && <button id={id+"-jump"} className={action} onClick={() => {

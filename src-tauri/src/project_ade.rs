@@ -244,13 +244,30 @@ fn is_relative_mcp_path(text: &str) -> bool {
 }
 
 /// Parses `tasks.yml`. Keys follow VS Code `tasks.json`. A bad key is a warning, not an error.
+// Parse identical YAML once. Expand paths and dynamic task fields on every read.
+fn task_document(text: &str) -> Result<std::sync::Arc<serde_yaml::Value>, String> {
+    type Document = std::sync::Arc<serde_yaml::Value>;
+    static DOCUMENTS: std::sync::Mutex<Vec<(String, Document)>> = std::sync::Mutex::new(Vec::new());
+    if let Ok(entries) = DOCUMENTS.lock()
+        && let Some((_, value)) = entries.iter().find(|(key, _)| key == text)
+    {
+        return Ok(value.clone());
+    }
+    let doc: Document = std::sync::Arc::new(serde_yaml::from_str(text)
+        .map_err(|error| format!(".ce-ade/tasks.yml: {error}"))?);
+    if text.len() <= 131072 && let Ok(mut entries) = DOCUMENTS.lock() {
+        if entries.len() >= 8 { entries.remove(0); }
+        entries.push((text.to_owned(), doc.clone()));
+    }
+    Ok(doc)
+}
+
 pub fn parse_tasks(text: &str, root: &Path) -> Result<ParsedTasks, String> {
     let text = text.trim_start_matches('\u{feff}').trim();
     if text.is_empty() {
         return Ok(ParsedTasks::default());
     }
-    let value: serde_yaml::Value =
-        serde_yaml::from_str(text).map_err(|error| format!(".ce-ade/tasks.yml: {error}"))?;
+    let value = task_document(text)?;
     if value.is_null() {
         return Ok(ParsedTasks::default());
     }
@@ -1188,6 +1205,14 @@ fn pair_value(value: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn changed_task_documents_are_reparsed() {
+        let first = super::task_document("check: first").unwrap();
+        assert_eq!(first["check"].as_str(), Some("first"));
+        assert_eq!(super::task_document("check: other").unwrap()["check"].as_str(), Some("other"));
+        assert!(super::task_document("check: [").is_err());
+    }
+
     use super::{
         ParsedTasks, TaskPresentation, load, mcp_servers, merge_servers, parse_mcp, parse_tasks,
         project_key,

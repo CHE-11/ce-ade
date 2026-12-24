@@ -1,8 +1,8 @@
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, OnceLock};
-use std::sync::mpsc::{self, Receiver};
+
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -334,82 +334,128 @@ pub(crate) fn codex_program() -> Option<PathBuf> {
 
 pub(crate) fn codex_models() -> Result<Vec<(String, String, bool)>, String> {
     let program = codex_program().ok_or_else(|| "The Codex CLI is not installed.".to_string())?;
-    let mut command = cli_command(&program, &["app-server"]);
+    type Catalog = Vec<(String,String,bool)>;
+    type Startups = crate::agent_runtime::provider::Startups<PathBuf,Catalog>;
+    static STARTING: std::sync::OnceLock<Startups> = std::sync::OnceLock::new();
+    STARTING.get_or_init(Startups::new).run(program.clone(), || load_codex_models(&program))
+}
+
+type CatalogPool = crate::agent_runtime::lifecycle::Pool<PathBuf, CatalogProcess>;
+static CATALOG: OnceLock<Result<std::sync::Arc<CatalogPool>,String>> = OnceLock::new();
+static CATALOG_TTL: Mutex<u32> = Mutex::new(0);
+static CATALOG_CHILD: Mutex<Option<std::sync::Weak<Mutex<Child>>>> = Mutex::new(None);
+static CATALOG_CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn configure_catalog(seconds: u32) {
+    let mut ttl = CATALOG_TTL.lock().unwrap_or_else(|e|e.into_inner());
+    *ttl = seconds;
+    if let Some(Ok(pool)) = CATALOG.get() {
+        pool.configure(Duration::from_secs(seconds.into()));
+    }
+}
+
+pub(crate) struct OwnedCatalogChild(pub(crate) std::sync::Arc<Mutex<Child>>);
+
+pub(crate) fn stop_catalog_child(child: &Mutex<Child>) {
+    let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
+    if matches!(child.try_wait(), Ok(None)) {
+        stop_tree(&mut child);
+        let _ = child.wait();
+    }
+}
+
+impl Drop for OwnedCatalogChild {
+    fn drop(&mut self) {
+        // Closing the client's stdin lets app-server exit normally first.
+        for _ in 0..10 {
+            if !matches!(self.0.lock().unwrap_or_else(|e|e.into_inner()).try_wait(),Ok(None)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        stop_catalog_child(&self.0);
+    }
+}
+
+pub(crate) fn shutdown_catalog() {
+    CATALOG_CLOSED.store(true, std::sync::atomic::Ordering::SeqCst);
+    if let Some(Ok(pool)) = CATALOG.get() {
+        pool.shutdown();
+    }
+    let child = CATALOG_CHILD.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(active) = child.and_then(|c| c.upgrade()) {
+        stop_catalog_child(&active);
+    }
+}
+
+struct CatalogProcess {
+    client: crate::agent_runtime::Client<std::process::ChildStdin>,
+    child: OwnedCatalogChild,
+}
+
+fn start_catalog(program: &Path, deadline: Instant) -> Result<CatalogProcess,String> {
+    let mut command = cli_command(program, &["app-server"]);
     command
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::null());
     hide_window(&mut command);
-    let mut child = command.spawn().map_err(|error| format!("Could not start Codex app-server: {error}"))?;
-    let stdout = child.stdout.take().ok_or("Codex app-server has no stdout.")?;
-    let stderr_reader = spawn_pipe_reader(child.stderr.take());
-    let (sender, receiver) = mpsc::channel();
-    let stdout_reader = std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if let Ok(message) = serde_json::from_str::<serde_json::Value>(&line) {
-                if sender.send(message).is_err() {
-                    break;
-                }
-            }
-        }
-    });
-    let result = (|| {
-        let mut stdin = child.stdin.take().ok_or("Codex app-server has no stdin.")?;
-        let started = Instant::now();
-        write_codex_request(&mut stdin, &serde_json::json!({
-            "id": 1,
-            "method": "initialize",
-            "params": {"clientInfo": {"name": "ce-ade", "version": env!("CARGO_PKG_VERSION")}}
-        }))?;
-        codex_response(&receiver, 1, started)?;
-        write_codex_request(&mut stdin, &serde_json::json!({"method": "initialized"}))?;
-        let mut models = Vec::new();
-        let mut cursor: Option<String> = None;
-        for request_id in 2..12 {
-            write_codex_request(&mut stdin, &serde_json::json!({
-                "id": request_id,
-                "method": "model/list",
-                "params": {"cursor": cursor, "limit": 100, "includeHidden": false}
-            }))?;
-            let response = codex_response(&receiver, request_id, started)?;
-            let result = response.get("result").ok_or("Codex did not return a model list.")?;
-            models.extend(parse_codex_models(result));
-            cursor = result.get("nextCursor").and_then(serde_json::Value::as_str).map(str::to_string);
-            if cursor.is_none() {
-                break;
-            }
-        }
-        if models.is_empty() {
-            return Err("Codex did not report any visible models.".into());
-        }
-        Ok(models)
-    })();
-    stop_tree(&mut child);
-    let _ = child.wait();
-    let _ = stdout_reader.join();
-    let _ = stderr_reader.join();
+    let mut registered = CATALOG_CHILD.lock().unwrap_or_else(|e| e.into_inner());
+    if CATALOG_CLOSED.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("Codex is shutting down.".into());
+    }
+    let process = command.spawn().map_err(|error| format!("Could not start Codex app-server: {error}"))?;
+    let child = OwnedCatalogChild(std::sync::Arc::new(Mutex::new(process)));
+    *registered = Some(std::sync::Arc::downgrade(&child.0));
+    drop(registered);
+    let (stdin,stdout) = {
+        let mut process = child.0.lock().unwrap_or_else(|e| e.into_inner());
+        (process.stdin.take().ok_or("Codex app-server has no stdin.")?,
+         process.stdout.take().ok_or("Codex app-server has no stdout.")?)
+    };
+    let client = crate::agent_runtime::Client::connect(stdin,stdout,deadline)?;
+    Ok(CatalogProcess { client, child })
+}
+
+fn load_codex_models(program: &Path) -> Result<Vec<(String,String,bool)>,String> {
+    let pool = CATALOG.get_or_init(|| CatalogPool::start(1)).as_ref().map_err(Clone::clone)?;
+    pool.configure(Duration::from_secs((*CATALOG_TTL.lock().unwrap_or_else(|e|e.into_inner())).into()));
+    let mut lease = pool.acquire(program.to_owned())?;
+    let deadline = Instant::now() + MODEL_LIST_TIMEOUT;
+    if let Some(process) = &lease.runtime
+        && !matches!(process.child.0.lock().unwrap_or_else(|e| e.into_inner()).try_wait(),Ok(None))
+    {
+        lease.runtime = None;
+    }
+    // A model list is read-only. Only a reused catalog may reconnect once.
+    // This recovery path is deliberately unavailable for chat submissions.
+    let reused = lease.runtime.is_some();
+    if !reused { lease.runtime = Some(start_catalog(program,deadline)?); }
+    let mut result = list_models(&mut lease.runtime.as_mut().unwrap().client,deadline);
+    if reused && result.is_err() && Instant::now() < deadline {
+        lease.runtime = None;
+        lease.runtime = Some(start_catalog(program,deadline)?);
+        result = list_models(&mut lease.runtime.as_mut().unwrap().client,deadline);
+    }
+    if result.is_ok() { lease.release(); }
     result
 }
 
-fn write_codex_request(stdin: &mut impl Write, request: &serde_json::Value) -> Result<(), String> {
-    writeln!(stdin, "{request}").map_err(|error| format!("Could not write to Codex app-server: {error}"))?;
-    stdin.flush().map_err(|error| format!("Could not flush Codex app-server input: {error}"))
-}
-
-fn codex_response(receiver: &Receiver<serde_json::Value>, id: i32, started: Instant) -> Result<serde_json::Value, String> {
-    loop {
-        let remaining = MODEL_LIST_TIMEOUT.checked_sub(started.elapsed()).ok_or("Codex model listing timed out.")?;
-        let message = receiver.recv_timeout(remaining).map_err(|_| "Codex model listing timed out.".to_string())?;
-        if message.get("id").and_then(serde_json::Value::as_i64) != Some(i64::from(id)) {
-            continue;
+fn list_models(client: &mut crate::agent_runtime::Client<impl std::io::Write>, deadline: Instant)
+    -> Result<Vec<(String,String,bool)>,String> {
+        let mut models = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..10 {
+            let result = client.request("model/list", serde_json::json!({
+                "cursor":cursor,"limit":100,"includeHidden":false
+            }), deadline)?;
+            models.extend(parse_codex_models(&result));
+            cursor = result.get("nextCursor").and_then(serde_json::Value::as_str).map(str::to_string);
+            if cursor.is_none() { break; }
         }
-        if let Some(error) = message.get("error") {
-            let detail = error.get("message").and_then(serde_json::Value::as_str).unwrap_or("Unknown error");
-            return Err(format!("Codex model listing failed: {detail}"));
-        }
-        return Ok(message);
-    }
+        if models.is_empty() { return Err("Codex did not report any visible models.".into()); }
+        Ok(models)
 }
 
 fn parse_codex_models(result: &serde_json::Value) -> Vec<(String, String, bool)> {
@@ -1790,6 +1836,22 @@ mod tests {
         version_text,
     };
     use std::path::Path;
+
+    #[test]
+    fn codex_app_server_models_refresh_on_one_initialized_connection() {
+        let frames = concat!(
+            "{\"id\":1,\"result\":{}}\n",
+            "{\"id\":2,\"result\":{\"data\":[{\"model\":\"a\"}],\"nextCursor\":\"more\"}}\n",
+            "{\"id\":3,\"result\":{\"data\":[{\"model\":\"b\"}]}}\n",
+            "{\"id\":4,\"result\":{\"data\":[{\"model\":\"new\"}]}}\n"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut client = crate::agent_runtime::Client::connect(
+            Vec::new(), std::io::Cursor::new(frames.as_bytes()), deadline
+        ).unwrap();
+        assert_eq!(super::list_models(&mut client,deadline).unwrap().len(), 2);
+        assert_eq!(super::list_models(&mut client,deadline).unwrap()[0].0, "new");
+    }
 
     #[test]
     fn codex_app_server_models_keep_picker_order_and_visibility() {

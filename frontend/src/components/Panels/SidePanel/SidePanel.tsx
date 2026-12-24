@@ -5,7 +5,6 @@ import { FocusLogPanel } from "../FocusLogPanel/FocusLogPanel";
 import { TerminalPanel } from "../TerminalPanel/TerminalPanel";
 import { SidekickPanel } from "../SidekickPanel/SidekickPanel";
 import { EndpointerPanel } from "../EndpointerPanel/EndpointerPanel";
-import { CommandsPanel } from "../CommandsPanel/CommandsPanel";
 import { memo, useMemo, useState } from "react";
 import { cn } from "../../../lib/cn";
 import { useLayout, type SideId } from "../../../lib/stores/layout";
@@ -14,7 +13,6 @@ import type { GitUi, Workspace } from "../../../lib/use-git-ui";
 import { ACPXTestPanel } from "../ACPXTestPanel/ACPXTestPanel";
 import { AgentHistoryPanel } from "../AgentHistoryPanel/AgentHistoryPanel";
 import { CompanionPanel } from "../CompanionPanel/CompanionPanel";
-import { ChatStatsPanel } from "../ChatStatsPanel/ChatStatsPanel";
 import { ExplorerPanel } from "../ExplorerPanel/ExplorerPanel";
 import { MultiRootExplorerPanel } from "../MultiRootExplorerPanel/MultiRootExplorerPanel";
 import { ProjectsPanel } from "../ProjectsPanel/ProjectsPanel";
@@ -44,6 +42,7 @@ type Props = {
 /** Tools on one side stay mounted so switching views keeps their state. A side shows one tool at a time. */
 export const SidePanel = memo(function SidePanel({ side, project, projectName, allProjects, workspace, ui, onReveal, explorerReveal, searchSeed, onOpenTerminal, onAddProject }: Props) {
   const order = useLayout((state) => side === "bottom" ? state.bottomTools : state[side].order);
+  const sidekickView = useLayout(state => state.sidekickView);
   const view = useLayout((state) => side === "bottom" ? state.bottomTab : state[side].active);
   const sideVisible = useLayout((state) => !state.zen && (side === "bottom" ? state.bottomOpen && !state.bottomCollapsed : state[side].open));
   const usageVisible = sideVisible && view === "usage";
@@ -139,17 +138,8 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
           <AgentHistoryPanel project={project} active={sideVisible && view === "history"} />
         </div>
       ) : null}
-      {sideVisible && view === "sidekick" && <SidekickPanel project={project} scope={side + "-sidekick"} />}
-      {order.includes("chatstats") ? (
-        <div id={side === "left" ? "side-view-chatstats" : "side-view-chatstats-right"} className={cn("min-h-0 flex-1 flex-col", view === "chatstats" ? "flex" : "hidden")}>
-          <ChatStatsPanel project={project} visible={view === "chatstats"} instance={side === "left" ? undefined : side} />
-        </div>
-      ) : null}
-      {order.includes("commands") ? (
-        <div id={side === "left" ? "side-view-commands" : "side-view-commands-right"} className={cn("min-h-0 flex-1 flex-col", view === "commands" ? "flex" : "hidden")}>
-          <CommandsPanel visible={view === "commands"} instance={side === "left" ? undefined : side} />
-        </div>
-      ) : null}
+      {order.includes("sidekick") && <SidekickPanel visible={sideVisible && view === "sidekick"} view={sidekickView} project={project} scope={side + "-sidekick"} />}
+      {sideVisible && view === "codeGraph" && <CodeGraphPanel project={allProjects ? null : project} instance={side} />}
       {order.includes("acpx") ? (
         <div id={side === "left" ? "side-view-acpx" : "side-view-acpx-right"} className={cn("min-h-0 flex-1 flex-col", view === "acpx" ? "flex" : "hidden")}>
           <ACPXTestPanel project={project} visible={view === "acpx"} instance={side} />
@@ -163,3 +153,4 @@ function ProjectRequired({ feature }: { feature: string }) {
   return <p className="m-auto px-4 text-center text-xs text-zinc-500">Please select one Project to use {feature}.</p>;
 }
 
+import { CodeGraphPanel } from "../CodeGraphPanel/CodeGraphPanel";

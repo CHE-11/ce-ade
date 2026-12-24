@@ -240,6 +240,11 @@ impl Drop for Turn {
 }
 pub fn emit_turn<T: serde::Serialize + Clone>(app: &AppHandle, turn: &str, event: &str, data: T) -> tauri::Result<()> {
     let label = TURNS.lock().unwrap_or_else(|e| e.into_inner()).get(turn).cloned();
+    if let Some(tag) = crate::agents::backend::tag(turn) {
+        let mut data = serde_json::to_value(data)?;
+        tag.stamp(&mut data);
+        return if let Some(label) = label { app.emit_to(label, event, data) } else { app.emit(event, data) };
+    }
     if let Some(label) = label { app.emit_to(label, event, data) } else { app.emit(event, data) }
 }
 

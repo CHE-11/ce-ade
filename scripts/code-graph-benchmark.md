@@ -19,6 +19,12 @@ The digest pass reads all inputs before timing. Inventory reuse affects file enu
 
 ## Native and agent comparison protocol
 
+The scripted graph path counts each serialized query response including the verified source line. Occurrence investigations use those lines directly. Definition, IPC and MCP investigations also read surrounding lines, merging adjacent ranges. The literal control retains the original 80-line pages. This compares retrieval strategies, including their read sizes. It does not isolate the effect of indexing.
+
+Run `cargo test --offline --manifest-path src-tauri/Cargo.toml --test codemode graph_benchmark -- --ignored --nocapture` to build a disposable cache and compare graph-selected pages with literal discovery on one source digest. The graph's page-read timing excludes native query time, which is reported separately. A missing anchor fails the comparison. This is a scripted diagnostic. Provider acceptance requires paired chats.
+
+The trial gate also requires at least 40% lower median elapsed time. Report that reduction separately from discovery calls and bytes. Failed or cancelled trials cannot pass. Use `kind` values `graph`, `search`, `read` and `readMany`, with a numeric `members` count for batches. Leave unavailable provider and transport measurements null.
+
 - Record revision, source digest, machine, build profile, open tabs, active tasks, project size, ignore rules, provider, model, prompt and Code Mode state. Keep them fixed within a comparison. Record ce-ade and separately authorized smaller and larger projects independently.
 - Prime native CPU sampling. Measure first successful index after starting a fresh process and acquiring the watch. Measure a same-process forced rebuild separately. For warm trials time a ready index request externally. The cached index duration describes the preceding build. Record file count, truncation, cancellation, backend CPU, working set, process-tree usage and graph disk size.
 - Alternate graph off/on in paired order for at least ten independent chats per task and cache condition. Reject duplicate sample IDs, source changes, missing timings or mismatched pairs. Report failed and cancelled runs separately.

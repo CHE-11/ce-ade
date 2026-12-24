@@ -30,11 +30,14 @@ import {
   type ModelSort,
   selectableAgents,
   orderAgents,
+  reorderShown,
+  runtimeAgents,
   THINKING_LEVELS,
 } from "../../lib/agent-models";
 import { cn } from "../../lib/cn";
 import { useAgentCatalog } from "../../lib/stores/agent-catalog";
 import { useAgents } from "../../lib/stores/agents";
+import { useSettings } from "../../lib/stores/settings";
 import { groupModelsByProvider } from "../../lib/model-groups";
 import { domId } from "../../lib/tree";
 import { useOnline } from "../../lib/use-online";
@@ -53,6 +56,7 @@ import {
   type CustomAgentDraft,
 } from "./agent-settings-shared";
 import { AgentCombobox } from "./AgentCombobox";
+import { AgentRuntimes } from "./AgentRuntimes";
 import { ModelSortSelect } from "./ModelSortSelect";
 import { ModelGroupToggle } from "./ModelGroupToggle";
 import { ModelCombobox, ModelPrice } from "./ModelCombobox";
@@ -70,6 +74,12 @@ type AgentSettingsPanelProps = {
 
 type ProviderFilter = "all" | "enabled" | "installed" | "updates" | "custom";
 type ModelFilter = "all" | "visible" | "hidden";
+
+const settingBoxClass = "rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5";
+const checkboxBoxClass = cn(
+  settingBoxClass,
+  "flex cursor-pointer items-start gap-2 text-xs text-zinc-300 has-[:disabled]:cursor-default has-[:disabled]:opacity-60 has-[:focus-visible]:border-zinc-500",
+);
 
 const inputClass =
   "h-8 w-full rounded-md border border-zinc-700 bg-zinc-950 px-2.5 text-sm text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-sky-500 disabled:opacity-50";
@@ -153,7 +163,8 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
   embedded = false,
 }: AgentSettingsPanelProps) {
   const runtime = useAgents((state) => state.runtime);
-  const runtimeLoading = useAgents((state) => state.runtimeLoading);
+  // The runtime saves on its own, so it is not part of the draft in `value`.
+  const chatRuntime = useSettings((state) => state.agents.chatRuntime);
   const catalog = useAgentCatalog((state) => state.catalog);
   const advertised = useAgentCatalog((state) => state.advertised);
   const clis = useAgentCatalog((state) => state.clis);
@@ -203,7 +214,8 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
   );
   const customSet = useMemo(() => new Set(customNames), [customNames]);
   const agents = useMemo(() => [...new Set([...builtins, ...customNames])], [builtins, customNames]);
-  const visibleAgents = useMemo(() => agents.filter((name) => name !== "openclaw"), [agents]);
+  const everyAgent = useMemo(() => agents.filter((name) => name !== "openclaw"), [agents]);
+  const visibleAgents = useMemo(() => runtimeAgents(everyAgent, chatRuntime), [everyAgent, chatRuntime]);
   const ordered = useMemo(() => orderAgents(visibleAgents, value.agentOrder), [visibleAgents, value.agentOrder]);
   const listed = useMemo(
     () => selectableAgents(visibleAgents, value.enabledAgents, value.agentOrder),
@@ -213,7 +225,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
   useEffect(() => {
     ensureLoaded(listed, online);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [online]);
+  }, [online, chatRuntime]);
 
   useEffect(() => {
     if (defaultAgent && !auth[defaultAgent] && !authErrors[defaultAgent] && !authChecking.includes(defaultAgent)) {
@@ -365,8 +377,9 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
     const [moved] = next.splice(from, 1);
     if (!moved) return;
     next.splice(to, 0, moved);
-    const rest = value.agentOrder.map((item) => item.trim().toLowerCase()).filter((item) => item && !next.includes(item));
-    onChange({ agentOrder: [...next, ...rest] });
+    const all = reorderShown(orderAgents(everyAgent, value.agentOrder), next);
+    const rest = value.agentOrder.map((item) => item.trim().toLowerCase()).filter((item) => item && !all.includes(item));
+    onChange({ agentOrder: [...all, ...rest] });
   };
   moveAgentRef.current = moveAgent;
 
@@ -611,52 +624,10 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
         >
           {/* Runtime and defaults */}
           <section id="agent-providers-overview" className="flex flex-col gap-2.5">
-            <section id="agent-runtimes" aria-labelledby="agent-runtimes-heading" className="divide-y divide-zinc-800 rounded-lg border border-zinc-800 bg-zinc-950/60">
-              <h3 id="agent-runtimes-heading" className="px-3 py-2 text-sm font-medium text-zinc-100">Agent runtime</h3>
-              <section id="agent-providers-runtime" aria-labelledby="agent-providers-runtime-label" className="flex w-full items-center justify-between gap-3 px-3 py-3">
-                <div id="agent-providers-runtime-text" className="min-w-0 flex-1">
-                  <h4 id="agent-providers-runtime-label" className="flex items-center gap-2 text-sm font-medium text-zinc-100">
-                    <img id="acpx-icon" src="/acpx.svg" alt="" className="size-5 shrink-0" />
-                    ACPX
-                  </h4>
-                  <div id="agent-providers-runtime-status" className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-                    {runtime?.ready ? (
-                      <p id="agent-providers-runtime-ready" className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-emerald-400">
-                        <CircleCheck id="agent-providers-runtime-ready-icon" size={13} className="shrink-0" />
-                        <span id="agent-providers-runtime-version">{runtime.acpxVersion ? `v${runtime.acpxVersion}` : "Ready"}</span>
-                      </p>
-                    ) : (
-                      <p id="agent-providers-runtime-missing" className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-amber-300" title={runtime?.message ?? undefined}>
-                        <AlertCircle id="agent-providers-runtime-missing-icon" size={13} className="shrink-0" />
-                        <span id="agent-providers-runtime-missing-label">{runtime ? "Not ready" : "Checking..."}</span>
-                      </p>
-                    )}
-                    <span
-                      id="agent-providers-runtime-path"
-                      className="min-w-0 truncate font-mono text-[11px] text-zinc-500"
-                      title={runtime?.acpxPath ?? runtime?.message ?? undefined}
-                    >
-                      {runtime?.acpxPath?.trim() || runtime?.message || "Path not found"}
-                    </span>
-                  </div>
-                </div>
-                <Button
-                  id="agent-providers-runtime-refresh"
-                  size="xs"
-                  variant="ghost"
-                  type="button"
-                  disabled={runtimeLoading}
-                  title="Re-check acpx installation"
-                  onClick={() => void useAgents.getState().refreshRuntime()}
-                >
-                  {runtimeLoading ? <Loader2 id="agent-providers-runtime-refresh-spinner" size={12} className="animate-spin" /> : <RefreshCw id="agent-providers-runtime-refresh-icon" size={12} />}
-                  Check
-                </Button>
-              </section>
-            </section>
+            <AgentRuntimes />
 
             <div id="agent-providers-default-row" className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-              <div id="agent-providers-default-agent-field" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
+              <div id="agent-providers-default-agent-field" className={settingBoxClass}>
                 <label id="agent-providers-default-agent-label" htmlFor="agent-providers-default-select" className="text-[11px] font-medium text-zinc-500 uppercase">
                   Default agent
                 </label>
@@ -670,9 +641,14 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                     onChange={(agent) => onChange({ defaultAgent: agent })}
                   />
                 </div>
+                {defaultAgent && defaultAgent !== "openclaw" && !visibleAgents.includes(defaultAgent) ? (
+                  <p id="agent-providers-default-agent-unavailable" className="mt-1 text-[11px] text-amber-300">
+                    {labelFor(defaultAgent)} does not run on Paseo. Its chats use ACPX.
+                  </p>
+                ) : null}
               </div>
 
-              <div id="agent-providers-default-model-field" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
+              <div id="agent-providers-default-model-field" className={settingBoxClass}>
                 <label id="agent-providers-default-model-label" htmlFor="agent-providers-default-model" className="text-[11px] font-medium text-zinc-500 uppercase">
                   Default model
                 </label>
@@ -696,7 +672,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                 ) : null}
               </div>
 
-              <div id="agent-providers-default-thinking-field" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
+              <div id="agent-providers-default-thinking-field" className={settingBoxClass}>
                 <label id="agent-providers-default-thinking-label" htmlFor="agent-providers-default-thinking" className="text-[11px] font-medium text-zinc-500 uppercase">
                   Default thinking
                 </label>
@@ -715,7 +691,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
 
 
             <div id="agent-providers-timeout-row" className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-              <div id="agent-settings-timeout-field" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
+              <div id="agent-settings-timeout-field" className={settingBoxClass}>
                 <label id="agent-settings-timeout-label" htmlFor="agent-settings-timeout" className="text-[11px] font-medium text-zinc-500 uppercase" title="Zero lets a turn run until the agent finishes.">
                   Turn timeout (seconds)
                 </label>
@@ -732,7 +708,33 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                 </div>
               </div>
 
-              <div id="agent-providers-active-count" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
+              <div id="agent-settings-codex-idle-field" className={settingBoxClass}>
+                <label id="agent-settings-codex-idle-label" htmlFor="agent-settings-codex-idle" className="text-[11px] font-medium text-zinc-500 uppercase">
+                  Codex idle time (seconds)
+                </label>
+                <NumberInput id="agent-settings-codex-idle" min={10} max={600}
+                  value={value.codexIdleSecs ?? 30} disabled={busy}
+                  onChange={(codexIdleSecs) => onChange({ codexIdleSecs })}
+                  className={cn(inputClass, "mt-1 h-7 px-2 text-xs")} />
+                <p id="agent-settings-codex-idle-hint" className="mt-1 text-xs text-zinc-400">Try 300 for faster follow-ups. Longer times keep processes in memory.</p>
+              </div>
+              <label id="agent-settings-warm-codex-catalog-field" className={checkboxBoxClass}>
+                <input id="agent-settings-warm-codex-catalog" type="checkbox" className="mt-0.5 shrink-0" disabled={busy}
+                  checked={value.keepCodexCatalogWarm === true}
+                  onChange={event => onChange({ keepCodexCatalogWarm: event.target.checked })} />
+                <span id="agent-settings-warm-codex-catalog-label" className="min-w-0 font-medium text-zinc-100">Reuse Codex for model refreshes (experimental)
+                  <span id="agent-settings-warm-codex-catalog-hint" className="mt-1 block font-normal text-zinc-400">Keeps one model discovery process open for the Codex idle time. Chat sessions run separately.</span>
+                </span>
+              </label>
+              <label id="agent-settings-cache-chat-pages-field" className={checkboxBoxClass}>
+                <input id="agent-settings-cache-chat-pages" type="checkbox" className="mt-0.5 shrink-0" disabled={busy} checked={value.cacheChatPages === true}
+                  onChange={event => onChange({ cacheChatPages: event.target.checked })} />
+                <span id="agent-settings-cache-chat-pages-label" className="min-w-0 font-medium text-zinc-100">Cache and search local chat history (experimental)
+                  <span id="agent-settings-cache-chat-pages-hint" className="mt-1 block font-normal text-zinc-400">Indexes message text on this device when you open history or finish a turn. Turning this off stops cache use and keeps existing copies.</span>
+                </span>
+              </label>
+
+              <div id="agent-providers-active-count" className={settingBoxClass}>
                 <span id="agent-providers-active-count-label" className="text-[11px] font-medium text-zinc-500 uppercase">Active Providers</span>
                 <p id="agent-providers-active-count-value" className="mt-1.5 flex items-baseline gap-1.5 text-sm font-semibold text-zinc-100 tabular-nums">
                   {stats.enabledCount}
@@ -740,7 +742,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                 </p>
               </div>
 
-              <div id="agent-providers-installed-count" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5">
+              <div id="agent-providers-installed-count" className={settingBoxClass}>
                 <span id="agent-providers-installed-count-label" className="text-[11px] font-medium text-zinc-500 uppercase">Installed CLIs</span>
                 <p id="agent-providers-installed-count-value" className="mt-1.5 flex items-center gap-2 text-sm font-semibold text-zinc-100 tabular-nums">
                   {stats.installedCount}
@@ -838,6 +840,12 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
               ))}
             </div>
           </div>
+
+          {visibleAgents.length < everyAgent.length ? (
+            <p id="agent-providers-runtime-hint" className="text-xs text-zinc-500">
+              Showing providers that run on Paseo. Select ACPX above to see {everyAgent.filter((name) => !visibleAgents.includes(name)).map(labelFor).join(", ")}.
+            </p>
+          ) : null}
 
           {/* Studio split view */}
             <section id="agent-providers-models" className="grid grid-cols-1 gap-3 lg:grid-cols-[17.5rem_minmax(0,1fr)]">

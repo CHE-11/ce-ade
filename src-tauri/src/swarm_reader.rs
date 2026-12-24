@@ -58,6 +58,8 @@ pub fn server(project: &str, always_ask: &[String]) -> Result<Option<McpServer>,
 }
 
 pub fn serve() {
+    #[cfg(windows)]
+    let _marker = crate::usage::mark_mcp("swarm");
     let Ok(raw) = std::env::var(ROOTS) else {
         return;
     };

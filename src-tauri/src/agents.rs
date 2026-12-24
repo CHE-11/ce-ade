@@ -188,6 +188,8 @@ struct AgentLog<'a> {
 }
 
 struct Running {
+    #[cfg(windows)]
+    pid: Option<u32>,
     child: RunningChild,
     cancelled: bool,
     project: String,
@@ -351,6 +353,10 @@ pub(crate) fn project_busy(project: &str) -> bool {
     running_lock().values().any(|turn| same_dir(&turn.project, project)) || swarm::project_busy(project)
 }
 
+pub(crate) fn turn_active(turn_id: &str) -> bool {
+    running_lock().get(turn_id).is_some_and(|run| !run.cancelled)
+}
+
 pub(crate) fn resolve_question_turn(project: &str, key: &str) -> Option<QuestionOwner> {
     let runs = running_lock();
     let owner = question_owner(project, key, runs.iter().map(|(id, run)| (
@@ -384,13 +390,20 @@ pub(crate) fn resolve_task_turn(project: &str) -> Option<(String, String, String
 enum RunningChild {
     Process(Arc<Mutex<Child>>),
     Terminal(Arc<Mutex<Box<dyn portable_pty::Child + Send + Sync>>>),
+    /// Runs in the shared Paseo daemon. Its own loop watches `prompt_stop`.
+    Paseo,
 }
 
 struct PendingPermission {
     request_id: String,
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    reply: PermissionReply,
     project: String,
     rule: crate::app_settings::PermissionRule,
+}
+
+enum PermissionReply {
+    Terminal(Arc<Mutex<Box<dyn Write + Send>>>),
+    Native(std::sync::mpsc::Sender<bool>),
 }
 
 fn pending_permissions() -> &'static Mutex<HashMap<String, PendingPermission>> {
@@ -411,12 +424,22 @@ pub fn respond_permission(turn_id: Option<&str>, request_id: &str, allow: bool, 
     if request.request_id != request_id {
         return Err("That permission request is no longer active.".into());
     }
+    if matches!(&request.reply, PermissionReply::Native(_))
+        && !matches!(decision.as_str(), "once" | "alwaysProject" | "alwaysAny" | "deny" | "never")
+    {
+        return Err("Unknown native permission decision.".into());
+    }
     if matches!(decision.as_str(), "alwaysProject" | "alwaysAny" | "never") {
         crate::agent_permissions::remember(emitter(), &request.project, &request.rule, &decision)?;
     }
     let request = pending.remove(turn_id).expect("checked pending request");
     if !allow { cheap::deny(turn_id); }
-    let mut writer = request.writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let writer = match request.reply {
+        PermissionReply::Native(tx) => return tx.send(allow)
+            .map_err(|_| "That native permission request expired.".to_string()),
+        PermissionReply::Terminal(writer) => writer,
+    };
+    let mut writer = writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     writer.write_all(if allow { b"y\r" } else { b"n\r" })
         .and_then(|()| writer.flush())
         .map_err(|error| format!("Could not answer the permission request: {error}"))
@@ -647,12 +670,24 @@ fn codex_env(args: &[String]) -> Result<Vec<(&'static str, std::ffi::OsString)>,
     Ok(env)
 }
 
+static CODEX_IDLE_SECS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(30);
+static CACHE_CHAT_PAGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn configure_performance(settings: &crate::app_settings::AgentSettings) {
+    CODEX_IDLE_SECS.store(settings.codex_idle_secs.clamp(10, 600), Ordering::Relaxed);
+    native::configure();
+    crate::agent_cli::configure_catalog(if settings.keep_codex_catalog_warm {
+        settings.codex_idle_secs.clamp(10, 600)
+    } else { 0 });
+    CACHE_CHAT_PAGES.store(settings.cache_chat_pages, Ordering::Relaxed);
+}
+
 // ACPX waits for the next queued task after a turn. Expiring that wait lets
 // the owner shut down its adapter and MCP children without cancelling work.
 fn session_args(project: &str, agent: &str) -> Vec<String> {
     let mut args = base_args(project, true);
     if agent == "codex" {
-        args.extend(["--ttl".into(), "30".into()]);
+        args.extend(["--ttl".into(), CODEX_IDLE_SECS.load(Ordering::Relaxed).to_string()]);
     }
     args
 }
@@ -1028,13 +1063,21 @@ pub fn sessions_with_closed(project: &str, agent: &str, include_closed: bool) ->
     validate_token(agent, "agent")?;
     let cwd = record_project(project, agent)?;
     let project = cwd.as_str();
-    let dir = record_dir(agent)?;
     let configured = configured_agent_command(agent);
-    if include_closed {
-        local_sessions_with_closed(&dir, project, agent, configured.as_deref(), true)
-    } else {
-        local_sessions(&dir, project, agent, configured.as_deref())
+    let mut sessions = Vec::new();
+    for dir in record_dirs(agent)? {
+        sessions.extend(local_sessions_with_closed(&dir, project, agent, configured.as_deref(), include_closed)?);
     }
+    Ok(newest_by_name(sessions))
+}
+
+/// One row per chat name. An open chat wins over a closed one, then the newest.
+fn newest_by_name(mut sessions: Vec<AgentSession>) -> Vec<AgentSession> {
+    sessions.sort_by(|left, right| left.closed.cmp(&right.closed).then_with(|| right.last_used_at.cmp(&left.last_used_at)));
+    let mut names = HashSet::new();
+    sessions.retain(|session| names.insert(session.name.clone()));
+    sessions.sort_by(|left, right| right.last_used_at.cmp(&left.last_used_at));
+    sessions
 }
 
 pub(crate) fn local_sessions(
@@ -1063,11 +1106,26 @@ fn matches_owner(header: &SessionHeader, project: &str, agent: &str, configured:
 pub fn session_presence(project: &str, agent: &str, names: Vec<String>, enabled: bool) -> HashMap<String, SessionPresence> {
     let mut results = names.into_iter().map(|name| (name, SessionPresence::Inconclusive)).collect();
     if enabled && Path::new(project).is_dir() && validate_token(agent, "agent").is_ok() {
-        if let (Ok(dir), Ok(cwd)) = (record_dir(agent), record_project(project, agent)) {
-            check_records(&dir, &cwd, agent, configured_agent_command(agent).as_deref(), &mut results);
+        if let (Ok(dirs), Ok(cwd)) = (record_dirs(agent), record_project(project, agent)) {
+            let configured = configured_agent_command(agent);
+            check_records(&dirs[0], &cwd, agent, configured.as_deref(), &mut results);
+            for dir in dirs[1..].iter().filter(|dir| dir.is_dir()) {
+                let mut more = results.keys().map(|name| (name.clone(), SessionPresence::Inconclusive)).collect();
+                check_records(dir, &cwd, agent, configured.as_deref(), &mut more);
+                for (name, found) in more {
+                    let state = results.get_mut(&name).expect("same names");
+                    *state = either_presence(*state, found);
+                }
+            }
         }
     }
     results
+}
+
+/// What two record folders say together about one chat.
+fn either_presence(a: SessionPresence, b: SessionPresence) -> SessionPresence {
+    use SessionPresence::*;
+    [Present, Inconclusive, Closed].into_iter().find(|state| a == *state || b == *state).unwrap_or(Missing)
 }
 
 fn check_records(
@@ -1175,11 +1233,7 @@ fn local_sessions_with_closed(
             request_summary,
         });
     }
-    sessions.sort_by(|left, right| left.closed.cmp(&right.closed).then_with(|| right.last_used_at.cmp(&left.last_used_at)));
-    let mut names = HashSet::new();
-    sessions.retain(|session| names.insert(session.name.clone()));
-    sessions.sort_by(|left, right| right.last_used_at.cmp(&left.last_used_at));
-    Ok(sessions)
+    Ok(newest_by_name(sessions))
 }
 
 // Project/provider lists enumerate the same directory concurrently. Share parsed
@@ -1673,9 +1727,29 @@ fn mcp_endpoint_open(server: &McpServer) -> bool {
     let Some(addresses) = loopback_endpoints(&server.url) else {
         return true;
     };
-    addresses
-        .into_iter()
-        .any(|address| TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok())
+    let ready = addresses.iter()
+        .any(|address| TcpStream::connect_timeout(address, Duration::from_millis(200)).is_ok());
+    {
+        let mut unavailable = OFFLINE_ENDPOINTS.lock().unwrap_or_else(|e| e.into_inner());
+        unavailable.retain(|(address, time)| address != &addresses && time.elapsed() < Duration::from_secs(1));
+        if !ready {
+            if unavailable.len() == 64 { unavailable.pop_front(); }
+            unavailable.push_back((addresses, Instant::now()));
+        }
+    }
+    ready
+}
+
+// Store only loopback addresses. Never retain a URL, custom headers or a
+// successful probe. An explicitly requested startup always probes again.
+static OFFLINE_ENDPOINTS: Mutex<std::collections::VecDeque<(Vec<SocketAddr>, Instant)>> =
+    Mutex::new(std::collections::VecDeque::new());
+
+fn recently_offline(server: &McpServer) -> bool {
+    if !matches!(server.transport.as_str(), "http" | "sse") { return false; }
+    let Some(key) = loopback_endpoints(&server.url) else { return false };
+    OFFLINE_ENDPOINTS.lock().unwrap_or_else(|e| e.into_inner()).iter()
+        .any(|(address,time)|address == &key && time.elapsed() < Duration::from_secs(1))
 }
 
 fn loopback_endpoints(raw: &str) -> Option<Vec<SocketAddr>> {
@@ -1705,28 +1779,61 @@ fn loopback_mcp(server: &McpServer) -> bool {
         && loopback_endpoints(&server.url).is_some()
 }
 
-/// Starts the task that brings up a project's local MCP, then waits until that server accepts connections.
-fn prepare_dev_servers(app: &AppHandle, project: &str) {
+fn progress(app: &AppHandle, request: &PromptRequest, stage: &str) {
+    let _ = crate::windows::emit_turn(app, &request.turn_id, "agent-event", AgentEvent {
+        turn_id:&request.turn_id, message:json!({"method":"session/update","params":{"update":{
+            "sessionUpdate":"ce_ade_progress","stage":stage
+        }}})
+    });
+}
+
+// An inferred dev task can be unrelated to the question. Explicit task bindings
+// and debug mode keep the existing startup contract.
+fn needs_dev_task(bound: bool, mode: Option<&str>, server: &str, text: &str) -> bool {
+    if bound || mode == Some("debug") { return true; }
+    text.split(|c: char| !c.is_alphanumeric() && !matches!(c,'-'|'_'))
+        .any(|word| word.eq_ignore_ascii_case(server) || word.eq_ignore_ascii_case("mcp"))
+}
+
+fn prepare_dev_servers(app: &AppHandle, request: &PromptRequest) -> Result<(),String> {
+    let project = request.project.as_str();
     let Ok(servers) = crate::project_ade::mcp_servers(project) else {
-        return;
+        return Ok(());
     };
-    let Ok(tasks) = crate::project_ade::all_tasks(project) else {
-        return;
-    };
-    if tasks.is_empty() {
-        return;
-    }
+    let tasks = std::cell::OnceCell::new();
+    let prompt = std::cell::OnceCell::new();
     for server in servers.into_iter().filter(|server| server.enabled && loopback_mcp(server)) {
-        if mcp_endpoint_open(&server) {
+        prompt_stop::check()?;
+        if !recently_offline(&server) && mcp_endpoint_open(&server) {
             continue;
         }
-        let Some(task) = crate::project_ade::task_for_dev_server(&tasks, &server.name) else {
+        let Ok(tasks) = tasks.get_or_init(|| crate::project_ade::all_tasks(project)) else { return Ok(()) };
+        let Some(task) = crate::project_ade::task_for_dev_server(tasks, &server.name) else {
             continue;
         };
+        let bound = tasks.iter().any(|t| t.name == task && !t.mcp_server.is_empty());
+        let text = prompt.get_or_init(|| {
+            let blocks = (!request.attachments.is_empty()).then(|| serde_json::from_str::<Value>(&request.prompt).ok()).flatten();
+            let text = blocks.as_ref().and_then(|v| v[0]["text"].as_str()).unwrap_or(&request.prompt);
+            display_user_text(project, text)
+        });
+        let body = attachment_body(text).unwrap_or(text);
+        if !needs_dev_task(bound,request.work_mode.as_deref(),&server.name,body) {
+            continue;
+        }
+        // A task binding describes how to launch a server. Only a request
+        // explicitly naming it makes its absence a hard failure for this turn.
+        let requested = body.split(|c: char| !c.is_alphanumeric() && !matches!(c,'-'|'_'))
+            .any(|word| word.eq_ignore_ascii_case(&server.name));
+        if mcp_endpoint_open(&server) { continue; }
+        let unavailable = || format!("{} did not connect. Check the {} task log and retry.", server.name, task);
+        progress(app,request,"integration");
         if !crate::tasks::is_active(project, &task)
             && crate::tasks::run(app.clone(), project, &task).is_err()
             && !mcp_endpoint_open(&server)
         {
+            if requested { return Err(unavailable()); }
+            emit_log(&request.turn_id,"ce-ade",unavailable());
             continue;
         }
         let started = Instant::now();
@@ -1736,15 +1843,21 @@ fn prepare_dev_servers(app: &AppHandle, project: &str) {
             }
             if let Some((running, _, error)) = crate::tasks::run_state(project, &task) {
                 if !running && error.is_some() && !crate::tasks::is_active(project, &task) {
+                    if requested { return Err(unavailable()); }
+                    emit_log(&request.turn_id,"ce-ade",unavailable());
                     break;
                 }
             }
+            prompt_stop::check()?;
             if started.elapsed() >= DEV_SERVER_WAIT {
+                if requested { return Err(unavailable()); }
+                emit_log(&request.turn_id,"ce-ade",unavailable());
                 break;
             }
             std::thread::sleep(DEV_SERVER_POLL);
         }
     }
+    Ok(())
 }
 
 /// Resolves bare program names (such as `node`) for stdio MCP servers so ACP
@@ -1841,7 +1954,7 @@ fn mcp_args(app: &AppHandle, project: &str, agent: &str, session: &str) -> Resul
         }
     }
     crate::codemode::register(&mut servers, settings.agents.code_mode, project, &session_key);
-    servers.retain(mcp_endpoint_open);
+    servers.retain(|server| !recently_offline(server) && mcp_endpoint_open(server));
     for server in &mut servers {
         if server.transport == "stdio" {
             server.command = resolve_stdio_command(&server.command);
@@ -1969,7 +2082,13 @@ fn session_command(
 }
 
 pub fn simple_session(project: &str, agent: &str, name: &str, new: bool) -> Result<AgentSession, String> {
-    session_command(project, agent, if new { "new" } else { "ensure" }, name, &[])
+    if new { return session_command(project,agent,"new",name,&[]); }
+    // Only share an idempotent Simple session ensure. Full sessions carry
+    // mutable per-launch integration and permission configuration.
+    type Startups = crate::agent_runtime::provider::Startups<(String,String,String),AgentSession>;
+    static STARTING: OnceLock<Startups> = OnceLock::new();
+    STARTING.get_or_init(Startups::new).run((project.into(),agent.into(),name.into()),
+        || session_command(project,agent,"ensure",name,&[]))
 }
 
 pub fn ensure_session(
@@ -2025,6 +2144,9 @@ pub fn new_session(
 pub fn close_session(project: &str, agent: &str, name: &str) -> Result<(), String> {
     validate_token(agent, "agent")?;
     validate_token(name, "session name")?;
+    if paseo::close_chat(project, agent, name)? {
+        return Ok(());
+    }
     let mut args = base_args(project, true);
     args.extend([
         agent.to_string(),
@@ -2100,7 +2222,16 @@ pub fn delete_session(app: &AppHandle, project: &str, agent: &str, name: &str, r
     let path = selected_record_path(project, agent, name, record_id)?;
     if path.is_symlink() { return Err("Unexpected chat link".into()); }
     crate::agent_transcripts::remove_session_copy(app, project, agent, record_id)?;
-    remove_session_files(&path)
+    let link = paseo::records::is(record_id).then(|| paseo::records::link(&path));
+    remove_session_files(&path)?;
+    if let Some(link) = link {
+        paseo::release(record_id, &link);
+    }
+    if let Some(root) = page_root(app) {
+        crate::agent_cache::forget(root, project, agent, name, record_id);
+    }
+    chat_ids::forget(project, agent, name);
+    Ok(())
 }
 
 fn remove_session_files(path: &Path) -> Result<(), String> {
@@ -2144,9 +2275,10 @@ pub fn discard_empty_session(project: &str, agent: &str, name: &str) -> Result<b
         return Ok(false);
     }
     std::fs::remove_file(&path).map_err(|error| format!("Could not remove the empty chat: {error}"))?;
-    let _ = std::fs::remove_file(summary_file(&record_dir(agent)?, &session.record_id));
+    let _ = std::fs::remove_file(path.with_extension("ce-ade-summary"));
     let _ = std::fs::remove_file(path.with_extension("ce-ade-title"));
     let _ = clear_local_close(&path);
+    chat_ids::forget(project, agent, name);
     Ok(true)
 }
 
@@ -2184,6 +2316,15 @@ fn record_dir(agent: &str) -> Result<PathBuf, String> {
     sessions_dir()
 }
 
+/// Every folder that can hold this agent's chats. acpx's folder comes first.
+fn record_dirs(agent: &str) -> Result<Vec<PathBuf>, String> {
+    let mut dirs = vec![record_dir(agent)?];
+    if paseo::supports(agent) {
+        dirs.push(paseo::records::dir());
+    }
+    Ok(dirs)
+}
+
 fn record_project(project: &str, agent: &str) -> Result<String, String> {
     if freehand::is(agent) {
         return freehand::target(agent)?.cwd(project);
@@ -2198,7 +2339,9 @@ pub(crate) fn relocate_chats(previous: &str, project: &str, id: &str, registry: 
         return Err("Finish active chats before switching checkouts.".into());
     }
     link_session_dir(&sessions_dir()?, previous, project, id, registry)?;
+    link_session_dir(&paseo::records::dir(), previous, project, id, registry)?;
     if moving {
+        chat_ids::relocate(previous, project)?;
         for target in freehand::targets()? {
             let dir = target.dir();
             if dir.is_dir() {
@@ -2261,7 +2404,8 @@ fn session_file(agent: &str, record_id: &str) -> Result<PathBuf, String> {
     if !valid_record_id(record_id) {
         return Err("Invalid chat record.".into());
     }
-    Ok(record_dir(agent)?.join(format!("{record_id}.json")))
+    let dir = if paseo::records::is(record_id) { paseo::records::dir() } else { record_dir(agent)? };
+    Ok(dir.join(format!("{record_id}.json")))
 }
 
 fn read_session_file(path: &Path) -> Result<Value, String> {
@@ -2416,7 +2560,7 @@ pub fn set_request_summary(
     if !record_matches(&value, &record_project(project, agent)?, name) {
         return Err("That chat record does not match this project.".into());
     }
-    write_session_summary(&record_dir(agent)?, record_id, &summary)
+    write_session_summary(path.parent().ok_or("Invalid chat record.")?, record_id, &summary)
 }
 
 fn is_user_message(message: &Value) -> bool {
@@ -2566,6 +2710,9 @@ pub fn truncate_session(
         .map_err(|error| format!("Could not update the chat: {error}"))?;
     bytes.push(b'\n');
     crate::fs_edit::atomic_write(&path, &bytes)?;
+    if let Some(root) = emitter().and_then(page_root) {
+        crate::agent_cache::forget(root, project, agent, name, record_id);
+    }
     let mut requests = saved_requests(&path);
     if !requests.is_empty() {
         requests.retain(|key, _| key.split_once(':').and_then(|(i, _)| i.parse::<usize>().ok())
@@ -2594,6 +2741,15 @@ pub fn rename_session(
     }
     write_session_title(&path, title.as_deref())
 }
+
+pub(crate) fn page_root(app: &AppHandle) -> Option<PathBuf> {
+    use tauri::Manager;
+    app.path().app_cache_dir().ok().map(|dir| dir.join(
+        if cfg!(debug_assertions) { "agent-pages-dev" } else { "agent-pages" }
+    ))
+}
+
+pub mod history;
 
 pub fn session_history(
     project: &str,
@@ -2634,13 +2790,9 @@ pub fn session_history(
 fn saved_record(project: &str, agent: &str, name: &str) -> Option<Value> {
     let project = record_project(project, agent).ok()?;
     let project = project.as_str();
-    let dir = record_dir(agent).ok()?;
-    if !dir.is_dir() {
-        return None;
-    }
     let configured = configured_agent_command(agent);
     let mut best: Option<(bool, String, PathBuf)> = None;
-    let entries = fs::read_dir(&dir).ok()?;
+    let entries = record_dirs(agent).ok()?.into_iter().filter_map(|dir| fs::read_dir(dir).ok()).flatten();
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
@@ -3323,10 +3475,21 @@ pub fn set_mode(
     simple: bool,
 ) -> Result<Value, String> {
     validate_token(mode, "mode")?;
+    if paseo::open_chat(project, agent, session).is_some() {
+        // ce-ade's access mode decides, and every prompt carries it.
+        return Ok(Value::Null);
+    }
     if simple {
         return control_with_mcp(project, agent, session, &["set-mode", mode], || Ok(Vec::new()));
     }
     control(app, project, agent, session, &["set-mode", mode])
+}
+
+fn paseo_status(busy: bool) -> AgentProcessStatus {
+    AgentProcessStatus {
+        state: if busy { AgentProcessState::Running } else { AgentProcessState::Idle },
+        summary: None, exit_code: None, signal: None, uptime: None,
+    }
 }
 
 /// Local queue-owner probe. It does not start the agent and does not need MCP servers.
@@ -3338,6 +3501,10 @@ pub fn status(
 ) -> Result<AgentProcessStatus, String> {
     validate_token(agent, "agent")?;
     validate_token(session, "session name")?;
+    if paseo::open_chat(project, agent, session).is_some() {
+        let busy = running_lock().values().any(|run| run.project == project && run.agent == agent && run.session == session);
+        return Ok(paseo_status(busy));
+    }
     let mut args = base_args(project, true);
     args.push(agent.to_string());
     args.push("status".into());
@@ -3487,6 +3654,7 @@ pub fn cancel(
                         RunningChild::Terminal(child) => {
                             stop_interactive(child.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut());
                         }
+                        RunningChild::Paseo => {}
                     }
                 }
             });
@@ -3716,6 +3884,7 @@ struct Attempt {
 
 #[derive(Default)]
 struct AttemptTracker {
+    saw_turn_activity: bool,
     stop_reason: Option<String>,
     error: Option<String>,
     reply: String,
@@ -3731,6 +3900,9 @@ struct AttemptTracker {
 
 impl AttemptTracker {
     fn observe(&mut self, message: &Value) {
+        self.saw_turn_activity |= message["method"] == "session/request_permission"
+            || message.pointer("/params/update/sessionUpdate").is_some()
+            || message.pointer("/result/stopReason").is_some();
         if let Some(reason) = message.pointer("/result/stopReason").and_then(Value::as_str) {
             self.stop_reason = Some(reason.to_string());
         }
@@ -3813,6 +3985,10 @@ impl AttemptTracker {
         argv: Vec<String>,
         cancelled: bool,
     ) -> (Attempt, String) {
+        // Both the chat dispatcher and quiet Git helper retry exit code 4.
+        // Once the provider has acted, a missing session is ambiguous.
+        let uncertain = code == Some(4) && self.saw_turn_activity;
+        let code = if uncertain { None } else { code };
         let last_message = if self.last_message.trim().is_empty() {
             self.reply.clone()
         } else {
@@ -3822,7 +3998,9 @@ impl AttemptTracker {
             Attempt {
                 code,
                 stop_reason: self.stop_reason,
-                error: self.error,
+                error: if uncertain {
+                    Some("The session disappeared after activity. Check history before retrying.".into())
+                } else { self.error },
                 stderr,
                 argv,
                 cancelled,
@@ -3935,7 +4113,18 @@ enum ObjectStep {
 
 /// Saved `acpx.config_options` for this chat, when the record publishes a catalog.
 /// `None` means there is no matching record yet, or the catalog has not been written.
-fn advertised_config(project: &str, agent: &str, name: &str) -> Option<Vec<AdvertisedConfig>> {
+fn advertised_config(request: &PromptRequest, record_id: Option<&str>) -> Option<Vec<AdvertisedConfig>> {
+    let (project,agent,name) = (request.project.as_str(),request.agent.as_str(),request.session.as_str());
+    // The selected record is normally known. Avoid scanning every provider's
+    // directory for each speed/effort check, and never take a sibling's settings.
+    if let Some(id) = record_id {
+        let path = selected_record_path(project,agent,name,id).ok()?;
+        return config_options_from_record(&fs::read_to_string(path).ok()?);
+    }
+    find_session_config(project,agent,name)
+}
+
+fn find_session_config(project: &str, agent: &str, name: &str) -> Option<Vec<AdvertisedConfig>> {
     let dir = sessions_dir().ok()?;
     if !dir.is_dir() {
         return None;
@@ -4628,7 +4817,8 @@ fn thinking_args(request: &PromptRequest, mcp: &[String], option: &str) -> Optio
     Some(args)
 }
 
-fn apply_thinking(request: &PromptRequest, mcp: impl FnOnce() -> Result<Vec<String>, String>) -> Result<(), String> {
+fn apply_thinking(request: &PromptRequest, record_id: Option<&str>, snapshot: Option<Vec<AdvertisedConfig>>,
+    mcp: impl FnOnce() -> Result<Vec<String>, String>) -> Result<(), String> {
     let Some(level) = request
         .thinking
         .as_deref()
@@ -4640,7 +4830,7 @@ fn apply_thinking(request: &PromptRequest, mcp: impl FnOnce() -> Result<Vec<Stri
     validate_token(level, "thinking level")?;
     let strict = request.work_mode.as_deref() == Some("cheap");
     let mut option = "reasoning_effort".to_string();
-    if let Some(options) = advertised_config(&request.project, &request.agent, &request.session) {
+    if let Some(options) = snapshot.or_else(|| advertised_config(request, record_id)) {
         if !reasoning_change_needed(level, &options) {
             if strict && reasoning_option(&options).and_then(|v| v.current.as_deref()) != Some(level) {
                 return Err(format!("The model cannot confirm the selected thinking limit ({level})."));
@@ -4659,7 +4849,7 @@ fn apply_thinking(request: &PromptRequest, mcp: impl FnOnce() -> Result<Vec<Stri
         return Err(format!("The provider rejected the thinking limit ({level})."));
     }
     if strict {
-        let options = advertised_config(&request.project, &request.agent, &request.session).unwrap_or_default();
+        let options = advertised_config(request, record_id).unwrap_or_default();
         if reasoning_option(&options).and_then(|option| option.current.as_deref()) != Some(level) {
             return Err(format!("The provider did not confirm the thinking limit ({level})."));
         }
@@ -4690,11 +4880,11 @@ fn speed_change(options: &[AdvertisedConfig], fast: bool) -> Result<Option<&'sta
     Ok(None)
 }
 
-fn apply_speed(app: &AppHandle, request: &PromptRequest) -> Result<(), String> {
-    let Some(fast) = request.fast else { return Ok(()) };
-    if request.agent != "codex" { return Ok(()) }
+fn apply_speed(app: &AppHandle, request: &PromptRequest, record_id: Option<&str>) -> Result<Option<Vec<AdvertisedConfig>>, String> {
+    let Some(fast) = request.fast else { return Ok(None) };
+    if request.agent != "codex" { return Ok(None) }
     let (project, agent, session) = (&request.project, &request.agent, &request.session);
-    let read = || advertised_config(project, agent, session).unwrap_or_default();
+    let read = || advertised_config(request, record_id).unwrap_or_default();
     let mut options = read();
     if fast {
         let model = request.model.as_deref().ok_or("Fast requires a selected model.")?;
@@ -4715,11 +4905,12 @@ fn apply_speed(app: &AppHandle, request: &PromptRequest) -> Result<(), String> {
     if let Some(value) = speed_change(&options, fast)? {
         control(app, project, agent, session, &["set", "fast-mode", value])
             .map_err(|e| format!("Codex rejected the requested speed ({value}): {e}"))?;
-        if !read().iter().any(|o| o.id == "fast-mode" && o.current.as_deref() == Some(value)) {
+        options = read();
+        if !options.iter().any(|o| o.id == "fast-mode" && o.current.as_deref() == Some(value)) {
             return Err(format!("Codex did not confirm the requested speed ({value})."));
         }
     }
-    Ok(())
+    Ok((!options.is_empty()).then_some(options))
 }
 
 /// Only for files created for one invocation. Also cleans up early returns.
@@ -4737,6 +4928,11 @@ fn run_turn(
     record_id: Option<&str>,
     quiet: bool,
 ) -> Result<(Attempt, String), String> {
+    if request.agent == "codex" {
+        crate::agent_runtime::bindings::check_acpx(
+            &native::binding_path(app)?, record_id, &request.project, &request.session,
+        )?;
+    }
     if request.work_mode.as_deref() == Some("simple") {
         return run_turn_with_mcp(app, request, record_id, quiet, || Ok(Vec::new()));
     }
@@ -4764,11 +4960,12 @@ fn run_turn_with_mcp(
         return Err("FreeHand cannot enforce restricted background or swarm permissions. Start a FreeHand chat instead.".into());
     }
     if !wsl {
-        if request.work_mode.as_deref() != Some("simple") {
-            apply_speed(app, request)?;
-        }
-        apply_thinking(request, &mcp)?;
+        let snapshot = if request.work_mode.as_deref() != Some("simple") {
+            apply_speed(app, request, record_id)?
+        } else { None };
+        apply_thinking(request, record_id, snapshot, &mcp)?;
     }
+    timing_stage("configurationMs");
     let (permission, policy_file) = if wsl {
         (vec!["--deny-all".to_string()], None)
     } else if quiet && request.permission_mode == "read-project-ask"
@@ -4780,9 +4977,11 @@ fn run_turn_with_mcp(
     };
     let _policy_file = policy_file.map(TurnFile);
     if !quiet && request.work_mode.as_deref() != Some("simple") {
-        prepare_dev_servers(app, &request.project);
+        prepare_dev_servers(app, request)?;
+        prompt_stop::check()?;
     }
     let mut args = prompt_args(request, record_id, &permission, &mcp()?);
+    timing_stage("mcpMs");
     let runner = runner_for(&request.project, &request.agent, &mut args)?;
     if runner.via_npx && request.permission_mode != "full-access" {
         return Err("Blocked automatic ACPX installation. Use a locally installed ACPX runtime.".into());
@@ -4841,6 +5040,7 @@ fn run_turn_with_mcp(
             return Err(message);
         }
     };
+    report_launch(app, request);
     let mut stdin = child.stdin.take();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -4848,6 +5048,8 @@ fn run_turn_with_mcp(
     running_lock().insert(
         request.turn_id.clone(),
         Running {
+            #[cfg(windows)]
+            pid: Some(child.lock().unwrap_or_else(|e| e.into_inner()).id()),
             child: RunningChild::Process(child.clone()),
             cancelled: false,
             project: request.project.clone(),
@@ -5375,9 +5577,12 @@ fn run_interactive_turn(
         let child = Arc::new(Mutex::new(pair.slave.spawn_command(command)
             .map_err(|error| format!("Could not run acpx: {error}"))?));
         drop(pair.slave);
+        report_launch(app, request);
         running_lock().insert(
             request.turn_id.clone(),
             Running {
+                #[cfg(windows)]
+                pid: child.lock().unwrap_or_else(|e| e.into_inner()).process_id(),
                 child: RunningChild::Terminal(child.clone()),
                 cancelled: false,
                 project: request.project.clone(),
@@ -5423,12 +5628,12 @@ fn run_interactive_turn(
             for piece in pieces {
                 match piece {
                     PtyPiece::Message(mut message) => {
+                        tracker.observe(&message);
                         if message.get("method").and_then(Value::as_str) == Some("session/request_permission") {
                             *last_permission = Some(message.clone());
                             permission_preview.clear();
                             if protection::block(request, message.pointer("/params/toolCall")).is_some() { continue; }
                         }
-                        tracker.observe(&message);
                         note_tool_events(&request.turn_id, &message);
                         if !cheap::forward(request, &mut message) { continue; }
                         let _ = crate::windows::emit_turn(&app, &request.turn_id,"agent-event", AgentEvent { turn_id: &request.turn_id, message });
@@ -5444,61 +5649,39 @@ fn run_interactive_turn(
                         let request_id = format!("permission-{}", MEDIA_SEQ.fetch_add(1, Ordering::Relaxed));
                         let tool_call = last_permission.as_ref().and_then(|message| message.pointer("/params/toolCall")).cloned();
                         let preview = permission_preview.trim().to_string();
-                        if let Some(update) = protection::block(request, tool_call.as_ref()) {
-                            cheap::deny(&request.turn_id);
-                            let _ = crate::windows::emit_turn(&app, &request.turn_id, "agent-event", AgentEvent {
-                                turn_id: &request.turn_id,
-                                message: json!({"method":"session/update","params":{"update":update}}),
-                            });
+                        let answer = |allow: bool| {
+                            if !allow { cheap::deny(&request.turn_id); }
                             let mut sink = writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                            let _ = sink.write_all(b"n\r");
+                            let _ = sink.write_all(if allow { b"y\r" } else { b"n\r" });
                             let _ = sink.flush();
-                            permission_preview.clear();
-                            *last_permission = None;
-                            continue;
-                        }
-                        let mut decision = crate::agent_permissions::auto_decision(Some(app), &request.project, tool_call.as_ref(), &preview);
-                        if (request.permission_mode != "full-access" || !request.additional_projects.is_empty()) && decision == crate::agent_permissions::AutoDecision::Allow {
-                            // A remembered approval in the home project cannot authorize a different root.
-                            decision = crate::agent_permissions::AutoDecision::Ask;
-                        }
-                        if decision == crate::agent_permissions::AutoDecision::Ask
-                            && tool_call.as_ref().is_some_and(|call| project_file_request(request, call))
-                        {
-                            decision = crate::agent_permissions::AutoDecision::Allow;
-                        }
-                        match decision {
-                            decision @ (crate::agent_permissions::AutoDecision::Allow | crate::agent_permissions::AutoDecision::Deny) => {
-                                let allow = decision == crate::agent_permissions::AutoDecision::Allow;
-                                if !allow { cheap::deny(&request.turn_id); }
-                                let mut sink = writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                                let _ = sink.write_all(if allow { b"y\r" } else { b"n\r" });
-                                let _ = sink.flush();
-                            }
-                            crate::agent_permissions::AutoDecision::Ask => {
-                                if matches!(request.permission_mode.as_str(), "read-project-strict" | "deny-all") {
-                                    cheap::deny(&request.turn_id);
-                                    let mut sink = writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                                    let _ = sink.write_all(b"n\r");
-                                    let _ = sink.flush();
-                                } else {
-                                    let rule = crate::agent_permissions::rule_for(tool_call.as_ref(), &preview);
-                                    pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(
-                                        request.turn_id.clone(),
-                                        PendingPermission {
-                                            request_id: request_id.clone(),
-                                            writer: writer.clone(),
-                                            project: request.project.clone(),
-                                            rule,
-                                        },
-                                    );
-                                    let _ = crate::windows::emit_turn(&app, &request.turn_id, "agent-permission-request", json!({
-                                        "turnId": request.turn_id,
-                                        "requestId": request_id,
-                                        "toolCall": tool_call,
-                                        "prompt": preview,
-                                    }));
+                        };
+                        match access::decide(Some(app), request, tool_call.as_ref(), &preview) {
+                            access::Access::Allow => answer(true),
+                            access::Access::Deny(notice) => {
+                                if let Some(update) = notice {
+                                    let _ = crate::windows::emit_turn(&app, &request.turn_id, "agent-event", AgentEvent {
+                                        turn_id: &request.turn_id,
+                                        message: json!({"method":"session/update","params":{"update":update}}),
+                                    });
                                 }
+                                answer(false);
+                            }
+                            access::Access::Ask(rule) => {
+                                pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(
+                                    request.turn_id.clone(),
+                                    PendingPermission {
+                                        request_id: request_id.clone(),
+                                        reply: PermissionReply::Terminal(writer.clone()),
+                                        project: request.project.clone(),
+                                        rule,
+                                    },
+                                );
+                                let _ = crate::windows::emit_turn(&app, &request.turn_id, "agent-permission-request", json!({
+                                    "turnId": request.turn_id,
+                                    "requestId": request_id,
+                                    "toolCall": tool_call,
+                                    "prompt": preview,
+                                }));
                             }
                         }
                         permission_preview.clear();
@@ -6066,13 +6249,31 @@ fn continue_prompt(no_tools: bool) -> String {
     format!("{CONTINUE_LEAD}{body}{CONTINUE_END}")
 }
 
-fn run_turn_with_session(
-    app: &AppHandle,
-    request: &PromptRequest,
-    record_id: &mut Option<String>,
-) -> Result<Attempt, String> {
-    let (mut attempt, _) = run_turn(app, request, record_id.as_deref(), false)?;
-    if attempt.code == Some(4) && !attempt.cancelled {
+struct AcpxProvider<'a> {
+    app: &'a AppHandle,
+    request: &'a PromptRequest,
+}
+
+impl crate::agent_runtime::provider::Provider for AcpxProvider<'_> {
+    type Output = Attempt;
+
+    fn submit(&self, record: Option<&str>) -> Result<Attempt, String> {
+        prompt_stop::check()?;
+        run_turn(self.app, self.request, record, false).map(|(attempt, _)| attempt)
+    }
+
+    fn missing(&self, result: &Attempt) -> bool {
+        result.code == Some(4) && !result.cancelled
+    }
+
+    fn start(&self) -> Result<String, String> {
+        prompt_stop::check()?;
+        let (app, request) = (self.app, self.request);
+        if request.agent == "codex" {
+            crate::agent_runtime::bindings::check_acpx(
+                &native::binding_path(app)?, None, &request.project, &request.session,
+            )?;
+        }
         let _ = crate::windows::emit_turn(&app, &request.turn_id,
             "agent-log",
             AgentLog {
@@ -6089,19 +6290,35 @@ fn run_turn_with_session(
         } else {
             ensure_session(app, &request.project, &request.agent, &request.session)?
         };
-        *record_id = Some(session.record_id);
-        cheap::retry_session(app, request)?;
-        let (retry, _) = run_turn(app, request, record_id.as_deref(), false)?;
-        attempt = retry;
+        Ok(session.record_id)
     }
-    Ok(attempt)
+
+    fn resume(&self) -> Result<(), String> {
+        prompt_stop::check()?;
+        cheap::retry_session(self.app, self.request)
+    }
+}
+
+fn run_turn_with_session(
+    app: &AppHandle,
+    request: &PromptRequest,
+    record_id: &mut Option<String>,
+) -> Result<Attempt, String> {
+    use crate::agent_runtime::provider::Provider;
+    AcpxProvider { app, request }.dispatch(record_id)
 }
 
 pub mod swarm;
+pub(crate) mod native;
 pub mod cheap;
 mod simple;
 mod chat_projects;
 pub(crate) mod protection;
+mod access;
+pub(crate) mod backend;
+mod chat_ids;
+mod checkout;
+pub(crate) mod paseo;
 
 fn prepare_prompt(app: &AppHandle, request: &mut PromptRequest) -> Result<Vec<String>, String> {
     protection::prepare(request)?;
@@ -6163,14 +6380,58 @@ fn prepare_prompt(app: &AppHandle, request: &mut PromptRequest) -> Result<Vec<St
     Ok(rules)
 }
 
+// A prompt executes synchronously on a blocking worker until its launcher starts.
+// Keep the trace on that worker and restore it on errors and unwinding.
+thread_local! {
+    static TIMING: std::cell::RefCell<Option<(Instant, Value)>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn profile_prompt(app: &AppHandle, request: PromptRequest, enabled: bool) -> Result<TurnResult, String> {
+    if !enabled { return prompt(app, request); }
+    struct Reset(Option<(Instant, Value)>);
+    impl Drop for Reset {
+        fn drop(&mut self) { TIMING.replace(self.0.take()); }
+    }
+    let _reset = Reset(TIMING.replace(Some((Instant::now(), json!({"sessionUpdate":"ce_ade_timing"})))));
+    prompt(app, request)
+}
+
+fn timing_stage(stage: &str) {
+    TIMING.with_borrow_mut(|trace| {
+        if let Some((start, data)) = trace {
+            data[stage] = json!(start.elapsed().as_secs_f64() * 1000.0);
+            *start = Instant::now();
+        }
+    });
+}
+
+fn report_launch(app: &AppHandle, request: &PromptRequest) {
+    timing_stage("launchMs");
+    progress(app,request,"launched");
+    if let Some((_, mut data)) = TIMING.take() {
+        data["promptBytes"] = json!(request.prompt.len());
+        let _ = crate::windows::emit_turn(app, &request.turn_id, "agent-event", AgentEvent {
+            turn_id: &request.turn_id,
+            message: json!({"method":"session/update","params":{"update":data}}),
+        });
+    }
+}
+
 pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult, String> {
+    let native_input = native::select(&request, native::CHAT_ENABLED)
+        .then(|| display_user_text(&request.project, &request.prompt));
     let rules = prepare_prompt(app, &mut request)?;
+    timing_stage("prepareMs");
     let _ = crate::windows::emit_turn(app, &request.turn_id, "agent-event", AgentEvent {
         turn_id: &request.turn_id,
         message: json!({"method":"session/update","params":{"update":{
             "sessionUpdate":"ce_ade_rules", "rules":rules
         }}}),
     });
+    if let Some(input) = native_input && native::eligible_record(&request)? {
+        // Once native dispatch starts, even a transport failure is terminal.
+        return native::run(app, &request, &input);
+    }
     let mut record_id = request.record_id.clone();
     let mut attempt = run_turn_with_session(app, &request, &mut record_id)?;
     if attempt.code == Some(0) && request.prompt.len() > 4096
@@ -6339,6 +6600,15 @@ pub fn ask(
     Ok(reply)
 }
 
+#[cfg(windows)]
+pub(crate) fn usage_owners(owners: &mut crate::usage::Owners) {
+    for run in running_lock().values() {
+        if let Some(pid) = run.pid {
+            owners.insert(pid, format!("Agent {} · {} · {}", run.agent, run.session, run.project));
+        }
+    }
+}
+
 pub fn stop_all() {
     crate::agent_questions::cancel_all();
     crate::tasks::cancel_all_approvals();
@@ -6369,6 +6639,7 @@ pub fn stop_matching(project: Option<&str>) {
             RunningChild::Terminal(child) => {
                 stop_interactive(child.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut());
             }
+            RunningChild::Paseo => {}
         }
     }
 }
@@ -7055,6 +7326,18 @@ mod tests {
     }
 
     #[test]
+    fn optional_dev_task_only_starts_for_requested_capabilities() {
+        for mode in ["ask", "agent", "plan", "cheap", "swarm"] {
+            assert!(!super::needs_dev_task(false,Some(mode),"designer","What is 2 + 2?"));
+            assert!(super::needs_dev_task(true,Some(mode),"designer","What is 2 + 2?"));
+        }
+        assert!(super::needs_dev_task(false,Some("debug"),"designer","Inspect the window"));
+        assert!(super::needs_dev_task(false,None,"designer","Check Designer."));
+        assert!(super::needs_dev_task(false,None,"designer","Use MCP"));
+        assert!(!super::needs_dev_task(false,None,"designer","other-designer"));
+    }
+
+    #[test]
     fn a_down_loopback_mcp_server_is_left_out() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let open_port = listener.local_addr().unwrap().port();
@@ -7087,7 +7370,9 @@ mod tests {
         };
 
         assert!(!super::mcp_endpoint_open(&down));
+        assert!(super::recently_offline(&down));
         assert!(super::mcp_endpoint_open(&up));
+        assert!(!super::recently_offline(&up));
         assert!(super::mcp_endpoint_open(&remote));
         assert!(super::mcp_endpoint_open(&local));
         drop(listener);
@@ -7384,7 +7669,7 @@ mod tests {
 
     #[test]
     fn relinking_keeps_chat_history_and_skips_other_owners() {
-        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let dir = std::path::Path::new("target").join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir_all(&dir).unwrap();
         let mut registry = std::collections::HashMap::new();
         for (record, cwd) in [("one", "old"), ("two", "other")] {
@@ -8135,6 +8420,24 @@ mod tests {
         ] {
             attempt.last_message = reply.into();
             assert!(!super::should_auto_continue(&req, &attempt), "{reply}");
+        }
+    }
+
+    #[test]
+    fn missing_session_retry_requires_no_turn_activity() {
+        let finish = |tracker: super::AttemptTracker| tracker.finish(Some(4),String::new(),vec![],false).0;
+        assert_eq!(finish(super::AttemptTracker::default()).code,Some(4));
+        for message in [
+            json!({"method":"session/request_permission"}),
+            json!({"params":{"update":{"sessionUpdate":"tool_call_update"}}}),
+            json!({"params":{"update":{"sessionUpdate":"agent_message_chunk"}}}),
+            json!({"result":{"stopReason":"end_turn"}}),
+        ] {
+            let mut tracker = super::AttemptTracker::default();
+            tracker.observe(&message);
+            let attempt = finish(tracker);
+            assert_eq!(attempt.code,None);
+            assert!(attempt.error.unwrap().contains("Check history"));
         }
     }
 

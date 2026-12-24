@@ -307,6 +307,22 @@ export function codeDecide(turnId: string, id: string, request: string, allow: b
   return invoke<void>("code_decide", { turnId, id, request, allow });
 }
 
+export function codeGraphStatus(project: string) {
+  return invoke<import("../../../types/git").CodeGraphStatus>("code_graph_status", { project });
+}
+
+export function rebuildCodeGraph(project: string) {
+  return invoke<void>("rebuild_code_graph", { project });
+}
+
+export function setCodeGraph(enabled: boolean) {
+  return invoke<void>("set_code_graph", { enabled });
+}
+
+export function setAgentRuntime(runtime: "acpx" | "paseo") {
+  return invoke<void>("set_agent_runtime", { runtime });
+}
+
 export function setCodeMode(mode: "off" | "readOnly" | "full") {
   return invoke<void>("set_code_mode", { mode });
 }
@@ -787,3 +803,7 @@ export function pickDevComponent(project: string) {
 export function hostedEnrollment(action: import("../../../types/git").HostedEnrollmentAction, value?: string) {
   return invoke<string | null>("hosted_enrollment", { action, value });
 }
+export function graphPanel(project:string, request:import("../../../types/git").GraphRequest) {
+  return invoke<import("../../../types/git").GraphReply>("code_graph_panel",{project,request});
+}
+export function refreshCodeGraph(project:string){return invoke<void>("refresh_code_graph",{project});}
