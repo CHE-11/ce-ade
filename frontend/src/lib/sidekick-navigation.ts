@@ -14,6 +14,7 @@ function legacy(tool: unknown) {
 
 export function migrateViewTab(value: unknown) {
   if (!value || typeof value !== "object" || !("kind" in value) || value.kind !== "view" || !("tool" in value)) return value;
+  if (value.tool === "acpx") return { ...value, tool: "logs" };
   const view = legacy(value.tool);
   if (view) return { ...value, tool: "sidekick", sidekickView: view };
   return value.tool === "sidekick"

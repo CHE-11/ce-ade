@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { githubSyncAuth, setGithubSyncToken } from "../../lib/git-client";
 import type { GithubSyncAuth } from "../../../../types/git";
@@ -339,19 +340,19 @@ export const GitSettings = memo(function GitSettings({
             >
               Line endings
             </label>
-            <select
+            <Combobox size="default"
               id="git-line-ending-select"
               value={autocrlf}
-              onChange={(event) => onAutocrlfChange(event.target.value)}
+              onValueChange={onAutocrlfChange}
               disabled={busy}
-              className={fieldClass}
+              className="w-full"
             >
               {lineEndings.map((item) => (
                 <option id={`git-line-ending-${item.id || "default"}`} key={item.id || "default"} value={item.id}>
                   {item.label}
                 </option>
               ))}
-            </select>
+            </Combobox>
             <p id="git-line-ending-hint" className="mt-1 text-xs text-zinc-500">
               Stored in your global Git config as core.autocrlf.
             </p>
@@ -364,19 +365,19 @@ export const GitSettings = memo(function GitSettings({
             <label id="git-ai-agent-label" htmlFor="git-ai-agent" className="mt-3 mb-1 block text-xs font-semibold tracking-wide text-zinc-500 uppercase">
               Agent
             </label>
-            <select
+            <Combobox size="default"
               id="git-ai-agent"
               value={commitAgent}
               disabled={busy || agents.length === 0}
-              onChange={(event) => onCommitAgentChange(event.target.value)}
-              className={fieldClass}
+              onValueChange={onCommitAgentChange}
+              className="w-full"
             >
               {agents.map((agent) => (
                 <option id={`git-ai-agent-${agent}`} key={agent} value={agent}>
                   {agentSettings.customAgents.find((custom) => custom.name.trim().toLowerCase() === agent)?.label.trim() || builtinAgentLabel(agent)}
                 </option>
               ))}
-            </select>
+            </Combobox>
             <p id="git-ai-agent-hint" className="mt-1 text-xs text-zinc-500">
               Commit messages and pull request text are written by this agent. Its model and thinking level come from Agent settings.
             </p>

@@ -30,7 +30,7 @@ type Host = Omit<SettingsContext, "request" | "navigation"> & {
 
 export type SettingsAction =
   | ModelUpdate
-  | { kind: "ready" | "saved" | "ai" | "plugins" | "companion" | "transcript" }
+  | { kind: "ready" | "saved" | "ai" | "plugins" | "connect" | "transcript" }
   | { kind: "check" | "dismissUpdate" | "installUpdate"; owner: string }
   | { kind: "file"; path: string }
   | { kind: "link"; url: string };
@@ -76,7 +76,7 @@ export function useSettingsWindow(host: Host) {
           window.dispatchEvent(new Event("transcript-settings-changed"));
           return;
         case "plugins":
-        case "companion": useLayout.getState().showTool(data.kind); break;
+        case "connect": useLayout.getState().showTool(data.kind); break;
         case "file": useEditor.getState().openFile(data.path); break;
         case "link":
           void openAppLink(data.url).catch(error => current.current.report(messageOf(error)));

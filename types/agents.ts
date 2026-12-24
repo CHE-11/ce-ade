@@ -110,6 +110,7 @@ export interface AgentEvent {
 /** One agent-log line. `sent` is what ce-ade gave the runtime: a command line, a Paseo turn, or a stdin body. */
 export interface AgentLog {
   turnId: string;
+  runtime: "acpx" | "paseo";
   stream: "stderr" | "stdout" | "ce-ade" | "sent";
   line: string;
 }

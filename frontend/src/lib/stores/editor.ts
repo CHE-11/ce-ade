@@ -4,7 +4,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import { resourceSubscriptions } from "../runtime/resource-subscriptions";
 import { beginInteraction } from "../interaction-metrics";
 import type { LineEnding, TextEncoding } from "../../../../types/workbench";
-import { BROWSER_TAB_LIMIT, DEFAULT_BROWSER_ZOOM, browserAddress, clampBrowserZoom, newBrowserKey } from "../browser-address";
+import { BROWSER_TAB_LIMIT, browserAddress, clampBrowserZoom, newBrowserKey } from "../browser-address";
 import { fileName, projectKey, sameProject } from "../paths";
 import { isEditorTool, TOOL_LABELS, type EditorToolId } from "./layout";
 import { dropViewState, moveViewState } from "../monaco/view-state";
@@ -596,13 +596,13 @@ function restoreUncached(saved: Saved | null) {
         seenBrowsers.add(draft.key);
         const title = typeof draft.title === "string" ? draft.title.replace(/[\u0000-\u001f]/g, "").slice(0, 180).trim() : "";
         const rawZoom = "zoom" in draft ? draft.zoom : undefined;
-        const zoom = typeof rawZoom === "number" && Number.isFinite(rawZoom) ? clampBrowserZoom(rawZoom) : DEFAULT_BROWSER_ZOOM;
+        const zoom = typeof rawZoom === "number" && Number.isFinite(rawZoom) ? clampBrowserZoom(rawZoom) : undefined;
         draft = {
           kind: "browser",
           key: draft.key,
           url: browserAddress(draft.url) ?? "",
           title,
-          ...(zoom !== DEFAULT_BROWSER_ZOOM ? { zoom } : {}),
+          ...(zoom !== undefined ? { zoom } : {}),
           ...(draft.pinned ? { pinned: true } : {}),
         };
       }
@@ -1001,13 +1001,8 @@ export const useEditor = create<EditorStore>((set, get) => {
         url = address;
       }
       const title = patch.title !== undefined ? patch.title.replace(/[\u0000-\u001f]/g, "").slice(0, 180).trim() : tab.title;
-      const nextZoom =
-        patch.zoom !== undefined
-          ? (() => {
-              const clamped = clampBrowserZoom(patch.zoom);
-              return clamped === DEFAULT_BROWSER_ZOOM ? undefined : clamped;
-            })()
-          : tab.zoom;
+      const nextZoom = !("zoom" in patch) ? tab.zoom
+        : patch.zoom === undefined ? undefined : clampBrowserZoom(patch.zoom);
       if (url === tab.url && title === tab.title && nextZoom === tab.zoom) return true;
       const next: BrowserEditorTab = { ...tab, url, title };
       if (nextZoom !== undefined) next.zoom = nextZoom;

@@ -3,7 +3,8 @@ import { create } from "zustand";
 import { flushWorkspaceState, readState, writeState } from "../workspace-state";
 
 export type ToolId = EditorToolId | typeof BOTTOM_DEFAULT[number];
-export type EditorToolId = "codeGraph" | "projects" | "explorer" | "search" | "scm" | "pullRequests" | "issues" | "tasks" | "skills" | "plugins" | "history" | "sidekick" | "acpx" | "usage" | "endpointer" | "companion" | "connect";
+export type EditorToolId = "codeGraph" | "projects" | "explorer" | "search" | "scm" | "pullRequests" | "issues" | "tasks" | "skills" | "plugins" | "history" | "sidekick" | "logs" | "usage" | "endpointer" | "connect";
+export type LogsTab = "completion" | "focus" | "paseo" | "acpx" | "sessions";
 export type SideId = "left" | "right";
 /** Where an activity-rail icon sits on its side. */
 export type RailBand = "top" | "bottom";
@@ -37,6 +38,7 @@ export type SideState = {
 
 export type LayoutState = {
   sidekickView?: SidekickView;
+  logsTab: LogsTab;
   left: SideState;
   right: SideState;
   projectsExplorerProjectId: string | null;
@@ -59,21 +61,19 @@ const KEY = "layout";
 /** Activity-rail captions. Stored beside the shared layout. */
 const RAIL_LABELS_KEY = "railLabels";
 const LEFT_TOP: ToolId[] = ["projects", "explorer", "search", "codeGraph", "scm", "pullRequests", "issues", "tasks", "endpointer"];
-const LEFT_BOTTOM: ToolId[] = ["companion", "connect"];
+const LEFT_BOTTOM: ToolId[] = ["connect"];
 const LEFT_DEFAULT = [...LEFT_TOP, ...LEFT_BOTTOM];
 const RIGHT_TOP: ToolId[] = ["skills", "plugins", "history", "sidekick", "usage"];
-const RIGHT_BOTTOM: ToolId[] = ["acpx"];
+const RIGHT_BOTTOM: ToolId[] = ["logs"];
 const RIGHT_DEFAULT = [...RIGHT_TOP, ...RIGHT_BOTTOM];
-const BOTTOM_DEFAULT = ["terminal", "errors", "agent", "completion", "focus"] as const;
+const BOTTOM_DEFAULT = ["terminal", "errors"] as const;
 const RAIL_DEFAULT = [...LEFT_DEFAULT, ...RIGHT_DEFAULT];
 const TOOLS = [...RAIL_DEFAULT, ...BOTTOM_DEFAULT];
 
 export const TOOL_LABELS: Record<ToolId, string> = {
   terminal: "Terminal",
   errors: "Errors",
-  agent: "Agent log",
-  completion: "Completion log",
-  focus: "Focus Logs",
+  logs: "Logs",
   projects: "Projects",
   explorer: "Explorer",
   codeGraph: "Code Graph",
@@ -85,10 +85,8 @@ export const TOOL_LABELS: Record<ToolId, string> = {
   skills: "Skills",
   plugins: "Plugins",
   history: "Agent History",
-  companion: "Companion",
   connect: "Connect",
   sidekick: "Sidekick",
-  acpx: "ACPX Test",
   usage: "Usage",
   endpointer: "Endpointer",
 };
@@ -101,6 +99,7 @@ export const LAYOUT_LIMITS = {
 };
 
 const DEFAULTS: LayoutState = {
+  logsTab: "completion",
   left: { open: true, width: LAYOUT_LIMITS.side.initial, active: "explorer", order: [...LEFT_DEFAULT], topCount: LEFT_TOP.length },
   right: { open: false, width: LAYOUT_LIMITS.right.initial, active: "skills", order: [...RIGHT_DEFAULT], topCount: RIGHT_TOP.length },
   projectsExplorerProjectId: null,
@@ -221,6 +220,8 @@ export function toolIsShowing(slot: Pick<SideState, "open" | "active">, tool: To
 let layoutHydrated = false;
 
 type RawLayout = {
+  sidekickView?: SidekickView;
+  logsTab?: unknown;
   left?: RawSide;
   right?: RawSide;
   projectsExplorerProjectId?: unknown;
@@ -243,15 +244,52 @@ type RawLayout = {
   shortcutsOpen?: unknown;
 };
 
+function legacyLog(tool: unknown): LogsTab | undefined {
+  if (tool === "agent") return "acpx";
+  if (tool === "completion" || tool === "focus") return tool;
+}
+
+/** Keep a deliberate rail move. The old built-in bottom tabs join the default right rail. */
+function migrateLogs(raw: RawLayout): LogsTab {
+  const { logsTab } = raw;
+  if (logsTab === "completion" || logsTab === "focus" || logsTab === "paseo" || logsTab === "acpx" || logsTab === "sessions") return logsTab;
+  const sides = [raw.left, raw.right];
+  const bottom = { active: raw.bottomTab, open: raw.bottomOpen && !raw.bottomCollapsed };
+  const slots = [...sides, bottom];
+  const selected = slots.find(slot => slot?.open && legacyLog(slot.active)) ?? slots.find(slot => legacyLog(slot?.active));
+  const tab = legacyLog(selected?.active) ?? DEFAULTS.logsTab;
+  const moved = sides.find(side => side?.open && legacyLog(side.active)) ??
+    sides.find(side => Array.isArray(side?.order) && side.order.some(legacyLog));
+  if (moved && Array.isArray(moved.order)) {
+    moved.order = moved.order.map(tool => legacyLog(tool) ? "logs" : tool);
+    if (legacyLog(moved.active)) moved.active = "logs";
+  }
+  if (bottom.open && legacyLog(bottom.active)) {
+    raw.bottomOpen = false;
+    const owner = moved ?? (raw.right ??= {});
+    if (!owner.open) {
+      owner.open = true;
+      owner.active = "logs";
+    }
+  }
+  return tab;
+}
+
 /** Reads the shared layout. Older files that stored one side and a separate agent panel are mapped onto the two sides. Per-project copies are left in the file and ignored. */
 export function savedLayout(): LayoutState {
-  const raw = migrateSidekick(readState<RawLayout | null>(KEY, null) ?? {});
-  const modern = raw.left !== undefined || raw.right !== undefined;
+  const raw: RawLayout = migrateSidekick(readState<RawLayout | null>(KEY, null) ?? {});
+  if (raw.left === undefined && raw.right === undefined) {
+    raw.left = { open: raw.sideOpen, width: raw.sideWidth, active: isTool(raw.sideView) ? raw.sideView : DEFAULTS.left.active };
+    raw.right = { open: raw.agentOpen, width: raw.agentWidth };
+  }
+  const logsTab = migrateLogs(raw);
+  for (const side of [raw.left, raw.right]) {
+    if (side?.active === "acpx") side.active = "logs";
+  }
+  if (raw.bottomTab === "acpx") raw.bottomTab = "logs";
   const leftOrder = readOrder(raw.left, LEFT_TOP);
   const rightOrder = readOrder(raw.right, RIGHT_TOP);
-  const orders = modern
-    ? assignTools(leftOrder.order, rightOrder.order, leftOrder.topCount, rightOrder.topCount)
-    : assignTools([...LEFT_DEFAULT], [...RIGHT_DEFAULT], LEFT_TOP.length, RIGHT_TOP.length);
+  const orders = assignTools(leftOrder.order, rightOrder.order, leftOrder.topCount, rightOrder.topCount);
   // Older layouts only saved extra bottom tabs. Restore built-ins unless explicitly moved.
   const saved = Array.isArray(raw.bottomTools) ? raw.bottomTools.filter(isTool) : [];
   const missing = BOTTOM_DEFAULT.filter(id => !orders.left.includes(id) && !orders.right.includes(id) && !saved.includes(id));
@@ -262,24 +300,11 @@ export function savedLayout(): LayoutState {
     orders[boundary] = orders[side].slice(0, orders[boundary]).filter(remaining).length;
     orders[side] = orders[side].filter(remaining);
   }
-  const leftActive = modern ? raw.left?.active : isTool(raw.sideView) ? raw.sideView : DEFAULTS.left.active;
-  const rightActive = modern ? raw.right?.active : null;
   return {
     sidekickView: raw.sidekickView,
-    left: sideFrom(
-      modern ? raw.left : { open: raw.sideOpen, width: raw.sideWidth, active: leftActive },
-      DEFAULTS.left,
-      LAYOUT_LIMITS.side,
-      orders.left,
-      orders.leftTop,
-    ),
-    right: sideFrom(
-      modern ? raw.right : { open: raw.agentOpen, width: raw.agentWidth, active: rightActive },
-      DEFAULTS.right,
-      LAYOUT_LIMITS.right,
-      orders.right,
-      orders.rightTop,
-    ),
+    logsTab,
+    left: sideFrom(raw.left, DEFAULTS.left, LAYOUT_LIMITS.side, orders.left, orders.leftTop),
+    right: sideFrom(raw.right, DEFAULTS.right, LAYOUT_LIMITS.right, orders.right, orders.rightTop),
     projectsExplorerProjectId: typeof raw.projectsExplorerProjectId === "string" && raw.projectsExplorerProjectId.trim() ? raw.projectsExplorerProjectId : null,
     projectsExplorerWidth: clamp(raw.projectsExplorerWidth, LAYOUT_LIMITS.side),
     projectsExplorerSync: typeof raw.projectsExplorerSync === "boolean" ? raw.projectsExplorerSync : DEFAULTS.projectsExplorerSync,
@@ -340,6 +365,7 @@ type LayoutStore = LayoutState & {
 function save(state: LayoutState) {
   writeState(KEY, {
     sidekickView: state.sidekickView,
+    logsTab: state.logsTab,
     left: state.left,
     right: state.right,
     projectsExplorerProjectId: state.projectsExplorerProjectId,

@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import { GitPullRequestCreate, Loader2, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type { CreatePullRequestRequest, LastCommit, RepoBranch, RepoStatus } from "../../../../types/git";
@@ -118,19 +119,19 @@ export function CreatePullRequestDialog({ repoPath, status, headCommit, prompt, 
           <label id="create-pr-base-label" htmlFor="create-pr-base" className="text-zinc-400">
             Merge into
           </label>
-          <select
+          <Combobox size="default"
             id="create-pr-base"
             value={base}
             disabled={locked}
-            onChange={(event) => setBase(event.target.value)}
-            className="h-8 rounded-md border border-zinc-700 bg-zinc-950 px-2 text-sm text-zinc-100"
+            onValueChange={setBase}
+            className="h-8"
           >
             {options.map((name) => (
               <option id={`create-pr-base-${name.replace(/[^a-zA-Z0-9]+/g, "-")}`} key={name} value={name}>
                 {name}
               </option>
             ))}
-          </select>
+          </Combobox>
           <span id="create-pr-from" className="text-zinc-400">
             from
           </span>

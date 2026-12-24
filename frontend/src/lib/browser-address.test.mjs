@@ -27,7 +27,7 @@ test("the address bar searches DuckDuckGo and navigates to recognized addresses"
 });
 
 test("clampBrowserZoom snaps to steps and clamps within bounds", () => {
-  assert.equal(DEFAULT_BROWSER_ZOOM, 100);
+  assert.equal(DEFAULT_BROWSER_ZOOM, 80);
   assert.equal(BROWSER_ZOOM_STEP, 10);
   assert.equal(clampBrowserZoom(100), 100);
   assert.equal(clampBrowserZoom(114), 110);

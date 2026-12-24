@@ -282,7 +282,7 @@ fn failure_reason(phase: &str, message: &str) -> String {
     } else {
         "provider request failed"
     };
-    format!("{phase} stopped ({kind}). Check the agent log for details.")
+    format!("{phase} stopped ({kind}). Check Logs → ACPX for details.")
 }
 
 #[derive(Deserialize)]

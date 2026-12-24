@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import { CircleCheck, CircleDot, CircleX, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Loader2, MessageSquare, Plus, RefreshCw, Search } from "lucide-react";
 import type { PullRequestFilter, PullRequestList as PullRequestListData, PullRequestListState, PullRequestSummary } from "../../../../../types/git";
 import { cn } from "../../../lib/cn";
@@ -110,19 +111,19 @@ export function PullRequestList({
               </button>
             ))}
           </div>
-          <select
+          <Combobox
             id="pr-list-filter"
             aria-label="Show pull requests from"
             value={filter}
-            onChange={(event) => onFilter(event.target.value as PullRequestFilter)}
-            className="h-7 min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-900 px-1.5 text-xs text-zinc-200"
+            onValueChange={picked => onFilter(picked as PullRequestFilter)}
+            className="flex-1"
           >
             {FILTERS.map((option) => (
               <option id={`pr-list-filter-${option.id}`} key={option.id} value={option.id}>
                 {option.label}
               </option>
             ))}
-          </select>
+          </Combobox>
           <Button
             id="pr-list-refresh"
             variant="ghost"

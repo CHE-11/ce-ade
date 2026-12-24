@@ -126,7 +126,7 @@ export function ChatTimeline({
             <pre>{m.text}</pre>
           </details>
         ) : (
-          <article className={m.role === "You" ? "bubble" : "answer"} key={i}>
+          <article className={`${m.role === "You" ? "bubble" : "answer"} padding-1`} key={i}>
             <small>{m.role}</small>
             <Markdown
               skipHtml

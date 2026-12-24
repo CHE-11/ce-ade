@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import { useState } from "react";
 import type { NativeUsage } from "../../../lib/usage";
 
@@ -33,10 +34,10 @@ export function ProcessesPanelView({ id, native, waiting }: {
         <input type="search" id={`${id}-process-filter`} aria-label="Filter by process, PID or owner"
           placeholder="Process, PID or owner" className={`${control} flex-1 basis-36`}
           value={query} onChange={event => setQuery(event.target.value)} />
-        <select aria-label="Sort processes by highest value" value={sort} className={control}
-          onChange={event => setSort(event.target.value as keyof typeof sorting)}>
+        <Combobox aria-label="Sort processes by highest value" value={sort}
+          onValueChange={picked => setSort(picked as keyof typeof sorting)}>
           {Object.entries(sorting).map(([key, label]) => <option value={key} key={key}>{label} ↓</option>)}
-        </select>
+        </Combobox>
       </div>
       <p className="my-2 text-[11px] leading-relaxed text-zinc-400">
         CPU idle measures observed time without CPU use. Waiting servers may still be needed.

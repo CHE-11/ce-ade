@@ -5,10 +5,9 @@ import { useMemo } from "react";
 import { TOOL_LABELS, useLayout, type EditorToolId } from "../../lib/stores/layout";
 import { useAllProjectsActive, useProjects } from "../../lib/stores/projects";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
-import { ACPXTestPanel } from "../Panels/ACPXTestPanel/ACPXTestPanel";
 import { AgentHistoryPanel } from "../Panels/AgentHistoryPanel/AgentHistoryPanel";
-import { CompanionPanel } from "../Panels/CompanionPanel/CompanionPanel";
 import { ConnectPanel } from "../Panels/ConnectPanel/ConnectPanel";
+import { LogsPanel } from "../Panels/LogsPanel/LogsPanel";
 import { ExplorerPanel } from "../Panels/ExplorerPanel/ExplorerPanel";
 import { MultiRootExplorerPanel } from "../Panels/MultiRootExplorerPanel/MultiRootExplorerPanel";
 import { ProjectsFilesPanel, resolveProjectsExplorerTarget } from "../Panels/ProjectsFilesPanel/ProjectsFilesPanel";
@@ -68,13 +67,13 @@ export function ViewTab({ id, tabId, sidekickView, tool, project, projectName, w
     case "endpointer":
       return <EndpointerPanel />;
     case "connect":
-      body = active ? <ConnectPanel /> : null;
-      break;
-    case "companion":
-      body = active ? <CompanionPanel /> : null;
+      body = active ? <ConnectPanel editor /> : null;
       break;
     case "usage":
       body = <UsagePanel visible={active} instance={id} />;
+      break;
+    case "logs":
+      body = <LogsPanel project={root} instance={id} visible={active} />;
       break;
     case "projects":
       body = showProjectsExplorer && projectsExplorerProjectId ? (
@@ -135,9 +134,6 @@ export function ViewTab({ id, tabId, sidekickView, tool, project, projectName, w
       break;
     case "codeGraph":
       body = active ? <CodeGraphPanel project={allProjects ? null : root} instance={id} /> : null;
-      break;
-    case "acpx":
-      body = <ACPXTestPanel project={root} visible={active} instance={id} />;
       break;
     default: {
       const unreachable: never = tool;

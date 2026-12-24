@@ -27,6 +27,7 @@ struct Tab {
     owner: Option<String>,
     profile: Option<PathBuf>,
     inspector: Option<String>,
+    inspector_zoom: Option<f64>,
     revision: u64,
     preview: Option<Preview>,
     viewport_script: Option<String>,
@@ -117,13 +118,31 @@ pub async fn browser_devtools_capabilities(
         reopen,
     })
 }
+
+fn can_change_debugging(view: &str, window: &str, has_owner: impl FnOnce(&str) -> bool) -> bool {
+    if view != window {
+        return false;
+    }
+    if view == "main" {
+        return true;
+    }
+    let Some(owner) = view.strip_prefix("settings-") else {
+        return false;
+    };
+    (owner == "main" || crate::window_registry::is_workspace(owner)) && has_owner(owner)
+}
+
 #[tauri::command]
 pub async fn browser_debug_preference(
     app: AppHandle,
     webview: tauri::Webview,
     enabled: bool,
 ) -> Result<bool, String> {
-    if webview.label() != "main" || !cfg!(windows) {
+    if !cfg!(windows)
+        || !can_change_debugging(webview.label(), webview.window().label(), |owner| {
+            app.get_webview(owner).is_some_and(|view| view.window().label() == owner)
+        })
+    {
         return Err("This window does not have permission to change the DevTools setting.".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -230,6 +249,7 @@ fn attach(app: &AppHandle, label: &str, profile: PathBuf, id: &str) -> Result<()
             tauri::LogicalSize::new(10., 10.),
         )
         .map_err(|e| e.to_string())?;
+    browser::install_workbench_shortcuts(&view, Some(label));
     view.hide().map_err(|e| e.to_string())?;
     loaded
         .recv_timeout(std::time::Duration::from_secs(10))
@@ -261,6 +281,7 @@ pub async fn browser_devtools_open(app: AppHandle, label: String) -> Result<(), 
             return Err("Inspector already opening.".into());
         }
         tab.inspector = Some(id.clone());
+        tab.inspector_zoom = None;
         profile
     };
     tauri::async_runtime::spawn_blocking(move || {
@@ -309,10 +330,17 @@ impl Bounds {
     }
 }
 #[derive(Deserialize)]
+struct InspectorLayout {
+    #[serde(flatten)]
+    bounds: Bounds,
+    zoom: f64,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Layout {
     page: Bounds,
-    inspector: Option<Bounds>,
+    inspector: Option<InspectorLayout>,
     viewport: Option<Preview>,
     visible: bool,
     revision: u64,
@@ -461,7 +489,7 @@ pub async fn browser_surface_layout(
         };
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         if page.window().label() != window.label() { return Ok(()); }
-        let (id, previous, mut script) = {
+        let (id, inspector_zoom, previous, mut script) = {
             let mut all = tabs();
             let Some(t) = all.get_mut(&label) else {
                 return Ok(());
@@ -469,12 +497,21 @@ pub async fn browser_surface_layout(
             if !t.advance(layout.revision) {
                 return Ok(());
             }
-            (t.inspector.clone(), t.preview.clone(), t.viewport_script.clone())
+            (t.inspector.clone(), t.inspector_zoom, t.preview.clone(), t.viewport_script.clone())
         };
         let inspector = id.and_then(|id| app.get_webview(&id));
         if let Some(view) = &inspector {
-            if let Some(b) = layout.inspector.as_ref().filter(|_| layout.visible) {
-                b.show(view)?
+            if let Some(panel) = layout.inspector.as_ref().filter(|_| layout.visible) {
+                if inspector_zoom != Some(panel.zoom) {
+                    browser::validate_zoom(panel.zoom)?;
+                    view.set_zoom(panel.zoom).map_err(|e| e.to_string())?;
+                    if let Some(tab) = tabs().get_mut(&label) {
+                        if tab.inspector.as_deref() == Some(view.label()) {
+                            tab.inspector_zoom = Some(panel.zoom);
+                        }
+                    }
+                }
+                panel.bounds.show(view)?
             } else {
                 view.hide().map_err(|e| e.to_string())?
             }
@@ -505,6 +542,27 @@ pub async fn browser_surface_layout(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn debugging_caller_requires_matching_window_and_live_owner() {
+        assert!(can_change_debugging("main", "main", |_| false));
+        for owner in ["main", "workspace-chat-1", "workspace-agent-2", "workspace-dumb-3"] {
+            let view = format!("settings-{owner}");
+            assert!(can_change_debugging(&view, &view, |label| label == owner));
+            assert!(!can_change_debugging(&view, &view, |_| false));
+            assert!(!can_change_debugging(&view, owner, |_| true));
+        }
+        assert!(!can_change_debugging("main", "settings-main", |_| true));
+        for view in [
+            "browser-b0000000000000001", "inspector-1", "float-browser-1",
+            "workspace-chat-1", "settings-unknown", "settings-float-browser-1",
+            "settings-workspace-other-1", "settings-workspace-chat-0",
+            "settings-workspace-chat-01", "settings-workspace-chat-+1",
+            "settings-workspace-agent-", "settings-workspace-dumb-3-extra",
+        ] {
+            assert!(!can_change_debugging(view, view, |_| true), "{view}");
+        }
+    }
+
     #[test]
     fn target_identity() {
         let a = inspector_url(

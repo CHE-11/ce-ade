@@ -26,7 +26,7 @@ test("New chat moves an empty tab to the end without disturbing stored or live w
 test("Repeated New Chat actions reuse one editor tab before and after provisioning and flush live edits", async () => {
   const { createStore } = await import("zustand/vanilla");
   const window = Object.assign(new EventTarget(), { setTimeout: () => 0 });
-  const globals = { window, Event, crypto };
+  const globals = { window, Event, crypto, performance };
   const values = new Map();
   const workspace = {
     beforeWorkspaceFlush() {},
@@ -48,6 +48,7 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
   const errors = [];
   const agents = await loadHelper("stores/agents", {
     ...imports, "./editor": editor,
+    "../performance/history-retention": await loadHelper("performance/history-retention"),
     "../agent-summary": await loadHelper("agent-summary"),
     "./settings": { useSettings },
     "../agent-work-modes": { workModeOf: () => ({ id: "agent" }) },

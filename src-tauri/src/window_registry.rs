@@ -3,8 +3,19 @@ use std::collections::HashMap;
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
+fn valid_mode(mode: &str) -> bool {
+    matches!(mode, "chat" | "agent" | "dumb")
+}
+
+pub(crate) fn is_workspace(label: &str) -> bool {
+    let Some((mode, id)) = label.strip_prefix("workspace-").and_then(|s| s.split_once('-')) else {
+        return false;
+    };
+    valid_mode(mode) && !id.starts_with(['0', '+']) && id.parse::<u64>().is_ok()
+}
+
 pub(crate) fn label(mode: &str) -> Result<String, String> {
-    if !matches!(mode, "chat" | "agent" | "dumb") {
+    if !valid_mode(mode) {
         return Err("Unknown window mode".into());
     }
     Ok(format!("workspace-{mode}-{}", NEXT.fetch_add(1, Ordering::Relaxed)))

@@ -1,5 +1,4 @@
 import { ConnectRuntime } from "../components/Panels/ConnectPanel/ConnectPanel";
-import { CompanionRuntime } from "../components/Panels/CompanionPanel/CompanionPanel";
 import { initialMode } from "../lib/window-state";
 import { LocalFileEditor } from "../components/ChatMode/LocalFileEditor";
 import type { ExplorerChat } from "@/lib/explorer-selection";
@@ -833,8 +832,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
       id, label, group, disabled: !canRunFile,
       run: () => void applyFoldLevel(focusedCodeEditor(), level, useSettings.getState().editor.foldSubLevels),
     })),
-    { id: "show-connect", label: "Show Connect", group: "View", keywords: "phone pair QR direct", run: () => useLayout.getState().toggleTool("connect") },
-    { id: "show-companion", label: "Show Companion", group: "View", keywords: "mobile chat phone", run: () => useLayout.getState().toggleTool("companion") },
+    { id: "show-connect", label: "Show Connect", group: "View", keywords: "mobile chat phone pair QR relay", run: () => useLayout.getState().toggleTool("connect") },
     { id: "show-endpointer", label: "Show Endpointer", group: "View", keywords: "routes api endpoints", run: () => useLayout.getState().toggleTool("endpointer") },
     { id: "quick-open", label: "Go to file", group: "Go", keybinding: "Mod+P", global: true, disabled: !hasProject, run: () => openQuick("") },
     { id: "command-palette", label: "Show all commands", group: "View", keybinding: "Mod+Shift+P", global: true, run: () => openQuick(">") },
@@ -898,7 +896,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     { id: "show-code-graph", label: "Show Code Graph", group: "View", keywords: "symbols dependencies references callers", run: () => useLayout.getState().showTool("codeGraph") },
     { id: "show-sidekick", label: "Show Sidekick", group: "View", keywords: "agent sessions workspace rename", run: () => useLayout.getState().toggleTool("sidekick") },
     { id: "show-chat-stats", label: "Show Chat Stats", group: "View", keywords: "tokens usage cost context sources agent chat statistics", run: () => { const layout = useLayout.getState(); layout.update({ sidekickView: "Chat Stats" }); layout.showTool("sidekick"); } },
-    { id: "show-acpx-test", label: "Show ACPX Test", group: "View", keywords: "acpx terminal command error debug agent cli", run: () => useLayout.getState().toggleTool("acpx") },
+    { id: "show-logs", label: "Show Logs", group: "View", keywords: "completion focus agent paseo acpx runtime sessions", run: () => useLayout.getState().toggleTool("logs") },
     { id: "show-usage", label: "Show Usage", group: "View", keywords: "cpu gpu memory performance lag diagnostics resources", run: () => useLayout.getState().toggleTool("usage") },
     { id: "settings-shortcuts", label: "Keyboard shortcuts", group: "View", keywords: "keybindings hotkeys settings shortcuts", run: () => useEditor.getState().openShortcuts() },
     { id: "reveal-active", label: "Reveal active file in Explorer", group: "View", disabled: !hasTabs, run: () => {
@@ -1071,7 +1069,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     },
   });
 
-  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "codeGraph" || tool === "projects" || tool === "search" || tool === "skills" || tool === "plugins" || tool === "history" || tool === "sidekick" || tool === "acpx" || tool === "usage" || tool === "companion" || tool === "connect";
+  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "codeGraph" || tool === "projects" || tool === "search" || tool === "skills" || tool === "plugins" || tool === "history" || tool === "sidekick" || tool === "logs" || tool === "usage" || tool === "connect";
   const showLeft = leftPane.open && !zen && leftPane.count > 0 && (hasProject || showsWithoutProject(leftPane.active));
   const showRight = rightPane.open && rightPane.count > 0 && !zen && (hasProject || showsWithoutProject(rightPane.active));
   const hasProjectsExplorerTarget = useMemo(
@@ -1115,7 +1113,6 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
 
   return (
     <div id="app-shell" className="flex h-full flex-col bg-zinc-950 text-zinc-100">
-      <CompanionRuntime />
       <ConnectRuntime />
       {agentMode && <TextFind />}
       <CheckoutConflict />

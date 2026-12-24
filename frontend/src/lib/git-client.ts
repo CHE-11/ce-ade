@@ -357,6 +357,8 @@ export function patchAppSettings(patch: AppSettingsPatch & {
   iconOnlyTabs?: boolean;
   backupTimeZone?: string;
   linkTarget?: LinkTarget;
+  browserZoom?: number;
+  devtoolsZoom?: number;
   chat?: ChatSettings;
   aiChat?: import("../../../types/git").AiChatSettings;
 }) {
@@ -812,23 +814,6 @@ export function pickDevComponent(project: string) {
   return invoke<ComponentSelection | null>("pick_dev_component", { project });
 }
 
-import type { DirectAction, DirectBatch, DirectState } from "../../../types/git";
-export function directInterfaces() {
-  return invoke<import("../../../types/git").DirectInterfaces>("direct_connect", { action: "interfaces", data: {} });
-}
-export function directConnect(action: DirectAction, data: object = {}) {
-  return invoke<DirectState>("direct_connect", { action, data });
-}
-export function directPoll(run: string) {
-  return invoke<DirectBatch>("direct_connect", { action: "poll", data: { run } });
-}
-export function directSend(run: string, id: string, message: object) {
-  return invoke<void>("direct_connect", { action: "send", data: { run, id, message } });
-}
-
-export function hostedEnrollment(action: import("../../../types/git").HostedEnrollmentAction, value?: string) {
-  return invoke<string | null>("hosted_enrollment", { action, value });
-}
 export function graphPanel(project:string, request:import("../../../types/git").GraphRequest) {
   return invoke<import("../../../types/git").GraphReply>("code_graph_panel",{project,request});
 }

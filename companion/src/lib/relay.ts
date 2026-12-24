@@ -32,11 +32,14 @@ export async function identity(scope:string){
 }
 export type Identity=Awaited<ReturnType<typeof identity>>;
 export type Computer={owner:string;key:string;name:string};
-export type Phone={key:string;name:string;lastSeen:number;link?:string};
+export type Phone={key:string;name:string;lastSeen:number};
 export type Offer={code:string;token:string;expires:number;link:string};
 type Frame={type:string;sid:string;key:string;from:string;to:string;body:string;owner:string;code:string;token:string;id:string;thread:string};
 type Peer={outbound:Promise<void>;sid:string;key:string;nonce:string;secret:CryptoKey;counter:number;sent:number;active:boolean;code:string;owner:string};
+export type NotificationResult="accepted"|"blocked"|"unsupported"|"failed";
+type TestResult=NotificationResult|"no reply";
 type Config={origin:string;self:Identity;name:string;computer?:Computer;code?:string;phones?:Phone[];
+  notify?:(desktop:string)=>Promise<NotificationResult>;
   update:()=>void;remember?:(computer:Computer)=>void;save?:(phones:Phone[])=>void};
 export function relayClient(config:Config){
   const {origin,self,phones}=config;
@@ -45,6 +48,22 @@ export function relayClient(config:Config){
   let socket:WebSocket|undefined,retry:ReturnType<typeof setTimeout>,watch:ReturnType<typeof setTimeout>;
   let sid="",attempt=0,stopped=false,offer:Offer|undefined,pending:Peer|undefined;
   const peers=new Map<string,Peer>();
+  const tests=new Map<Peer,{id:string;finish:(status:TestResult)=>void}>();
+  function testPeer(p:Peer):Promise<TestResult>{
+    return new Promise(resolve=>{
+      const id=crypto.randomUUID();
+      const timer=setTimeout(()=>finish("no reply"),8000);
+      function finish(status:TestResult){
+        clearTimeout(timer);
+        if(tests.get(p)?.id===id)tests.delete(p);
+        resolve(status);
+      }
+      tests.set(p,{id,finish});
+      void seal(p,"update",{kind:"notification-test",id}).catch(()=>finish("failed"));
+    });
+  }
+  // Keep receipts across socket reconnects so a repeated prompt runs only once.
+  const receipts=new Map<string,Promise<boolean>>();
   const state={status:"Connecting…",match:"",name:"",ready:false,offer:undefined as Offer|undefined,connected:[] as string[]};
   let emit=()=>{},deliver=(_data:string)=>{},command:Parameters<DesktopClient["start"]>[0]["command"]=async()=>false;
   const active=(p:Peer)=>peers.get(p.sid)===p&&p.active;
@@ -73,6 +92,7 @@ export function relayClient(config:Config){
     send({...header,thread:meta?.thread??crypto.randomUUID(),id:meta?.id??crypto.randomUUID(),body:encode(iv.buffer)+encode(bytes)});
   }
   function deny(p:Peer){
+    tests.get(p)?.finish("no reply");
     peers.delete(p.sid);
     if(p===pending){pending=undefined;state.match="";}
     if(socket?.readyState===1)send({type:"deny",to:p.sid});
@@ -155,14 +175,38 @@ export function relayClient(config:Config){
       update();deliver(JSON.stringify({type:"ready",device:p.owner}));return;
     }
     if(!active(p))return;
+    // Use the v3 update/command envelopes without publishing a chat or invoking an agent.
+    if(data?.kind==="notification-test"){
+      if(data.id!==f.id)return;
+      if(!desktop&&f.type==="update"){
+        const notify=config.notify;
+        void Promise.resolve().then(()=>notify?.(config.computer?.name || "Desktop") ?? "unsupported")
+          .catch(()=>"failed").then(status=>{
+            if(active(p))return seal(p,"command",{kind:"notification-test",id:f.id,status});
+          }).catch(()=>{ /* The desktop times out if the connection drops. */ });
+      }else if(desktop&&f.type==="command"){
+        const test=tests.get(p);
+        if(test?.id===f.id&&["accepted","blocked","unsupported","failed"].includes(data.status))
+          test?.finish(data.status);
+      }
+      return;
+    }
     if(!desktop&&["snapshot","ack"].includes(f.type))deliver(JSON.stringify({...data,type:f.type}));
     if(desktop&&f.type==="command"&&typeof data.id==="string"&&data.id===f.id&&typeof data.thread==="string"&&data.thread===f.thread){
+      const receipt=JSON.stringify([p.key,data.thread,data.id]);
+      let result=receipts.get(receipt);
+      if(!result){
+        result=command(data.thread,data.value,data.id,()=>active(p));
+        receipts.set(receipt,result);
+        if(receipts.size>4096)receipts.delete(receipts.keys().next().value!);
+      }
       let status="uncertain";
-      try{status=await command(data.thread,data.value,data.id,()=>active(p))?"submitted":"rejected";}catch{ /* Never replay. */ }
+      try{status=await result?"submitted":"rejected";}catch{ /* Never replay. */ }
       if(active(p))await seal(p,"ack",{id:data.id,status});
     }
   }
   function reset(){
+    for(const test of tests.values())test.finish("no reply");
     clearTimeout(watch);clearTimeout(retry);socket?.close();socket=undefined;
     peers.clear();pending=offer=state.offer=undefined;state.ready=false;state.match="";
   }
@@ -233,6 +277,12 @@ export function relayClient(config:Config){
     }
   };
   return {client,state,start,phones,
+    async testNotifications(){
+      if(!desktop||tests.size)return [];
+      return Promise.all([...peers.values()].filter(active).map(async p=>({
+        key:p.key,status:await testPeer(p)
+      })));
+    },
     listen(fn:typeof deliver){deliver=fn;},
     async submit(data:{thread:string;id:string;value:unknown}){
       const p=[...peers.values()].find(active);
@@ -245,11 +295,11 @@ export function relayClient(config:Config){
       offer={code,token,link:origin+"/#pair="+token,expires:Date.now()+300000};
       state.offer=undefined;send({type:"invite",token,code});update();
     },
-    approve(link?:string,match=state.match){
+    approve(match:string){
       const p=pending;
       if(!p||!phones||!offer||offer.expires<=Date.now()||match!==state.match)return;
       const prior=phones.find(x=>x.key===p.key);
-      const record={key:p.key,name:prior?.name??state.name,lastSeen:Date.now(),link:link??prior?.link};
+      const record={key:p.key,name:prior?.name??state.name,lastSeen:Date.now()};
       const next=[...phones.filter(x=>x.key!==p.key),record];
       try{config.save?.(next);}catch(error){deny(p);throw error;}
       phones.splice(0,phones.length,...next);

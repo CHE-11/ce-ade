@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import { useState } from "react";
 import type { PluginRetentionReview } from "../../../../../types/git";
 import { pluginRetention } from "../../../lib/git-client";
@@ -30,10 +31,10 @@ export function PluginRetention({ prefix, project }: { prefix: string; project: 
   return <fieldset id={id} disabled={busy} className="min-w-0 space-y-2 border-t border-zinc-800 pt-2">
     <legend id={id+"-title"}>Hindsight cleanup</legend>
     <p id={id+"-scope"} className="text-zinc-400">Review up to 50 captures recorded for this project on this device. Older untracked documents stay in Hindsight.</p>
-    <select id={id+"-age"} aria-label="Capture age" className="max-w-full rounded bg-zinc-800 p-1"
-      value={days} onChange={e=>{setDays(Number(e.target.value)); setReview(undefined); setStatus("");}}>
+    <Combobox id={id+"-age"} aria-label="Capture age"
+      value={days} onValueChange={picked =>{setDays(Number(picked)); setReview(undefined); setStatus("");}}>
       {[7,30,90,0].map(n=><option id={id+"-days-"+n} key={n} value={n}>{n ? "Older than "+n+" days" : "All ages"}</option>)}
-    </select>
+    </Combobox>
     {review ? <>
       <p id={id+"-warning"} className="break-words text-amber-300">Permanently delete {review.ids.length} documents and their associated memories from {review.bank} on port {review.port}? This affects everyone sharing the bank.</p>
       <button id={id+"-cancel"} className="mr-2 rounded bg-zinc-800 px-2 py-1" onClick={()=>setReview(undefined)}>Cancel</button>

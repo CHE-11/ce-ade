@@ -555,6 +555,9 @@ function SettingsContent({
   const [agentError, setAgentError] = useState<string | null>(null);
 
   const linkTarget = useSettings((state) => state.linkTarget);
+  const browserZoom = useSettings(state => state.settings?.browserZoom ?? initialSettings.browserZoom);
+  const devtoolsZoom = useSettings(state => state.settings?.devtoolsZoom ?? initialSettings.devtoolsZoom);
+  const [savingBrowserZoom, setSavingBrowserZoom] = useState(false);
   const [browserError, setBrowserError] = useState<string | null>(null);
   const chatSettings = useSettings((state) => state.chat);
   const [chatError, setChatError] = useState<string | null>(null);
@@ -1229,6 +1232,23 @@ function SettingsContent({
     publishTreeStyle(nextTreeStyle);
     applyDensityPreset("default");
   }, [applyDensityPreset, chooseIconOnlyTabs, chooseTabStyle]);
+
+  const chooseBrowserZoom = async (key: "browserZoom" | "devtoolsZoom", next: number) => {
+    if (savingBrowserZoom || next === (key === "browserZoom" ? browserZoom : devtoolsZoom)) return;
+    setSavingBrowserZoom(true);
+    setBrowserError(null);
+    setStatus("saving");
+    try {
+      await patchAppSettings({ [key]: next });
+      onSaved(await useSettings.getState().load());
+      setStatus("saved");
+    } catch (error) {
+      setBrowserError(messageOf(error));
+      setStatus("error");
+    } finally {
+      setSavingBrowserZoom(false);
+    }
+  };
 
   const chooseLinkTarget = useCallback((next: LinkTarget) => {
     if (next === useSettings.getState().linkTarget) return;
@@ -2528,7 +2548,8 @@ function SettingsContent({
                   ) : null}
 
                   {tab === "browser" ? (
-                    <BrowserSettings busy={busy} value={linkTarget} error={browserError} onChange={chooseLinkTarget} />
+                    <BrowserSettings busy={busy || savingBrowserZoom} value={linkTarget} error={browserError} onChange={chooseLinkTarget}
+                      zoom={browserZoom} devtoolsZoom={devtoolsZoom} onZoomChange={chooseBrowserZoom} />
                   ) : null}
 
                   {!loading && tab === "git" ? (

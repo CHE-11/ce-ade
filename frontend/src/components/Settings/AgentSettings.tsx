@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import { setCodeMode } from "../../lib/git-client";
 import { useSettings } from "../../lib/stores/settings";
 import { SettingsSwitch } from "./SettingsSwitch";
@@ -82,10 +83,10 @@ function CodeModeSelector() {
       <h3 id="agent-settings-code-mode-heading" className={headingClass}>
         <label id="agent-settings-code-mode-label" htmlFor="agent-settings-code-mode">Code Mode</label>
       </h3>
-      <select id="agent-settings-code-mode" className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1" value={mode} disabled={saving}
-        onChange={e => void change(e.target.value as AgentSettingsData["codeMode"])}>
+      <Combobox id="agent-settings-code-mode" value={mode} disabled={saving}
+        onValueChange={picked => void change(picked as AgentSettingsData["codeMode"])}>
         <option value="off">Off</option><option value="readOnly">Read-only</option><option value="full">Full</option>
-      </select>
+      </Combobox>
     </div>
     <p id="agent-settings-code-mode-hint" className="mt-1 text-xs text-zinc-400">Combine operations in compatible MCP chats. Off restores ordinary tools. Changes save immediately.</p>
     {mode !== "off" && <p id="agent-settings-code-mode-cache" className="mt-1 text-xs text-zinc-400">Use a new chat if the provider caches tools. Custom permission rules can restrict availability.</p>}

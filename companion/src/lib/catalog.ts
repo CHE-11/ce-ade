@@ -1,6 +1,6 @@
 export type Access = { create: boolean; send: boolean; decide: boolean; stop?: boolean };
 // Desktop-only allowlist. Never include local project IDs in a published catalog.
-export type SharingScope = { projects: "all" | string[]; ai: boolean };
+export type SharingScope = { projects: "all" | string[] };
 export type Question = {
   id: string;
   question: string;
@@ -16,9 +16,22 @@ export type Action = {
   build?: boolean;
 };
 export type Message = { role: string; text: string };
+export type Inference = { model: string; thinking: string | null };
+export type Provider = {
+  id: string;
+  label: string;
+  models: { id: string; label: string; defaultThinking?: string | null }[];
+  defaultModel: string;
+  defaultThinking: string | null;
+  loading?: boolean;
+};
 export type Chat = {
+  /** Opaque provider session behind this stable conversation ID. */
+  segment?: string;
+  inference?: Inference;
   id: string;
   project: string;
+  worktree?: string;
   agent: string;
   title: string;
   updated: number;
@@ -29,21 +42,30 @@ export type Chat = {
   more?: boolean;
   error?: string;
 };
-export type Project = { id: string; name: string; agents: string[] };
+export type LocationOption = { id: string; name: string };
+export type WorktreeChoice = { id: string } | { repo: string; branch: string };
+export type Project = {
+  id: string; name: string; agents: string[];
+  repos?: LocationOption[];
+  worktrees?: LocationOption[];
+};
 export type Catalog = {
   version: 2;
+  providers?: Provider[];
+  thinkingLevels?: { id: string; label: string }[];
   access: Access;
   projects: Project[];
   chats: Chat[];
-  ai: boolean;
   seen: number;
   results: Record<string, string>;
 };
 export type Request =
+  | { kind: "worktree"; id: string; segment?: string; project: string; worktree: WorktreeChoice | null }
   | { kind: "stop"; id: string; turn: string }
   | { kind: "read"; id: string; limit: number }
-  | { kind: "send"; id: string; text: string }
-  | { kind: "create"; project: string; agent: string; text: string }
+  | { kind: "send"; id: string; text: string; inference?: Inference; segment?: string }
+  | { kind: "switchProvider"; id: string; segment: string; agent: string; text: string; inference?: Inference }
+  | { kind: "create"; project: string; agent: string; text: string; worktree?: WorktreeChoice; inference?: Inference }
   | {
       kind: "decide";
       id: string;
@@ -66,6 +88,7 @@ export function needsAttention(chat: Chat) {
   return chat.actions.length > 0 || attentionStatus(chat.status);
 }
 export function permitted(access: Access, command: Request) {
+  if (command.kind === "worktree" || command.kind === "switchProvider") return access.create === true && access.send === true;
   return (
     command.kind === "read" ||
     ((["create", "send", "decide", "stop"] as string[]).includes(command.kind) && access[command.kind] === true)

@@ -40,7 +40,7 @@ const EXIT_MEANINGS: Record<number, ExitMeaning> = {
   0: {
     title: "Command finished",
     detail: "Exit code 0. acpx completed the command.",
-    hint: "If a chat still fails, compare this command with the one in the Agent log. ce-ade also adds --mcp-config when MCP servers are enabled.",
+    hint: "If a chat still fails, compare this command with the one in Logs → ACPX. ce-ade also adds --mcp-config when MCP servers are enabled.",
   },
   2: {
     title: "acpx rejected the arguments",

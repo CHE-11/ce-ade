@@ -409,12 +409,7 @@ function ControlSkeleton({ id, className }: { id: string; className?: string }) 
 function SelectSkeleton({ id }: { id: string }) {
   return (
     <div id={id} className="relative">
-      <select
-        id={`${id}-spacer`}
-        tabIndex={-1}
-        aria-hidden="true"
-        className="invisible w-full rounded-md border border-zinc-700 px-3 py-2 text-sm"
-      />
+      <div id={`${id}-spacer`} aria-hidden="true" className="h-9 w-full" />
       <Bone id={`${id}-fill`} className="absolute inset-0" />
     </div>
   );

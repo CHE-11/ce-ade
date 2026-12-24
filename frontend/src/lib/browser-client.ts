@@ -58,7 +58,7 @@ export function browserOpen(label: string, url: string, bounds: BrowserBounds) {
 
 // Native layout runs on a blocking thread pool. Serialize changes per page
 // and replace superseded positions while an earlier request is in flight.
-export function browserLayout(label: string, bounds: BrowserBounds, visible: boolean, inspector: BrowserBounds | null = null, viewport: Placement['viewport'] = null, zoom = 1) {
+export function browserLayout(label: string, bounds: BrowserBounds, visible: boolean, inspector: Placement['inspector'] = null, viewport: Placement['viewport'] = null, zoom = 1) {
   const page = pages.get(label);
   if (isDetached(label) || !page?.opened) return Promise.resolve();
   page.pending = { page: bounds, visible, inspector, viewport, zoom };

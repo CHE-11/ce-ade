@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import ts from "typescript";
 
-test("remembered enrollment waits for its chat and delivers with the panel closed", async()=>{
+test("Connect relay waits for its chat and delivers with the panel closed", async()=>{
   const code=await readFile(new URL("../../../companion/src/components/Hosted.tsx",import.meta.url),"utf8");
   const js=ts.transpileModule(code,{compilerOptions:{
     module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022
@@ -30,15 +30,12 @@ test("remembered enrollment waits for its chat and delivers with the panel close
   new Function("require","exports","setTimeout","setInterval",js)(name=>mocks[name],exports,fn=>{timer=fn;},()=>0);
   const props={
     sources:{"Agent Chat":()=>({identity,chat:{messages:[]},send:text=>{sent.push(text);return true;}})},
-    vault:async()=>JSON.stringify({grant:{identity:"original",label:"Agent Chat",thread:"one",remote:true}}),
+    relay:{client:api,grant:{identity:"original",label:"Agent Chat",thread:"one",remote:true}},
     render:()=>null,
   };
   const render=()=>{i=0;effects.length=0;exports.Hosted(props);};
   render();
   effects.forEach(run=>run());
-  await new Promise(resolve=>setImmediate(resolve));
-  render();
-  effects.slice(2).forEach(run=>run());
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(writes,[]);
   assert.deepEqual(sent,[]);
@@ -51,7 +48,7 @@ test("remembered enrollment waits for its chat and delivers with the panel close
   assert.deepEqual(sent,["test"]);
 });
 
-const source = await readFile(new URL("../components/Panels/CompanionPanel/CompanionPanel.tsx", import.meta.url),"utf8");
+const source = await readFile(new URL("../components/Panels/ConnectPanel/SharingControls.tsx", import.meta.url),"utf8");
 const {outputText} = ts.transpileModule(source,{compilerOptions:{
   module:ts.ModuleKind.CommonJS, jsx:ts.JsxEmit.ReactJSX, target:ts.ScriptTarget.ES2022
 }});
@@ -65,6 +62,8 @@ test("desktop picker separates a fixed selection from future projects and edits 
     return props;
   }
   const imports = {
+    "lucide-react":{}, "../../Button":{}, "@/lib/cn":{cn:()=>""},
+    "@/lib/stores/agents":{useAgents:()=>undefined},
     react:{useState(value) {
       const i = index++;
       if (!(i in slots)) slots[i] = value;
@@ -72,6 +71,7 @@ test("desktop picker separates a fixed selection from future projects and edits 
     }},
     "react/jsx-runtime":{jsx,jsxs:jsx},
     "@/lib/stores/projects":{useProjects:select => select({projects})},
+    "@/lib/companion/desktop":{desktopBridge:()=>()=>{}},
   };
   const exports = {};
   new Function("require","exports",outputText)(name => imports[name],exports);
@@ -93,16 +93,27 @@ test("desktop picker separates a fixed selection from future projects and edits 
   change("sharing-create",{checked:true});
   assert.equal(controls.get("sharing-send").checked,true);
   controls.get("sharing-apply").onClick();
-  assert.deepEqual(saved.scope,{projects:["b"],ai:false});
+  assert.deepEqual(saved.scope,{projects:["b"]});
+  render();
+  assert.equal(controls.get("sharing-apply").disabled,true);
+  assert.match(controls.get("sharing-summary").children,/1 project · 2 permissions/);
+  change("sharing-scope",{value:"all"});
+  controls.get("sharing-cancel").onClick();
+  render();
+  assert.equal(controls.get("sharing-scope").value,"selected");
+  assert.deepEqual(saved.scope,{projects:["b"]});
   const thread = saved.thread;
   render();
   change("sharing-scope",{value:"all"});
-  change("sharing-ai",{checked:true});
+  assert.equal(controls.has("sharing-ai"), false);
   change("sharing-send",{checked:false});
   controls.get("sharing-apply").onClick();
   assert.equal(saved.thread,thread);
   assert.equal(saved.access.create,false);
-  assert.deepEqual(saved.scope,{projects:"all",ai:true});
+  assert.deepEqual(saved.scope,{projects:"all"});
+  render();
+  controls.get("sharing-stop").onClick();
+  assert.equal(saved,undefined);
 });
 
 function fixture() {
@@ -110,25 +121,16 @@ function fixture() {
   const chat={recordId:"record",queue:[],items:[{kind:"user",text:"hello"},{kind:"tool",text:"private"}]};
   const agents={active:{agent:"agent",name:"chat"},states:{chat},attachments:{},project:"project",
     send:(text,target)=>sent.push([text,target])};
-  function session(id) {
-    const state={project:id,phase:"idle",draft:"",attachments:[],
-      conversation:{project:id,id,title:"example",messages:[{role:"user",text:"hello",attachments:["secret"]}]},
-      setDraft:text=>{state.draft=text;},send:()=>sent.push([state.draft,id])};
-    return {useAiChat:{getState:()=>state}};
-  }
-  const sidebar=session("sidebar"), mode=session("unfiled");
   const imports={
     react:{useLayoutEffect:fn=>fn()},
     "react/jsx-runtime":{jsx:(type,props)=>props},
     "@/lib/stores/agents":{useAgents:{getState:()=>agents},sessionKey:(_,name)=>name},
-    "@/lib/stores/ai-chat":{defaultChat:sidebar},
     "../../../../../companion/src/components/Hosted":{},
     "@/lib/companion/desktop":{desktopBridge:()=>()=>{}},
   };
   const exports={};
   new Function("require","exports",outputText)(name=>imports[name],exports);
-  exports.useCompanionSession(mode);
-  return {sent,chat,sidebar,mode,agents,read:exports.companionSources()};
+  return {sent,chat,agents,read:exports.connectSources()};
 }
 
 test("Agent Chat targets the active record and excludes tools, busy chats and received transcripts",()=>{
@@ -146,20 +148,6 @@ test("Agent Chat targets the active record and excludes tools, busy chats and re
   assert.equal(current(),undefined);
 });
 
-for(const [surface,key] of [["AI Chat","sidebar"],["Chat Mode","mode"]]) {
-  test(surface+" targets only its own session and protects drafts and attachments",()=>{
-    const f=fixture();
-    const read=f.read[surface], state=f[key].useAiChat.getState();
-    assert.deepEqual(read().chat.messages,[{role:"user",text:"hello"}]);
-    state.draft="unsent";
-    assert.equal(read().send,undefined);
-    state.draft="";
-    state.attachments=["file"];
-    assert.equal(read().send,undefined);
-    state.attachments=[];
-    read().send("continue");
-    assert.deepEqual(f.sent,[["continue",state.project]]);
-    state.project="other";
-    assert.equal(read(),undefined);
-  });
-}
+test("only a project chat can be shared individually", () => {
+  assert.deepEqual(Object.keys(fixture().read), ["Agent Chat"]);
+});

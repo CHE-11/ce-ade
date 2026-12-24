@@ -1,10 +1,11 @@
+import { Combobox } from "@/components/Combobox";
 import { SettingsSwitch } from "./SettingsSwitch";
 import { foldCommands, visibleLevels } from "../../lib/fold-level";
 import { memo, type ReactNode } from "react";
 import { CompletionModelSelector } from "./CompletionModelSelector";
 import type { EditorAutoSave, EditorCursorStyle, EditorLineNumbers, EditorSettings as EditorSettingsData, EditorWhitespace } from "../../../../types/git";
 import { tagRenameEnabled, toggleTagRename } from "../../lib/monaco/tag-pairs";
-import { DEFAULT_EDITOR_FONT } from "../../lib/monaco/options";
+import { BUNDLED_EDITOR_FONT, DEFAULT_EDITOR_FONT } from "../../lib/monaco/options";
 import { NumberInput } from "../NumberInput";
 import { LanguageServersSection } from "./LanguageServersSection";
 import { ChangedMark, useChangedClass } from "./setting-changed";
@@ -22,6 +23,7 @@ type EditorSettingsProps = {
 const inputClass =
   "h-8 w-full rounded-md border border-zinc-700 bg-zinc-950 px-2.5 text-sm text-zinc-100 outline-none focus:border-sky-500 disabled:opacity-50";
 const labelClass = "mb-1 flex items-center text-xs text-zinc-400";
+const editorFonts = [BUNDLED_EDITOR_FONT, "Cascadia Code", "Consolas", "Courier New", "Fira Code", "Menlo", "monospace"];
 
 function cnLabel(changed: string) {
   return ["flex cursor-pointer items-center gap-2 text-sm text-zinc-200", changed].filter(Boolean).join(" ");
@@ -117,13 +119,13 @@ function SelectField<T extends string>({
         <ChangedMark id={fieldId} />
         {label}
       </label>
-      <select id={id} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value as T)} className={inputClass}>
+      <Combobox size="default" id={id} value={value} disabled={disabled} onValueChange={picked => onChange(picked as T)} className="w-full h-8">
         {options.map((option) => (
           <option id={`${id}-${option.value}`} key={option.value} value={option.value}>
             {option.label}
           </option>
         ))}
-      </select>
+      </Combobox>
     </div>
   );
 }
@@ -186,15 +188,22 @@ export const EditorSettings = memo(function EditorSettings({ busy, value, error,
           </label>
           <input
             id="editor-settings-font"
+            list="editor-settings-font-options"
+            aria-describedby="editor-settings-font-hint"
             value={value.fontFamily}
             disabled={busy}
             spellCheck={false}
-            placeholder={DEFAULT_EDITOR_FONT}
+            placeholder={`Default (${BUNDLED_EDITOR_FONT})`}
             onChange={(event) => onChange({ fontFamily: event.target.value })}
             className={`${inputClass} font-mono text-xs`}
           />
-          <p id="editor-settings-font-hint" className="mt-1 text-[11px] text-zinc-500">
-            A CSS font list. Leave blank for the default monospace fonts.
+          <datalist id="editor-settings-font-options">
+            {editorFonts.map((font) => (
+              <option id={`editor-settings-font-${font.replaceAll(" ", "-")}`} key={font} value={font} />
+            ))}
+          </datalist>
+          <p id="editor-settings-font-hint" className="mt-1 text-[11px] text-zinc-400">
+            Choose an installed font or type a CSS font list. Clear the field to restore the bundled font.
           </p>
         </div>
         <NumberField
@@ -217,8 +226,24 @@ export const EditorSettings = memo(function EditorSettings({ busy, value, error,
           hint="Pixels. Zero uses 1.6 times the font size. The status bar zoom scales this with the font."
           onChange={(lineHeight) => onChange({ lineHeight })}
         />
-        <Toggle id="editor-settings-ligatures" label="Font ligatures" checked={value.ligatures} disabled={busy} onChange={(ligatures) => onChange({ ligatures })} />
+        <div id="editor-settings-ligatures-field">
+          <Toggle id="editor-settings-ligatures" label="Font ligatures" checked={value.ligatures} disabled={busy} onChange={(ligatures) => onChange({ ligatures })} />
+          <p id="editor-settings-ligatures-hint" className="mt-1 text-xs text-zinc-400">
+            Combine operators like <code id="editor-settings-operators" className="[font-variant-ligatures:none]">{"!= and <>"}</code> into single symbols in supported fonts.
+          </p>
+        </div>
         <Toggle id="editor-settings-word-wrap" label="Wrap long lines by default" checked={value.wordWrap} disabled={busy} onChange={(wordWrap) => onChange({ wordWrap })} />
+        <code
+          id="editor-settings-font-preview"
+          className="overflow-x-auto rounded-md bg-zinc-950 px-3 py-2 whitespace-pre text-zinc-200 sm:col-span-2"
+          style={{
+            fontFamily: value.fontFamily.trim() || DEFAULT_EDITOR_FONT,
+            fontSize: value.fontSize,
+            fontVariantLigatures: value.ligatures ? "normal" : "none",
+          }}
+        >
+          {"a != b    <>    x => x >= 0"}
+        </code>
         <div id="editor-wrap-rules" className="grid gap-3 sm:col-span-2 sm:grid-cols-2">
           {(["wrapGlobs", "noWrapGlobs"] as const).map(key => (
             <div id={`editor-${key}`} key={key}>

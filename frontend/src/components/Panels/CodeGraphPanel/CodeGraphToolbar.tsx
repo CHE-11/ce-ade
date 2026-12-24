@@ -1,10 +1,11 @@
+import { Combobox } from "@/components/Combobox";
 import type {View} from "./useCodeGraphView";
 import {why} from "./code-graph-utils";
 export function CodeGraphToolbar({v,update,choose,count,index,set}:{v:View;update:(p:Partial<View>)=>void;choose:(i:number)=>void;count:number;index:number;set:(n:number)=>void}){
  function options(field:"kind"|"language"|"direction"|"relation"|"confidence",values:string[]){
- return <select key={field} aria-label={field} value={v[field]} onChange={e=>update({[field]:e.target.value})}>
+ return <Combobox key={field} aria-label={field} value={v[field]} onValueChange={picked =>update({[field]:picked})}>
  {field!=="direction"&&<option value="">Any {field}</option>}
- {values.map(value=><option key={value} value={value}>{value.toLowerCase()}</option>)}</select>
+ {values.map(value=><option key={value} value={value}>{value.toLowerCase()}</option>)}</Combobox>
  }
  function move(cursor:number){update({cursor,expanded:[],positions:{},x:0,y:0,zoom:1,term:"",scroll:0})}
  return <div className="border-b border-zinc-800 p-1">
@@ -32,9 +33,9 @@ export function CodeGraphToolbar({v,update,choose,count,index,set}:{v:View;updat
  {options("direction",["both","in","out"])}
  {options("relation",["CALLS","IMPORTS","EXPORTS","REEXPORTS","REFERENCES","IMPLEMENTS","DECLARES"])}
  {options("confidence",Object.keys(why))}
- <select aria-label="Depth" value={v.depth} onChange={e=>update({depth:Number(e.target.value)})}>{[1,2,3].map(d=><option key={d} value={d}>Depth {d}</option>)}</select>
+ <Combobox aria-label="Depth" value={v.depth} onValueChange={picked =>update({depth:Number(picked)})}>{[1,2,3].map(d=><option key={d} value={d}>Depth {d}</option>)}</Combobox>
  <label><input type="checkbox" checked={v.follow} onChange={e=>update({follow:e.target.checked})}/> Follow active editor</label>
- {v.history.length>0&&<select aria-label="Recent selections" value={v.cursor} onChange={e=>move(Number(e.target.value))}>{v.history.map((s,i)=><option key={i} value={i}>{s.name} · {s.path}</option>)}</select>}
+ {v.history.length>0&&<Combobox aria-label="Recent selections" value={v.cursor} onValueChange={picked =>move(Number(picked))}>{v.history.map((s,i)=><option key={i} value={i}>{s.name} · {s.path}</option>)}</Combobox>}
  </div>
  <p>Solid · exact. Dashed · inferred. Dotted · ambiguous or unresolved. Verify against source.</p>
  </details></>}

@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import { Button } from "../Button";
 import { SettingsSwitch } from "./SettingsSwitch";
 import { useState } from "react";
@@ -66,9 +67,9 @@ export function FreeHandSettings({ isEnabled, onEnabledChange }: {
         <pre id="freehand-commands" className="overflow-x-auto rounded-md bg-zinc-900 p-2 text-zinc-300">{"uv tool install freehand-ai\nfreehand login\nnpm install -g acpx\ncommand -v freehand\ncommand -v acpx"}</pre>
         <fieldset id="freehand-controls" disabled={busy} className="my-3 grid min-w-0 gap-3 text-zinc-400 sm:grid-cols-2">
           <label id="freehand-distro-label" className="flex min-w-0 flex-col gap-1 sm:col-span-2">WSL2 distribution
-            <select id="freehand-distro" className={inputClass} value={target.distro} onChange={(event) => setup && select(setup, event.target.value)}>
+            <Combobox size="default" id="freehand-distro" className="w-full h-8" value={target.distro} onValueChange={picked => setup && select(setup, picked)}>
               {names.map((distro, index) => <option id={`freehand-distro-${index}`} key={distro}>{distro}</option>)}
-            </select>
+            </Combobox>
           </label>
           {fields.map((key) => (
             <label id={`freehand-${key}-label`} key={key} className="flex min-w-0 flex-col gap-1">

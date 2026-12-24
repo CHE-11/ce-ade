@@ -1413,6 +1413,8 @@ export interface AppSettings {
   toolbarLabels: boolean;
   /** `internal` opens links in an editor tab. `default` opens them in the system browser. */
   linkTarget: LinkTarget;
+  browserZoom: number;
+  devtoolsZoom: number;
   chat: ChatSettings;
   aiChat: AiChatSettings;
   /** Tint each top-level folder and the rows inside it. */
@@ -1548,7 +1550,7 @@ export type BrowserWindowRequest = { label: string; detach: boolean; empty: bool
 
 export type BrowserSurfaceLayout = {
   page: BrowserSurfaceBounds;
-  inspector: BrowserSurfaceBounds | null;
+  inspector: (BrowserSurfaceBounds & { zoom: number }) | null;
   viewport: { width: number; height: number; scale: number; x: number; y: number; environment?: BrowserEnvironment } | null;
   zoom: number;
   visible: boolean;
@@ -1620,23 +1622,6 @@ export type PageSelection = {
   styles: Record<string, string> | null;
 };
 
-export type DirectInterfaces = { addresses: string[]; folder: string; canIssue: boolean };
-export type DirectState = {
-  run: string;
-  trust?: { path: string; fingerprint: string; expires: number } | null;
-  port: number;
-  origin: string;
-  devices: { id: string; name: string; connected: boolean; lastSeen: number }[];
-  offer: { link: string; code: string; expires: number } | null;
-  pending: { id: string; name: string } | null;
-};
-export type DirectAction = "start" | "stop" | "status" | "approve" | "reject" | "invite" | "rename" | "disconnect" | "revoke" | "revokeAll" | "resetPeers" | "check";
-export type DirectBatch = {
-  peers: { device: string; session: string }[];
-  commands: { session: string; thread: string; id: string; value: string | import("../companion/src/lib/catalog").Request }[];
-};
-
-export type HostedEnrollmentAction = "read" | "save" | "forget";
 export interface GraphSymbol {
   path:string; id:string; name:string; kind:string; signature:string; docs:string; line:number; column:number;
 }

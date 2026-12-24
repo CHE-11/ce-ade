@@ -1,3 +1,5 @@
-export function demo(): never {
-  throw Error("Preview unavailable");
+import type { Snapshot } from "./api";
+
+export function demo(): Snapshot | null {
+  return null;
 }

@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import { GitBranch, KeyRound, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { RepoBranch } from "../../../../../types/git";
@@ -23,14 +24,14 @@ export function SourceControlPanel({ workspace, visible, instance = "scm" }: {
   return (
     <section id={instance+"-panel"} data-text-find="" className="flex min-h-0 flex-1 flex-col overflow-auto text-xs">
       <header id={instance+"-header"} className="flex items-center gap-2 border-b border-zinc-800 px-3 py-2">
-        <select id={instance+"-repo"} aria-label="Repository" value={path ?? ""} title={path ?? undefined}
-          className="min-w-0 flex-1 truncate bg-chrome font-medium" disabled={!repos.length}
-          onChange={event => workspace.selectRepo(event.target.value, "replace")}>
+        <Combobox id={instance+"-repo"} aria-label="Repository" value={path ?? ""} title={path ?? undefined}
+          className="flex-1" disabled={!repos.length}
+          onValueChange={picked => workspace.selectRepo(picked, "replace")}>
           {!path && <option id={instance+"-placeholder"} value="" disabled>{workspace.discovering ? "Scanning…" : repos.length ? "Select repository" : "No repositories"}</option>}
           {repos.map((repo, index) => (
             <option id={instance+"-repo-"+index} key={repo.path} value={repo.path}>{repo.name}{repos.length > 1 && " — "+repo.path}</option>
           ))}
-        </select>
+        </Combobox>
         <Button id={instance+"-sync-settings"} variant="ghost" size="xs" title="GitHub push and pull settings"
           aria-label="GitHub push and pull settings" onClick={() => useEditor.getState().openSettings("git")}>
           <KeyRound id={instance+"-sync-settings-icon"} className="size-3.5" />

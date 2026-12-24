@@ -20,6 +20,12 @@ self.addEventListener("push", (event) => {
 });
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
+  if (event.notification.data?.test) {
+    event.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true })
+      .then(windows => windows.find(client => new URL(client.url).pathname === "/")?.focus()
+        ?? self.clients.openWindow("/")));
+    return;
+  }
   const path = "/#chat=" + encodeURIComponent(event.notification.data.chat);
   event.waitUntil(self.clients.openWindow(path));
 });

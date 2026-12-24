@@ -8,8 +8,10 @@ import { getDock, subscribeDock, updateDock, type Dock } from "@/lib/browser-dev
 import { browserWindow } from "@/lib/git-client";
 import { savedBrowsers, saveBackgroundBrowser, useEditor, type BrowserEditorTab } from "@/lib/stores/editor";
 import { BrowserTab } from "./BrowserTab";
+import { useSettings } from "@/lib/stores/settings";
 
-type Snapshot = { live: boolean; tab: BrowserEditorTab; dock: Dock };
+type ZoomDefaults = { defaultZoom?: number; defaultDevtoolsZoom?: number };
+type Snapshot = { live: boolean; tab: BrowserEditorTab; dock: Dock } & ZoomDefaults;
 type Patch = Partial<Pick<BrowserEditorTab, "url" | "title" | "zoom">>;
 
 export function installBrowserWindows() {
@@ -36,18 +38,29 @@ async function detach(id: string) {
   let returning = false;
   let timer = 0;
   let unsubscribe = () => {};
+  let stopZoom = () => {};
   let unlisten = () => {};
   const current = () => {
     const editor = useEditor.getState();
     const tabs = editor.project === project ? Object.values(editor.tabs) : project ? savedBrowsers(project).tabs : [];
     return tabs.find((t): t is BrowserEditorTab => t.kind === "browser" && t.key === tab.key);
   };
+  const zoomDefaults = (): ZoomDefaults => {
+    const { settings } = useSettings.getState();
+    return { defaultZoom: settings?.browserZoom, defaultDevtoolsZoom: settings?.devtoolsZoom };
+  };
   const start = () => {
     if (!ready || !moved) return;
-    channel.postMessage({ live, tab: current() ?? tab, dock: getDock(label) });
+    channel.postMessage({ live, tab: current() ?? tab, dock: getDock(label), ...zoomDefaults() });
+    stopZoom = useSettings.subscribe(({ settings }, previous) => {
+      if (settings?.browserZoom !== previous.settings?.browserZoom || settings?.devtoolsZoom !== previous.settings?.devtoolsZoom) {
+        channel.postMessage(zoomDefaults());
+      }
+    });
   };
   const cleanup = () => {
     unsubscribe();
+    stopZoom();
     unlisten();
     window.clearTimeout(timer);
     window.removeEventListener("browser-return", onReturn);
@@ -81,7 +94,7 @@ async function detach(id: string) {
     else if (data === "ready") { ready = true; start(); }
     else if (data === "dock") void dock();
     else if (data.dock) updateDock(label, data.dock);
-    else if (data.zoom) {
+    else if (typeof data === "object" && data && "zoom" in data) {
       const item = current();
       if (!item) return;
       if (useEditor.getState().project === project) useEditor.getState().setBrowser(item.id, { zoom: data.zoom });
@@ -113,15 +126,18 @@ async function detach(id: string) {
 
 export function BrowserWindow() {
   const [tab, setTab] = useState<BrowserEditorTab>();
+  const [defaults, setDefaults] = useState<ZoomDefaults>({});
   const [channel] = useState(() => new BroadcastChannel(getCurrentWindow().label));
   const update = useCallback((_id: string, patch: Patch) => {
     setTab(current => current && { ...current, ...patch });
-    if (patch.zoom) channel.postMessage({ zoom: patch.zoom });
+    if ("zoom" in patch) channel.postMessage({ zoom: patch.zoom });
   }, [channel]);
   useEffect(() => {
     const host = getCurrentWindow();
     let stop = () => {};
-    channel.onmessage = ({ data }: MessageEvent<Snapshot>) => {
+    channel.onmessage = ({ data }: MessageEvent<Snapshot | ZoomDefaults>) => {
+      setDefaults({ defaultZoom: data.defaultZoom, defaultDevtoolsZoom: data.defaultDevtoolsZoom });
+      if (!("tab" in data)) return;
       const label = browserLabel(data.tab.key);
       if (data.live) adoptBrowser(label);
       getDock(label);
@@ -146,6 +162,6 @@ export function BrowserWindow() {
   if (!tab) return null;
   return <main id="browser-window" className="flex h-screen flex-col bg-zinc-900 text-zinc-100">
     <button id="browser-dock" className="self-end px-3 py-1 text-xs hover:bg-zinc-700" onClick={() => channel.postMessage("dock")}>Dock back to editor</button>
-    <BrowserTab tab={tab} active updateTab={update} />
+    <BrowserTab tab={tab} active {...defaults} updateTab={update} />
   </main>;
 }

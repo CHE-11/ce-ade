@@ -601,7 +601,7 @@ const INIT_SCRIPT: &str = r#"
             #[cfg(windows)]
             {
                 media::install(&webview);
-                install_workbench_shortcuts(&webview);
+                install_workbench_shortcuts(&webview, None);
                 watch_in_document_navigation(&webview);
             }
             #[cfg(not(windows))]
@@ -626,9 +626,19 @@ fn emit_browser_location(app: &AppHandle, label: &str, url: &str) {
     }
 }
 
+#[cfg(any(windows, test))]
+fn inspector_zoom_step(key: u32) -> Option<i8> {
+    match key {
+        0xBB | 0x6B => Some(1),  // Plus or numpad add
+        0xBD | 0x6D => Some(-1), // Minus or numpad subtract
+        0x30 | 0x60 => Some(0),  // Zero or numpad zero
+        _ => None,
+    }
+}
+
 // WebView2 handles these keys before the workbench can see them, including in frames.
 #[cfg(windows)]
-fn install_workbench_shortcuts(webview: &tauri::Webview) {
+pub(crate) fn install_workbench_shortcuts(webview: &tauri::Webview, inspector_for: Option<&str>) {
     use webview2_com::{
         AcceleratorKeyPressedEventHandler, Microsoft::Web::WebView2::Win32::COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
     };
@@ -640,27 +650,28 @@ fn install_workbench_shortcuts(webview: &tauri::Webview) {
 
     let app = webview.app_handle().clone();
     let parent = webview.window().label().to_owned();
-    let page_label = webview.label().to_owned();
+    let inspector = inspector_for.is_some();
+    let page_label = inspector_for.unwrap_or(webview.label()).to_owned();
     let _ = webview.with_webview(move |platform| unsafe {
         let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
             let mut key = 0;
             args.VirtualKey(&mut key)?;
+            const VK_SHIFT: i32 = 0x10;
+            const VK_CONTROL: i32 = 0x11;
+            const VK_MENU: i32 = 0x12;
+            let ctrl = GetKeyState(VK_CONTROL) < 0;
+            let shift = GetKeyState(VK_SHIFT) < 0;
             let new_tab = key == u32::from(b'N');
-            let tools = key == 0x7B || (key == u32::from(b'I') && GetKeyState(0x11) < 0 && GetKeyState(0x10) < 0);
-            if !tools && !new_tab && key != u32::from(b'P') {
+            let tools = key == 0x7B || (key == u32::from(b'I') && ctrl && shift);
+            let zoom = inspector_zoom_step(key).filter(|step| inspector && ctrl && (!shift || *step == 1));
+            let workbench = !inspector && ctrl && shift == new_tab && (new_tab || key == u32::from(b'P'));
+            if !tools && zoom.is_none() && !workbench {
                 return Ok(());
             }
             let mut kind = Default::default();
             args.KeyEventKind(&mut kind)?;
-            const VK_SHIFT: i32 = 0x10;
-            const VK_CONTROL: i32 = 0x11;
-            const VK_MENU: i32 = 0x12;
-            if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
-                && (tools || (GetKeyState(VK_CONTROL) < 0
-                && (GetKeyState(VK_SHIFT) < 0) == new_tab))
-                && GetKeyState(VK_MENU) >= 0
-            {
+            if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && GetKeyState(VK_MENU) >= 0 {
                 args.SetHandled(true)?;
                 let mut status = Default::default();
                 args.PhysicalKeyStatus(&mut status)?;
@@ -670,7 +681,9 @@ fn install_workbench_shortcuts(webview: &tauri::Webview) {
                     let parent = parent.clone();
                     let label = page_label.clone();
                     let _ = app.clone().run_on_main_thread(move || {
-                        if tools {
+                        if let Some(step) = zoom {
+                            let _ = app.emit("browser-inspector-zoom", (label, step));
+                        } else if tools {
                             let _ = app.emit("browser-toggle-tools", label);
                         } else if let Some(main) = app.get_webview(&parent) {
                             let _ = main.set_focus();
@@ -2103,6 +2116,15 @@ mod tests {
         let callback = format!("http://localhost:3000/callback?state={}", "a".repeat(3000));
         assert_eq!(public_page_url(&callback).unwrap(), callback);
         assert!(popup_navigation_allowed(&Url::parse(&callback).unwrap()));
+    }
+
+    #[test]
+    fn inspector_zoom_keys_include_the_number_pad() {
+        for (key, pad, step) in [(0xBB, 0x6B, 1), (0xBD, 0x6D, -1), (0x30, 0x60, 0)] {
+            assert_eq!(inspector_zoom_step(key), Some(step));
+            assert_eq!(inspector_zoom_step(pad), Some(step));
+        }
+        assert_eq!(inspector_zoom_step(0x7B), None);
     }
 
     #[test]

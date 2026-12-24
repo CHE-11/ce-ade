@@ -1,4 +1,6 @@
 import { SettingsSwitch } from "./SettingsSwitch";
+import { Combobox } from "@/components/Combobox";
+import { BROWSER_ZOOM_STEP, DEFAULT_BROWSER_ZOOM, DEFAULT_DEVTOOLS_ZOOM, MAX_BROWSER_ZOOM, MIN_BROWSER_ZOOM } from "@/lib/browser-address";
 import { browserCapabilities, browserDebugPreference } from "@/lib/git-client";
 import { memo, useEffect, useState } from "react";
 import { cn } from "@/lib/cn";
@@ -18,13 +20,19 @@ const OPTIONS: { id: LinkTarget; label: string; hint: string }[] = [
 ];
 
 type BrowserSettingsProps = {
+  zoom: number;
+  devtoolsZoom: number;
+  onZoomChange: (key: "browserZoom" | "devtoolsZoom", zoom: number) => void;
   busy: boolean;
   value: LinkTarget;
   error: string | null;
   onChange: (value: LinkTarget) => void;
 };
 
-export const BrowserSettings = memo(function BrowserSettings({ busy, value, error, onChange }: BrowserSettingsProps) {
+const zoomOptions = Array.from({ length: (MAX_BROWSER_ZOOM - MIN_BROWSER_ZOOM) / BROWSER_ZOOM_STEP + 1 },
+  (_, index) => MIN_BROWSER_ZOOM + index * BROWSER_ZOOM_STEP);
+
+export const BrowserSettings = memo(function BrowserSettings({ busy, value, error, onChange, zoom, devtoolsZoom, onZoomChange }: BrowserSettingsProps) {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
   const [issue, setIssue] = useState("");
@@ -81,6 +89,27 @@ export const BrowserSettings = memo(function BrowserSettings({ busy, value, erro
             );
           })}
         </div>
+      </section>
+      <section id="browser-settings-zoom" className="flex flex-col gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
+        {([
+          ["browserZoom", "browser-settings-zoom", "Default page zoom", zoom, DEFAULT_BROWSER_ZOOM],
+          ["devtoolsZoom", "browser-settings-devtools-zoom", "Default DevTools zoom", devtoolsZoom, DEFAULT_DEVTOOLS_ZOOM],
+        ] as const).map(([key, id, label, current, fallback]) => (
+          <div id={id+"-row"} key={key} className="flex flex-wrap items-center justify-between gap-2">
+            <h3 id={id+"-heading"} className="text-sm font-medium text-zinc-100">{label}</h3>
+            <Combobox id={id+"-value"} aria-labelledby={id+"-heading"} className="w-32" disabled={busy}
+              searchable={false} value={current} onValueChange={value => onZoomChange(key, Number(value))}>
+              {zoomOptions.map(percent => (
+                <option id={id+"-"+percent} key={percent} value={percent}>
+                  {percent === fallback ? `${percent}% (default)` : `${percent}%`}
+                </option>
+              ))}
+            </Combobox>
+          </div>
+        ))}
+        <p id="browser-settings-zoom-hint" className="text-xs leading-4 text-zinc-400">
+          Click the zoom percentage on the page or in embedded DevTools to restore its default.
+        </p>
       </section>
       {error ? (
         <p id="browser-settings-error" className="text-sm text-red-400" role="alert">

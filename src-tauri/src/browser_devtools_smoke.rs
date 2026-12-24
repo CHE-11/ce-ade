@@ -153,6 +153,7 @@ fn exercise(app: &AppHandle, root: PathBuf) -> Result<(), String> {
             assert_eq!(directory.as_ref(), Some(&profile));
             register(label.into(), directory);
         }
+        eprintln!("Creating test webview {label}");
         let page = window
             .add_child(
                 builder,
@@ -165,7 +166,23 @@ fn exercise(app: &AppHandle, root: PathBuf) -> Result<(), String> {
         if label == "main" {
             evaluate(&page, "document.cookie = 'ordinary=fixture; path=/'")?;
             controls(&page)?;
-            verify_preference(app, &page, &root, true)?;
+            let fixture_view = |name: &str| {
+                let builder = WebviewBuilder::new(name, WebviewUrl::External(url.clone()))
+                    .data_directory(root.join("ordinary"));
+                app.get_window(name).ok_or("Missing fixture window")?
+                    .add_child(builder, LogicalPosition::new(0., 0.), LogicalSize::new(400., 500.))
+                    .map_err(|e| e.to_string())
+            };
+            fixture_view("workspace-chat-1")?;
+            let primary = fixture_view("settings-main")?;
+            let secondary = fixture_view("settings-workspace-chat-1")?;
+            use tauri_plugin_store::StoreExt;
+            assert!(!app_settings::browser_debug_preference(app, None)?);
+            app.store("settings.json").map_err(|e| e.to_string())?
+                .set("unrelated", json!("preserved"));
+            verify_preference(app, &primary, &root, true)?;
+            verify_preference(app, &secondary, &root, false)?;
+            verify_preference(app, &secondary, &root, true)?;
         } else {
             assert_eq!(
                 evaluate(&page, "document.cookie.includes('ordinary=fixture')")?,
@@ -179,6 +196,11 @@ fn exercise(app: &AppHandle, root: PathBuf) -> Result<(), String> {
                 ))
                 .is_err()
             );
+            assert!(app_settings::browser_debug_preference(app, None)?);
+            let saved: Value = serde_json::from_slice(
+                &std::fs::read(root.join("settings.json")).unwrap(),
+            ).unwrap();
+            assert_eq!(saved["embeddedBrowserDebugging"], true);
         }
         let info = browser::protocol(&page, "Target.getTargetInfo", "{}".into())?;
         let parsed: Value = serde_json::from_str(&info).map_err(|e| e.to_string())?;
@@ -279,7 +301,6 @@ fn exercise(app: &AppHandle, root: PathBuf) -> Result<(), String> {
     for (view, id) in [(&inspector, &ids[1]), (&other, &ids[2])] {
         assert!(view.url().unwrap().as_str().ends_with(id.as_str().unwrap()));
     }
-    drop(other);
     eprintln!("Two live inspectors connected to distinct page targets");
     let source = page.window();
     let floating = tauri::window::WindowBuilder::new(app, "float-test")
@@ -359,12 +380,14 @@ fn exercise(app: &AppHandle, root: PathBuf) -> Result<(), String> {
     tauri::async_runtime::block_on(browser::browser_zoom(app.clone(), label.into(), 1.2))?;
     let mut revision = 0;
     let installed = std::cell::Cell::new(true);
+    let inspector_zoom = std::cell::Cell::new(1.5);
+    let other_width = evaluate(&other, "innerWidth")?;
     let mut layout = |w: u32, h: u32, scale: f64, visible: bool, fixed: bool| {
         revision += 1;
         let width = w as f64 * scale;
         let data = json!({
             "page":{"x":0,"y":0,"width":width,"height":h as f64 * scale},
-            "inspector":{"x":width+8.,"y":0,"width":1200.-width,"height":500},
+            "inspector":{"x":width+8.,"y":0,"width":1200.-width,"height":500,"zoom":inspector_zoom.get()},
             "viewport":fixed.then(||json!({"width":w,"height":h,"scale":scale,"x":0,"y":0,
                 "environment":(w == 393).then(||json!({"platform":"ios","style":"island",
                     "cutout":true,"homeBar":true,"installed":installed.get(),"keyboard":true,
@@ -400,6 +423,21 @@ fn exercise(app: &AppHandle, root: PathBuf) -> Result<(), String> {
         eprintln!("Viewport {size}");
         if size != json!([w, h, w <= 500]) {
             return Err("Incorrect responsive layout".into());
+        }
+        if w == 390 && scale == 0.5 {
+            for (factor, expected) in [(1.5, 670.), (1., 1005.)] {
+                inspector_zoom.set(factor);
+                layout(w, h, scale, true, true)?;
+                for _ in 0..40 {
+                    let width = evaluate(&inspector, "innerWidth")?.as_f64().ok_or("No inspector width")?;
+                    if (width - expected).abs() <= 1. { break; }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                let width = evaluate(&inspector, "innerWidth")?.as_f64().unwrap();
+                assert!((width - expected).abs() <= 1., "Inspector width {width} at {factor}");
+                assert_eq!(evaluate(&other, "innerWidth")?, other_width);
+                assert_eq!(evaluate(&page, "[innerWidth,innerHeight]")?, json!([w,h]));
+            }
         }
         evaluate(&page, "ceAdeArmPick()")?;
         for (kind, buttons) in [("mousePressed", 1), ("mouseReleased", 0)] {
@@ -572,9 +610,11 @@ fn exercise(app: &AppHandle, root: PathBuf) -> Result<(), String> {
         return Err("Viewport not reset".into());
     }
     drop(inspector);
+    drop(other);
     drop(page);
     let ordinary = app.get_webview("main").unwrap();
-    verify_preference(app, &ordinary, &root, false)?;
+    let primary = app.get_webview("settings-main").ok_or("Missing Settings")?;
+    verify_preference(app, &primary, &root, false)?;
     assert!(
         tauri::async_runtime::block_on(browser_devtools_capabilities(
             app.clone(),
@@ -622,10 +662,6 @@ fn verify_preference(
 ) -> Result<(), String> {
     use tauri_plugin_store::StoreExt;
     let store = app.store("settings.json").map_err(|e| e.to_string())?;
-    if enabled {
-        assert!(!app_settings::browser_debug_preference(app, None)?);
-        store.set("unrelated", json!("preserved"));
-    }
     tauri::async_runtime::block_on(browser_debug_preference(app.clone(), host.clone(), enabled))?;
     let saved: Value = serde_json::from_slice(
         &std::fs::read(root.join("settings.json")).map_err(|e| e.to_string())?,
@@ -664,9 +700,11 @@ fn native_inspector() {
         .setup(move |app| {
             assert_eq!(app.path().app_data_dir().unwrap(), profile);
             assert_eq!(app.path().app_local_data_dir().unwrap(), profile);
-            tauri::window::WindowBuilder::new(app, "main")
-                .visible(false)
-                .build()?;
+            for name in ["main", "workspace-chat-1", "settings-main", "settings-workspace-chat-1"] {
+                tauri::window::WindowBuilder::new(app, name)
+                    .visible(false)
+                    .build()?;
+            }
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

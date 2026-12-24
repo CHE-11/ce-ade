@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import { useEffect, useState } from "react";
 import { ArrowLeft, Check, ChevronRight, RefreshCw } from "lucide-react";
 import type { PluginPreview, PluginConfig, ManagedPlugin } from "../../../../../types/git";
@@ -63,22 +64,22 @@ function Configuration({item,project,prefix}:{prefix:string;item:ManagedPlugin;p
     <p id={prefix+"plugins-compatibility"} className="text-zinc-400">{pluginCompatibility(agent, !!runtime?.ready, runtime?.builtinAgents ?? [], custom.map(a=>a.name), item.current.selected.length>0)}</p>
     {(headroom||claude||id==="hindsightai/hindsight")&&<PluginService prefix={prefix} id={id} port={headroom?8787:memory.port}/>}
     {scopes.map(([key,label],i)=><label id={prefix+"plugins-scope-"+i} key={key} className="flex items-center justify-between gap-1">{label}
-      <select id={prefix+"plugins-choice-"+i} className="rounded bg-zinc-800 p-1" value={String(config.overrides[key]??"")} onChange={e=>{
+      <Combobox id={prefix+"plugins-choice-"+i} value={String(config.overrides[key]??"")} onValueChange={picked =>{
         const overrides={...config.overrides};
-        if(e.target.value==="") delete overrides[key]; else overrides[key]=e.target.value==="true";
+        if(picked==="") delete overrides[key]; else overrides[key]=picked==="true";
         void save({overrides});
-      }}><option id={prefix+"plugins-inherit-"+i} value="">Inherit</option><option id={prefix+"plugins-on-"+i} value="true">Enabled</option><option id={prefix+"plugins-off-"+i} value="false">Disabled</option></select>
+      }}><option id={prefix+"plugins-inherit-"+i} value="">Inherit</option><option id={prefix+"plugins-on-"+i} value="true">Enabled</option><option id={prefix+"plugins-off-"+i} value="false">Disabled</option></Combobox>
     </label>)}
     {!!current.selected.length && <>
       <label id={prefix+"plugins-manual-label"} className="flex gap-2"><input id={prefix+"plugins-manual"} type="checkbox" checked={config.manual} onChange={e=>save({manual:e.target.checked})}/>Only when invoked</label>
       {current.selected.some(path => (id==="obra/superpowers" && path.endsWith("/using-superpowers")) ||
         (id==="dietrichgebert/ponytail" && path.endsWith("/ponytail"))) &&
         <label id={prefix+"plugins-start-label"} className="block">Workflow guidance · {project?"Current project":"Open a project to opt in"}
-          <select id={prefix+"plugins-start"} className={input} disabled={!project} value={project?config.guidance?.[project]??"off":"off"}
-            onChange={e=>{
+          <Combobox id={prefix+"plugins-start"} className="w-full" disabled={!project} value={project?config.guidance?.[project]??"off":"off"}
+            onValueChange={picked =>{
               if(!project)return;
               const guidance={...config.guidance};
-              const choice=e.target.value;
+              const choice=picked;
               if(choice==="first"||choice==="every") guidance[project]=choice;
               else delete guidance[project];
               void save({guidance});
@@ -86,7 +87,7 @@ function Configuration({item,project,prefix}:{prefix:string;item:ManagedPlugin;p
             <option id={prefix+"plugins-start-off"} value="off">Manual or discovered</option>
             <option id={prefix+"plugins-start-first"} value="first">First agent prompt only</option>
             <option id={prefix+"plugins-start-every"} value="every">Every prompt</option>
-          </select>
+          </Combobox>
         </label>}
       <details id={prefix+"plugins-commands"}><summary id={prefix+"plugins-commands-title"}>Skill commands ({current.selected.length})</summary>
         {current.selected.map((s,i)=><p id={prefix+"plugins-slash-"+i} className="select-text break-all font-mono" key={s}>/{id}:{s.split("/").pop()||id.split("/")[1]}</p>)}

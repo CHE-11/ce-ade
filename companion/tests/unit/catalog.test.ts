@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { needsAttention, permitted, type Chat } from "../../src/lib/catalog";
-import { desktops, projectList } from "../../src/components/CompanionShell";
+import { desktops } from "../../src/components/CompanionShell";
+import { blank, projectList } from "../../src/lib/list-filters";
 import type { Feed } from "../../src/lib/hosted";
 
 it("keeps unfinished chats and counts a conversation with two actions once", () => {
@@ -35,21 +36,28 @@ it("isolates favorites, project filters, and recent chat matches by desktop", ()
     device, thread:"shared", catalog:{
       version:2, seen:1, projects:[{id:"p",name:"Same",agents:["agent"]}],
       chats:[
-        {id:"first", project:"p", title:"Task", updated:2+index},
-        {id:"second", project:"p", title:"Other", updated:1},
+        {actions:[],id:"first", project:"p", title:"Task", updated:2+index},
+        {actions:[],id:"second", project:"p", title:"Other", updated:1},
         {id:"ai", project:"",title:"Task", updated:10},
       ],
     },
   }));
   const devices = desktops({threads} as unknown as Feed);
+  expect(devices[0].data.chats.map(chat => chat.id)).toEqual(["first","second"]);
   const key = JSON.stringify(["home","shared","p"]);
-  const pinned = projectList(devices,"","","Pinned",[key],"");
+  const pinned = projectList(devices,"",{...blank,star:true},[key],"Updated",false,0);
   expect([...pinned.visibleProjects]).toEqual([key]);
   expect(pinned.matching.map(e => e.desktop.device)).toEqual(["home","home"]);
-  const recent = projectList(devices,"","","Recent",[],"task");
+  const recent = projectList(devices,"",{...blank,query:"task"},[],"Updated",false,0);
   expect(recent.matching.map(e => e.desktop.device)).toEqual(["home","office"]);
-  expect(projectList(devices,"",key,"All",[],"other").matching.map(e=>e.desktop.device)).toEqual(["home"]);
-  expect(projectList(devices,"office","","All",[],"same").matching.map(e=>e.desktop.device)).toEqual(["office","office"]);
+  expect(projectList(devices,"",{...blank,project:key,query:"other"},[],"Updated",false,0).matching.map(e=>e.desktop.device)).toEqual(["home"]);
+  const office = projectList(devices,"office",{...blank,query:"same"},[],"Updated",false,0);
+  expect(office.matching.map(e=>e.desktop.device)).toEqual(["office","office"]);
+  expect(office.entries.map(e=>e.desktop.device)).toEqual(["office","office"]);
+  expect(office.projects.map(p=>p.desktop.device)).toEqual(["office"]);
+  const offline = projectList(devices,"missing",blank,[],"Updated",false,0);
+  expect(offline.projects).toEqual([]);
+  expect(offline.entries).toEqual([]);
 });
 it("displays the latest catalog per desktop alongside legacy threads", () => {
   const threads = [
@@ -60,9 +68,11 @@ it("displays the latest catalog per desktop alongside legacy threads", () => {
   ].map(([device, seen]) => ({
     device,
     thread: String(seen),
-    catalog: seen ? { version: 2, seen } : undefined,
+    surface: "Agent Chat",
+    catalog: seen ? { version: 2, seen, projects: [], chats: [] } : undefined,
   }));
-  expect(desktops({ threads } as Feed).map((d) => [d.device, d.thread])).toEqual([
+  const privateChats = ["AI Chat", "Chat Mode"].map(surface => ({ surface, device:"one", thread:"private" }));
+  expect(desktops({ threads: [...threads, ...privateChats] } as Feed).map((d) => [d.device, d.thread])).toEqual([
     ["two", "1"],
     ["one", "2"],
     ["two", "0"],

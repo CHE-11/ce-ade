@@ -560,11 +560,25 @@ body {
   height: 100%;
 }
 
-button,
+button:not(:where(.combobox-trigger)),
 input,
 select,
 textarea {
   font: inherit;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .combobox-menu {
+    transition: opacity 120ms ease-out, scale 120ms ease-out;
+    &[inert] {
+      opacity: 0;
+      scale: .985;
+    }
+    @starting-style {
+      opacity: 0;
+      scale: .985;
+    }
+  }
 }
 
 * {

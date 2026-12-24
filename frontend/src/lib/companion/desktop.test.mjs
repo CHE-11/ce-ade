@@ -3,6 +3,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import ts from "typescript";
 
+test("desktop releases skip the standalone Companion web build", async () => {
+  // Release CI installs only the root pnpm workspace. Companion owns its PostCSS plugins.
+  const script = await readFile(new URL("../../../../src-tauri/build.rs", import.meta.url), "utf8");
+  assert.doesNotMatch(script, /build-direct\.mjs|\.\.\/companion\//);
+});
+
 async function load(path, mocks = {}) {
   const source = await readFile(new URL(path, import.meta.url), "utf8");
   const js = ts.transpileModule(source, {
@@ -13,6 +19,34 @@ async function load(path, mocks = {}) {
   return exports;
 }
 const access = { send: true, create: true, decide: true };
+test("remote composer choices reach the queued turn of the inactive project", async () => {
+  const source = await readFile(new URL("../stores/agents.ts", import.meta.url), "utf8");
+  const body = source.slice(source.indexOf("    remotePrompt: (project,"), source.indexOf("    prepareSession: loadHistory"));
+  const js = ts.transpileModule("const store = {"+body+"};", {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const sessions = new Map(["active","other"].map(project=>[project,{
+    chat:{name:"chat",agent:"Agent",recordId:"record",model:"one",thinking:"low",fast:true,queue:[]},
+  }]));
+  const saved = [];
+  const mocks = {
+    sessionKey:()=> "chat", projectKey:p=>p, sessionsFor:p=>sessions.get(p),
+    savedChatOptions:()=>({}), planBuildAction:()=>({}), preferences:()=>({}),
+    isThinkingLevel:level=>level==="high", newId:()=> "turn",
+    queueOptions:({model,thinking,fast})=>({model,thinking,fast}),
+    get:()=>({project:"active"}), sameProject:(a,b)=>a===b, backgroundRunning:sessions,
+    saveChatOptions:(p,s)=>saved.push([p,s.name,s.model,s.thinking]), runNext:(key,p)=>{sessions.get(p)[key].running={turnId:"turn"};},
+  };
+  const prompt = new Function(...Object.keys(mocks),js+"\nreturn store.remotePrompt;")(...Object.values(mocks));
+  const send = thinking=>prompt("other","Agent","chat","record","hello",[],undefined,false,{model:"two",thinking});
+  assert.equal(send("invalid"),false);
+  assert.equal(send("high"),true);
+  const turn=sessions.get("other").chat.queue[0];
+  assert.deepEqual([turn.model,turn.thinking,turn.fast],["two","high",null]);
+  assert.equal(sessions.get("active").chat.queue.length,0);
+  assert.equal(send("high"),false);
+  assert.deepEqual(saved,[["other","chat","two","high"]]);
+});
 async function setup() {
   const calls = [];
   const projects = [
@@ -39,9 +73,13 @@ async function setup() {
     respondQuestion: (...args) => calls.push(args),
   };
   const plan = { turnId: "plan", markdown: "Review this" };
+  const stored = new Map();
   const mocks = {
+    "../workspace-state": {readState:(k,fallback)=>stored.get(k)??fallback,writeState:(k,v)=>stored.set(k,v)},
     "../../../../companion/src/lib/catalog": await load("../../../../companion/src/lib/catalog.ts"),
     "../stores/agents": {
+      savedChatOptions: () => ({model:"one",thinking:"low"}),
+      savedWorkMode: () => "agent",
       useAgents: { getState: () => state },
       historyItems: (x) => x,
       sessionKey: () => "",
@@ -49,11 +87,18 @@ async function setup() {
     "../stores/projects": { useProjects: { getState: () => ({ projects }) } },
     "../stores/settings": {
       useSettings: {
-        getState: () => ({ agents: { customAgents: [] }, settings: { settingsFolder: "folder" } }),
+        getState: () => ({ agents: { customAgents: [], models:{Agent:"one"}, hiddenModels:{Agent:["hidden"]} }, settings: { settingsFolder: "folder" } }),
       },
     },
+    "../git-client": {
+      discoverRepos: async path => ({path}),
+      listWorktrees: async path => [{path, main:true}, {path:path+"/fix", branch:"fix"}, {path:path+"/gone", missing:true}],
+      createWorktree: async (...args) => calls.push(["create", ...args]),
+    },
+    "../tree": {collectRepos: root => [root]},
     "../agent-client": {
-      agentSessions: async (path) => (path === "three" ? [] : [{ name: "chat", recordId: "rec" + path }]),
+      setSessionWorktree: async (...args) => calls.push(["bind", ...args]),
+      agentSessions: async (path) => (path === "three" ? [] : [{ name: "chat", recordId: "rec" + path, cwd:path+"/fix" }]),
       agentSessionHistory: async () => [],
       newAgentSession: async () => ({ recordId: "new" }),
       listAgentPlans: async (path) => (path === "two" ? [{ ...target, active: plan }] : []),
@@ -61,9 +106,13 @@ async function setup() {
     "../agent-activity": { chatStatus: () => null, activityKey: () => "" },
     "../agent-work-modes": { planBuildAction: () => ({ disabled: false }) },
     "../agent-summary": { chatLabel: (r) => r.name },
-    "../agent-models": { selectableAgents: (a) => a },
-    "../paths": { newId: () => "fresh", projectKey: (p) => p, sameProject: (a, b) => a === b },
-    "../git-client": { chatModeRequest: async () => ({ projects: [] }) },
+    "../agent-models": await load("../agent-models.ts"),
+    "../use-online": { isOnline: () => true },
+    "../stores/agent-catalog": { useAgentCatalog: {getState:()=>({
+      catalog:{Agent:["one","two","hidden"].map(id=>({id,name:id,internal:"desktop only"}))},
+      advertised:null, probing:[], modelsLoading:false, ensureModels:async()=>null,
+    })}},
+    "../paths": { relativeTo:(base,p)=>p.slice(base.length+1), joinPath:(p,f)=>p+"/"+f, fileName:p=>p.split("/").pop(), newId: () => "fresh", projectKey: (p) => p, sameProject: (a, b) => a === b },
     "../chat-client": { aiChatList: async () => [{ id: "existing", updatedAt: 0, title: "AI" }] },
     "../stores/chat-mode": { UNFILED: "unfiled" },
     "../stores/ai-chat": {
@@ -79,19 +128,138 @@ async function setup() {
     },
   };
   const { desktopBridge } = await load("./desktop.ts", mocks);
-  const bridge = desktopBridge(() => []);
+  const bridge = desktopBridge();
   const run = (cmd, permissions = access, active = () => true, scope) => bridge(permissions, active, cmd, "receipt", scope);
   const catalog = await run();
   const chat = catalog.chats.find((c) => c.project === catalog.projects[1].id);
-  return { state, calls, run, catalog, chat, plan, projects };
+  return { state, calls, run, catalog, chat, plan, projects, client:mocks["../agent-client"],desktopBridge };
 }
+test("a provider change keeps one conversation, history, worktree and routing across reconnects", async()=>{
+  const {state,calls,run,catalog,client,desktopBridge}=await setup();
+  state.runtime.builtinAgents.push("Other");
+  const first=catalog.chats.find(c=>c.project===catalog.projects[0].id);
+  const change={kind:"switchProvider",id:first.id,segment:first.segment,agent:"Other",text:"continue here"};
+  const oldList=client.agentSessions;
+  let created=false;
+  client.agentSessions=async(path,agent)=>agent==="Agent" ? oldList(path) :
+    created && path==="one" ? [{name:"fresh",recordId:"new",cwd:"one/fix"}] : [];
+  client.newAgentSession=async()=>{created=true;return {recordId:"new"};};
+  client.agentSessionHistory=async(path,agent)=>[{kind:"message",text:agent==="Agent"?"earlier":"later"}];
+  assert.equal(await run(change,{...access,create:false}),false);
+  assert.equal(await run({...change,agent:"disabled"}),false);
+  assert.equal(await run({...change,segment:"stale"}),false);
+  assert.equal(await run(change,access,()=>true,{projects:["b"]}),false);
+  assert.equal(created,false);
+  assert.equal(await run(change),true);
+  assert.equal(calls[0][0],"bind");
+  assert.equal(calls[0].at(-1),"one/fix");
+  assert.deepEqual(calls[1].slice(0,5),["one","Other","fresh","new","continue here"]);
+  assert.match(calls[1][9].context,/earlier/);
+  assert.equal(await run(change),false);
+  const bridge=desktopBridge();
+  const request=cmd=>bridge(access,()=>true,cmd);
+  await request({kind:"read",id:first.id,limit:60});
+  const next=await request();
+  const visible=next.chats.filter(c=>c.project===first.project);
+  assert.equal(visible.length,1);
+  const [chat]=visible;
+  assert.equal(chat.id,first.id);
+  assert.equal(chat.title,first.title);
+  assert.equal(chat.agent,"Other");
+  assert.deepEqual(chat.messages,[{role:"Agent",text:"earlier"},{role:"Other",text:"later"}]);
+  assert.equal(await request({kind:"send",id:first.id,segment:first.segment,text:"stale"}),false);
+  const bind = {kind:"worktree", project:first.project, id:first.id, worktree:null};
+  const before = calls.length;
+  assert.equal(await request(bind), false);
+  assert.equal(await request({...bind,segment:first.segment}), false);
+  assert.equal(calls.length, before);
+  state.project = "two";
+  assert.equal(await request({...bind,segment:chat.segment}), true);
+  assert.deepEqual(calls.at(-1), ["bind","one","Other","fresh","new",null]);
+  assert.equal(await request({kind:"send",id:first.id,segment:chat.segment,text:"next"}),true);
+  assert.equal(calls.at(-1)[1],"Other");
+});
+test("Companion lists only visible models and validates selections against the target provider", async () => {
+  const {run,catalog,calls,chat}=await setup();
+  assert.deepEqual(catalog.providers.map(p=>p.id),["Agent"]);
+  assert.deepEqual(catalog.providers[0].models.map(m=>m.id),["one","two"]);
+  assert.equal(JSON.stringify(catalog.providers).includes("desktop only"),false);
+  assert.deepEqual(chat.inference,{model:"one",thinking:"low"});
+  assert.ok(catalog.thinkingLevels.some(level=>level.id==="high"));
+  assert.equal((await run(undefined,{...access,send:false})).providers,undefined);
+  assert.equal((await run(undefined,access,undefined,{projects:[]})).providers,undefined);
+  const send={kind:"send",id:chat.id,text:"continue"};
+  const create={kind:"create",agent:"Agent",project:chat.project,text:"start"};
+  for(const inference of [null,{}, {model:"hidden",thinking:null},{model:"gone",thinking:"high"},
+    {model:"two",thinking:"invalid"},{model:3,thinking:null}]) {
+    assert.equal(await run({...send,inference}),false);
+    assert.equal(await run({...create,inference}),false);
+  }
+  assert.equal(calls.length,0);
+  const inference={model:"two",thinking:"high"};
+  assert.equal(await run({...send,inference}),true);
+  assert.equal(await run({...create,inference}),true);
+  assert.deepEqual(calls.map(call=>call[8]),[inference,inference]);
+});
+test("worktree creation and binding stay inside the selected project and precede dispatch", async () => {
+  const { run, catalog, chat, calls } = await setup();
+  const [first, second] = catalog.projects;
+  assert.equal(chat.worktree, "fix");
+  assert.deepEqual(second.worktrees.map(w => w.name), ["fix"]);
+  assert.equal(JSON.stringify(second).includes("two/"), false);
+  const create = worktree => run({kind:"create", project:second.id, agent:"Agent", text:"start", worktree});
+  assert.equal(await create({id:first.worktrees[0].id}), false);
+  assert.equal(await create({repo:second.repos[0].id,branch:"../escape"}), false);
+  assert.deepEqual(calls, []);
+  assert.equal(await create({id:second.worktrees[0].id}), true);
+  assert.deepEqual(calls[0], ["bind","two","Agent","fresh","new","two/fix"]);
+  assert.equal(calls[1][4], "start");
+  assert.equal(await create({repo:second.repos[0].id,branch:"feature/one"}), true);
+  assert.deepEqual(calls[2], ["create","two",".","worktree-feature-one","feature/one","HEAD"]);
+  assert.equal(calls[3].at(-1), "two/worktree-feature-one");
+  assert.equal(calls[4][4], "start");
+});
+test("a pending worktree bind excludes competing provider changes and releases on failure", async () => {
+  const {run, state, catalog, client, desktopBridge} = await setup();
+  const chat = catalog.chats.find(c=>c.project===catalog.projects[0].id);
+  state.runtime.builtinAgents.push("Other");
+  state.project = "two";
+  const bind = {kind:"worktree",project:chat.project,id:chat.id,segment:chat.segment,worktree:null};
+  let rejectBind;
+  const started = new Promise(resolve => {
+    client.setSessionWorktree = () => new Promise((_,reject)=>{rejectBind=reject;resolve();});
+  });
+  const pending = run(bind);
+  await started;
+  const other = desktopBridge();
+  assert.equal(await other(access,()=>true,{kind:"switchProvider",id:chat.id,segment:chat.segment,agent:"Other",text:"continue"}), false);
+  assert.equal(await other(access,()=>true,{kind:"send",id:chat.id,segment:chat.segment,text:"wait"}), false);
+  rejectBind(new Error("bind failed"));
+  await assert.rejects(pending,/bind failed/);
+  client.setSessionWorktree = async()=>{};
+  assert.equal(await run(bind), true);
+});
+test("only idle shared chats can switch worktrees", async () => {
+  const { run, catalog, calls, state } = await setup();
+  const project = catalog.projects[0];
+  const chat = catalog.chats.find(c => c.project === project.id);
+  const change = {kind:"worktree", project:project.id, id:chat.id, worktree:null};
+  state.project = "two";
+  assert.equal(await run(change, {...access, create:false}), false);
+  assert.equal(await run({...change, project:catalog.projects[1].id}), false);
+  state.projectSessions = () => ({"":{running:{turnId:"busy"}}});
+  assert.equal(await run(change), false);
+  state.projectSessions = () => undefined;
+  assert.equal(await run(change), true);
+  assert.deepEqual(calls, [["bind","one","Agent","chat","recone",null]]);
+});
 test("selected sharing excludes other records, commands and Chat Mode even with identical names", async () => {
   const { run, catalog, chat, calls, projects } = await setup();
   const selected = cmd => run(cmd, access, undefined, {projects:["a"], ai:false});
   const data = await selected();
   assert.deepEqual(data.projects, [catalog.projects[0]]);
   assert.equal(data.chats.length, 1);
-  assert.equal(data.ai, false);
+  assert.equal("ai" in data, false);
   assert.equal(await selected({kind:"read", id:chat.id, limit:60}), false);
   assert.equal(await selected({kind:"send", id:chat.id, text:"test"}), false);
   assert.equal(await selected({kind:"decide", id:chat.id, action:chat.actions[0].id, choice:"once"}), false);
@@ -104,7 +272,7 @@ test("selected sharing excludes other records, commands and Chat Mode even with 
   assert.equal((await selected()).projects.length, 1);
   assert.equal((await run(undefined, access, undefined, {projects:"all", ai:false})).projects.length, 4);
   const ai = await run(undefined, access, undefined, {projects:[], ai:true});
-  assert.deepEqual(ai.chats.map(c => c.id), ["existing"]);
+  assert.deepEqual(ai.chats, []);
 });
 test("stop requires permission and the exact live turn in the selected project", async () => {
   const { state, run, chat, calls } = await setup();
@@ -163,14 +331,15 @@ test("each pending action uses its exact owner and revision", async () => {
   assert.equal(calls[2][6].turnId, "plan");
   assert.equal(calls[2][7], true);
 });
-test("Chat Mode creation and continuation use the desktop Unfiled collection", async () => {
-  const { calls, run } = await setup();
-  await run({ kind: "create", project: "", agent: "AI Chat", text: "hello" });
-  await run({ kind: "send", id: "existing", text: "continue" });
-  assert.deepEqual(calls, [
-    ["unfiled", undefined, "hello"],
-    ["unfiled", "existing", "continue"],
-  ]);
+test("old AI grants cannot expose or operate on non-project chats", async () => {
+  const { calls, run, catalog } = await setup();
+  assert.ok(catalog.chats.every(chat => chat.project));
+  const legacy = cmd => run(cmd, access, undefined, {projects:"all", ai:true});
+  assert.equal((await legacy()).chats.some(chat => chat.id === "existing"), false);
+  assert.equal(await legacy({kind:"create",project:"",agent:"AI Chat",text:"hello"}), false);
+  assert.equal(await legacy({kind:"send",id:"existing",text:"continue"}), false);
+  assert.equal(await legacy({kind:"read",id:"existing",limit:60}), false);
+  assert.deepEqual(calls, []);
 });
 
 
@@ -186,86 +355,273 @@ test("reconnection checks the new grant before acting on a previously shared cha
 });
 
 
-test("direct commands are deduplicated and cannot target a disconnected phone", async () => {
-  const sent=[], calls=[];
-  const { desktopDirect }=await load("./direct.ts",{"../git-client":{
-    directPoll:async()=>({peers:[{session:"now",device:"phone"}],commands:["now","now","old"].map(session=>({id:"request",thread:"one",value:"text",session}))}),
-    directSend:async(...args)=>sent.push(args),
-  }});
-  const stop=desktopDirect("run").start({
-    state(){},command:async(thread,value,id,active)=>{calls.push([thread,value,id,active()]);return true;},
-  });
-  await new Promise(resolve=>setImmediate(resolve));
-  stop();
-  assert.deepEqual(calls,[["one","text","request",true]]);
-  assert.deepEqual(sent.map(row=>row[2].status),["submitted","submitted"]);
-});
-
-
-test("a reloaded workbench reattaches to a running server with Connect closed", async () => {
+test("Connect uses only the relay, keeps independent approvals and stays running when hidden", async () => {
   const source = await readFile(new URL("../../components/Panels/ConnectPanel/ConnectPanel.tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, { compilerOptions: {
     jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
   }});
-  for (const run of ["", "running"]) {
-    const slots = [], requests = [], attached = [];
-    let i = 0, effect;
-    const jsx = (_, props) => props;
-    const mocks = {
-      react: {
-        useLayoutEffect() {},
-        useEffect(fn) { effect = fn; },
-        useRef(value) { return { current: value }; },
-        useMemo(fn) { return fn(); },
-        useState(value) {
-          const key = i++;
-          if (!(key in slots)) slots[key] = value;
-          return [slots[key], next => { slots[key] = next; }];
-        },
+  const storage = new Map([
+    ["relay.origin", "https://relay.test"],
+    ["relay.devices", JSON.stringify([{key:"paired"}, {key:"linked",link:"old"}])],
+    ["connect.sharing.v2", JSON.stringify({thread:"projects"})],
+  ]);
+  const slots = [], controls = new Map(), starts = [];
+  let i, mount, panel, sharing;
+  const client = {};
+  function jsx(type, props) {
+    if (props.id) controls.set(props.id, props);
+    if (props.setOrigin) controls.set("settings", props);
+    if (props.relay?.client && props.render) sharing = props.relay;
+    return props;
+  }
+  const mocks = {
+    react: {
+      useLayoutEffect(fn) { panel = fn; },
+      useEffect(fn) { mount ??= fn; },
+      useRef(value) { return { current: value }; },
+      useMemo(fn) { return fn(); },
+      useState(value) {
+        const key = i++;
+        if (!(key in slots)) slots[key] = value;
+        return [slots[key], next => { slots[key] = next; }];
       },
-      "react/jsx-runtime": { jsx, jsxs: jsx },
-      "@tauri-apps/api/window": { getCurrentWindow: () => ({ label: "main" }) },
-      "@/lib/cn": { cn: () => "" },
-      "@/lib/git-client": { directConnect: async action => {
-        requests.push(action);
-        return { run, origin: "https://phone.test", port: 7451, devices: [] };
-      }},
-      "@/lib/companion/routes": { routes: () => ({}) },
-      "@/lib/companion/direct": { desktopDirect: id => attached.push(id) },
-      "../CompanionPanel/CompanionPanel": { companionSources: () => ({}) },
-    };
-    const exports = {};
-    new Function("require", "exports", outputText)(name => mocks[name] ?? {}, exports);
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx },
+    "react-dom": { createPortal: view => view },
+    "@tauri-apps/api/window": { getCurrentWindow: () => ({ label: "main" }) },
+    "@/lib/cn": { cn: () => "" },
+    "../../../../../companion/src/lib/relay": {
+      identity: async () => ({id:"desktop"}),
+      relayClient(config) {
+        starts.push(config);
+        return {client, state:{ready:true,status:"Connected to relay",connected:[]}};
+      },
+    },
+    "./SharingControls": { connectSources: () => ({}) },
+  };
+  const exports = {};
+  let visible = true;
+  const sidebar={dataset:{connectPanel:"sidebar"},getClientRects:()=>[{}]};
+  const editor={dataset:{connectPanel:"editor"},getClientRects:()=>[{}]};
+  const hosts=[sidebar];
+  const root={};
+  let locate;
+  const document = {createElement:()=>root,querySelectorAll: () => visible ? hosts : []};
+  const window = {addEventListener(_,fn){locate=fn;}, removeEventListener(){}};
+  const localStorage = {getItem:key=>storage.get(key), setItem:(key,value)=>storage.set(key,value)};
+  new Function("require","exports","localStorage","document","window",outputText)(
+    name=>mocks[name] ?? {},exports,localStorage,document,window);
+  function render() {
+    i=0; sharing=undefined; controls.clear();
     exports.ConnectRuntime();
-    const cleanup = effect();
-    await new Promise(resolve => setImmediate(resolve));
-    cleanup?.();
-    i = 0;
-    exports.ConnectRuntime();
-    assert.deepEqual(requests, ["status"]);
-    assert.deepEqual(attached, run ? [run] : []);
+  }
+  render();
+  panel();
+  mount();
+  await new Promise(resolve=>setImmediate(resolve));
+  render();
+  assert.equal(starts.length,0);
+  assert.equal(controls.get("settings").open,false);
+  assert.ok(controls.has("connect-quick-start"));
+  assert.ok(!controls.has("connect-mode-direct") && !controls.has("connect-start"));
+  controls.get("connect-quick-start").onClick();
+  render();
+  assert.equal(starts.length,1);
+  assert.deepEqual(starts[0].phones,[{key:"paired"}]);
+  assert.equal(starts[0].origin,"https://relay.test");
+  assert.equal(sharing.grant.thread,"projects");
+  assert.ok(controls.has("connect-invite"));
+  hosts.push(editor);
+  locate();
+  assert.equal(slots[0],editor);
+  root.parentElement=editor;
+  locate(new CustomEvent("connect-panel",{detail:sidebar}));
+  assert.equal(slots[0],sidebar);
+  root.parentElement=sidebar;
+  locate();
+  assert.equal(slots[0],sidebar);
+  locate(new CustomEvent("connect-panel",{detail:editor}));
+  assert.equal(slots[0],editor);
+  hosts.pop();
+  locate();
+  assert.equal(slots[0],sidebar);
+  visible=false;
+  panel();
+  render();
+  assert.equal(sharing.client,client);
+  visible=true;
+  panel();
+  render();
+  assert.equal(controls.get("settings").running,true);
+  controls.get("settings").stop();
+  render();
+  assert.equal(sharing,undefined);
+  assert.equal(starts.length,1);
+});
+
+async function panelFixture(name, fetchMock) {
+  const source = await readFile(new URL("../../components/Panels/ConnectPanel/" + name + ".tsx", import.meta.url), "utf8");
+  const {outputText} = ts.transpileModule(source, {compilerOptions:{
+    jsx:ts.JsxEmit.ReactJSX, module:ts.ModuleKind.CommonJS, target:ts.ScriptTarget.ES2022,
+  }});
+  const slots=[], controls=new Map(), exports={};
+  let index=0;
+  function jsx(type, props) {
+    if (props.id) controls.set(props.id, props);
+    return props;
+  }
+  const mocks={
+    react:{
+      useState(value) {
+        const i=index++;
+        if (!(i in slots)) slots[i]=value;
+        return [slots[i], next=>{ slots[i]=typeof next==="function" ? next(slots[i]) : next; }];
+      },
+      useRef(value) { return slots[index++] ??= {current:value}; },
+      useEffect(effect, dependencies) {
+        if (name !== "NotificationTest") return;
+        const slot=index++;
+        const last=slots[slot];
+        if (last && dependencies.every((value,i)=>Object.is(value,last.dependencies[i]))) return;
+        last?.cleanup?.();
+        slots[slot]={dependencies,cleanup:effect()};
+      },
+      useMemo:fn=>fn(),
+    },
+    "react/jsx-runtime":{jsx, jsxs:jsx},
+    "@/lib/cn":{cn:()=>""},
+    "./qr":{qrPath:()=>"path",qrSize:()=>49},
+  };
+  new Function("require","exports","requestAnimationFrame","setTimeout","fetch",outputText)(
+    key=>mocks[key] ?? {}, exports, ()=>{}, ()=>0, fetchMock);
+  return props=>{
+    index=0;
+    controls.clear();
+    exports[name](props);
+    return controls;
+  };
+}
+
+test("relay diagnostics reject failures and discard delayed results after changing endpoints",async()=>{
+  let resolve;
+  const render=await panelFixture("RelaySettings",()=>new Promise(done=>{resolve=done;}));
+  const props={open:true,origin:"https://relay.test",setOrigin:value=>{props.origin=value;}};
+  const start=()=>render(props).get("connect-test-relay").onClick();
+  const first=start();
+  assert.equal(render(props).get("connect-test-relay").disabled,true);
+  render(props).get("connect-relay-server").onChange({target:{value:"https://another.test"}});
+  resolve({ok:true,text:async()=>"ok"});
+  await first;
+  assert.ok(!render(props).has("connect-latency"));
+  const second=start();
+  resolve({ok:false});
+  await second;
+  assert.match(render(props).get("connect-health-result").children,/Check/);
+  const last=start();
+  resolve({ok:true,text:async()=>"ok"});
+  await last;
+  assert.ok(render(props).has("connect-latency"));
+});
+
+test("pairing expires visibly and an incoming match takes precedence over the invitation",async()=>{
+  const render=await panelFixture("PairDevice");
+  const state={offer:{code:"123456789",expires:Date.now()+60000,link:"fixture"}};
+  const actions=[];
+  const props={relay:{state,reject:()=>actions.push("reject")},close:()=>{},approve:()=>actions.push("approve"),
+    refresh:()=>actions.push("refresh"),access:"Read only"};
+  assert.ok(render(props).has("connect-qr"));
+  state.offer.expires=0;
+  assert.ok(render(props).has("connect-expired"));
+  render(props).get("connect-refresh").onClick();
+  state.match="0123abcd";
+  assert.ok(!render(props).has("connect-qr"));
+  assert.match(render(props).get("connect-approval-access").children.join(""),/Read only/);
+  render(props).get("connect-approve").onClick();
+  render(props).get("connect-reject").onClick();
+  assert.deepEqual(actions,["refresh","approve","reject"]);
+});
+
+test("device actions keep disconnect separate from confirmed single and bulk revocation", async()=>{
+  const render=await panelFixture("DeviceList");
+  const calls=[];
+  const props={phones:[{key:"a",name:"A",lastSeen:10},{key:"b",name:"B",lastSeen:5}],
+    visible:true,connected:["b"],revoke:key=>calls.push(key)};
+  const click=id=>render(props).get(id).onClick({currentTarget:{getBoundingClientRect:()=>({left:0,bottom:10})}});
+  const ids=[...render(props).keys()];
+  assert.ok(ids.indexOf("connect-device-1") < ids.indexOf("connect-device-0"));
+  click("connect-device-actions-0");
+  assert.ok(!render(props).has("connect-disconnect"));
+  click("connect-revoke");
+  assert.deepEqual(calls,[]);
+  render(props).get("connect-confirm").onClose();
+  click("connect-device-actions-1");
+  assert.ok(render(props).has("connect-disconnect"));
+  click("connect-revoke");
+  render(props).get("connect-confirm").onConfirm();
+  click("connect-manage");
+  click("connect-revoke-all");
+  assert.deepEqual(calls,["b"]);
+  render(props).get("connect-confirm").onConfirm();
+  assert.deepEqual(calls,["b",undefined]);
+});
+
+test("rename can be cancelled with Escape, saved after sorting, or disconnected without revoking",async()=>{
+  const render=await panelFixture("DeviceList");
+  const calls=[];
+  const props={visible:true,phones:[{key:"a",name:"A",lastSeen:1},{key:"b",name:"B",lastSeen:2}],
+    connected:["a"],rename:(key,name)=>calls.push(["rename",key,name]),disconnect:key=>calls.push(["disconnect",key])};
+  const click=id=>render(props).get(id).onClick({currentTarget:{getBoundingClientRect:()=>({left:0,bottom:10})}});
+  click("connect-device-actions-0");
+  click("connect-rename");
+  render(props).get("connect-device-0-rename").onKeyDown({key:"Escape",stopPropagation(){}});
+  assert.ok(!render(props).has("connect-device-0-input"));
+  assert.deepEqual(calls,[]);
+  click("connect-device-actions-0");
+  click("connect-rename");
+  props.connected=["a","b"];
+  render(props).get("connect-device-0-input").onChange({target:{value:"  Phone  "}});
+  render(props).get("connect-device-0-rename").onSubmit({preventDefault(){}});
+  click("connect-device-actions-0");
+  click("connect-disconnect");
+  assert.deepEqual(calls,[["rename","a","Phone"],["disconnect","a"]]);
+});
+
+test("late notification replies cannot follow a device into a new session",async()=>{
+  const render=await panelFixture("NotificationTest");
+  let finish;
+  const props={phones:[{key:"a",name:"Phone"}],relay:{state:{connected:["a"]},
+    testNotifications:()=>new Promise(resolve=>{finish=resolve;})}};
+  const request=render(props).get("connect-test-notification").onClick();
+  props.relay.state.connected=[];
+  render(props);
+  props.relay.state.connected=["a"];
+  render(props);
+  finish([{key:"a",status:"accepted"}]);
+  await request;
+  assert.ok(!render(props).has("connect-reply-0"));
+  for (const [status,message] of [["unsupported",/unavailable/],["failed",/Failed/],["no reply",/Reconnect/]]) {
+    props.relay.testNotifications=async()=>[{key:"a",status}];
+    await render(props).get("connect-test-notification").onClick();
+    assert.match(render(props).get("connect-reply-0").children.join(""),message);
+    render(props).get("connect-dismiss-results").onClick();
+    assert.ok(!render(props).has("connect-reply-0"));
   }
 });
 
-test("missing Direct devices revoke only their linked Relay grants", async () => {
-  const {missingLinks}=await load("./routes.ts");
-  const records=[{key:"lost",link:"a"},{key:"other",link:"b"},{key:"standalone"},{key:"second",link:"a"}];
-  assert.deepEqual(missingLinks(records,[{id:"b"}]),["lost","second"]);
-  assert.deepEqual(missingLinks(records,[{id:"a"},{id:"b"}]),[]);
-  assert.deepEqual(missingLinks(records,[]),["lost","other","second"]);
-});
-
-test("direct and relay share one receipt for simultaneous commands", async () => {
-  const {routes}=await load("./routes.ts");
-  const bus=routes(), listeners=[];
-  let calls=0;
-  const transport={start(events){listeners.push(events);return ()=>{};}};
-  bus.attach("direct",transport);
-  bus.attach("relay",transport);
-  const stop=bus.client.start({command:async()=>{calls++;return true;}});
-  assert.deepEqual(await Promise.all(listeners.map(x=>x.command("chat","text","same",()=>true))),[true,true]);
-  assert.equal(calls,1);
-  stop();
+test("alert results distinguish browser acceptance and blocked devices and hide disconnected results", async()=>{
+  const render=await panelFixture("NotificationTest");
+  const props={phones:[{key:"a",name:"A"},{key:"b",name:"B"}],relay:{state:{connected:[]},
+    testNotifications:async()=>[{key:"a",status:"accepted"},{key:"b",status:"blocked"}]}};
+  const button=()=>render(props).get("connect-test-notification");
+  assert.equal(button().disabled,true);
+  props.relay.state.connected=["a","b"];
+  const request=button().onClick();
+  assert.equal(button().disabled,true);
+  await request;
+  assert.match(render(props).get("connect-reply-0").children.join(""),/A · Browser accepted/);
+  props.relay.state.connected=["b"];
+  assert.match(render(props).get("connect-reply-0").children.join(""),/B · Enable notifications/);
+  assert.ok(!render(props).has("connect-reply-1"));
 });
 
 test("Connect joins old and new layouts once and respects a moved tool", async () => {
@@ -276,13 +632,33 @@ test("Connect joins old and new layouts once and respects a moved tool", async (
     "../workspace-state":{readState:()=>saved},
   });
   const fresh=layout.savedLayout();
-  assert.deepEqual(fresh.left.order.slice(-2),["companion","connect"]);
+  assert.deepEqual(fresh.left.order.slice(-1),["connect"]);
   saved={left:{order:["projects","companion"],topCount:1},right:{order:["search"],topCount:1}};
-  assert.deepEqual(layout.savedLayout().left.order.slice(-2),["companion","connect"]);
+  assert.deepEqual(layout.savedLayout().left.order.slice(-1),["connect"]);
+  assert.equal(layout.savedLayout().left.order.includes("companion"),false);
   saved.bottomTools=["connect"];
   const moved=layout.savedLayout();
   assert.equal(moved.left.order.includes("connect"),false);
   assert.equal(moved.bottomTools.filter(tool=>tool==="connect").length,1);
+});
+
+test("camera fallback reads both Connect QR sizes", async () => {
+  const {qrPath, qrSize} = await load("../../components/Panels/ConnectPanel/qr.ts");
+  const {readConnectFrame} = await load("../../../../companion/src/lib/invitation.ts");
+  const token = "01234567-89ab-4def-8012-3456789abcde";
+  for (const origin of ["https://relay.test", "https://" + "abc.".repeat(28) + "test"]) {
+    const url = origin + "/#pair=" + token;
+    const width = qrSize(url) * 6;
+    const data = new Uint8ClampedArray(width * width * 4).fill(255);
+    for (const [, x, y] of qrPath(url).matchAll(/M(\d+) (\d+)h/g)) {
+      for (let i = 0; i < 6; i++) {
+        const start = ((Number(y) * 6 + i) * width + Number(x) * 6) * 4;
+        data.fill(0, start, start + 24);
+      }
+    }
+    const value = readConnectFrame({ width, height: width, data });
+    assert.equal(value, url);
+  }
 });
 
 test("local QR has a quiet zone, byte payload and bounded capacity", async () => {

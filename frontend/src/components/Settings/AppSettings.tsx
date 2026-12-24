@@ -117,15 +117,15 @@ export const AppSettings = memo(function AppSettings({
           Choose a local folder or a private folder synced between your computers.
         </p>
 
-        <p id="app-settings-companion" className="text-sm text-zinc-400">
+        <p id="app-settings-connect" className="text-sm text-zinc-400">
           To set up mobile chat,{" "}
           <button
-            id="app-settings-open-companion"
+            id="app-settings-open-connect"
             type="button"
             className="text-sky-400 underline underline-offset-2 hover:text-sky-300"
-            onClick={() => send({ kind: "companion" })}
+            onClick={() => send({ kind: "connect" })}
           >
-            open the Companion panel
+            open the Connect panel
           </button>.
         </p>
         <SettingsSection id="app-settings-application" title="Application">

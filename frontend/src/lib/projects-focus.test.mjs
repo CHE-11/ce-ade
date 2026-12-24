@@ -206,14 +206,14 @@ test("Focus log follows model changes, unrelated preference edits and Automatic"
   const hook = await load("../components/Panels/ProjectsPanel/useProjectsTreeView.ts", {
     react: React, "./projects-tree-view": view,
   });
-  const { FocusLogPanel } = await load("../components/Panels/FocusLogPanel/FocusLogPanel.tsx", {
+  const { FocusLogPanelView } = await load("../components/Panels/LogsPanel/FocusLogPanelView.tsx", {
     "react/jsx-runtime": runtime,
     "../../../lib/completion-log": { focusLog: { useEntries: () => [] } },
     "../../../lib/stores/settings": { useSettings: select => select({ aiChat: { models: { vercel: "default" } } }) },
     "../ProjectsPanel/useProjectsTreeView": hook,
-    "../ExchangeLog": { ExchangeLog: ({ status }) => status },
+    "./ExchangeLog": { ExchangeLog: ({ status }) => status },
   });
-  const render = () => renderToStaticMarkup(React.createElement(FocusLogPanel));
+  const render = () => renderToStaticMarkup(React.createElement(FocusLogPanelView, { scope: "" }));
   const updates = [];
   const stop = view.subscribeProjectsTreeView(() => updates.push(render()));
   view.writeProjectsTreeView({ focusModel: "ranker" });

@@ -3,7 +3,6 @@ mod agent_permissions;
 mod agent_plans;
 mod agent_questions;
 mod code_graph;
-mod connect;
 mod codemode;
 pub use codemode::headless as code_mode_headless;
 mod agent_questions_mcp;
@@ -14,37 +13,6 @@ mod agents;
 mod agent_cache;
 mod agent_runtime;
 mod ai;
-
-#[tauri::command]
-async fn hosted_enrollment(window: tauri::Webview, action: String, value: Option<String>) -> Result<Option<String>, String> {
-    if window.label() != "main" {
-        return Err("Use the main desktop window for hosted sync.".into());
-    }
-    blocking(move || {
-        if !cfg!(windows) {
-            return Err("Secure hosted enrollment requires Windows Credential Manager.".into());
-        }
-        let service = if cfg!(debug_assertions) { "ce-ade-dev" } else { "ce-ade" };
-        let error = |_| "Credential Manager unavailable. Check access and retry.".to_string();
-        let entry = keyring::Entry::new(service, "hosted-sync-v1").map_err(error)?;
-        match action.as_str() {
-            "read" => match entry.get_password() {
-                Ok(saved) => Ok(Some(saved)),
-                Err(keyring::Error::NoEntry) => Ok(None),
-                Err(e) => Err(error(e)),
-            },
-            "save" => {
-                entry.set_password(&value.ok_or("Missing enrollment")?).map_err(error)?;
-                Ok(None)
-            }
-            "forget" => match entry.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => Ok(None),
-                Err(e) => Err(error(e)),
-            },
-            _ => Err("Unknown enrollment action".into()),
-        }
-    }).await
-}
 mod ai_chat;
 mod chat_mode;
 mod all_projects;
@@ -2283,13 +2251,14 @@ async fn agent_prompt(
     let _turn = windows::Turn::new(window.label(), &request.turn_id);
     blocking(move || stop.run(|| {
         let (project, agent, name) = (request.project.clone(), request.agent.clone(), request.session.clone());
-        let _active = agents::backend::enter(&app, &request)?;
+        let active = agents::backend::enter(&app, &request)?;
         let chat = agents::backend::Chat { project: &project, agent: &agent, session: &name };
         let backend = agents::backend::pick(&app, &chat)?;
         if !backend.owns(request.record_id.as_deref()) {
             // The empty chat this turn was meant for has just moved to the other runtime.
             request.record_id = Some(backend.start(&app, &chat, request.work_mode.as_deref() == Some("simple"))?.record_id);
         }
+        active.report_tag_error(&request.turn_id, backend.runtime());
         let result = backend.send(&app, request, profile.unwrap_or(false))?;
         agents::history::completed(&app, project, agent, name, &result);
         Ok(result)
@@ -2706,8 +2675,6 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            hosted_enrollment,
-            connect::direct_connect,
             usage::usage_snapshot,
             drag_folder,
             git_available,
@@ -3006,7 +2973,6 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 agent_cli::shutdown_catalog();
                 agents::native::shutdown();
-                connect::shutdown();
                 agents::paseo::shutdown();
                 _app.state::<code_graph::Service>().stop();
                 browser::shutdown();

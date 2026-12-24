@@ -20,9 +20,9 @@ export const DEFAULT_LANGUAGE_SERVERS: LanguageServerConfig[] = [
 
 export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   fontFamily: "",
-  fontSize: 14,
+  fontSize: 11,
   lineHeight: 0,
-  ligatures: true,
+  ligatures: false,
   tabSize: 2,
   insertSpaces: true,
   wordWrap: true,

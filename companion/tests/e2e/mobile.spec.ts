@@ -15,7 +15,7 @@ test("connects explicitly and forgets credentials on disconnect",async({page})=>
   await page.getByLabel("Shared encryption key").fill("2".repeat(64));
   await page.getByRole("button",{name:"Connect for this session"}).click();
   await expect(page.getByRole("heading",{name:"Projects"})).toBeVisible();
-  for(const tab of ["Needs Attention","AI Chat","Settings"]){
+  for(const tab of ["Needs Attention","Settings"]){
     await page.getByRole("button",{name:tab,exact:true}).click();
     await expect(page.getByRole("heading",{name:tab})).toBeVisible();
   }

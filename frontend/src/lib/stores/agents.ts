@@ -77,6 +77,7 @@ import { commandKey, isCommand, matchesCommandApproval, uniqueApproval, mergeCom
 import { useCommands } from "./commands";
 import { reuseStreamSummary } from "../agent/session-summary";
 import { streamScheduler } from "../agent/stream-scheduler";
+import { filterRuntimeLogs } from "../agent/runtime-logs";
 import { profiling, sample } from "../performance/profiler";
 import { beginTurnTrace, markTurn } from "../performance/agent-timing";
 import { listen } from "@tauri-apps/api/event";
@@ -217,7 +218,7 @@ function queueOptions(chat: Pick<SessionState, "agent" | "model" | "thinking" | 
   };
 }
 
-type Queued = QueueOptions & { fromComposer?: boolean; modeCommand?: WorkModeId; swarm?: SwarmOptions; validationFiles?: string[]; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; policyOverride: string | null; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } };
+type Queued = QueueOptions & { previousConversation?: string; fromComposer?: boolean; modeCommand?: WorkModeId; swarm?: SwarmOptions; validationFiles?: string[]; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; policyOverride: string | null; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } };
 
 let flushAgentEvents: ((turnId: string) => void) | undefined;
 
@@ -290,7 +291,9 @@ type AgentStore = {
   select: (agent: string, name: string, recordId?: string) => void;
   /** Loads a session's transcript without changing the chat the dock is showing. */
   projectSessions: (project: string) => Record<string, SessionState> | undefined;
-  remotePrompt: (project: string, agent: string, name: string, recordId: string, text: string, items: TranscriptItem[], plan?: ChatPlan, build?: boolean) => boolean;
+  remotePrompt: (project: string, agent: string, name: string, recordId: string, text: string, items: TranscriptItem[], plan?: ChatPlan, build?: boolean,
+    inference?: { model: string; thinking: string | null },
+    continuation?: { agent: string; name: string; context: string }) => boolean;
   prepareSession: (agent: string, name: string) => Promise<void>;
   loadOlder: (agent: string, name: string) => Promise<void>;
   /** Allocates a chat immediately. The acpx session is created in the background. */
@@ -345,7 +348,7 @@ type AgentStore = {
   clearQuestionRequest: (requestId: string) => void;
   respondQuestion: (requestId: string, answers: AgentQuestionAnswer[], cancelled?: boolean, note?: string | null) => Promise<void>;
   applyLogs: (logs: AgentLog[]) => void;
-  clearLogs: () => void;
+  clearLogs: (runtime: AgentLog["runtime"]) => void;
 };
 
 const DEFAULT_SESSION = "main";
@@ -632,6 +635,7 @@ function savedWorkMode(project: string, agent: string, name: string): WorkModeId
   return workModeOf(readState<string | null>(workModeKey(project, agent, name), null)).id;
 }
 
+export { savedChatOptions, savedWorkMode };
 function chatOptionsKey(project: string, agent: string, name: string) {
   return `agent-chat-options:${projectKey(project)}\0${agent}\0${name}`;
 }
@@ -1147,7 +1151,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       if (simple) {
         const { files, inline, content } = simpleAttachmentContext(project, kept, keptMedia);
         paths = files;
-        prompt = withAttachments(next.text, content, inline);
+        prompt = withAttachments(next.text, [next.previousConversation, content].filter(Boolean).join("\n\n"), inline);
       } else {
         paths = rulePaths(next.text, kept, keptMedia);
         const context = kept.map(formatAgentContext).join("\n\n");
@@ -1181,7 +1185,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         if (modeForTurn.id === "cheap") body += `\n<!-- ce-ade-cheap:${next.turnId} -->`;
         const compressed = context && active() && modeForTurn.id !== "cheap" ? await compressAttachments(project, agentName, context, next.turnId) : undefined;
         if (!active()) return;
-        const content = withAttachments(body, compressed || context, kept);
+        const content = withAttachments(body, [next.previousConversation, compressed || context].filter(Boolean).join("\n\n"), kept);
         prompt = composePrompt(syncedPrompt(state.synced, content), [], instruction, skills);
         skillNames = [...standing, ...slash.skills].map(skill => skill.name.trim() || skill.folder);
       }
@@ -1838,7 +1842,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
 
     },
     projectSessions: sessionsFor,
-    remotePrompt: (project, agent, name, recordId, text, items, plan, build) => {
+    remotePrompt: (project, agent, name, recordId, text, items, plan, build, inference, continuation) => {
       const key = sessionKey(agent, name);
       const owner = projectKey(project);
       const previous = sessionsFor(project)?.[key];
@@ -1849,13 +1853,27 @@ const agentStore = () => create<AgentStore>((set, get) => {
         options.model, options.thinking, options.fast, options.changed);
       const action = planBuildAction(chat.workMode);
       if (build && (!plan || action.disabled || !plan.markdown.trim())) return false;
+      let configured = chat;
+      if (continuation) {
+        const source = sessionsFor(project)?.[sessionKey(continuation.agent, continuation.name)];
+        if (previous || source?.running || source?.queue.length) return false;
+        configured = { ...chat, workMode: source?.workMode ?? savedWorkMode(project, continuation.agent, continuation.name) };
+      }
+      if (inference) {
+        const {model, thinking} = inference;
+        if (thinking !== null && !isThinkingLevel(thinking)) return false;
+        configured = {...configured, model, thinking, fast: model === chat.model ? chat.fast : null};
+      }
+      const queued = queueOptions(configured);
+      if (inference && queued.model !== inference.model) return false;
       const turn: Queued = {
-        ...queueOptions(chat), turnId: newId("turn"), context: [], media: [], policyOverride: null,
+        ...queued, turnId: newId("turn"), context: [], media: [], policyOverride: null,
         text: build && plan ? "Build plan: " + planDetails(plan.markdown).name : text,
-        buildPlan: build, workMode: build ? action.workMode ?? chat.workMode : chat.workMode,
+        previousConversation: continuation?.context,
+        buildPlan: build, workMode: build ? action.workMode ?? configured.workMode : configured.workMode,
         swarm: preferences(JSON.stringify([project, agent, name])),
       };
-      const ready = { ...chat, recordId, historyLoaded: true, queue: [turn], plan: plan ?? chat.plan,
+      const ready = { ...configured, recordId, historyLoaded: true, queue: [turn], plan: plan ?? chat.plan,
         items: previous?.historyLoaded ? previous.items : items };
       if (get().project && sameProject(get().project!, project)) {
         set(state => ({ states: { ...state.states, [key]: ready } }));
@@ -1865,7 +1883,10 @@ const agentStore = () => create<AgentStore>((set, get) => {
         backgroundRunning.set(owner, sessions);
       }
       runNext(key, project);
-      return sessionsFor(project)?.[key]?.running?.turnId === turn.turnId;
+      const started = sessionsFor(project)?.[key]?.running?.turnId === turn.turnId;
+      if (started && inference) saveChatOptions(project, ready);
+      if (started && continuation) writeState(workModeKey(project, agent, name), ready.workMode);
+      return started;
     },
     prepareSession: loadHistory,
     loadOlder: async (agent, name) => {
@@ -2555,7 +2576,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       for (const id of Object.keys(next).slice(0, -LOG_TURN_LIMIT)) delete next[id];
       set({ logs: next });
     },
-    clearLogs: () => set({ logs: {} }),
+    clearLogs: (runtime) => set(state => ({ logs: filterRuntimeLogs(state.logs, runtime, "clear") })),
   };
 });
 

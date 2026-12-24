@@ -95,9 +95,9 @@ impl Default for EditorSettings {
     fn default() -> Self {
         Self {
             font_family: String::new(),
-            font_size: 14,
+            font_size: 11,
             line_height: 0,
-            ligatures: true,
+            ligatures: false,
             tab_size: 2,
             insert_spaces: true,
             word_wrap: false,
@@ -136,6 +136,18 @@ fn default_true() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn editor_font_defaults_preserve_saved_preferences() {
+        let defaults: super::EditorSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.font_size, 11);
+        assert!(!defaults.ligatures);
+
+        let saved: super::EditorSettings =
+            serde_json::from_str(r#"{"fontSize":14,"ligatures":true}"#).unwrap();
+        assert_eq!(saved.font_size, 14);
+        assert!(saved.ligatures);
+    }
+
     #[test]
     fn inline_completion_settings_round_trip() {
         let mut editor: super::EditorSettings =

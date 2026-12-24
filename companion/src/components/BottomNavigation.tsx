@@ -1,6 +1,11 @@
-import { Folders, CircleAlert, MessagesSquare, Settings } from "lucide-react";
-export const tabs = ["Projects", "Needs Attention", "AI Chat", "Settings"] as const;
-const icons = [Folders, CircleAlert, MessagesSquare, Settings];
+import { Folders, CircleAlert, Settings, Monitor } from "lucide-react";
+// Keep the persisted conversation slots independent of navigation order.
+export const tabs = [
+  { id: 3, label: "Desktops", Icon: Monitor },
+  { id: 0, label: "Projects", Icon: Folders },
+  { id: 1, label: "Needs Attention", Icon: CircleAlert },
+  { id: 2, label: "Settings", Icon: Settings },
+] as const;
 export function BottomNavigation({
   tab,
   onTab,
@@ -12,8 +17,7 @@ export function BottomNavigation({
 }) {
   return (
     <nav id="companion-navigation" aria-label="Main">
-      {tabs.map((label, i) => {
-        const Icon = icons[i];
+      {tabs.map(({ label, id: i, Icon }) => {
         return (
           <button
             id={`companion-tab-${i}`}

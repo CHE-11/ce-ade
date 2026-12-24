@@ -3,18 +3,20 @@ import { listen } from "@tauri-apps/api/event";
 import { browserCapabilities, browserClearData, browserInspector } from "@/lib/git-client";
 import type { BrowserClearTarget } from "../../../../types/git";
 import { Camera, Check, Cookie, Eraser, LoaderCircle } from "lucide-react";
-import { beginOpening, finishOpening, getDock, isOpening, split, subscribeDock, updateDock } from "@/lib/browser-devtools";
+import { beginOpening, dockingIssue, finishOpening, getDock, isOpening, split, subscribeDock, updateDock } from "@/lib/browser-devtools";
 import { environment, frame } from "@/lib/browser-viewport";
 import { BrowserDevtoolsDivider } from "./BrowserDevtoolsDivider";
 import { BrowserDownloads } from "./BrowserDownloads";
 import { BrowserViewportBar } from "./BrowserViewportBar";
 import { BrowserViewportHandles } from "./BrowserViewportHandles";
 import { useViewMetrics } from "../../lib/performance/resource-tracker";
+import { cn } from "@/lib/cn";
 import { ArrowLeft, ArrowRight, Bug, Crosshair, ExternalLink, Minus, Paperclip, Plus, RotateCw, Send, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   BROWSER_ZOOM_STEP,
   DEFAULT_BROWSER_ZOOM,
+  DEFAULT_DEVTOOLS_ZOOM,
   MAX_BROWSER_ZOOM,
   MIN_BROWSER_ZOOM,
   browserAddress,
@@ -39,6 +41,8 @@ const HIDDEN: BrowserBounds = { x: 0, y: 0, width: 1, height: 1 };
 
 type Props = {
   tab: BrowserEditorTab;
+  defaultZoom?: number;
+  defaultDevtoolsZoom?: number;
   active: boolean;
   updateTab?: (id: string, patch: Partial<Pick<BrowserEditorTab, "url" | "title" | "zoom">>) => void;
 };
@@ -91,7 +95,43 @@ function openAgentTarget() {
   return null;
 }
 
-export function BrowserTab({ tab, active, updateTab }: Props) {
+function ZoomControls({ tabKey, zoom, onChange, onReset, inspector = false, disabled = false }: {
+  onReset: () => void;
+  tabKey: string;
+  zoom: number;
+  onChange: (zoom: number) => void;
+  inspector?: boolean;
+  disabled?: boolean;
+}) {
+  const id = inspector ? "browser-inspector-zoom" : "browser-zoom";
+  const out = inspector ? "Zoom out of DevTools" : "Zoom out";
+  const reset = inspector ? "Reset DevTools zoom" : "Reset zoom";
+  const more = inspector ? "Zoom in on DevTools" : "Zoom in";
+  const button = "rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-1 focus-visible:outline-sky-400 disabled:opacity-30";
+  return (
+    <div id={`${id}-${tabKey}`} role="group" aria-label={inspector ? "DevTools zoom" : "Browser zoom"}
+      className="flex shrink-0 items-center">
+      <button id={`${id}-out-${tabKey}`} type="button" aria-label={out}
+        title={inspector ? out + " (Ctrl+-)" : out} disabled={disabled || zoom <= MIN_BROWSER_ZOOM}
+        onClick={() => onChange(zoom - BROWSER_ZOOM_STEP)} className={cn(button, "p-1")}>
+        <Minus id={`${id}-out-icon-${tabKey}`} size={14} />
+      </button>
+      <button id={`${id}-reset-${tabKey}`} type="button" aria-label={`${reset} (${zoom}%)`}
+        title={inspector ? reset + " (Ctrl+0)" : reset} disabled={disabled}
+        onClick={onReset}
+        className={cn(button, "min-w-10 px-1 py-0.5 text-[11px] tabular-nums")}>
+        {zoom}%
+      </button>
+      <button id={`${id}-in-${tabKey}`} type="button" aria-label={more}
+        title={inspector ? more + " (Ctrl++)" : more} disabled={disabled || zoom >= MAX_BROWSER_ZOOM}
+        onClick={() => onChange(zoom + BROWSER_ZOOM_STEP)} className={cn(button, "p-1")}>
+        <Plus id={`${id}-in-icon-${tabKey}`} size={14} />
+      </button>
+    </div>
+  );
+}
+
+export function BrowserTab({ tab, active, updateTab, defaultZoom = DEFAULT_BROWSER_ZOOM, defaultDevtoolsZoom = DEFAULT_DEVTOOLS_ZOOM }: Props) {
   useViewMetrics("browser", active);
   const tabDragging = useTabDragging(active);
   const terminalDragging = useTerminalDragActive(active);
@@ -167,9 +207,16 @@ export function BrowserTab({ tab, active, updateTab }: Props) {
   const preview = dock.preview;
   const box = preview && frame(preview, area.width, area.height);
   const [loaded, setLoaded] = useState(false);
-  const zoom = clampBrowserZoom(tab.zoom ?? DEFAULT_BROWSER_ZOOM);
-  const zoomRef = useRef(zoom);
-  zoomRef.current = zoom;
+  const zoom = clampBrowserZoom(tab.zoom ?? defaultZoom);
+  const inspectorZoom = clampBrowserZoom(dock.inspectorZoom ?? defaultDevtoolsZoom);
+  useEffect(() => {
+    if (!loaded || !visible || preview) return;
+    let cancelled = false;
+    void browserZoom(label, zoom / 100).catch(error => {
+      if (!cancelled) setProblem(messageOf(error));
+    });
+    return () => { cancelled = true; };
+  }, [label, loaded, visible, preview, zoom]);
 
   useEffect(() => {
     // Keep an unsent search in a blank editor tab when switching tabs.
@@ -216,11 +263,6 @@ export function BrowserTab({ tab, active, updateTab }: Props) {
         opened.current = true;
         setLoaded(true);
         consumeBrowserLocation(tab.key, tab.url);
-        if (!getDock(label).preview && zoomRef.current !== DEFAULT_BROWSER_ZOOM) {
-          void browserZoom(label, zoomRef.current / 100).catch((caught) => {
-            if (mounted.current) setProblem(messageOf(caught));
-          });
-        }
         if (!visibleRef.current) {
           void browserLayout(label, HIDDEN, false);
           return;
@@ -266,16 +308,13 @@ export function BrowserTab({ tab, active, updateTab }: Props) {
     try {
       const capabilities = await browserCapabilities(label);
       if (!isOpening(label, request)) return;
-      if (capabilities.supported && !capabilities.enabled) {
-        finishOpening(label, request, "Enable Embedded developer tools in Settings > Browser, then reopen this tab.");
-        return;
-      }
-      if (!capabilities.enabled) {
+      if (!capabilities.supported) {
         updateDock(label, { status: "closed", request: undefined });
         return native();
       }
-      if (capabilities.reopen) {
-        finishOpening(label, request, "Close and reopen this tab to apply your debugging preference.");
+      const issue = dockingIssue(capabilities);
+      if (issue) {
+        finishOpening(label, request, issue);
         return;
       }
       await browserInspector(label, true);
@@ -303,6 +342,18 @@ export function BrowserTab({ tab, active, updateTab }: Props) {
       void stop.then(dispose => dispose?.());
     };
   }, [visible, loaded, docked, label, tab.id, updateTab]);
+
+  useEffect(() => {
+    if (!visible || dock.status !== "ready") return;
+    const stop = listen<[string, number]>("browser-inspector-zoom", ({ payload: [target, step] }) => {
+      if (target !== label) return;
+      const current = getDock(label);
+      if (current.status !== "ready") return;
+      const zoom = current.inspectorZoom ?? defaultDevtoolsZoom;
+      updateDock(label, { inspectorZoom: step === 0 ? undefined : clampBrowserZoom(zoom + step * BROWSER_ZOOM_STEP) });
+    }).catch(() => undefined);
+    return () => { void stop.then(dispose => dispose?.()); };
+  }, [visible, dock.status, label, defaultDevtoolsZoom]);
 
   useEffect(() => {
     const failed = (event: Event) => {
@@ -337,7 +388,8 @@ export function BrowserTab({ tab, active, updateTab }: Props) {
         setArea({ width, height, row: row.clientWidth });
       }
       if (!loaded) return;
-      const inspector = inspectorRef.current && dock.status === "ready" ? boundsOf(inspectorRef.current) : null;
+      const panel = inspectorRef.current && dock.status === "ready" ? boundsOf(inspectorRef.current) : null;
+      const inspector = panel && { ...panel, zoom: inspectorZoom / 100 };
       if (!preview || !inspector) {
         void browserLayout(label, bounds, true, inspector, null, zoom/100);
         return;
@@ -362,7 +414,7 @@ export function BrowserTab({ tab, active, updateTab }: Props) {
       node.removeEventListener("scroll", schedule);
       window.removeEventListener("resize", schedule);
     };
-  }, [label, visible, loaded, dock, area, preview, zoom]);
+  }, [label, visible, loaded, dock, area, preview, zoom, inspectorZoom]);
 
   if (!active) return null;
 
@@ -392,14 +444,8 @@ export function BrowserTab({ tab, active, updateTab }: Props) {
     if (!tab.url) return;
     const clamped = clampBrowserZoom(next);
     if (preview || clamped === zoom) return;
-    zoomRef.current = clamped;
     setProblem(null);
     update({ zoom: clamped });
-    if (opened.current || opening.current) {
-      void browserZoom(label, clamped / 100).catch((caught) => {
-        if (mounted.current) setProblem(messageOf(caught));
-      });
-    }
   };
 
   const go = (value: string, record: boolean) => {
@@ -585,46 +631,8 @@ export function BrowserTab({ tab, active, updateTab }: Props) {
                 : <Icon id={id+"-icon"} size={14} />}
             </button>;
           })}
-          <div
-            id={`browser-zoom-${tab.key}`}
-            role="group"
-            aria-label="Browser zoom"
-            className="flex shrink-0 items-center"
-          >
-            <button
-              id={`browser-zoom-out-${tab.key}`}
-              type="button"
-              title="Zoom out"
-              aria-label="Zoom out"
-              disabled={!!preview || !tab.url || zoom <= MIN_BROWSER_ZOOM}
-              onClick={() => setPageZoom(zoom - BROWSER_ZOOM_STEP)}
-              className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
-            >
-              <Minus id={`browser-zoom-out-icon-${tab.key}`} size={14} />
-            </button>
-            <button
-              id={`browser-zoom-reset-${tab.key}`}
-              type="button"
-              title="Reset zoom"
-              aria-label={`Reset zoom (${zoom}%)`}
-              disabled={!!preview || !tab.url}
-              onClick={() => setPageZoom(DEFAULT_BROWSER_ZOOM)}
-              className="min-w-10 rounded px-1 py-0.5 text-[11px] tabular-nums text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
-            >
-              {zoom}%
-            </button>
-            <button
-              id={`browser-zoom-in-${tab.key}`}
-              type="button"
-              title="Zoom in"
-              aria-label="Zoom in"
-              disabled={!!preview || !tab.url || zoom >= MAX_BROWSER_ZOOM}
-              onClick={() => setPageZoom(zoom + BROWSER_ZOOM_STEP)}
-              className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
-            >
-              <Plus id={`browser-zoom-in-icon-${tab.key}`} size={14} />
-            </button>
-          </div>
+          <ZoomControls tabKey={tab.key} zoom={zoom} disabled={!!preview || !tab.url} onChange={setPageZoom}
+            onReset={() => update({ zoom: undefined })} />
           <BrowserDownloads key={label} label={label} active={active} />
           <button
             id={`browser-external-${tab.key}`}
@@ -740,8 +748,16 @@ export function BrowserTab({ tab, active, updateTab }: Props) {
         {docked && <>
           <BrowserDevtoolsDivider id={"browser-divider-"+label} width={area.row} ratio={dock.ratio}
             change={ratio => updateDock(label, { ratio })} />
-          <div id={"browser-inspector-"+label} ref={inspectorRef} className="min-w-0 flex-1 overflow-auto bg-zinc-950 text-xs text-zinc-300">
-            {dock.status !== "ready" && <div id={"browser-inspector-status-"+label} role="status" className="flex flex-wrap gap-3 p-3">
+          <div id={"browser-inspector-"+label} className="flex min-w-0 flex-1 flex-col overflow-auto bg-zinc-950 text-xs text-zinc-300">
+            {dock.status === "ready" ? <>
+              <div id={"browser-inspector-toolbar-"+label} className="flex h-9 shrink-0 items-center justify-between gap-1 overflow-x-auto border-b border-zinc-800 px-2">
+                <span id={"browser-inspector-title-"+label} className="truncate font-medium">DevTools</span>
+                <ZoomControls tabKey={tab.key} inspector zoom={inspectorZoom}
+                  onReset={() => updateDock(label, { inspectorZoom: undefined })}
+                  onChange={next => updateDock(label, { inspectorZoom: clampBrowserZoom(next) })} />
+              </div>
+              <div id={"browser-inspector-surface-"+label} ref={inspectorRef} className="min-h-0 flex-1" />
+            </> : <div id={"browser-inspector-status-"+label} role="status" className="flex flex-wrap gap-3 p-3">
               <p id={"browser-inspector-message-"+label} className="w-full">{dock.error ?? "Opening developer tools…"}</p>
               {dock.error && <>
                 <button id={"browser-retry-"+label} className="text-sky-300" onClick={() => void openDock()}>Retry</button>

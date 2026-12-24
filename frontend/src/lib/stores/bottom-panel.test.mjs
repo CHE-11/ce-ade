@@ -62,7 +62,7 @@ test("bottom panel shares the right rail slot and remembers its dock across clos
     layout.moveTool("projects", "left", 0, "top");
     assert.equal(savedLayout().bottomDock.index, 1);
 
-    const tabs = ["terminal", "errors", "agent", "completion", "focus"];
+    const tabs = ["terminal", "errors"];
     assert.deepEqual(savedLayout().bottomTools, tabs);
     layout.update({ bottomInRail: false });
     for (const tab of tabs) {

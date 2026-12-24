@@ -103,10 +103,14 @@ export function Timeline({
       )}
       {!chat.messages && !chat.error && <p>Waiting for desktop history…</p>}
       {chat.messages?.slice(-limit).map((m, i) => (
-        <article key={i} className={["user", "You"].includes(m.role) ? "bubble" : "answer"}>
-          <small>{m.role}</small>
+        <article
+          key={i}
+          style={{ padding: ["user", "You"].includes(m.role) ? "0px 10px" : "unset" }}
+          className={["user", "You"].includes(m.role) ? "bubble" : "answer"}
+        >
+          {chat.segment && chat.segment !== chat.id && !["user", "You"].includes(m.role) &&
+            <small className="replyProvider">{m.role}</small>}
           <Markdown components={{ pre: Code }}>{m.text}</Markdown>
-          <CopyText label="Copy message" text={() => m.text} />
         </article>
       ))}
       {chat.error && <p role="alert">{chat.error}</p>}

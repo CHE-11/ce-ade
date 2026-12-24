@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import {useState} from "react";
 import {GraphWindow} from "./GraphWindow";
 import type {GraphActivity} from "../../../../../types/git";
@@ -8,9 +9,9 @@ export function CodeGraphActivity({items,clear,find}:{items:GraphActivity[];clea
  const summary=savings(rows);
  return <div className="flex min-h-0 flex-1 flex-col overflow-auto p-2">
  <div className="cg-bar"><strong className="mr-auto">This session · {rows.length} queries</strong><button onClick={clear}>Clear history</button></div>
- <select aria-label="Agent, session or turn" value={filter} onChange={e=>set(e.target.value)}>
+ <Combobox aria-label="Agent, session or turn" value={filter} onValueChange={picked =>set(picked)}>
  <option value="">All agents and turns</option>
- {[...new Set(items.flatMap(r=>[r.agent,r.session,r.turn]).filter(Boolean))].map(s=><option key={s}>{s}</option>)}</select>
+ {[...new Set(items.flatMap(r=>[r.agent,r.session,r.turn]).filter(Boolean))].map(s=><option key={s}>{s}</option>)}</Combobox>
  <p className="mt-2">{rows.filter(r=>r.outcome==="success").length} successful · {size(rows.reduce((n,r)=>n+r.bytes,0))} returned</p>
  <p title="1 − (serialized graph bytes + overlapping follow-up reads) / deduplicated 80-line source page bytes per turn. Only matched results included. This does not measure provider billing.">Estimated context reduction · {summary.reduction}</p>
  <p className="mb-3 text-zinc-400">Graph and matched reads {size(summary.bytes)} / {summary.baseline?size(summary.baseline):"—"} equivalent 80-line pages.</p>

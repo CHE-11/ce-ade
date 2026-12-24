@@ -37,14 +37,15 @@ export function previewHeader() {
     flushSync(() => document.getElementById("device-"+key)!.click());
   }
 }
+function selectOption(id: string, option: string) {
+  flushSync(() => document.getElementById(id)!.click());
+  flushSync(() => document.getElementById(option)!.click());
+}
+
 export function check() {
   document.getElementById("header-test-style")?.remove();
   const byId = (id: string) => document.getElementById(id) as HTMLInputElement;
   const assert = (ok: boolean, message: string) => { if (!ok) throw Error(message); };
-  const select = (id: string, value: string) => {
-    byId(id).value = value;
-    flushSync(() => byId(id).dispatchEvent(new Event("change", { bubbles: true })));
-  };
   const size = () => [byId("device-width").value, byId("device-height").value].join("x");
   for (const [key, expected] of [["iphone-16","393x852"],["ipad-air","820x1180"],["laptop","1280x800"],["responsive","576x676"]]) {
     flushSync(() => byId("device-"+key).click());
@@ -52,7 +53,7 @@ export function check() {
   }
   flushSync(() => byId("device-full").click());
   assert(!byId("device-width"), "full size");
-  select("device-preset", "modern");
+  selectOption("device-preset", "device-option-modern");
   for (const key of ["cutout","homeBar","installed","keyboard"]) {
     const button = byId("device-"+key);
     const before = button.getAttribute("aria-pressed");
@@ -66,9 +67,9 @@ export function check() {
   width.focus();
   width.value = "427";
   flushSync(() => width.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
-  assert(size() === "427x390" && byId("device-preset").value === "responsive", "custom size");
-  select("device-scale", "0.5");
-  assert(byId("device-scale").value === "0.5", "manual scale");
+  assert(size() === "427x390" && byId("device-preset").textContent === "Responsive", "custom size");
+  selectOption("device-scale", "device-scale-50");
+  assert(byId("device-scale").textContent === "50%", "manual scale");
   for (const [id,key] of [["divider","ArrowRight"],["handle-width","ArrowRight"],["handle-height","ArrowUp"]]) {
     flushSync(() => byId(id).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })));
   }
@@ -107,10 +108,10 @@ export async function editor() {
   `;
   function render(group: string, active = true, width = 900) {
     flushSync(() => root.render(<>
-      <BrowserSettings busy={false} value="internal" error={null} onChange={() => {}} />
+      <BrowserSettings busy={false} value="internal" error={null} onChange={() => {}} zoom={80} devtoolsZoom={90} onZoomChange={() => {}} />
       <div id="overlay" />
       {keys.map((key,i) => <div id={"group-"+key} key={i ? key : group} style={{display:"flex", width, height:500}}>
-        <BrowserTab active={i === 1 || active} tab={{kind:"browser", key, pinned:false,
+        <BrowserTab active={i === 1 || active} defaultDevtoolsZoom={i === 0 ? 100 : undefined} tab={{kind:"browser", key, pinned:false,
           id:key+"@"+group, title:"Fixture", url:"https://fixture.invalid", zoom:120}} />
       </div>)}
     </>));
@@ -140,16 +141,27 @@ export async function editor() {
   find("browser-retry-"+label).click();
   tools(1).click();
   await wait("both docks", () => layout()?.inspector && fixture.layouts.get("browser-"+keys[1])?.inspector);
-  const preset = find("browser-viewport-"+label+"-preset");
+  const zoomTools = (action: string) => find("browser-inspector-zoom-"+action+"-"+keys[0]);
+  zoomTools("in").click();
+  await wait("independent inspector zoom", () => layout()?.inspector?.zoom === 1.1);
+  if (layout()?.zoom !== 1.2 || fixture.layouts.get("browser-"+keys[1])?.inspector?.zoom !== 0.9)
+    throw Error("Inspector zoom changed another surface");
+  if (layout()!.inspector!.y < zoomTools("reset").getBoundingClientRect().bottom)
+    throw Error("Inspector covers its zoom controls");
   const bar = "browser-viewport-"+label+"-";
   if (find(bar+"mobile")) throw Error("Mobile actions in full size");
-  preset.value = "laptop";
-  preset.dispatchEvent(new Event("change",{bubbles:true}));
+  selectOption(bar+"preset", bar+"option-laptop");
   await wait("laptop layout", () => layout()?.viewport?.width === 1280);
   if (find(bar+"mobile")) throw Error("Mobile actions on desktop");
-  preset.value = "modern";
-  preset.dispatchEvent(new Event("change",{bubbles:true}));
+  selectOption(bar+"preset", bar+"option-modern");
   await wait("phone layout", () => layout()?.viewport?.width === 390);
+  const viewport = JSON.stringify(layout()?.viewport);
+  zoomTools("reset").click();
+  await wait("reset inspector zoom", () => layout()?.inspector?.zoom === 1);
+  zoomTools("out").click();
+  await wait("smaller inspector", () => layout()?.inspector?.zoom === 0.9);
+  if (JSON.stringify(layout()?.viewport) !== viewport || layout()?.zoom !== 1.2)
+    throw Error("Inspector zoom affected device emulation");
   const checkRows = () => {
     const row = find(bar+"mobile");
     if (row.querySelectorAll("button").length !== 4 ||
@@ -176,6 +188,7 @@ export async function editor() {
   await wait("inactive browser", () => !layout()?.visible);
   render("right", true, 540);
   await wait("moved browser", () => layout()?.viewport?.width === 390 && layout()!.inspector!.x < 400);
+  if (layout()?.inspector?.zoom !== 0.9) throw Error("Moved inspector lost zoom");
   checkRows();
   find("browser-select-"+keys[0]).click();
   await wait("picker", () => find("browser-send-"+keys[0]));

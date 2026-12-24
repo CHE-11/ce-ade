@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { SidekickView as View } from "../../../lib/sidekick-navigation";
@@ -201,9 +202,9 @@ function Timeline({project,id,keys}:{project:string;id:string;keys:string[]}) {
   const visible=(paused??rows).filter(r=>(filter==="All"||r.kind===filter)&&r.text.toLowerCase().includes(search.toLowerCase()));
   return <section id={id} className="flex h-full flex-col gap-2 py-2">
     <input id={id+"-search"} type="search" aria-label="Search activity" placeholder="Search activity" value={search} onChange={e=>setSearch(e.target.value)} className="h-7 min-w-0 rounded bg-zinc-900 px-2"/>
-    <select id={id+"-filter"} aria-label="Activity type" className="h-7 min-w-0 rounded bg-zinc-900 px-2" value={filter} onChange={e=>setFilter(e.target.value)}>
+    <Combobox id={id+"-filter"} aria-label="Activity type" value={filter} onValueChange={picked =>setFilter(picked)}>
       {["All","Agents","Files","Plans","Tasks","Git","Errors"].map(f=><option id={id+"-"+f} key={f}>{f}</option>)}
-    </select>
+    </Combobox>
     {paused && <button id={id+"-resume"} className={action} onClick={()=>{setPaused(null);list.current?.scrollTo(0,0);}}>Follow latest · {rows.filter(r=>!paused.some(p=>p.key===r.key)).length} new</button>}
     <div id={id+"-list"} className="min-h-0 flex-1 overflow-auto" ref={list} onScroll={e=>{if(e.currentTarget.scrollTop>20 && !paused)setPaused(rows);}}>
       {!visible.length && "No matching activity."}

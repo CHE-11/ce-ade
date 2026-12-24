@@ -18,7 +18,7 @@ function isTypingTarget(target: EventTarget | null) {
     return false;
   }
   const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.matches('[role="combobox"]') || target.isContentEditable;
 }
 
 export function Dialog({ id, title, open, onClose, onEnter, children, panelClassName, bodyClassName, headerActions }: DialogProps) {

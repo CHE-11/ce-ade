@@ -1,6 +1,6 @@
+import { Combobox } from "@/components/Combobox";
 import type { AgentAuthState, AgentCliStatus, AgentSettings as AgentSettingsData, ThinkingMode } from "../../../../types/git";
 import { THINKING_LEVELS } from "../../lib/agent-models";
-import { cn } from "../../lib/cn";
 
 export type CustomAgentDraft = { key: string; name: string; label: string; command: string };
 export type AgentSettingsDraft = Omit<AgentSettingsData, "customAgents"> & { customAgents: CustomAgentDraft[] };
@@ -78,9 +78,6 @@ export const AUTH_LABELS: Record<AgentAuthState, string> = {
   unknown: "Can't confirm",
 };
 
-const inputClass =
-  "h-8 w-full rounded-md border border-zinc-700 bg-zinc-950 px-2.5 text-sm text-zinc-100 outline-none focus:border-sky-500 disabled:opacity-50";
-
 type ThinkingSelectProps = {
   id: string;
   label: string;
@@ -92,7 +89,7 @@ type ThinkingSelectProps = {
 
 export function ThinkingSelect({ id, label, value, disabled, defaultLabel, onChange }: ThinkingSelectProps) {
   return (
-    <select id={id} aria-label={label} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} className={cn(inputClass, "h-7 px-2 text-xs")}>
+    <Combobox id={id} aria-label={label} value={value} disabled={disabled} onValueChange={onChange}>
       <option id={`${id}-default`} value="">
         {defaultLabel}
       </option>
@@ -101,7 +98,7 @@ export function ThinkingSelect({ id, label, value, disabled, defaultLabel, onCha
           {level.label}
         </option>
       ))}
-    </select>
+    </Combobox>
   );
 }
 

@@ -4,9 +4,9 @@ import { aiChatStatus } from "../../../lib/chat-client";
 import { clearCompletionLog, useCompletionLog } from "../../../lib/completion-log";
 import { projectKey } from "../../../lib/paths";
 import { useSettings } from "../../../lib/stores/settings";
-import { ExchangeLog } from "../ExchangeLog";
+import { ExchangeLog } from "./ExchangeLog";
 
-export function CompletionLogPanel({ project }: { project: string | null }) {
+export function CompletionLogPanelView({ project, scope }: { project: string | null; scope: string }) {
   const root = projectKey(project ?? "");
   const editor = useSettings(state => state.editor);
   const entries = useCompletionLog().filter(entry => entry.root === root);
@@ -25,6 +25,6 @@ export function CompletionLogPanel({ project }: { project: string | null }) {
     missingKey ? "Add a Vercel AI Gateway key in Settings → AI Chat." :
     !editor.completionModel ? "Select a completion model in Settings → Editor." : "";
   const status = issue || `${editor.completionModel} · ${editor.completionDelay} ms delay · ${editor.completionMultiline ? "Multiline" : "Single line"} · ${editor.completionTokens} tokens`;
-  return <ExchangeLog kind="completion" entries={entries} status={status} issue={Boolean(issue)}
+  return <ExchangeLog scope={scope} kind="completion" entries={entries} status={status} issue={Boolean(issue)}
     empty={"Type for suggestions or press Alt+\\ to request a broader edit. Tab jumps to a distant edit or accepts a nearby one. Escape dismisses it."} onClear={() => clearCompletionLog(root)} />;
 }

@@ -1,10 +1,16 @@
-import type { BrowserViewport } from "../../../types/git";
+import type { BrowserCapabilities, BrowserViewport } from "../../../types/git";
+
+export function dockingIssue({ enabled, reopen }: BrowserCapabilities) {
+  if (reopen) return "Close and reopen this tab to apply your debugging preference.";
+  if (!enabled) return "Enable Embedded developer tools in Settings > Browser, then reopen this tab.";
+}
 
 export type BrowserHistory = { pages: string[]; index: number };
 export type Dock = {
   history?: BrowserHistory;
   status: "closed" | "opening" | "ready" | "error";
   ratio: number;
+  inspectorZoom?: number;
   preview: BrowserViewport | null;
   error?: string;
   request?: symbol;

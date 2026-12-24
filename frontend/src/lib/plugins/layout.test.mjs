@@ -23,7 +23,7 @@ test("migrated Plugins moves to either rail and survives reload", async () => {
     assert.equal(sideOf(before, "plugins"), "right");
     assert.ok(![...before.left.order, ...before.right.order].includes("aichat"));
     assert.equal(before.right.active, "skills");
-    assert.deepEqual(before.right.order.slice(before.right.topCount), ["history", "acpx"]);
+    assert.deepEqual(before.right.order.slice(before.right.topCount), ["history", "logs"]);
     assert.equal(before.left.open, false);
     assert.equal(before.right.open, false);
     assert.equal(before.left.active, "tasks");

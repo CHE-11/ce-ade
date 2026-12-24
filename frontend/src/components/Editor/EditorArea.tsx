@@ -31,6 +31,7 @@ import { ViewTab } from "./ViewTab";
 import { readState, writeState } from "../../lib/workspace-state";
 import { Breadcrumbs } from "./Breadcrumbs";
 import { BrowserTab } from "./BrowserTab";
+import { useSettings } from "@/lib/stores/settings";
 import { CodeEditor } from "./CodeEditor";
 import { DiffEditorTab } from "./DiffEditorTab";
 import { BinaryNotice, DiskChangedBar, DocumentLoading } from "./DocumentNotices";
@@ -139,6 +140,8 @@ const EditorGroup = memo(function EditorGroup({
   onToggleSideBySide,
 }: GroupProps) {
   const tab = useEditor((state) => (group.active ? state.tabs[group.active] : undefined));
+  const browserZoom = useSettings(state => state.settings?.browserZoom);
+  const devtoolsZoom = useSettings(state => state.settings?.devtoolsZoom);
   useEffect(() => {
     finishInteraction("tab");
   }, [group.active]);
@@ -284,7 +287,8 @@ const EditorGroup = memo(function EditorGroup({
       <EditorTabs group={group} focused={focused} project={project} onReveal={onReveal} />
       <div id={`editor-group-body-${group.id}`} data-editor-body={group.id} className="relative flex min-h-0 flex-1 flex-col">
         {browserTabs.map((item) => (
-          <BrowserTab key={item.key} tab={item} active={tab?.id === item.id} />
+          <BrowserTab key={item.key} tab={item} active={tab?.id === item.id}
+            defaultZoom={browserZoom} defaultDevtoolsZoom={devtoolsZoom} />
         ))}
         {terminalTabs.map((item) => (
           <div id={`terminal-tab-host-${item.key}`} key={item.key} className={tab?.id === item.id ? "flex min-h-0 min-w-0 flex-1 flex-col bg-chrome" : "hidden"}>

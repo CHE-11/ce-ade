@@ -1,0 +1,60 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, it } from "vitest";
+import { initialCatalog, simulate } from "../../src/app/demo/DemoShell";
+import { ChatOptions, availableChoice } from "../../src/components/ChatOptions";
+import { demo } from "../../src/lib/demo";
+
+const catalog = initialCatalog(demo());
+it("keeps the original chat, transcript and worktree across provider changes and later sends", () => {
+  const started = simulate(catalog, {kind:"create",project:"ade",agent:"Codex",text:"Initial",
+    worktree:{repo:"main",branch:"fix"}}, "first", 1);
+  const change = {kind:"switchProvider",id:"first",segment:"first",agent:"Claude",text:"Continue",
+    inference:{model:"Claude-fast",thinking:"high"}} as const;
+  const switched = simulate(started, change, "second", 2);
+  const next = simulate(switched,{kind:"send",id:"first",text:"Next",segment:"second"},"third",3);
+  expect(next.chats).toHaveLength(started.chats.length);
+  expect(next.chats[0]).toMatchObject({id:"first",title:"Initial",worktree:"worktree-fix",agent:"Claude",
+    inference:change.inference,segment:"second"});
+  expect(next.chats[0].messages?.map(m=>m.role)).toEqual(["You","Codex","You","Claude","You","Claude"]);
+  expect(simulate(next,change,"stale",4)).toBe(next);
+  expect(simulate(next,{kind:"worktree",id:"first",project:"ade",segment:"first",worktree:null},"old",5)).toBe(next);
+  expect(simulate(next,{kind:"worktree",id:"first",project:"ade",segment:"second",worktree:null},"current",6)
+    .chats[0].worktree).toBeUndefined();
+  expect(started.chats[0].agent).toBe("Codex");
+});
+const agents = catalog.projects[0].agents;
+const props = {
+  catalog,
+  agents,
+  agent: agents[0],
+  disabled: false,
+  existing: false,
+  choose: () => {},
+  change: () => {},
+};
+
+it("offers only the selected desktop provider's models and shows its inherited thinking level", () => {
+  const value = { model: "Codex-fast", thinking: null };
+  const html = renderToStaticMarkup(<ChatOptions {...props} value={value} />);
+  expect(html).toContain('aria-label="Provider"');
+  expect(html).toContain('aria-label="Model"');
+  expect(html).toContain('aria-label="Thinking"');
+  expect(html).toContain("Codex Fast");
+  expect(html).toContain("Low (default)");
+  expect(html).not.toContain("Claude Pro");
+  expect(availableChoice(catalog, "Codex", value)).toBe(true);
+  expect(availableChoice(catalog, "Claude", value)).toBe(false);
+  expect(availableChoice(catalog, "Codex", { ...value, thinking: "missing" })).toBe(false);
+  expect(availableChoice({ ...catalog, providers: [] }, "Codex", value)).toBe(false);
+});
+
+it("keeps provider selection in New Chat with an older desktop without inventing model choices", () => {
+  const legacy = { ...catalog, providers: undefined, thinkingLevels: undefined };
+  const html = renderToStaticMarkup(<ChatOptions {...props} catalog={legacy} />);
+  expect(html).toContain("Claude");
+  expect(html).not.toContain('aria-label="Model"');
+  expect(html).not.toContain('aria-label="Thinking"');
+  expect(
+    renderToStaticMarkup(<ChatOptions {...props} catalog={legacy} existing choose={undefined} />),
+  ).toBe("");
+});

@@ -1,30 +1,75 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMobileViewport } from "../hooks/useMobileViewport";
-import {
-  ArrowLeft,
-  History,
-  X,
-  ChevronRight,
-  Folder,
-  Plus,
-  Search,
-  Clock,
-  Check,
-  CircleAlert,
-  MessageSquare,
-  Star,
-  Square,
-} from "lucide-react";
+import { ArrowLeft, ChevronRight, Plus, Check, Monitor, Square } from "lucide-react";
+import { Combobox } from "./Combobox";
+import { ChatOptions, availableChoice } from "./ChatOptions";
+import { CatalogList, DesktopField, useListing } from "./CatalogList";
+import { blank, keyOf, projectList, type Desktop } from "../lib/list-filters";
 import type { MobileProps } from "./Hosted";
 import { BottomNavigation, tabs } from "./BottomNavigation";
 import { SettingsView } from "./SettingsView";
 import { ChatComposer, Timeline } from "./ConversationView";
-import { needsAttention, type Catalog, type Chat, type Request } from "../lib/catalog";
+import { needsAttention, type Catalog, type Chat, type Inference, type Request } from "../lib/catalog";
 import type { Feed } from "../lib/hosted";
 
-type Row = Feed["threads"][number];
-type Desktop = Row & { data: Catalog };
-type Entry = { desktop: Desktop; chat: Chat; key: string };
+type Project = Catalog["projects"][number];
+function resolveLocation(selectedProject: Project | undefined, location: string, branch: string) {
+  const repo = selectedProject?.repos?.find(r => location === "new:" + r.id);
+  const checkout = selectedProject?.worktrees?.find(w => w.id === location);
+  const locationError = !location || checkout ? "" : !repo ? "Choose an available worktree"
+    : !/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,99}$/.test(branch) || branch.includes("..") ||
+      branch.includes("//") || branch.endsWith("/") ? "Enter a valid new branch name" : "";
+  return { repo, checkout, locationError };
+}
+
+type Selection = { location: string; branch: string };
+function locationFields(selectedProject: Project | undefined, location: string, branch: string,
+  updateLocation: (change: Partial<Selection>) => void, blocked: boolean, fresh: boolean) {
+  const { repo, checkout, locationError } = resolveLocation(selectedProject, location, branch);
+  return <>
+    <div className="setupField">
+      Worktree
+      <Combobox label="Worktree" disabled={blocked} value={location}
+        onChange={location=>updateLocation({location})} options={[
+          {value:"",label:"Project directory"},
+          ...(location && !checkout && !repo ? [{value:location,label:"Unavailable",disabled:true}] : []),
+          ...(selectedProject?.worktrees ?? []).map(w=>({value:w.id,label:w.name,group:"Existing"})),
+          ...(selectedProject?.repos ?? []).map(r=>({value:"new:"+r.id,group:"Create",
+            label:"New worktree"+(r.name==="."?"":" in "+r.name)})),
+        ]}/>
+    </div>
+    {repo && <>
+      <label>Branch
+        <input disabled={!!blocked} autoCapitalize="none" autoCorrect="off" maxLength={100}
+          placeholder="feature/search" value={branch} onChange={e => updateLocation({ branch: e.target.value })}/>
+      </label>
+      <small>Creates {locationError ? "a worktree" : "worktree-" + branch.replaceAll("/", "-")} from HEAD{fresh ? " when you send" : ""}.</small>
+    </>}
+  </>;
+}
+
+function SwitchWorktree({ project, chat, blocked, submit }: {
+  project: Project; chat: Chat; blocked: boolean; submit: (request: Request) => void;
+}) {
+  const current = chat.worktree ? project.worktrees?.find(w => w.name === chat.worktree)?.id ?? "missing" : "";
+  const [selection, change] = useState<Selection>({ location: current, branch: "" });
+  const { location, branch } = selection;
+  const { repo, checkout, locationError } = resolveLocation(project, location, branch);
+  return <details className="chatSetup switchTree">
+    <summary>Worktree · {chat.worktree || "Project directory"}</summary>
+    {locationFields(project, location, branch, patch => change(old => ({ ...old, ...patch })), blocked, false)}
+    <button className="primary" disabled={blocked || !!locationError || current === location}
+      onClick={event => {
+        event.currentTarget.closest("details")!.open = false;
+        submit({ kind: "worktree", id: chat.id, segment: chat.segment, project: project.id,
+          worktree: repo ? { repo: repo.id, branch } : checkout ? { id: checkout.id } : null });
+      }}>
+      {repo ? "Create and switch" : "Switch worktree"}
+    </button>
+  </details>;
+}
+
+type Row = Feed["threads"][number] & { storageDevice?: string };
 type Target = { desktop: Desktop; project: string; agent: string };
 type Pending = {
   id: string;
@@ -34,25 +79,20 @@ type Pending = {
   action?: string;
   creating?: boolean;
 };
-function keyOf(d: Row, id: string) {
-  return JSON.stringify([d.device, d.thread, id]);
-}
 function legacy(row: Row): Catalog {
-  const ai = row.surface !== "Agent Chat";
   return {
     version: 2,
     seen: 0,
-    ai: false,
     access: { create: false, send: row.remote !== false, decide: false },
     results: {},
-    projects: ai ? [] : [{ id: row.thread, name: "Shared chat", agents: [] }],
+    projects: [{ id: row.thread, name: "Shared chat", agents: [] }],
     chats: [
       {
         id: row.thread,
         agent: row.surface,
         title: row.title,
         messages: row.messages,
-        project: ai ? "" : row.thread,
+        project: row.thread,
         updated: 0,
         actions: [],
         status: "idle",
@@ -60,99 +100,57 @@ function legacy(row: Row): Catalog {
     ],
   };
 }
-export function desktops(feed: Feed) {
+export function desktops(feed: Pick<Feed,"threads">) {
   const latest = new Map<string, Row>();
   for (const row of feed.threads)
     if (row.catalog?.version === 2 && row.catalog.seen >= (latest.get(row.device)?.catalog?.seen ?? 0))
       latest.set(row.device, row);
   return feed.threads
-    .filter((r) => !r.catalog || latest.get(r.device) === r)
-    .map((r) => ({ ...r, data: r.catalog ?? legacy(r) }));
-}
-function ChatRow({ entry, open }: { entry: Entry; open: () => void }) {
-  const { chat, desktop } = entry;
-  const Icon =
-    chat.actions.length || ["failure", "attention"].includes(chat.status)
-      ? CircleAlert
-      : chat.status === "running"
-        ? Clock
-        : chat.status === "done"
-          ? Check
-          : MessageSquare;
-  return (
-    <button className="chatRow" onClick={open}>
-      <Icon size={17} />
-      <span title={chat.title}>
-        {chat.title || "Untitled conversation"}
-        <small>
-          {[
-            desktop.device,
-            desktop.data.projects.find((p) => p.id === chat.project)?.name,
-            chat.agent,
-            chat.actions[0]?.title || chat.status,
-            chat.updated ? new Date(chat.updated).toLocaleDateString() : null,
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </small>
-      </span>
-      <ChevronRight size={15} />
-    </button>
-  );
-}
-export function projectList(
-  devices: Desktop[], device: string, projectFilter: string, listMode: string, pins: string[], query: string,
-) {
-  const needle = query.trim().toLowerCase();
-  const names = [...new Set(devices.map(d => d.device))];
-  const currentDevice = names.includes(device) ? device : "";
-  const projects = devices.flatMap(desktop => desktop.data.projects.map(project => ({ desktop, project })));
-  const available = projects.filter(({desktop}) => !currentDevice || desktop.device === currentDevice);
-  const currentProject = available.some(({desktop, project}) => keyOf(desktop, project.id) === projectFilter)
-    ? projectFilter : "";
-  const visibleProjects = new Set<string>();
-  const candidates = new Set<string>();
-  for (const {desktop, project} of available) {
-    const key = keyOf(desktop, project.id);
-    if (currentProject && key !== currentProject) continue;
-    if (listMode === "Pinned" && !pins.includes(key)) continue;
-    candidates.add(key);
-    if (project.name.toLowerCase().includes(needle)) visibleProjects.add(key);
-  }
-  const entries = devices
-    .flatMap(desktop => desktop.data.chats.map(chat => ({desktop, chat, key: keyOf(desktop, chat.id)})))
-    .sort((a,b) => b.chat.updated - a.chat.updated);
-  const matching = entries.filter(({desktop, chat}) => {
-    const key = keyOf(desktop, chat.project);
-    return candidates.has(key) && (visibleProjects.has(key) || chat.title.toLowerCase().includes(needle));
-  });
-  for (const {desktop, chat} of matching) visibleProjects.add(keyOf(desktop, chat.project));
-  return {entries, projects, names, currentDevice, available, currentProject, visibleProjects, matching, needle};
+    .filter((r) => r.catalog ? latest.get(r.device) === r : r.surface === "Agent Chat")
+    .map((r) => {
+      if (!r.catalog) return { ...r, data: legacy(r) };
+      // Older desktops can include non-project conversations in the same snapshot.
+      const ids = new Set(r.catalog.projects.map((p) => p.id));
+      const chats = r.catalog.chats.filter((chat) => chat.project && ids.has(chat.project));
+      const data = { ...r.catalog, chats };
+      return { ...r, catalog: data, data };
+    });
 }
 function canCreate(d: Desktop) {
   return d.data.access.create && d.data.access.send;
 }
-function accessSummary(d: Desktop) {
-  const a = d.data.access;
-  const actions = [a.send && "Send", canCreate(d) && "New chats", a.decide && "Decisions", a.stop && "Stop"];
-  return actions.filter(Boolean).join(" · ") || "Read only";
-}
-export function CompanionShell({ direct, client, feed, error, disconnect }: MobileProps) {
+export type DesktopPicker = {
+  owner: string;
+  current: string;
+  items: { id: string; name: string; status: string }[];
+  choose: (id: string) => void;
+};
+
+export function CompanionShell({ client, feed, error, disconnect, picker: relay, onAddDesktop }: MobileProps & {
+  picker?: DesktopPicker;
+  onAddDesktop?: () => void;
+}) {
   const [tab, select] = useState(0);
   const viewKey = "companion.views." + feed.me;
   const [views, setViews] = useState<Record<number, string>>(() => {
-    try { return JSON.parse(localStorage.getItem(viewKey) ?? "null") ?? { 2: "new" }; }
-    catch { return { 2: "new" }; }
+    try {
+      const saved = JSON.parse(localStorage.getItem(viewKey) ?? "{}");
+      // Only Projects and Needs Attention can restore a conversation.
+      return { 0: saved[0] ?? "", 1: saved[1] ?? "" };
+    } catch { return { 0: "", 1: "" }; }
   });
   useEffect(() => {
     if (feed.me) try { localStorage.setItem(viewKey, JSON.stringify(views)); } catch { /* Session only. */ }
   }, [feed.me, viewKey, views]);
-  const historyDialog = useRef<HTMLDialogElement>(null);
-  const aiInput = useRef<HTMLTextAreaElement>(null);
-  const [query, search] = useState("");
   const [device, filterDevice] = useState("");
-  const [projectFilter, filterProject] = useState("");
-  const [listMode, switchList] = useState("All");
+  const projectView = useListing(feed.me,false);
+  const attentionView = useListing(feed.me,true);
+  const returnFocus = useRef<Record<number,HTMLElement>>({});
+  const [now,tick] = useState(()=>Date.now());
+  useEffect(()=>{
+    const timer=setInterval(()=>tick(Date.now()),60000);
+    return ()=>clearInterval(timer);
+  },[]);
   const pinKey = "companion.pins." + feed.me;
   const [pins, setPins] = useState<string[]>(() => {
     try {
@@ -166,44 +164,69 @@ export function CompanionShell({ direct, client, feed, error, disconnect }: Mobi
     setPins(next);
     try { localStorage.setItem(pinKey, JSON.stringify(next)); } catch { /* Session only. */ }
   }
-  const searchField = useRef<HTMLInputElement>(null);
   const { shell, installed, active } = useMobileViewport();
-  const [expanded, toggle] = useState<Record<string, boolean>>({});
   const [historyError, warn] = useState("");
   const [drafts, write] = useState<Record<string, string>>({});
+  const [selections, setSelections] = useState<Record<string, {
+    provider: string; inference?: Inference; segment?: string;
+  }>>({});
+  function resetSelection(key: string) {
+    setSelections(old => {
+      const next = {...old};
+      delete next[key];
+      return next;
+    });
+  }
   const [pending, track] = useState<Record<string, Pending>>({});
-  const [choices, configure] = useState<Record<number, { picker: string; agent: string; serial: string }>>(
+  const [choices, configure] = useState<Record<number, { picker: string; agent: string; serial: string; location?: string; branch?: string }>>(
     {},
   );
   const { picker, agent, serial } = choices[tab] ?? {};
+  const { location = "", branch = "" } = choices[tab] ?? {};
+  function updateLocation(change: { location?: string; branch?: string }) {
+    configure(old => ({ ...old, [tab]: { ...old[tab], ...change } }));
+  }
   function pick(value: string) {
-    configure((old) => ({ ...old, [tab]: { ...old[tab], picker: value, agent: "" } }));
+    configure((old) => ({ ...old, [tab]: { ...old[tab], picker: value, agent: "", location: "", branch: "" } }));
   }
   function choose(value: string) {
-    configure((old) => ({ ...old, [tab]: { ...old[tab], agent: value } }));
+    configure((old) => ({ ...old, [tab]: { ...old[tab], agent: value, ...(value.startsWith("freehand-wsl-") ? {location:"", branch:""} : {}) } }));
   }
   const locks = useRef(new Set<string>());
-  const devices = desktops(feed);
-  const { entries, projects, names, currentDevice, available, currentProject, visibleProjects, matching, needle } =
-    projectList(devices, device, projectFilter, listMode, pins, query);
+  // Relay storage is already scoped by owner. Keep existing pins and views
+  // stable when the desktop's display name changes.
+  const hosted = !!relay;
+  const all = useMemo(()=>desktops({threads:feed.threads}).map(d =>
+    hosted ? { ...d, storageDevice: "Desktop" } : d),[feed.threads,hosted]);
+  const hosts = [...new Set([...feed.peers.map(p => p.device), ...all.map(d => d.device)])];
+  const items = relay?.items ?? hosts.map(id => ({ id, name: id, status: feed.online ? "Connected" : "Offline" }));
+  const multiple = !relay && !device && hosts.length>1;
+  const chosen = relay?.current ?? (device || (hosts.length===1 ? hosts[0] : ""));
+  const desktopItems = !relay && (hosts.length>1 || device && !hosts.includes(device))
+    ? [{id:"",name:"All desktops",status:feed.online ? hosts.length+" connected" : "Offline"},...items] : items;
+  const access = multiple || !feed.online ? undefined : all.find(d=>relay || d.device===chosen)?.catalog?.access;
+  const projectModel = useMemo(()=>
+    projectList(all,device,projectView.filters,pins,projectView.view.sort,false,now),
+    [all,device,projectView.filters,pins,projectView.view.sort,now]);
+  const attentionModel = useMemo(()=>
+    projectList(all,device,attentionView.filters,pins,attentionView.view.sort,true,now),
+    [all,device,attentionView.filters,pins,attentionView.view.sort,now]);
+  const { entries, projects, visibleProjects } = projectModel;
   const attention = entries.filter((e) => e.chat.project && needsAttention(e.chat));
   const urgent = attention.filter((e) => e.chat.actions.length);
-  const targets: Target[] =
-    tab === 2
-      ? devices.filter((d) => d.data.ai && canCreate(d)).map((desktop) => ({ desktop, project: "", agent: "AI Chat" }))
-      : projects.filter(({desktop, project}) => canCreate(desktop) && project.agents.length)
+  const targets: Target[] = projects.filter(({desktop, project}) => canCreate(desktop) && project.agents.length)
           .map(({ desktop, project }) => ({ desktop, project: project.id, agent: project.agents[0] }));
-  // Bind an empty AI draft to its original desktop even if the next update reorders devices.
-  if (tab === 2 && targets.length && !targets.some(t => keyOf(t.desktop, "") === picker))
-    pick(keyOf(targets[0].desktop, ""));
   const target = targets.find((t) => keyOf(t.desktop, t.project) === picker);
-  const aiHistory = entries.filter((e) => !e.chat.project);
-  const options = projects.find((p) => p.desktop === target?.desktop && p.project.id === target.project)
-    ?.project.agents;
+  const selectedProject = projects.find((p) => p.desktop === target?.desktop && p.project.id === target.project)
+    ?.project;
+  const options = selectedProject?.agents;
+  const { repo, checkout, locationError } = resolveLocation(selectedProject, location, branch);
   const activeAgent =
-    tab === 2 ? "AI Chat" : agent && !options?.includes(agent) ? "" : agent || target?.agent || "";
+    agent && !options?.includes(agent) ? "" : agent || target?.agent || "";
   function go(n: number, key = "") {
+    if (key && document.activeElement instanceof HTMLElement) returnFocus.current[n]=document.activeElement;
     setViews((old) => ({ ...old, [n]: key }));
+    if (!key) requestAnimationFrame(()=>returnFocus.current[n]?.focus({preventScroll:true}));
   }
   function create(project = "") {
     const first = targets.find(t => visibleProjects.has(keyOf(t.desktop, t.project)));
@@ -223,7 +246,7 @@ export function CompanionShell({ direct, client, feed, error, disconnect }: Mobi
       request,
       creating: request.kind === "create",
       action: request.kind === "decide" ? request.action : undefined,
-      draft: request.kind === "send" || request.kind === "create" ? request.text : undefined,
+      draft: request.kind === "send" || request.kind === "switchProvider" || request.kind === "create" ? request.text : undefined,
     };
     track((old) => ({ ...old, [key]: next }));
     try {
@@ -237,7 +260,7 @@ export function CompanionShell({ direct, client, feed, error, disconnect }: Mobi
       locks.current.delete(key);
     }
   }
-  // Advance only the draft that produced this receipt. Opening History must never redirect a later selection.
+  // Advance only the draft that produced this receipt. Changing tabs must never redirect a later selection.
   if (views[tab] === "new" && target) {
     const draftKey = keyOf(target.desktop, ["new", serial, target.project, activeAgent].join("/"));
     const receipt = pending[draftKey];
@@ -245,11 +268,6 @@ export function CompanionShell({ direct, client, feed, error, disconnect }: Mobi
     const opened = result && entries.find((e) => e.desktop === target.desktop && e.chat.id === result);
     if (opened) {
       go(tab, opened.key);
-      if (tab === 2)
-        configure((old) => ({
-          ...old,
-          2: { picker: keyOf(target.desktop, ""), agent: "AI Chat", serial: receipt.id },
-        }));
     }
   }
   const selected = entries.find((e) => e.key === views[tab]);
@@ -279,9 +297,6 @@ export function CompanionShell({ direct, client, feed, error, disconnect }: Mobi
       clearInterval(timer);
     };
   }, [client, readDevice, thread, id, modern]);
-  function row(e: Entry, n: number) {
-    return <ChatRow key={e.key} entry={e} open={() => go(n, e.key)} />;
-  }
   function conversation(n: number) {
     const fresh = views[n] === "new";
     const entry = entries.find((e) => e.key === views[n]);
@@ -296,6 +311,7 @@ export function CompanionShell({ direct, client, feed, error, disconnect }: Mobi
         ? entries.find((e) => e.desktop === d && e.chat.id === result)
         : undefined;
     const chat = entry?.chat ?? created?.chat;
+    const owner = d?.data.projects.find(project => project.id === chat?.project);
     const status = feed.commands.find((c) => c.id === p?.id)?.status;
     const waiting =
       p && !p.error && !result && !["submitted", "rejected", "uncertain"].includes(status ?? "");
@@ -311,44 +327,53 @@ export function CompanionShell({ direct, client, feed, error, disconnect }: Mobi
       !result?.startsWith("error:") &&
       (status === "submitted" || !!created);
     const offline = !feed.online || !d;
+    const selection = selections[key];
+    const providerId = selection?.provider ?? chat?.agent ?? activeAgent;
+    const inference = selection?.inference;
+    const switching = !!chat && providerId !== chat.agent;
+    const canSwitch = !!(chat?.segment && d && canCreate(d) && !chat.actions.length && d.data.providers);
+    // Once the desktop echoes an accepted change, follow its settings again.
+    if (selection && chat && p && (p.request.kind === "send" || p.request.kind === "switchProvider") &&
+        p.request.inference === inference && providerId === chat.agent &&
+        (selection.segment !== chat.segment || (inference && chat.inference?.model === inference.model &&
+          chat.inference.thinking === inference.thinking))) resetSelection(key);
+    const unavailable = selection && d && (selection.segment !== chat?.segment ||
+      (switching && (!canSwitch || !owner?.agents.includes(providerId))) ||
+      (inference && !availableChoice(d.data, providerId, inference)));
     const disabled = blocked
       ? "Waiting for delivery"
+      : unavailable
+        ? "This choice is no longer available. Choose a model or reset to desktop settings."
       : !d?.data.access.send
         ? "Sending is disabled on desktop"
         : fresh && !d.data.access.create
           ? "Creation is disabled on desktop"
           : fresh && !activeAgent
             ? "No available agent"
+            : fresh && locationError ? locationError
             : chat?.status === "running"
               ? "Waiting for the current response"
               : "";
     const request = (text: string): Request =>
       dest
-        ? { kind: "create", project: dest.project, agent: activeAgent, text }
-        : { kind: "send", id: chat!.id, text };
+        ? { kind: "create", project: dest.project, agent: activeAgent, text, ...(inference && {inference}),
+            ...(repo ? { worktree: { repo: repo.id, branch } } : checkout ? { worktree: { id: checkout.id } } : {}) }
+        : switching
+          ? { kind:"switchProvider", id:chat!.id, segment:chat!.segment!, agent:providerId, text, inference }
+          : { kind: "send", id: chat!.id, segment:chat!.segment, text, ...(inference && {inference}) };
     return (
       <div className="conversation" hidden={!views[n]}>
         <header>
-          {n === 2 ? (
-            <button
-              id="ai-history-open"
-              aria-haspopup="dialog"
-              aria-label="History"
-              onClick={() => historyDialog.current?.showModal()}
-            >
-              <History size={20} />
-            </button>
-          ) : (
             <button aria-label="Back" onClick={() => go(n)}>
               <ArrowLeft size={20} />
             </button>
-          )}
           <div className="identity">
-            {n === 2 ? <h1>{chat?.title || "AI Chat"}</h1> : <strong>{chat?.title || "New chat"}</strong>}
+            <strong>{chat?.title || "New chat"}</strong>
             <small>
               {[
                 d?.device,
                 d?.data.projects.find((p) => p.id === chat?.project)?.name,
+                chat?.worktree,
                 chat?.agent || activeAgent,
               ]
                 .filter(Boolean)
@@ -368,63 +393,35 @@ export function CompanionShell({ direct, client, feed, error, disconnect }: Mobi
               <Square size={15} fill="currentColor" /> Stop
             </button>
           )}
-          {n === 2 && targets.length > 0 && (
-            <button
-              id="ai-new"
-              aria-label="New chat"
-              onClick={() => {
-                go(2, "new");
-                requestAnimationFrame(() => aiInput.current?.focus());
-              }}
-            >
-              <Plus size={20} />
-            </button>
-          )}
         </header>
         {!d ? (
           <p>
             {fresh
-              ? "Open History to read shared chats. To start one, enable AI Chat and new chats on the desktop."
+              ? "Choose a shared project with new chats enabled on the desktop."
               : "Conversation unavailable."}
           </p>
         ) : (
           <>
             {historyError && modern && <p role="alert">{historyError}</p>}
             {offline && <p>Desktop offline. Reconnect to send.</p>}
-            {fresh && !created && (n !== 2 || targets.length > 1) && (
-              <>
-                <label>
-                  {n === 2 ? "Desktop" : "Project"}
-                  <select
-                    disabled={!!blocked}
-                    value={keyOf(d, dest!.project)}
-                    onChange={(e) => {
-                      pick(e.target.value);
-                    }}
-                  >
-                    {targets.map((t) => (
-                      <option key={keyOf(t.desktop, t.project)} value={keyOf(t.desktop, t.project)}>
-                        {t.desktop.device} {t.desktop.data.projects.find((p) => p.id === t.project)?.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {options && (
-                  <label>
-                    Agent
-                    <select
-                      disabled={!!blocked}
-                      value={activeAgent ?? ""}
-                      onChange={(e) => choose(e.target.value)}
-                    >
-                      {options.map((a) => (
-                        <option key={a}>{a}</option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-              </>
+            {fresh && !created && (
+              <div className="chatSetup">
+                <div className="setupField">
+                  Project
+                  <Combobox label="Project" value={keyOf(d,dest!.project)} disabled={!!blocked} details
+                    options={targets.map(t=>({value:keyOf(t.desktop,t.project),detail:t.desktop.device,
+                      label:t.desktop.data.projects.find(p=>p.id===t.project)?.name ?? "Shared project"}))}
+                    onChange={pick}/>
+                </div>
+                {!activeAgent.startsWith("freehand-wsl-") && locationFields(selectedProject, location, branch, updateLocation, !!blocked, true)}
+              </div>
             )}
+            {entry && chat && owner?.worktrees && canCreate(d) && !chat.agent.startsWith("freehand-wsl-") &&
+              (!!owner.worktrees.length || !!owner.repos?.length || !!chat.worktree) && (
+                <SwitchWorktree key={JSON.stringify([entry.key, chat.segment, chat.worktree])} project={owner} chat={chat}
+                  blocked={!!blocked || offline || chat.status === "running" || !!chat.actions.length}
+                  submit={request => void submit(key, d, request)} />
+              )}
             {entry && chat ? (
               <Timeline
                 key={entry.key}
@@ -445,31 +442,8 @@ export function CompanionShell({ direct, client, feed, error, disconnect }: Mobi
                   <button className="primary" onClick={() => go(n, created.key)}>
                     Open {created.chat.title}
                   </button>
-                ) : n === 2 ? (
-                  <div className="starters">
-                    <h2>What can I help with?</h2>
-                    {[
-                      ["Explain a concept", "Explain this concept with a simple example: "],
-                      ["Plan a project", "Help me break this project into milestones: "],
-                      ["Review an idea", "Review this idea and suggest improvements: "],
-                    ].map(([label, prompt]) => (
-                      <button
-                        key={label}
-                        disabled={!!blocked}
-                        onClick={() => {
-                          write((old) => ({ ...old, [key]: prompt + (submitted ? "" : draft) }));
-                          aiInput.current?.focus();
-                          requestAnimationFrame(() =>
-                            aiInput.current?.setSelectionRange(prompt.length, prompt.length),
-                          );
-                        }}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
                 ) : (
-                  <p>Start a conversation on {d.device}.</p>
+                  <p>{checkout ? "Working in " + checkout.name : "Start a conversation on " + d.device + "."}</p>
                 )}
               </div>
             )}
@@ -489,9 +463,28 @@ export function CompanionShell({ direct, client, feed, error, disconnect }: Mobi
 
               </small>
             )}
+            {switching && !unavailable && <small role="status" className="switchNotice">
+              Sending switches to {d.data.providers?.find(p=>p.id===providerId)?.label ?? providerId} and shares recent chat text.
+              <button onClick={()=>resetSelection(key)} disabled={!!blocked}>Cancel</button>
+            </small>}
+            {!created && d.data.access.send && (
+              <ChatOptions catalog={d.data} agent={providerId} agents={(owner ?? selectedProject)?.agents ?? []}
+                value={inference ?? (switching ? undefined : chat?.inference)} existing={!!entry}
+                disabled={!!blocked || offline || chat?.status === "running"}
+                choose={fresh ? id => {
+                  if (!dest) return;
+                  const nextKey = keyOf(d, ["new", serial, dest.project, id].join("/"));
+                  write(old=>({...old,[nextKey]:draft}));
+                  choose(id);
+                } : canSwitch ? id => {
+                  if (id === chat?.agent) resetSelection(key);
+                  else setSelections(old=>({...old,[key]:{provider:id,segment:chat?.segment}}));
+                } : undefined}
+                change={choice=>setSelections(old=>({...old,[key]:{provider:providerId,inference:choice,segment:chat?.segment}}))}/>
+            )}
+            {unavailable && <button onClick={()=>resetSelection(key)}>Reset to desktop settings</button>}
             {!created && (
               <ChatComposer
-                inputRef={n === 2 ? aiInput : undefined}
                 draft={submitted ? "" : draft}
                 write={(v) => {
                   if (submitted) track((old) => ({ ...old, [key]: { ...old[key], draft: undefined } }));
@@ -506,150 +499,69 @@ export function CompanionShell({ direct, client, feed, error, disconnect }: Mobi
       </div>
     );
   }
+  function openDesktop(id: string) {
+    if (relay) {
+      select(0);
+      relay.choose(id);
+      return;
+    }
+    filterDevice(id);
+    projectView.set(blank);
+    attentionView.set(blank);
+    setViews({});
+    if (tab===3) select(0);
+  }
+  if (relay && relay.owner !== relay.current) return null;
   return (
     <div id="companion-shell" className="shell" ref={shell} data-installed={installed} data-mobile={active}>
       {error && <aside role="alert">{error} {feed.me.length===64 && <button onClick={disconnect}>My computers</button>}</aside>}
-      {tab!==3 && !error && <aside role="status">{!feed.online?direct ? "Desktop offline. Reconnecting…" : "Relay disconnected. Reconnecting…":
-        !feed.peers.length?"Desktop offline. Open ce-ade and enable Companion.":
-        "Connected · "+feed.peers.map(p=>p.device).join(", ")}</aside>}
-      {tabs.map((label, n) => (
+      {tabs.map(({ label, id: n }) => (
         <section key={label} hidden={tab !== n}>
           <div id={`companion-list-${n}`} className="list" hidden={!!views[n]}>
-            {n !== 3 && (
+            {n != 2 && (
               <header>
-                <h1>{label}</h1>
+                <h1>{label}{n===1 && <small className="queueCount">{attention.length}</small>}</h1>
+                {n === 3 && <button id="add-desktop" onClick={onAddDesktop ?? (() => window.open("/", "_blank", "noopener"))}>
+                  <Plus size={18}/> Add desktop
+                </button>}
                 {n === 0 && targets.some(t => visibleProjects.has(keyOf(t.desktop, t.project))) && (
-                  <button aria-label="New chat" onClick={() => create()}>
+                  <button className="startChat" aria-label="New chat" onClick={() => create()}>
                     <Plus size={18} /> New chat
                   </button>
                 )}
               </header>
             )}
-            {n === 0 && (
-              <>
-                <div className="search">
-                  <Search size={17} />
-                  <input
-                    id="project-search"
-                    ref={searchField}
-                    type="search"
-                    placeholder="Search projects and chats"
-                    aria-label="Search projects and chats"
-                    value={query}
-                    onChange={(e) => search(e.target.value)}
-                  />
-                  {query && (
-                    <button
-                      id="clear-project-search"
-                      aria-label="Clear search"
-                      onClick={() => {
-                        search("");
-                        searchField.current?.focus({ preventScroll: true });
-                      }}
-                    >
-                      <X size={16} />
-                    </button>
-                  )}
-                </div>
-                <div className="projectFilters">
-                  {names.length > 1 && <select aria-label="Filter by desktop" value={currentDevice}
-                    onChange={e => { filterDevice(e.target.value); filterProject(""); }}>
-                    <option value="">All desktops</option>
-                    {names.map(name => <option key={name}>{name}</option>)}
-                  </select>}
-                  <select aria-label="Filter by project" value={currentProject} onChange={e => filterProject(e.target.value)}>
-                    <option value="">All projects</option>
-                    {available.map(({desktop, project}) => (
-                      <option key={keyOf(desktop, project.id)} value={keyOf(desktop, project.id)}>
-                        {project.name}{!currentDevice && names.length > 1 ? " · " + desktop.device : ""}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="projectViews" role="group" aria-label="Project view">
-                  {["All", "Pinned", "Recent"].map(mode => (
-                    <button key={mode} aria-pressed={mode === listMode} onClick={() => switchList(mode)}>{mode}</button>
-                  ))}
-                </div>
-                {!projects.length ? <p>Share projects from the desktop Companion panel to see them here.</p>
-                  : !visibleProjects.size ? <p>{listMode === "Pinned" && !needle ? "Star a project in All to pin it here." : "No matching projects or chats."}</p>
-                  : listMode === "Recent" && !matching.length && <p>No recent chats.</p>}
-                {listMode === "Recent" ? matching.slice(0, 30).map(e => row(e, n)) : devices.map((d) => (
-                  (!currentDevice || currentDevice === d.device) &&
-                  (d.data.projects.some(p => visibleProjects.has(keyOf(d, p.id))) || (!d.data.projects.length && d.data.ai)) &&
-                  <div key={keyOf(d, "")}>
-                    <h2>{d.device}</h2>
-                    <small>{accessSummary(d)}{d.data.ai && " · AI Chat"}</small>
-                    {d.data.projects.map((project) => {
-                      const projectKey = keyOf(d, project.id);
-                      if (!visibleProjects.has(projectKey)) return null;
-                      const pinned = pins.includes(projectKey);
-                      const chats = matching.filter(e => e.desktop === d && e.chat.project === project.id);
-                      return (
-                        <div className="project" key={project.id}>
-                          <details
-                            open={!!needle || !!currentProject || (expanded[projectKey] ?? visibleProjects.size < 5)}
-                            onToggle={(event) => {
-                              if (needle || currentProject) return;
-                              const open = event.currentTarget.open;
-                              toggle((previous) => ({ ...previous, [keyOf(d, project.id)]: open }));
-                            }}
-                          >
-                            <summary>
-                              <Folder size={17} />
-                              {project.name}
-                              <small>{chats.length}</small>
-                            </summary>
-                            {chats.map((e) => row(e, n))}
-                            {!chats.length && <p>No chats yet</p>}
-                          </details>
-                          <div className="projectActions">
-                            <button aria-label={(pinned ? "Unpin " : "Pin ") + project.name} aria-pressed={pinned}
-                              onClick={() => togglePin(projectKey)}>
-                              <Star size={17} fill={pinned ? "currentColor" : "none"} />
-                            </button>
-                          {canCreate(d) && project.agents.length > 0 && (
-                            <button
-                              aria-label={"New chat in " + project.name}
-                              onClick={() => create(keyOf(d, project.id))}
-                            >
-                              <Plus size={18} />
-                            </button>
-                          )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ))}
-              </>
-            )}
-            {n === 1 && (
-              <>
-                {urgent.length > 0 && (
-                  <>
-                    <h2>Waiting for you</h2>
-                    {urgent.map((e) => row(e, n))}
-                  </>
-                )}
-                {attention.length > urgent.length && (
-                  <>
-                    <h2>Activity</h2>
-                    {attention.filter((e) => !e.chat.actions.length).map((e) => row(e, n))}
-                  </>
-                )}
-                {!attention.length && (
-                  <div className="empty">
-                    <Check />
-                    <p>Nothing needs your attention</p>
-                  </div>
-                )}
-              </>
-            )}
-            {n === 3 && (
+            {n === 3 && <>
+              {!relay && (items.length > 1 || device) && (
+                <button className="chatRow" aria-pressed={!device} onClick={() => openDesktop("")}>
+                  <Monitor size={18}/><span>All desktops</span>{!device && <Check size={18}/>}
+                </button>
+              )}
+              {items.map(item => {
+                const active = item.id === (relay?.current ?? (device || (items.length === 1 ? items[0].id : "")));
+                return <button key={item.id} className="chatRow" aria-pressed={active}
+                  title={item.name} onClick={() => openDesktop(item.id)}>
+                  <Monitor size={18}/><span>{item.name}<small>{item.status}</small></span>
+                  {active ? <Check size={18}/> : <ChevronRight size={16}/>}
+                </button>;
+              })}
+              {!items.length && <p>Open ce-ade on a desktop and enable Companion.</p>}
+            </>}
+            {(n === 0 || n === 1) && <CatalogList
+              listing={n === 0 ? projectView : attentionView} model={n === 0 ? projectModel : attentionModel}
+              now={now} pins={pins} pin={togglePin} create={create} open={key=>go(n,key)}
+              empty={!feed.online ? "Offline · Waiting for a connection" :
+                !items.length ? "Connect a desktop to get started." :
+                device && !hosts.includes(device) ? "Desktop disconnected. Choose another desktop." :
+                !all.length ? "Waiting for shared projects…" :
+                !projects.length ? "Share projects from the desktop Companion panel to see them here." :
+                n === 1 && !attention.length ? "Nothing needs your attention" : ""}
+              desktop={<DesktopField items={desktopItems} value={chosen} choose={openDesktop}
+                access={access} multiple={multiple}/>}
+            />}
+            {n === 2 && (
               <SettingsView
-                devices={[...new Set(devices.map((d) => d.device))]}
-                direct={direct}
+                devices={hosts}
                 disconnect={disconnect}
                 error={error}
                 me={feed.me}
@@ -659,51 +571,12 @@ export function CompanionShell({ direct, client, feed, error, disconnect }: Mobi
           {views[n] && conversation(n)}
         </section>
       ))}
-      <dialog
-        className="ai-history"
-        id="ai-history"
-        aria-labelledby="ai-history-title"
-        ref={historyDialog}
-        onClick={(e) => {
-          if (e.target === e.currentTarget) e.currentTarget.close();
-        }}
-      >
-        <div>
-          <header>
-            <h2 id="ai-history-title">History</h2>
-            <button aria-label="Close history" onClick={() => historyDialog.current?.close()}>
-              <X size={18} />
-            </button>
-          </header>
-          {!aiHistory.length && <p>No AI conversations yet.</p>}
-          {aiHistory.map((e) => (
-            <button
-              className="chatRow"
-              key={e.key}
-              aria-current={views[2] === e.key ? "true" : undefined}
-              onClick={() => {
-                historyDialog.current?.close();
-                go(2, e.key);
-              }}
-            >
-              <span>
-                {e.chat.title}
-                <small>
-                  {e.desktop.device} ·{" "}
-                  {e.chat.updated ? new Date(e.chat.updated).toLocaleString() : e.chat.status}
-                </small>
-              </span>
-            </button>
-          ))}
-        </div>
-      </dialog>
       <BottomNavigation
         tab={tab}
         count={urgent.length}
         onTab={(n) => {
           if (n === tab) {
-            if (n === 2) historyDialog.current?.showModal();
-            else if (views[n]) go(n);
+            if (views[n]) go(n);
             else document.getElementById(`companion-list-${n}`)?.scrollTo({ top: 0 });
           }
           select(n);

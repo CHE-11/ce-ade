@@ -1,0 +1,185 @@
+"use client";
+
+import { useRef, useState } from "react";
+import dynamic from "next/dynamic";
+import { useRouter } from "next/navigation";
+import type { Snapshot } from "../../lib/api";
+import type { Catalog, Chat, Request } from "../../lib/catalog";
+import type { Feed, MobileClient } from "../../lib/hosted";
+
+// The connected shell reads device preferences and viewport state on mount.
+const CompanionShell = dynamic(
+  () => import("../../components/CompanionShell").then(module => module.CompanionShell),
+  { ssr: false },
+);
+
+export function initialCatalog(snapshot: Snapshot): Catalog {
+  return {
+    version: 2,
+    seen: 1,
+    access: { create: true, send: true, decide: true, stop: true },
+    // Fixture choices stay local to the demo. Connected clients use the desktop catalog.
+    providers: snapshot.agents.map(({id}) => ({
+      id, label:id, defaultModel:id+"-standard", defaultThinking:"medium",
+      models:["Standard","Fast","Pro"].map(label => ({
+        id:id+"-"+label.toLowerCase(), label:id+" "+label,
+        defaultThinking:label==="Fast" ? "low" : "medium",
+      })),
+    })),
+    thinkingLevels:["Low","Medium","High"].map(label=>({id:label.toLowerCase(),label})),
+    results: {},
+    projects: snapshot.projects.map(project => ({
+      ...project, agents: snapshot.agents.map(agent => agent.id),
+    })),
+    chats: snapshot.chats.map(chat => ({
+      id: chat.id, segment: chat.id, project: chat.project, agent: chat.agent, title: chat.title,
+      updated: chat.updated, messages: chat.messages,
+      status: chat.requests.length ? "attention" : chat.status.toLowerCase(),
+      stopTurn: chat.status === "Running" ? chat.turn : undefined,
+      actions: chat.requests.map(request => ({
+        id: request.id, title: request.command, body: request.reason,
+        kind: request.questions ? "question" : "approval",
+        questions: request.questions?.map(q => ({
+          id: q.id, question: q.title, multiSelect: q.multiple,
+          options: q.options.map(label => ({ label, recommended: false })),
+        })),
+      })),
+    })),
+  };
+}
+
+export function simulate(previous: Catalog, request: Request, id: string, updated: number) {
+  if (request.kind === "read") return previous;
+  const catalog = structuredClone(previous);
+  let chat: Chat | undefined;
+  if (request.kind === "create") {
+    chat = { id, project: request.project, agent: request.agent, title: request.text.slice(0, 64),
+      status: "idle", updated, actions: [], messages: [] };
+    catalog.chats.unshift(chat);
+    catalog.results[id] = id;
+  } else {
+    chat = catalog.chats.find(c => c.id === request.id);
+  }
+  if (!chat) return previous;
+  if ((request.kind === "send" || request.kind === "worktree") &&
+      (request.segment ?? request.id) !== (chat.segment ?? chat.id)) return previous;
+  if (request.kind === "worktree" || request.kind === "create") {
+    const project = catalog.projects.find(p=>p.id===chat.project);
+    const choice = request.worktree;
+    if (choice && "branch" in choice && project) {
+      const name = "worktree-"+choice.branch.replaceAll("/","-");
+      (project.worktrees ??= []).push({id,name});
+      chat.worktree=name;
+    } else {
+      chat.worktree=choice && "id" in choice ? project?.worktrees?.find(w=>w.id===choice.id)?.name : undefined;
+    }
+    if (request.kind === "worktree") return catalog;
+  }
+  chat.updated = updated;
+  const messages = chat.messages ??= [];
+  if (request.kind === "send" || request.kind === "create" || request.kind === "switchProvider") {
+    if (request.kind === "switchProvider") {
+      if (request.segment !== chat.segment || !catalog.access.create || chat.actions.length ||
+          chat.status === "running" || !catalog.projects.find(p=>p.id===chat.project)?.agents.includes(request.agent)) return previous;
+      chat.agent = request.agent;
+      chat.segment = id;
+      delete chat.inference;
+    }
+    chat.segment ??= chat.id;
+    if (request.inference) chat.inference = {...request.inference};
+    messages.push({ role: "You", text: request.text },
+      { role: chat.agent, text: "Demo reply · Your message stayed on this page." });
+  } else if (request.kind === "decide") {
+    chat.actions = chat.actions.filter(a => a.id !== request.action);
+    messages.push({ role: chat.agent, text: "Demo decision recorded. No command was run." });
+  } else if (request.kind === "stop") {
+    delete chat.stopTurn;
+    messages.push({ role: chat.agent, text: "Stopped the demo response." });
+  }
+  chat.status = chat.actions.length ? "attention" : "done";
+  return catalog;
+}
+
+export function DemoShell({ snapshot }: { snapshot: Snapshot }) {
+  const router = useRouter();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [name, setName] = useState("");
+  const desktop = "Demo · " + name.trim();
+  const [catalogs, setCatalogs] = useState<Record<string, Catalog>>(() => {
+    const laptop = initialCatalog(snapshot);
+    laptop.access = {create:false,send:false,decide:false};
+    delete laptop.providers;
+    delete laptop.thinkingLevels;
+    laptop.projects = [{ id: "docs", name: "Documentation", agents: ["Codex"] }];
+    laptop.chats = [{
+      id: "1", project: "docs", title: "Update the setup guide", agent: "Codex",
+      updated: snapshot.chats[0].updated, status: "done", actions: [],
+      messages: [{ role: "Codex", text: "The guide now covers pairing a second desktop." }],
+    }];
+    const studio = initialCatalog(snapshot);
+    studio.projects[0].repos = [{id:"main",name:"."}];
+    studio.projects[0].worktrees = [{id:"navigation",name:"feature/keyboard-navigation-and-screen-reader-support"}];
+    studio.chats[0].worktree = studio.projects[0].worktrees[0].name;
+    studio.projects.push({id:"docs",name:"Documentation",agents:["Codex"]},
+      {id:"platform",name:"Platform engineering and infrastructure automation",agents:["Claude"]});
+    studio.chats.push({
+      id:"plan",project:"mobile",title:"Review the offline sync plan",agent:"Claude",
+      updated:snapshot.chats[0].updated,status:"attention",messages:[],
+      actions:[{kind:"plan",id:"review",title:"Review plan",body:"Cache drafts locally and resume after reconnecting.",build:true}],
+    });
+    for(let i=0;i<36;i++){
+      const status=["failure","done","idle","cancelled","done","done"][i%6];
+      studio.chats.push({id:"history-"+i,project:i%2?"platform":"ade",
+        agent:i%2?"Claude":"Codex",status,actions:[],updated:snapshot.chats[0].updated-(i+1)**2*2400000,
+        title:["Check the Windows build","Document deployment","Review keyboard bindings","Inspect release configuration",
+          "Improve accessibility for long project names in the conversation sidebar","Update dependencies"][i%6]+" · "+(Math.floor(i/6)+1),
+        error:status==="failure"?"Build exited with an error":undefined,messages:[]});
+    }
+    for (const chat of studio.chats) chat.segment = chat.id;
+    return { ["Demo · " + snapshot.name]: studio, "Demo · Laptop": laptop };
+  });
+  const duplicate = Object.hasOwn(catalogs, desktop);
+  const [commands, setCommands] = useState<Feed["commands"]>([]);
+  const [client] = useState<MobileClient>(() => ({
+    async prepare({ device, thread }, request) {
+      const id = crypto.randomUUID();
+      return Object.assign(async () => {
+        if (typeof request === "string" || request.kind === "read") return;
+        const updated = Date.now();
+        setCatalogs(old => ({ ...old, [device]: simulate(old[device], request, id, updated) }));
+        setCommands(old => [{ device, thread, id, status: "submitted" }, ...old.slice(0, 127)]);
+      }, { id });
+    },
+  }));
+  const feed: Feed = {
+    kind: "mobile", me: "demo", online: true, commands,
+    peers: Object.keys(catalogs).map(device => ({ device, session: device })),
+    threads: Object.entries(catalogs).map(([device, catalog]) => ({
+      device, thread: snapshot.desktop, surface: "Agent Chat", title: device, messages: [], catalog,
+    })),
+  };
+  return (
+    <div className="companion">
+      <CompanionShell feed={feed} client={client} error="" disconnect={async () => router.replace("/")}
+        onAddDesktop={() => { setName(""); dialog.current?.showModal(); }} />
+      <dialog ref={dialog} aria-labelledby="add-demo-title" className="m-auto rounded-xl bg-[var(--bg)] text-[var(--ink)] backdrop:bg-black/40">
+        <form className="grid gap-4 p-5" onSubmit={event => {
+          event.preventDefault();
+          if (!name.trim() || duplicate) return;
+          setCatalogs(old => ({ ...old, [desktop]: initialCatalog(snapshot) }));
+          dialog.current?.close();
+        }}>
+          <h2 id="add-demo-title">Add demo desktop</h2>
+          <label className="grid gap-2">Desktop name
+            <input autoFocus maxLength={40} value={name} onChange={event => setName(event.target.value)} />
+          </label>
+          {duplicate && <p role="alert">Choose a different desktop name.</p>}
+          <div className="flex justify-end gap-3">
+            <button type="button" onClick={() => dialog.current?.close()}>Cancel</button>
+            <button className="primary" disabled={!name.trim() || duplicate}>Add desktop</button>
+          </div>
+        </form>
+      </dialog>
+    </div>
+  );
+}

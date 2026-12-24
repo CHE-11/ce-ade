@@ -365,7 +365,7 @@ fn mcp_servers(app: &AppHandle, request: &PromptRequest) -> Result<Value, String
     if request.work_mode.as_deref() == Some("simple") {
         return Ok(json!([]));
     }
-    prepare_dev_servers(app, request)?;
+    prepare_dev_servers(app, request, AgentRuntime::Paseo)?;
     let args = mcp_args(app, &request.project, &request.agent, &request.session)?;
     let Some(path) = args.get(1) else { return Ok(json!([])) };
     Ok(read_session_file(Path::new(path))?["mcpServers"].take())
@@ -518,16 +518,20 @@ fn turn_line(request: &PromptRequest, resumed: bool) -> String {
 }
 
 fn log_turn(request: &PromptRequest, resumed: bool) {
-    emit_log(&request.turn_id, "sent", turn_line(request, resumed));
+    emit_log(AgentRuntime::Paseo, &request.turn_id, "sent", turn_line(request, resumed));
     // Prompts are logged only in Full Access, as on acpx.
     if request.permission_mode == "full-access" {
-        emit_log(&request.turn_id, "sent", format!("stdin\n{}", clip_payload(&request.prompt)));
+        emit_log(AgentRuntime::Paseo, &request.turn_id, "sent", format!("stdin\n{}", clip_payload(&request.prompt)));
     }
 }
 
 pub(super) struct Paseo;
 
 impl AgentBackend for Paseo {
+    fn runtime(&self) -> AgentRuntime {
+        AgentRuntime::Paseo
+    }
+
     fn owns(&self, record_id: Option<&str>) -> bool {
         record_id.is_some_and(records::is)
     }
@@ -568,7 +572,7 @@ impl AgentBackend for Paseo {
                 sent
             }
             Err(error) => {
-                emit_log(&request.turn_id, "ce-ade", format!("Paseo: {error}"));
+                emit_log(AgentRuntime::Paseo, &request.turn_id, "ce-ade", format!("Paseo: {error}"));
                 record.finish(None)?;
                 return Err(error);
             }
@@ -632,7 +636,7 @@ impl AgentBackend for Paseo {
             (None, None) if result["stopReason"] == "cancelled" => TurnStatus::Cancelled,
             (None, None) => TurnStatus::Done,
         };
-        emit_log(&request.turn_id, "ce-ade", match &failure {
+        emit_log(AgentRuntime::Paseo, &request.turn_id, "ce-ade", match &failure {
             Some(error) => format!("← Paseo: {error}"),
             None => format!("← Paseo {}", match status { TurnStatus::Done => "done", TurnStatus::Timeout => "timed out", _ => "cancelled" }),
         });

@@ -174,6 +174,8 @@ body:has(#companion-shell) {
 }
 .shell nav button {
   position: relative;
+  padding-inline: 2px;
+  min-width: 0;
   gap: 4px;
   font-size: clamp(10px, 2.7vw, 12px);
   line-height: 1.1;
@@ -217,7 +219,9 @@ body:has(#companion-shell) {
 }
 .shell nav span {
   text-align: center;
+  white-space: normal;
 }
+.shell .chatRow[aria-pressed="true"] svg { color: var(--accent); }
 .shell .search input::-webkit-search-cancel-button {
   display: none;
 }
@@ -262,62 +266,11 @@ body:has(#companion-shell) {
   background: transparent;
   color: var(--ink);
 }
-.shell .project {
-  position: relative;
-  border-bottom: 1px solid var(--line);
-}
-.shell .projectFilters,
-.shell .projectViews,
-.shell .projectActions {
-  display: flex;
-}
-.shell .projectFilters {
-  gap: 8px;
-  margin-block: 8px;
-}
-.shell .projectFilters select {
-  flex: 1;
-  min-width: 0;
-  padding: 8px;
-}
-.shell .projectViews {
-  border-bottom: 1px solid var(--line);
-}
-.shell .projectViews button {
-  flex: 1;
-  border-radius: 0;
-  color: var(--muted);
-  border-bottom: 2px solid transparent;
-}
-.shell .projectViews [aria-pressed="true"] {
-  color: var(--accent);
-  border-bottom-color: currentColor;
-}
-.shell .projectActions {
-  position: absolute;
-  right: 0;
-  top: 4px;
-}
-.shell .projectActions button {
-  padding: 0;
-  width: 44px;
-}
-.shell .projectActions [aria-pressed="true"] {
-  color: var(--accent);
-}
-.shell .project details {
-  background: transparent;
-  border: 0;
-  margin: 0;
-  padding: 4px 0;
-}
 .shell summary {
   font-weight: 600;
   list-style: none;
 }
-.shell .project summary {
-  padding-right: 92px;
-}
+
 .shell summary small {
   margin-left: auto;
 }
@@ -377,7 +330,9 @@ body:has(#companion-shell) {
   align-items: end;
 }
 .shell .composer textarea {
-  font-size: max(1rem, 16px);
+  /* Keep WebKit above the focus zoom threshold even with small text settings. */
+  font-size: max(1rem, 17px);
+  -webkit-text-size-adjust: 100%;
   scroll-margin-block: 0;
   touch-action: manipulation;
   overflow-y: auto;
@@ -411,50 +366,6 @@ body:has(#companion-shell) {
 }
 .shell .conversation header button {
   margin: 0;
-}
-.shell .starters {
-  display: grid;
-  gap: 8px;
-  max-width: 440px;
-  margin: clamp(4px, 8vh, 80px) auto;
-}
-.shell .starters h2 {
-  font-size: 1.15rem;
-  color: var(--ink);
-  margin: 0 0 8px;
-}
-.shell .starters button {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  justify-content: start;
-  padding: 8px 14px;
-}
-.shell .ai-history {
-  margin: auto;
-  width: min(94vw, 480px);
-  max-height: 80dvh;
-  background: var(--bg);
-  color: var(--ink);
-  border-radius: 16px;
-  overscroll-behavior: contain;
-}
-.shell .ai-history::backdrop {
-  background: rgb(0 0 0 / 0.45);
-}
-.shell .ai-history > div {
-  padding: 0 16px 16px;
-}
-.shell .ai-history header {
-  margin: 0;
-}
-.shell .ai-history h2 {
-  font-size: 1.1rem;
-  color: var(--ink);
-  margin: 0;
-}
-.shell .ai-history [aria-current] {
-  color: var(--accent);
-  background: var(--surface);
 }
 .shell .empty {
   display: grid;
@@ -490,10 +401,274 @@ body:has(#companion-shell) {
 }
 
 
+.companion .computers video {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 12px;
+}
+.companion .computers label, .companion .computers h1 { margin: 0; }
+.companion .computers button.scan, .companion .computers > div button {
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.shell .conversation > .chatSetup {
+  min-height: 0;
+  flex: 0 1 auto;
+  overflow-y: auto;
+  padding: 4px;
+}
+.shell .chatSetup :is(label,.setupField) {
+  align-items: center;
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  margin: 0 0 8px;
+  font-size: .9rem;
+  font-weight: 500;
+}
+.shell .chatSetup :is(select, input) {
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 10px;
+}
+.shell .switchTree {
+  margin: 0;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+.shell .switchTree summary {
+  color: var(--muted);
+  font-size: .875rem;
+  font-weight: 500;
+  padding: 0;
+}
+.shell .switchTree summary::after {
+  content: "";
+  margin-left: auto;
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.shell .switchTree[open] summary::after { transform: rotate(225deg); }
+.shell .switchTree button { margin: 8px 0 4px auto; }
+.shell .worktreeGroup {
+  margin: 8px 0 12px 8px;
+  padding-left: 12px;
+  border-left: 2px solid var(--line);
+}
+.shell .worktreeGroup h3 {
+  color: var(--accent);
+  font-size: .85rem;
+  font-weight: 600;
+}
+.shell .list header {
+  margin-bottom: 12px;
+  padding-block: 10px;
+}
+.shell header button { padding-inline: 12px; }
+.shell .project summary { min-height: 48px; }
+.shell .projectActions { top: 6px; }
+.shell .chatRow { padding: 10px 4px; }
+.shell .chatRow small {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.shell .composer button {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  padding: 0;
+}
+.shell nav { width: 100%; margin: 0; }
 .shell > aside[role="status"] {
+  flex: none;
+  margin: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
   padding: 6px 18px;
   font-size: 0.8125rem;
   overflow-wrap: anywhere;
   max-height: 15vh;
   overflow: auto;
+}
+
+/* Shared catalog controls */
+.shell .answer .replyProvider { color: var(--muted); font-weight: 500; margin-bottom: 4px; }
+.shell .conversation .switchNotice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+}
+.shell .switchNotice button {
+  min-height: 36px;
+  padding: 4px 8px;
+  font-size: inherit;
+  color: var(--accent);
+}
+.shell .chatOptions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 0;
+  border-top: 1px solid var(--line);
+}
+.shell .chatOptions .combo { flex: 0 1 auto; }
+.shell .chatOptions .pick {
+  min-height: 36px;
+  padding: 6px 8px;
+  gap: 6px;
+  border: 0;
+  color: var(--muted);
+  font-size: .8125rem;
+}
+.shell .chatOptions .pick:is(:hover,:focus-visible,[aria-expanded=true]) {
+  color: var(--ink);
+  background: var(--surface);
+}
+@media (max-width: 520px) {
+  .shell .chatOptions .combo { flex: 1 1 0; }
+  .shell .chatOptions .combo:nth-child(2) { flex-grow: 1.45; }
+  .shell .chatOptions .pick { padding-inline: 4px; gap: 4px; min-height: 42px; }
+  .shell .chatOptions .pick > svg:last-child { display: none; }
+}
+.shell .catalog { container-type: inline-size; padding-bottom: 20px; }
+.shell .catalog, .shell .combo, .shell .desktopField { min-width: 0; }
+.shell :is(.catalog, .combo) button {
+  min-height: 40px;
+  min-width: 0;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: .875rem;
+  font-weight: 500;
+  transition: background .14s, color .14s;
+}
+.shell :is(button,input):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.shell .catalog :is([aria-pressed=true],[data-on=true]) {
+  color: var(--accent);
+  background: color-mix(in srgb,var(--accent) 10%,transparent);
+}
+.shell .queueCount { display: inline; margin-left: 10px; color: var(--muted); letter-spacing: 0; }
+.shell .pick, .shell .desktopField, .shell .catalog .search {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  width: 100%;
+  text-align: left;
+}
+.shell .desktopField, .shell .catalog > .combo { margin-bottom: 8px; }
+.shell .desktopField, .shell .grants > span, .shell .listTools, .shell .clusterHead,
+.shell .panelActions, .shell .chips, .shell .panelBody p {
+  display: flex; align-items: center; gap: 4px;
+}
+.shell .desktopField { padding-right: 4px; }
+.shell .desktopField .combo { flex: 1; }
+.shell .desktopField .pick, .shell .listTools .pick { border: 0; }
+.shell .pick > span, .shell .disclose span, .shell .result small, .shell .grants > span {
+  min-width: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.shell .pick small, .shell .catalog small, .shell .result time, .shell .grants, .shell .pick svg,
+.shell .clusterHead > button:not(.disclose), .shell .listTools { color: var(--muted); }
+.shell .desktopField .grants { font-size: .77rem; gap: 12px; max-width: 60%; }
+.shell .grants > span { flex: none; }
+.shell .catalog .search { padding-inline: 10px; }
+.shell .listTools {
+  position: sticky; top: 64px; z-index: 1; background: var(--bg);
+  padding: 8px 0; border-bottom: 1px solid var(--line);
+}
+.shell .listTools .combo { margin-right: auto; }
+.shell .listTools button { min-width: 36px; padding: 6px 8px; min-height: 36px; }
+.shell .listTools .pick { min-width: 0; }
+.shell .chips { flex-wrap: wrap; padding-block: 6px; }
+.shell .chips button { background: var(--surface); font-size: .8rem; min-height: 32px; }
+.shell .pickerPanel {
+  position: fixed; margin: 0; padding: 0; color: var(--ink); background: var(--bg);
+  width: 320px; max-width: calc(100vw - 24px); max-height: min(440px,80dvh);
+  border: 1px solid var(--line); border-radius: 12px; overflow: auto;
+  box-shadow: 0 10px 36px #0002; animation: pickerIn .14s ease-out;
+}
+.shell .pickerPanel::backdrop { background: #10182020; }
+.shell .pickerPanel input { margin: 0; width: 100%; position: sticky; top: 0; background: var(--bg); border-radius: 0; font-size: 16px; }
+.shell .pickerPanel [role=listbox] { padding: 4px; }
+.shell .pickerPanel [role=option] { scroll-margin-top: 54px; }
+.shell .pickerPanel [role=presentation] > small { padding: 8px 10px 2px; }
+.shell .pickerPanel [role=option] {
+  cursor: pointer; display: flex; align-items: center; gap: 8px; min-height: 42px;
+  padding: 8px 10px; border-radius: 7px; font-size: .875rem; overflow-wrap: anywhere;
+}
+.shell .pickerPanel [role=option] span { flex: 1; }
+.shell .pickerPanel [aria-selected=true] { color: var(--accent); }
+.shell .pickerPanel [aria-disabled=true] { opacity: .5; cursor: default; }
+.shell .pickerPanel :is([data-active=true],[role=option]:hover) { background: var(--surface); }
+.shell .panelBody { display: grid; gap: 8px; padding: 12px; }
+.shell .panelBody p { gap: 8px; margin: 4px; font-size: .875rem; }
+.shell .panelActions { justify-content: space-between; }
+.shell .cluster, .shell .result { border-bottom: 1px solid var(--line); }
+.shell .clusterHead { gap: 0; }
+.shell .clusterHead .disclose { flex: 1; padding: 12px 4px; text-align: left; font-weight: 600; }
+.shell .disclose > svg { transition: transform .15s; }
+.shell .disclose[aria-expanded=true] > svg { transform: rotate(90deg); }
+.shell .nested { margin: 0 0 8px 11px; padding-left: 8px; border-left: 1px solid var(--line); }
+.shell .nested p { padding: 8px; font-size: .85rem; }
+.shell .catalog .result { padding: 10px 6px; border-radius: 0; }
+.shell .nested .result:last-child { border: 0; }
+.shell .result time, .shell .signal { font-size: .75rem; font-variant-numeric: tabular-nums; }
+.shell .signal { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); font-style: normal; }
+.shell .signal svg { color: inherit; }
+.shell .signal[data-kind=running] { color: var(--accent); }
+.shell .signal[data-kind=running] svg { animation: runSpin 2s linear infinite; }
+.shell .signal[data-kind=failure] { color: light-dark(#bb2835,#ff9090); }
+.shell .signal:is([data-kind=attention],[data-kind=question],[data-kind=approval]) { color: light-dark(#995608,#ffc06c); }
+.shell .signal[data-kind=plan] { color: light-dark(#7540be,#c4a2ff); }
+.shell .signal[data-kind=done] { color: light-dark(#16704b,#74dba8); }
+.shell .listEmpty { text-align: center; margin: 40px auto; color: var(--muted); font-size: .9rem; }
+.shell .listEmpty button { margin: 8px auto; color: var(--accent); }
+@keyframes runSpin { to { transform: rotate(360deg); } }
+@keyframes pickerIn { from { opacity: 0; transform: translateY(3px); } }
+@container (max-width: 540px) {
+  .shell .grants > span > span, .shell .grants > svg + span { display: none; }
+  .shell .desktopField .grants { gap: 6px; }
+  .shell .listTools { gap: 0; }
+  .shell .clusterHead button { padding-inline: 6px; min-width: 36px; }
+  .shell .clusterHead .disclose { gap: 5px; flex-wrap: wrap; }
+  .shell .disclose span { flex-basis: calc(100% - 20px); }
+  .shell .disclose .signal:first-of-type { margin-left: 20px; }
+}
+@container (max-width: 390px) {
+  .shell .listTools > button:first-child span, .shell .listTools .pick > svg:first-child { display: none; }
+}
+@media (max-width: 600px) {
+  .shell .pickerPanel {
+    inset: auto 0 max(0px, calc(100dvh - var(--view, 100dvh) - var(--top, 0px))) !important; width: 100%; max-width: 100%; border-radius: 16px 16px 0 0;
+    padding-bottom: env(safe-area-inset-bottom); max-height: min(75dvh, var(--view,75dvh));
+  }
+  .shell .pickerPanel [role=option], .shell .catalog button { min-height: 44px; }
+  .shell .catalog .search input { font-size: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .shell .catalog *, .shell .pickerPanel { transition: none !important; animation: none !important; }
+}
+.shell .list > header { margin: 0; border-bottom: 0; padding-block: 10px; }
+.shell .list > header .startChat {
+  min-height: 36px; border-radius: 8px; gap: 5px;
+  color: var(--on); background: var(--fill); font-size: .875rem;
+}
+.shell .list > header .startChat:hover { filter: brightness(1.08); }
+.shell .catalog .search input { margin: 0; }
+.shell .pick small, .shell .disclose small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shell .pickerPanel .panelBody { grid-template-columns: minmax(0,1fr); }
+.shell .pickerPanel .panelBody .primary:hover { background: var(--fill); }
+.shell[data-keyboard="true"] .listTools { top: 44px; }
+@media (pointer: coarse) {
+  .shell .catalog button, .shell .clusterHead > button:not(.disclose) { min-width: 40px; }
+  .shell .listTools .pick { min-width: 0; }
 }

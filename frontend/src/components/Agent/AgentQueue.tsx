@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import { ArrowUp, Check, GripVertical, Pencil, X } from "lucide-react";
 import { memo, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { displayMentions } from "../../lib/agent-mentions";
@@ -381,23 +382,21 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target }: QueueP
             </div>
             <div id={row + "-options"} className="flex min-w-0 basis-full flex-wrap items-center gap-1 pl-6">
               <span id={row + "-provider"} className="max-w-28 truncate text-zinc-500" title={agent}>{agent}</span>
-              <select id={row + "-mode"} aria-label="Queued work mode" value={item.workMode} disabled={modeLocked}
+              <Combobox id={row + "-mode"} aria-label="Queued work mode" value={item.workMode} disabled={modeLocked}
                 title={item.modeCommand ? "Edit the slash command to change mode" : workModeOf(item.workMode).label}
-                className="rounded bg-zinc-900 text-sky-300 hover:bg-zinc-800"
-                onChange={event => configure({ workMode: workModeOf(event.target.value).id })}>
+                onValueChange={picked => configure({ workMode: workModeOf(picked).id })}>
                 {WORK_MODES.map(mode => <option id={row + "-mode-" + mode.id} key={mode.id} value={mode.id}>{mode.label}</option>)}
-              </select>
+              </Combobox>
               {!freeHand && <>
                 {item.workMode === "cheap" && <span id={row + "-cap"} title="Maximum model and thinking level">Max</span>}
                 <ModelCombobox id={row + "-model"} compact value={resolve(item.model)} models={catalog} loading={modelsLoading}
                   disabled={false} allowCustom={false} title={resolve(item.model) || "Provider default"}
                   onChange={model => configure({ model })} />
-                <select id={row + "-thinking"} aria-label="Queued thinking level" title="Thinking level"
-                  className="rounded bg-zinc-900 hover:bg-zinc-800" value={item.thinking ?? ""}
-                  onChange={({ target: { value } }) => configure({ thinking: isThinkingLevel(value) ? value : null })}>
+                <Combobox id={row + "-thinking"} aria-label="Queued thinking level" title="Thinking level" value={item.thinking ?? ""}
+                  onValueChange={value => configure({ thinking: isThinkingLevel(value) ? value : null })}>
                   <option id={row + "-default"} value="">Auto think</option>
                   {THINKING_LEVELS.map(level => <option id={row + "-think-" + level.id} key={level.id} value={level.id}>{level.label}</option>)}
-                </select>
+                </Combobox>
                 {supportsFast(advertised, agent, resolve(item.model)) &&
                   <FastToggle id={row + "-fast"} active={item.fast} onChange={fast => configure({ fast })} />}
               </>}

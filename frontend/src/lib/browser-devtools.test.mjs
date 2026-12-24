@@ -6,7 +6,30 @@ import ts from "typescript";
 import { createStore } from "zustand/vanilla";
 import * as address from "./browser-address.ts";
 import test from "node:test";
-import { beginOpening, finishOpening, getDock, updateDock, forgetDock, split } from "./browser-devtools.ts";
+import { beginOpening, dockingIssue, finishOpening, getDock, updateDock, forgetDock, split } from "./browser-devtools.ts";
+
+test("a preference change requires reopening in either direction", () => {
+  const issue = (enabled, reopen) => dockingIssue({ supported: true, enabled, reopen });
+  assert.match(issue(false, false), /Enable Embedded developer tools/);
+  for (const enabled of [true, false]) assert.match(issue(enabled, true), /^Close and reopen/);
+  assert.equal(issue(true, false), undefined);
+});
+
+test("retry clears attachment errors and ignores late results from the failed attempt", () => {
+  const label = "retry";
+  getDock(label);
+  const first = beginOpening(label);
+  finishOpening(label, first, "Inspector unavailable");
+  assert.equal(getDock(label).status, "error");
+  assert.equal(getDock(label).error, "Inspector unavailable");
+  const retry = beginOpening(label);
+  assert.equal(getDock(label).error, undefined);
+  finishOpening(label, first);
+  assert.equal(getDock(label).status, "opening");
+  finishOpening(label, retry);
+  assert.equal(getDock(label).status, "ready");
+  forgetDock(label);
+});
 
 test("independent preview state survives a tab switch and resets on disposal",()=>{
   getDock("a");
@@ -84,6 +107,18 @@ test("switching Settings window views leaves the active editor and tabs intact",
   assert.equal(state().groups[0].active, file);
 });
 
+test("page zoom inherits the setting until explicitly changed and reset", async () => {
+  const state = await editorStore();
+  const id = state().openBrowser("https://fixture.invalid/");
+  const zoom = () => state().tabs[id].zoom ?? address.DEFAULT_BROWSER_ZOOM;
+  assert.equal(zoom(), 80);
+  state().setBrowser(id, { zoom: 100 });
+  state().setBrowser(id, { title: "Updated" });
+  assert.equal(zoom(), 100);
+  state().setBrowser(id, { zoom: undefined });
+  assert.equal(zoom(), 80);
+});
+
 test("moving a browser between editor groups preserves its native identity and preview", async () => {
   const state = await editorStore();
   const first = state().openBrowser("https://fixture.invalid/");
@@ -104,10 +139,10 @@ test("moving a browser between editor groups preserves its native identity and p
   forgetDock(label);
 });
 
-test("window transfer preserves history, preview and divider without sharing requests", () => {
+test("window transfer preserves history, preview, inspector zoom and divider without sharing requests", () => {
   const label = "transfer";
   getDock(label);
-  updateDock(label, { status: "ready", ratio: .52, preview: { width: 390, height: 844 },
+  updateDock(label, { status: "ready", ratio: .52, inspectorZoom: 130, preview: { width: 390, height: 844 },
     history: { pages: ["https://a/", "https://b/"], index: 1 } });
   const snapshot = structuredClone(getDock(label));
   forgetDock(label);
@@ -115,8 +150,27 @@ test("window transfer preserves history, preview and divider without sharing req
   updateDock(label, snapshot);
   assert.equal(getDock(label).history.pages[1], "https://b/");
   assert.equal(getDock(label).ratio, .52);
+  assert.equal(getDock(label).inspectorZoom, 130);
   assert.equal(getDock(label).preview.width, 390);
   forgetDock(label);
+});
+
+test("inspector zoom stays with a tab across dock reopen and resets on disposal", () => {
+  const label = "zoom";
+  const zoom = (id, fallback = address.DEFAULT_DEVTOOLS_ZOOM) => getDock(id).inspectorZoom ?? fallback;
+  assert.equal(zoom(label), 90);
+  updateDock(label, { status: "ready", inspectorZoom: 80 });
+  assert.equal(zoom("other"), 90);
+  updateDock(label, { status: "closed" });
+  finishOpening(label, beginOpening(label));
+  assert.equal(zoom(label, 120), 80);
+  updateDock(label, { inspectorZoom: undefined });
+  assert.equal(zoom(label, 120), 120);
+  updateDock(label, { inspectorZoom: 110 });
+  forgetDock(label);
+  assert.equal(zoom(label), 90);
+  forgetDock(label);
+  forgetDock("other");
 });
 
 test("only completed outside browser drags detach, internal drops still reorder and split", async () => {
@@ -170,6 +224,10 @@ test("empty and loaded windows hand back the live page once to the original grou
     const editor = { project: "one", groups: [{ id: "left", tabs: ["tab"] }], tabs: {tab},
       activate: (id, group) => actions.push([id, group]) };
     const services = {
+      useSettings: {
+        getState: () => ({ settings: { browserZoom: 90, devtoolsZoom: 130 } }),
+        subscribe: () => () => {},
+      },
       listen: async () => () => {}, browserLabel: key => "browser-" + key,
       useEditor: { getState: () => editor, subscribe: () => () => {} },
       retainPage() {}, retainBrowser() {}, releaseBrowser() {}, getDock: () => ({status:"closed"}),
@@ -193,6 +251,8 @@ test("empty and loaded windows hand back the live page once to the original grou
     events["browser-detach"]({detail:"tab"});
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(snapshot.live, Boolean(url));
+    assert.equal(snapshot.defaultZoom, 90);
+    assert.equal(snapshot.defaultDevtoolsZoom, 130);
     assert.equal(detached, true);
     tab.url = "https://fixture.invalid/next";
     host.onmessage({data:"dock"});

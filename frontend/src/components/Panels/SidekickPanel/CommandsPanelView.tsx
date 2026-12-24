@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import { memo, useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
 import { CheckCircle2, CircleAlert, Clock3, Loader2 } from "lucide-react";
 import { isRunTask, matchesLiveRun, outputText, commandClipboard, commandDetails, commandStatus, commandStatusLabel, formatCommandPreview, selectCommand, type Command, type CommandSelection } from "../../../lib/agent-commands";
@@ -186,19 +187,19 @@ export function CommandsPanelView({ visible, instance }: { visible: boolean; ins
       <div id={`${id}-filters`} className="flex flex-wrap gap-1.5 px-3 pb-2">
         <input id={`${id}-search`} type="search" aria-label="Search commands, projects or chats" placeholder="Search command, project or chat"
           className={cn(control, "w-full basis-full")} value={query} onChange={event => setQuery(event.target.value)} />
-        <select id={`${id}-project`} aria-label="Project" className={cn(control, "flex-1 basis-24 truncate")}
-          title={projectPath || undefined} value={project} onChange={event => setProject(event.target.value)}>
+        <Combobox id={`${id}-project`} aria-label="Project" className="flex-1 basis-24"
+          title={projectPath || undefined} value={project} onValueChange={setProject}>
           <option id={`${id}-all-projects`} value="">All projects</option>
           <option id={`${id}-current-project`} value={CURRENT_PROJECT}>Current Selected Project</option>
           {[...new Set([...projects, project === CURRENT_PROJECT ? "" : project])].filter(Boolean).map((path, index) =>
             <option id={`${id}-project-${index}`} key={path} value={path} title={path}>{fileName(path) || path}</option>)}
-        </select>
-        <select id={`${id}-status`} aria-label="Status" className={cn(control, "grow basis-24")}
-          value={status} onChange={event => setStatus(event.target.value)}>
+        </Combobox>
+        <Combobox id={`${id}-status`} aria-label="Status" className="grow basis-24"
+          value={status} onValueChange={setStatus}>
           <option id={`${id}-all`} value="">All statuses</option>
           {["in_progress", "approval", "pending", "completed", "failed", "cancelled", "interrupted"].map(value =>
             <option id={`${id}-filter-${value}`} key={value} value={value}>{commandStatusLabel(value)}</option>)}
-        </select>
+        </Combobox>
       </div>
       {selected.length > 0 && (
         <div id={`${id}-batch`} className="flex flex-wrap items-center gap-1.5 px-3 pb-2 text-sm text-zinc-300">

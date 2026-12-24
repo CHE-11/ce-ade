@@ -12,6 +12,8 @@ pub(crate) struct Chat<'a> {
 }
 
 pub(crate) trait AgentBackend: Sync {
+    fn runtime(&self) -> AgentRuntime;
+
     /// Opens the chat's session, creating it when it does not exist.
     fn start(&self, app: &AppHandle, chat: &Chat, simple: bool) -> Result<AgentSession, String>;
     /// False when a saved record belongs to another backend. True without a record.
@@ -26,6 +28,10 @@ pub(crate) trait AgentBackend: Sync {
 struct Acpx;
 
 impl AgentBackend for Acpx {
+    fn runtime(&self) -> AgentRuntime {
+        AgentRuntime::Acpx
+    }
+
     fn owns(&self, record_id: Option<&str>) -> bool {
         record_id.is_none_or(|id| !paseo::records::is(id))
     }
@@ -139,19 +145,22 @@ impl Drop for Tagged {
 /// Keeps a turn's identity and its checkout until the turn ends.
 pub(crate) struct Active {
     _lease: checkout::Lease,
-    _tag: Option<Tagged>,
+    tag: Result<Tagged, String>,
+}
+
+impl Active {
+    // Chat identity is acquired before dispatch. Wait for the owning runtime to be known.
+    pub(crate) fn report_tag_error(&self, turn: &str, runtime: AgentRuntime) {
+        if let Err(error) = &self.tag {
+            emit_log(runtime, turn, "ce-ade", error.clone());
+        }
+    }
 }
 
 /// Call before a turn does anything. Waits while another chat edits the same checkout.
 pub(crate) fn enter(app: &AppHandle, request: &PromptRequest) -> Result<Active, String> {
-    let tag = match chat_ids::id(&request.project, &request.agent, &request.session) {
-        Ok(chat) => Some(Tagged::new(Tag { chat, agent: request.agent.clone(), turn: request.turn_id.clone() })),
-        // A missing ID must not stop the user from working.
-        Err(error) => {
-            emit_log(&request.turn_id, "ce-ade", error);
-            None
-        }
-    };
+    let tag = chat_ids::id(&request.project, &request.agent, &request.session)
+        .map(|chat| Tagged::new(Tag { chat, agent: request.agent.clone(), turn: request.turn_id.clone() }));
     let waiting = || {
         let _ = crate::windows::emit_turn(app, &request.turn_id, "agent-event", AgentEvent {
             turn_id: &request.turn_id,
@@ -162,7 +171,7 @@ pub(crate) fn enter(app: &AppHandle, request: &PromptRequest) -> Result<Active, 
         });
     };
     let lease = checkout::acquire(request, waiting, prompt_stop::stopped)?;
-    Ok(Active { _lease: lease, _tag: tag })
+    Ok(Active { _lease: lease, tag })
 }
 
 /// For Cheap and Swarm, which register their own stop handling once they start.
@@ -181,7 +190,9 @@ pub(crate) fn guarded(
     }
     let mut _active = None;
     let waited = prompt_stop::Guard::register(&request)?.run(|| {
-        _active = Some(enter(app, &request)?);
+        let active = enter(app, &request)?;
+        active.report_tag_error(&request.turn_id, AgentRuntime::Acpx);
+        _active = Some(active);
         Ok(TurnResult {
             turn_id: request.turn_id.clone(), status: TurnStatus::Done, code: None, stop_reason: None,
             record_id: request.record_id.clone(), message: None, stderr: String::new(), argv: Vec::new(),

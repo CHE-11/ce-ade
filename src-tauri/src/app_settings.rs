@@ -237,6 +237,8 @@ pub struct AppSettings {
     pub toolbar_labels: bool,
     /// `internal` opens links in an editor tab. `default` opens them in the system browser.
     pub link_target: String,
+    pub browser_zoom: u32,
+    pub devtools_zoom: u32,
     pub chat: ChatSettings,
     pub ai_chat: AiChatSettings,
     pub folder_color_background: bool,
@@ -975,6 +977,8 @@ pub struct AppSettingsPatch {
     pub tab_style: Option<TabStyle>,
     pub backup_time_zone: Option<String>,
     pub link_target: Option<String>,
+    pub browser_zoom: Option<u32>,
+    pub devtools_zoom: Option<u32>,
     pub chat: Option<ChatSettings>,
     pub ai_chat: Option<AiChatSettings>,
 }
@@ -1000,6 +1004,8 @@ impl Default for AppSettingsPatch {
             tab_style: None,
             backup_time_zone: None,
             link_target: None,
+            browser_zoom: None,
+            devtools_zoom: None,
             chat: None,
             ai_chat: None,
         }
@@ -1026,6 +1032,10 @@ struct PortableFile {
     toolbar_labels: bool,
     #[serde(default = "default_link_target")]
     link_target: String,
+    #[serde(deserialize_with = "read_browser_zoom")]
+    browser_zoom: u32,
+    #[serde(deserialize_with = "read_devtools_zoom")]
+    devtools_zoom: u32,
     chat: ChatSettings,
     ai_chat: AiChatSettings,
     folder_color_background: bool,
@@ -1088,6 +1098,8 @@ impl Default for PortableFile {
             color_mode: DEFAULT_COLOR_MODE.to_string(),
             toolbar_labels: false,
             link_target: default_link_target(),
+            browser_zoom: DEFAULT_BROWSER_ZOOM,
+            devtools_zoom: DEFAULT_DEVTOOLS_ZOOM,
             chat: ChatSettings::default(),
             ai_chat: AiChatSettings::default(),
             folder_color_background: false,
@@ -1464,6 +1476,12 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
         if let Some(target) = patch.link_target {
             file.link_target = target;
         }
+        if let Some(zoom) = patch.browser_zoom {
+            file.browser_zoom = normalize_browser_zoom(zoom, DEFAULT_BROWSER_ZOOM);
+        }
+        if let Some(zoom) = patch.devtools_zoom {
+            file.devtools_zoom = normalize_browser_zoom(zoom, DEFAULT_DEVTOOLS_ZOOM);
+        }
         if let Some(chat) = patch.chat {
             file.chat = chat;
         }
@@ -1724,6 +1742,8 @@ fn view_of(loaded: &Loaded) -> AppSettings {
         color_mode: file.color_mode.clone(),
         toolbar_labels: file.toolbar_labels,
         link_target: file.link_target.clone(),
+        browser_zoom: file.browser_zoom,
+        devtools_zoom: file.devtools_zoom,
         chat: file.chat.clone(),
         ai_chat: file.ai_chat.clone(),
         folder_color_background: file.folder_color_background,
@@ -3213,6 +3233,31 @@ fn normalize_color_mode(value: &str) -> String {
     }
 }
 
+const DEFAULT_BROWSER_ZOOM: u32 = 80;
+const DEFAULT_DEVTOOLS_ZOOM: u32 = 90;
+
+fn normalize_browser_zoom(zoom: u32, fallback: u32) -> u32 {
+    if (50..=200).contains(&zoom) && zoom % 10 == 0 {
+        zoom
+    } else {
+        fallback
+    }
+}
+
+fn read_browser_zoom<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    read_zoom(deserializer, DEFAULT_BROWSER_ZOOM)
+}
+
+fn read_devtools_zoom<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    read_zoom(deserializer, DEFAULT_DEVTOOLS_ZOOM)
+}
+
+fn read_zoom<'de, D: serde::Deserializer<'de>>(deserializer: D, fallback: u32) -> Result<u32, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_u64().and_then(|n| u32::try_from(n).ok())
+        .map(|zoom| normalize_browser_zoom(zoom, fallback)).unwrap_or(fallback))
+}
+
 fn default_link_target() -> String {
     "internal".to_string()
 }
@@ -4383,6 +4428,39 @@ mod tests {
         assert!(again.icon_only_tabs);
         assert_eq!(again, next);
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn devtools_zoom_is_independent_of_page_zoom() {
+        for value in ["null", "false", "0", "85", "220", r#""100""#] {
+            let json = format!(r#"{{"browserZoom":110,"devtoolsZoom":{value}}}"#);
+            let file: super::PortableFile = serde_json::from_str(&json).unwrap();
+            assert_eq!((file.browser_zoom, file.devtools_zoom), (110, 90));
+        }
+        let mut file: super::PortableFile = serde_json::from_str(r#"{"browserZoom":70}"#).unwrap();
+        assert_eq!(file.devtools_zoom, 90);
+        let patch: super::AppSettingsPatch = serde_json::from_str(r#"{"devtoolsZoom":130}"#).unwrap();
+        assert!(patch.browser_zoom.is_none());
+        file.devtools_zoom = patch.devtools_zoom.unwrap();
+        let saved = serde_json::to_string(&file).unwrap();
+        let loaded: super::PortableFile = serde_json::from_str(&saved).unwrap();
+        assert_eq!((loaded.browser_zoom, loaded.devtools_zoom), (70, 130));
+    }
+
+    #[test]
+    fn browser_zoom_defaults_and_round_trips() {
+        let read = |json: &str| serde_json::from_str::<super::PortableFile>(json).unwrap();
+        assert_eq!(read("{}").browser_zoom, 80);
+        for value in ["null", "false", "0", "85", "220", r#""100""#] {
+            assert_eq!(read(&format!(r#"{{"browserZoom":{value}}}"#)).browser_zoom, 80);
+        }
+        for value in [50, 80, 100, 200] {
+            let mut file = read(&format!(r#"{{"browserZoom":{value}}}"#));
+            file.link_target = "default".into();
+            let saved = read(&serde_json::to_string(&file).unwrap());
+            assert_eq!(saved.browser_zoom, value);
+            assert_eq!(saved.link_target, "default");
+        }
     }
 
     #[test]

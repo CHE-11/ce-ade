@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import { SettingsSwitch } from "./SettingsSwitch";
 import { Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { memo, useEffect, useMemo, useState } from "react";
@@ -234,20 +235,20 @@ export const McpSettings = memo(function McpSettings({ busy, value, error, onCha
                     onChange={(event) => update(server.key, { name: event.target.value })}
                     className={inputClass}
                   />
-                  <select
+                  <Combobox
                     id={`mcp-settings-server-${server.key}-transport`}
                     aria-label="Transport"
                     value={server.transport}
                     disabled={busy}
-                    onChange={(event) => update(server.key, { transport: event.target.value as McpTransport })}
-                    className={cn(inputClass, "w-40 shrink-0")}
+                    onValueChange={picked => update(server.key, { transport: picked as McpTransport })}
+                    className="w-40 shrink-0"
                   >
                     {TRANSPORTS.map((item) => (
                       <option id={`mcp-settings-server-${server.key}-transport-${item.id}`} key={item.id} value={item.id}>
                         {item.label}
                       </option>
                     ))}
-                  </select>
+                  </Combobox>
                   {listedStatus[server.key] ? (
                     <span
                       id={`mcp-settings-server-${server.key}-found`}

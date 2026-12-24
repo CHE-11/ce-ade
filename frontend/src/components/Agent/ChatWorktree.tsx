@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Folder, Plus, Search, TreePine } from "lucide-react";
 import type { WorktreeCheckout } from "../../../../types/git";
@@ -128,17 +129,17 @@ export function ChatWorktree({ id, project, agent, session, recordId: pinned, ru
         }}
         onKeyDown={event => {
           event.stopPropagation();
-          if (creating || event.target instanceof HTMLSelectElement) return;
+          if (creating || event.target instanceof HTMLElement && event.target.matches('[role="combobox"]')) return;
           if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
           event.preventDefault();
           const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("input, button:enabled"));
           const i = items.indexOf(document.activeElement as HTMLElement);
           items[(i + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
         }}>
-        {repos.length > 1 && <select id={id + "-repo"} aria-label="Repository" value={repo} disabled={!!busy || creating}
-          className={field} onChange={e => void load(e.target.value)}>
+        {repos.length > 1 && <Combobox id={id + "-repo"} aria-label="Repository" value={repo} disabled={!!busy || creating}
+          className="w-full" onValueChange={picked => void load(picked)}>
           {repos.map(path => <option key={path} value={path}>{path === "." ? "Project repository" : path}</option>)}
-        </select>}
+        </Combobox>}
         {creating ? (
           <form id={id + "-form"} className="grid gap-2 p-3" onSubmit={e => {
             e.preventDefault();

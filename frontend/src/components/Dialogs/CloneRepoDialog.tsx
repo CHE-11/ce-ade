@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { GithubRepo, TreeNode } from "../../../../types/git";
@@ -232,24 +233,23 @@ export function CloneRepoDialog({ trees = [], defaultParent = "", onClose, onClo
           </label>
         ) : null}
         {accounts.length > 1 ? (
-          <select
+          <Combobox size="default"
             id="clone-repo-account-select"
             value={account}
             disabled={cloning || loadingRepos}
-            onChange={(event) => {
-              const next = event.target.value;
+            onValueChange={next => {
               setAccount(next);
               setFilter("");
               loadList(next);
             }}
-            className={`${fieldClass} w-full`}
+            className="w-full"
           >
             {accounts.map((item) => (
               <option id={accountDomId(item)} key={item} value={item}>
                 {item}
               </option>
             ))}
-          </select>
+          </Combobox>
         ) : null}
         {accounts.length === 1 && account ? (
           <p id="clone-repo-account" className="mt-4 text-sm text-zinc-400">

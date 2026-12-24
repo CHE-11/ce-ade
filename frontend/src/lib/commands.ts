@@ -137,7 +137,8 @@ export function isShortcutCapture() {
 function typingOutsideEditor(target: EventTarget | null) {
   if (!(target instanceof HTMLElement)) return false;
   if (target.closest(".monaco-editor") || target.closest(".xterm")) return false;
-  return target.isContentEditable || target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
+  return target.isContentEditable || target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement || target.matches('[role="combobox"]');
 }
 
 /** Runs commands from their keybindings. Supports two-part chords such as `Mod+K Z`. */

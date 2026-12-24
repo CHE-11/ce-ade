@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { sameProject } from "../../lib/paths";
 import { SwarmReport } from "./SwarmReport";
@@ -89,9 +90,9 @@ export function SwarmRunCard({id,turn,project,compact=false,readOnly=false}:{id:
       {["Agents","Tasks","Timeline","Usage","Report"].map(t=><button id={id+t} key={t} aria-pressed={t===tab} className={cn(button,t===tab&&"bg-violet-400/15 text-violet-200")} onClick={()=>setTab(t)}>{t}</button>)}
       {!pending && controls}
       {pending && "Updating…"}
-      {tab==="Agents" && <select id={id+"-state"} className="bg-zinc-900" aria-label="Worker status" value={stateFilter} onChange={e=>setStateFilter(e.target.value)}>
+      {tab==="Agents" && <Combobox id={id+"-state"} aria-label="Worker status" value={stateFilter} onValueChange={picked =>setStateFilter(picked)}>
         {["all","running","waiting","failed","done"].map(v=><option id={id+"-"+v} key={v}>{v}</option>)}
-      </select>}
+      </Combobox>}
     </div>
     <div id={id+"-body"} className="space-y-2 p-2">
       <div id={id+"-lead"} className="break-words text-zinc-400">Lead · {run.lead} · Integration and verification</div>

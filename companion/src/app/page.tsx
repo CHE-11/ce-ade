@@ -1,32 +1,39 @@
 "use client";
-import {useEffect,useState} from "react";
+import Image from "next/image";
+import {Activity,useEffect,useEffectEvent,useRef,useState} from "react";
+import { PairScanner } from "../components/PairScanner";
+import { invitation } from "../lib/invitation";
 import {Hosted} from "../components/Hosted";
 import {CompanionShell} from "../components/CompanionShell";
 import {identity,relayClient,type Computer} from "../lib/relay";
+import {showTestNotification} from "../lib/notifications";
 import type {Feed,MobileClient} from "../lib/hosted";
 
 const storage="relay.computers.v3",last="relay.last.v3";
 function computers():Computer[]{
   try{return JSON.parse(localStorage.getItem(storage)??"[]");}catch{return [];}
 }
-function session(options:{computer?:Computer;code:string;name:string},update:(feed:Feed)=>void,status:(s:string)=>void){
-  let feed:Feed={kind:"mobile",online:false,me:"",threads:[],commands:[],peers:[]};
+function session(options:{computer?:Computer;code:string;name:string},update:(feed:Feed)=>void,status:(s:string)=>void,remember:(pc:Computer)=>void){
+  let feed:Feed={kind:"mobile",online:false,me:options.computer?.owner ?? "",threads:[],commands:[],peers:[]};
+  let device=options.computer?.name || "Desktop";
   let stop:(()=>void)|undefined,closed=false;
   const pending=new Map<string,{thread:string;timer:ReturnType<typeof setTimeout>}>();
   function finish(id:string,result:Feed["commands"][number]["status"]){
     const item=pending.get(id);
     if(!item)return;
     clearTimeout(item.timer);pending.delete(id);
-    feed.commands=[{id,status:result,device:"Desktop",thread:item.thread},...feed.commands.slice(0,127)];
+    feed.commands=[{id,status:result,device,thread:item.thread},...feed.commands.slice(0,127)];
     update({...feed});
   }
   let relay:ReturnType<typeof relayClient>|undefined;
   void identity("phone").then(self=>{
     if(closed)return;
     const transport=relay=relayClient({...options,origin:location.origin,self,
+      notify:showTestNotification,
       remember(pc){
-        localStorage.setItem(storage,JSON.stringify([pc,...computers().filter(x=>x.owner!==pc.owner)]));
-        localStorage.setItem(last,pc.owner);
+        if(closed)return;
+        device=pc.name || "Desktop";
+        remember(pc);
       },
       update(){
         if(closed)return;
@@ -39,9 +46,10 @@ function session(options:{computer?:Computer;code:string;name:string},update:(fe
         }
       }});
     transport.listen(text=>{
+      if(closed)return;
       const f=JSON.parse(text);
-      if(f.type==="ready")feed={...feed,online:true,me:f.device,peers:[{device:"Desktop",session:f.device}]};
-      if(f.type==="snapshot")feed.threads=f.chat?[{...f.chat,thread:f.thread,device:"Desktop"}]:[];
+      if(f.type==="ready")feed={...feed,online:true,me:f.device,peers:[{device,session:f.device}]};
+      if(f.type==="snapshot")feed.threads=f.chat?[{...f.chat,thread:f.thread,device}]:[];
       if(f.type==="ack")finish(f.id,f.status);
       update({...feed});
     });
@@ -52,67 +60,137 @@ function session(options:{computer?:Computer;code:string;name:string},update:(fe
     let sent=false;
     return Object.assign(async()=>{
       if(sent)return;
-      if(!relay||!feed.online||!feed.threads.some(x=>x.thread===thread))throw Error("Desktop offline.");
+      if(closed||!relay||!feed.online||!feed.threads.some(x=>x.thread===thread))throw Error("Desktop offline.");
       sent=true;
       pending.set(id,{thread,timer:setTimeout(()=>finish(id,"uncertain"),20000)});
       try{await relay.submit({id,thread,value});}
       catch{finish(id,"uncertain");}
     },{id});
   }};
-  return {client,stop(){closed=true;stop?.();for(const item of pending.values())clearTimeout(item.timer);}};
+  return {client,feed,stop(){closed=true;stop?.();for(const item of pending.values())clearTimeout(item.timer);pending.clear();}};
 }
-let invite:string|undefined;
 export default function Page(){
   const [legacy,showLegacy]=useState(false);
   const [saved,setSaved]=useState<Computer[]>([]);
   const [code,setCode]=useState("");
   const [name,setName]=useState("My phone");
-  const [target,select]=useState<Parameters<typeof session>[0]>();
-  const [feed,setFeed]=useState<Feed>();
-  const [client,setClient]=useState<MobileClient>();
-  const [message,status]=useState("");
-  useEffect(()=>{
-    invite??=new URLSearchParams(location.hash.slice(1)).get("pair")??"";
-    if(invite){history.replaceState(null,"","/");setCode(invite);}
-    const list=computers();setSaved(list);
-    const pc=list.find(x=>x.owner===localStorage.getItem(last));
-    if(pc&&!invite)select({computer:pc,name:"My phone",code:""});
-    else if(!invite&&!list.length&&location.hash)showLegacy(true);
-  },[]);
-  useEffect(()=>{
-    if(!target)return;
-    invite="";
-    status("Connecting…");
-    const connection=session(target,setFeed,status);
-    setClient(connection.client);
-    return connection.stop;
-  },[target]);
-  async function disconnect(){
-    localStorage.removeItem(last);select(undefined);setFeed(undefined);setClient(undefined);
-    setCode("");setSaved(computers());status("");invite="";
+  const [current,select]=useState("");
+  const [returnTo,setReturnTo]=useState("");
+  const [links,setLinks]=useState<Record<string,{feed:Feed;client:MobileClient;message:string}>>({});
+  const sessions=useRef(new Map<string,ReturnType<typeof session>>());
+  function remove(id:string){
+    sessions.current.get(id)?.stop();
+    sessions.current.delete(id);
+    setLinks(old=>{const next={...old};delete next[id];return next;});
   }
+  function connect(options:Parameters<typeof session>[0]){
+    let id=options.computer?.owner ?? "pair";
+    select(id);
+    if(options.computer)localStorage.setItem(last,id);
+    if(sessions.current.has(id))return;
+    const connection=session(options,feed=>{
+      const key=id;
+      setLinks(old=>({...old,[key]:{...old[key],feed}}));
+    },message=>{
+      const key=id;
+      setLinks(old=>({...old,[key]:{...old[key],message}}));
+    },pc=>{
+      const previous=computers();
+      const list=previous.some(x=>x.owner===pc.owner)
+        ? previous.map(x=>x.owner===pc.owner?pc:x) : [pc,...previous];
+      localStorage.setItem(storage,JSON.stringify(list));
+      setSaved(list);
+      // Only a new pairing may change selection. Background reconnects never do.
+      if(id!=="pair")return;
+      remove(pc.owner);
+      sessions.current.delete(id);
+      id=pc.owner;
+      sessions.current.set(id,connection);
+      setLinks(old=>{
+        const next={...old,[pc.owner]:old.pair};
+        delete next.pair;
+        return next;
+      });
+      localStorage.setItem(last,id);
+      select(id);
+      setReturnTo("");
+      setCode("");
+    });
+    sessions.current.set(id,connection);
+    const key=id;
+    setLinks(old=>({...old,[key]:{client:connection.client,feed:connection.feed,message:"Connecting…"}}));
+  }
+  const resume=useEffectEvent((computer:Computer)=>connect({computer,name:"My phone",code:""}));
+  useEffect(()=>{
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      const invite = invitation(location.href, location.origin);
+      if (invite) {
+        history.replaceState(null, "", "/");
+        setCode(invite);
+      }
+      const list = computers();
+      setSaved(list);
+      const pc = list.find(x => x.owner === localStorage.getItem(last));
+      if (pc && !invite) resume(pc);
+      else if (!invite && !list.length && location.hash) showLegacy(true);
+    });
+    const pool=sessions.current;
+    return () => {
+      active = false;
+      for(const connection of pool.values())connection.stop();
+      pool.clear();
+    };
+  },[]);
+  async function disconnect(){
+    remove(current);
+    if(current!=="pair")localStorage.removeItem(last);
+    select(returnTo);setReturnTo("");setCode("");
+  }
+  const link=links[current];
+  const items=saved.map(pc=>({id:pc.owner,name:pc.name || "Desktop",
+    status:links[pc.owner]?.feed.online?"Connected":links[pc.owner]?.message || "Connect"}));
   return <div className="companion">
-    {legacy?<><button onClick={()=>showLegacy(false)}>My computers</button><Hosted mobile={CompanionShell}/></>:
-      client&&feed?.me?<><CompanionShell client={client} feed={feed} error={feed.online?"":message} disconnect={disconnect}/>
-</>:
+    {Object.entries(links).map(([owner,connection])=>owner!=="pair" &&
+      <Activity key={owner} mode={owner===current?"visible":"hidden"}>
+        <CompanionShell client={connection.client} feed={connection.feed}
+          error={connection.feed.online?"":connection.message} disconnect={disconnect}
+          onAddDesktop={()=>{setReturnTo(owner);setCode("");select("");}}
+          picker={{
+            owner,current,items,
+            choose:id=>connect({computer:saved.find(pc=>pc.owner===id)!,name,code:""}),
+          }}/>
+      </Activity>)}
+    {legacy?<><button onClick={()=>showLegacy(false)}>My computers</button><Hosted mobile={CompanionShell}/></> :
+      link && current!=="pair"?null :
       <section className="welcome computers">
-        <h1>My computers</h1>
-        {target?.computer && <strong>{target.computer.name} · Relay</strong>}
-        {target?<><p role="status">{message}</p><button onClick={disconnect}>Back to computers</button></>:<>
-          {saved.map(pc=><div key={pc.owner}>
-            <button onClick={()=>select({computer:pc,name,code:""})}>{pc.name} · Relay · Connect</button>{" "}
+        <header className="grid justify-items-center gap-2 text-center mb-0">
+          <Image src="/icons/192.png" alt="" width={64} height={64} className="rounded-xl" unoptimized />
+        </header>
+        {returnTo && <h1>Add desktop</h1>}
+        {link?<><p role="status">{link.message}</p><button onClick={disconnect}>{returnTo?"Cancel":"Back to computers"}</button></>:<>
+          {!returnTo && saved.map(pc=><div key={pc.owner}>
+            <button onClick={()=>connect({computer:pc,name,code:""})}>{pc.name} · {links[pc.owner]?.feed.online?"Resume":"Relay · Connect"}</button>{" "}
             <button onClick={()=>{
+              remove(pc.owner);
+              if(localStorage.getItem(last)===pc.owner)localStorage.removeItem(last);
               const next=saved.filter(x=>x.owner!==pc.owner);
               localStorage.setItem(storage,JSON.stringify(next));setSaved(next);
             }}>Forget</button>
           </div>)}
-          <h2>Pair via relay</h2>
           <label>Phone name <input maxLength={40} value={name} onChange={e=>setName(e.target.value)}/></label>
-          {code.length===36?<p>QR invitation received</p>:<label>Pairing code <input inputMode="numeric" maxLength={9} value={code} onChange={e=>setCode(e.target.value.trim())}/></label>}
-          <button disabled={!name.trim()||!/^([0-9]{9}|[a-f0-9-]{36})$/.test(code)} onClick={()=>select({name,code})}>Request approval</button>
-          <p>Direct Wi-Fi connections open at the desktop’s own HTTPS address.</p>
-          <button onClick={()=>showLegacy(true)}>Hosted Companion · existing enrollment</button>
-        </>}
+          {code.length===36 ? (
+            <div><p>QR invitation received</p><button className="scan" onClick={()=>setCode("")}>Clear</button></div>
+          ):(
+            <PairScanner accept={setCode}>
+              <label className="grid-cols-1">Pairing code <input className="min-w-0 min-h-11" inputMode="numeric" maxLength={9} value={code} onChange={e=>setCode(e.target.value.trim())}/></label>
+            </PairScanner>
+            )}
+            <button disabled={!name.trim()||!/^([0-9]{9}|[a-f0-9-]{36})$/.test(code)} onClick={()=>connect({name,code})}>Request approval</button>
+            {returnTo && <button className="scan" onClick={()=>{select(returnTo);setReturnTo("");setCode("");}}>Cancel</button>}
+          </>
+        }
       </section>}
   </div>;
 }

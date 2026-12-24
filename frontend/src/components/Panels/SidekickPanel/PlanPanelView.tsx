@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import { useMemo, useState } from "react";
 import { create } from "zustand";
 import { checklist, planDetails, toggleStep } from "../../../lib/agent-plan";
@@ -94,9 +95,9 @@ export function PlanPanelView({ project, id, agent, name, title }: Props) {
     </div>}
     {!!steps.length && <div id={id+"-options"} className="flex flex-wrap items-center gap-1">
       <button id={id+"-mode"} className={action} onClick={() => setFull(!full)}>{full ? "Checklist" : "Full plan"}</button>
-      {!full && <select id={id+"-filter"} aria-label="Step status" className="bg-zinc-900 h-7 rounded px-2" value={filter} onChange={e => setFilter(e.target.value)}>
+      {!full && <Combobox id={id+"-filter"} aria-label="Step status" value={filter} onValueChange={setFilter}>
         {["All","Incomplete","Completed"].map(v => <option id={id+"-"+v} key={v}>{v}</option>)}
-      </select>}
+      </Combobox>}
       {target && !conflict && <button id={id+"-jump"} className={action} onClick={() => {
         setFull(false); setFilter("All");
         requestAnimationFrame(() => {

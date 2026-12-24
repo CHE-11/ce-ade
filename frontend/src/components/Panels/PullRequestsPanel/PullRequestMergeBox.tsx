@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import { CircleAlert, CircleCheck, GitMerge, Loader2, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import type { PullRequestDetail, PullRequestMergeMethod } from "../../../../../types/git";
@@ -88,24 +89,23 @@ export function PullRequestMergeBox({ path, detail, disabled, working, act }: Pu
 
       <div id="pr-merge-controls" className="mt-3 flex flex-col gap-2">
         <div id="pr-merge-method-row" className="flex flex-wrap items-center gap-2">
-          <select
+          <Combobox
             id="pr-merge-method"
             aria-label="Merge method"
             value={method}
             disabled={disabled || confirming}
-            onChange={(event) => {
-              const next = event.target.value as PullRequestMergeMethod;
+            onValueChange={picked => {
+              const next = picked as PullRequestMergeMethod;
               setPreferred(next);
               storeMergeMethod(next);
             }}
-            className="h-7 rounded-md border border-zinc-700 bg-zinc-900 px-1.5 text-xs text-zinc-200"
           >
             {methods.map((option) => (
               <option id={`pr-merge-method-${option}`} key={option} value={option}>
                 {MERGE_METHOD_LABELS[option]}
               </option>
             ))}
-          </select>
+          </Combobox>
           {detail.sameRepo ? (
             <label id="pr-merge-delete-label" className="flex items-center gap-1.5 text-xs text-zinc-300">
               <input

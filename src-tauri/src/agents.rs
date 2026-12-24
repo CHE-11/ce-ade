@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use tauri::{AppHandle, Emitter};
 
-use crate::app_settings::{CustomAgent, McpPair, McpServer, normalize_always_ask};
+use crate::app_settings::{AgentRuntime, CustomAgent, McpPair, McpServer, normalize_always_ask};
 
 const STDERR_LIMIT: usize = 64 * 1024;
 pub(crate) mod prompt_stop;
@@ -186,6 +186,7 @@ struct AgentEvent<'a> {
 #[serde(rename_all = "camelCase")]
 struct AgentLog<'a> {
     turn_id: &'a str,
+    runtime: AgentRuntime,
     stream: &'a str,
     line: String,
 }
@@ -547,7 +548,11 @@ fn emitter() -> Option<&'static AppHandle> {
     EMITTER.get()
 }
 
-fn emit_log(turn_id: &str, stream: &str, line: String) {
+fn emit_acpx_log(turn_id: &str, stream: &str, line: String) {
+    emit_log(AgentRuntime::Acpx, turn_id, stream, line);
+}
+
+fn emit_log(runtime: AgentRuntime, turn_id: &str, stream: &str, line: String) {
     let Some(app) = emitter() else {
         return;
     };
@@ -555,6 +560,7 @@ fn emit_log(turn_id: &str, stream: &str, line: String) {
         "agent-log",
         AgentLog {
             turn_id,
+            runtime,
             stream,
             line,
         },
@@ -631,11 +637,11 @@ fn emit_stream(turn_id: &str, stream: &str, text: &str) {
             omitted += 1;
             continue;
         }
-        emit_log(turn_id, stream, clip_payload(line));
+        emit_acpx_log(turn_id, stream, clip_payload(line));
         kept += 1;
     }
     if omitted > 0 {
-        emit_log(
+        emit_acpx_log(
             turn_id,
             "ce-ade",
             format!("… {omitted} more {stream} lines"),
@@ -765,7 +771,7 @@ fn invoke_acpx(project: &str, agent: &str, args: &[String], log: bool, input: Op
     }
     let turn = next_log_id();
     if log {
-        emit_log(
+        emit_acpx_log(
             &turn,
             "sent",
             format_command(&runner.program, &runner.prefix, args),
@@ -787,7 +793,7 @@ fn invoke_acpx(project: &str, agent: &str, args: &[String], log: bool, input: Op
         Err(error) => {
             let message = format!("Could not run acpx: {error}");
             if log {
-                emit_log(&turn, "ce-ade", message.clone());
+                emit_acpx_log(&turn, "ce-ade", message.clone());
             }
             return Err(message);
         }
@@ -814,7 +820,7 @@ fn invoke_acpx(project: &str, agent: &str, args: &[String], log: bool, input: Op
                 stop_tree(&mut child);
                 let _ = child.wait();
                 if log {
-                    emit_log(&turn, "ce-ade", "acpx did not answer in time.".into());
+                    emit_acpx_log(&turn, "ce-ade", "acpx did not answer in time.".into());
                 }
                 return Err("acpx did not answer in time.".into());
             }
@@ -822,7 +828,7 @@ fn invoke_acpx(project: &str, agent: &str, args: &[String], log: bool, input: Op
             Err(error) => {
                 let message = format!("acpx failed: {error}");
                 if log {
-                    emit_log(&turn, "ce-ade", message.clone());
+                    emit_acpx_log(&turn, "ce-ade", message.clone());
                 }
                 return Err(message);
             }
@@ -834,7 +840,7 @@ fn invoke_acpx(project: &str, agent: &str, args: &[String], log: bool, input: Op
         stderr: err_thread.join().unwrap_or_default(),
     };
     if log {
-        emit_log(
+        emit_acpx_log(
             &turn,
             "ce-ade",
             match output.code {
@@ -1798,7 +1804,7 @@ fn needs_dev_task(bound: bool, mode: Option<&str>, server: &str, text: &str) -> 
         .any(|word| word.eq_ignore_ascii_case(server) || word.eq_ignore_ascii_case("mcp"))
 }
 
-fn prepare_dev_servers(app: &AppHandle, request: &PromptRequest) -> Result<(),String> {
+fn prepare_dev_servers(app: &AppHandle, request: &PromptRequest, runtime: AgentRuntime) -> Result<(),String> {
     let project = request.project.as_str();
     let Ok(servers) = crate::project_ade::mcp_servers(project) else {
         return Ok(());
@@ -1836,7 +1842,7 @@ fn prepare_dev_servers(app: &AppHandle, request: &PromptRequest) -> Result<(),St
             && !mcp_endpoint_open(&server)
         {
             if requested { return Err(unavailable()); }
-            emit_log(&request.turn_id,"ce-ade",unavailable());
+            emit_log(runtime, &request.turn_id, "ce-ade", unavailable());
             continue;
         }
         let started = Instant::now();
@@ -1847,14 +1853,14 @@ fn prepare_dev_servers(app: &AppHandle, request: &PromptRequest) -> Result<(),St
             if let Some((running, _, error)) = crate::tasks::run_state(project, &task) {
                 if !running && error.is_some() && !crate::tasks::is_active(project, &task) {
                     if requested { return Err(unavailable()); }
-                    emit_log(&request.turn_id,"ce-ade",unavailable());
+                    emit_log(runtime, &request.turn_id, "ce-ade", unavailable());
                     break;
                 }
             }
             prompt_stop::check()?;
             if started.elapsed() >= DEV_SERVER_WAIT {
                 if requested { return Err(unavailable()); }
-                emit_log(&request.turn_id,"ce-ade",unavailable());
+                emit_log(runtime, &request.turn_id, "ce-ade", unavailable());
                 break;
             }
             std::thread::sleep(DEV_SERVER_POLL);
@@ -5027,7 +5033,7 @@ fn run_turn_with_mcp(
     };
     let _policy_file = policy_file.map(TurnFile);
     if !quiet && request.work_mode.as_deref() != Some("simple") {
-        prepare_dev_servers(app, request)?;
+        prepare_dev_servers(app, request, AgentRuntime::Acpx)?;
         prompt_stop::check()?;
     }
     let mut args = prompt_args(request, record_id, &permission, &mcp()?);
@@ -5048,12 +5054,12 @@ fn run_turn_with_mcp(
     argv.extend(args.iter().cloned());
     let log_payload = request.permission_mode == "full-access";
     if log_payload {
-        emit_log(&request.turn_id, "sent", format_command(&runner.program, &runner.prefix, &args));
+        emit_acpx_log(&request.turn_id, "sent", format_command(&runner.program, &runner.prefix, &args));
     } else {
         argv.truncate(1);
     }
     if log_payload && !wsl && !request.prompt.is_empty() {
-        emit_log(
+        emit_acpx_log(
             &request.turn_id,
             "sent",
             format!("stdin\n{}", clip_payload(&request.prompt)),
@@ -5086,7 +5092,7 @@ fn run_turn_with_mcp(
         Ok(child) => child,
         Err(error) => {
             let message = format!("Could not run acpx: {error}");
-            emit_log(&request.turn_id, "ce-ade", message.clone());
+            emit_acpx_log(&request.turn_id, "ce-ade", message.clone());
             return Err(message);
         }
     };
@@ -5131,7 +5137,7 @@ fn run_turn_with_mcp(
         let mut collected = String::new();
         if let Some(stderr) = stderr {
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                if log_payload && !wsl { emit_log(&err_turn, "stderr", line.clone()); }
+                if log_payload && !wsl { emit_acpx_log(&err_turn, "stderr", line.clone()); }
                 if collected.len() < STDERR_LIMIT {
                     collected.push_str(&line);
                     collected.push('\n');
@@ -5164,7 +5170,7 @@ fn run_turn_with_mcp(
                         );
                     }
                 }
-                Err(_) if log_payload && !wsl => emit_log(&request.turn_id, "stdout", line.clone()),
+                Err(_) if log_payload && !wsl => emit_acpx_log(&request.turn_id, "stdout", line.clone()),
                 Err(_) => (),
             }
         }
@@ -5188,20 +5194,20 @@ fn run_turn_with_mcp(
     crate::tasks::cancel_approvals_for_turn(&request.turn_id);
     let status = status.map_err(|error| {
         let message = format!("acpx failed: {error}");
-        emit_log(&request.turn_id, "ce-ade", message.clone());
+        emit_acpx_log(&request.turn_id, "ce-ade", message.clone());
         message
     })?;
     if log_payload && quiet {
         let text = tracker.reply.trim();
         if !text.is_empty() {
-            emit_log(
+            emit_acpx_log(
                 &request.turn_id,
                 "ce-ade",
                 format!("← {}", clip_payload(text)),
             );
         }
     }
-    emit_log(
+    emit_acpx_log(
         &request.turn_id,
         "ce-ade",
         match status.code() {
@@ -5693,7 +5699,7 @@ fn run_interactive_turn(
                             permission_preview.push_str(&text);
                             permission_preview.push('\n');
                         }
-                        if request.permission_mode == "full-access" { emit_log(&request.turn_id, "stderr", text); }
+                        if request.permission_mode == "full-access" { emit_acpx_log(&request.turn_id, "stderr", text); }
                     }
                     PtyPiece::PermissionPrompt => {
                         let request_id = format!("permission-{}", MEDIA_SEQ.fetch_add(1, Ordering::Relaxed));
@@ -5779,7 +5785,7 @@ fn run_interactive_turn(
                     let pieces = take_pty_pieces(&mut output, false);
                     apply_pieces(pieces, &mut last_permission, &mut permission_preview, &mut tracker);
                     if output.len() > STDERR_LIMIT * 4 {
-                        if log_payload { emit_log(&request.turn_id, "stderr", output.clone()); }
+                        if log_payload { emit_acpx_log(&request.turn_id, "stderr", output.clone()); }
                         output.clear();
                     }
                     exited_at = None;
@@ -5803,7 +5809,7 @@ fn run_interactive_turn(
         ingest(&[], true, &mut pending_bytes, &mut pending_escape, &mut output);
         let pieces = take_pty_pieces(&mut output, true);
         apply_pieces(pieces, &mut last_permission, &mut permission_preview, &mut tracker);
-        if log_payload && !output.trim().is_empty() { emit_log(&request.turn_id, "stderr", output.trim().to_string()); }
+        if log_payload && !output.trim().is_empty() { emit_acpx_log(&request.turn_id, "stderr", output.trim().to_string()); }
         pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&request.turn_id);
         crate::agent_questions::cancel_for_turn(&request.turn_id);
         crate::tasks::cancel_approvals_for_turn(&request.turn_id);
@@ -5815,7 +5821,7 @@ fn run_interactive_turn(
         };
         let cancelled = running_lock().remove(&request.turn_id).map(|entry| entry.cancelled).unwrap_or(false);
         let code = Some(status.exit_code() as i32);
-        emit_log(&request.turn_id, "ce-ade", format!("← exit {}", status.exit_code()));
+        emit_acpx_log(&request.turn_id, "ce-ade", format!("← exit {}", status.exit_code()));
         Ok(tracker.finish(code, String::new(), argv, cancelled))
     })();
     pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&request.turn_id);
@@ -6328,6 +6334,7 @@ impl crate::agent_runtime::provider::Provider for AcpxProvider<'_> {
             "agent-log",
             AgentLog {
                 turn_id: &request.turn_id,
+                runtime: AgentRuntime::Acpx,
                 stream: "ce-ade",
                 line: format!(
                     "No session {} was found. Creating it and retrying.",
@@ -6510,7 +6517,7 @@ pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult,
         if !should_auto_continue(&request, &attempt) {
             break;
         }
-        emit_log(
+        emit_acpx_log(
             &request.turn_id,
             "ce-ade",
             "Agent ended after announcing next steps without acting; continuing automatically."
@@ -6919,6 +6926,14 @@ fn grok_entry_is_generic(entry: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn agent_logs_identify_the_runtime_even_for_plain_output() {
+        for (runtime, expected) in [(super::AgentRuntime::Paseo, "paseo"), (super::AgentRuntime::Acpx, "acpx")] {
+            let log = super::AgentLog { turn_id: "turn", runtime, stream: "stderr", line: "error".into() };
+            assert_eq!(json!(log), json!({"turnId":"turn", "runtime":expected, "stream":"stderr", "line":"error"}));
+        }
+    }
+
     #[test]
     fn history_recovers_a_request_clipped_inside_multi_project_security() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target")

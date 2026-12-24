@@ -24,3 +24,41 @@ ingress:
           prefix: /
       component:
         name: companion
+
+
+
+
+
+alerts:
+- rule: DEPLOYMENT_FAILED
+- rule: DOMAIN_FAILED
+- rule: AUTOSCALE_SUCCEEDED
+features:
+- buildpack-stack=ubuntu-22
+ingress:
+  rules:
+  - component:
+      name: ce-ade-companion
+    match:
+      authority:
+        exact: ""
+      path:
+        prefix: /
+name: ce-ade-app
+region: sfo
+services:
+- build_command: |
+    pnpm install --frozen-lockfile && pnpm build
+  environment_slug: node-js
+  github:
+    branch: main
+    deploy_on_push: true
+    repo: CHE-11/ce-ade
+  health_check:
+    http_path: /healthz
+  http_port: 3000
+  instance_count: 1
+  instance_size_slug: apps-s-1vcpu-0.5gb
+  name: ce-ade-companion
+  run_command: pnpm start
+  source_dir: companion

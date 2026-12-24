@@ -95,7 +95,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     keywords: "app ce-ade updates folder shortcuts",
     preambleIds: ["app-settings-intro"],
     sections: [
-      { id: "app-settings-companion", label: "Companion", keywords: "mobile chat iPhone hosted sync device" },
+      { id: "app-settings-connect", label: "Connect", keywords: "mobile chat iPhone pair QR relay device" },
       { id: "app-settings-application", label: "Application", keywords: "executable version updates check path install" },
       { id: "app-settings-location", label: "App Config", keywords: "settings themes skills plugins conversations ai chat history folder ce-ade.json directory path share home drive open reveal agent transcripts autosave sync summary saved context" },
       { id: "app-settings-time-zone", label: "Time Zone", keywords: "timezone chat sidebar dates times settings backups UTC" },
@@ -491,8 +491,8 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     id: "browser",
     group: "general",
     label: "Browser",
-    description: "Choose whether links open in an internal editor tab or your system browser.",
-    keywords: "links url",
+    description: "Choose where links open and set default zoom levels for pages and DevTools.",
+    keywords: "links url zoom",
     preambleIds: ["browser-settings-intro"],
     sections: [
       {
@@ -502,6 +502,15 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
         controls: [
           { id: "browser-settings-link-target-internal", label: "Open links in internal browser", keywords: "editor tab" },
           { id: "browser-settings-link-target-default", label: "Open in default browser", keywords: "system external" },
+        ],
+      },
+      {
+        id: "browser-settings-zoom",
+        label: "Default zoom",
+        keywords: "browser scale percentage",
+        controls: [
+          { id: "browser-settings-zoom-value", label: "Default page zoom", keywords: "scale percent" },
+          { id: "browser-settings-devtools-zoom-value", label: "Default DevTools zoom", keywords: "developer tools inspector scale percent" },
         ],
       },
     ],

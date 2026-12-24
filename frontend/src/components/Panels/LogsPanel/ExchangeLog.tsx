@@ -1,7 +1,8 @@
+import { Combobox } from "@/components/Combobox";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
-import { cn } from "../../lib/cn";
-import { completionSummary, type CompletionExchange, type LogEntry } from "../../lib/completion-log";
+import { cn } from "../../../lib/cn";
+import { completionSummary, type CompletionExchange, type LogEntry } from "../../../lib/completion-log";
 
 const colors = { info: "text-zinc-300", skip: "text-zinc-400", success: "text-emerald-400", error: "text-red-400" };
 
@@ -58,7 +59,7 @@ function ExchangeDetails({ id, exchange, summary, focus }: { focus: boolean; id:
   }
   return (
     <div id={id} className="my-2 ml-4 space-y-2 border-l border-zinc-700 pl-3">
-      <div id={`${id}-meta-row`} className="flex items-center justify-between gap-2">
+      <div id={`${id}-meta-row`} className="flex flex-wrap items-center justify-between gap-2">
         <p id={`${id}-meta`} aria-label="Request metadata" className="break-all text-zinc-400">{metadata}</p>
         <CopyLogButton id={`${id}-copy`} getMarkdown={getMarkdown} />
       </div>
@@ -76,7 +77,8 @@ function ExchangeDetails({ id, exchange, summary, focus }: { focus: boolean; id:
   );
 }
 
-export function ExchangeLog({ kind, entries, status, issue, empty, onClear }: {
+export function ExchangeLog({ scope, kind, entries, status, issue, empty, onClear }: {
+  scope: string;
   kind: "completion" | "focus";
   entries: LogEntry[];
   status: string;
@@ -84,7 +86,7 @@ export function ExchangeLog({ kind, entries, status, issue, empty, onClear }: {
   empty: string;
   onClear: () => void;
 }) {
-  const prefix = `${kind}-log`;
+  const prefix = `${scope}${kind}-log`;
   const scroller = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const [expanded, setExpanded] = useState<number | null>(null);
@@ -100,23 +102,23 @@ export function ExchangeLog({ kind, entries, status, issue, empty, onClear }: {
     if (node && follow.current && !inspecting) node.scrollTop = node.scrollHeight;
   }, [entries, inspecting]);
   return (
-    <div id={prefix} data-text-find="" className="flex min-h-0 flex-1 flex-col">
+    <div id={prefix} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div id={`${prefix}-toolbar`} className="flex h-7 shrink-0 items-center gap-2 border-b border-zinc-800/60 px-3 text-[11px]">
         <span id={`${prefix}-status`} title={status} className={cn("flex-1 truncate", issue ? "text-amber-400" : "text-zinc-400")}>{status}</span>
-        <button id={`${prefix}-clear`} type="button" disabled={!entries.length} onClick={() => { follow.current = true; onClear(); }}
+        <button id={`${prefix}-clear`} type="button" aria-label={`Clear ${kind} log`} disabled={!entries.length} onClick={() => { follow.current = true; onClear(); }}
           className="rounded px-1.5 py-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-40">Clear</button>
       </div>
-      {metrics && <div id="completion-summary" className="flex flex-wrap items-center gap-3 border-b border-zinc-800 px-3 py-1 text-[11px] text-zinc-400">
-        <span id="completion-median">Median to show {metrics.median === undefined ? "—" : metrics.median + " ms"}</span>
-        <span id="completion-accepted">Accepted {metrics.accepted}/{metrics.shown}</span>
-        <span id="completion-cached">Cache hits {metrics.cached}</span>
-        <span id="completion-requests">Requests {metrics.requests}</span>
-        <select id="completion-filter" aria-label="Filter completions" className="ml-auto rounded bg-zinc-800 px-2 py-1" value={filter} onChange={event => setFilter(event.target.value)}>
+      {metrics && <div id={scope + "completion-summary"} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-zinc-800 px-3 py-1 text-[11px] text-zinc-400">
+        <span id={scope + "completion-median"}>Median to show {metrics.median === undefined ? "—" : metrics.median + " ms"}</span>
+        <span id={scope + "completion-accepted"}>Accepted {metrics.accepted}/{metrics.shown}</span>
+        <span id={scope + "completion-cached"}>Cache hits {metrics.cached}</span>
+        <span id={scope + "completion-requests"}>Requests {metrics.requests}</span>
+        <Combobox id={scope + "completion-filter"} aria-label="Filter completions" className="ml-auto w-28" value={filter} onValueChange={setFilter}>
           {["All", "Automatic", "Manual", "Accepted", "Rejected", "Cached", "Failed"].map(value =>
-            <option id={`completion-filter-${value}`} key={value}>{value}</option>)}
-        </select>
+            <option id={`${scope}completion-filter-${value}`} key={value}>{value}</option>)}
+        </Combobox>
       </div>}
-      <div id={`${prefix}-scroll`} ref={scroller} className="min-h-0 flex-1 overflow-auto px-3 py-2 font-mono text-[11px] leading-5"
+      <div id={`${prefix}-scroll`} ref={scroller} className="min-h-0 flex-1 overflow-auto px-3 py-2 font-mono text-[11px] leading-5 wrap-anywhere"
         onScroll={event => {
           const node = event.currentTarget;
           follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 24;

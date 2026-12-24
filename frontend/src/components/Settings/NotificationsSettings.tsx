@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import { SettingsSwitch } from "./SettingsSwitch";
 import { Bell, BellOff, RotateCcw, Volume2, VolumeX } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
@@ -34,8 +35,6 @@ const AI_CHAT_ALERT_EVENTS: { id: keyof Omit<AiChatAlerts, "whenBackground">; la
   { id: "cancelled", label: "Cancelled", hint: "The reply was stopped." },
 ];
 
-const selectClass =
-  "h-7 w-28 rounded-md border border-zinc-700 bg-zinc-950 px-2 text-xs text-zinc-100 outline-none focus:border-sky-500 disabled:opacity-50";
 const headerClass = "border-b border-zinc-800 px-2 py-1.5 text-left text-[11px] font-semibold tracking-wide text-zinc-500 uppercase";
 
 export const NotificationsSettings = memo(function NotificationsSettings({
@@ -357,24 +356,23 @@ function AlertRow({
         <label id={`${id}-sound-label`} htmlFor={`${id}-sound`} className="sr-only">
           {label} sound
         </label>
-        <select
+        <Combobox
           id={`${id}-sound`}
           aria-label={`${source} ${label} sound`}
           value={sound}
           disabled={busy}
-          onChange={(event) => {
-            const next = event.target.value;
+          onValueChange={next => {
             if (!isAgentSound(next)) return;
             onSound(next);
           }}
-          className={selectClass}
+          className="w-28"
         >
           {AGENT_SOUNDS.map((option) => (
             <option id={`${id}-sound-${option.id}`} key={option.id} value={option.id}>
               {option.label}
             </option>
           ))}
-        </select>
+        </Combobox>
       </td>
       <td id={`${id}-preview-cell`} className="px-2 py-1.5 align-middle">
         <Button

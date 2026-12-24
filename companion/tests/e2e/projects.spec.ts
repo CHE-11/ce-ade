@@ -118,7 +118,13 @@ test("routes encrypted requests to the selected desktop and preserves drafts", a
   await page.emulateMedia({ colorScheme: "light" });
   await expect(page.locator("html")).toHaveCSS("color-scheme", "light");
   await nav.getByText("Projects").tap();
+  const group = page.getByRole("button", {name:/Shared name/,expanded:false}).last();
+  await expect(group).toBeVisible();
   const search = page.getByRole("searchbox");
+  await search.fill("Mobile redesign");
+  await expect(page.getByRole("button",{name:/Mobile redesign/}).last()).toBeVisible();
+  await search.clear();
+  await expect(group).toBeVisible();
   await search.fill("nothing matching");
   await expect(page.getByText("No matching projects or chats.")).toBeVisible();
   await page.getByRole("button", { name: "Clear search" }).tap();
@@ -135,6 +141,7 @@ test("routes encrypted requests to the selected desktop and preserves drafts", a
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await expect(nav.getByText("Settings")).toBeInViewport();
   }
+  await group.tap();
   await page
     .getByRole("button", { name: /Mobile redesign/ })
     .last()
@@ -218,24 +225,7 @@ test("routes encrypted requests to the selected desktop and preserves drafts", a
       sent.some((s) => s.device === "home" && s.request.kind === "create" && s.request.project === "q"),
     )
     .toBe(true);
-  await nav.getByText("AI Chat").tap();
-  await page.getByRole("button", { name: "Explain a concept" }).tap();
-  const message = page.getByRole("textbox", { name: "Message", exact: true });
-  await expect(message).toBeFocused();
-  await expect(message).toHaveValue(/Explain this concept/);
+  await expect(nav.getByText("AI Chat")).toHaveCount(0);
+  await expect(page.getByText("General chat")).toHaveCount(0);
   expect(sent.some((s) => s.request.kind === "create" && !s.request.project)).toBe(false);
-  await page.getByRole("button", { name: "History", exact: true }).tap();
-  await page.getByRole("dialog").getByText("General chat").last().tap();
-  await expect(page.getByRole("heading", { name: "General chat" })).toBeVisible();
-  await message.fill("old chat draft");
-  await page.getByRole("button", { name: "History", exact: true }).tap();
-  await page.keyboard.press("Escape");
-  await expect(message).toHaveValue("old chat draft");
-  await page.getByRole("button", { name: "New chat", exact: true }).tap();
-  await expect(message).toHaveValue(/Explain this concept/);
-  await message.fill("Hello");
-  await page.getByRole("button", { name: "Send message" }).tap();
-  await expect
-    .poll(() => sent.some((s) => s.request.kind === "create" && s.request.project === ""))
-    .toBe(true);
 });

@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import { SettingsSwitch } from "./SettingsSwitch";
 import { ChevronRight, ListTree, Loader2, RefreshCw, Search, Star, X } from "lucide-react";
 import { Fragment, memo, useEffect, useMemo, useState } from "react";
@@ -416,19 +417,18 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
                 {provider.id === "requesty" ? (
                   <label id="ai-chat-settings-requesty-region" className={cn("mt-2 flex items-center gap-2 pl-6", requestyChanged)}>
                     <span id="ai-chat-settings-requesty-region-label" className="shrink-0 text-xs text-zinc-400">Region</span>
-                    <select
+                    <Combobox
                       id="ai-chat-settings-requesty-region-input"
                       value={value.requestyRegion}
                       disabled
-                      onChange={(event) => {
+                      onValueChange={picked => {
                         setProviderFeedback("requesty", undefined);
-                        onChange({ ...value, requestyRegion: event.target.value === "eu" ? "eu" : "global" });
+                        onChange({ ...value, requestyRegion: picked === "eu" ? "eu" : "global" });
                       }}
-                      className="rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       <option id="ai-chat-settings-requesty-region-global" value="global">Global</option>
                       <option id="ai-chat-settings-requesty-region-eu" value="eu">EU</option>
-                    </select>
+                    </Combobox>
                   </label>
                 ) : null}
 
@@ -622,12 +622,12 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
 
             <label id="ai-chat-settings-models-default" className="mt-3 flex flex-wrap items-center gap-2">
               <span id="ai-chat-settings-models-default-label" className="text-xs text-zinc-400">Default model</span>
-              <select
+              <Combobox
                 id="ai-chat-settings-models-default-input"
                 value={shownModels.some((model) => model.id === selectedModel) ? selectedModel : (shownModels[0]?.id ?? "")}
                 disabled={busy || shownModels.length === 0}
-                onChange={(event) => applyChange({ ...value, provider: "vercel", models: { ...value.models, vercel: event.target.value } })}
-                className="min-w-48 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-100"
+                onValueChange={picked => applyChange({ ...value, provider: "vercel", models: { ...value.models, vercel: picked } })}
+                className="min-w-48 flex-1"
               >
                 {shownModels.length === 0 ? <option id="ai-chat-settings-models-default-empty" value="">No visible models</option> : null}
                 {shownModels.map((model) => (
@@ -635,7 +635,7 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
                     {model.name || model.id}
                   </option>
                 ))}
-              </select>
+              </Combobox>
             </label>
 
             {needsDates && !dates ? (

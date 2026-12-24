@@ -175,7 +175,7 @@ The model picker only lists models a chat has reported. After switching to the i
 npm install -g @mariozechner/pi-coding-agent
 ```
 
-acpx runs Pi through the `pi-acp` adapter. ce-ade cannot check Pi's sign-in. Set up its provider by following the [Pi guide](https://github.com/openclaw/acpx/blob/main/agents/Pi.md), then send a test prompt from the **ACPX Test** panel.
+acpx runs Pi through the `pi-acp` adapter. ce-ade cannot check Pi's sign-in. Set up its provider by following the [Pi guide](https://github.com/openclaw/acpx/blob/main/agents/Pi.md), then send a test prompt in a new Pi chat.
 
 ### OpenClaw
 
@@ -291,8 +291,8 @@ Saving writes each one to `~/.acpx/config.json` as `agents.<name>.argv` and keep
 - **The agent is missing from the menu.** Tick it in **Settings → Agents → Providers/Models**.
 - **CLI not found after installing.** ce-ade reads PATH when it starts. Restart ce-ade, then press **Check**.
 - **Not signed in.** Run the command shown in the sign-in box, then press **Check**.
-- **Can't confirm.** Open the **ACPX Test** panel and send a short prompt. A reply means the agent works.
-- **A chat fails right away.** Open the **Agent log** tab in the bottom panel. It shows every acpx command ce-ade ran and the agent's error output. The **ACPX Test** panel can run the same command so you can compare.
+- **Can't confirm.** Open a chat with the agent and send a short prompt. A reply means the agent works.
+- **A chat fails right away.** Open **Logs** near the bottom of the right activity rail. Select **Paseo** or **ACPX** to see activity and errors for that runtime. Select **Sessions** to open or close sessions from either runtime in this project.
 - **The first turn is slow.** acpx is downloading the agent's adapter with `npx`. Later turns reuse it.
 - **A model is rejected.** Pick one the agent reported, or choose **Default**.
 - **New MCP servers or settings are not picked up.** Close the agent session and start a new one. See [MCP](mcp.mdx).

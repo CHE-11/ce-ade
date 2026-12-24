@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import { useEffect, useState } from "react";
 import { discoverRepos, repoStatuses, swarmWorktreeTasks } from "../../lib/git-client";
 import type { TreeNode, SwarmWorktreeTasks } from "../../../../types/git";
@@ -37,23 +38,23 @@ function WorktreeFields({id,project,value,change}:{id:string;project:string;valu
     return ()=>{live=false;};
   },[project,selected,value.repo]);
   return <>
-    <label>Repository <select id={id+"-repo"} className={field} value={value.repo} onChange={e=>change({worktree:{...value,repo:e.target.value,check:"",install:undefined}})}>
+    <label>Repository <Combobox id={id+"-repo"} className="max-w-40" value={value.repo} onValueChange={picked =>change({worktree:{...value,repo:picked,check:"",install:undefined}})}>
       {!selected && <option disabled value={value.repo}>Choose repository</option>}
       {paths.map(path=><option key={path} value={relative(path)}>{relative(path)||"Project root"}</option>)}
-    </select></label>
+    </Combobox></label>
     <span className="break-all">{status}</span>
-    <label>Dependency setup <select id={id+"-install"} className={field} disabled={!tasks}
-      value={value.install??""} onChange={e=>change({worktree:{...value,install:e.target.value||undefined}})}>
+    <label>Dependency setup <Combobox id={id+"-install"} className="max-w-40" disabled={!tasks}
+      value={value.install??""} onValueChange={picked =>change({worktree:{...value,install:picked||undefined}})}>
       <option value="">Skip installation</option>
       {value.install && !tasks?.install.includes(value.install) && <option disabled value={value.install}>Unavailable · {value.install}</option>}
       {tasks?.install.map(name=><option key={name}>{name}</option>)}
-    </select></label>
-    <label>Required check <select id={id+"-check"} className={field} disabled={!tasks?.check.length}
-      value={value.check} onChange={e=>change({worktree:{...value,check:e.target.value}})}>
+    </Combobox></label>
+    <label>Required check <Combobox id={id+"-check"} className="max-w-40" disabled={!tasks?.check.length}
+      value={value.check} onValueChange={picked =>change({worktree:{...value,check:picked}})}>
       <option disabled value="">Choose a check</option>
       {value.check && !tasks?.check.includes(value.check) && <option disabled value={value.check}>Unavailable · {value.check}</option>}
       {tasks?.check.map(name=><option key={name}>{name}</option>)}
-    </select></label>
+    </Combobox></label>
     {tasks && !tasks.check.length && <p role="status">Save a standalone test or check that runs from this repository’s root.</p>}
   </>;
 }
@@ -74,18 +75,18 @@ export function SwarmControls({ id, project, agent, scope, active, multiProject,
         counts={{planner:1, worker:config.limit, review:allowed && config.coding ? config.limit : 0}} />
     </summary>
     <div id={id+"-fields"} className="flex flex-wrap items-center gap-2 border-t border-violet-400/15 p-2">
-      <label id={id+"-policy"}>Strategy <select id={id+"-preset"} className={field} value={config.preset} onChange={e=>{
-        const preset=e.target.value as SwarmOptions["preset"];
+      <label id={id+"-policy"}>Strategy <Combobox id={id+"-preset"} className="max-w-40" value={config.preset} onValueChange={picked =>{
+        const preset=picked as SwarmOptions["preset"];
         change({preset,limit:({Economy:2,Balanced:4,Performance:6,Custom:config.limit})[preset]});
-      }}>{["Economy","Balanced","Performance","Custom"].map(p=><option id={id+p} key={p}>{p}</option>)}</select></label>
+      }}>{["Economy","Balanced","Performance","Custom"].map(p=><option id={id+p} key={p}>{p}</option>)}</Combobox></label>
       <label id={id+"-max"}>Parallel <input id={id+"-limit"} className={field+" w-12"} type="number" min={1} max={6} value={config.limit} onChange={e=>change({preset:"Custom",limit:Math.max(1,Math.min(6,Math.floor(+e.target.value)))})}/></label>
-      <label id={id+"-model-label"}>Workers <select id={id+"-model"} className={field} value={available.includes(config.pin)?config.pin:""} onChange={e=>change({pin:e.target.value})}>
+      <label id={id+"-model-label"}>Workers <Combobox id={id+"-model"} className="max-w-40" value={available.includes(config.pin)?config.pin:""} onValueChange={picked =>change({pin:picked})}>
         <option id={id+"-auto"} value="">Auto · {agent}</option>
         {available.map((m,i)=><option id={id+"-m"+i} key={m}>{m}</option>)}
-      </select></label>
-      <label id={id+"-thinking-label"}>Thinking <select id={id+"-thinking"} className={field} value={config.effort} onChange={e=>change({effort:e.target.value})}>
+      </Combobox></label>
+      <label id={id+"-thinking-label"}>Thinking <Combobox id={id+"-thinking"} className="max-w-40" value={config.effort} onValueChange={picked =>change({effort:picked})}>
         {["","minimal","low","medium","high","xhigh","max"].map(m=><option id={id+"-e"+m} key={m} value={m}>{m||"Adaptive"}</option>)}
-      </select></label>
+      </Combobox></label>
       <label id={id+"-budget-label"}>Team token target <input id={id+"-budget"} className={field+" w-24"} type="number" min="0" placeholder="Unlimited" value={config.budget||""} onChange={e=>change({budget:Math.max(0,Math.floor(+e.target.value))})}/></label>
       <label id={id+"-worker-budget-label"}>Per worker attempt <input id={id+"-worker-budget"} className={field+" w-24"} type="number" min="0" placeholder="Unlimited" value={config.workerBudget||""}
         onChange={e=>change({workerBudget:Math.max(0,Math.floor(+e.target.value))})}/></label>
@@ -96,16 +97,16 @@ export function SwarmControls({ id, project, agent, scope, active, multiProject,
         Parallel coding
       </label>
       {allowed && config.coding && <>
-        <label>Workspace <select id={id+"-workspace"} className={field} value={config.worktree?"git":"draft"}
-          onChange={e=>change({worktree:e.target.value==="git"?{repo:"",check:"",autoMerge:true}:undefined})}>
+        <label>Workspace <Combobox id={id+"-workspace"} className="max-w-40" value={config.worktree?"git":"draft"}
+          onValueChange={picked =>change({worktree:picked==="git"?{repo:"",check:"",autoMerge:true}:undefined})}>
           <option value="draft">File drafts</option><option value="git">Git worktrees</option>
-        </select></label>
+        </Combobox></label>
         {config.worktree && <>
           {project && <WorktreeFields key={scope} id={id} project={project} value={config.worktree} change={change}/>}
-          <label>Workflow <select className={field} value={config.worktree.strategy??"Feature"}
-            onChange={e=>change({worktree:{...config.worktree!,strategy:e.target.value}})}>
+          <label>Workflow <Combobox className="max-w-40" value={config.worktree.strategy??"Feature"}
+            onValueChange={picked =>change({worktree:{...config.worktree!,strategy:picked}})}>
             {["Feature","Refactor","Bug investigation","Performance","Migration","Quality","Alternatives"].map(s=><option key={s}>{s}</option>)}
-          </select></label>
+          </Combobox></label>
           <label><input type="checkbox" checked={config.worktree.autoMerge}
             onChange={e=>change({worktree:{...config.worktree!,autoMerge:e.target.checked}})}/> Automatically fast-forward after checks</label>
         </>}

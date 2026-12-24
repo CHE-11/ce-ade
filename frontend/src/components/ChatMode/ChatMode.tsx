@@ -1,8 +1,7 @@
-import { CompanionPanel, useCompanionSession } from "../Panels/CompanionPanel/CompanionPanel";
 import { startupState } from "@/lib/window-state";
 import { secondaryWindow } from "@/lib/workspace-state";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { BookOpen, Files, MessagesSquare, Smartphone, X } from "lucide-react";
+import { BookOpen, Files, MessagesSquare, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import type { AiChatSummary, ChatFileEdit, ChatModeState, ChatModeTab, ChatProject } from "../../../../types/git";
 import type { ShellOption } from "../../../../types/workbench";
@@ -121,27 +120,7 @@ function ChatModeManagedWorkspace({ visible, folder, workspace }: Props & { work
   const project = active?.project;
   const [shown, setShown] = useState<string[]>([]);
   const outputReaders = useRef(new Map<string, () => string>());
-  const [companionOpen, setCompanionOpen] = useState(false);
   const current = sessions.current.get(state.active);
-  useCompanionSession(current, sessions.current);
-  useEffect(() => {
-    const changed = () => {
-      refresh(n => n+1);
-      for (const session of sessions.current.values()) {
-        const live = session.useAiChat.getState();
-        if (live.phase === "idle" && !live.openingId && !live.rewinding && live.conversation) {
-          const current = live.conversation;
-          void aiChatLoad(current.id, folder).then(conversation => {
-            const latest = session.useAiChat.getState();
-            if (latest.conversation === current && latest.phase === "idle" && !latest.openingId && !latest.rewinding)
-              session.useAiChat.setState({ conversation });
-          }).catch(() => undefined);
-        }
-      }
-    };
-    window.addEventListener("companion-chat-changed",changed);
-    return () => window.removeEventListener("companion-chat-changed",changed);
-  }, [folder]);
   const visibleProjects = JSON.stringify([...new Set(state.tabs.filter(t => shown.includes(t.key)).map(t => t.project))]);
   const fail = (e: unknown) => setError(String(e));
 
@@ -474,7 +453,7 @@ function ChatModeManagedWorkspace({ visible, folder, workspace }: Props & { work
   }
 
   const skillsOpen = tool === "skills";
-  const selected = companionOpen ? null : skillsOpen ? "skills" : sidebar;
+  const selected = skillsOpen ? "skills" : sidebar;
   return <main id="chat-managed-workspace" className={visible ? "relative flex min-h-0 flex-1" : "hidden"} inert={!visible}>
     <nav id="chat-left-rail" aria-label="Chat navigation" className="flex w-11 shrink-0 flex-col items-center gap-1 border-r border-zinc-800 bg-chrome py-1">
       {([
@@ -484,7 +463,6 @@ function ChatModeManagedWorkspace({ visible, folder, workspace }: Props & { work
       ] as const).map(([panel, title, Icon, id, controls]) =>
         <button id={id} key={panel} title={title} aria-label={title} aria-expanded={selected === panel}
           aria-controls={selected === panel ? controls : undefined} onClick={() => {
-            setCompanionOpen(false);
             if (panel === "skills") {
               if (!skillsOpen) reloadSkills(n => n + 1);
               if (tool === "models") void current?.useAiChat.getState().refresh();
@@ -497,23 +475,12 @@ function ChatModeManagedWorkspace({ visible, folder, workspace }: Props & { work
           className={cn("rounded-md p-2 text-zinc-400 hover:bg-zinc-800 hover:text-white", selected === panel && "bg-zinc-800 text-sky-300")}>
           <Icon id={panel === "chats" ? "chat-toggle-icon" : `chat-${panel}-icon`} size={18} />
         </button>)}
-      <button id="chat-toggle-companion" title="Companion" aria-label="Companion" aria-expanded={companionOpen}
-        className={cn("mt-auto rounded-md p-2 text-zinc-400 hover:bg-zinc-800 hover:text-white", companionOpen && "bg-zinc-800 text-sky-300")}
-        onClick={() => {
-          if (skillsOpen) showTool(null);
-          setCompanionOpen(!companionOpen);
-        }}>
-        <Smartphone id="chat-companion-icon" size={18} />
-      </button>
-      {visible && <ChatModeSettingsButton />}
+      {visible && <div id="chat-settings-slot" className="mt-auto"><ChatModeSettingsButton /></div>}
     </nav>
-    {companionOpen && <aside id="chat-companion" className="flex w-72 max-w-[65%] flex-col border-r border-zinc-800 bg-chrome">
-      {current ? <CompanionPanel mode={current} /> : <p id="chat-companion-empty" className="p-3">Open a chat first.</p>}
-    </aside>}
     {visible && skillsOpen && <ChatModeRail tool="skills" width={state.toolsWidth ?? CHAT_TOOLS_WIDTH.default}
       resize={toolsWidth => set(s => ({ ...s, toolsWidth }))} show={showTool}
       skills={skills} refresh={() => reloadSkills(n => n + 1)} insert={ready ? insertSkill : undefined} />}
-    {!skillsOpen && !companionOpen && sidebar && <>
+    {!skillsOpen && sidebar && <>
       {sidebar === "files" ? <ChatModeFiles files={documents} workspace={workspace} width={state.sidebar} visible={visible}
         error={setError} terminal={cwd => tools.openTerminal({ cwd, title: "Terminal" })}
         attach={(path, folder) => {

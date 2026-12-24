@@ -1,7 +1,5 @@
 import { ErrorsPanel } from "../ErrorsPanel/ErrorsPanel";
-import { AgentLogPanel } from "../AgentLogPanel/AgentLogPanel";
-import { CompletionLogPanel } from "../CompletionLogPanel/CompletionLogPanel";
-import { FocusLogPanel } from "../FocusLogPanel/FocusLogPanel";
+import { LogsPanel } from "../LogsPanel/LogsPanel";
 import { TerminalPanel } from "../TerminalPanel/TerminalPanel";
 import { SidekickPanel } from "../SidekickPanel/SidekickPanel";
 import { EndpointerPanel } from "../EndpointerPanel/EndpointerPanel";
@@ -10,10 +8,8 @@ import { cn } from "../../../lib/cn";
 import { useLayout, type SideId } from "../../../lib/stores/layout";
 import { useProjects } from "../../../lib/stores/projects";
 import type { GitUi, Workspace } from "../../../lib/use-git-ui";
-import { ACPXTestPanel } from "../ACPXTestPanel/ACPXTestPanel";
 import { AgentHistoryPanel } from "../AgentHistoryPanel/AgentHistoryPanel";
 import { ConnectPanel } from "../ConnectPanel/ConnectPanel";
-import { CompanionPanel } from "../CompanionPanel/CompanionPanel";
 import { ExplorerPanel } from "../ExplorerPanel/ExplorerPanel";
 import { MultiRootExplorerPanel } from "../MultiRootExplorerPanel/MultiRootExplorerPanel";
 import { ProjectsPanel } from "../ProjectsPanel/ProjectsPanel";
@@ -66,16 +62,9 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
           <TerminalPanel project={project} visible={sideVisible && view === "terminal"} onError={workspace.reportError} />
         </div>
       )}
-      {order.includes("agent") && (
-        <div id="bottom-panel-agent" className={view === "agent" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-          <AgentLogPanel />
-        </div>
-      )}
-      {sideVisible && view === "completion" && <CompletionLogPanel key={project} project={project} />}
-      {sideVisible && view === "focus" && <FocusLogPanel />}
+      {sideVisible && view === "logs" && <LogsPanel project={project} />}
       {sideVisible && view === "errors" && <ErrorsPanel project={project} />}
       {sideVisible && view === "connect" && <ConnectPanel />}
-      {sideVisible && view === "companion" && <CompanionPanel />}
       {order.includes("endpointer") && (
         <div id={`side-view-endpointer-${side}`} className={cn("min-h-0 min-w-0 flex-1 flex-col", view === "endpointer" ? "flex" : "hidden")}>
           <EndpointerPanel />
@@ -142,11 +131,6 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
       ) : null}
       {order.includes("sidekick") && <SidekickPanel visible={sideVisible && view === "sidekick"} view={sidekickView} project={project} scope={side + "-sidekick"} />}
       {sideVisible && view === "codeGraph" && <CodeGraphPanel project={allProjects ? null : project} instance={side} />}
-      {order.includes("acpx") ? (
-        <div id={side === "left" ? "side-view-acpx" : "side-view-acpx-right"} className={cn("min-h-0 flex-1 flex-col", view === "acpx" ? "flex" : "hidden")}>
-          <ACPXTestPanel project={project} visible={view === "acpx"} instance={side} />
-        </div>
-      ) : null}
     </aside>
   );
 });

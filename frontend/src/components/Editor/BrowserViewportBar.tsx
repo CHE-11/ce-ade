@@ -1,4 +1,5 @@
-import { ChevronDown, Laptop, Maximize2, RotateCcw, RotateCw, Scaling, Smartphone, Tablet, ZoomIn } from "lucide-react";
+import { Combobox } from "@/components/Combobox";
+import { Laptop, Maximize2, RotateCcw, RotateCw, Scaling, Smartphone, Tablet, ZoomIn } from "lucide-react";
 import { customSize, devices, dimension, mobile, preset, profile, rotate } from "@/lib/browser-viewport";
 import { cn } from "@/lib/cn";
 import type { BrowserViewport } from "../../../../types/git";
@@ -38,8 +39,8 @@ export function BrowserViewportBar({ id, preview: p, scale, area, change }: Prop
           pressed={active === key} click={() => select(key)} />)}
       </div>
       <div id={id+"-picker"} className="relative max-w-full">
-        <select id={id+"-preset"} className={cn(control,"w-36 appearance-none pl-2 pr-5")} aria-label="Device size" value={active}
-          onChange={e => select(e.target.value)}>
+        <Combobox id={id+"-preset"} className="w-36" aria-label="Device size" value={active}
+          onValueChange={select}>
           <option id={id+"-fluid"} value="full">Full size</option>
           <option id={id+"-custom"} value="responsive">Responsive</option>
           {["Phones","Tablets","Desktop"].map(group =>
@@ -47,8 +48,7 @@ export function BrowserViewportBar({ id, preview: p, scale, area, change }: Prop
               {devices.filter(d => d.group === group).map(d =>
                 <option id={id+"-option-"+d.id} key={d.id} value={d.id}>{d.name} · {d.width} × {d.height}</option>)}
             </optgroup>)}
-        </select>
-        <ChevronDown id={id+"-chevron"} aria-hidden className="pointer-events-none absolute top-2 right-1 size-3"/>
+        </Combobox>
       </div>
       {p && <>
         {(["width","height"] as const).map(axis =>
@@ -68,11 +68,11 @@ export function BrowserViewportBar({ id, preview: p, scale, area, change }: Prop
         <Tool id={id+"-rotate"} label="Swap width and height" icon={RotateCw} click={() => change(rotate(p))}/>
         <label id={id+"-zoom"} title="Preview scale" className="flex items-center gap-1 border-x border-zinc-800 px-1">
           <ZoomIn id={id+"-zoom-icon"} aria-hidden className="size-3.5"/>
-          <select id={id+"-scale"} aria-label="Preview scale" className={control} value={p.scale}
-          onChange={e => change({ ...p, scale: e.target.value === "fit" ? "fit" : Number(e.target.value) })}>
+          <Combobox id={id+"-scale"} aria-label="Preview scale" value={p.scale}
+          onValueChange={picked => change({ ...p, scale: picked === "fit" ? "fit" : Number(picked) })}>
           <option id={id+"-fit"} value="fit">Fit {p.scale === "fit" && Math.round(scale * 100)+"%"}</option>
           {[25,50,75,100,125,150].map(n => <option id={id+"-scale-"+n} key={n} value={n/100}>{n}%</option>)}
-        </select>
+        </Combobox>
         </label>
         <Tool id={id+"-reset"} label="Reset viewport" icon={RotateCcw} click={() => change(null)} />
       </>}

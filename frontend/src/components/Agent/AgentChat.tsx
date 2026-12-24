@@ -404,7 +404,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
                 icon={<Copy />}
                 label="Copy prompt from log"
                 disabled={!loggedPrompt}
-                title={loggedPrompt ? "Includes instructions sent to the agent. Long prompts may be truncated and image data omitted." : "This prompt is unavailable in the current Agent log."}
+                title={loggedPrompt ? "Includes instructions sent to the agent. Long prompts may be truncated and image data omitted." : "This prompt is unavailable in the runtime log."}
                 onClick={() => copyText(loggedPrompt)}
               />
               <ContextMenuItem

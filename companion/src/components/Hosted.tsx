@@ -4,10 +4,18 @@ import {connect,type DesktopClient,type MobileClient,type Feed,type Transcript} 
 
 import type {Access,Bridge,SharingScope} from "../lib/catalog";
 export type Source = {identity:string;chat:Transcript;send?:(text:string)=>boolean};
-export type MobileProps={direct?:boolean;client:MobileClient;feed:Feed;error:string;disconnect:()=>Promise<void>};
+export type MobileProps={client:MobileClient;feed:Feed;error:string;disconnect:()=>Promise<void>};
 type Sources=Record<string,()=>Source|undefined>;
 
 export type Grant={label:string;identity:string;thread:string;remote:boolean;access?:Access;scope?:SharingScope};
+function projectGrant(grant?: Grant): Grant | undefined {
+  if (!grant?.access) return grant?.label === "Agent Chat" ? grant : undefined;
+  // Catalogs predating project selection shared all projects.
+  const projects = grant.scope === undefined ? "all" : grant.scope?.projects;
+  if (projects !== "all" && (!Array.isArray(projects) || !projects.length)) return;
+  return { ...grant, scope: { projects } };
+}
+
 export type SharingProps = {
   grant?: Grant;
   busy: boolean;
@@ -15,67 +23,28 @@ export type SharingProps = {
   device: string;
   save: (next?: Grant) => Promise<void>;
 };
-type Enrollment={origin:string;token:string;key:string;grant?:Grant};
-type Vault=(action:"read"|"save"|"forget",value?:string)=>Promise<string|null>;
 
-export function Hosted({direct,observe,sources,vault,render,bridge,mobile:Mobile,sharing:Sharing,setupHelp}:{
-  direct?:{client:DesktopClient;grant?:Grant;save:(grant?:Grant)=>Promise<void>};
+export function Hosted({relay,observe,sources,render,bridge,mobile:Mobile,sharing:Sharing}:{
+  relay?:{client:DesktopClient;grant?:Grant;save:(grant?:Grant)=>Promise<void>};
   observe?:(refresh:()=>void)=>()=>void;
-  setupHelp?:React.ReactNode;
   sharing?:React.ComponentType<SharingProps>;
   bridge?:()=>Bridge;mobile?:React.ComponentType<MobileProps>;
-  sources?:Sources;vault?:Vault;render?:(view:React.ReactElement)=>React.ReactNode;
+  sources?:Sources;render?:(view:React.ReactElement)=>React.ReactNode;
 }) {
-  const credentials=useRef<Enrollment|undefined>(undefined);
-  const unsaved=useRef<Enrollment|undefined>(undefined);
-  const [loading,setLoading]=useState(!!vault);
-  const [remember,setRemember]=useState(false);
-  const [needsForget,setNeedsForget]=useState(false);
-  const [client,setClient]=useState<DesktopClient & Partial<MobileClient>>();
+  const [client,setClient]=useState<DesktopClient & Partial<MobileClient> | undefined>(relay?.client);
   const [feed,setFeed]=useState<Feed>();
   const [error,setError]=useState("");
-  const [grant,share]=useState<Grant | undefined>(direct?.grant);
+  const [grant,share]=useState<Grant | undefined>(projectGrant(relay?.grant));
   const [busy,setBusy]=useState(false);
   const [saveError,setSaveError]=useState("");
   const [connectionVersion,restartConnection]=useState(0);
   const generation=useRef(0);
-  useEffect(()=>{if(direct)setClient(direct.client);},[direct]);
-  useEffect(()=>{
-    if(!vault) return;
-    let active=true;
-    void (async()=>{
-      try {
-        const raw=await vault("read");
-        if(!raw) return;
-        const saved:Enrollment=JSON.parse(raw);
-        const api=await connect(saved.origin,saved.token,saved.key,"desktop");
-        if(active) {
-          credentials.current=saved;
-          setRemember(true);
-          share(saved.grant);
-          setClient(api);
-        }
-      } catch {
-        if(active) {setError("Could not restore secure enrollment.");setNeedsForget(true);}
-      } finally {if(active) setLoading(false);}
-    })();
-    return ()=>{active=false;};
-  },[vault]);
-
   const disconnect=useCallback(async (message="")=>{
     generation.current++;
-    credentials.current=undefined;
-    unsaved.current=undefined;
     runtime.current=undefined;
     setClient(undefined);setFeed(undefined);share(undefined);
-    setSaveError("");setRemember(false);setError(message);
-    if(vault && (remember || needsForget)) {
-      setBusy(true);
-      try {await vault("forget");setNeedsForget(false);}
-      catch {setError("Could not forget credentials. Retry before restarting.");setNeedsForget(true);}
-      finally {setBusy(false);}
-    }
-  },[vault,remember,needsForget]);
+    setSaveError("");setError(message);
+  },[]);
 
   async function updateGrant(next?:Grant) {
     setBusy(true);
@@ -83,9 +52,7 @@ export function Hosted({direct,observe,sources,vault,render,bridge,mobile:Mobile
     setSaveError("");
     if(!next) share(undefined);
     try {
-      if (direct) await direct.save(next);
-      if(remember && vault && credentials.current)
-        await vault("save",JSON.stringify({...credentials.current,grant:next}));
+      if (relay) await relay.save(next);
       share(next);
     } catch {
       if(!next) await disconnect("Could not save the change. Disconnected.");
@@ -139,19 +106,6 @@ export function Hosted({direct,observe,sources,vault,render,bridge,mobile:Mobile
     const stop=client.start({
       state(data,message){
         if(!active())return;
-        if(data.online && vault && unsaved.current){
-          const enrollment=unsaved.current;
-          unsaved.current=undefined;
-          setBusy(true);
-          void vault("save",JSON.stringify(enrollment)).then(()=>{
-            if(active())credentials.current=enrollment;
-          }).catch(()=>{
-            if(active()){
-              setSaveError("Could not remember this desktop. Connected for this session.");
-              setRemember(false);
-            }
-          }).finally(()=>setBusy(false));
-        }
         current=data;
         setFeed(data);
         setError(message);
@@ -159,7 +113,7 @@ export function Hosted({direct,observe,sources,vault,render,bridge,mobile:Mobile
         if(data.kind==="desktop")refresh();
       },
       fatal(message){
-        if(active()){setError(message);setClient(undefined);setFeed(undefined);setNeedsForget(!!credentials.current);unsaved.current=undefined;share(undefined);runtime.current=undefined;}
+        if(active()){setError(message);setClient(undefined);setFeed(undefined);share(undefined);runtime.current=undefined;}
       },
       async command(thread,value,id,connected){
         const valid=()=>active() && connected();
@@ -176,42 +130,32 @@ export function Hosted({direct,observe,sources,vault,render,bridge,mobile:Mobile
     const unsubscribe=observe?.(refresh);
     const fallback=grant?setInterval(refresh,1500):undefined;
     return ()=>{closed=true;clearTimeout(timer);clearInterval(fallback);unsubscribe?.();stop();};
-  },[client,grant,vault,bridge,observe,connectionVersion]);
-  if(direct)return render?.(<section id="direct-sharing">
-    {error && <p id="direct-error" role="alert">{error}</p>}
-    {saveError && <p id="direct-save-error" role="alert">{saveError}</p>}
-    {sources && Sharing && <Sharing key={grant?.thread ?? "off"} grant={grant} busy={busy} sources={sources} device="direct" save={updateGrant}/>}
+  },[client,grant,bridge,observe,connectionVersion]);
+  if(relay)return render?.(<section id="relay-sharing">
+    {error && <p id="relay-error" role="alert">{error}</p>}
+    {saveError && <p id="relay-save-error" role="alert">{saveError}</p>}
+    {sources && Sharing && <Sharing key={grant?.thread ?? "off"} grant={grant} busy={busy} sources={sources} device="relay" save={updateGrant}/>}
   </section>);
   if(client?.prepare&&feed&&Mobile)return <Mobile client={client as MobileClient} feed={feed} error={error} disconnect={disconnect}/>;
   const field="w-full rounded border border-zinc-600 bg-transparent p-2";
   const button="rounded border border-zinc-600 px-2 py-1 hover:bg-zinc-500/20 disabled:opacity-50";
-  const view=<section style={{display:"grid",gap:12,padding:12,overflowWrap:"anywhere",minWidth:0}}>
-    {Mobile?<div className="welcome"><small>CE-ADE</small><h1>Connect to your desktop</h1><p>Enter your mobile device token and the encryption key from your desktop setup.</p></div>:<strong>Hosted sync{feed && " · "+feed.me}</strong>}
+  return <section style={{display:"grid",gap:12,padding:12,overflowWrap:"anywhere",minWidth:0}}>
+    <div className="welcome"><small>CE-ADE</small><h1>Connect to your desktop</h1><p>Enter your mobile device token and the encryption key from your desktop setup.</p></div>
     {error && <p role="alert">{error}</p>}
-    {loading ? <p>Restoring enrollment…</p> : needsForget ? <button disabled={busy} onClick={()=>void disconnect()}>Forget saved credentials</button> : !client ? <form style={{display:"grid",gap:12}} onSubmit={async e=>{
+    {!client ? <form style={{display:"grid",gap:12}} onSubmit={async e=>{
       e.preventDefault();
       const form=new FormData(e.currentTarget);
       setBusy(true);
       try {
-        const enrollment={origin:sources?String(form.get("origin")).trim():location.origin,
-          token:String(form.get("token")),key:String(form.get("key"))};
-        const api=await connect(enrollment.origin,enrollment.token,enrollment.key,Mobile?"mobile":"desktop");
-        if(vault && remember)unsaved.current=enrollment;
+        const api=await connect(location.origin,String(form.get("token")),String(form.get("key")),"mobile");
         setFeed(undefined);setClient(api);setError("");
       }catch(e){setError(String(e));}finally{setBusy(false);}
     }}>
-      {sources && <label>Trusted server origin<input className={field} name="origin" type="url" required placeholder="https://sync.example.com"/></label>}
       <label>Device token<input className={field} autoComplete="off" type="password" name="token" required/></label>
       <label>Shared encryption key<input className={field} autoComplete="off" type="password" name="key" required/></label>
-      {vault && <label><input type="checkbox" disabled={busy} checked={remember} onChange={e=>setRemember(e.target.checked)}/> Remember this desktop and its sharing permission in Windows Credential Manager</label>}
-      <button className={button} disabled={busy}>{remember?"Connect and remember":"Connect for this session"}</button>
-    </form> : <>
-      {!Mobile && <p role="status">{feed?.online ? "Relay connected · "+feed.peers.length+" mobile connected" : "Connecting to relay…"}</p>}
-      {saveError && <p role="alert">{saveError}</p>}
-      {sources && feed?.me && Sharing && <Sharing key={grant?.thread ?? "off"} grant={grant} busy={busy} sources={sources} device={feed.me} save={updateGrant} />}
-      <button className={button} disabled={busy} onClick={()=>void disconnect()}>{remember?"Disconnect and forget":"Disconnect"}</button>
-    </>}
-    {!loading && !client && setupHelp}
+      <button className={button} disabled={busy}>Connect for this session</button>
+    </form> :
+      <button className={button} disabled={busy} onClick={()=>void disconnect()}>Disconnect</button>
+    }
   </section>;
-  return render ? render(view) : view;
 }

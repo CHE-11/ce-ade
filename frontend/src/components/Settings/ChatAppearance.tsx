@@ -1,3 +1,4 @@
+import { Combobox } from "@/components/Combobox";
 import { SettingsSwitch } from "./SettingsSwitch";
 import { mainAppearance, useChatAppearance } from "@/lib/chat-appearance";
 import { useSettings } from "@/lib/stores/settings";
@@ -56,9 +57,9 @@ export function ChatAppearance({ prefix, onOpenEditor }: { prefix: string; onOpe
          ["renderWhitespace", "Whitespace", ["none", "boundary", "selection", "trailing", "all"]],
          ["cursorStyle", "Cursor", ["line", "block", "underline"]]] as const).map(([key, label, options]) =>
         <label id={prefix + "-" + key + "-label"} key={key} className="flex items-center justify-between gap-2">{label}
-          <select id={prefix + "-" + key} className={field} value={editor[key]} onChange={e => edit({ [key]: e.target.value })}>
+          <Combobox id={prefix + "-" + key} value={editor[key]} onValueChange={picked => edit({ [key]: picked })}>
             {options.map(option => <option id={prefix + "-" + key + "-" + option} key={option}>{option}</option>)}
-          </select>
+          </Combobox>
         </label>)}
       {([["ligatures", "Font ligatures"], ["wordWrap", "Wrap long lines"], ["minimap", "Minimap"],
          ["stickyScroll", "Sticky scroll"], ["bracketPairs", "Color bracket pairs"]] as const).map(([key, label]) =>
