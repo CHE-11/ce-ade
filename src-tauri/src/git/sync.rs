@@ -835,6 +835,11 @@ pub fn push_repo(path: &Path) -> Outcome {
         }
         Some(_) => {}
         None => {
+            match super::sync_token::read() {
+                Ok(Some(_)) => return Outcome::Skipped("Token sync needs an existing GitHub HTTPS origin. Publishing skipped.".into()),
+                Err(error) => return Outcome::Failed(error),
+                Ok(None) => {}
+            }
             return publish_repo(
                 path,
                 &PublishOptions {

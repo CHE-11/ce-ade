@@ -1,0 +1,280 @@
+import type {DesktopClient} from "./hosted";
+import {maxFrame} from "./protocol";
+
+const utf=new TextEncoder();
+function encode(buffer:ArrayBuffer){
+  const bytes=new Uint8Array(buffer);
+  let text="";
+  for(let i=0;i<bytes.length;i+=8192)text+=String.fromCharCode(...bytes.subarray(i,i+8192));
+  return btoa(text);
+}
+const decode=(s:string)=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const hash=async (b:Uint8Array<ArrayBuffer>)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),x=>x.toString(16).padStart(2,"0")).join("");
+export async function identity(scope:string){
+  const db=await new Promise<IDBDatabase>((resolve,reject)=>{
+    const req=indexedDB.open("companion-relay-v3",1);
+    req.onupgradeneeded=()=>req.result.createObjectStore("keys");
+    req.onerror=()=>reject(req.error);
+    req.onsuccess=()=>resolve(req.result);
+  });
+  const fresh=async(name:string,usage:KeyUsage[])=>crypto.subtle.generateKey({name,namedCurve:"P-256"},false,usage) as Promise<CryptoKeyPair>;
+  const candidate={sign:await fresh("ECDSA",["sign","verify"]),box:await fresh("ECDH",["deriveKey"])};
+  const keys=await new Promise<typeof candidate>((resolve,reject)=>{
+    const t=db.transaction("keys","readwrite"),store=t.objectStore("keys"),req=store.get(scope);
+    req.onsuccess=()=>{if(!req.result)store.add(candidate,scope);};
+    t.onabort=()=>reject(t.error);
+    t.oncomplete=()=>resolve(req.result??candidate);
+  });
+  db.close();
+  const der=await crypto.subtle.exportKey("spki",keys.sign.publicKey);
+  return {id:await hash(new Uint8Array(der)),publicKey:encode(der),sign:keys.sign.privateKey,
+    key:encode(await crypto.subtle.exportKey("raw",keys.box.publicKey)),box:keys.box.privateKey};
+}
+export type Identity=Awaited<ReturnType<typeof identity>>;
+export type Computer={owner:string;key:string;name:string};
+export type Phone={key:string;name:string;lastSeen:number;link?:string};
+export type Offer={code:string;token:string;expires:number;link:string};
+type Frame={type:string;sid:string;key:string;from:string;to:string;body:string;owner:string;code:string;token:string;id:string;thread:string};
+type Peer={outbound:Promise<void>;sid:string;key:string;nonce:string;secret:CryptoKey;counter:number;sent:number;active:boolean;code:string;owner:string};
+type Config={origin:string;self:Identity;name:string;computer?:Computer;code?:string;phones?:Phone[];
+  update:()=>void;remember?:(computer:Computer)=>void;save?:(phones:Phone[])=>void};
+export function relayClient(config:Config){
+  const {origin,self,phones}=config;
+  if(!/^https:\/\//.test(origin)||new URL(origin).origin!==origin)throw Error("Use a dedicated HTTPS origin.");
+  const desktop=!!phones;
+  let socket:WebSocket|undefined,retry:ReturnType<typeof setTimeout>,watch:ReturnType<typeof setTimeout>;
+  let sid="",attempt=0,stopped=false,offer:Offer|undefined,pending:Peer|undefined;
+  const peers=new Map<string,Peer>();
+  const state={status:"Connecting…",match:"",name:"",ready:false,offer:undefined as Offer|undefined,connected:[] as string[]};
+  let emit=()=>{},deliver=(_data:string)=>{},command:Parameters<DesktopClient["start"]>[0]["command"]=async()=>false;
+  const active=(p:Peer)=>peers.get(p.sid)===p&&p.active;
+  function update(){
+    state.connected=[...peers.values()].filter(active).map(p=>p.key);
+    config.update();emit();
+  }
+  function send(value:object){
+    const text=JSON.stringify(value);
+    if(socket?.readyState!==1||socket.bufferedAmount>2*maxFrame||text.length>maxFrame)throw Error("Connection busy or message too large.");
+    socket.send(text);
+  }
+  function seal(p:Peer,type:string,data:unknown){
+    const task=p.outbound.then(()=>encrypt(p,type,data));
+    p.outbound=task.catch(()=>{});
+    return task;
+  }
+  async function encrypt(p:Peer,type:string,data:unknown){
+    if(peers.get(p.sid)!==p)return;
+    const header={type,from:sid,to:p.sid};
+    const iv=crypto.getRandomValues(new Uint8Array(12));
+    const bytes=await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:utf.encode(JSON.stringify(header))},
+      p.secret,utf.encode(JSON.stringify({nonce:p.nonce,n:++p.sent,data})));
+    if(peers.get(p.sid)!==p)return;
+    const meta=data as {thread?:string;id?:string}|null;
+    send({...header,thread:meta?.thread??crypto.randomUUID(),id:meta?.id??crypto.randomUUID(),body:encode(iv.buffer)+encode(bytes)});
+  }
+  function deny(p:Peer){
+    peers.delete(p.sid);
+    if(p===pending){pending=undefined;state.match="";}
+    if(socket?.readyState===1)send({type:"deny",to:p.sid});
+    update();
+  }
+  async function allow(p:Peer){
+    await seal(p,"allow",config.name);
+    if(peers.get(p.sid)!==p)return;
+    p.active=true;update();
+  }
+  async function receive(f:Frame,ws:WebSocket){
+    if(f.type==="heartbeat")return;
+    if(f.type==="challenge"){
+      sid=f.sid;
+      if(desktop){
+        const signature=encode(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},self.sign,utf.encode("ce-ade-v3:"+sid+":"+self.key)));
+        if(ws===socket)send({type:"register",key:self.key,publicKey:self.publicKey,signature});
+      }else send({type:"join",key:self.key,code:config.code,owner:config.computer?.owner});
+      return;
+    }
+    if(desktop&&f.type==="registered"){
+      state.ready=true;state.status="Connected to relay";attempt=0;update();return;
+    }
+    if(desktop&&f.type==="offered"&&offer?.token===f.token){state.offer=offer;update();return;}
+    if(f.type==="collision"){state.status="Code in use. Refresh QR.";update();return;}
+    if(desktop&&f.type==="leave"){
+      const p=peers.get(f.sid);
+      if(p)deny(p);
+      return;
+    }
+    if(f.type===(desktop?"join":"host")){
+      if(config.computer&&(config.computer.key!==f.key||config.computer.owner!==f.owner))return ws.close(4403);
+      const pub=await crypto.subtle.importKey("raw",decode(f.key),{name:"ECDH",namedCurve:"P-256"},false,[]);
+      const secret=await crypto.subtle.deriveKey({name:"ECDH",public:pub},self.box,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+      if(ws!==socket)return;
+      const p:Peer={outbound:Promise.resolve(),sid:f.sid,key:f.key,secret,nonce:crypto.randomUUID(),counter:0,sent:0,active:false,code:f.code,owner:f.owner};
+      peers.set(p.sid,p);
+      if(desktop){
+        if(f.code){
+          if(!offer||Date.now()>=offer.expires||![offer.code,offer.token].includes(f.code))return deny(p);
+          state.offer=undefined;
+        }else if(!phones?.some(x=>x.key===p.key))return deny(p);
+        await seal(p,"proof",null);
+      }
+      return;
+    }
+    const p=peers.get(f.from);
+    if(!p||f.to!==sid)return;
+    const aad=utf.encode(JSON.stringify({type:f.type,from:f.from,to:sid}));
+    const plain=await crypto.subtle.decrypt({name:"AES-GCM",iv:decode(f.body.slice(0,16)),additionalData:aad},p.secret,decode(f.body.slice(16)));
+    if(ws!==socket||peers.get(p.sid)!==p)return;
+    const {nonce,n,data}=JSON.parse(new TextDecoder().decode(plain));
+    if(!Number.isSafeInteger(n)||n<=p.counter||typeof nonce!=="string")return;
+    if(!desktop&&!p.counter&&f.type==="proof"&&nonce.length===36){
+      p.counter=n;p.nonce=nonce+p.nonce;
+      await seal(p,"hello",config.name);
+      if(config.code){
+        const match=(await hash(utf.encode(p.nonce))).slice(0,8);
+        if(socket===ws){state.match=match;update();}
+      }
+      return;
+    }
+    if(desktop&&!p.counter&&f.type==="hello"&&nonce.startsWith(p.nonce)&&nonce.length===72){
+      p.counter=n;p.nonce=nonce;
+      const known=phones?.find(x=>x.key===p.key);
+      if(!p.code&&known){known.lastSeen=Date.now();config.save?.(phones!);return allow(p);}
+      if(!offer||!p.code||pending||offer.expires<=Date.now()||![offer.token,offer.code].includes(p.code))return deny(p);
+      const invitation=offer;
+      const match=(await hash(utf.encode(nonce))).slice(0,8);
+      if(ws!==socket||peers.get(p.sid)!==p)return;
+      if(offer!==invitation||offer.expires<=Date.now())return deny(p);
+      pending=p;state.name=String(data).slice(0,40);state.match=match;update();return;
+    }
+    if(!p.counter||nonce!==p.nonce)return;
+    p.counter=n;
+    if(!desktop&&f.type==="allow"&&!p.active){
+      config.computer={owner:p.owner,key:p.key,name:String(data).slice(0,40)};
+      config.remember?.(config.computer);config.code="";
+      state.ready=p.active=true;state.match="";state.status="Connected";attempt=0;
+      update();deliver(JSON.stringify({type:"ready",device:p.owner}));return;
+    }
+    if(!active(p))return;
+    if(!desktop&&["snapshot","ack"].includes(f.type))deliver(JSON.stringify({...data,type:f.type}));
+    if(desktop&&f.type==="command"&&typeof data.id==="string"&&data.id===f.id&&typeof data.thread==="string"&&data.thread===f.thread){
+      let status="uncertain";
+      try{status=await command(data.thread,data.value,data.id,()=>active(p))?"submitted":"rejected";}catch{ /* Never replay. */ }
+      if(active(p))await seal(p,"ack",{id:data.id,status});
+    }
+  }
+  function reset(){
+    clearTimeout(watch);clearTimeout(retry);socket?.close();socket=undefined;
+    peers.clear();pending=offer=state.offer=undefined;state.ready=false;state.match="";
+  }
+  function dial(){
+    reset();
+    if(stopped)return;
+    const ws=socket=new WebSocket(origin.replace(/^https/,"wss")+"/api/v3/relay");
+    let queue=Promise.resolve(),depth=0;
+    const arm=()=>{clearTimeout(watch);watch=setTimeout(()=>ws.close(),35000);};
+    arm();
+    ws.onmessage=e=>{
+      if(ws!==socket)return;
+      arm();
+      if(++depth>64||typeof e.data!=="string"||e.data.length>maxFrame)return ws.close();
+      queue=queue.then(async()=>{
+        if(socket!==ws)return;
+        const f=JSON.parse(e.data);
+        try{await receive(f,ws);}catch{
+          if(socket!==ws)return;
+          const peer=peers.get(f.from||f.sid);
+          if(desktop&&peer)deny(peer);else ws.close(4403);
+        }
+      }).catch(()=>ws.close()).finally(()=>depth--);
+    };
+    ws.onclose=e=>{
+      if(ws!==socket)return;
+      reset();
+      // Allow the server's heartbeat to reap the previous socket after sleep.
+      const occupied=e.code===4409 && desktop && attempt<7;
+      stopped=!occupied && [4401,4403,4408,4409,1008].includes(e.code);
+      state.status=occupied?"Waiting for the previous connection to close…":e.code===4408?"Disconnected by desktop. Return to My computers.":e.code===4409?"Desktop already connected.":e.code===4401?"Register this desktop ID with the relay.":
+        stopped?"Access denied or invitation expired. Pair again.":e.code===4004?"Desktop offline. Reconnecting…":"Relay offline. Reconnecting…";
+      update();
+      if(!stopped)retry=setTimeout(dial,Math.min(15000,500*2**attempt++));
+    };
+  }
+  function start(){
+    stopped=false;dial();
+    // A consumed invitation cannot be replayed on visibility change. Leave
+    // its existing socket alive while the desktop operator compares the code.
+    const resume=()=>{if(!document.hidden&&!stopped&&!desktop&&!config.code){dial();update();}};
+    if(!desktop)document.addEventListener("visibilitychange",resume);
+    const timer=desktop?setInterval(()=>{
+      if(offer&&offer.expires<=Date.now()){
+        offer=state.offer=undefined;
+        if(pending)deny(pending);
+        else update();
+      }
+      if(state.offer)config.update();
+    },1000):undefined;
+    return ()=>{
+      stopped=true;
+      reset();
+      clearInterval(timer);
+      if(!desktop)document.removeEventListener("visibilitychange",resume);
+    };
+  }
+  const client:DesktopClient={
+    start(events){
+      command=events.command;
+      emit=()=>events.state({me:self.id,kind:"desktop",online:state.ready,threads:[],commands:[],
+        peers:[...peers.values()].filter(active).map(p=>({device:p.key,session:p.sid}))},"");
+      return start();
+    },
+    async publish(peer,thread,chat){
+      const p=peers.get(peer.session);
+      if(p&&active(p))await seal(p,"snapshot",{thread,chat});
+    }
+  };
+  return {client,state,start,phones,
+    listen(fn:typeof deliver){deliver=fn;},
+    async submit(data:{thread:string;id:string;value:unknown}){
+      const p=[...peers.values()].find(active);
+      if(!p)throw Error("Desktop offline");
+      await seal(p,"command",data);
+    },
+    invite(){
+      if(pending)deny(pending);
+      const token=crypto.randomUUID(),code=String(100000000+crypto.getRandomValues(new Uint32Array(1))[0]%900000000);
+      offer={code,token,link:origin+"/#pair="+token,expires:Date.now()+300000};
+      state.offer=undefined;send({type:"invite",token,code});update();
+    },
+    approve(link?:string,match=state.match){
+      const p=pending;
+      if(!p||!phones||!offer||offer.expires<=Date.now()||match!==state.match)return;
+      const prior=phones.find(x=>x.key===p.key);
+      const record={key:p.key,name:prior?.name??state.name,lastSeen:Date.now(),link:link??prior?.link};
+      const next=[...phones.filter(x=>x.key!==p.key),record];
+      try{config.save?.(next);}catch(error){deny(p);throw error;}
+      phones.splice(0,phones.length,...next);
+      pending=offer=undefined;state.match="";
+      void allow(p).catch(()=>deny(p));update();
+    },
+    reject(){if(pending)deny(pending);},
+    rename(key:string,name:string){
+      const record=phones?.find(x=>x.key===key);
+      if(record&&name.trim()){record.name=name.trim().slice(0,40);config.save?.(phones!);update();}
+    },
+    disconnect(key:string){
+      for(const p of peers.values())if(p.key===key&&active(p)){
+        peers.delete(p.sid);
+        send({type:"pause",to:p.sid});
+      }
+      update();
+    },
+    revoke(key?:string){
+      if(!phones)return;
+      if(!key){offer=state.offer=undefined;if(state.ready)send({type:"cancel"});}
+      const remaining=phones.filter(x=>key&&x.key!==key);
+      config.save?.(remaining);phones.splice(0,phones.length,...remaining);
+      for(const p of peers.values())if(!key||p.key===key)deny(p);
+      update();
+    }
+  };
+}

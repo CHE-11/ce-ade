@@ -48,6 +48,7 @@ import {
   Save,
   Search,
   Sparkles,
+  TreePine,
   Square,
   SquareTerminal,
   Trash2,
@@ -57,14 +58,14 @@ import {
 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { AgentProcessStatus, AgentSession } from "../../../../../types/agents";
-import type { Project, ProjectGroup, RepoStatus } from "../../../../../types/git";
+import type { LinkedWorktreeNames, Project, ProjectGroup, RepoStatus } from "../../../../../types/git";
 import { activityKey, chatStatus, pollSessionStatuses, projectChatStatuses, rollupActivity, type AgentActivity, type AgentActivityKind } from "../../../lib/agent-activity";
 import { chatLabel } from "../../../lib/agent-summary";
 import { selectableAgents } from "../../../lib/agent-models";
 import { agentSessions, agentSessionPresence, type SessionPresence } from "../../../lib/agent-client";
 import { cn } from "../../../lib/cn";
 import { closeProjectTabs, confirmLeaveProject, diffDocumentPath, usePrompts } from "../../../lib/editor-actions";
-import { openInTerminal, repoStatuses, revealInExplorer } from "../../../lib/git-client";
+import { linkedWorktreeNames, openInTerminal, repoStatuses, revealInExplorer } from "../../../lib/git-client";
 import { addProjectFolders, openSavedProject, openSavedProjectChat, openSavedProjectTab } from "../../../lib/open-project";
 import { fileName, filePath, joinPath, projectKey, projectOwner, sameProject } from "../../../lib/paths";
 import { composerDraftKey, sessionKey, useAgents } from "../../../lib/stores/agents";
@@ -371,6 +372,28 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
   const [projectQuery, setProjectQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [chats, setChats] = useState<Record<string, ChatCache>>({});
+  const [worktrees, setWorktrees] = useState<LinkedWorktreeNames>({});
+  const chatDirectories = useMemo(() => {
+    if (!treeVisible) return "";
+    const paths = new Set<string>();
+    for (const project of projects) {
+      if (!project.localPath) continue;
+      for (const agent of chats[projectKey(project.path)]?.agents ?? []) {
+        for (const session of agent.sessions) paths.add(session.cwd || project.path);
+      }
+    }
+    return [...paths].sort().join("\0");
+  }, [treeVisible, projects, chats]);
+  useEffect(() => {
+    if (!chatDirectories) return;
+    let cancelled = false;
+    void linkedWorktreeNames(chatDirectories.split("\0")).then(names => {
+      if (!cancelled) setWorktrees(names);
+    }).catch(() => {
+      if (!cancelled) setWorktrees({});
+    });
+    return () => { cancelled = true; };
+  }, [chatDirectories]);
   const [menu, setMenu] = useState<TreeMenu | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [renaming, setRenaming] = useState<{ key: string; value: string } | null>(null);
@@ -2465,6 +2488,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                 const agentKey = `${project.id}:${agentName}`;
                 const chatKey = `${agentKey}:${session.name}`;
                 const extras = chatProjects(scopeKey(project.path, agentName, session.name));
+                const worktree = project.localPath && worktrees[session.cwd || project.path];
                 const editing = renaming?.key === chatKey;
                 const focused = focusedKey === `agent\0${key}\0${agentName}\0${session.name}`;
                 const status = statusFor(project.path, agentName, session.name);
@@ -2547,6 +2571,12 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                     )}
                     {session.draft && !editing && (
                       <span id={domId("project-chat-draft", chatKey)} className="shrink-0 text-xs font-medium text-zinc-400">Draft</span>
+                    )}
+                    {worktree && (
+                      <span id={domId("project-chat-worktree", chatKey)} title={worktree}
+                        role="img" aria-label={`Worktree: ${worktree}`} className="shrink-0 text-zinc-400">
+                        <TreePine id={domId("project-chat-worktree-icon", chatKey)} size={13} aria-hidden="true" />
+                      </span>
                     )}
                     {extras.length > 0 && <span id={domId("project-chat-projects", chatKey)}
                       title={extras.map(row => row.path).join("\n")} className="shrink-0 whitespace-nowrap text-[10px] text-zinc-400">

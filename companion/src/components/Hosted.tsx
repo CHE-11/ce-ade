@@ -1,10 +1,10 @@
 "use client";
 import {useCallback,useEffect,useRef,useState} from "react";
-import {connect,type Client,type Feed,type Transcript} from "../lib/hosted";
+import {connect,type DesktopClient,type MobileClient,type Feed,type Transcript} from "../lib/hosted";
 
 import type {Access,Bridge,SharingScope} from "../lib/catalog";
 export type Source = {identity:string;chat:Transcript;send?:(text:string)=>boolean};
-export type MobileProps={client:Client;feed:Feed;error:string;disconnect:()=>Promise<void>};
+export type MobileProps={direct?:boolean;client:MobileClient;feed:Feed;error:string;disconnect:()=>Promise<void>};
 type Sources=Record<string,()=>Source|undefined>;
 
 export type Grant={label:string;identity:string;thread:string;remote:boolean;access?:Access;scope?:SharingScope};
@@ -18,7 +18,8 @@ export type SharingProps = {
 type Enrollment={origin:string;token:string;key:string;grant?:Grant};
 type Vault=(action:"read"|"save"|"forget",value?:string)=>Promise<string|null>;
 
-export function Hosted({observe,sources,vault,render,bridge,mobile:Mobile,sharing:Sharing,setupHelp}:{
+export function Hosted({direct,observe,sources,vault,render,bridge,mobile:Mobile,sharing:Sharing,setupHelp}:{
+  direct?:{client:DesktopClient;grant?:Grant;save:(grant?:Grant)=>Promise<void>};
   observe?:(refresh:()=>void)=>()=>void;
   setupHelp?:React.ReactNode;
   sharing?:React.ComponentType<SharingProps>;
@@ -30,14 +31,15 @@ export function Hosted({observe,sources,vault,render,bridge,mobile:Mobile,sharin
   const [loading,setLoading]=useState(!!vault);
   const [remember,setRemember]=useState(false);
   const [needsForget,setNeedsForget]=useState(false);
-  const [client,setClient]=useState<Client>();
+  const [client,setClient]=useState<DesktopClient & Partial<MobileClient>>();
   const [feed,setFeed]=useState<Feed>();
   const [error,setError]=useState("");
-  const [grant,share]=useState<Grant>();
+  const [grant,share]=useState<Grant | undefined>(direct?.grant);
   const [busy,setBusy]=useState(false);
   const [saveError,setSaveError]=useState("");
   const [connectionVersion,restartConnection]=useState(0);
   const generation=useRef(0);
+  useEffect(()=>{if(direct)setClient(direct.client);},[direct]);
   useEffect(()=>{
     if(!vault) return;
     let active=true;
@@ -81,6 +83,7 @@ export function Hosted({observe,sources,vault,render,bridge,mobile:Mobile,sharin
     setSaveError("");
     if(!next) share(undefined);
     try {
+      if (direct) await direct.save(next);
       if(remember && vault && credentials.current)
         await vault("save",JSON.stringify({...credentials.current,grant:next}));
       share(next);
@@ -174,7 +177,12 @@ export function Hosted({observe,sources,vault,render,bridge,mobile:Mobile,sharin
     const fallback=grant?setInterval(refresh,1500):undefined;
     return ()=>{closed=true;clearTimeout(timer);clearInterval(fallback);unsubscribe?.();stop();};
   },[client,grant,vault,bridge,observe,connectionVersion]);
-  if(client&&feed&&Mobile)return <Mobile client={client} feed={feed} error={error} disconnect={disconnect}/>;
+  if(direct)return render?.(<section id="direct-sharing">
+    {error && <p id="direct-error" role="alert">{error}</p>}
+    {saveError && <p id="direct-save-error" role="alert">{saveError}</p>}
+    {sources && Sharing && <Sharing key={grant?.thread ?? "off"} grant={grant} busy={busy} sources={sources} device="direct" save={updateGrant}/>}
+  </section>);
+  if(client?.prepare&&feed&&Mobile)return <Mobile client={client as MobileClient} feed={feed} error={error} disconnect={disconnect}/>;
   const field="w-full rounded border border-zinc-600 bg-transparent p-2";
   const button="rounded border border-zinc-600 px-2 py-1 hover:bg-zinc-500/20 disabled:opacity-50";
   const view=<section style={{display:"grid",gap:12,padding:12,overflowWrap:"anywhere",minWidth:0}}>

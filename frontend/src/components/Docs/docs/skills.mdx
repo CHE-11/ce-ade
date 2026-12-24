@@ -29,6 +29,7 @@ postgres-migrations/
 ```markdown
 ---
 name: postgres-migrations
+enabled: true
 description: Writing or reviewing Postgres migrations for this service.
 ---
 
@@ -43,33 +44,34 @@ The `description` matters most. It is all the agent sees until it decides to ope
 
 ### Where skills live
 
-The **Skills** panel shows three folders.
+The **Skills** panel shows two sections.
 
 - **This project**: `.ce-ade/skills/` in the open project. These are files in the repository, so committing them shares them with your team. They open as normal editor tabs.
-- **Every project** uses `skills/every-project/` in the settings folder. Skills here are available across projects.
-- **Library** uses `skills/library/` in the settings folder. Use `@skill:name` or `/name` to attach a Library skill to one message. For automatic discovery, enable a copy in **This project** or **Every project**. Drag a skill or folder to **This project** or **Every project**, or right-click it to choose a destination. A folder copies all its skills and their resources, including skills hidden by filters. Existing copies are skipped and the panel reports how many were skipped. You can edit each copy independently.
+- **Every project** uses `skills/` in the settings folder. Skills here are available across projects.
 
-Click a section name to collapse or expand it. You can drop onto a collapsed header. The gray badge counts all skills in the section, including those hidden by filters. The blue check badge counts enabled skills available to the agent. Library shows only the total.
+Check a shared skill to include it automatically across projects. Drag a shared skill or folder to **This project** to make an independent copy. Existing copies are skipped.
 
-**Open as Project** opens the parent `skills/` folder. When ce-ade creates that folder, it initializes a local Git repository on `main`. Existing folders outside `every-project/` and `library/` are left untouched and no longer appear in the panel.
+Click a section name to collapse or expand it. You can drop onto a collapsed header. The gray badge counts all skills in the section, including those hidden by filters. The blue check badge counts enabled skills available to the agent.
+
+**Open as Project** opens the parent `skills/` folder. When ce-ade creates that folder, it initializes a local Git repository on `main`. Folders whose names start with a dot are skipped.
 
 We recommend using Git to manage your shared `skills/` folder. Commit your changes so you can review what changed over time and restore earlier versions of your skills when needed.
 
-Organize skills in subfolders under any of these locations. For example, `skills/every-project/hardware/boards/esp32/SKILL.md` appears under **hardware → boards**. Expand a folder or search by folder, name, or description. The composer still accepts `@skill:esp32` and `/esp32`. Discovery stops at each `SKILL.md` so supporting files stay with their skill. After moving skills on disk, return to ce-ade or click **Reload skills**.
+Organize skills in subfolders under any of these locations. For example, `skills/hardware/boards/esp32/SKILL.md` appears under **hardware → boards**. Expand a folder or search by folder, name, or description. The composer still accepts `@skill:esp32` and `/esp32`. Discovery stops at each `SKILL.md` so supporting files stay with their skill. After moving skills on disk, return to ce-ade or click **Reload skills**.
 
 ### Create and organize skills
 
-- Click **+** next to a section, type a name, and press Enter. ce-ade creates the skill in **Library**. If you picked **This project** or **Every project**, ce-ade also creates a copy there and opens that copy.
+- Click **+** next to a section, type a name, and press Enter. ce-ade creates the skill in that section and opens it for editing.
 - Click a skill to open its `SKILL.md`. Hover over a skill for **Rename** and **Delete**. Renaming keeps the skill in its current group.
 - **Delete** asks first, then moves the skill folder to the Recycle Bin.
 
 ### Add a skill from the web
 
-The store button on the Skills panel opens **Add skills**. A skill written for Claude, Codex, Cursor, or another agent is the same kind of folder: a `SKILL.md` plus any files it names. ce-ade saves that folder in **Library** by default. Choose **This project** or **Every project** to also install a copy. The original stays where it was.
+The store button on the Skills panel opens **Add skills**. A skill written for Claude, Codex, Cursor, or another agent is the same kind of folder: a `SKILL.md` plus any files it names. Choose **Every project** or **This project** to save the skill in that section.
 
 - Search skills.sh and click **Add** on a result. The search box also takes a GitHub link, a skills.sh link, `owner/repo`, or `owner/repo/skill`. Press Enter to look it up. When a repository holds several skills, tick the ones you want and click **Add selected**.
 - **On this computer** lists skills already installed for Claude (`.claude/skills`), Codex (`.codex/skills`), Cursor (`.cursor/skills`), and the shared `.agents/skills` folder, plus Gemini and Copilot when those folders exist. The same folders inside the open project are listed too. **Add** copies one into ce-ade.
-- **This project** writes `.ce-ade/skills`, so you can commit the skill with the repo. **Every project** writes `skills/every-project/` in the settings folder, so it is there in every project on this computer.
+- **This project** writes `.ce-ade/skills`, so you can commit the skill with the repo. **Every project** writes `skills/` in the settings folder, so it is there in every project on this computer.
 - If a skill with that folder name is already in the list, the button says **Replace**. Replacing moves the old folder to the Recycle Bin.
 - A skill is instructions the agent will follow. Open its `SKILL.md` and read it. New project and shared copies are on, so clear the checkbox if you only want it when you call it with `/name`.
 
@@ -77,7 +79,7 @@ A skill larger than 12 MB, or with more than 200 files, is left out. `SKILL.md` 
 
 ### On and off
 
-The checkbox beside each skill turns it on or off. This choice is saved on this computer, not in the skill's files.
+The checkbox beside each skill turns it on or off. The panel writes `enabled: true` or `enabled: false` in the YAML front matter of SKILL.md. Skills without this field start off. Committing a project skill shares this setting with your team.
 
 Use a folder checkbox to toggle every skill inside it, including subfolders and skills hidden by filters. The checkbox beside **Every project** controls all shared skills and leaves **This project** unchanged. A dash means some skills are on. Click once to turn them all off, then again to turn them all on.
 
@@ -100,7 +102,7 @@ The command comes from the skill's `name` in lowercase, with spaces and symbols 
 
 ### Skills from older versions
 
-Skills made before skills were folders are written out once, the first time this version opens them. Each becomes a folder with a `SKILL.md`: skills for every project go to `skills/every-project/` in the settings folder, and project skills go to that project's `.ce-ade/skills`. Skills that were off stay off. The old entries are left in ce-ade's state and are not read again.
+Skills made before skills were folders are written out once, the first time this version opens them. Each becomes a folder with a `SKILL.md`: skills for every project go to `skills/` in the settings folder, and project skills go to that project's `.ce-ade/skills`. Skills that were off stay off. The old entries are left in ce-ade's state and are not read again.
 
 ## What the agent receives
 
@@ -167,8 +169,8 @@ If the rules cannot be read or parsed, suggestions pause until you fix them. Ope
 - **The agent does not use a skill.** Make sure it is on and that its `description` names the kind of task you asked for. Call it with `/name` to send the whole `SKILL.md`.
 - **A skill shows a warning.** Add a `SKILL.md` to the folder, or fix its front matter so the lines between the two `---` lines are valid YAML.
 - **A `/` command is missing.** The skill needs a readable `SKILL.md` and a name with letters or digits. Another skill may already use that command, or the name may be `plan` or `ask`.
-- **A skill is missing in another project.** Project skills belong to the project's `.ce-ade/skills`. Drag its Library copy onto **Every project** to use it everywhere.
-- **A teammate does not get my skill.** Skills in the settings folder stay on your computer. Drag its Library copy onto **This project** and commit `.ce-ade/skills`.
+- **A skill is missing in another project.** Project skills belong to the project's `.ce-ade/skills`. Place a copy under the shared skills folder and check it in **Every project**.
+- **A teammate does not get my skill.** Skills in the settings folder stay on your computer. Drag the shared skill onto **This project** and commit `.ce-ade/skills`.
 - **A link will not add.** Use a public github.com or skills.sh link, or `owner/repo`. Private repositories stay on GitHub. If GitHub's rate limit is reached, wait and try again.
 - **Replace is the only way to update.** Adding a skill again asks to replace the folder. The previous folder goes to the Recycle Bin.
 

@@ -1,6 +1,7 @@
 import {Server} from "node:http";
 import next from "next";
 import {relay} from "./server/relay.mjs";
+import {pairing} from "./server/pairing.mjs";
 import {endpoint} from "./src/lib/protocol.ts";
 
 const dev=process.argv.includes("--dev");
@@ -8,10 +9,19 @@ const smoke=process.argv.includes("--smoke");
 const hostname=dev || smoke?"127.0.0.1":"0.0.0.0";
 const port=smoke?0:Number(process.env.PORT || 3000);
 const hub=relay(smoke?[]:JSON.parse(process.env.COMPANION_DEVICES || "[]"));
+const pairs=pairing(smoke?[]:(process.env.COMPANION_DESKTOP_IDS || "").split(",").map(x=>x.trim()).filter(Boolean));
 // Next installs its own upgrade listener on the first page request.
 // Consume only our endpoint before handing all other events to Node.
 class CompanionServer extends Server {
   emit(event,...args) {
+    if(event==="request" && args[0].url==="/healthz"){
+      args[1].writeHead(200,{"Cache-Control":"no-store","Access-Control-Allow-Origin":"*"}).end("ok");
+      return true;
+    }
+    if(event==="upgrade" && args[0].url==="/api/v3/relay"){
+      pairs.handleUpgrade(...args,socket=>pairs.emit("connection",socket,args[0]));
+      return true;
+    }
     if(event==="upgrade" && args[0].url===endpoint) {
       hub.handleUpgrade(...args,socket=>hub.emit("connection",socket));
       return true;
@@ -44,6 +54,7 @@ if(smoke){
   if(!response.ok)throw Error("Page unavailable");
   await response.text();
   console.log("Page and WebSocket authentication ready");
+  pairs.close();
   hub.close();
   server.close();
   await app.close();

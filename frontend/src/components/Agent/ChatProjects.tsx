@@ -1,12 +1,13 @@
 import { useRef, useState } from "react";
+import { ChatWorktree } from "./ChatWorktree";
 import { BookOpen, Bot, Folder, FolderOpen, FolderPlus, Plus, Search, X } from "lucide-react";
 import { chatProjects, includeProjects, saveChatProjects, scopeKey, useProjectScopeRevision } from "../../lib/chat-projects";
 import { sameProject } from "../../lib/paths";
 import { useProjects } from "../../lib/stores/projects";
 import { useSettings } from "../../lib/stores/settings";
 
-export function ChatProjects({ id, project, agent, session, running, readOnly }: {
-  id: string; project: string; agent: string; session: string; running: boolean; readOnly: boolean;
+export function ChatProjects({ id, project, agent, session, recordId, running, readOnly }: {
+  id: string; project: string; agent: string; session: string; recordId: string | null; running: boolean; readOnly: boolean;
 }) {
   useProjectScopeRevision();
   const projects = useProjects(s => s.projects);
@@ -75,6 +76,10 @@ export function ChatProjects({ id, project, agent, session, running, readOnly }:
         className="flex h-6 items-center gap-1 rounded px-1 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-sky-500">
         <FolderPlus id={id + "-icon"} size={14} />Add project
       </button>
+      {primary && !agent.startsWith("freehand-wsl-") && (
+        <ChatWorktree key={key + recordId} id={id + "-worktree"} project={project} agent={agent}
+          session={session} recordId={recordId} running={running} />
+      )}
       <div id={id + "-panel"} ref={panel} popover="auto" aria-label="Add project"
         onToggle={event => { if (event.newState === "open") search.current?.focus(); }}
         onKeyDown={event => {

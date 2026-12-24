@@ -51,7 +51,7 @@ export function slashCommands(skills: Skill[]): SlashCommand[] {
       for (let n = 2; taken.has(id) || reserved.has(id); n++) id = `${qualified}-${n}`;
     }
     taken.add(id);
-    const folder = skill.scope === "library" ? `Library/${skill.folder}` : skill.folder;
+    const folder = skill.scope === "library" ? `Every project/${skill.folder}` : skill.folder;
     const hint = skill.description.trim() || "Included with this message.";
     commands.push({
       kind: "skill",

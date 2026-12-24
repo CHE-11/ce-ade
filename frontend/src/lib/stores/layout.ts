@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { flushWorkspaceState, readState, writeState } from "../workspace-state";
 
 export type ToolId = EditorToolId | typeof BOTTOM_DEFAULT[number];
-export type EditorToolId = "codeGraph" | "projects" | "explorer" | "search" | "scm" | "pullRequests" | "issues" | "tasks" | "skills" | "plugins" | "history" | "sidekick" | "acpx" | "usage" | "endpointer" | "companion";
+export type EditorToolId = "codeGraph" | "projects" | "explorer" | "search" | "scm" | "pullRequests" | "issues" | "tasks" | "skills" | "plugins" | "history" | "sidekick" | "acpx" | "usage" | "endpointer" | "companion" | "connect";
 export type SideId = "left" | "right";
 /** Where an activity-rail icon sits on its side. */
 export type RailBand = "top" | "bottom";
@@ -59,7 +59,7 @@ const KEY = "layout";
 /** Activity-rail captions. Stored beside the shared layout. */
 const RAIL_LABELS_KEY = "railLabels";
 const LEFT_TOP: ToolId[] = ["projects", "explorer", "search", "codeGraph", "scm", "pullRequests", "issues", "tasks", "endpointer"];
-const LEFT_BOTTOM: ToolId[] = ["companion"];
+const LEFT_BOTTOM: ToolId[] = ["companion", "connect"];
 const LEFT_DEFAULT = [...LEFT_TOP, ...LEFT_BOTTOM];
 const RIGHT_TOP: ToolId[] = ["skills", "plugins", "history", "sidekick", "usage"];
 const RIGHT_BOTTOM: ToolId[] = ["acpx"];
@@ -86,6 +86,7 @@ export const TOOL_LABELS: Record<ToolId, string> = {
   plugins: "Plugins",
   history: "Agent History",
   companion: "Companion",
+  connect: "Connect",
   sidekick: "Sidekick",
   acpx: "ACPX Test",
   usage: "Usage",

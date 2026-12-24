@@ -1,0 +1,26 @@
+name: ce-ade-companion
+services:
+  - name: companion
+    github:
+      repo: CHE-11/ce-ade
+      branch: main
+      deploy_on_push: false
+    source_dir: /companion
+    environment_slug: node-js
+    build_command: pnpm install --frozen-lockfile && pnpm build
+    run_command: pnpm start
+    instance_count: 1
+    http_port: 3000
+    health_check:
+      http_path: /healthz
+    envs:
+      - key: COMPANION_DESKTOP_IDS
+        scope: RUN_TIME
+        value: ""
+ingress:
+  rules:
+    - match:
+        path:
+          prefix: /
+      component:
+        name: companion

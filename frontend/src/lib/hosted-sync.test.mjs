@@ -17,16 +17,19 @@ test("remembered enrollment waits for its chat and delivers with the panel close
     useCallback:fn=>fn,useEffect:fn=>effects.push(fn),
   };
   const api={
-    list:async()=>({me:"office",threads:[],commands:[]}),
-    publish:async address=>writes.push(address),
-    receive:async(_,deliver)=>deliver("test"),
+    start(events){
+      api.events=events;
+      events.state({kind:"desktop",me:"office",online:true,peers:[{device:"phone",session:"now"}]},"");
+      return ()=>{};
+    },
+    publish:async(peer,thread,chat)=>{if(chat)writes.push({device:peer.device,thread});},
   };
   const jsx=()=>null;
   const mocks={react,"react/jsx-runtime":{jsx,jsxs:jsx},"../lib/hosted":{connect:async()=>api}};
   const exports={};
-  new Function("require","exports","setTimeout",js)(name=>mocks[name],exports,fn=>{timer=fn;});
+  new Function("require","exports","setTimeout","setInterval",js)(name=>mocks[name],exports,fn=>{timer=fn;},()=>0);
   const props={
-    sources:{"Agent Chat":()=>({identity,chat:{messages:[]},send:text=>sent.push(text)})},
+    sources:{"Agent Chat":()=>({identity,chat:{messages:[]},send:text=>{sent.push(text);return true;}})},
     vault:async()=>JSON.stringify({grant:{identity:"original",label:"Agent Chat",thread:"one",remote:true}}),
     render:()=>null,
   };
@@ -35,14 +38,16 @@ test("remembered enrollment waits for its chat and delivers with the panel close
   effects.forEach(run=>run());
   await new Promise(resolve=>setImmediate(resolve));
   render();
-  effects.slice(1).forEach(run=>run());
+  effects.slice(2).forEach(run=>run());
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(writes,[]);
   assert.deepEqual(sent,[]);
+  assert.equal(await api.events.command("one","blocked","before",()=>true),false);
   identity="original";
   timer();
   await new Promise(resolve=>setImmediate(resolve));
-  assert.deepEqual(writes,[{device:"office",thread:"one"}]);
+  assert.deepEqual(writes,[{device:"phone",thread:"one"}]);
+  assert.equal(await api.events.command("one","test","after",()=>true),true);
   assert.deepEqual(sent,["test"]);
 });
 

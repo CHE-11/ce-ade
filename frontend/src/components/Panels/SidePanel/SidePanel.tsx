@@ -12,6 +12,7 @@ import { useProjects } from "../../../lib/stores/projects";
 import type { GitUi, Workspace } from "../../../lib/use-git-ui";
 import { ACPXTestPanel } from "../ACPXTestPanel/ACPXTestPanel";
 import { AgentHistoryPanel } from "../AgentHistoryPanel/AgentHistoryPanel";
+import { ConnectPanel } from "../ConnectPanel/ConnectPanel";
 import { CompanionPanel } from "../CompanionPanel/CompanionPanel";
 import { ExplorerPanel } from "../ExplorerPanel/ExplorerPanel";
 import { MultiRootExplorerPanel } from "../MultiRootExplorerPanel/MultiRootExplorerPanel";
@@ -73,6 +74,7 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
       {sideVisible && view === "completion" && <CompletionLogPanel key={project} project={project} />}
       {sideVisible && view === "focus" && <FocusLogPanel />}
       {sideVisible && view === "errors" && <ErrorsPanel project={project} />}
+      {sideVisible && view === "connect" && <ConnectPanel />}
       {sideVisible && view === "companion" && <CompanionPanel />}
       {order.includes("endpointer") && (
         <div id={`side-view-endpointer-${side}`} className={cn("min-h-0 min-w-0 flex-1 flex-col", view === "endpointer" ? "flex" : "hidden")}>

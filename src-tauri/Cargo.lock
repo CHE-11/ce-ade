@@ -473,7 +473,7 @@ dependencies = [
 
 [[package]]
 name = "ce-ade"
-version = "1.0.96"
+version = "1.0.97"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -483,6 +483,7 @@ dependencies = [
  "grep-matcher",
  "grep-regex",
  "grep-searcher",
+ "httparse",
  "ignore",
  "jiff 0.2.46",
  "keyring",
@@ -493,8 +494,11 @@ dependencies = [
  "portable-pty",
  "regex",
  "reqwest 0.12.28",
+ "ring",
  "rquickjs",
  "rusqlite",
+ "rustls",
+ "rustls-webpki",
  "serde",
  "serde_json",
  "serde_yaml",

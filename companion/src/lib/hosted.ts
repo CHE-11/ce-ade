@@ -5,7 +5,7 @@ import {context,endpoint,validFrame,version,maxFrame,type Frame,type Peer,type R
 type Status="submitted"|"rejected"|"uncertain";
 export type Feed={me:string;kind:Role;online:boolean;peers:Peer[];
   threads:(Address & Transcript)[];commands:(Address & {id:string;status:Status})[]};
-type Listener={
+export type Listener={
   state:(feed:Feed,error:string)=>void;
   command:(thread:string,value:Request|string,id:string,active:()=>boolean)=>Promise<boolean>;
   fatal:(message:string)=>void;
@@ -174,3 +174,5 @@ export async function connect(origin:string,token:string,secret:string,role:Role
   };
 }
 export type Client=Awaited<ReturnType<typeof connect>>;
+export type MobileClient=Pick<Client,"prepare">;
+export type DesktopClient=Pick<Client,"publish"|"start">;

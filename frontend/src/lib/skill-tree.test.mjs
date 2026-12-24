@@ -86,7 +86,7 @@ test("section counts exclude empty directories and count only usable enabled ski
   assert.deepEqual(skillCounts([
     board, { ...second, enabled: false }, { ...flat, error: "Invalid" }, { ...flat, hasSkillFile: false },
   ]), { total: 3, enabled: 1 });
-  assert.deepEqual(skillCounts([{ ...board, scope: "library" }]), { total: 1, enabled: 0 });
+  assert.deepEqual(skillCounts([{ ...board, scope: "library" }]), { total: 1, enabled: 1 });
 });
 
 test("a Library folder copies missing descendants by full path and skips existing skills", async () => {
@@ -113,7 +113,7 @@ test("manual mentions include disabled Library skills without shadowing installe
   assert.deepEqual(slashEffects("/react @skill:react", [library]).skills, [library]);
   assert.deepEqual(slashEffects("/react", [library, flat]).skills, [flat]);
   const command = slashCommands([library, flat]).find(item => item.skillId === library.id);
-  assert.match(command.hint, /Library/);
+  assert.match(command.hint, /Every project/);
   assert.deepEqual(slashEffects("@skill:" + command.id, [library, flat]).skills, [library]);
 });
 
@@ -138,11 +138,16 @@ test("nested mentions and slash commands resolve to the same skill even with dup
   assert.deepEqual(slashEffects("@skill:esp32 /esp32 @skill:other-esp32 /react", skills).skills, [board, second, flat]);
 });
 
-test("folder and Every project toggles update all descendants in one write without changing project skills", async () => {
+test("folder changes persist in shared files without changing project skills", async () => {
   const writes = [];
   const imports = {
     zustand: { create: createStore },
-    "../workspace-state": { writeState: (key, value) => writes.push([key, { ...value }]) },
+    "../paths": { projectKey: value => value },
+    "../tree": { messageOf: error => error.message },
+    "../workbench-client": {
+      readTextFile: async () => ({ text: "---\nname: Example\n---\nBody", encoding: "utf-8", eol: "lf", mtimeMs: 123 }),
+      writeTextFile: async request => { writes.push(request); return { conflict: false }; },
+    },
   };
   const source = await readFile(new URL("./stores/skills.ts", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, {
@@ -151,33 +156,27 @@ test("folder and Every project toggles update all descendants in one write witho
   const exports = {};
   vm.runInNewContext(outputText, { exports, require: name => imports[name] });
   const store = exports.useSkills;
-  const project = { ...board, id: "project:repo/" + board.folder };
-  const direct = { ...skill("Hardware tools/bom", "BOM"), enabled: false };
-  const library = { ...flat, scope: "library", id: "library/react" };
-  store.setState({ skills: [library, direct, board] });
-  assert.deepEqual(exports.skillsCatalog(), [library, direct, board]);
-  assert.deepEqual(exports.skillsForPrompt(), [board]);
-  const shared = () => store.getState().skills.filter(item => item.id.startsWith("always/"));
-  const toggle = items => store.getState().setEnabled(items, !skillGroupChecked(items));
-  store.setState({ skills: [project, board, direct, flat], disabled: { [direct.id]: true, "project:other/react": true } });
-
-  const hardware = skillTree(shared())[0];
-  assert.equal(skillGroupChecked(hardware.skills), "mixed");
-  toggle(hardware.skills);
-  assert.equal(skillGroupChecked(skillTree(shared())[0].skills), false);
-  assert.equal(skillGroupChecked(shared()), "mixed");
-  assert.equal(writes.length, 1);
-  assert.deepEqual(writes[0], ["agent-skills-disabled", { [direct.id]: true, [board.id]: true, "project:other/react": true }]);
-  toggle(shared());
-  assert.equal(skillGroupChecked(shared()), false);
-  assert.equal(store.getState().skills[0].enabled, true);
-  toggle(shared());
-  assert.equal(skillGroupChecked(shared()), true);
-  assert.equal(writes.length, 3);
-  assert.deepEqual(writes[2][1], { "project:other/react": true });
+  const project = { ...board, scope: "project" };
+  const shared = [board, second].map(item => ({ ...item, scope: "library", enabled: false }));
+  const roots = { library: "settings/skills" };
+  store.setState({ project: "repo", roots, skills: [project, ...shared], refresh: async () => {} });
+  assert.deepEqual(exports.skillsForPrompt(), [project]);
+  await store.getState().setEnabled(shared, true);
+  assert.deepEqual(writes.map(write => write.path), shared.map(item => item.folder + "/SKILL.md"));
+  for (const write of writes) {
+    assert.equal(write.project, roots.library);
+    assert.equal(write.expectedMtimeMs, 123);
+    assert.equal(write.text, "---\nenabled: true\nname: Example\n---\nBody");
+  }
+  assert.equal(exports.skillIsSent({ ...shared[0], enabled: true }), true);
+  const original = "﻿---\r\nmetadata:\r\n  enabled: true\r\nenabled: true # keep\r\n---\r\nenabled: true";
+  assert.equal(exports.setSkillEnabled(original, false), original.replace("true #", "false #"));
+  assert.equal(exports.setSkillEnabled("Body", true), "---\nenabled: true\n---\n\nBody");
+  assert.throws(() => exports.setSkillEnabled("---\nname: invalid", true));
+  assert.match(exports.newSkillMarkdown("Example"), /\nenabled: false\n/);
 });
 
-test("new skills are saved in Library before any optional project copy", async () => {
+test("new skills are saved directly in the selected root", async () => {
   const calls = [];
   const imports = {
     zustand: { create: createStore },
@@ -192,19 +191,15 @@ test("new skills are saved in Library before any optional project copy", async (
   });
   const exports = {};
   vm.runInNewContext(outputText, { exports, require: name => imports[name] });
-  const roots = { shared: "settings/skills", always: "settings/skills/every-project", library: "settings/skills/library" };
+  const roots = { shared: "settings/skills", library: "settings/skills" };
   exports.useSkills.setState({ project: "repo", roots, refresh: async () => {} });
-  const shared = exports.skillFileTarget(roots, "repo", "always", "tools/demo/SKILL.md");
-  assert.equal(shared.base, "settings/skills/every-project");
+  const shared = exports.skillFileTarget(roots, "repo", "library", "tools/demo/SKILL.md");
+  assert.equal(shared.base, "settings/skills");
   assert.equal(shared.path, "tools/demo/SKILL.md");
   await exports.createSkill("library", "One");
   await exports.createSkill("project", "Two");
-  await exports.createSkill("always", "Three");
   assert.deepEqual(calls, [
-    ["settings/skills/library", "one/SKILL.md"],
-    ["settings/skills/library", "two/SKILL.md"],
-    ["repo", "library", "two", "project"],
-    ["settings/skills/library", "three/SKILL.md"],
-    ["repo", "library", "three", "always"],
+    ["settings/skills", "one/SKILL.md"],
+    ["repo", ".ce-ade/skills/two/SKILL.md"],
   ]);
 });

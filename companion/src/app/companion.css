@@ -11,6 +11,23 @@
   max-width: 440px;
   margin: 10vh auto;
 }
+.companion > .computers {
+  display: grid;
+  gap: 16px;
+  padding: 20px;
+  margin-block: 5vh;
+}
+.companion .computers button {
+  padding: 12px;
+  border-radius: 10px;
+  min-height: 44px;
+}
+.companion .computers button:disabled { opacity: .5; }
+.companion .computers > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
 .companion .welcome h1 {
   font-size: 1.65rem;
   letter-spacing: -0.04em;

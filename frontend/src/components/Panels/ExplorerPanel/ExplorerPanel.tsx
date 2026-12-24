@@ -3,6 +3,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   AppWindow,
   BotOff,
+  CaseSensitive,
   Check,
   ChevronDown,
   ChevronRight,
@@ -12,7 +13,9 @@ import {
   Copy,
   Scissors,
   ExternalLink,
+  FileText,
   FilePlus,
+  Folder,
   FolderPlus,
   FolderSync,
   LightbulbOff,
@@ -22,11 +25,13 @@ import {
   Loader2,
   MessageSquarePlus,
   Pencil,
+  Quote,
   RefreshCw,
   Search,
   Sparkles,
   SquareTerminal,
   Trash2,
+  WholeWord,
   X,
 } from "lucide-react";
 import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
@@ -48,6 +53,7 @@ import {
   treeRows,
   useExplorerView,
   type ExplorerSearchItem,
+  type ExplorerSearchOptions,
 } from "../../../lib/explorer-view";
 import { statusMark } from "../../../lib/file-status";
 import { clipboardFilePaths, copyFilePaths, listDirectory } from "../../../lib/git-client";
@@ -193,6 +199,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const [windowRange, setWindowRange] = useState({ start: 0, end: 40 });
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchOptions, setSearchOptions] = useState<ExplorerSearchOptions>({});
   const searchInputRef = useRef<HTMLInputElement>(null);
   const view = useExplorerView();
   const [chatFlat, setChatFlat] = useState(false);
@@ -326,6 +333,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     setFlatError(null);
     setSearchOpen(false);
     setSearchQuery("");
+    setSearchOptions({});
     const nextExpanded = readState<Record<string, boolean>>(stateKey, {});
     setExpanded(nextExpanded);
     if (visibleRef.current) {
@@ -480,7 +488,8 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
 
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const searchNeedle = searchOpen ? deferredSearchQuery.trim() : "";
-  const searching = searchNeedle.length > 0;
+  const searching = searchOpen && (!!searchNeedle || !!searchOptions.kind);
+  const filteredList = searching && Object.values(searchOptions).some(Boolean);
   const searchItems = useMemo(() => {
     if (!searchOpen) return [] as ExplorerSearchItem[];
     const items = new Map<string, ExplorerSearchItem>();
@@ -506,11 +515,11 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     return [...items.values()];
   }, [searchOpen, changedOnly, filterMarks, flatFiles, entries]);
   const rows = useMemo(() => {
-    if (searching) return explorerSearchRows(searchItems, searchNeedle, flat);
+    if (searching) return explorerSearchRows(searchItems, searchNeedle, flat, searchOptions);
     if (flat && changedOnly) return flatChangedRows(filterMarks.marks);
     if (flat) return flatFileRows(flatFiles ?? []);
     return treeRows(entries, expanded, changedOnly, filterMarks.marks, filterMarks.folders, collapsedWhileFiltered.current);
-  }, [searching, searchItems, searchNeedle, flat, changedOnly, entries, expanded, flatFiles, filterMarks]);
+  }, [searching, searchItems, searchNeedle, searchOptions, flat, changedOnly, entries, expanded, flatFiles, filterMarks]);
 
   useEffect(() => {
     if (!changedOnly) {
@@ -586,7 +595,21 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   useEffect(() => {
     setWindowRange({ start: 0, end: 40 });
     treeRef.current?.scrollTo({ top: 0 });
-  }, [flat, changedOnly, project, searchNeedle]);
+  }, [flat, changedOnly, project, searchNeedle, searchOptions, searching]);
+
+  const expandToPath = (path: string, expand: boolean) => {
+    const parents = parentFolders(path);
+    if (expand && path) parents.push(path);
+    setExpanded((current) => {
+      const next = { ...current };
+      for (const parent of parents) {
+        next[parent] = true;
+        collapsedWhileFiltered.current.delete(parent);
+      }
+      writeState(stateKey, next);
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!reveal) return;
@@ -600,17 +623,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
       if (nextFlat && !(nextChanged ? filterMarks.marks.has(path) : (flatFiles?.includes(path) ?? false))) nextFlat = false;
       if (nextChanged !== changedOnly || nextFlat !== flat) setExplorerView({ changedOnly: nextChanged && !agentOnly, agentOnly: nextChanged && agentOnly, flat: nextFlat });
     }
-    const parents = parentFolders(path);
-    if (reveal.expand && path) parents.push(path);
-    setExpanded((current) => {
-      const next = { ...current };
-      for (const parent of parents) {
-        next[parent] = true;
-        collapsedWhileFiltered.current.delete(parent);
-      }
-      writeState(stateKey, next);
-      return next;
-    });
+    expandToPath(path, !!reveal.expand);
     setSelected(path || null);
     setSelectedPaths(path ? [path] : []);
     selectionAnchorRef.current = path || null;
@@ -949,6 +962,16 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const open = (entry: DirEntry, preview: boolean) => {
     selectSingle(entry.relativePath);
     if (entry.kind === "folder") {
+      if (filteredList) {
+        setSearchOpen(false);
+        if (flat) {
+          if (chatFiles) setChatFlat(false);
+          else setExplorerView({ flat: false });
+        }
+        pendingAutoRevealRef.current = entry.relativePath;
+        expandToPath(entry.relativePath, true);
+        return;
+      }
       setOpen(entry.relativePath, !expanded[entry.relativePath]);
       return;
     }
@@ -1119,11 +1142,12 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
       }
     } else if (event.key === "ArrowRight" && row?.entry.kind === "folder") {
       event.preventDefault();
-      setOpen(row.entry.relativePath, true);
+      if (filteredList) open(row.entry, false);
+      else setOpen(row.entry.relativePath, true);
     } else if (event.key === "ArrowLeft" && row) {
       event.preventDefault();
       if (row.entry.kind === "folder" && expanded[row.entry.relativePath]) setOpen(row.entry.relativePath, false);
-      else if (!flat && dirName(row.entry.relativePath)) selectSingle(dirName(row.entry.relativePath));
+      else if (!flat && !filteredList && dirName(row.entry.relativePath)) selectSingle(dirName(row.entry.relativePath));
     } else if (event.key === "Enter" && row) {
       event.preventDefault();
       open(row.entry, false);
@@ -1409,7 +1433,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
       <div id={sid("explorer-actions")} className="flex shrink-0 items-center justify-center gap-1 border-b border-zinc-800 px-2 pb-1">
         <HeaderButton
           id={sid("explorer-search-toggle")}
-          label={searchOpen ? "Hide file search" : "Search files"}
+          label={searchOpen ? "Hide file search" : "Search files and folders"}
           pressed={searchOpen}
           onClick={() => {
             setSearchOpen((open) => {
@@ -1481,8 +1505,8 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
             value={searchQuery}
             autoComplete="off"
             spellCheck={false}
-            placeholder="Filter files"
-            aria-label="Filter files"
+            placeholder="Filter files and folders"
+            aria-label="Filter files and folders"
             onChange={(event) => setSearchQuery(event.target.value)}
             onKeyDown={(event) => {
               if (event.key !== "Escape") return;
@@ -1511,6 +1535,28 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
               <X id={sid("explorer-search-clear-icon")} size={12} />
             </button>
           ) : null}
+          <div id={sid("explorer-search-options")} role="group" aria-label="Search options" className="flex shrink-0 items-center gap-0.5 [&>button]:size-5">
+            {([
+              ["caseSensitive", "Match case", CaseSensitive],
+              ["wholeWord", "Match whole word", WholeWord],
+              ["exact", "Exact substring (disable fuzzy matching)", Quote],
+              ["file", "Files only", FileText],
+              ["folder", "Folders only", Folder],
+            ] as const).map(([key, label, Icon]) => (
+              <HeaderButton
+                key={key}
+                id={sid(`explorer-search-${key}`)}
+                label={label}
+                pressed={key === "file" || key === "folder" ? searchOptions.kind === key : !!searchOptions[key]}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setSearchOptions((current) => key === "file" || key === "folder"
+                  ? { ...current, kind: current.kind === key ? undefined : key }
+                  : { ...current, [key]: !current[key] })}
+              >
+                <Icon id={sid(`explorer-search-${key}-icon`)} size={13} />
+              </HeaderButton>
+            ))}
+          </div>
         </div>
       ) : null}
       {moving ? (
@@ -1569,7 +1615,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
           </p>
         ) : searching && rows.length === 0 ? (
           <p id={sid("explorer-search-empty")} className="px-3 py-2 text-xs text-zinc-500">
-            {!changedOnly && !flatReady && flatFiles === null ? "Indexing…" : `No files match “${searchNeedle}”.`}
+            {!changedOnly && !flatReady && flatFiles === null ? "Indexing…" : searchNeedle ? `No matches for “${searchNeedle}”.` : `No ${searchOptions.kind}s found.`}
           </p>
         ) : rows.length === 0 && (changedOnly || flat) ? (
           <p id={sid("explorer-empty")} className="px-3 py-2 text-xs text-zinc-500">
@@ -1579,7 +1625,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
           <>
             {draftRow("", 0)}
             {virtual && windowStart > 0 ? <div id={sid("explorer-flat-pad-top")} style={{ height: `calc(var(--explorer-row-height) * ${windowStart})` }} /> : null}
-            {shownRows.map((row) => renderNode(row.entry, flat ? 0 : row.depth, flat, false))}
+            {shownRows.map((row) => renderNode(row.entry, row.depth, flat || filteredList, false))}
             {virtual && windowEnd < rows.length ? <div id={sid("explorer-flat-pad-bottom")} style={{ height: `calc(var(--explorer-row-height) * ${rows.length - windowEnd})` }} /> : null}
             {listNote}
           </>
@@ -1838,7 +1884,7 @@ function HeaderButton({ id, label, pressed, expanded, onMouseDown, onClick, chil
       onMouseDown={onMouseDown}
       onClick={onClick}
       className={cn(
-        "flex size-6 shrink-0 items-center justify-center rounded hover:bg-zinc-800",
+        "flex size-6 shrink-0 items-center justify-center rounded hover:bg-zinc-800 focus-visible:ring-1 focus-visible:ring-sky-400",
         pressed ? "bg-sky-500/20 text-sky-300 hover:text-sky-100" : "text-zinc-500 hover:text-zinc-200",
       )}
     >

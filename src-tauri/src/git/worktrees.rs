@@ -35,6 +35,27 @@ fn parse_list(output: &str) -> Vec<Checkout> {
     rows
 }
 
+pub fn linked_name(cwd: &Path) -> Option<String> {
+    if !cwd.is_absolute() || !cwd.is_dir() {
+        return None;
+    }
+    let path = cwd.canonicalize().ok()?;
+    let root = path.ancestors().find(|dir| dir.join(".git").exists())?;
+    // Main checkouts normally have a directory. Submodules can also have
+    // a gitfile, but only linked worktrees have a separate common directory.
+    if !root.join(".git").is_file() {
+        return None;
+    }
+    let dirs = git(root, &["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]).ok()?;
+    let mut lines = dirs.lines();
+    let private = lines.next()?;
+    let common = lines.next()?;
+    if private == common {
+        return None;
+    }
+    Some(root.file_name()?.to_string_lossy().into_owned())
+}
+
 pub fn list(project: &str, relative: &str) -> Result<Vec<Checkout>, String> {
     let repo = repository(project, relative)?;
     let root = Path::new(project).canonicalize().map_err(|e| e.to_string())?;
@@ -65,6 +86,24 @@ fn authorized(project: &str, relative: &str, expected: &Checkout) -> Result<Path
         return Err("Checkout is outside the repository or project".into());
     }
     Ok(path.to_owned())
+}
+
+// A saved chat can outlive its checkout. Recheck Git membership and containment
+// before every launch, even when the folder still exists.
+pub(crate) fn chat_directory(project: &str, cwd: &str) -> Result<String, String> {
+    let root = Path::new(project).canonicalize().map_err(|e| e.to_string())?;
+    let path = Path::new(cwd);
+    let unavailable = "Worktree unavailable. Select another worktree or the project folder.";
+    let relative = path.strip_prefix(crate::files::display_path(&root))
+        .ok().and_then(Path::to_str).ok_or(unavailable)?;
+    let rows = list(project, relative).map_err(|_| unavailable)?;
+    let row = rows.iter().find(|r| Path::new(&r.path) == path && !r.main &&
+        !r.external && !r.missing && r.prunable.is_none()).ok_or(unavailable)?;
+    let main = rows.first().filter(|r| !r.external && !r.missing).ok_or(unavailable)?;
+    let repo = Path::new(&main.path).strip_prefix(crate::files::display_path(&root))
+        .ok().and_then(Path::to_str).ok_or(unavailable)?;
+    authorized(project, if repo.is_empty() { "." } else { repo }, row)?;
+    Ok(row.path.clone())
 }
 
 pub use super::diff::CheckoutChange;
@@ -144,6 +183,9 @@ fn sidekick_checkout_lifecycle() {
     let linked = || list(project,"nested").unwrap().into_iter().find(|r| !r.main).unwrap();
     let row = linked();
     assert!(!row.external);
+    assert_eq!(chat_directory(project, &row.path).unwrap(), row.path);
+    assert!(chat_directory(project, repo.to_str().unwrap()).is_err());
+    assert!(chat_directory(project, "../outside").is_err());
     let mut fake = row.clone();
     fake.head.clear();
     assert!(change(project,"nested",fake,"remove","").is_err());
@@ -151,6 +193,11 @@ fn sidekick_checkout_lifecycle() {
     assert!(change(project,"nested",row.clone(),"remove","").is_err());
     change(project,"nested",linked(),"unlock","").unwrap();
     let dir = Path::new(&row.path);
+    assert_eq!(linked_name(&repo), None);
+    assert_eq!(linked_name(dir).as_deref(), Some("test λ"));
+    std::fs::create_dir(dir.join("subfolder")).unwrap();
+    assert_eq!(linked_name(&dir.join("subfolder")).as_deref(), Some("test λ"));
+    assert_eq!(linked_name(&dir.join("missing")), None);
     std::fs::write(dir.join("local"),"keep").unwrap();
     assert!(change(project,"nested",linked(),"remove","").is_err());
     git(dir,&["add","local"]).unwrap();

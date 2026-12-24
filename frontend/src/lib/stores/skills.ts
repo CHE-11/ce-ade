@@ -2,21 +2,19 @@ import { create } from "zustand";
 import type { SkillEntry, SkillRoots, SkillScope } from "../../../../types/workbench";
 import { projectKey } from "../paths";
 import { messageOf } from "../tree";
-import { moveSkill, listSkills, readSkillBody, writeTextFile } from "../workbench-client";
+import { readTextFile, listSkills, readSkillBody, writeTextFile } from "../workbench-client";
 import { readState, writeState } from "../workspace-state";
 
 export type { SkillScope };
 
 /** A skill folder plus whether it is sent with agent messages. */
-export type Skill = SkillEntry & { id: string; enabled: boolean };
+export type Skill = SkillEntry & { id: string };
 
 export const SKILL_FILE = "SKILL.md";
 /** Where project skills live, relative to the project. */
 export const PROJECT_SKILLS_DIR = ".ce-ade/skills";
 const BODY_LIMIT = 12000;
 
-/** Skills turned off, by `skillKey`. A skill not listed here is on. */
-const DISABLED_KEY = "agent-skills-disabled";
 /** Workspace-state keys whose older JSON skills were already written out as folders. */
 const MIGRATED_KEY = "agent-skills-migrated";
 const LEGACY_ALWAYS_KEY = "agent-skills";
@@ -29,13 +27,11 @@ type SkillsStore = {
   skills: Skill[];
   rootSkills: Skill[];
   error: string | null;
-  disabled: Record<string, true>;
+  saving: boolean;
   /** Loads skills for a project. A repeat call for the same project does nothing. */
   setProject: (project: string | null) => void;
   refresh: () => Promise<void>;
-  setEnabled: (selection: Skill | Skill[], enabled: boolean) => void;
-  /** Keeps a skill turned off after its folder is renamed or moved to the other list. */
-  carryDisabled: (from: string, to: string) => void;
+  setEnabled: (selection: Skill | Skill[], enabled: boolean) => Promise<void>;
 };
 
 function legacyProjectKey(project: string) {
@@ -47,7 +43,7 @@ function sameProjectScope(left: string | null, right: string | null) {
   return projectKey(left) === projectKey(right);
 }
 
-/** On/off key for a skill folder. Project skills are keyed per project. */
+/** Stable identity for a skill folder. Project skills are keyed per project. */
 export function skillKey(project: string | null, scope: SkillScope, folder: string) {
   return scope === "project" && project ? `project:${projectKey(project)}/${folder}` : `${scope}/${folder}`;
 }
@@ -89,9 +85,9 @@ function yamlValue(value: string) {
 }
 
 /** SKILL.md text for a skill created in ce-ade. */
-export function skillMarkdown(name: string, description: string, body: string) {
+export function skillMarkdown(name: string, description: string, body: string, enabled = false) {
   const text = body.trim();
-  return `---\nname: ${yamlValue(name)}\ndescription: ${yamlValue(description)}\nmetadata:\n  ce-ade-origin: user\n---\n\n${text ? `${text}\n` : ""}`;
+  return `---\nname: ${yamlValue(name)}\ndescription: ${yamlValue(description)}\nenabled: ${enabled}\nmetadata:\n  ce-ade-origin: user\n---\n\n${text ? `${text}\n` : ""}`;
 }
 
 export function newSkillMarkdown(name: string) {
@@ -115,7 +111,7 @@ function legacySkills(value: unknown): LegacySkill[] {
     if (!item || typeof item !== "object") continue;
     const record = item as Record<string, unknown>;
     const text = (key: string) => (typeof record[key] === "string" ? (record[key] as string) : "");
-    const skill = { name: text("name").trim(), description: text("description").trim(), body: text("body"), enabled: record.enabled !== false };
+    const skill = { name: text("name").trim(), description: text("description").trim(), body: text("body"), enabled: record.enabled === true };
     if (!skill.name && !skill.description && !skill.body.trim()) continue;
     skills.push(skill);
   }
@@ -125,10 +121,8 @@ function legacySkills(value: unknown): LegacySkill[] {
 /** Writes skills saved by older versions as folders, once per list. The old entries are left in place. */
 async function migrateLegacy(project: string | null, listing: { roots: SkillRoots; skills: SkillEntry[] }) {
   const migrated = { ...readState<Record<string, true>>(MIGRATED_KEY, {}) };
-  const lists: [string, SkillScope][] = [[LEGACY_ALWAYS_KEY, "always"]];
+  const lists: [string, SkillScope][] = [[LEGACY_ALWAYS_KEY, "library"]];
   if (project) lists.push([legacyProjectKey(project), "project"]);
-  let wrote = false;
-  const disabled = { ...readState<Record<string, true>>(DISABLED_KEY, {}) };
   for (const [key, scope] of lists) {
     if (migrated[key]) continue;
     const legacy = legacySkills(readState(key, null));
@@ -139,42 +133,70 @@ async function migrateLegacy(project: string | null, listing: { roots: SkillRoot
       await writeTextFile({
         project: target.base,
         path: target.path,
-        text: skillMarkdown(skill.name || folder, skill.description, skill.body),
+        text: skillMarkdown(skill.name || folder, skill.description, skill.body, skill.enabled),
         encoding: "utf-8",
         eol: "lf",
         expectedMtimeMs: null,
       });
       taken.add(folder);
-      if (!skill.enabled) disabled[skillKey(project, scope, folder)] = true;
-      wrote = true;
     }
     migrated[key] = true;
   }
   writeState(MIGRATED_KEY, migrated);
-  writeState(DISABLED_KEY, disabled);
-  return wrote;
 }
 
-function withState(entries: SkillEntry[], project: string | null, disabled: Record<string, true>): Skill[] {
+function withState(entries: SkillEntry[], project: string | null): Skill[] {
   return entries.map((entry) => {
     const id = skillKey(project, entry.scope, entry.folder);
-    return { ...entry, id, enabled: !disabled[id] };
+    return { ...entry, id };
   });
 }
 
 /** Read the shared library without switching the Agent workspace's project. */
 export async function chatLibrary() {
   const listing = await listSkills(null);
-  return withState([...listing.rootSkills, ...listing.skills].filter(entry => entry.scope === "library"), null, {});
+  return withState([...listing.rootSkills, ...listing.skills].filter(entry => entry.scope === "library"), null);
 }
 
 /** True when this skill is listed for the agent with each message. */
 export function skillIsSent(skill: Skill) {
-  return skill.scope !== "library" && skill.enabled && skill.hasSkillFile && !skill.error;
+  return skill.enabled && skill.hasSkillFile && !skill.error;
 }
 
 export function useSentSkillCount() {
   return useSkills((state) => state.skills.filter(skillIsSent).length);
+}
+
+/** Change only the top-level flag. Preserve comments, nested metadata and Markdown. */
+export function setSkillEnabled(text: string, enabled: boolean) {
+  const newline = text.includes("\r\n") ? "\r\n" : "\n";
+  const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const content = text.slice(bom.length);
+  const flag = "enabled: " + enabled;
+  const start = "---" + newline;
+  if (!content.startsWith(start)) return bom + start + flag + newline + start + newline + content;
+  const rest = content.slice(start.length);
+  const end = rest.search(/^---[ \t]*\r?$/m);
+  if (end < 0) throw new Error("Close the SKILL.md front matter with --- first.");
+  const header = rest.slice(0, end);
+  const key = /^(enabled|"enabled"|'enabled')[ \t]*:/m;
+  const field = /^((?:enabled|"enabled"|'enabled')[ \t]*:[ \t]*)(?:true|false|null|~|["'](?:true|false)["'])?([ \t]*(?:#.*)?)$/im;
+  const first = header.split(/\r?\n/).find(line => line.trim() && !line.trimStart().startsWith("#"));
+  if ((first && /^[ \t{?]/.test(first)) || (key.test(header) && !field.test(header))) {
+    throw new Error("Use a top-level enabled: true or enabled: false line in SKILL.md.");
+  }
+  const updated = key.test(header)
+    ? header.replace(field, "$1" + enabled + "$2")
+    : flag + newline + header;
+  return bom + start + updated + rest.slice(end);
+}
+
+type SkillChange = { root: string; path: string; text: string; mtimeMs: number };
+const skillListeners = new Set<(change: SkillChange) => void>();
+
+export function onSkillWritten(listener: (change: SkillChange) => void) {
+  skillListeners.add(listener);
+  return () => skillListeners.delete(listener);
 }
 
 let loadToken = 0;
@@ -187,17 +209,17 @@ export const useSkills = create<SkillsStore>((set, get) => ({
   skills: [],
   rootSkills: [],
   error: null,
-  disabled: {},
+  saving: false,
   setProject: (project) => {
     const next = project ?? null;
     if (get().ready && sameProjectScope(get().project, next)) return;
-    set({ ready: true, project: next, skills: [], rootSkills: [], roots: null, error: null, disabled: readState<Record<string, true>>(DISABLED_KEY, {}) });
+    set({ ready: true, project: next, skills: [], rootSkills: [], roots: null, error: null, saving: false });
     void (async () => {
       const token = ++loadToken;
       try {
         const listing = await listSkills(next);
         if (token !== loadToken) return;
-        if (await migrateLegacy(next, listing)) set({ disabled: readState<Record<string, true>>(DISABLED_KEY, {}) });
+        await migrateLegacy(next, listing);
       } catch (caught) {
         if (token === loadToken) set({ error: messageOf(caught) });
       }
@@ -211,39 +233,49 @@ export const useSkills = create<SkillsStore>((set, get) => ({
     try {
       const listing = await listSkills(project);
       if (token !== loadToken || !sameProjectScope(project, get().project)) return;
-      set((state) => ({
+      set({
         loading: false,
         roots: listing.roots,
-        skills: withState(listing.skills, project, state.disabled),
-        rootSkills: withState(listing.rootSkills ?? [], project, state.disabled),
+        skills: withState(listing.skills, project),
+        rootSkills: withState(listing.rootSkills ?? [], project),
         error: null,
-      }));
+      });
     } catch (caught) {
       if (token === loadToken) set({ loading: false, error: messageOf(caught) });
     }
   },
-  setEnabled: (selection, enabled) => {
+  setEnabled: async (selection, enabled) => {
+    const { project, roots, saving, skills } = get();
+    if (!roots || saving) return;
     const selected = Array.isArray(selection) ? selection : [selection];
-    const disabled = { ...get().disabled };
-    for (const skill of selected) {
-      if (enabled) delete disabled[skill.id];
-      else disabled[skill.id] = true;
+    const available = new Set(skills);
+    const failures: string[] = [];
+    set({ saving: true, error: null });
+    try {
+      for (const skill of selected) {
+        if (!available.has(skill) || !skill.hasSkillFile || skill.error || skill.enabled === enabled) continue;
+        const { base, path } = skillFileTarget(roots, project, skill.scope, skill.folder + "/" + SKILL_FILE);
+        try {
+          const file = await readTextFile(base, path);
+          if (file.binary || file.tooLarge) throw new Error("Cannot edit this SKILL.md.");
+          const text = setSkillEnabled(file.text, enabled);
+          const result = await writeTextFile({
+            project: base, path, text, encoding: file.encoding, eol: file.eol, expectedMtimeMs: file.mtimeMs,
+          });
+          if (result.conflict) throw new Error("SKILL.md changed. Reload and try again.");
+          for (const notify of skillListeners) notify({ root: base, path, text, mtimeMs: result.mtimeMs });
+        } catch (error) {
+          failures.push(skill.folder + ": " + messageOf(error));
+        }
+      }
+      if (sameProjectScope(project, get().project) || selected.some(item => item.scope === "library")) {
+        await get().refresh();
+      }
+    } finally {
+      if (sameProjectScope(project, get().project)) {
+        set({ saving: false, error: failures[0] ?? get().error });
+      }
     }
-    writeState(DISABLED_KEY, disabled);
-    set((state) => ({
-      disabled,
-      skills: state.skills.map((item) => item.enabled === !disabled[item.id] ? item : { ...item, enabled: !disabled[item.id] }),
-    }));
-  },
-  carryDisabled: (from, to) => {
-    const current = get().disabled;
-    if (from === to || (!current[from] && !current[to])) return;
-    const disabled = { ...current };
-    if (current[from]) disabled[to] = true;
-    else delete disabled[to];
-    delete disabled[from];
-    writeState(DISABLED_KEY, disabled);
-    set({ disabled });
   },
 }));
 
@@ -251,15 +283,11 @@ export const useSkills = create<SkillsStore>((set, get) => ({
 export async function createSkill(scope: SkillScope, name: string) {
   const { roots, project, skills } = useSkills.getState();
   if (!roots) throw new Error("Skills are still loading.");
-  const taken = new Set(skills.filter((skill) => skill.scope === scope || skill.scope === "library").map((skill) => skill.folder.split("/")[0]));
+  const taken = new Set(skills.filter((skill) => skill.scope === scope).map((skill) => skill.folder.split("/")[0]));
   const folder = uniqueFolder(skillFolderName(name), taken);
-  const target = skillFileTarget(roots, project, "library", `${folder}/${SKILL_FILE}`);
+  const target = skillFileTarget(roots, project, scope, `${folder}/${SKILL_FILE}`);
   await writeTextFile({ project: target.base, path: target.path, text: newSkillMarkdown(name.trim() || folder), encoding: "utf-8", eol: "lf", expectedMtimeMs: null });
-  try {
-    if (scope !== "library") await moveSkill(project, "library", folder, scope);
-  } finally {
-    await useSkills.getState().refresh();
-  }
+  await useSkills.getState().refresh();
   return folder;
 }
 

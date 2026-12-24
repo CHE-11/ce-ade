@@ -90,7 +90,7 @@ pub(crate) fn stop_process(pid: u32) {
 }
 
 pub(crate) fn git_output(dir: &Path, args: &[&str]) -> Result<GitOutput, String> {
-    let output = prepare(dir, args, false)
+    let output = network_command(dir, args)?
         .output()
         .map_err(|error| map_start_error(error, dir))?;
     Ok(GitOutput::from_output(output))
@@ -101,6 +101,38 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&stdout).into_owned())
 }
 
+fn network_command(dir: &Path, args: &[&str]) -> Result<Command, String> {
+    let push = match args.first().copied() {
+        Some("push") => true,
+        Some("fetch" | "ls-remote" | "pull") => false,
+        _ => return Ok(prepare(dir, args, false)),
+    };
+    let Some(token) = super::sync_token::read()? else {
+        return Ok(prepare(dir, args, false));
+    };
+    let mut command = prepare(dir, &[], false);
+    let remote = args.iter().skip(1).find(|arg| !arg.starts_with('-')).copied();
+    let default_remote;
+    let remote = match remote {
+        Some(name) => name,
+        None if push => {
+            let branch = git(dir, &["symbolic-ref", "HEAD"])?;
+            default_remote = git(dir, &["for-each-ref", "--format=%(push:remotename)", branch.trim()])?;
+            if default_remote.trim().is_empty() {
+                return Err("Cannot determine the push remote for token sync.".into());
+            }
+            default_remote.trim()
+        }
+        None => "origin",
+    };
+    super::sync_token::configure(&mut command, dir, remote, push, &token)?;
+    command.args(args);
+    if push && args.len() == 1 {
+        command.arg(remote);
+    }
+    Ok(command)
+}
+
 pub(crate) fn git_with_timeout(
     dir: &Path,
     args: &[&str],
@@ -108,7 +140,7 @@ pub(crate) fn git_with_timeout(
 ) -> Result<String, String> {
     use std::io::Read;
 
-    let mut child = prepare(dir, args, false)
+    let mut child = network_command(dir, args)?
         .spawn()
         .map_err(|error| map_start_error(error, dir))?;
     let stdout = child.stdout.take();
@@ -174,7 +206,7 @@ pub(crate) fn git_with_timeout(
 
 /// Stdout bytes, so a binary patch is not damaged by a text conversion.
 pub(crate) fn git_stdout(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let output = prepare(dir, args, false)
+    let output = network_command(dir, args)?
         .output()
         .map_err(|error| map_start_error(error, dir))?;
     if output.status.success() {

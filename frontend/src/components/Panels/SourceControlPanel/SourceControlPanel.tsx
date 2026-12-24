@@ -1,4 +1,4 @@
-import { GitBranch, RefreshCw } from "lucide-react";
+import { GitBranch, KeyRound, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { RepoBranch } from "../../../../../types/git";
 import { cn } from "../../../lib/cn";
@@ -31,6 +31,10 @@ export function SourceControlPanel({ workspace, visible, instance = "scm" }: {
             <option id={instance+"-repo-"+index} key={repo.path} value={repo.path}>{repo.name}{repos.length > 1 && " — "+repo.path}</option>
           ))}
         </select>
+        <Button id={instance+"-sync-settings"} variant="ghost" size="xs" title="GitHub push and pull settings"
+          aria-label="GitHub push and pull settings" onClick={() => useEditor.getState().openSettings("git")}>
+          <KeyRound id={instance+"-sync-settings-icon"} className="size-3.5" />
+        </Button>
         <Button id={instance+"-refresh"} variant="ghost" size="xs" title="Refresh" aria-label="Refresh"
           disabled={!path || workspace.refreshingActive} onClick={() => {
             refresh(n => n + 1);

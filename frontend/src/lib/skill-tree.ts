@@ -59,7 +59,7 @@ export function skillCounts(skills: Skill[]) {
   const files = skills.filter((skill) => skill.hasSkillFile);
   return {
     total: files.length,
-    enabled: files.filter((skill) => skill.scope !== "library" && skill.enabled && !skill.error).length,
+    enabled: files.filter((skill) => skill.enabled && !skill.error).length,
   };
 }
 

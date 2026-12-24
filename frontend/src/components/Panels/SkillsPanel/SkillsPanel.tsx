@@ -1,4 +1,4 @@
-import { Check, ChevronRight, Copy, ExternalLink, Folder, FolderOpen, FolderPlus, Globe, Minus, Plus, RefreshCw, Search, Store, TextCursorInput, ToggleLeft, ToggleRight, Trash2, X } from "lucide-react";
+import { Check, ChevronRight, Copy, ExternalLink, Folder, FolderOpen, FolderPlus, Minus, Plus, RefreshCw, Search, Store, TextCursorInput, ToggleLeft, ToggleRight, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../../ContextMenu";
 import { SkillMarketDialog } from "./SkillMarketDialog";
@@ -34,7 +34,7 @@ type MenuTarget = { kind: "section"; scope: SkillScope } | { kind: "skill"; id: 
 type Menu = MenuTarget & { x: number; y: number };
 type DragSource = Skill | Skill[];
 
-const SCOPE_TITLE: Record<SkillScope, string> = { library: "Library", project: "This project", always: "Every project" };
+const SCOPE_TITLE: Record<SkillScope, string> = { library: "Library", project: "This project" };
 const actionClass = "flex size-5 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200";
 const NAME_INVALID = /[<>:"|?*\\/\u0000-\u001f]/;
 
@@ -45,7 +45,8 @@ function inside(path: string, parent: string) {
 function nameError(value: string) {
   if (!value) return "Enter a name.";
   if (NAME_INVALID.test(value)) return "Names cannot contain < > : \" | ? * / \\ or control characters.";
-  if (value === "." || value === ".." || /[ .]$/.test(value)) return "Names cannot end with a space or a period.";
+  if (value.startsWith(".")) return "Folders starting with a dot are hidden. Choose another name.";
+  if (/[ .]$/.test(value)) return "Names cannot end with a space or a period.";
   return null;
 }
 
@@ -57,9 +58,10 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
   const rootSkills = useSkills((state) => state.rootSkills);
   const skills = useMemo(() => panelSkills([...rootSkills, ...entries]), [entries, rootSkills]);
   const isRootSkill = (scope: SkillScope) => rootSkills.some(skill => skill.scope === scope);
-  const canCreate = (scope: SkillScope) => roots && !isRootSkill("library") && !isRootSkill(scope);
+  const canCreate = (scope: SkillScope) => roots && !isRootSkill(scope);
   const pluginItems = usePlugins((state) => state.items);
   const loadError = useSkills((state) => state.error);
+  const saving = useSkills((state) => state.saving);
   const loading = useSkills((state) => state.loading);
   const [searchQuery, setSearchQuery] = useState("");
   const [userCreatedOnly, setUserCreatedOnly] = useState(false);
@@ -155,7 +157,6 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
     const to = skillFileTarget(roots, project, scope, target);
     await renameProjectPath(from.base, from.path, to.path);
     retargetTabs(scope, folder, target);
-    useSkills.getState().carryDisabled(skillKey(project, scope, folder), skillKey(project, scope, target));
     await refresh();
   };
 
@@ -199,23 +200,14 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
     });
   };
 
-  const removing = pending?.scope === "always";
-  const moveToLibrary = removing && pending.hasSkillFile && !skills.some(
-    (skill) => skill.scope === "library" && skill.folder === pending.folder && skill.hasSkillFile,
-  );
-
   const confirmDelete = async () => {
     if (!pending || !roots) return;
     const { scope, folder } = pending;
     setPending(null);
     await run(async () => {
       closeTabs(scope, folder);
-      if (moveToLibrary) {
-        await moveSkill(project, "always", folder, "library");
-      } else {
-        const target = skillFileTarget(roots, project, scope, folder);
-        await deleteProjectPath(target.base, target.path);
-      }
+      const target = skillFileTarget(roots, project, scope, folder);
+      await deleteProjectPath(target.base, target.path);
       await refresh();
     });
   };
@@ -243,7 +235,7 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
     setDraft({ mode: "skill", scope, value: "" });
   };
 
-  const copySkills = async (selection: Skill[], to: "project" | "always") => {
+  const copySkills = async (selection: Skill[], to: "project") => {
     if (copying || (to === "project" && !project)) return;
     setCopying(true);
     setNotice(null);
@@ -283,7 +275,7 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
     const target = hit?.closest<HTMLElement>("[data-skill-drop]");
     if (!target || target.closest("[data-skills-panel]")?.id !== sid("skills-panel")) return null;
     const scope = target.dataset.skillDrop;
-    if (scope !== "library" && scope !== "always" && scope !== "project") return null;
+    if (scope !== "library" && scope !== "project") return null;
     if (isRootSkill(scope) || (scope === "project" && !project)) return null;
     const parent = target.dataset.skillFolder;
     // Keep whole-section drops for Library copies. Moving to the root requires the header.
@@ -312,6 +304,10 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
 
   const skillDrag = (source: DragSource): HTMLAttributes<HTMLElement> => ({
     onPointerDown(event) {
+      if ((event.target as HTMLElement).closest("button[role=checkbox]")) {
+        drag.current = null;
+        return;
+      }
       if (copying || event.button !== 0 || !event.isPrimary) return;
       drag.current = { x: event.clientX, y: event.clientY, active: false, source };
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -380,7 +376,6 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
       return (
         <>
           <ContextMenuItem id={sid("skills-copy-project")} icon={<Copy />} label="Copy to This project" disabled={!project || disabled || isRootSkill("project")} onClick={pick(() => void copySkills(selection, "project"))} />
-          <ContextMenuItem id={sid("skills-copy-always")} icon={<Copy />} label="Copy to Every project" disabled={disabled || isRootSkill("always")} onClick={pick(() => void copySkills(selection, "always"))} />
         </>
       );
     };
@@ -392,18 +387,20 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
     if (!skill) return null;
     return (
       <ContextMenu id={sid("skills-menu")} {...common}>
-        {skill.scope === "library" ? copyActions([skill]) : <ContextMenuItem
+        {skill.scope === "library" && copyActions([skill])}
+        <ContextMenuItem
+          disabled={saving || !skill.hasSkillFile || !!skill.error}
           id={sid("skills-menu-toggle")}
           icon={skill.enabled ? <ToggleLeft /> : <ToggleRight />}
           label={skill.enabled ? "Stop listing for the agent" : "List for the agent"}
           onClick={pick(() => useSkills.getState().setEnabled(skill, !skill.enabled))}
-        />}
+        />
         <ContextMenuItem id={sid("skills-menu-rename")} icon={<TextCursorInput />} label="Rename folder…" onClick={pick(() => startRename(skill))} />
         <ContextMenuItem
           id={sid("skills-menu-delete")}
-          icon={skill.scope === "always" ? <Minus /> : <Trash2 />}
-          label={skill.scope === "always" ? "Remove from Every project" : "Delete skill"}
-          danger={skill.scope !== "always"}
+          icon={<Trash2 />}
+          label="Delete skill"
+          danger
           onClick={pick(() => setPending(skill))}
         />
       </ContextMenu>
@@ -429,7 +426,6 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
   const byId = new Map(skills.map((skill) => [skill.id, skill]));
   const destinations = [
     { scope: "project", badge: "TP", Icon: FolderPlus, color: "bg-sky-500/15 text-sky-300" },
-    { scope: "always", badge: "EP", Icon: Globe, color: "bg-violet-500/15 text-violet-300" },
   ] as const;
 
   const renderSection = (scope: SkillScope) => {
@@ -444,7 +440,7 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
     }));
     const root = rootOf(scope);
     const folderMissing = !root || (scope === "project" && list.length === 0);
-    const openId = scope === "always" ? "skills-open-as-project" : scope === "library" ? "skills-library-open-as-project" : "skills-project-open-in-explorer";
+    const openId = scope === "library" ? "skills-library-open-as-project" : "skills-project-open-in-explorer";
     const revealTitle = !root ? "Skills are still loading." : folderMissing ? "The folder is created with the first skill." : root;
     const creating = draft?.mode === "skill" && draft.scope === scope;
     return (
@@ -460,7 +456,7 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
           data-skill-folder=""
           className={cn("flex h-6 items-center gap-1 px-3", menu?.kind === "section" && menu.scope === scope && "bg-zinc-800/70", drop === sid(`skills-${scope}-header`) && dropHighlight)}
         >
-          {scope === "always" && !rootOnly && <SkillGroupToggle id={sid("skills-always-toggle")} label={SCOPE_TITLE[scope]} skills={list} />}
+          {!rootOnly && <SkillGroupToggle id={sid("skills-" + scope + "-toggle")} label={SCOPE_TITLE[scope]} skills={list} />}
           <button
             id={sid(`skills-${scope}-disclosure`)}
             type="button"
@@ -477,7 +473,7 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
             <span id={sid(`skills-${scope}-total`)} title="Total skills" className="shrink-0 rounded-full bg-zinc-800 px-1.5 text-[10px] leading-4 text-zinc-300 tabular-nums">
               {total}<span id={sid(`skills-${scope}-total-label`)} className="sr-only"> total skills</span>
             </span>
-            {scope !== "library" && !rootOnly && (
+            {!rootOnly && (
               <span id={sid(`skills-${scope}-enabled`)} title="Enabled skills" className="flex shrink-0 items-center gap-0.5 rounded-full bg-sky-950 px-1.5 text-[10px] leading-4 text-sky-300 tabular-nums">
                 <Check id={sid(`skills-${scope}-enabled-icon`)} size={10} />
                 {enabled}<span id={sid(`skills-${scope}-enabled-label`)} className="sr-only"> enabled skills</span>
@@ -515,7 +511,7 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
           <button
             id={sid(`skills-${scope}-new`)}
             type="button"
-            title={scope === "library" ? "New skill in Library" : `Create in Library and copy to ${SCOPE_TITLE[scope]}`}
+            title={"New skill for " + SCOPE_TITLE[scope]}
             aria-label={`New skill for ${SCOPE_TITLE[scope].toLowerCase()}`}
             disabled={!canCreate(scope)}
             onClick={() => startCreate(scope)}
@@ -532,7 +528,7 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
           ) : null}
           {matchingSkills.size === 0 && !creating ? (
             <p id={sid(`skills-${scope}-empty`)} className="px-3 py-1 text-xs text-zinc-600">
-              {searchTerm || userCreatedOnly ? "No matching skills." : scope === "library" ? "Create a skill with + or import a local skill from the store menu, then drag a skill or folder to a project section." : scope === "project" ? "No skills in .ce-ade/skills yet. Drag a Library skill here or import a local skill." : "Drop a Library skill here to use it in every project."}
+              {searchTerm || userCreatedOnly ? "No matching skills." : scope === "library" ? "Create or import a skill, then check it to include it in every project." : "Create a project skill or drag a shared skill here to copy it."}
             </p>
           ) : null}
           {skillTree(list).map(function renderNode(node: SkillNode): ReactNode {
@@ -551,7 +547,7 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
                     onContextMenu={scope === "library" ? (event) => openMenu(event, { kind: "folder", path: node.path }) : undefined}
                   >
                     <ChevronRight id={sid(`${id}-arrow`)} size={13} className="shrink-0 text-zinc-500" />
-                    {scope !== "library" && <SkillGroupToggle id={sid(`${id}-toggle`)} label={node.path} skills={node.skills} />}
+                    <SkillGroupToggle id={sid(`${id}-toggle`)} label={node.path} skills={node.skills} />
                     <Folder id={sid(`${id}-icon`)} size={14} className="shrink-0 text-zinc-400" />
                     <span id={sid(`${id}-name`)} className="truncate">{node.name}</span>
                   </summary>
@@ -567,7 +563,6 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
             const label = skill.name.trim() || skill.folder;
             const renaming = draft?.mode === "rename" && draft.scope === scope && draft.target === skill.folder;
             const active = menu?.kind === "skill" && menu.id === skill.id;
-            const RemoveIcon = scope === "always" ? Minus : Trash2;
             const targets = scope === "library" && !rootOnly ? destinations.map((target) => ({
               ...target,
               existing: byId.get(skillKey(project, target.scope, skill.folder)),
@@ -588,16 +583,18 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
                 )}
               >
                 {!skill.hasSkillFile && <Folder id={sid(`skill-empty-folder-${key}`)} size={14} className="shrink-0 text-zinc-400" />}
-                {skill.hasSkillFile && !rootOnly && scope !== "library" && <button
+                {!rootOnly && <button
                   id={sid(`skill-toggle-${key}`)}
                   type="button"
-                  aria-pressed={skill.enabled}
+                  role="checkbox"
+                  aria-checked={skillIsSent(skill)}
+                  disabled={saving || !skill.hasSkillFile || !!skill.error}
                   aria-label={skill.enabled ? `Stop listing ${label} for the agent` : `List ${label} for the agent`}
-                  title={skill.enabled ? "Listed for the agent with each message" : "Not listed for the agent"}
+                  title={skill.error || (skill.enabled ? "Listed for the agent with each message" : "Not listed for the agent")}
                   onClick={() => useSkills.getState().setEnabled(skill, !skill.enabled)}
                   className={cn(
-                    "flex size-3.5 shrink-0 items-center justify-center rounded border",
-                    skill.enabled ? "border-sky-500 bg-sky-600 text-white" : "border-zinc-600 text-transparent hover:border-zinc-400",
+                    "flex size-3.5 shrink-0 items-center justify-center rounded border focus-visible:outline-sky-500 disabled:opacity-40",
+                    skillIsSent(skill) ? "border-sky-500 bg-sky-600 text-white" : "border-zinc-600 text-transparent hover:border-zinc-400",
                   )}
                 >
                   <Check id={sid(`skill-toggle-icon-${key}`)} size={10} strokeWidth={3} />
@@ -613,7 +610,7 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
                     className="min-w-0 flex-1 cursor-pointer rounded text-left focus-visible:outline-1 focus-visible:outline-sky-500 disabled:cursor-default"
                   >
                     <span id={sid(`skill-heading-${key}`)} className="flex items-center gap-1">
-                      <span id={sid(`skill-name-${key}`)} className={cn("truncate text-(length:--skills-header-size) leading-[1.4]", scope === "library" || skillIsSent(skill) ? "text-zinc-200" : "text-zinc-500")}>
+                      <span id={sid(`skill-name-${key}`)} className={cn("truncate text-(length:--skills-header-size) leading-[1.4]", skillIsSent(skill) ? "text-zinc-200" : "text-zinc-500")}>
                         {label}
                       </span>
                       {targets.map(({ scope: to, badge, color, existing }) => existing?.hasSkillFile && (
@@ -657,11 +654,11 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
                   </RowButton>
                   <RowButton
                     id={sid(`skill-delete-${key}`)}
-                    label={scope === "always" ? "Remove from Every project" : "Delete skill"}
+                    label="Delete skill"
                     onClick={() => setPending(skill)}
-                    danger={scope !== "always"}
+                    danger
                   >
-                    <RemoveIcon id={sid(`skill-delete-icon-${key}`)} size={12} />
+                    <Trash2 id={sid(`skill-delete-icon-${key}`)} size={12} />
                   </RowButton>
                 </span>}
               </div>
@@ -744,20 +741,18 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
           Show descriptions
         </label>
       </div>
-      {copying || notice || loadError ? (
+      {copying || saving || notice || loadError ? (
         <p id={sid("skills-notice")} role="status" className="shrink-0 px-3 pb-2 text-xs break-words text-amber-300">
-          {copying ? "Copying skills..." : notice ?? loadError}
+          {copying ? "Copying skills..." : saving ? "Saving skills..." : loadError ?? notice}
         </p>
       ) : null}
 
-      {dragScope === "library" && (
+      {dragScope === "library" && project && !isRootSkill("project") && (
         <div id={sid("skills-drop-targets")} className="absolute inset-x-0 top-0 z-10 flex gap-1 bg-zinc-950 px-2 py-1 text-xs">
-          {(["project", "always"] as const).map(scope => !isRootSkill(scope) && (scope === "always" || project) && (
-            <div id={sid(`skills-drop-${scope}`)} key={scope} data-skill-drop={scope}
-              className={cn("flex-1 rounded border border-dashed border-sky-700 p-2 text-center text-sky-200", drop === sid(`skills-${scope}`) && "bg-sky-900")}>
-              Copy to {SCOPE_TITLE[scope]}
-            </div>
-          ))}
+          <div id={sid("skills-drop-project")} data-skill-drop="project"
+              className={cn("flex-1 rounded border border-dashed border-sky-700 p-2 text-center text-sky-200", drop === sid("skills-project") && "bg-sky-900")}>
+            Copy to This project
+          </div>
         </div>
       )}
       <div id={sid("skills-list")} ref={listRef} className="min-h-0 flex-1 overflow-y-auto py-2">
@@ -768,7 +763,6 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
             Open a project to keep skills in its .ce-ade/skills folder.
           </p>
         )}
-        {renderSection("always")}
         {renderSection("library")}
         {!userCreatedOnly && pluginItems.map(({current},i)=>current.selected.length ? (
           <details id={sid("skills-plugin-"+i)} key={current.info.id} className="px-3 py-1 text-xs text-zinc-400">
@@ -790,14 +784,10 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
       ) : null}
       <ActionConfirmDialog
         id={sid("skills-delete-dialog")}
-        title={removing ? "Remove from Every project" : "Delete skill"}
-        copy={!pending ? "" : removing
-          ? moveToLibrary
-            ? `Remove "${pending.folder}" from Every project and move it to the Library?`
-            : `Remove "${pending.folder}" from Every project? This copy goes to the Recycle Bin. The Library stays unchanged.`
-          : `Move the "${pending.folder}" skill and all of its files to the Recycle Bin?`}
-        confirmLabel={removing ? "Remove" : "Delete"}
-        confirmTone={removing ? "primary" : "destructive"}
+        title="Delete skill"
+        copy={!pending ? "" : `Move the "${pending.folder}" skill and all of its files to the Recycle Bin?`}
+        confirmLabel="Delete"
+        confirmTone="destructive"
         open={pending !== null}
         onClose={() => setPending(null)}
         onConfirm={() => void confirmDelete()}
@@ -807,7 +797,9 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
 }
 
 function SkillGroupToggle({ id, label, skills }: { id: string; label: string; skills: Skill[] }) {
-  const checked = skillGroupChecked(skills);
+  const saving = useSkills(state => state.saving);
+  const usable = skills.filter(skill => skill.hasSkillFile && !skill.error);
+  const checked = skillGroupChecked(usable);
   const action = `${checked ? "Disable" : "Enable"} all skills in ${label}`;
   const Icon = checked === "mixed" ? Minus : Check;
   return (
@@ -818,12 +810,12 @@ function SkillGroupToggle({ id, label, skills }: { id: string; label: string; sk
       aria-checked={checked}
       aria-label={action}
       title={`${action} (including hidden skills)`}
-      disabled={!skills.length}
+      disabled={saving || !usable.length}
       onClick={(event) => {
         // The checkbox must not expand or collapse its parent summary.
         event.preventDefault();
         event.stopPropagation();
-        useSkills.getState().setEnabled(skills, !checked);
+        useSkills.getState().setEnabled(usable, !checked);
       }}
       className={cn(
         "flex size-3.5 shrink-0 cursor-pointer items-center justify-center rounded border focus-visible:outline-sky-500 disabled:cursor-default disabled:opacity-40",

@@ -502,7 +502,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
       )}
       {queue.length > 0 && session && target ? <AgentQueue id={sid("agent-queue")} queue={queue} target={target} /> : null}
       {project && session && !multiProject && <ChatProjects readOnly={workMode === "plan" || workMode === "ask"} id={sid("agent-projects")} project={project}
-        agent={session.agent} session={session.name} running={running} />}
+        agent={session.agent} session={session.name} recordId={session.recordId} running={running} />}
       <div id={sid("agent-composer-box")} className={cn("relative rounded-lg border border-zinc-700 focus-within:border-zinc-500", (pathOver || tabOver || pointerOver) && "border-sky-500 bg-sky-500/5")}>
         {notice ? (
           <p id={sid("agent-ignore-notice")} className="px-2.5 pt-2 text-[11px] text-amber-200/90">

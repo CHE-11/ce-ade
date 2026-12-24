@@ -233,13 +233,12 @@ export interface TaskRun {
   startedAtMs?: number | null;
 }
 
-/** `project` lives in `.ce-ade/skills`. The other scopes use `skills/every-project` and `skills/library` under settings. */
-export type SkillScope = "project" | "always" | "library";
+/** `project` lives in `.ce-ade/skills`. The shared library lives in the settings skills folder. */
+export type SkillScope = "project" | "library";
 
 export interface SkillRoots {
   shared: string;
   library: string;
-  always: string;
   /** Null when no project is open. The folder may not exist yet. */
   project: string | null;
 }
@@ -256,6 +255,7 @@ export interface SkillEntry {
   creator: string | null;
   importSource: string | null;
   userCreated: boolean;
+  enabled: boolean;
   hasSkillFile: boolean;
   error: string | null;
   urls?: string[];

@@ -16,7 +16,7 @@
     "start": "node server.mjs",
     "enroll": "node scripts/enroll.mjs",
     "lint": "eslint .",
-    "type-check": "tsc --noEmit",
+    "type-check": "next typegen && tsc --noEmit",
     "test": "vitest run tests/unit tests/integration",
     "e2e": "playwright test tests/e2e",
     "verify": "pnpm type-check && pnpm lint && pnpm test && pnpm build"

@@ -8,6 +8,7 @@ import type { GitUi, Workspace } from "../../lib/use-git-ui";
 import { ACPXTestPanel } from "../Panels/ACPXTestPanel/ACPXTestPanel";
 import { AgentHistoryPanel } from "../Panels/AgentHistoryPanel/AgentHistoryPanel";
 import { CompanionPanel } from "../Panels/CompanionPanel/CompanionPanel";
+import { ConnectPanel } from "../Panels/ConnectPanel/ConnectPanel";
 import { ExplorerPanel } from "../Panels/ExplorerPanel/ExplorerPanel";
 import { MultiRootExplorerPanel } from "../Panels/MultiRootExplorerPanel/MultiRootExplorerPanel";
 import { ProjectsFilesPanel, resolveProjectsExplorerTarget } from "../Panels/ProjectsFilesPanel/ProjectsFilesPanel";
@@ -66,6 +67,9 @@ export function ViewTab({ id, tabId, sidekickView, tool, project, projectName, w
   switch (tool) {
     case "endpointer":
       return <EndpointerPanel />;
+    case "connect":
+      body = active ? <ConnectPanel /> : null;
+      break;
     case "companion":
       body = active ? <CompanionPanel /> : null;
       break;

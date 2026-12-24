@@ -328,6 +328,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     keywords: "github source control",
     preambleIds: ["git-settings-intro"],
     sections: [
+      { id: "git-sync-section", label: "Push and pull", keywords: "github https fine-grained personal access token pat restricted api key" },
       { id: "git-account-section", label: "Account", keywords: "github sign in credential manager username oauth sign out" },
       { id: "git-commits-section", label: "Commits", keywords: "name email identity user.name user.email author" },
       { id: "git-defaults-section", label: "Defaults", keywords: "branch main autocrlf line endings crlf lf" },

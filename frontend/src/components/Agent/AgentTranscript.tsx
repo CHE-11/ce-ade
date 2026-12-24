@@ -24,8 +24,6 @@ import { fileName } from "../../lib/paths";
 import { planDetails, planReply } from "../../lib/agent-plan";
 import { planBuildAction } from "../../lib/agent-work-modes";
 import { savedPlans, TURN_LABELS, useAgents, type SessionState, type TranscriptItem } from "../../lib/stores/agents";
-import { useWorkspace } from "../../lib/stores/workspace";
-import { projectKey } from "../../lib/paths";
 import { useCommandClock } from "../../lib/useCommandClock";
 import { useEditor } from "../../lib/stores/editor";
 import { Button } from "../Button";
@@ -204,7 +202,6 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
   const stickRef = useRef(saved?.stick ?? true);
   const [awayFromBottom, setAwayFromBottom] = useState(false);
   const scrollSession = useRef(session.key);
-  const profile = useWorkspace((state) => (project ? state.profiles[projectKey(project)] : undefined));
   const now = useCommandClock(Boolean(session.running) && visible);
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>(saved?.logs ?? {});
   const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>(saved?.runs ?? {});
@@ -701,32 +698,6 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
           </div>
         ) : null}
         {items.length === 0 && session.readingHistory && showLoading && <p role="status" className="text-xs text-zinc-400">Opening chat…</p>}
-        {items.length === 0 && !session.running && !session.readingHistory && !session.older ? (
-          <div id={sid("agent-transcript-empty")} className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-            <div className="flex flex-col items-center gap-1.5">
-              <p id={sid("agent-transcript-empty-title")} className="text-sm font-medium text-zinc-200">
-                Ask {session.agent} about this project
-              </p>
-              <p id={sid("agent-transcript-empty-copy")} className="max-w-md text-xs text-zinc-500">
-                Type @ to attach files, paste or drop an image or video, or / for plan, ask, and skills. Press Ctrl+L in the editor to add a selection. Expand the rule count under a message to see which project rules were included. Paths in .ce-ade/ignore/agent.ignore are hidden from the agent.
-              </p>
-            </div>
-            {profile && (profile.packageManager || profile.frameworks.length > 0) ? (
-              <div id={sid("agent-transcript-empty-stack")} className="flex flex-wrap items-center justify-center gap-1">
-                {profile.packageManager ? (
-                  <span className="rounded-full border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-[10.5px] text-zinc-300">
-                    {profile.packageManager}
-                  </span>
-                ) : null}
-                {profile.frameworks.slice(0, 5).map((fw) => (
-                  <span key={fw} className="rounded-full border border-zinc-800 bg-zinc-900/70 px-2 py-0.5 text-[10.5px] text-zinc-400">
-                    {fw}
-                  </span>
-                ))}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
         <div
           id={sid("agent-transcript-items")}
           className="flex flex-col"

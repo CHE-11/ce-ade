@@ -184,3 +184,121 @@ test("reconnection checks the new grant before acting on a previously shared cha
   assert.equal(await run(cmd,access,()=>true),true);
   assert.equal(calls.length,1);
 });
+
+
+test("direct commands are deduplicated and cannot target a disconnected phone", async () => {
+  const sent=[], calls=[];
+  const { desktopDirect }=await load("./direct.ts",{"../git-client":{
+    directPoll:async()=>({peers:[{session:"now",device:"phone"}],commands:["now","now","old"].map(session=>({id:"request",thread:"one",value:"text",session}))}),
+    directSend:async(...args)=>sent.push(args),
+  }});
+  const stop=desktopDirect("run").start({
+    state(){},command:async(thread,value,id,active)=>{calls.push([thread,value,id,active()]);return true;},
+  });
+  await new Promise(resolve=>setImmediate(resolve));
+  stop();
+  assert.deepEqual(calls,[["one","text","request",true]]);
+  assert.deepEqual(sent.map(row=>row[2].status),["submitted","submitted"]);
+});
+
+
+test("a reloaded workbench reattaches to a running server with Connect closed", async () => {
+  const source = await readFile(new URL("../../components/Panels/ConnectPanel/ConnectPanel.tsx", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, { compilerOptions: {
+    jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
+  }});
+  for (const run of ["", "running"]) {
+    const slots = [], requests = [], attached = [];
+    let i = 0, effect;
+    const jsx = (_, props) => props;
+    const mocks = {
+      react: {
+        useLayoutEffect() {},
+        useEffect(fn) { effect = fn; },
+        useRef(value) { return { current: value }; },
+        useMemo(fn) { return fn(); },
+        useState(value) {
+          const key = i++;
+          if (!(key in slots)) slots[key] = value;
+          return [slots[key], next => { slots[key] = next; }];
+        },
+      },
+      "react/jsx-runtime": { jsx, jsxs: jsx },
+      "@tauri-apps/api/window": { getCurrentWindow: () => ({ label: "main" }) },
+      "@/lib/cn": { cn: () => "" },
+      "@/lib/git-client": { directConnect: async action => {
+        requests.push(action);
+        return { run, origin: "https://phone.test", port: 7451, devices: [] };
+      }},
+      "@/lib/companion/routes": { routes: () => ({}) },
+      "@/lib/companion/direct": { desktopDirect: id => attached.push(id) },
+      "../CompanionPanel/CompanionPanel": { companionSources: () => ({}) },
+    };
+    const exports = {};
+    new Function("require", "exports", outputText)(name => mocks[name] ?? {}, exports);
+    exports.ConnectRuntime();
+    const cleanup = effect();
+    await new Promise(resolve => setImmediate(resolve));
+    cleanup?.();
+    i = 0;
+    exports.ConnectRuntime();
+    assert.deepEqual(requests, ["status"]);
+    assert.deepEqual(attached, run ? [run] : []);
+  }
+});
+
+test("missing Direct devices revoke only their linked Relay grants", async () => {
+  const {missingLinks}=await load("./routes.ts");
+  const records=[{key:"lost",link:"a"},{key:"other",link:"b"},{key:"standalone"},{key:"second",link:"a"}];
+  assert.deepEqual(missingLinks(records,[{id:"b"}]),["lost","second"]);
+  assert.deepEqual(missingLinks(records,[{id:"a"},{id:"b"}]),[]);
+  assert.deepEqual(missingLinks(records,[]),["lost","other","second"]);
+});
+
+test("direct and relay share one receipt for simultaneous commands", async () => {
+  const {routes}=await load("./routes.ts");
+  const bus=routes(), listeners=[];
+  let calls=0;
+  const transport={start(events){listeners.push(events);return ()=>{};}};
+  bus.attach("direct",transport);
+  bus.attach("relay",transport);
+  const stop=bus.client.start({command:async()=>{calls++;return true;}});
+  assert.deepEqual(await Promise.all(listeners.map(x=>x.command("chat","text","same",()=>true))),[true,true]);
+  assert.equal(calls,1);
+  stop();
+});
+
+test("Connect joins old and new layouts once and respects a moved tool", async () => {
+  let saved={};
+  const layout=await load("../stores/layout.ts",{
+    zustand:{create:()=>({})},
+    "../sidekick-navigation":{migrateSidekick:value=>value},
+    "../workspace-state":{readState:()=>saved},
+  });
+  const fresh=layout.savedLayout();
+  assert.deepEqual(fresh.left.order.slice(-2),["companion","connect"]);
+  saved={left:{order:["projects","companion"],topCount:1},right:{order:["search"],topCount:1}};
+  assert.deepEqual(layout.savedLayout().left.order.slice(-2),["companion","connect"]);
+  saved.bottomTools=["connect"];
+  const moved=layout.savedLayout();
+  assert.equal(moved.left.order.includes("connect"),false);
+  assert.equal(moved.bottomTools.filter(tool=>tool==="connect").length,1);
+});
+
+test("local QR has a quiet zone, byte payload and bounded capacity", async () => {
+  const {qrPath}=await load("../../components/Panels/ConnectPanel/qr.ts");
+  const url="https://phone.example.test/#pair=fixture";
+  const pixels=new Set(Array.from(qrPath(url).matchAll(/M(\d+) (\d+)h/g),([,x,y])=>{
+    assert.ok(+x>=4 && +x<45 && +y>=4 && +y<45);
+    return (+y-4)*41+(+x-4);
+  }));
+  // Read the first column pair from the bottom, undoing mask zero.
+  let bits="";
+  for(let y=40;y>=20;y--) for(const x of [40,39])
+    bits+=Number(pixels.has(y*41+x)!==((x+y)%2===0));
+  assert.equal(bits.slice(0,4),"0100");
+  assert.equal(parseInt(bits.slice(4,8)+bits.slice(16,20),2),url.length);
+  assert.equal(parseInt(bits.slice(20,24)+bits.slice(32,36),2),104);
+  assert.ok(qrPath("a".repeat(230)).includes("M56 "));
+  assert.equal(qrPath("a".repeat(231)),null);
+});

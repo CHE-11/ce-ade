@@ -555,7 +555,7 @@ impl AgentBackend for Paseo {
         let sent = host(app).and_then(|host| {
             let access = access_name(&request.permission_mode);
             let events = host.call(&request.turn_id, json!({
-                "op": "prompt", "chat": saved.record_id, "provider": request.agent, "cwd": request.project,
+                "op": "prompt", "chat": saved.record_id, "provider": request.agent, "cwd": request.cwd(),
                 "agentId": link.agent_id, "handle": link.handle, "text": text, "images": images,
                 "model": given(&request.model), "thinking": given(&request.thinking), "fast": request.fast == Some(true),
                 "access": access, "askFirst": access == "full" && !request.always_ask.is_empty(), "mcpServers": servers,

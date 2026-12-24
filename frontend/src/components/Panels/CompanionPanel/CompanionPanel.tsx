@@ -6,7 +6,7 @@ import { Hosted, type Source, type SharingProps } from "../../../../../companion
 import type { Access } from "../../../../../companion/src/lib/catalog";
 import { useProjects } from "@/lib/stores/projects";
 import { sessionKey, useAgents } from "@/lib/stores/agents";
-import type { defaultChat } from "@/lib/stores/ai-chat";
+import { defaultChat } from "@/lib/stores/ai-chat";
 
 function agent(): Source | undefined {
   const state = useAgents.getState();
@@ -48,11 +48,11 @@ type Session = typeof defaultChat;
 import { desktopBridge } from "@/lib/companion/desktop";
 let currentMode: Session | undefined;
 let openModes: Map<string,Session> | undefined;
-function observe(refresh:()=>void) {
+export function observe(refresh:()=>void) {
   const stops=[useAgents.subscribe(refresh),useProjects.subscribe(refresh)];
   return ()=>stops.forEach(stop=>stop());
 }
-const bridge = () => desktopBridge(() => Array.from(openModes?.values() ?? []));
+export const bridge = () => desktopBridge(() => Array.from(openModes?.values() ?? []));
 export function useCompanionSession(session?: Session, modes?: Map<string,Session>) {
   useLayoutEffect(() => {
     currentMode = session;
@@ -64,6 +64,7 @@ export function useCompanionSession(session?: Session, modes?: Map<string,Sessio
 export function companionSources() {
   return {
     "Agent Chat": agent,
+    "AI Chat": () => ai(defaultChat, "AI Chat"),
     "Chat Mode": () => currentMode && ai(currentMode, "Chat Mode"),
   };
 }

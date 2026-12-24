@@ -4,6 +4,7 @@ const EXCLUDE_ATOMIC_WRITES: &str = ":(exclude,glob)**/.*.ce-ade-[0-9]*-[0-9]*.t
 mod branch;
 mod changes;
 pub(crate) mod command;
+pub(crate) mod sync_token;
 mod commit;
 mod diff;
 mod discover;

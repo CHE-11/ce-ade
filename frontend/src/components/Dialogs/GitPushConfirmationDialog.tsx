@@ -80,9 +80,10 @@ export function GitPushConfirmationDialog({
     >
       {phase === "confirm" ? (
         <p id="push-confirm-copy" className="text-sm text-zinc-300">
-          Push {count} repositories to GitHub. Repos with nothing to push are skipped. A repository with no remote is created as a
-          private GitHub repo when the GitHub CLI is signed in. GitHub gists are pushed with other GitHub remotes. Remotes on
-          other hosts are skipped.
+          Push {count} repositories to GitHub. Repos with nothing to push are skipped.
+          Restricted token mode requires an existing GitHub HTTPS repository and skips publishing.
+          With standard Git credentials, Push also includes GitHub gists and can create private
+          repositories for folders without a remote when the GitHub CLI is signed in.
         </p>
       ) : (
         <GitSyncProgress id="push-confirm-progress" label="Pushing" total={count} logs={entries} running={running} error={error} />

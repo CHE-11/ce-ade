@@ -74,6 +74,10 @@ export function discardEmptyAgentSession(project: string, agent: string, name: s
   return invoke<boolean>("agent_session_discard_empty", { project, agent, name });
 }
 
+export function setSessionWorktree(project: string, agent: string, name: string, recordId: string, path: string | null) {
+  return invoke<void>("agent_session_worktree", { project, agent, name, recordId, path });
+}
+
 export function renameAgentSession(project: string, agent: string, name: string, recordId: string, title: string) {
   return invoke<void>("agent_session_rename", { project, agent, name, recordId, title });
 }

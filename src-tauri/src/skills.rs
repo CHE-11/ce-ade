@@ -21,8 +21,8 @@ const MAX_FIELD_CHARS: usize = 1024;
 pub enum SkillScope {
     /// `<project>/.ce-ade/skills`, shared with the repo.
     Project,
-    /// `<settings folder>/skills/every-project`, used in every project on this computer.
-    Always,
+    /// The shared settings/skills tree.
+    #[serde(alias = "always")]
     Library,
 }
 
@@ -30,7 +30,6 @@ pub enum SkillScope {
 #[serde(rename_all = "camelCase")]
 pub struct SkillRoots {
     pub shared: String,
-    pub always: String,
     pub library: String,
     /// Missing when no project is open. The folder may not exist yet.
     pub project: Option<String>,
@@ -50,6 +49,7 @@ pub struct SkillEntry {
     pub creator: Option<String>,
     pub import_source: Option<String>,
     pub user_created: bool,
+    pub enabled: bool,
     pub has_skill_file: bool,
     /// Why SKILL.md could not be read or parsed. The skill is still listed.
     pub error: Option<String>,
@@ -77,6 +77,7 @@ pub struct SkillBody {
 
 #[derive(Debug, Default, Deserialize)]
 struct FrontMatter {
+    enabled: Option<serde_yaml::Value>,
     #[serde(default)]
     name: Option<serde_yaml::Value>,
     #[serde(default)]
@@ -93,7 +94,7 @@ pub fn shared_root(settings_folder: &Path) -> PathBuf {
     settings_folder.join(SKILLS_FOLDER)
 }
 
-/// The shared repository contains both the library and every-project skills.
+/// Initialize the shared skills repository on first use.
 pub fn ensure_shared_skills(settings: &Path) -> Result<(), String> {
     let root = shared_root(settings);
     if root.is_dir() {
@@ -119,16 +120,11 @@ pub fn project_root(project: &Path) -> PathBuf {
 /// alone until a skill is added, so a repo does not gain an empty `.ce-ade` folder.
 pub fn roots(settings_folder: &Path, project: Option<&Path>) -> Result<SkillRoots, String> {
     let shared = shared_root(settings_folder);
-    let always = skill_path(shared.clone(), "every-project")?;
-    let library = skill_path(shared.clone(), "library")?;
-    for root in [&always, &library] {
-        fs::create_dir_all(root)
-            .map_err(|error| format!("Could not create {}: {error}", display_path(root).display()))?;
-    }
+    ensure_shared_skills(settings_folder)?;
+    let path = display_path(&shared).display().to_string();
     Ok(SkillRoots {
-        shared: display_path(&shared).display().to_string(),
-        library: display_path(&library).display().to_string(),
-        always: display_path(&always).display().to_string(),
+        shared: path.clone(),
+        library: path,
         project: project.map(|project| display_path(&project_root(project)).display().to_string()),
     })
 }
@@ -136,7 +132,6 @@ pub fn roots(settings_folder: &Path, project: Option<&Path>) -> Result<SkillRoot
 pub(crate) fn root_for(roots: &SkillRoots, scope: SkillScope) -> Result<PathBuf, String> {
     match scope {
         SkillScope::Library => Ok(PathBuf::from(&roots.library)),
-        SkillScope::Always => Ok(PathBuf::from(&roots.always)),
         SkillScope::Project => roots
             .project
             .as_ref()
@@ -194,6 +189,7 @@ pub fn split_front_matter(text: &str) -> (Option<&str>, &str) {
 }
 
 pub(crate) struct Parsed {
+    enabled: bool,
     pub(crate) name: String,
     pub(crate) description: String,
     creator: Option<String>,
@@ -233,6 +229,7 @@ pub(crate) fn parse_skill_file(text: &str) -> Result<Parsed, String> {
     .map(field)
     .find(|value| !value.is_empty());
     Ok(Parsed {
+        enabled: matter.enabled.and_then(|value| value.as_bool()).unwrap_or(false),
         name: field(matter.name),
         description: field(matter.description),
         creator,
@@ -351,6 +348,7 @@ fn skill_entry(
         creator: None,
         import_source: read_import_source(path),
         user_created: false,
+        enabled: false,
         has_skill_file: false,
         error: None,
     };
@@ -363,6 +361,7 @@ fn skill_entry(
                         entry.name = parsed.name;
                     }
                     entry.description = parsed.description;
+                    entry.enabled = parsed.enabled;
                     entry.creator = parsed.creator;
                     entry.import_source = entry.import_source.or(parsed.import_source);
                     entry.user_created = parsed.user_created && entry.import_source.is_none();
@@ -387,7 +386,6 @@ pub fn list(settings_folder: &Path, project: Option<&Path>) -> Result<SkillListi
     for (scope, root) in [
         (SkillScope::Project, roots.project.as_deref()),
         (SkillScope::Library, Some(roots.library.as_str())),
-        (SkillScope::Always, Some(roots.always.as_str())),
     ] {
         let Some(root) = root else { continue };
         let path = Path::new(root);
@@ -824,13 +822,13 @@ mod tests {
         fs::create_dir_all(migrations.join("scripts")).unwrap();
         fs::write(
             migrations.join("SKILL.md"),
-            "---\nname: Postgres migrations\ndescription: Writing migrations\nmetadata:\n  author: Example author\n  ce-ade-origin: user\n---\n\nUse the template.\n",
+            "---\nenabled: true\nname: Postgres migrations\ndescription: Writing migrations\nmetadata:\n  author: Example author\n  ce-ade-origin: user\n---\n\nUse the template.\n",
         )
         .unwrap();
-        fs::create_dir_all(settings.join("skills/every-project/empty")).unwrap();
-        fs::create_dir_all(settings.join("skills/every-project/broken")).unwrap();
+        fs::create_dir_all(settings.join("skills/empty")).unwrap();
+        fs::create_dir_all(settings.join("skills/broken")).unwrap();
         fs::write(
-            settings.join("skills/every-project/broken/SKILL.md"),
+            settings.join("skills/broken/SKILL.md"),
             "---\nname: [\n---\n",
         )
         .unwrap();
@@ -842,7 +840,7 @@ mod tests {
         assert_eq!(first.name, "Postgres migrations");
         assert_eq!(first.description, "Writing migrations");
         assert_eq!(first.creator.as_deref(), Some("Example author"));
-        assert!(first.user_created);
+        assert!(first.user_created && first.enabled);
         assert!(first.error.is_none());
         let broken = listing
             .skills
@@ -873,7 +871,7 @@ mod tests {
     #[test]
     fn a_section_root_skill_has_a_panel_summary_separate_from_installed_skills() {
         let settings = temp("root-skill");
-        let root = settings.join("skills/library");
+        let root = settings.join("skills");
         fs::create_dir_all(root.join("office/xml")).unwrap();
         fs::write(root.join("SKILL.md"), "---\nname: pptx\ndescription: Slides\n---\n").unwrap();
         fs::write(root.join("office/xml/SKILL.md"), "resource").unwrap();
@@ -889,7 +887,7 @@ mod tests {
     fn nested_skills_keep_their_paths_and_own_their_resources() {
         let settings = temp("nested");
         let project = settings.join("project");
-        let root = settings.join("skills/every-project");
+        let root = settings.join("skills");
         for folder in ["Hardware tools/boards/esp32", "other/esp32", ".git/hidden"] {
             let skill = root.join(folder);
             fs::create_dir_all(skill.join("references")).unwrap();
@@ -901,12 +899,13 @@ mod tests {
         assert_eq!(listing.skills.len(), 2);
         assert_eq!(listing.skills[0].folder, folder);
         assert_eq!(listing.skills[0].name, "esp32");
+        assert!(!listing.skills[0].enabled);
         assert_eq!(listing.skills[1].folder, "other/esp32");
-        assert_eq!(body(&settings, None, SkillScope::Always, folder).unwrap().body, folder);
+        assert_eq!(body(&settings, None, SkillScope::Library, folder).unwrap().body, folder);
         for bad in ["other/../other/esp32", "other//esp32", ".git/hidden", r"other\esp32", "/other/esp32"] {
-            assert!(body(&settings, None, SkillScope::Always, bad).is_err());
+            assert!(body(&settings, None, SkillScope::Library, bad).is_err());
         }
-        move_skill(&settings, Some(&project), SkillScope::Always, folder, SkillScope::Project, None).unwrap();
+        move_skill(&settings, Some(&project), SkillScope::Library, folder, SkillScope::Project, None).unwrap();
         let listing = list(&settings, Some(&project)).unwrap();
         assert_eq!(listing.skills[0].scope, SkillScope::Project);
         assert_eq!(listing.skills[0].folder, folder);
@@ -919,10 +918,10 @@ mod tests {
         let settings = temp("library");
         let project = settings.join("project");
         let folder = "tools/boards/demo";
-        let legacy = settings.join("skills/old");
+        let legacy = settings.join("skills/.old");
         fs::create_dir_all(&legacy).unwrap();
         fs::write(legacy.join("SKILL.md"), "untouched").unwrap();
-        let source = settings.join("skills/library").join(folder);
+        let source = settings.join("skills").join(folder);
         fs::create_dir_all(source.join("assets")).unwrap();
         fs::write(source.join("SKILL.md"), "demo").unwrap();
         fs::write(source.join("assets/data"), "original").unwrap();
@@ -930,14 +929,10 @@ mod tests {
         assert_eq!(listing.skills.len(), 1);
         assert_eq!(listing.skills[0].scope, SkillScope::Library);
         assert_eq!(listing.skills[0].folder, folder);
-        for to in [SkillScope::Always, SkillScope::Project] {
-            let copy = || move_skill(&settings, Some(&project), SkillScope::Library, folder, to, None);
+        {
+            let copy = || move_skill(&settings, Some(&project), SkillScope::Library, folder, SkillScope::Project, None);
             let path = PathBuf::from(copy().unwrap()).join("assets/data");
-            let expected = if to == SkillScope::Always {
-                settings.join("skills/every-project")
-            } else {
-                project.join(".ce-ade/skills")
-            };
+            let expected = project.join(".ce-ade/skills");
             assert_eq!(fs::read_to_string(expected.join(folder).join("assets/data")).unwrap(), "original");
             assert_eq!(fs::read_to_string(&path).unwrap(), "original");
             fs::write(&path, "edited").unwrap();
@@ -945,12 +940,8 @@ mod tests {
             assert_eq!(fs::read_to_string(path).unwrap(), "edited");
             assert_eq!(fs::read_to_string(source.join("assets/data")).unwrap(), "original");
         }
-        let listing = list(&settings, None).unwrap();
-        assert_eq!(listing.skills.len(), 2);
-        assert_eq!(listing.skills[1].scope, SkillScope::Always);
-        assert_eq!(listing.skills[1].folder, folder);
         let copy_into = |path| {
-            move_skill(&settings, None, SkillScope::Library, folder, SkillScope::Always, Some(path))
+            move_skill(&settings, Some(&project), SkillScope::Library, folder, SkillScope::Project, Some(path))
         };
         let installed = PathBuf::from(copy_into("documents/slides/demo").unwrap());
         assert_eq!(fs::read_to_string(installed.join("assets/data")).unwrap(), "original");
@@ -962,10 +953,10 @@ mod tests {
     }
 
     #[test]
-    fn a_skill_moves_between_roots_with_its_files() {
+    fn a_project_skill_moves_to_shared_with_its_files() {
         let settings = temp("move-settings");
         let project = temp("move-project");
-        let skill = settings.join("skills/every-project/style");
+        let skill = project.join(".ce-ade/skills/style");
         fs::create_dir_all(skill.join("references")).unwrap();
         fs::write(skill.join("SKILL.md"), "Body").unwrap();
         fs::write(skill.join("references/notes.md"), "Notes").unwrap();
@@ -973,27 +964,27 @@ mod tests {
         move_skill(
             &settings,
             Some(&project),
-            SkillScope::Always,
-            "style",
             SkillScope::Project,
+            "style",
+            SkillScope::Library,
             None,
         )
         .unwrap();
         assert!(!skill.exists());
         assert!(
-            project
-                .join(".ce-ade/skills/style/references/notes.md")
+            settings
+                .join("skills/style/references/notes.md")
                 .is_file()
         );
 
-        fs::create_dir_all(settings.join("skills/every-project/style")).unwrap();
+        fs::create_dir_all(&skill).unwrap();
         assert!(
             move_skill(
                 &settings,
                 Some(&project),
                 SkillScope::Project,
                 "style",
-                SkillScope::Always,
+                SkillScope::Library,
                 None,
             )
             .is_err()
@@ -1002,7 +993,7 @@ mod tests {
             move_skill(
                 &settings,
                 None,
-                SkillScope::Always,
+                SkillScope::Library,
                 "style",
                 SkillScope::Project,
                 None,
@@ -1027,7 +1018,7 @@ mod tests {
             },
         ];
         let source = "https://github.com/example/skills/tree/main/style";
-        let root = settings.join("skills/every-project");
+        let root = settings.join("skills");
         let installed = super::install_skill(
             &root,
             "style",

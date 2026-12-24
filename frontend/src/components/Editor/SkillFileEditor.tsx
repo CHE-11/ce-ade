@@ -9,7 +9,7 @@ import { joinPath } from "../../lib/paths";
 import type { SkillEditorTab } from "../../lib/stores/editor";
 import { useSettings } from "../../lib/stores/settings";
 import { useZoomLevel } from "../../lib/zoom";
-import { useSkills } from "../../lib/stores/skills";
+import { onSkillWritten, useSkills } from "../../lib/stores/skills";
 import { domId, messageOf } from "../../lib/tree";
 import { readTextFile, writeTextFile } from "../../lib/workbench-client";
 import type { LineEnding, TextEncoding } from "../../../../types/workbench";
@@ -114,6 +114,16 @@ export function SkillFileEditor({ tab, focused }: { tab: SkillEditorTab; focused
     const blur = instance.onDidBlurEditorText(() => {
       if (useSettings.getState().editor.autoSave === "onFocusChange") void saveRef.current();
     });
+    const unsubscribe = onSkillWritten(({ root, path, text, mtimeMs }) => {
+      if (tab.root !== root || tab.path !== path) return;
+      const model = modelRef.current;
+      if (!model || fileRef.current.dirty || fileRef.current.saving) return;
+      const view = instance.saveViewState();
+      model.setValue(text);
+      savedVersion.current = model.getAlternativeVersionId();
+      setFile({ dirty: false, mtimeMs, conflict: false });
+      if (view) instance.restoreViewState(view);
+    });
     let change: { dispose(): void } | null = null;
     void load().then(() => {
       const model = modelRef.current;
@@ -131,6 +141,7 @@ export function SkillFileEditor({ tab, focused }: { tab: SkillEditorTab; focused
       });
     });
     return () => {
+      unsubscribe();
       stopLayout();
       if (timer.current !== null) window.clearTimeout(timer.current);
       timer.current = null;

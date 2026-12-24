@@ -176,7 +176,7 @@ function MentionRow({ item }: { item: MentionItem }) {
         <Folder id={domId("agent-mention-icon", item.key)} size={12} className="shrink-0 text-violet-300" />
         <span id={domId("agent-mention-name", item.key)} className="truncate" title={item.path}>{item.path}</span>
         <span id={domId("agent-mention-path", item.key)} className="shrink-0 text-zinc-400">
-          {{ project: "Project", always: "Every project", library: "Library" }[item.scope]} · Add {item.tokens.length} {item.tokens.length === 1 ? "skill" : "skills"}
+          {{ project: "Project", library: "Every project" }[item.scope]} · Add {item.tokens.length} {item.tokens.length === 1 ? "skill" : "skills"}
         </span>
       </>
     );

@@ -1,10 +1,73 @@
-import { memo, useMemo } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { githubSyncAuth, setGithubSyncToken } from "../../lib/git-client";
+import type { GithubSyncAuth } from "../../../../types/git";
 import type { AiPrompts, CommitVerbosity } from "../../../../types/git";
 import { builtinAgentLabel } from "../../lib/agent-models";
 import { useAgents } from "../../lib/stores/agents";
 import { useSettings } from "../../lib/stores/settings";
 import { domId } from "../../lib/tree";
 import { Button } from "../Button";
+
+function GitSyncSettings() {
+  const [auth, setAuth] = useState<GithubSyncAuth>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    githubSyncAuth().then(
+      value => { if (active) setAuth(value); },
+      reason => { if (active) setError(String(reason)); },
+    );
+    return () => { active = false; };
+  }, []);
+
+  async function update(remove = false) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      setAuth(await setGithubSyncToken(remove ? null : input.current?.value.trim() ?? ""));
+      if (input.current) input.current.value = "";
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section id="git-sync-section" className="mt-4 border-b border-zinc-800 pb-4">
+      <h3 id="git-sync-heading" className="text-xs font-semibold tracking-wide text-zinc-500 uppercase">Push and pull</h3>
+      <p id="git-sync-status" role="status" className="mt-2 text-sm font-medium">
+        {busy ? "Updating…" : auth?.enabled ? "Restricted GitHub token active" : auth ? "Using Git credentials" : error ? "Sync settings unavailable" : "Loading…"}
+      </p>
+      <p id="git-sync-help" className="mt-1 text-xs leading-5 text-zinc-400">
+        Use a fine-grained personal access token for selected repositories. Grant Contents read access for pull or read and write for push.
+        Token mode requires GitHub HTTPS remotes across ce-ade and skips automatic publishing. It does not use the account below.
+        {auth && (auth.persistent ? " Stored in Windows Credential Manager for ce-ade only." : " Active until ce-ade closes. Restarting restores Git credentials.")}
+      </p>
+      <label id="git-sync-label" htmlFor="git-sync-token" className="mt-3 block text-xs">GitHub personal access token</label>
+      <div id="git-sync-controls" className="mt-1 flex flex-wrap items-center gap-2">
+        <input id="git-sync-token" ref={input} type="password" autoComplete="new-password" spellCheck={false}
+          aria-describedby="git-sync-help" disabled={busy || !auth} placeholder="github_pat_…"
+          className="h-8 min-w-0 flex-auto rounded border border-zinc-700 bg-chrome px-2 text-sm focus-visible:outline-2 focus-visible:outline-blue-400"
+          onKeyDown={event => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              void update();
+            }
+          }} />
+        <Button id="git-sync-save" disabled={busy || !auth} onClick={() => void update()}>
+          {auth?.enabled ? "Replace token" : "Use token"}
+        </Button>
+        {auth?.enabled && <Button id="git-sync-remove" variant="ghost" disabled={busy} onClick={() => void update(true)}>Remove token</Button>}
+      </div>
+      {error && <p id="git-sync-error" role="alert" className="mt-2 text-xs text-red-400">{error}</p>}
+    </section>
+  );
+}
 
 const FALLBACK_AGENTS = ["codex", "claude", "gemini"];
 
@@ -122,8 +185,10 @@ export const GitSettings = memo(function GitSettings({
           }}
         >
           <p id="git-settings-intro" className="mt-4 text-sm text-zinc-300">
-            Sign in to GitHub for pull, push, and gists, and set the name and email Git writes on new commits.
+            Choose how to sync GitHub repositories and set the name and email Git writes on new commits.
           </p>
+
+          <GitSyncSettings />
 
           <section id="git-account-section" className="mt-4">
             <h3 id="git-account-heading" className="text-xs font-semibold tracking-wide text-zinc-500 uppercase">

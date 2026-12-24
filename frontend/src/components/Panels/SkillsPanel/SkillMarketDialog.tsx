@@ -12,7 +12,7 @@ import { Dialog } from "../../Dialogs/Dialog";
 
 const fieldClass = "min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-sky-500 disabled:opacity-50";
 
-const SCOPE_LABEL: Record<SkillScope, string> = { library: "Library", project: "This project", always: "Every project" };
+const SCOPE_LABEL: Record<SkillScope, string> = { library: "Every project", project: "This project" };
 
 const ANTHROPIC_SKILLS_URL = "https://github.com/anthropics/skills";
 const VERCEL_SKILLS_URL = "https://github.com/vercel-labs/agent-skills";
@@ -117,7 +117,7 @@ export function SkillMarketDialog({
   const requestRef = useRef(0);
   const timerRef = useRef(0);
 
-  const taken = new Set(skills.filter((skill) => skill.scope === scope || skill.scope === "library").map((skill) => skill.folder.toLowerCase()));
+  const taken = new Set(skills.filter((skill) => skill.scope === scope).map((skill) => skill.folder.toLowerCase()));
 
   useEffect(() => {
     setRows({});
@@ -230,7 +230,7 @@ export function SkillMarketDialog({
         next[key] = { state: "added" };
         for (const item of report.installed) next[`folder:${item.folder.toLowerCase()}`] = { state: "added" };
       } else if (report.conflicts.length > 0 && report.errors.length === 0) {
-        next[key] = { state: "replace", message: `A skill named "${report.conflicts[0]}" is already in Library${scope === "library" ? "" : ` or ${SCOPE_LABEL[scope]}`}.` };
+        next[key] = { state: "replace", message: `A skill named "${report.conflicts[0]}" is already in ${SCOPE_LABEL[scope]}.` };
       } else {
         next[key] = { state: "error", message: report.errors[0] ?? report.conflicts[0] ?? "That skill was not added." };
       }
@@ -239,7 +239,7 @@ export function SkillMarketDialog({
     const parts = [];
     if (installed) parts.push(addedCopy(report));
     if (report.conflicts.length > 0) {
-      parts.push(report.conflicts.map((folder) => `"${folder}" is already in Library${scope === "library" ? "" : ` or ${SCOPE_LABEL[scope]}`}.`).join(" "));
+      parts.push(report.conflicts.map((folder) => `"${folder}" is already in ${SCOPE_LABEL[scope]}.`).join(" "));
     }
     if (report.errors.length > 0) parts.push(report.errors.join(" "));
     setBanner(parts.length ? { tone: installed && report.errors.length === 0 && report.conflicts.length === 0 ? "ok" : "warn", text: parts.join(" ") } : null);
@@ -309,7 +309,7 @@ export function SkillMarketDialog({
             </button>
           </div>
           {showImport && !libraryOnly && <div id={sid("skills-market-scope")} className="flex min-w-48 flex-1 rounded-md border border-zinc-700 p-0.5">
-            {(["library", "project", "always"] as const).map((item) => (
+            {(["library", "project"] as const).map((item) => (
               <button
                 id={sid(`skills-market-scope-${item}`)}
                 key={item}
@@ -330,7 +330,7 @@ export function SkillMarketDialog({
           </div>}
         </div>
         <p id={sid("skills-market-note")} className="text-xs leading-5 text-zinc-500">
-          {!showImport ? "Download and review the skill yourself, then paste its local folder path here to add it." : libraryOnly ? "Install skills into the shared Skill Library for use with / or @skill:." : scope === "library" ? "Save to Library only. Drag a skill into a project section later to use it." : `Save to Library and ${SCOPE_LABEL[scope]}. Replace updates both copies.`}
+          {!showImport ? "Download and review the skill yourself, then paste its local folder path here to add it." : libraryOnly ? "Install skills into the shared Skill Library for use with / or @skill:." : "Check a skill in the Skills panel to include it automatically."}
         </p>
         {banner ? (
           <p id={sid("skills-market-banner")} className={cn("text-xs leading-5", banner.tone === "ok" ? "text-emerald-300" : "text-amber-300")}>

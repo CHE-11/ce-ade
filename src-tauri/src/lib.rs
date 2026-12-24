@@ -3,6 +3,7 @@ mod agent_permissions;
 mod agent_plans;
 mod agent_questions;
 mod code_graph;
+mod connect;
 mod codemode;
 pub use codemode::headless as code_mode_headless;
 mod agent_questions_mcp;
@@ -1996,6 +1997,15 @@ async fn agent_session_discard_empty(window: tauri::Webview, project: String, ag
 }
 
 #[tauri::command]
+async fn agent_session_worktree(
+    window: tauri::Webview, project: String, agent: String, name: String,
+    record_id: String, path: Option<String>,
+) -> Result<(), String> {
+    let _write = windows::agent(&window, &project, &agent, &name)?;
+    blocking(move || agents::set_session_worktree(&project, &agent, &name, &record_id, path)).await
+}
+
+#[tauri::command]
 async fn agent_session_rename(
     window: tauri::Webview,
     project: String,
@@ -2173,6 +2183,16 @@ async fn save_agent_media(
 #[tauri::command]
 async fn swarm_prompt(app: tauri::AppHandle, request: agents::PromptRequest, options: agents::swarm::Options) -> Result<agents::TurnResult, String> {
     blocking(move || agents::backend::guarded(&app, request, |request| agents::swarm::start(&app, request, options))).await
+}
+
+#[tauri::command]
+async fn linked_worktree_names(paths: Vec<String>) -> Result<std::collections::HashMap<String, String>, String> {
+    blocking(move || {
+        Ok(paths.into_iter().filter_map(|path| {
+            let name = git::worktrees::linked_name(std::path::Path::new(&path))?;
+            Some((path, name))
+        }).collect())
+    }).await
 }
 
 #[tauri::command]
@@ -2687,9 +2707,12 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             hosted_enrollment,
+            connect::direct_connect,
             usage::usage_snapshot,
             drag_folder,
             git_available,
+            git::sync_token::github_sync_auth,
+            git::sync_token::set_github_sync_token,
             git_settings,
             save_git_settings,
             git_sign_in,
@@ -2917,6 +2940,7 @@ pub fn run() {
             agent_session_close,
             agent_session_delete,
             agent_session_discard_empty,
+            agent_session_worktree,
             agent_session_rename,
             agent_session_summary,
             generate_chat_title,
@@ -2932,7 +2956,7 @@ pub fn run() {
             save_agent_media,
             swarm_prompt,
             swarm_cleanup,
-            list_worktrees, worktree_status, create_worktree, lock_worktree, unlock_worktree, remove_worktree,
+            linked_worktree_names, list_worktrees, worktree_status, create_worktree, lock_worktree, unlock_worktree, remove_worktree,
             swarm_worktree_tasks,
             swarm_control,
             swarm_recovery,
@@ -2982,6 +3006,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 agent_cli::shutdown_catalog();
                 agents::native::shutdown();
+                connect::shutdown();
                 agents::paseo::shutdown();
                 _app.state::<code_graph::Service>().stop();
                 browser::shutdown();

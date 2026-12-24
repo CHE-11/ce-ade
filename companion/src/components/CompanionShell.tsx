@@ -137,9 +137,16 @@ function accessSummary(d: Desktop) {
   const actions = [a.send && "Send", canCreate(d) && "New chats", a.decide && "Decisions", a.stop && "Stop"];
   return actions.filter(Boolean).join(" · ") || "Read only";
 }
-export function CompanionShell({ client, feed, error, disconnect }: MobileProps) {
+export function CompanionShell({ direct, client, feed, error, disconnect }: MobileProps) {
   const [tab, select] = useState(0);
-  const [views, setViews] = useState<Record<number, string>>({ 2: "new" });
+  const viewKey = "companion.views." + feed.me;
+  const [views, setViews] = useState<Record<number, string>>(() => {
+    try { return JSON.parse(localStorage.getItem(viewKey) ?? "null") ?? { 2: "new" }; }
+    catch { return { 2: "new" }; }
+  });
+  useEffect(() => {
+    if (feed.me) try { localStorage.setItem(viewKey, JSON.stringify(views)); } catch { /* Session only. */ }
+  }, [feed.me, viewKey, views]);
   const historyDialog = useRef<HTMLDialogElement>(null);
   const aiInput = useRef<HTMLTextAreaElement>(null);
   const [query, search] = useState("");
@@ -501,8 +508,8 @@ export function CompanionShell({ client, feed, error, disconnect }: MobileProps)
   }
   return (
     <div id="companion-shell" className="shell" ref={shell} data-installed={installed} data-mobile={active}>
-      {error && <aside role="alert">{error}</aside>}
-      {tab!==3 && <aside role="status">{!feed.online?"Relay disconnected. Reconnecting…":
+      {error && <aside role="alert">{error} {feed.me.length===64 && <button onClick={disconnect}>My computers</button>}</aside>}
+      {tab!==3 && !error && <aside role="status">{!feed.online?direct ? "Desktop offline. Reconnecting…" : "Relay disconnected. Reconnecting…":
         !feed.peers.length?"Desktop offline. Open ce-ade and enable Companion.":
         "Connected · "+feed.peers.map(p=>p.device).join(", ")}</aside>}
       {tabs.map((label, n) => (
@@ -642,6 +649,7 @@ export function CompanionShell({ client, feed, error, disconnect }: MobileProps)
             {n === 3 && (
               <SettingsView
                 devices={[...new Set(devices.map((d) => d.device))]}
+                direct={direct}
                 disconnect={disconnect}
                 error={error}
                 me={feed.me}

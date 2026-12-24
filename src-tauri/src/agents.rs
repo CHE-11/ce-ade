@@ -97,6 +97,9 @@ pub struct AgentProcessStatus {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptRequest {
+    // Derived from the owned session record, never accepted from IPC.
+    #[serde(skip)]
+    worktree: Option<String>,
     #[serde(default)]
     pub additional_projects: Vec<chat_projects::ChatProject>,
     pub turn_id: String,
@@ -2048,7 +2051,8 @@ fn session_command(
 ) -> Result<AgentSession, String> {
     validate_token(agent, "agent")?;
     validate_token(name, "session name")?;
-    let mut args = session_args(project, agent);
+    let cwd = if verb == "ensure" { session_directory(project, agent, name)? } else { project.to_owned() };
+    let mut args = session_args(&cwd, agent);
     args.extend(mcp.iter().cloned());
     args.extend([
         agent.to_string(),
@@ -2101,6 +2105,52 @@ pub fn ensure_session(
     session_command(project, agent, "ensure", name, &mcp)
 }
 
+impl PromptRequest {
+    fn cwd(&self) -> &str {
+        self.worktree.as_deref().unwrap_or(&self.project)
+    }
+}
+
+pub fn set_session_worktree(project: &str, agent: &str, name: &str, id: &str, path: Option<String>) -> Result<(), String> {
+    validate_token(agent, "agent")?;
+    validate_token(name, "session name")?;
+    if freehand::is(agent) {
+        return Err("FreeHand uses a separate filesystem.".into());
+    }
+    let cwd = match path {
+        Some(path) => crate::git::worktrees::chat_directory(project, &path)?,
+        None => project.to_owned(),
+    };
+    let file = selected_record_path(project, agent, name, id)?;
+    crate::project_identity::remember_chat(project, id)?;
+    if !crate::project_identity::session_owner(id, &cwd, project) {
+        return Err("Register this project before switching worktrees.".into());
+    }
+    prompt_stop::while_idle(project, agent, name, || {
+        let mut record = read_session_file(&file)?;
+        let saved_id = string_field(&record, &["acpx_record_id", "acpxRecordId", "recordId"]);
+        if record["closed"] == true || saved_id.as_deref() != Some(id) || record_name(&record) != name {
+            return Err("This chat changed. Reopen it and try again.".into());
+        }
+        record["cwd"] = Value::String(cwd.clone());
+        for key in ["absoluteCwd", "absolute_cwd"] {
+            if record.get(key).is_some() { record[key] = Value::String(cwd.clone()); }
+        }
+        crate::fs_edit::atomic_write(&file, &serde_json::to_vec(&record).map_err(|e| e.to_string())?)
+    })
+}
+
+fn session_directory(project: &str, agent: &str, name: &str) -> Result<String, String> {
+    if !freehand::is(agent) {
+        if let Some(saved) = sessions(project, agent)?.into_iter().find(|s| s.name == name)
+            && !saved.cwd.is_empty() && !same_dir(&saved.cwd, project)
+        {
+            return crate::git::worktrees::chat_directory(project, &saved.cwd);
+        }
+    }
+    Ok(project.into())
+}
+
 fn selected_record_path(project: &str, agent: &str, name: &str, record_id: &str) -> Result<PathBuf, String> {
     let path = session_file(agent, record_id)?;
     let header = read_session_header(&path).ok_or("Could not read the saved chat.")?;
@@ -2147,7 +2197,7 @@ pub fn close_session(project: &str, agent: &str, name: &str) -> Result<(), Strin
     if paseo::close_chat(project, agent, name)? {
         return Ok(());
     }
-    let mut args = base_args(project, true);
+    let mut args = base_args(&session_directory(project, agent, name).unwrap_or_else(|_| project.into()), true);
     args.extend([
         agent.to_string(),
         "sessions".into(),
@@ -3438,7 +3488,7 @@ fn control_with_mcp(
 ) -> Result<Value, String> {
     validate_token(agent, "agent")?;
     validate_token(session, "session name")?;
-    let mut args = session_args(project, agent);
+    let mut args = session_args(&session_directory(project, agent, session)?, agent);
     if freehand::is(agent) && tail.first() != Some(&"cancel") {
         return Err("Configure FreeHand provider and model in Agent settings for new sessions.".into());
     }
@@ -3841,7 +3891,7 @@ pub(crate) fn prompt_args(
     permission: &[String],
     mcp: &[String],
 ) -> Vec<String> {
-    let mut args = session_args(&request.project, &request.agent);
+    let mut args = session_args(request.cwd(), &request.agent);
     args.extend(mcp.iter().cloned());
     args.extend(permission.iter().cloned());
     if let Some(model) = request
@@ -4804,7 +4854,7 @@ fn thinking_args(request: &PromptRequest, mcp: &[String], option: &str) -> Optio
         .as_deref()
         .map(str::trim)
         .filter(|level| !level.is_empty())?;
-    let mut args = session_args(&request.project, &request.agent);
+    let mut args = session_args(request.cwd(), &request.agent);
     args.extend(mcp.iter().cloned());
     args.extend([
         request.agent.clone(),
@@ -4986,7 +5036,7 @@ fn run_turn_with_mcp(
     if runner.via_npx && request.permission_mode != "full-access" {
         return Err("Blocked automatic ACPX installation. Use a locally installed ACPX runtime.".into());
     }
-    let runner = if !wsl && !quiet && crate::codemode::sessions::direct(
+    let runner = if request.worktree.is_some() || !wsl && !quiet && crate::codemode::sessions::direct(
         &request.project, &task_session(&request.agent, &request.session),
     ) {
         direct_session_runner(runner)
@@ -5025,7 +5075,7 @@ fn run_turn_with_mcp(
     command
         .args(&runner.prefix)
         .args(&args)
-        .current_dir(&request.project)
+        .current_dir(request.cwd())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -5566,7 +5616,7 @@ fn run_interactive_turn(
         for arg in runner.prefix.iter().chain(args.iter()) {
             command.arg(arg);
         }
-        command.cwd(&request.project);
+        command.cwd(request.cwd());
         command.env("NO_COLOR", "1");
         if args.iter().any(|arg| arg == "cursor" || arg == TRUSTED_CURSOR) {
             command.env("ACPX_AUTH_CURSOR_LOGIN", "1");
@@ -6334,7 +6384,19 @@ fn prepare_prompt(app: &AppHandle, request: &mut PromptRequest) -> Result<Vec<St
         return Err("Type a prompt first.".into());
     }
     let root = Path::new(&request.project);
-    let cwd = record_project(&request.project, &request.agent)?;
+    if !freehand::is(&request.agent) {
+        let saved = match request.record_id.as_deref().filter(|id| !id.is_empty()) {
+            Some(id) => {
+                let path = selected_record_path(&request.project, &request.agent, &request.session, id)?;
+                read_session_header(&path).ok_or("Could not read the chat directory.")?.cwd
+            }
+            None => session_directory(&request.project, &request.agent, &request.session)?,
+        };
+        if !saved.is_empty() && !same_dir(&saved, &request.project) {
+            request.worktree = Some(crate::git::worktrees::chat_directory(&request.project, &saved)?);
+        }
+    }
+    let cwd = record_project(request.cwd(), &request.agent)?;
     if freehand::is(&request.agent) {
         request.model = None;
     }
@@ -6428,7 +6490,7 @@ pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult,
             "sessionUpdate":"ce_ade_rules", "rules":rules
         }}}),
     });
-    if let Some(input) = native_input && native::eligible_record(&request)? {
+    if let Some(input) = native_input && request.worktree.is_none() && native::eligible_record(&request)? {
         // Once native dispatch starts, even a transport failure is terminal.
         return native::run(app, &request, &input);
     }
@@ -6479,6 +6541,7 @@ pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult,
             session: request.session.clone(),
             record_id: record_id.clone(),
             prompt: continue_prompt(attempt.tool_calls == 0),
+            worktree: request.worktree.clone(),
             additional_projects: request.additional_projects.clone(),
             rule_paths: Vec::new(),
             permission_mode: request.permission_mode.clone(),
@@ -6550,6 +6613,7 @@ pub fn ask(
         session: "ce-ade-git".into(),
         record_id: None,
         prompt: prompt.to_string(),
+        worktree: None,
         additional_projects: Vec::new(),
         rule_paths: Vec::new(),
         permission_mode: "read-project-strict".into(),
@@ -7037,6 +7101,7 @@ mod tests {
             session: "main".into(),
             record_id: Some("rec-1".into()),
             prompt: "hi".into(),
+            worktree: None,
             additional_projects: Vec::new(),
             rule_paths: Vec::new(),
             permission_mode: "read-project-ask".into(),
@@ -7238,6 +7303,16 @@ mod tests {
     #[test]
     fn other_agents_keep_their_own_idle_policy() {
         assert_eq!(super::session_args("/repo", "claude"), super::base_args("/repo", true));
+    }
+
+    #[test]
+    fn chat_worktree_keeps_the_record_and_project() {
+        let mut req = request();
+        req.worktree = Some("/repo/topic".into());
+        let args = super::prompt_args(&req, req.record_id.as_deref(), &[], &[]);
+        assert_eq!(args[1], "/repo/topic");
+        assert!(args.windows(2).any(|pair| pair == ["--expect-record", "rec-1"]));
+        assert_eq!(req.project, "/repo");
     }
 
     #[test]

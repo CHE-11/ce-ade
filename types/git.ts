@@ -110,6 +110,8 @@ export interface CheckoutChange extends FileChange {
   deletions: number | null;
 }
 
+export type LinkedWorktreeNames = Record<string, string>;
+
 export interface WorktreeCheckout {
   path: string;
   branch: string;
@@ -577,6 +579,11 @@ export interface UpdatePullRequestRequest {
   title?: string;
   body?: string;
   state?: "open" | "closed";
+}
+
+export interface GithubSyncAuth {
+  enabled: boolean;
+  persistent: boolean;
 }
 
 export interface GitSettings {
@@ -1611,6 +1618,22 @@ export type PageSelection = {
   rect?: PickRect;
   viewport: { width: number; height: number };
   styles: Record<string, string> | null;
+};
+
+export type DirectInterfaces = { addresses: string[]; folder: string; canIssue: boolean };
+export type DirectState = {
+  run: string;
+  trust?: { path: string; fingerprint: string; expires: number } | null;
+  port: number;
+  origin: string;
+  devices: { id: string; name: string; connected: boolean; lastSeen: number }[];
+  offer: { link: string; code: string; expires: number } | null;
+  pending: { id: string; name: string } | null;
+};
+export type DirectAction = "start" | "stop" | "status" | "approve" | "reject" | "invite" | "rename" | "disconnect" | "revoke" | "revokeAll" | "resetPeers" | "check";
+export type DirectBatch = {
+  peers: { device: string; session: string }[];
+  commands: { session: string; thread: string; id: string; value: string | import("../companion/src/lib/catalog").Request }[];
 };
 
 export type HostedEnrollmentAction = "read" | "save" | "forget";

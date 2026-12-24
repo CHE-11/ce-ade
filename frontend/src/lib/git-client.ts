@@ -53,6 +53,9 @@ export function activeCheap(project: string, agent: string, session: string) {
 }
 
 type Checkout = import("../../../types/git").WorktreeCheckout;
+export function linkedWorktreeNames(paths: string[]) {
+  return invoke<import("../../../types/git").LinkedWorktreeNames>("linked_worktree_names", { paths });
+}
 export function listWorktrees(project:string, repo:string) {
   return invoke<Checkout[]>("list_worktrees",{project,repo});
 }
@@ -146,6 +149,7 @@ import type {
   GithubRepos,
   GistPublishOptions,
   GitSettings,
+  GithubSyncAuth,
   GoBackPreview,
   LastCommit,
   CreatedPullRequest,
@@ -202,6 +206,14 @@ export function explorerIgnoreMarks(project: string, entries: ExplorerIgnoreEntr
 
 export function suggestionIgnored(request: SuggestionIgnoreRequest) {
   return invoke<boolean>("suggestion_ignored", { ...request });
+}
+
+export function githubSyncAuth() {
+  return invoke<GithubSyncAuth>("github_sync_auth");
+}
+
+export function setGithubSyncToken(token: string | null) {
+  return invoke<GithubSyncAuth>("set_github_sync_token", { token });
 }
 
 export function gitSettings() {
@@ -798,6 +810,20 @@ export function pickWindowElement(full: boolean) {
 
 export function pickDevComponent(project: string) {
   return invoke<ComponentSelection | null>("pick_dev_component", { project });
+}
+
+import type { DirectAction, DirectBatch, DirectState } from "../../../types/git";
+export function directInterfaces() {
+  return invoke<import("../../../types/git").DirectInterfaces>("direct_connect", { action: "interfaces", data: {} });
+}
+export function directConnect(action: DirectAction, data: object = {}) {
+  return invoke<DirectState>("direct_connect", { action, data });
+}
+export function directPoll(run: string) {
+  return invoke<DirectBatch>("direct_connect", { action: "poll", data: { run } });
+}
+export function directSend(run: string, id: string, message: object) {
+  return invoke<void>("direct_connect", { action: "send", data: { run, id, message } });
 }
 
 export function hostedEnrollment(action: import("../../../types/git").HostedEnrollmentAction, value?: string) {

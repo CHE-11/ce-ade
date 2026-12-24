@@ -1,0 +1,103 @@
+import ws from "next/dist/compiled/ws/index.js";
+import {createHash,createPublicKey,randomUUID,verify} from "node:crypto";
+import {validFrame,maxFrame} from "../src/lib/protocol.ts";
+
+export function pairing(owners) {
+  const hub=new ws.WebSocketServer({noServer:true,maxPayload:maxFrame,perMessageDeflate:false});
+  const desktops=new Map(), invitations=new Map(), attempts=new Map();
+  const send=(s,f)=>{
+    if(s.bufferedAmount>2*maxFrame)return s.terminate();
+    if(s.readyState===1)s.send(JSON.stringify(f));
+  };
+  function cancel(s){
+    if(s.offer)for(const id of s.offer.keys)invitations.delete(id);
+    s.offer=null;
+  }
+  function remove(s){
+    if(s.ended)return;
+    s.ended=true;
+    cancel(s);
+    if(desktops.get(s.owner)===s){
+      desktops.delete(s.owner);
+      for(const p of s.phones.values())p.close(4000);
+    }
+    if(s.host?.phones.delete(s.sid))send(s.host,{type:"leave",sid:s.sid});
+  }
+  const timer=setInterval(()=>{
+    for(const s of hub.clients){
+      if(s.offer?.expires<=Date.now())cancel(s);
+      if(s.host&&!s.allowed&&Date.now()-s.created>300000){s.close(4403);continue;}
+      if(!s.alive||(!s.owner&&!s.host&&Date.now()-s.created>10000))s.terminate();
+      else {s.alive=false;s.ping();send(s,{type:"heartbeat"});}
+    }
+    for(const [ip,r] of attempts)if(r.until<Date.now())attempts.delete(ip);
+  },10000);
+  timer.unref();
+  hub.on("close",()=>clearInterval(timer));
+  hub.on("connection",(s,req)=>{
+    if(hub.clients.size>256)return s.terminate();
+    const ip=req.socket.remoteAddress;
+    s.alive=true;s.created=Date.now();s.sid=randomUUID();
+    s.on("pong",()=>{s.alive=true;});
+    s.on("close",()=>remove(s));
+    s.on("error",()=>s.terminate());
+    send(s,{type:"challenge",sid:s.sid});
+    let budget=100,start=Date.now();
+    s.on("message",(raw,binary)=>{
+      if(s.readyState!==1)return;
+      if(Date.now()-start>=1000){budget=100;start=Date.now();}
+      if(binary||--budget<0||(!s.owner&&!s.host&&raw.length>2048))return s.close(1008);
+      try{
+        const f=JSON.parse(raw.toString());
+        if(!s.owner&&!s.host){
+          if(typeof f.key!=="string"||!/^B[A-Za-z0-9+/]{86}=$/.test(f.key))return s.close(4401);
+          s.key=f.key;
+          if(f.type==="register"){
+            const der=Buffer.from(f.publicKey,"base64");
+            const id=createHash("sha256").update(der).digest("hex");
+            if(!owners.includes(id)||!verify("sha256",Buffer.from("ce-ade-v3:"+s.sid+":"+s.key),
+              {key:createPublicKey({key:der,format:"der",type:"spki"}),dsaEncoding:"ieee-p1363"},Buffer.from(f.signature,"base64")))return s.close(4401);
+            if(desktops.has(id))return s.close(4409);
+            desktops.set(id,s);s.owner=id;s.phones=new Map();
+            return send(s,{type:"registered"});
+          }
+          if(f.type!=="join")return s.close(4401);
+          let host=desktops.get(f.owner);
+          if(f.code){
+            let rate=attempts.get(ip);
+            if(!rate||rate.until<Date.now()){
+              if(attempts.size>=2048)return s.close(1008);
+              attempts.set(ip,rate={until:Date.now()+60000,left:10});
+            }
+            if(--rate.left<0)return s.close(1008);
+            host=invitations.get(f.code);
+            if(!host||host.offer.expires<=Date.now())return s.close(4403);
+            cancel(host);
+          }
+          if(!host||host.readyState!==1||host.phones.size>=24)return s.close(4004);
+          host.phones.set(s.sid,s);s.host=host;
+          send(host,{type:"join",sid:s.sid,key:s.key,code:f.code||""});
+          return send(s,{type:"host",sid:host.sid,key:host.key,owner:host.owner});
+        }
+        if(s.owner&&f.type==="cancel")return cancel(s);
+        if(s.owner&&f.type==="invite"){
+          cancel(s);
+          if(!/^\d{9}$/.test(f.code)||typeof f.token!=="string"||!/^[a-f0-9-]{36}$/.test(f.token)
+            ||invitations.has(f.code)||invitations.has(f.token))return send(s,{type:"collision"});
+          s.offer={keys:[f.code,f.token],expires:Date.now()+300000};
+          for(const id of s.offer.keys)invitations.set(id,s);
+          return send(s,{type:"offered",token:f.token});
+        }
+        const target=s.owner?s.phones.get(f.to):s.host;
+        if(!target||target.sid!==f.to)return;
+        if(s.owner&&f.type==="allow")target.allowed=true;
+        if(s.owner&&f.type==="pause")return target.close(4408);
+        if(s.owner&&f.type==="deny")return target.close(4403);
+        if(f.from!==s.sid || !(validFrame(f,s.owner?"desktop":"mobile")||
+          (["proof","hello","allow"].includes(f.type)&&typeof f.body==="string"&&f.body.length<2048)))return s.close(1008);
+        send(target,f);
+      }catch{s.close(4401);}
+    });
+  });
+  return hub;
+}

@@ -15,6 +15,14 @@ struct Pending {
 
 static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
 
+pub(super) fn while_idle(project: &str, agent: &str, session: &str, write: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    if pending.iter().any(|p| super::same_dir(&p.project, project) && p.agent == agent && p.session == session) {
+        return Err("Wait for the current turn to finish.".into());
+    }
+    write()
+}
+
 pub(crate) struct Guard(String);
 
 impl Guard {

@@ -246,10 +246,51 @@ function insideMatchedFolder(path: string, matchedFolders: ReadonlySet<string>) 
   return false;
 }
 
-/** Filter explorer items with a wide match, keeping parent folders in tree view. */
-export function explorerSearchRows(items: readonly ExplorerSearchItem[], query: string, flat: boolean): ExplorerRow[] {
+export type ExplorerSearchOptions = {
+  caseSensitive?: boolean;
+  wholeWord?: boolean;
+  exact?: boolean;
+  kind?: ExplorerSearchItem["kind"];
+};
+
+function filteredSearchRows(items: readonly ExplorerSearchItem[], needle: string, options: ExplorerSearchOptions): ExplorerRow[] {
+  const normalize = (value: string) => options.caseSensitive ? value : value.toLowerCase();
+  const query = normalize(needle.replace(/\\/g, "/"));
+  const usePath = query.includes("/");
+  const word = options.wholeWord && query
+    ? new RegExp("(?<![\\p{L}\\p{M}\\p{N}_])" + query.replace(/[.*+?^$()|[\]\\]/g, "\\$&") + "(?![\\p{L}\\p{M}\\p{N}_])", "u")
+    : null;
+  const matches: { item: ExplorerSearchItem; score: number }[] = [];
+  for (const item of items) {
+    if (options.kind && item.kind !== options.kind) continue;
+    const value = normalize(usePath ? item.path : item.name);
+    if (word && !word.test(value)) continue;
+    let score = 1;
+    if (query) {
+      if (options.exact || word || options.caseSensitive) {
+        if (value === query) score = 120;
+        else if (value.startsWith(query)) score = 100;
+        else if (value.includes(query)) score = 88;
+        else if (options.exact || word) continue;
+        else score = Math.min(60, subsequenceScore(value, query));
+      } else {
+        score = explorerSearchScore(value, item.name, query);
+      }
+    }
+    if (score > 0) matches.push({ item, score });
+  }
+  return matches
+    .sort((a, b) => b.score - a.score || comparePath(a.item.path, b.item.path))
+    .map(({ item }) => ({ entry: { name: item.name, relativePath: item.path, kind: item.kind }, depth: 0 }));
+}
+
+/** Keep tree context for loose searches and show only direct matches for filtered searches. */
+export function explorerSearchRows(items: readonly ExplorerSearchItem[], query: string, flat: boolean, options: ExplorerSearchOptions = {}): ExplorerRow[] {
   const needle = query.trim();
-  if (!needle) return [];
+  if (!needle && !options.kind) return [];
+  if (options.kind || options.caseSensitive || options.wholeWord || options.exact) {
+    return filteredSearchRows(items, needle, options);
+  }
   const scores = new Map<string, number>();
   const matchedFolders = new Set<string>();
   const byPath = new Map(items.map((item) => [item.path, item]));

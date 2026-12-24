@@ -1,11 +1,13 @@
 import { LogOut, Monitor } from "lucide-react";
 import { useTheme } from "../hooks/useTheme";
 export function SettingsView({
+  direct,
   devices,
   disconnect,
   error,
   me,
 }: {
+  direct?: boolean;
   devices: string[];
   disconnect: () => void;
   error: string;
@@ -27,7 +29,7 @@ export function SettingsView({
       </details>
       <details open>
         <summary>Connection</summary>
-        <p>Hosted sync · {me}</p>
+        <p>{direct ? "Direct · " + location.host : me.length===64 ? "Relay · "+location.host : "Hosted sync · " + me}</p>
         <p>{error ? "Reconnecting…" : "Connected to server"}</p>
         {devices.map((device) => (
           <div className="device" key={device}>
@@ -40,7 +42,7 @@ export function SettingsView({
           onClick={() => {
             if (
               confirm(
-                "Disconnect this device? Local messages, credentials and drafts will be cleared. Desktop history will remain.",
+                direct ? "Forget this phone? You will need to pair again." : me.length===64 ? "Disconnect and return to My computers?" : "Disconnect this device? Local messages, credentials and drafts will be cleared. Desktop history will remain.",
               )
             )
               disconnect();

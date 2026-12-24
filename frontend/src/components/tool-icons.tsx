@@ -1,4 +1,4 @@
-import { Bot, CircleAlert, Focus, Sparkles, PanelRightOpen, CircleDot, GitPullRequest, Route, Smartphone } from "lucide-react";
+import { Bot, CircleAlert, Focus, Sparkles, PanelRightOpen, CircleDot, GitPullRequest, Route, QrCode, Smartphone } from "lucide-react";
 import { Activity, SquareTerminal, Bug, Files, Folders, GitBranch, History, Puzzle, Library, ListTodo, Search, type LucideIcon } from "lucide-react";
 import type { ToolId } from "../lib/stores/layout";
 
@@ -22,6 +22,7 @@ export const TOOL_ICONS: Record<ToolId, LucideIcon> = {
   sidekick: PanelRightOpen,
   acpx: Bug,
   companion: Smartphone,
+  connect: QrCode,
   usage: Activity,
   endpointer: Route,
 };

@@ -581,7 +581,7 @@ export function RepoTreePanel({
             value={String(summary.unpublished)}
             valueClassName={summary.unpublished > 0 ? "text-violet-300" : undefined}
             pressed={activeFilter === "unpublished"}
-            title="Show repositories with no remote. Push creates a private GitHub repo when the GitHub CLI is available."
+            title="Show repositories with no remote. Push can create a private GitHub repo with the GitHub CLI unless restricted token mode is active."
             onClick={() => toggleFilter("unpublished")}
           />
           <RepoTreeFilterStat

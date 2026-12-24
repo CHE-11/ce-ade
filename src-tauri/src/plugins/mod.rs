@@ -501,7 +501,7 @@ fn turn_context(root:&Path, project:&str, agent:&str, text:&str, session_start:b
             if p.current.selected.is_empty() { continue; }
             let root = skills::shared_root(&dir);
             let mut entries = Vec::new();
-            skills::list_root(&root, "", SkillScope::Always, &mut entries);
+            skills::list_root(&root, "", SkillScope::Library, &mut entries);
             for skill in entries {
                 if !skill.has_skill_file {continue;}
                 let token=format!("/{id}:{}",skill.folder);
