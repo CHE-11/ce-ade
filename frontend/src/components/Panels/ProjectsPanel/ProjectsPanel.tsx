@@ -13,6 +13,7 @@ import { reconcile } from "../../../lib/runtime/background-jobs";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
 import {
+  Archive,
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
@@ -1849,7 +1850,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
             />
             <ContextMenuItem
               id={domId("project-tab-menu-close", tabKey)}
-              icon={<X />}
+              icon={tab.kind === "agent" ? <Archive /> : <X />}
               label="Close"
               onClick={() => closeListed([tab])}
             />
@@ -2051,7 +2052,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
             ) : null}
             <ContextMenuItem
               id={domId("project-chat-menu-close", chatKey)}
-              icon={<X />}
+              icon={<Archive />}
               label="Close"
               onClick={() => closeListed([{ agentName, session }])}
             />
@@ -2382,6 +2383,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                 const focused = focusedKey === `tab\0${key}\0${tab.id}`;
                 const iconPath = tab.kind === "file" || tab.kind === "diff" ? tab.path : tab.kind === "stash" ? tab.path : null;
                 const browser = tab.kind === "browser";
+                const CloseIcon = tab.kind === "agent" ? Archive : X;
                 return (
                   <div
                     id={domId("project-tab", tabKey)}
@@ -2434,7 +2436,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                       />
                     ) : (
                       <RowAction id={domId("project-tab-close", tabKey)} label="Close tab" onClick={() => void closeProjectTabs(project.path, [tab])}>
-                        <X id={domId("project-tab-close-icon", tabKey)} size={12} />
+                        <CloseIcon id={domId("project-tab-close-icon", tabKey)} size={12} />
                       </RowAction>
                     )}
                   </div>
@@ -2582,7 +2584,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                             </RowAction>
                           )}
                           <RowAction id={domId("project-chat-close", chatKey)} label="Close chat" onClick={() => removeChat(project, agentName, session)}>
-                            <X id={domId("project-chat-close-icon", chatKey)} size={12} />
+                            <Archive id={domId("project-chat-close-icon", chatKey)} size={12} />
                           </RowAction>
                         </>
                       )}
@@ -3346,7 +3348,7 @@ function TerminalActions({ id, saved, onRestart, onKill }: {
         <RotateCcw id={domId("project-terminal-restart-icon", id)} size={12} />
       </RowAction>
       <RowAction id={domId("project-terminal-kill", id)} label={saved ? "Close saved terminal" : "Kill terminal"} danger onClick={onKill}>
-        <Trash2 id={domId("project-terminal-kill-icon", id)} size={12} />
+        <X id={domId("project-terminal-kill-icon", id)} size={12} />
       </RowAction>
     </>
   );
