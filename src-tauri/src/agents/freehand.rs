@@ -310,7 +310,7 @@ mod tests {
                     assert!(super::super::sessions(&project, &agent).unwrap().iter()
                         .any(|r| r.record_id == s.record_id && r.title.as_deref() == Some("Renamed")));
                     super::super::close_session(&project, &agent, name).unwrap();
-                    super::super::discard_empty_session(&project, &agent, name).unwrap();
+                    super::super::discard_empty_session(&project, &agent, name, &s.record_id).unwrap();
                 });
             }
         });

@@ -144,7 +144,7 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   alerts: DEFAULT_AGENT_ALERTS,
   computerUse: true,
   codeMode: "off",
-  chatRuntime: "acpx",
+  chatRuntime: "paseo",
   permissionAllow: [],
 };
 
@@ -224,7 +224,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
         ...settings.agents,
         permissionMode: normalizePermissionMode(settings.agents.permissionMode),
         codeMode: settings.agents.codeMode === "full" || settings.agents.codeMode === "readOnly" ? settings.agents.codeMode : "off",
-        chatRuntime: settings.agents.chatRuntime === "paseo" ? "paseo" : "acpx",
+        chatRuntime: settings.agents.chatRuntime === "acpx" ? "acpx" : "paseo",
         computerUse: settings.agents.computerUse !== false,
         models: settings.agents.models ?? {},
         thinking: settings.agents.thinking ?? {},

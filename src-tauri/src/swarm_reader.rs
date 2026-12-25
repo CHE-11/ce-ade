@@ -85,7 +85,7 @@ pub fn serve() {
         .unwrap_or_default();
     let _ = mcp_stdio::run_loop(
         &mut std::io::stdin().lock(),
-        &mut std::io::stdout().lock(),
+        &mut std::io::stdout(),
         &mcp_stdio::ServerMeta {
             name: NAME,
             version: "1.0.0",

@@ -219,21 +219,9 @@ const AGENTS: &[AgentKind] = &[
         args: &["session"],
     },
     AgentKind {
-        id: "gemini",
-        label: "Gemini CLI",
-        program: "gemini",
-        args: &[],
-    },
-    AgentKind {
         id: "copilot",
         label: "GitHub Copilot CLI",
         program: "copilot",
-        args: &[],
-    },
-    AgentKind {
-        id: "agent",
-        label: "Cursor CLI",
-        program: "agent",
         args: &[],
     },
     AgentKind {

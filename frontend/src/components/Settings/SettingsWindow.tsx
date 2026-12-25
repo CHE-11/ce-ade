@@ -1598,7 +1598,7 @@ function SettingsContent({
     const sourceJson = JSON.stringify(source);
     if (sourceJson === agentBaselineRef.current) return { ok: true };
     const runtime = useAgents.getState().runtime;
-    const builtins = runtime?.builtinAgents.length ? runtime.builtinAgents : ["codex", "claude", "gemini"];
+    const builtins = runtime?.builtinAgents.length ? runtime.builtinAgents : ["codex", "claude"];
     const result = agentSettingsFromDraft(withoutBlankAgents(source), builtins, useSettings.getState().agents.mcpServers ?? []);
     if ("error" in result) {
       agentErrorRef.current = assignError(agentErrorRef.current, result.error, setAgentError);

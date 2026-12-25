@@ -2,8 +2,7 @@ import type { ProviderUsage, QuotaWindow } from "../../../types/git";
 
 export type Reading = { data?: ProviderUsage; loading: boolean; stale?: boolean; checked?: number };
 const interval = 300_000;
-export const reportProviders = new Set(["gemini", "cursor", "grok-build"]);
-export const supported = new Set(["codex", "claude", "copilot", "opencode", "antigravity", ...reportProviders]);
+export const supported = new Set(["codex", "claude", "copilot", "antigravity", "grok-build"]);
 
 export function countdown(ms: number) {
   if (ms <= 0) return "Reset due";
@@ -17,8 +16,9 @@ export function meter(row: QuotaWindow, remaining: boolean) {
   const percent = row.usedPercent;
   const count = remaining && row.limit != null && row.used != null ? Math.max(0, row.limit - row.used) : row.used;
   const value = percent == null ? null : remaining ? Math.max(0, 100 - percent) : percent;
+  const format = (n: number) => row.unit === "USD" ? n.toLocaleString(undefined, { style: "currency", currency: "USD" }) : n.toLocaleString();
   const amount = count != null && (!remaining || row.limit != null)
-    ? count.toLocaleString() + (row.limit == null ? "" : " / " + row.limit.toLocaleString()) : "";
+    ? format(count) + (row.limit == null ? "" : " / " + format(row.limit)) : "";
   return { value, text: row.unlimited ? "Unlimited" :
     [amount, value == null ? "" : Number(value.toFixed(1)) + "%"].filter(Boolean).join(" · ") || "Unavailable" };
 }

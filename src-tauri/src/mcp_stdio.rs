@@ -4,10 +4,15 @@
 //! accepted, and each reply uses the same framing as the request.
 
 use std::io::{BufRead, Write};
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
+/// Clients such as Pi give up on a call after a minute unless they hear from it.
+/// A question can wait for the user much longer.
+const PROGRESS_EVERY: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Copy)]
 pub enum Framing {
@@ -23,7 +28,18 @@ pub struct ServerMeta<'a> {
 
 pub fn run_loop(
     reader: &mut impl BufRead,
-    out: &mut impl Write,
+    out: &mut (impl Write + Send),
+    meta: &ServerMeta<'_>,
+    tools: &dyn Fn() -> Value,
+    call: &dyn Fn(&str, &Value) -> Result<Value, String>,
+) -> std::io::Result<()> {
+    run_loop_every(PROGRESS_EVERY, reader, out, meta, tools, call)
+}
+
+fn run_loop_every(
+    every: Duration,
+    reader: &mut impl BufRead,
+    out: &mut (impl Write + Send),
     meta: &ServerMeta<'_>,
     tools: &dyn Fn() -> Value,
     call: &dyn Fn(&str, &Value) -> Result<Value, String>,
@@ -43,10 +59,45 @@ pub fn run_loop(
                 continue;
             }
         };
-        if let Some(response) = dispatch(&message, meta, tools, call) {
+        let response = match message.pointer("/params/_meta/progressToken") {
+            Some(token) if message["method"] == "tools/call" => {
+                with_progress(every, out, token, framing, || dispatch(&message, meta, tools, call))
+            }
+            _ => dispatch(&message, meta, tools, call),
+        };
+        if let Some(response) = response {
             write_frame(out, &response, framing)?;
         }
     }
+}
+
+/// Tells the client that asked for progress that the call is still running.
+fn with_progress<T>(
+    every: Duration,
+    out: &mut (impl Write + Send),
+    token: &Value,
+    framing: Framing,
+    work: impl FnOnce() -> T,
+) -> T {
+    let (done, finished) = channel::<()>();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let mut count = 0u64;
+            while let Err(RecvTimeoutError::Timeout) = finished.recv_timeout(every) {
+                count += 1;
+                let note = json!({ "jsonrpc": "2.0", "method": "notifications/progress",
+                    "params": { "progressToken": token, "progress": count, "message": "Still waiting" } });
+                // A closed pipe shows up when the answer is written.
+                if write_frame(out, &note, framing).is_err() {
+                    return;
+                }
+            }
+        });
+        let result = work();
+        // The scope waits for the thread, so no note can follow the answer.
+        drop(done);
+        result
+    })
 }
 
 pub fn dispatch(
@@ -232,4 +283,29 @@ pub fn write_frame(
         }
     }
     out.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_call_sends_progress_only_when_asked() {
+        let meta = ServerMeta { name: "test", version: "1", instructions: "" };
+        let slow = |_: &str, _: &Value| {
+            std::thread::sleep(Duration::from_millis(300));
+            Ok(json!("done"))
+        };
+        let run = |params: Value| {
+            let line = format!("{}\n", json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params }));
+            let mut out = Vec::new();
+            run_loop_every(Duration::from_millis(50), &mut line.as_bytes(), &mut out, &meta, &|| json!([]), &slow).unwrap();
+            String::from_utf8(out).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect::<Vec<Value>>()
+        };
+        let sent = run(json!({ "name": "x", "_meta": { "progressToken": 7 } }));
+        assert!(sent.len() > 1);
+        assert!(sent[..sent.len() - 1].iter().all(|note| note["params"]["progressToken"] == 7));
+        assert_eq!(sent.last().unwrap()["id"], 1);
+        assert_eq!(run(json!({ "name": "x" })).len(), 1);
+    }
 }

@@ -480,7 +480,7 @@ fn dispatch(
 #[cfg(test)]
 fn run(
     reader: &mut impl std::io::BufRead,
-    out: &mut impl Write,
+    out: &mut (impl Write + Send),
     call: &dyn Fn(&str, &Value) -> Result<Value, String>,
 ) -> std::io::Result<()> {
     mcp_stdio::run_loop(reader, out, &META, &tools, call)

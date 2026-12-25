@@ -72,8 +72,14 @@ export function closeAgentSession(project: string, agent: string, name: string) 
   return invoke<void>("agent_session_close", { project, agent, name });
 }
 
-export function discardEmptyAgentSession(project: string, agent: string, name: string) {
-  return invoke<boolean>("agent_session_discard_empty", { project, agent, name });
+/** Deletes a chat that never got a message. False when it was kept because something may still use it. */
+export function discardEmptyAgentSession(project: string, agent: string, name: string, recordId: string) {
+  return invoke<boolean>("agent_session_discard_empty", { project, agent, name, recordId });
+}
+
+/** Record IDs of the chats whose agent process is running now. */
+export function liveAgentSessions(agents: string[]) {
+  return invoke<string[]>("agent_live_sessions", { agents });
 }
 
 export function setSessionWorktree(project: string, agent: string, name: string, recordId: string, path: string | null) {

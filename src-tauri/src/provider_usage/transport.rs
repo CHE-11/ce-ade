@@ -39,19 +39,6 @@ pub(super) fn run(
     result
 }
 
-pub(super) fn plain(input: ChildStdin, output: ChildStdout) -> Reply {
-    drop(input);
-    let mut text = String::new();
-    output
-        .take(MAX + 1)
-        .read_to_string(&mut text)
-        .map_err(|_| Status::Failed)?;
-    if text.len() as u64 > MAX {
-        return Err(Status::Failed);
-    }
-    Ok(Value::String(text))
-}
-
 pub(super) fn document(input: ChildStdin, output: ChildStdout) -> Reply {
     drop(input);
     let mut bytes = Vec::new();
@@ -62,7 +49,7 @@ pub(super) fn document(input: ChildStdin, output: ChildStdout) -> Reply {
     if bytes.len() as u64 > MAX {
         return Err(Status::Failed);
     }
-    // OpenClaw may print diagnostics before the JSON document.
+    // A CLI may print diagnostics before the JSON document.
     let mut stream = bytes.split(|b| *b == b'\n').scan(0, |offset, line| {
         let start = *offset;
         *offset += line.len() + 1;
@@ -201,9 +188,54 @@ pub(super) fn copilot(input: ChildStdin, output: ChildStdout) -> Reply {
     rpc.call(1, "account.getQuota", json!({}))
 }
 
+/// Claude Code answers usage questions over its stream-json control protocol.
+pub(super) fn claude(mut input: ChildStdin, output: ChildStdout) -> Reply {
+    for (id, subtype) in [("init", "initialize"), ("usage", "get_usage")] {
+        writeln!(
+            input,
+            "{}",
+            json!({"type":"control_request","request_id":id,"request":{"subtype":subtype}})
+        )
+        .map_err(|_| Status::Failed)?;
+    }
+    input.flush().map_err(|_| Status::Failed)?;
+    // The reply also carries local activity history, so allow more than one document.
+    control_reply(BufReader::new(output.take(8 * MAX)), "usage")
+}
+
+fn control_reply(reader: impl BufRead, id: &str) -> Reply {
+    for line in reader.lines() {
+        let line = line.map_err(|_| Status::Failed)?;
+        let Ok(mut msg) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if msg["type"] != "control_response" || msg["response"]["request_id"] != id {
+            continue;
+        }
+        if msg["response"]["subtype"] != "success" {
+            return Err(Status::Unsupported);
+        }
+        return Ok(msg["response"]["response"].take());
+    }
+    // Older versions reject the flags or exit without answering.
+    Err(Status::Unsupported)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn matches_control_replies_by_request() {
+        let ok = concat!(
+            "{\"type\":\"system\"}\nnoise\n",
+            "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"init\",\"response\":{}}}\n",
+            "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"usage\",\"response\":{\"n\":1}}}\n"
+        );
+        assert_eq!(control_reply(ok.as_bytes(), "usage").unwrap()["n"], 1);
+        let old = r#"{"type":"control_response","response":{"subtype":"error","request_id":"usage"}}"#;
+        assert_eq!(control_reply(old.as_bytes(), "usage"), Err(Status::Unsupported));
+        assert_eq!(control_reply(&b""[..], "usage"), Err(Status::Unsupported));
+    }
     #[test]
     fn reads_notifications_and_framed_replies() {
         let body = r#"{"id":1,"result":{"ok":true}}"#;

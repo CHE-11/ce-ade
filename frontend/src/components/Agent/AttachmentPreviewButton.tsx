@@ -46,7 +46,7 @@ export function AttachmentPreviewButton({ id, project, item }: {
   );
 }
 
-function PreviewDialog({ id, name, onClose, children }: {
+export function PreviewDialog({ id, name, onClose, children }: {
   id: string;
   name: string;
   onClose: () => void;
@@ -60,7 +60,7 @@ function PreviewDialog({ id, name, onClose, children }: {
   return (
     <dialog id={id} ref={dialog} data-covers-browser="" aria-labelledby={id + "-title"}
       className="m-auto h-[86vh] w-[92vw] max-w-5xl overflow-hidden rounded-lg border border-zinc-700 bg-zinc-900 p-0 text-zinc-100 shadow-2xl backdrop:bg-black/65"
-      onClose={onClose} onClick={event => {
+      onClose={onClose} onContextMenu={event => event.stopPropagation()} onClick={event => {
         event.stopPropagation();
         if (event.target === event.currentTarget) event.currentTarget.close();
       }}>

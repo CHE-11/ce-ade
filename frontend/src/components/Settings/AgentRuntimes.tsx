@@ -103,36 +103,6 @@ export function AgentRuntimes() {
       </div>
       <div id="agent-runtimes-list" role="radiogroup" aria-labelledby="agent-runtimes-heading" aria-describedby="agent-runtimes-hint" className="divide-y divide-zinc-800 border-t border-zinc-800">
         <RuntimeRow
-          id="agent-providers-runtime"
-          icon="/acpx.svg"
-          name="ACPX"
-          value="acpx"
-          selected={selected !== "paseo"}
-          disabled={busy === "installing" || busy === "saving"}
-          ready={acpx?.ready === true}
-          status={acpx?.ready ? (acpx.acpxVersion ? `v${acpx.acpxVersion}` : "Ready") : acpx ? "Not ready" : "Checking..."}
-          statusTitle={acpx?.message ?? undefined}
-          detail={
-            <span id="agent-providers-runtime-path" className={cn(detailClass, "truncate font-mono")} title={acpx?.acpxPath ?? acpx?.message ?? undefined}>
-              {acpx?.acpxPath?.trim() || acpx?.message || "Path not found"}
-            </span>
-          }
-          onSelect={select}
-        >
-          <Button
-            id="agent-providers-runtime-refresh"
-            size="xs"
-            variant="ghost"
-            type="button"
-            disabled={acpxLoading}
-            title="Re-check acpx installation"
-            onClick={() => void useAgents.getState().refreshRuntime()}
-          >
-            {acpxLoading ? <Loader2 id="agent-providers-runtime-refresh-spinner" size={12} className="animate-spin" /> : <RefreshCw id="agent-providers-runtime-refresh-icon" size={12} />}
-            Check
-          </Button>
-        </RuntimeRow>
-        <RuntimeRow
           id="agent-runtime-paseo"
           icon="/paseo.svg"
           name="Paseo (beta)"
@@ -160,6 +130,36 @@ export function AgentRuntimes() {
               Check
             </Button>
           )}
+        </RuntimeRow>
+        <RuntimeRow
+          id="agent-providers-runtime"
+          icon="/acpx.svg"
+          name="ACPX"
+          value="acpx"
+          selected={selected === "acpx"}
+          disabled={busy === "installing" || busy === "saving"}
+          ready={acpx?.ready === true}
+          status={acpx?.ready ? (acpx.acpxVersion ? `v${acpx.acpxVersion}` : "Ready") : acpx ? "Not ready" : "Checking..."}
+          statusTitle={acpx?.message ?? undefined}
+          detail={
+            <span id="agent-providers-runtime-path" className={cn(detailClass, "truncate font-mono")} title={acpx?.acpxPath ?? acpx?.message ?? undefined}>
+              {acpx?.acpxPath?.trim() || acpx?.message || "Path not found"}
+            </span>
+          }
+          onSelect={select}
+        >
+          <Button
+            id="agent-providers-runtime-refresh"
+            size="xs"
+            variant="ghost"
+            type="button"
+            disabled={acpxLoading}
+            title="Re-check acpx installation"
+            onClick={() => void useAgents.getState().refreshRuntime()}
+          >
+            {acpxLoading ? <Loader2 id="agent-providers-runtime-refresh-spinner" size={12} className="animate-spin" /> : <RefreshCw id="agent-providers-runtime-refresh-icon" size={12} />}
+            Check
+          </Button>
         </RuntimeRow>
       </div>
       {error && <p id="agent-runtimes-error" role="alert" className="border-t border-zinc-800 px-3 py-2 text-xs text-red-300">{error}</p>}

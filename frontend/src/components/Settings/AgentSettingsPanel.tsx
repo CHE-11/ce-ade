@@ -31,7 +31,7 @@ import {
   selectableAgents,
   orderAgents,
   reorderShown,
-  settingsProviders,
+  runtimeAgents,
   THINKING_LEVELS,
 } from "../../lib/agent-models";
 import { cn } from "../../lib/cn";
@@ -214,8 +214,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
   );
   const customSet = useMemo(() => new Set(customNames), [customNames]);
   const agents = useMemo(() => [...new Set([...builtins, ...customNames])], [builtins, customNames]);
-  const everyAgent = useMemo(() => agents.filter((name) => name !== "openclaw"), [agents]);
-  const visibleAgents = useMemo(() => settingsProviders(agents, chatRuntime), [agents, chatRuntime]);
+  const visibleAgents = useMemo(() => runtimeAgents(agents, chatRuntime), [agents, chatRuntime]);
   const ordered = useMemo(() => orderAgents(visibleAgents, value.agentOrder), [visibleAgents, value.agentOrder]);
   const listed = useMemo(
     () => selectableAgents(visibleAgents, value.enabledAgents, value.agentOrder),
@@ -239,7 +238,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
     value.customAgents.find((custom) => custom.name.trim().toLowerCase() === name)?.label.trim() || builtinAgentLabel(name);
 
   const provider = ordered.includes(selectedProvider) ? selectedProvider : (ordered[0] ?? "");
-  const defaultOptions = !defaultAgent || defaultAgent === "openclaw" || listed.includes(defaultAgent)
+  const defaultOptions = !defaultAgent || listed.includes(defaultAgent)
     ? listed
     : [defaultAgent, ...listed];
 
@@ -377,7 +376,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
     const [moved] = next.splice(from, 1);
     if (!moved) return;
     next.splice(to, 0, moved);
-    const all = reorderShown(orderAgents(everyAgent, value.agentOrder), next);
+    const all = reorderShown(orderAgents(agents, value.agentOrder), next);
     const rest = value.agentOrder.map((item) => item.trim().toLowerCase()).filter((item) => item && !all.includes(item));
     onChange({ agentOrder: [...all, ...rest] });
   };
@@ -641,7 +640,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                     onChange={(agent) => onChange({ defaultAgent: agent })}
                   />
                 </div>
-                {defaultAgent && defaultAgent !== "openclaw" && !visibleAgents.includes(defaultAgent) ? (
+                {defaultAgent && !visibleAgents.includes(defaultAgent) ? (
                   <p id="agent-providers-default-agent-unavailable" className="mt-1 text-[11px] text-amber-300">
                     {labelFor(defaultAgent)} does not run on Paseo. Its chats use ACPX.
                   </p>
@@ -841,9 +840,9 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
             </div>
           </div>
 
-          {visibleAgents.length < everyAgent.length ? (
+          {visibleAgents.length < agents.length ? (
             <p id="agent-providers-runtime-hint" className="text-xs text-zinc-500">
-              Showing providers that run on Paseo. Select ACPX above to see {everyAgent.filter((name) => !visibleAgents.includes(name)).map(labelFor).join(", ")}.
+              Showing providers that run on Paseo. Select ACPX above to see {agents.filter((name) => !visibleAgents.includes(name)).map(labelFor).join(", ")}.
             </p>
           ) : null}
 

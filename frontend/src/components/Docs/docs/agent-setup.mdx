@@ -11,7 +11,7 @@ Setting up an agent takes three steps: install acpx once, install and sign in to
 
 ## AI Usage
 
-Choose **Show AI Usage** from the command palette or select the gauge on the right rail. Resource monitoring lives under **Logs → Usage** and **Logs → Processes**. The AI Usage panel follows the enabled providers and order in **Settings → Agents**. You can open it without a project.
+Choose **Show AI Usage** from the command palette or select the gauge on the right rail. Resource monitoring lives under **Logs → Usage** and **Logs → Processes**. The AI Usage panel follows the enabled providers and order in **Settings → Agents**, except OpenCode and Pi, which run other providers' models and are not listed. You can open it without a project.
 
 Choose **Used** or **Remaining** to change the meters. Colors reflect consumption. Hover over a reset countdown for the local date and time. Refresh one card or the whole list with the circular arrows. While visible, the panel checks account data every five minutes and after agent turns. Failed refreshes can leave a previous reading on screen with its timestamp.
 
@@ -19,22 +19,22 @@ Choose **Used** or **Remaining** to change the meters. Colors reflect consumptio
 | --- | --- |
 | Codex | Usage windows and credit balance reported by the signed-in Codex app server. API key sessions do not expose subscription limits. |
 | GitHub Copilot | Request quotas from CLI versions supporting the quota RPC. |
-| Gemini CLI | Daily token count from an offline Tokscale report or retained ce-ade turns. Antigravity quotas belong to a different client. |
-| Claude Code | Sign-in and plan from the CLI. Usage windows require the optional status line setup below. |
-| Cursor and Grok Build | Recent Tokscale subscription reports when available, then daily token counts. Grok Build uses the Grok report, excluding Grok Bot. |
-| OpenCode, Pi, Antigravity and custom providers | Local statistics when reported. Use the provider dashboard or CLI for account limits. |
+| Claude Code | Plan, 5-hour and weekly limits from the signed-in CLI. Model limits and extra usage appear when they apply. |
+| Antigravity | 5-hour and weekly limits for each model group, from `agy usage`. |
+| Grok Build | Plan limit and pay-as-you-go spending from `grok usage`. If the CLI has no reading, a recent Tokscale report or daily token count. |
+| Custom providers | Local statistics when reported. Use the provider dashboard or CLI for account limits. |
 
 When a provider has no account meter, the row shows available daily counts and retained ce-ade activity over the last seven local calendar days. A count of zero retained turns describes this workspace history only. It does not mean the account is unused.
 
-Select **Include local sessions** to check local records for enabled providers when no quota or daily report is available. The choice lasts for this window. Claude Code, Gemini CLI and Grok Build use local session reports, Copilot uses recorded telemetry when enabled, OpenCode uses its local database or message files, and Cursor can read existing dashboard usage JSON in the local Cursor report cache. Antigravity checks the CLI usage command. No Tokscale installation is required for these readers. A latest reading may be a single response or a cumulative snapshot. The date is the report modification time. It is never added to daily totals or used as a subscription percentage.
+Select **Include local sessions** to check local records for enabled providers when no quota or daily report is available. The choice lasts for this window. Claude Code and Grok Build use local session reports, and Copilot uses recorded telemetry when enabled. No Tokscale installation is required for these readers. A latest reading may be a single response or a cumulative snapshot. The date is the report modification time. It is never added to daily totals or used as a subscription percentage.
 
-For Cursor and Grok Build, ce-ade checks the default Tokscale subscription cache for readings up to five minutes old. Refreshing AI Usage rereads the cache. It does not sign in or refresh Tokscale subscriptions. If quotas are missing and Tokscale is on PATH, ce-ade requests an offline models report for the selected client and local day. This also works for Gemini CLI. Without a report, the row shows retained ce-ade tokens for today when available. The two sources may overlap, so their totals are never added together.
+When `grok usage` has no reading, ce-ade checks the default Tokscale subscription cache for readings up to five minutes old. Refreshing AI Usage rereads the cache. It does not sign in or refresh Tokscale subscriptions. If quotas are missing and Tokscale is on PATH, ce-ade requests an offline models report for Grok Build and the local day. Without a report, the row shows retained ce-ade tokens for today when available. The two sources may overlap, so their totals are never added together.
 
 Expand **Local ce-ade usage** to see tokens and costs across projects for today, the last seven calendar days or the current month. Periods use the local start time of each turn. Counts cover retained Chat Stats records, up to 200 turns per session. Missing metrics stay blank and mixed currencies have no combined cost. Local totals can be incomplete and never determine the subscription meters.
 
-### Optional Claude Code usage
+### Claude Code status line fallback
 
-If you use a [Claude Code status line](https://code.claude.com/docs/en/statusline), have your existing command save a small JSON object with the signed-in email and current `rate_limits`. Keep it in a private location outside your repositories. The following example shows the file format.
+ce-ade asks the Claude Code CLI for limits directly, without running a model. The file below is only a fallback for CLI versions that cannot answer. If you use a [Claude Code status line](https://code.claude.com/docs/en/statusline), have your existing command save a small JSON object with the signed-in email and current `rate_limits`. Keep it in a private location outside your repositories. The following example shows the file format.
 
 ```json
 {
@@ -101,12 +101,9 @@ Refresh distributions to check credentials. If a prompt fails, run `freehand sta
 | --- | --- | --- |
 | Codex | `npm install -g @openai/codex` | `codex login` |
 | Claude Code | `npm install -g @anthropic-ai/claude-code` | `claude auth login` |
-| Gemini CLI | `npm install -g @google/gemini-cli` | Run `gemini` and sign in with Google |
 | GitHub Copilot | `npm install -g @github/copilot` | Run `copilot`, then `/login` |
-| Cursor | [cursor.com/cli](https://cursor.com/cli) | `agent login` |
 | OpenCode | `npm install -g @opencode/cli` | `opencode auth login` |
-| Pi | `npm install -g @mariozechner/pi-coding-agent` | Follow Pi's own setup |
-| OpenClaw | `npm install -g openclaw` | Follow OpenClaw's own setup |
+| Pi | `npm install -g @earendil-works/pi-coding-agent` | Run `pi`, then `/login` |
 | Antigravity | Google's Antigravity CLI (`agy`) | `agy acp --login` |
 | Grok Build | [Grok Build](https://docs.x.ai/build/overview) (`grok`) | `grok login` |
 
@@ -130,20 +127,6 @@ claude auth login
 
 Sign in with a Claude subscription or an Anthropic Console account. You can also set `ANTHROPIC_API_KEY` in your environment instead. The sign-in box shows the account email and plan when Claude reports them. acpx starts Claude through the `@agentclientprotocol/claude-agent-acp` adapter, and on Windows it finds `claude.exe` on your PATH.
 
-### Gemini CLI
-
-```powershell
-npm install -g @google/gemini-cli
-gemini
-```
-
-The first run asks how to sign in. Choose **Sign in with Google** to use your Google account. Any of these also work without the browser sign-in:
-
-- `GEMINI_API_KEY` or `GOOGLE_API_KEY` in your environment
-- `GOOGLE_GENAI_USE_VERTEXAI=true` with your Vertex AI project settings
-
-acpx starts it with `gemini --acp`.
-
 ### GitHub Copilot
 
 ```powershell
@@ -152,16 +135,6 @@ copilot
 ```
 
 Type `/login` in the Copilot prompt and finish the browser sign-in. Your GitHub account needs a Copilot plan. A token in `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, or `GITHUB_TOKEN` also works. acpx starts it with `copilot --acp --stdio`.
-
-### Cursor
-
-Install the Cursor CLI from [cursor.com/cli](https://cursor.com/cli), then sign in:
-
-```powershell
-agent login
-```
-
-Setting `CURSOR_API_KEY` in your environment also works. ce-ade looks for `agent` first. acpx's Cursor profile is `cursor`. Its built-in command is still `cursor-agent acp`, so ce-ade writes a `cursor` entry into `~/.acpx/config.json` that runs the installed CLI with `acp`. A `cursor` command you wrote yourself, with a full path, is left alone.
 
 ### OpenCode
 
@@ -179,18 +152,15 @@ The model picker only lists models a chat has reported. After switching to the i
 ### Pi
 
 ```powershell
-npm install -g @mariozechner/pi-coding-agent
+npm install -g @earendil-works/pi-coding-agent
+pi
 ```
 
-acpx runs Pi through the `pi-acp` adapter. ce-ade cannot check Pi's sign-in. Set up its provider by following the [Pi guide](https://github.com/openclaw/acpx/blob/main/agents/Pi.md), then send a test prompt in a new Pi chat.
+Type `/login` in Pi and choose a model provider. Pi can also use provider API keys from your environment. ce-ade checks the result with `pi --list-models`, which lists only the models of providers you are signed in to. Press **Refresh** in **Providers/Models** to load them.
 
-### OpenClaw
+On Paseo, ce-ade adds the approvals Pi does not have. Every tool call goes through the chat's access mode first. The project's own Pi extensions, settings and MCP servers in `.pi` are not loaded, because they would run before any approval. Extensions in your user folder still load. Pi's `codemode` tool is off.
 
-```powershell
-npm install -g openclaw
-```
-
-acpx starts it with `openclaw acp`. Follow the [OpenClaw guide](https://github.com/openclaw/acpx/blob/main/agents/OpenClaw.md) for its account and gateway setup. ce-ade cannot check its sign-in.
+On ACPX, Pi runs through the `pi-acp` adapter. See the [Pi guide](https://github.com/openclaw/acpx/blob/main/agents/Pi.md).
 
 ### Antigravity
 
@@ -232,7 +202,7 @@ On a machine without a browser, use `grok login --device-auth`. Setting `XAI_API
 
 The acpx profile is `grok-build`. It starts the installed `grok` CLI with `grok agent stdio`. ce-ade looks for `grok`, including `%USERPROFILE%\.grok\bin`, and writes a `grok-build` entry into `~/.acpx/config.json` that runs that file with `agent stdio`. A `grok-build` command you wrote yourself, with a full path, is left alone.
 
-Grok Build also installs `agent.exe` next to `grok.exe`. That file is Grok Build, not the Cursor CLI. Cursor's own command is still `agent`, and the Cursor IDE's `grok-build` command is the editor CLI, not Grok Build.
+Grok Build also installs `agent.exe` next to `grok.exe`. ce-ade uses it only when `grok` itself is missing. The Cursor IDE's `grok-build` command is the editor CLI, not Grok Build.
 
 ## Models and thinking
 
@@ -242,7 +212,7 @@ Click an agent in **Providers/Models** to list its models on the right. Each mod
 - **Default**: the model a chat starts with. **Let the agent decide** leaves the choice to the agent.
 - **Thinking**: the model's default thinking level. **Default** falls back to the level on the **Let the agent decide** row, and an empty level there leaves thinking to the agent.
 
-Before an agent has run a chat, the list shows models from [models.dev](https://models.dev) for Codex, Claude, Gemini, Copilot, and OpenCode, with prices in USD per million tokens, input / output. Green is cheapest and rose is most expensive. Other agents accept a typed model id. Once a chat reports the models the agent can use, only those are listed, and a saved model the agent does not offer is marked unavailable. **Refresh** reloads the catalog, the reported models, and the CLI versions.
+Before an agent has run a chat, the list shows models from [models.dev](https://models.dev) for Codex, Claude, Copilot, and OpenCode, with prices in USD per million tokens, input / output. Green is cheapest and rose is most expensive. Other agents accept a typed model id. Once a chat reports the models the agent can use, only those are listed, and a saved model the agent does not offer is marked unavailable. **Refresh** reloads the catalog, the reported models, and the CLI versions.
 
 The thinking chip in the composer changes the level for the current chat only. Picking another model resets it to that model's default.
 

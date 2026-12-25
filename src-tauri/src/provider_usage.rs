@@ -43,7 +43,7 @@ struct Window {
     unlimited: bool,
     window_minutes: Option<u64>,
     resets_at: Option<u64>,
-    // Copilot and Tokscale can supply an ISO date instead of an epoch. Parsed in the IPC wrapper.
+    // Several providers supply an ISO date instead of an epoch. Parsed in the IPC wrapper.
     #[serde(skip_serializing_if = "Option::is_none")]
     reset_date: Option<String>,
 }
@@ -176,6 +176,147 @@ fn claude(s: &mut Snapshot, account: &Value) {
         return;
     }
     s.plan = text(&account["subscriptionType"]);
+    match transport::run("claude", CLAUDE_USAGE, transport::claude) {
+        Ok(usage) => claude_usage(s, &usage),
+        Err(status) => s.status = status,
+    }
+    if !s.windows.is_empty() {
+        return;
+    }
+    claude_status_line(s, account);
+    if !s.windows.is_empty() {
+        s.status = Status::Ok;
+    }
+}
+
+// Safe mode skips the user's hooks, plugins and MCP servers. No prompt is sent, so no model runs.
+const CLAUDE_USAGE: &[&str] = &[
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--no-session-persistence",
+    "--safe-mode",
+];
+
+fn quota(id: String, label: String, used: f64, date: &Value) -> Window {
+    Window {
+        id,
+        label,
+        used_percent: Some(used),
+        resets_at: reset(date),
+        reset_date: text(date),
+        ..Default::default()
+    }
+}
+
+fn claude_usage(s: &mut Snapshot, v: &Value) {
+    if v["rate_limits_available"] != true {
+        return;
+    }
+    let limits = &v["rate_limits"];
+    if !limits.is_object() {
+        s.status = Status::Failed;
+        return;
+    }
+    for (id, label) in [
+        ("five_hour", "5-hour limit"),
+        ("seven_day", "Weekly limit"),
+        ("seven_day_opus", "Weekly limit · Opus"),
+        ("seven_day_sonnet", "Weekly limit · Sonnet"),
+    ] {
+        let row = &limits[id];
+        if let Some(used) = number(&row["utilization"]) {
+            s.windows
+                .push(quota(id.into(), label.into(), used, &row["resets_at"]));
+        }
+    }
+    for row in limits["model_scoped"].as_array().into_iter().flatten() {
+        let (Some(name), Some(used)) = (text(&row["display_name"]), number(&row["utilization"]))
+        else {
+            continue;
+        };
+        let label = format!("Weekly limit · {name}");
+        if !s.windows.iter().any(|w| w.label == label) {
+            s.windows
+                .push(quota(format!("model-{name}"), label, used, &row["resets_at"]));
+        }
+    }
+    let extra = &limits["extra_usage"];
+    if extra["is_enabled"] == true
+        && let Some(used) = number(&extra["utilization"])
+    {
+        s.windows
+            .push(quota("extra".into(), "Extra usage".into(), used, &Value::Null));
+    }
+}
+
+fn antigravity(s: &mut Snapshot, v: &Value) {
+    let Some(groups) = v
+        .pointer("/command/data/groups")
+        .and_then(Value::as_array)
+        .filter(|_| v["status"] == "SUCCESS")
+    else {
+        return;
+    };
+    for group in groups {
+        let name = text(&group["name"]).unwrap_or_else(|| "Models".into());
+        for bucket in group["buckets"].as_array().into_iter().flatten() {
+            let Some(left) = number(&bucket["remaining_fraction"]).filter(|n| *n <= 1.) else {
+                continue;
+            };
+            let limit = match bucket["window"].as_str() {
+                Some("weekly") => "Weekly limit".into(),
+                Some("5h") => "5-hour limit".into(),
+                _ => text(&bucket["name"])
+                    .map(|n| n.trim_end_matches(" Remaining").to_owned())
+                    .unwrap_or_else(|| "Limit".into()),
+            };
+            s.windows.push(quota(
+                text(&bucket["id"]).unwrap_or_else(|| format!("agy-{}", s.windows.len())),
+                format!("{name} · {limit}"),
+                100. * (1. - left),
+                &bucket["reset_time"],
+            ));
+        }
+    }
+}
+
+fn grok(s: &mut Snapshot, v: &Value) {
+    if v["status"] != "ok" {
+        return;
+    }
+    s.plan = text(&v["plan"]);
+    if let Some(used) = number(&v["usedPercent"]) {
+        let label = match v["period"].as_str() {
+            Some("monthly") => "Monthly limit",
+            Some("weekly") => "Weekly limit",
+            Some("daily") => "Daily limit",
+            _ => "Usage limit",
+        };
+        s.windows
+            .push(quota("plan".into(), label.into(), used, &v["resetsAt"]));
+    }
+    let extra = &v["payAsYouGo"];
+    if let (Some(used), Some(limit)) = (
+        number(&extra["usedCents"]),
+        number(&extra["limitCents"]).filter(|n| *n > 0.),
+    ) {
+        s.windows.push(Window {
+            id: "pay-as-you-go".into(),
+            label: "Pay-as-you-go".into(),
+            used_percent: Some(100. * used / limit),
+            used: Some(used / 100.),
+            limit: Some(limit / 100.),
+            unit: Some("USD"),
+            ..Default::default()
+        });
+    }
+}
+
+fn claude_status_line(s: &mut Snapshot, account: &Value) {
     let Some(path) = std::env::var_os("CE_ADE_CLAUDE_USAGE_FILE").map(std::path::PathBuf::from)
     else {
         return;
@@ -231,28 +372,6 @@ fn claude_limits(s: &mut Snapshot, account: &Value, data: &[u8], updated: u64) {
     }
 }
 
-fn openclaw(s: &mut Snapshot, v: &Value) {
-    let providers = v.pointer("/usage/providers").unwrap_or(&v["providers"]);
-    for provider in providers.as_array().into_iter().flatten() {
-        let name = text(&provider["displayName"])
-            .or_else(|| text(&provider["provider"]))
-            .unwrap_or_default();
-        for (index, row) in provider["windows"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
-            let Some(mut w) = window(format!("{name}-{index}"), &format!("{name} · "), row, None)
-            else {
-                continue;
-            };
-            w.resets_at = reset(&row["resetAt"]).or(w.resets_at);
-            s.windows.push(w);
-        }
-    }
-}
-
 fn empty() -> Snapshot {
     Snapshot {
         status: Status::Ok,
@@ -279,10 +398,11 @@ fn probe(provider: &str) -> Snapshot {
             run("claude", &["auth", "status", "--json"], document),
             claude,
         ),
-        "openclaw" => (
-            run("openclaw", &["status", "--usage", "--json"], document),
-            openclaw,
+        "antigravity" => (
+            run("antigravity", &["usage", "--json"], document),
+            antigravity,
         ),
+        "grok-build" => (run("grok-build", &["usage", "--json"], document), grok),
         _ => {
             s.status = Status::Unsupported;
             return s;
@@ -309,7 +429,15 @@ pub(crate) async fn provider_usage(
 ) -> Result<Snapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut snapshot = match provider.as_str() {
-            "gemini" | "cursor" | "grok-build" => tokscale::probe(&app, &provider),
+            "grok-build" => {
+                let account = probe(&provider);
+                if account.windows.is_empty() {
+                    let report = tokscale::grok(&app);
+                    if report.status == Status::Ok { report } else { account }
+                } else {
+                    account
+                }
+            }
             _ => probe(&provider),
         };
         if local_sessions == Some(true) {

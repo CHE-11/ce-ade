@@ -15,6 +15,7 @@ const POINTER_KEY: &str = "settingsFolder";
 const SETTINGS_FILE_NAME: &str = "ce-ade.json";
 pub(crate) const PROFILE: &str = if cfg!(debug_assertions) { "ce-ade-dev" } else { "ce-ade" };
 const STATE_FOLDER_NAME: &str = "state";
+const DEV_STATE_FOLDER_NAME: &str = "state-dev";
 const WORKSPACE_STATE_FILE: &str = "workspace-state.json";
 const MAX_WORKSPACE_STATE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PROJECTS: usize = 200;
@@ -648,8 +649,8 @@ pub struct AgentSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentRuntime {
-    #[default]
     Acpx,
+    #[default]
     Paseo,
 }
 
@@ -691,7 +692,7 @@ impl Default for AgentSettings {
             alerts: AgentAlerts::default(),
             computer_use: true,
             code_mode: Default::default(),
-            chat_runtime: AgentRuntime::Acpx,
+            chat_runtime: AgentRuntime::Paseo,
             code_graph: true,
             permission_allow: Vec::new(),
         }
@@ -1391,12 +1392,12 @@ pub async fn set_agent_runtime(app: AppHandle, runtime: AgentRuntime) -> Result<
 }
 
 #[test]
-fn agent_runtime_defaults_to_acpx() {
+fn agent_runtime_defaults_to_paseo() {
     for raw in ["{}", r#"{"chatRuntime":"next"}"#, r#"{"chatRuntime":null}"#, r#"{"chatRuntime":3}"#] {
-        assert_eq!(serde_json::from_str::<AgentSettings>(raw).unwrap().chat_runtime, AgentRuntime::Acpx);
+        assert_eq!(serde_json::from_str::<AgentSettings>(raw).unwrap().chat_runtime, AgentRuntime::Paseo);
     }
-    let saved: AgentSettings = serde_json::from_str(r#"{"chatRuntime":"paseo"}"#).unwrap();
-    assert_eq!(serde_json::to_value(saved).unwrap()["chatRuntime"], "paseo");
+    let saved: AgentSettings = serde_json::from_str(r#"{"chatRuntime":"acpx"}"#).unwrap();
+    assert_eq!(serde_json::to_value(saved).unwrap()["chatRuntime"], "acpx");
 }
 
 #[test]
@@ -1870,7 +1871,7 @@ pub fn state_folder() -> PathBuf {
 
 fn state_folder_name() -> &'static str {
     if cfg!(debug_assertions) {
-        "state-dev"
+        DEV_STATE_FOLDER_NAME
     } else {
         STATE_FOLDER_NAME
     }
@@ -1884,6 +1885,27 @@ fn workspace_state_path() -> PathBuf {
 /// `ce-ade.json` lives in a shared folder.
 pub fn read_workspace_state() -> Result<JsonValue, String> {
     read_state_file(&workspace_state_path())
+}
+
+/// Saved tabs and drafts of the installed app and of the debug build. Both list the same acpx chats.
+/// Fails when one exists but cannot be read, so nobody takes that for "no tabs".
+pub(crate) fn saved_workspaces() -> Result<Vec<JsonValue>, String> {
+    let mut found = Vec::new();
+    for path in workspace_state_paths(&app_data_root()) {
+        match fs::read(&path) {
+            Ok(bytes) => found.push(serde_json::from_slice(&bytes).map_err(|e| format!("Could not read {}: {e}", path.display()))?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
+        }
+    }
+    Ok(found)
+}
+
+/// Each build keeps its state in a data folder of its own, next to the other's.
+fn workspace_state_paths(root: &Path) -> [PathBuf; 2] {
+    let dot = if root.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')) { "." } else { "" };
+    [("ce-ade", STATE_FOLDER_NAME), ("ce-ade-dev", DEV_STATE_FOLDER_NAME)]
+        .map(|(profile, state)| root.with_file_name(format!("{dot}{profile}")).join(state).join(WORKSPACE_STATE_FILE))
 }
 
 pub fn write_workspace_state(value: JsonValue) -> Result<(), String> {
@@ -2398,6 +2420,9 @@ impl PortableFile {
         self.model = self.model.trim().to_string();
         self.thinking = normalize_thinking(&self.thinking);
         self.commit_agent = normalize_commit_agent(&self.commit_agent);
+        if is_retired_agent(&self.commit_agent, &self.agents.custom_agents) {
+            self.commit_agent.clear(); // Empty follows the default agent.
+        }
         self.prompts = normalize_prompts(std::mem::take(&mut self.prompts));
         self.keybindings = normalize_keybindings(std::mem::take(&mut self.keybindings));
     }
@@ -2867,7 +2892,35 @@ pub(crate) fn normalize_permission_mode(value: &str) -> String {
     }
 }
 
+/// Built-in agents ce-ade no longer offers. A custom agent can still use the name.
+const RETIRED_AGENTS: &[&str] = &["gemini", "cursor", "openclaw"];
+
+fn is_retired_agent(name: &str, custom: &[CustomAgent]) -> bool {
+    let same = |other: &str| other.trim().eq_ignore_ascii_case(name.trim());
+    RETIRED_AGENTS.iter().any(|retired| same(retired)) && !custom.iter().any(|agent| same(&agent.name))
+}
+
+/// Drops saved choices that point at a retired agent, so old files fall back to one that runs.
+fn drop_retired_agents(agents: &mut AgentSettings) {
+    let custom = &agents.custom_agents;
+    let keep = |name: &str| !is_retired_agent(name, custom);
+    if let Some(names) = agents.enabled_agents.as_mut() {
+        let had_agents = !names.is_empty();
+        names.retain(|name| keep(name));
+        if had_agents && names.is_empty() {
+            names.push(DEFAULT_AGENT.to_string());
+        }
+    }
+    agents.agent_order.retain(|name| keep(name));
+    if !keep(&agents.default_agent) {
+        agents.default_agent = agents.enabled_agents.as_ref()
+            .and_then(|names| names.first().cloned())
+            .unwrap_or_else(|| DEFAULT_AGENT.to_string());
+    }
+}
+
 fn normalize_agent_settings(agents: &mut AgentSettings) {
+    drop_retired_agents(agents);
     let default_agent = agents.default_agent.trim();
     agents.default_agent = if is_agent_name(default_agent) {
         default_agent.to_string()
@@ -4194,6 +4247,26 @@ mod tests {
     }
 
     #[test]
+    fn retired_agents_fall_back_unless_a_custom_agent_uses_the_name() {
+        let load = |json: &str| serde_json::from_str::<PortableFile>(json).unwrap().normalize();
+        let old = load(r#"{"commitAgent":"gemini","agents":{"defaultAgent":"cursor","enabledAgents":["openclaw","claude","gemini"],"agentOrder":["gemini","claude","codex"],"models":{"claude":"opus"}}}"#);
+        assert_eq!(old.commit_agent, "");
+        assert_eq!(old.agents.default_agent, "claude");
+        assert_eq!(old.agents.enabled_agents, Some(vec!["claude".to_string()]));
+        assert_eq!(old.agents.agent_order, ["claude", "codex"]);
+        assert_eq!(old.agents.models["claude"], "opus");
+        let only = load(r#"{"agents":{"defaultAgent":"gemini","enabledAgents":["gemini"]}}"#);
+        assert_eq!(only.agents.default_agent, "codex");
+        assert_eq!(only.agents.enabled_agents, Some(vec!["codex".to_string()]));
+        let none = load(r#"{"agents":{"enabledAgents":[]}}"#);
+        assert_eq!(none.agents.enabled_agents, Some(vec![]));
+        let custom = load(r#"{"commitAgent":"gemini","agents":{"defaultAgent":"gemini","enabledAgents":["gemini"],"customAgents":[{"name":"gemini","label":"","argv":["gemini","--acp"]}]}}"#);
+        assert_eq!(custom.commit_agent, "gemini");
+        assert_eq!(custom.agents.default_agent, "gemini");
+        assert_eq!(custom.agents.enabled_agents, Some(vec!["gemini".to_string()]));
+    }
+
+    #[test]
     fn agent_enabled_treats_a_missing_list_as_every_agent() {
         let mut agents = super::AgentSettings::default();
         assert!(super::agent_enabled(&agents, "gemini"));
@@ -4616,6 +4689,18 @@ mod tests {
         assert!(home.ends_with(if cfg!(windows) { "ce-ade-dev" } else { ".ce-ade-dev" }));
         assert!(super::config_default().starts_with(&home));
         assert_eq!(super::workspace_state_path(), home.join("state-dev/workspace-state.json"));
+    }
+
+    #[test]
+    fn both_builds_find_each_others_workspace() {
+        let own = super::app_data_root();
+        assert!(super::workspace_state_paths(&own).contains(&super::workspace_state_path()));
+        for (root, dot) in [("/data/ce-ade", ""), ("/data/ce-ade-dev", ""), ("/data/.ce-ade", "."), ("/data/.ce-ade-dev", ".")] {
+            assert_eq!(super::workspace_state_paths(std::path::Path::new(root)), [
+                std::path::PathBuf::from(format!("/data/{dot}ce-ade/state/workspace-state.json")),
+                std::path::PathBuf::from(format!("/data/{dot}ce-ade-dev/state-dev/workspace-state.json")),
+            ]);
+        }
     }
 
     #[test]

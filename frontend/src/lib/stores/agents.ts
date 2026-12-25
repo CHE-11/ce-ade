@@ -115,6 +115,7 @@ import {
   cancelAgentTurn,
   closeAgentSession,
   deleteAgentPlan,
+  discardEmptyAgentSession,
   ensureAgentSession,
   listAgentPlans,
   newAgentSession,
@@ -305,6 +306,8 @@ type AgentStore = {
   deleteSession: (target: import("../../../../types/git").DeleteAgentSession) => Promise<void>;
   /** Soft-closes every named chat. Chats that fail to close stay in `error`. */
   closeChats: (project: string, agent: string, names: string[], records?: ReadonlyMap<string, string>) => Promise<{ closed: string[]; error: string | null }>;
+  /** Deletes chats that never got a message and returns the deleted names. `unused` is asked again before each one. */
+  discardChats: (project: string, agent: string, rows: AgentSession[], unused: (row: AgentSession) => boolean) => Promise<string[]>;
   /** Sets the chat title shown in the projects tree. An empty title clears it. */
   renameChat: (project: string, agent: string, name: string, recordId: string, title: string) => Promise<void>;
   /**
@@ -2022,6 +2025,16 @@ const agentStore = () => create<AgentStore>((set, get) => {
       }
       noteClosed(project, agent, closed);
       return { closed, error };
+    },
+    discardChats: async (project, agent, rows, unused) => {
+      const gone: string[] = [];
+      for (const row of rows) {
+        if (!unused(row) || get().hasChatWork(project, agent, row.name)) continue;
+        // Nobody asked for this cleanup. A chat that cannot be deleted stays for the next one.
+        if (await discardEmptyAgentSession(project, agent, row.name, row.recordId).catch(() => false)) gone.push(row.name);
+      }
+      if (gone.length) noteClosed(project, agent, gone);
+      return gone;
     },
     renameChat: async (project, agent, name, recordId, title) => {
       const next = title.trim();

@@ -26,30 +26,22 @@ export function defaultThinking(settings: Pick<AgentSettings, "thinking" | "mode
 }
 
 /** Built-in acpx agents. Used when the runtime list has not arrived yet. */
-export const BUILTIN_AGENTS = ["codex", "claude", "gemini", "copilot", "cursor", "opencode", "pi", "openclaw", "antigravity", "grok-build"];
+export const BUILTIN_AGENTS = ["codex", "claude", "copilot", "opencode", "pi", "antigravity", "grok-build"];
 
 /** Agents that can run on Paseo. Must match `AGENTS` in src-tauri/src/agents/paseo.rs. */
-export const PASEO_AGENTS: readonly string[] = ["codex", "claude", "copilot", "opencode", "grok-build", "antigravity"];
+export const PASEO_AGENTS: readonly string[] = ["codex", "claude", "copilot", "opencode", "grok-build", "antigravity", "pi"];
 
 /** The agents among `known` that the selected runtime can run. ACPX runs all of them. */
 export function runtimeAgents(known: readonly string[], runtime: AgentSettings["chatRuntime"]) {
   return runtime === "paseo" ? known.filter((name) => PASEO_AGENTS.includes(name)) : [...known];
 }
 
-/** Providers shown by Settings → Agents, including custom names and runtime restrictions. */
-export function settingsProviders(known: readonly string[], runtime: AgentSettings["chatRuntime"]) {
-  return runtimeAgents(known.filter(name => name.trim().toLowerCase() !== "openclaw"), runtime);
-}
-
 const BUILTIN_AGENT_LABELS: Record<string, string> = {
   codex: "Codex",
   claude: "Claude Code",
-  gemini: "Gemini CLI",
   copilot: "GitHub Copilot",
-  cursor: "Cursor",
   opencode: "OpenCode",
   pi: "Pi",
-  openclaw: "OpenClaw",
   antigravity: "Antigravity",
   "grok-build": "Grok Build",
 };

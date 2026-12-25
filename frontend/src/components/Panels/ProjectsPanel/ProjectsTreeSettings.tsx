@@ -169,6 +169,12 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
           checked={view.chatDetails}
           onChange={() => onView({ chatDetails: !view.chatDetails })}
         />
+        <Toggle
+          id="projects-tree-settings-alternating-rows"
+          label="Alternating row colors"
+          checked={view.alternatingRows}
+          onChange={() => onView({ alternatingRows: !view.alternatingRows })}
+        />
       </div>
     </div>,
     document.body,

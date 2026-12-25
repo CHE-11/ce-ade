@@ -1,6 +1,6 @@
 # ce-ade
 
-ce-ade is a desktop editor built around coding agents. You add the folders you work in as projects, open one, and get a quiet editor, a fast file index, terminals, Source Control, and an agent panel in the same window. Agents run through [acpx](https://acpx.sh), so Codex, Claude, Gemini, Copilot, Cursor, and any other ACP agent work the same way.
+ce-ade is a desktop editor built around coding agents. You add the folders you work in as projects, open one, and get a quiet editor, a fast file index, terminals, Source Control, and an agent panel in the same window. Agents run through [acpx](https://acpx.sh), so Codex, Claude, Copilot, OpenCode, and any other ACP agent work the same way.
 
 ## Projects
 

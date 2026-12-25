@@ -3,12 +3,10 @@ import { useState } from "react";
 import { AgentBrandIcon, hasAgentBrand } from "../../Agent/AgentBrandIcon";
 import { cn } from "../../../lib/cn";
 import { openAppLink } from "../../../lib/open-link";
-import { reportProviders, supported, type Reading } from "../../../lib/provider-usage";
+import { supported, type Reading } from "../../../lib/provider-usage";
 import { QuotaMeter } from "./QuotaMeter";
 
 const links = new Map([
-  ["gemini", "https://console.cloud.google.com/apis/dashboard"],
-  ["cursor", "https://cursor.com/dashboard?tab=usage"],
   ["claude", "https://claude.ai/settings/usage"],
   ["codex", "https://chatgpt.com/codex/settings/usage"],
   ["copilot", "https://github.com/settings/copilot"],
@@ -20,7 +18,6 @@ export function ProviderUsageRow({ id, name, label, localSessions, turns, weekTo
   const data = reading?.data;
   const [linkError, setLinkError] = useState(false);
   const link = links.get(name);
-  const report = reportProviders.has(name);
   const fallback = !data?.windows.length && data?.credits == null;
   const tokens = data?.todayTokens ?? localTokens;
   const recent = data?.recentTokens;
@@ -28,12 +25,11 @@ export function ProviderUsageRow({ id, name, label, localSessions, turns, weekTo
   const empty = localSessions ? "No recent usage record found." : "Include local sessions to check for recent usage.";
   const message = reading?.stale || data?.status === "failed" ? "Refresh failed. Retry when connected."
     : data?.status === "unauthenticated" ? "Sign in with the provider CLI, then refresh."
-    : !data && supported.has(name) ? (report ? "Checking usage reports…" : "Checking account…")
+    : !data && supported.has(name) ? "Checking account…"
     : fallback && hasActivity ? "Account limits unavailable."
-    : (report || name === "opencode" || name === "antigravity") && fallback ? empty
     : data?.status === "unsupported" && name === "codex" ? "Subscription limits unavailable for this sign-in."
-    : data?.status === "unsupported" && name === "copilot" ? "This CLI lacks quota support. Check for updates."
-    : data?.status === "unavailable" && name === "claude" ? data.plan ? "Enable the Claude status line for account limits. " + empty : "Check Claude CLI sign-in."
+    : data?.status === "unsupported" ? "This CLI lacks quota support. Check for updates."
+    : data?.status === "unavailable" && name === "claude" ? data.plan ? "Account limits unavailable for this sign-in. " + empty : "Check Claude CLI sign-in."
     : data?.status === "unavailable" ? "Check CLI sign-in. " + empty
     : !data ? "Account limits unavailable. Check the provider dashboard or CLI." : null;
   return <section id={id} aria-labelledby={id + "-title"} className="space-y-3 border-b border-zinc-800 px-3 py-3">
@@ -49,7 +45,6 @@ export function ProviderUsageRow({ id, name, label, localSessions, turns, weekTo
     </div>
     {data?.windows.map((row, i) => <QuotaMeter key={row.id} id={id + "-window-" + i} row={row} now={now} remaining={remaining} />)}
     {data?.credits != null && <div id={id + "-credits"} className="flex justify-between">Credits remaining <span id={id + "-balance"}>{data.credits}</span></div>}
-    {name === "openclaw" && !!data?.windows.length && <p id={id + "-overlap"}>May include usage shown by other providers.</p>}
     {fallback && tokens != null && <div id={id + "-tokens"} className="flex flex-wrap justify-between gap-x-2">
       <span id={id + "-token-label"} className="text-zinc-400">Today · {data?.todayTokens != null ? "Tokscale" : "ce-ade"}</span>
       <span id={id + "-token-total"} className="tabular-nums">{tokens.toLocaleString()} tokens</span>

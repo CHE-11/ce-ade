@@ -36,12 +36,9 @@ pub mod freehand;
 pub const BUILTIN_AGENTS: &[&str] = &[
     "codex",
     "claude",
-    "gemini",
     "copilot",
-    "cursor",
     "opencode",
     "pi",
-    "openclaw",
     "antigravity",
     "grok-build",
 ];
@@ -72,6 +69,9 @@ pub struct AgentSession {
     pub title: Option<String>,
     /// Short line for the latest request. Written ahead of `messages` so the chat list can read it.
     pub request_summary: Option<String>,
+    /// Nothing was ever sent. Opening a chat tab already saves a record.
+    #[serde(default)]
+    pub empty: bool,
 }
 
 /// Local queue-owner health from `acpx status`. `running` includes acpx's JSON `alive`.
@@ -652,15 +652,6 @@ fn emit_stream(turn_id: &str, stream: &str, text: &str) {
     }
 }
 
-/// Cursor's ACP server rejects `session/new` until the client calls
-/// `authenticate` with `cursor_login`. acpx only does that when it sees a
-/// credential for the method. The value is not a secret; it only selects the method.
-fn grant_cursor_login(command: &mut Command, args: &[String]) {
-    if args.iter().any(|arg| arg == "cursor" || arg == TRUSTED_CURSOR) {
-        command.env("ACPX_AUTH_CURSOR_LOGIN", "1");
-    }
-}
-
 fn user_review_config(existing: Option<&str>) -> Result<String, String> {
     let mut config = serde_json::from_str::<Map<String, Value>>(existing.unwrap_or("{}"))
         .map_err(|_| "CODEX_CONFIG must be a JSON object to configure command approvals.")?;
@@ -729,18 +720,6 @@ fn run_quiet(project: &str, agent: &str, args: &[String]) -> Result<Output, Stri
     invoke_acpx(project, agent, args, false, None)
 }
 
-// Keep trust out of the shared ACPX cursor profile used by other clients.
-const TRUSTED_CURSOR: &str = "ce-ade-cursor";
-
-fn use_cursor_launcher(args: &mut [String], config: &Value) {
-    let managed = config["_ceAdeManagedAgents"].as_array();
-    if managed.is_some_and(|names| names.iter().any(|name| name == TRUSTED_CURSOR)) {
-        if let Some(profile) = args.iter_mut().find(|arg| arg.as_str() == "cursor") {
-            *profile = TRUSTED_CURSOR.into();
-        }
-    }
-}
-
 fn runner_for(project: &str, agent: &str, args: &mut [String]) -> Result<Acpx, String> {
     #[cfg(all(test, windows))]
     if std::env::var_os("CE_ADE_ROUTING_FIXTURE").is_some() {
@@ -752,13 +731,6 @@ fn runner_for(project: &str, agent: &str, args: &mut [String]) -> Result<Acpx, S
     }
     if freehand::is(agent) {
         freehand::target(agent)?.runner(project, args)
-    } else if agent == "cursor" {
-        if let Ok(text) = fs::read_to_string(acpx_config_path()?) {
-            if let Ok(config) = serde_json::from_str(&text) {
-                use_cursor_launcher(args, &config);
-            }
-        }
-        acpx()
     } else {
         acpx()
     }
@@ -788,7 +760,6 @@ fn invoke_acpx(project: &str, agent: &str, args: &[String], log: bool, input: Op
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    grant_cursor_login(&mut command, args);
     command.envs(codex_env(args)?);
     hide_window(&mut command);
     let mut child = match command.spawn() {
@@ -1035,6 +1006,7 @@ pub(crate) fn session_from(value: &Value) -> Option<AgentSession> {
         ),
         title: string_field(value, &["title", "summary"]),
         request_summary: string_field(value, &["requestSummary", "request_summary"]),
+        empty: false,
     })
 }
 
@@ -1063,6 +1035,7 @@ struct SessionHeader {
     agent_command: String,
     updated_at: Option<String>,
     created_at: Option<String>,
+    empty: bool,
 }
 
 /// Chat list for one agent. Reads `~/.acpx/sessions/*.json` headers instead of `sessions list --local`,
@@ -1243,6 +1216,7 @@ fn local_sessions_with_closed(
                 .or(header.created_at),
             title: session_title(&path, header.title, request_summary.is_some()),
             request_summary,
+            empty: header.empty,
         });
     }
     Ok(newest_by_name(sessions))
@@ -1292,8 +1266,9 @@ fn read_session_header(path: &Path) -> Option<SessionHeader> {
     // Rewritten records can place the session name after a long messages array.
     let mut record = read_session_file(path).ok()?;
     let fields = record.as_object_mut()?;
+    let empty = fields.get("messages").and_then(Value::as_array).is_some_and(Vec::is_empty);
     fields.retain(|_, value| !value.is_array() && !value.is_object());
-    header_from_prefix(&record.to_string())
+    header_from_prefix(&record.to_string()).map(|header| SessionHeader { empty, ..header })
 }
 
 fn configured_agent_command(agent: &str) -> Option<String> {
@@ -1345,9 +1320,6 @@ pub(crate) fn owns_session(agent: &str, command: &str, configured: Option<&str>)
         return true;
     }
     if agent.eq_ignore_ascii_case("grok-build") && grok_stdio_command(command) {
-        return true;
-    }
-    if agent.eq_ignore_ascii_case("cursor") && cursor_acp_command(command) {
         return true;
     }
     let Some(configured) = configured.map(str::trim).filter(|text| !text.is_empty()) else {
@@ -1418,19 +1390,6 @@ fn grok_stdio_command(command: &str) -> bool {
         return false;
     };
     name == "grok" || command_path_has_grok_home(command)
-}
-
-/// Cursor sessions are stored as `agent acp` or `cursor-agent acp`. Grok Build's
-/// `agent.exe` lives under `.grok` and is not a Cursor session.
-fn cursor_acp_command(command: &str) -> bool {
-    if command_path_has_grok_home(command) || !command_has_token(&command.to_ascii_lowercase(), "acp")
-    {
-        return false;
-    }
-    matches!(
-        command_program_name(command).as_deref(),
-        Some("agent" | "cursor-agent")
-    )
 }
 
 fn command_program_name(command: &str) -> Option<String> {
@@ -1665,6 +1624,7 @@ fn header_from_prefix(text: &str) -> Option<SessionHeader> {
         agent_command: String::new(),
         updated_at: None,
         created_at: None,
+        empty: false,
     };
     loop {
         cursor.skip_ws();
@@ -1683,6 +1643,10 @@ fn header_from_prefix(text: &str) -> Option<SessionHeader> {
         }
         cursor.skip_ws();
         if key == "messages" {
+            if cursor.bump() == Some('[') {
+                cursor.skip_ws();
+                header.empty = cursor.peek() == Some(']');
+            }
             break;
         }
         if matches!(cursor.peek(), Some('{' | '[')) {
@@ -2357,27 +2321,112 @@ fn conversation_deletion_removes_only_selected_record_and_metadata() {
     fs::remove_dir(dir).unwrap();
 }
 
-pub fn discard_empty_session(project: &str, agent: &str, name: &str) -> Result<bool, String> {
-    let Some(session) = sessions_with_closed(project, agent, true)?
-        .into_iter()
-        .find(|session| session.name == name)
-    else {
-        return Ok(false);
-    };
-    let path = session_file(agent, &session.record_id)?;
-    let record = read_session_file(&path)?;
-    let Some(messages) = record.get("messages").and_then(Value::as_array) else {
-        return Ok(false);
-    };
-    if !messages.is_empty() {
+/// Deletes a chat that never got a message. Returns false when something may still use it.
+pub fn discard_empty_session(project: &str, agent: &str, name: &str, record_id: &str) -> Result<bool, String> {
+    let path = selected_record_path(project, agent, name, record_id)?;
+    if live_sessions(&[agent.to_owned()])?.iter().any(|id| id == record_id)
+        || crate::app_settings::saved_workspaces()?.iter().any(|state| workspace_uses(state, agent, name))
+    {
         return Ok(false);
     }
-    std::fs::remove_file(&path).map_err(|error| format!("Could not remove the empty chat: {error}"))?;
-    let _ = std::fs::remove_file(path.with_extension("ce-ade-summary"));
-    let _ = std::fs::remove_file(path.with_extension("ce-ade-title"));
-    let _ = clear_local_close(&path);
-    chat_ids::forget(project, agent, name);
-    Ok(true)
+    let cwd = record_project(project, agent)?;
+    let mut removed = false;
+    prompt_stop::while_idle(project, agent, name, || {
+        if is_empty_record(&read_session_file(&path)?, &cwd) {
+            remove_session_files(&path)?;
+            removed = true;
+        }
+        Ok(())
+    })?;
+    if removed {
+        chat_ids::forget(project, agent, name);
+    }
+    Ok(removed)
+}
+
+// An empty chat can already own a checkout. Deleting it would lose the link.
+fn is_empty_record(record: &Value, project: &str) -> bool {
+    record["messages"].as_array().is_some_and(Vec::is_empty)
+        && record["cwd"].as_str().is_none_or(|cwd| cwd.is_empty() || same_dir(cwd, project))
+}
+
+/// True when a saved workspace has this chat in a tab, selected, or with unsent text.
+fn workspace_uses(state: &Value, agent: &str, name: &str) -> bool {
+    let quoted = json!(name).to_string();
+    let draft = format!("\0{agent}\0{name}");
+    state.as_object().into_iter().flatten().any(|(key, value)| {
+        if key.starts_with("agent-draft:") {
+            return key.ends_with(&draft) && value.as_str().is_some_and(|text| !text.trim().is_empty());
+        }
+        (key.starts_with("editor:") || key.starts_with("agent:")) && value.to_string().contains(&quoted)
+    })
+}
+
+/// Record IDs of the chats whose agent process is running now. A saved chat has none.
+pub fn live_sessions(agents: &[String]) -> Result<Vec<String>, String> {
+    let mut dirs: Vec<PathBuf> = agents.iter().filter_map(|agent| record_dir(agent).ok()).collect();
+    dirs.sort();
+    dirs.dedup();
+    let now = jiff::Timestamp::now().as_millisecond();
+    let mut live: Vec<String> = dirs.iter().filter_map(|dir| dir.parent())
+        .flat_map(|home| queue_owners(&home.join("queues"), now)).collect();
+    live.extend(paseo::live_chats()?);
+    Ok(live)
+}
+
+/// acpx writes a lease for each running agent and refreshes it every 5 seconds. A crash leaves
+/// the file behind, so an old one means nothing. acpx uses the same limit.
+fn queue_owners(dir: &Path, now: i64) -> Vec<String> {
+    const STALE_MS: u64 = 15_000;
+    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+    entries.flatten().map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "lock"))
+        .filter_map(|path| {
+            let lease: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+            let beat: jiff::Timestamp = lease["heartbeatAt"].as_str()?.parse().ok()?;
+            (beat.as_millisecond().abs_diff(now) <= STALE_MS).then(|| lease["sessionId"].as_str().map(str::to_owned))?
+        })
+        .collect()
+}
+
+#[test]
+fn only_a_fresh_lease_counts_as_a_running_agent() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(uuid::Uuid::new_v4().to_string());
+    assert!(queue_owners(&dir, 0).is_empty());
+    fs::create_dir_all(&dir).unwrap();
+    let now: jiff::Timestamp = "2026-01-01T00:01:00Z".parse().unwrap();
+    for (file, text) in [
+        ("a.lock", json!({"sessionId": "running", "heartbeatAt": "2026-01-01T00:00:55.000Z"}).to_string()),
+        ("b.lock", json!({"sessionId": "crashed", "heartbeatAt": "2026-01-01T00:00:40.000Z"}).to_string()),
+        ("c.lock", json!({"sessionId": "undated"}).to_string()),
+        ("d.lock", "{".into()),
+        ("e.json", json!({"sessionId": "other", "heartbeatAt": "2026-01-01T00:00:55.000Z"}).to_string()),
+    ] {
+        fs::write(dir.join(file), text).unwrap();
+    }
+    assert_eq!(queue_owners(&dir, now.as_millisecond()), ["running"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_empty_chat_is_kept_while_a_workspace_or_checkout_uses_it() {
+    let project = env!("CARGO_MANIFEST_DIR");
+    assert!(is_empty_record(&json!({"messages": [], "cwd": project}), project));
+    for record in [json!({"messages": [{}], "cwd": project}), json!({"cwd": project}), json!({"messages": [], "cwd": format!("{project}/src")})] {
+        assert!(!is_empty_record(&record, project), "{record}");
+    }
+    let uses = |state: Value| workspace_uses(&state, "codex", "chat-1");
+    assert!(uses(json!({"editor:id": {"groups": [{"tabs": [{"kind": "agent", "session": "chat-1"}]}]}})));
+    assert!(uses(json!({"agent:id": {"agent": "codex", "name": "chat-1"}})));
+    assert!(uses(json!({"agent-draft:id\0codex\0chat-1": "Fix"})));
+    for state in [
+        json!({}), Value::Null,
+        json!({"editor:id": {"groups": [{"tabs": [{"kind": "agent", "session": "chat-12"}]}]}}),
+        json!({"agent-draft:id\0codex\0chat-1": " \n"}), json!({"agent-draft:id\0claude\0chat-1": "Fix"}),
+        json!({"agent-chat-options:id\0codex\0chat-1": {"name": "chat-1"}}),
+    ] {
+        assert!(!uses(state.clone()), "{state}");
+    }
 }
 
 fn acpx_home() -> Result<PathBuf, String> {
@@ -4468,11 +4517,14 @@ pub struct SessionModelCatalog {
     pub models: Vec<AdvertisedModel>,
 }
 
-fn cursor_models_cache_path() -> PathBuf {
-    crate::app_settings::default_settings_folder().join("cursor-models.json")
+/// Agents whose own CLI lists the account's models, without opening a chat.
+const CLI_MODEL_AGENTS: [&str; 1] = ["pi"];
+
+fn cli_models_cache_path(agent: &str) -> PathBuf {
+    crate::app_settings::default_settings_folder().join(format!("{agent}-models.json"))
 }
 
-fn read_cursor_models_cache(path: &Path) -> Option<Vec<AdvertisedModel>> {
+fn read_cli_models_cache(path: &Path) -> Option<Vec<AdvertisedModel>> {
     let text = std::fs::read_to_string(path).ok()?;
     let parsed: Vec<AdvertisedModel> = serde_json::from_str(&text).ok()?;
     let models: Vec<AdvertisedModel> = parsed
@@ -4497,7 +4549,7 @@ fn read_cursor_models_cache(path: &Path) -> Option<Vec<AdvertisedModel>> {
     (!models.is_empty()).then_some(models)
 }
 
-fn write_cursor_models_cache(path: &Path, models: &[AdvertisedModel]) {
+fn write_cli_models_cache(path: &Path, models: &[AdvertisedModel]) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -4560,10 +4612,10 @@ fn listed_models(entry: &fs::DirEntry, path: &Path) -> Option<Vec<AdvertisedMode
 /// Models each saved chat's agent advertised. Newest sessions come first.
 /// A chat whose record has no `available_models` is omitted.
 pub fn advertised_session_models(agents: &[String]) -> Vec<SessionModelCatalog> {
-    let wants_cursor = agents.iter().any(|agent| agent.eq_ignore_ascii_case("cursor"));
-    let cursor_cached = wants_cursor
-        .then(|| read_cursor_models_cache(&cursor_models_cache_path()))
-        .flatten();
+    let cached: Vec<(&str, Vec<AdvertisedModel>)> = CLI_MODEL_AGENTS.into_iter()
+        .filter(|name| agents.iter().any(|agent| agent.eq_ignore_ascii_case(name)))
+        .filter_map(|name| Some((name, read_cli_models_cache(&cli_models_cache_path(name))?)))
+        .collect();
     let mut found = Vec::new();
     if let Ok(dir) = sessions_dir() {
         if dir.is_dir() {
@@ -4597,7 +4649,7 @@ pub fn advertised_session_models(agents: &[String]) -> Vec<SessionModelCatalog> 
                     else {
                         continue;
                     };
-                    if cursor_cached.is_some() && agents[index].eq_ignore_ascii_case("cursor") {
+                    if cached.iter().any(|(name, _)| agents[index].eq_ignore_ascii_case(name)) {
                         continue;
                     }
                     let launcher = configured.get(index).and_then(|item| item.as_deref());
@@ -4633,11 +4685,11 @@ pub fn advertised_session_models(agents: &[String]) -> Vec<SessionModelCatalog> 
     });
     let mut catalogs: Vec<SessionModelCatalog> =
         found.into_iter().map(|(_, catalog)| catalog).collect();
-    if let Some(models) = cursor_cached {
+    for (agent, models) in cached {
         catalogs.insert(
             0,
             SessionModelCatalog {
-                agent: "cursor".into(),
+                agent: agent.into(),
                 session: MODEL_PROBE_SESSION.into(),
                 cwd: String::new(),
                 models,
@@ -4669,25 +4721,25 @@ pub fn probe_agent_models(agent: &str) -> Result<SessionModelCatalog, String> {
             models,
         });
     }
-    if agent == "cursor" {
-        let models = crate::agent_cli::cursor_models()?
+    if CLI_MODEL_AGENTS.contains(&agent) {
+        let models = crate::agent_cli::pi_models()?
             .into_iter()
             .map(|(id, name)| AdvertisedModel { id, name, fast: false })
             .collect::<Vec<_>>();
         if models.is_empty() {
-            return Err("cursor did not report a model list.".into());
+            return Err(format!("{agent} did not report a model list."));
         }
-        write_cursor_models_cache(&cursor_models_cache_path(), &models);
+        write_cli_models_cache(&cli_models_cache_path(agent), &models);
         if let Ok(dir) = sessions_dir() {
             let project = std::env::temp_dir()
                 .join("ce-ade-models")
-                .join("cursor")
+                .join(agent)
                 .display()
                 .to_string();
             remove_probe_records(&dir, &project, "");
         }
         return Ok(SessionModelCatalog {
-            agent: "cursor".into(),
+            agent: agent.into(),
             session: MODEL_PROBE_SESSION.into(),
             cwd: String::new(),
             models,
@@ -5127,7 +5179,6 @@ fn run_turn_with_mcp(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    grant_cursor_login(&mut command, &args);
     command.envs(codex_env(&args)?);
     hide_window(&mut command);
     let mut child = match command.spawn() {
@@ -5668,9 +5719,6 @@ fn run_interactive_turn(
         }
         command.cwd(request.cwd());
         command.env("NO_COLOR", "1");
-        if args.iter().any(|arg| arg == "cursor" || arg == TRUSTED_CURSOR) {
-            command.env("ACPX_AUTH_CURSOR_LOGIN", "1");
-        }
         for (key, value) in codex_env(&args)? {
             command.env(key, value);
         }
@@ -6768,18 +6816,9 @@ pub fn sync_custom_agents(custom: &[CustomAgent]) -> Result<(), String> {
 /// installed CLI and miss the providers it signed in to.
 /// acpx starts Antigravity with Google's separate ACP runtime. Without it, `agy acp` serves
 /// ACP from the Antigravity CLI and uses that CLI's own Google sign-in and subscription.
-/// acpx starts Cursor with `cursor-agent acp`. The installed CLI is `agent acp`,
-/// and the ACPX profile that runs it is `cursor`.
 /// acpx starts Grok Build with `grok agent stdio`. The profile name is `grok-build`.
 fn builtin_launchers() -> Vec<CustomAgent> {
     let mut launchers = Vec::new();
-    if let Some(cursor) = crate::agent_cli::cursor_program() {
-        launchers.push(CustomAgent {
-            name: "cursor".into(),
-            label: "Cursor".into(),
-            argv: vec![cursor.display().to_string(), "acp".into()],
-        });
-    }
     if let Some(grok) = crate::agent_cli::grok_program() {
         launchers.push(CustomAgent {
             name: "grok-build".into(),
@@ -6854,13 +6893,6 @@ pub(crate) fn sync_config_file(
         );
         managed.push(Value::String(agent.name.clone()));
     }
-    if launchers.iter().any(|launcher| launcher.name == "cursor")
-        && agents
-            .get("cursor")
-            .is_some_and(cursor_entry_is_generic)
-    {
-        agents.remove("cursor");
-    }
     if launchers.iter().any(|launcher| launcher.name == "grok-build")
         && agents
             .get("grok-build")
@@ -6880,12 +6912,6 @@ pub(crate) fn sync_config_file(
             serde_json::json!({ "argv": launcher.argv }),
         );
         managed.push(Value::String(launcher.name.clone()));
-        if launcher.name == "cursor" && !agents.contains_key(TRUSTED_CURSOR) {
-            let mut argv = launcher.argv.clone();
-            argv.push("--trust".into());
-            agents.insert(TRUSTED_CURSOR.into(), serde_json::json!({ "argv": argv }));
-            managed.push(Value::String(TRUSTED_CURSOR.into()));
-        }
     }
     if previously.is_empty() && managed.is_empty() {
         return Ok(());
@@ -6905,36 +6931,8 @@ pub(crate) fn sync_config_file(
     crate::fs_edit::atomic_write(path, format!("{text}\n").as_bytes())
 }
 
-/// Bare `cursor-agent acp` is ACPX's old Cursor command. Bare `agent acp` is the
-/// current CLI name, and that name can resolve to a different program. A path
-/// the user wrote is left alone.
-fn cursor_entry_is_generic(entry: &Value) -> bool {
-    let Some(first) = entry
-        .get("argv")
-        .and_then(Value::as_array)
-        .and_then(|items| items.first())
-        .and_then(Value::as_str)
-        .or_else(|| entry.get("command").and_then(Value::as_str))
-    else {
-        return false;
-    };
-    let first = first.trim().trim_matches(['"', '\'']);
-    if first.contains('/') || first.contains('\\') {
-        return false;
-    }
-    let name = first
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(first)
-        .trim_end_matches(".exe")
-        .trim_end_matches(".cmd")
-        .trim_end_matches(".bat")
-        .to_ascii_lowercase();
-    name == "agent" || name == "cursor-agent"
-}
-
 /// Bare `grok agent stdio` is ACPX's built-in Grok Build command. A path the
-/// user wrote is left alone. Cursor's `grok-build` command is a different program.
+/// user wrote is left alone. The Cursor IDE's `grok-build` command is a different program.
 fn grok_entry_is_generic(entry: &Value) -> bool {
     let Some(first) = entry
         .get("argv")
@@ -7880,13 +7878,6 @@ mod tests {
             None
         ));
         assert!(!owns_session("grok-build", "agent acp", None));
-        assert!(owns_session("cursor", "agent acp", None));
-        assert!(owns_session("cursor", "cursor-agent acp", None));
-        assert!(!owns_session(
-            "cursor",
-            r#""C:\Users\me\.grok\bin\agent.exe" agent stdio"#,
-            None
-        ));
 
         let dir = std::env::temp_dir().join(format!(
             "ce-ade-sessions-{}",
@@ -8190,9 +8181,25 @@ mod tests {
     }
 
     #[test]
-    fn cursor_launcher_uses_the_acpx_cursor_profile() {
+    fn entries_written_for_a_removed_agent_are_cleaned_up() {
+        let dir = std::env::temp_dir().join(format!("ce-ade-acpx-retired-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        std::fs::write(
+            &path,
+            r#"{"agents":{"cursor":{"argv":["agent","acp"]},"ce-ade-cursor":{"argv":["agent","acp","--trust"]},"gemini":{"argv":["mine"]}},"_ceAdeManagedAgents":["cursor","ce-ade-cursor"]}"#,
+        )
+        .unwrap();
+        sync_config_file(&path, &[], &[]).unwrap();
+        let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(value["agents"], json!({"gemini":{"argv":["mine"]}}));
+    }
+
+    #[test]
+    fn grok_launcher_replaces_only_a_generic_entry() {
         let dir = std::env::temp_dir().join(format!(
-            "ce-ade-acpx-cursor-{}",
+            "ce-ade-acpx-grok-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -8200,54 +8207,6 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
-        let cursor = CustomAgent {
-            name: "cursor".into(),
-            label: "Cursor".into(),
-            argv: vec![
-                "C:/Users/me/AppData/Roaming/Cursor/cursor-agent.cmd".into(),
-                "acp".into(),
-            ],
-        };
-        std::fs::write(
-            &path,
-            r#"{"agents":{"cursor":{"argv":["cursor-agent","acp"]}}}"#,
-        )
-        .unwrap();
-        sync_config_file(&path, &[], std::slice::from_ref(&cursor)).unwrap();
-        let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(
-            value["agents"]["cursor"]["argv"][0],
-            "C:/Users/me/AppData/Roaming/Cursor/cursor-agent.cmd"
-        );
-        assert_eq!(value["agents"]["cursor"]["argv"][1], "acp");
-        assert_eq!(value["_ceAdeManagedAgents"][0], "cursor");
-        assert_eq!(value["agents"]["cursor"]["argv"], json!(cursor.argv));
-        assert_eq!(
-            value["agents"][super::TRUSTED_CURSOR]["argv"],
-            json!([cursor.argv[0], "acp", "--trust"])
-        );
-        let mut args = ["cursor", "sessions", "new", "--name", "cursor"].map(String::from);
-        super::use_cursor_launcher(&mut args, &value);
-        assert_eq!(args, ["ce-ade-cursor", "sessions", "new", "--name", "cursor"]);
-
-        std::fs::write(&path, r#"{"agents":{"cursor":{"argv":["agent","acp"]}}}"#).unwrap();
-        sync_config_file(&path, &[], std::slice::from_ref(&cursor)).unwrap();
-        let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(
-            value["agents"]["cursor"]["argv"][0],
-            "C:/Users/me/AppData/Roaming/Cursor/cursor-agent.cmd"
-        );
-
-        std::fs::write(
-            &path,
-            r#"{"agents":{"cursor":{"argv":["C:/custom/agent.exe","acp"]}}}"#,
-        )
-        .unwrap();
-        sync_config_file(&path, &[], std::slice::from_ref(&cursor)).unwrap();
-        let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(value["agents"]["cursor"]["argv"][0], "C:/custom/agent.exe");
-        assert!(value["agents"].get(super::TRUSTED_CURSOR).is_none());
-
         let grok = CustomAgent {
             name: "grok-build".into(),
             label: "Grok Build".into(),
@@ -8306,6 +8265,29 @@ mod tests {
         assert_eq!(title().as_deref(), Some("Updated"));
         write_session_title(&path, None).unwrap();
         assert_eq!(title(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_chat_is_empty_only_when_its_record_shows_no_messages() {
+        let dir = std::env::temp_dir().join(format!("ce-ade-empty-chat-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let head = r#""acpx_record_id":"abc","agent_command":"codex-acp","cwd":"C:/p""#;
+        for (record, empty) in [
+            (format!(r#"{{{head},"name":"main","messages":[]}}"#), true),
+            (format!("{{{head},\"name\":\"main\",\"messages\": [\n  ]}}"), true),
+            // acpx can write the name after the messages.
+            (format!(r#"{{{head},"messages":[],"name":"main"}}"#), true),
+            (format!(r#"{{{head},"name":"main","messages":[{{"User":{{}}}}]}}"#), false),
+            (format!(r#"{{{head},"messages":[{{"User":{{}}}}],"name":"main"}}"#), false),
+            // Unknown is not empty.
+            (format!(r#"{{{head},"name":"main"}}"#), false),
+        ] {
+            std::fs::write(dir.join("abc.json"), &record).unwrap();
+            assert_eq!(super::read_session_header(&dir.join("abc.json")).unwrap().empty, empty, "{record}");
+        }
+        std::fs::write(dir.join("abc.json"), format!(r#"{{{head},"name":"main","messages":[]}}"#)).unwrap();
+        assert!(local_sessions(&dir, "C:/p", "codex", None).unwrap()[0].empty);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -8479,16 +8461,16 @@ mod tests {
     }
 
     #[test]
-    fn cursor_models_cache_round_trips_and_skips_blank_entries() {
+    fn cli_models_cache_round_trips_and_skips_blank_entries() {
         let dir = std::env::temp_dir().join(format!(
-            "ce-ade-cursor-cache-{}",
+            "ce-ade-models-cache-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        let path = dir.join("nested").join("cursor-models.json");
-        assert!(super::read_cursor_models_cache(&path).is_none());
+        let path = dir.join("nested").join("pi-models.json");
+        assert!(super::read_cli_models_cache(&path).is_none());
 
         let models = vec![
             super::AdvertisedModel {
@@ -8507,8 +8489,8 @@ mod tests {
                 name: " ".into(),
             },
         ];
-        super::write_cursor_models_cache(&path, &models);
-        let read_back = super::read_cursor_models_cache(&path).unwrap();
+        super::write_cli_models_cache(&path, &models);
+        let read_back = super::read_cli_models_cache(&path).unwrap();
         assert_eq!(
             read_back,
             vec![
@@ -8525,11 +8507,11 @@ mod tests {
             ]
         );
 
-        super::write_cursor_models_cache(&path, &[]);
-        assert!(super::read_cursor_models_cache(&path).is_none());
+        super::write_cli_models_cache(&path, &[]);
+        assert!(super::read_cli_models_cache(&path).is_none());
 
         std::fs::write(&path, "not valid json").unwrap();
-        assert!(super::read_cursor_models_cache(&path).is_none());
+        assert!(super::read_cli_models_cache(&path).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

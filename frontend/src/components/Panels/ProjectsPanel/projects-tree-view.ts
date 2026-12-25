@@ -22,6 +22,7 @@ export type ProjectsTreeView = {
   focusAttentionOnly: boolean;
   focusIgnoredUntil: Record<string, number>;
   chatDetails: boolean;
+  alternatingRows: boolean;
   recentFirst: boolean;
   chatSort: ChatSort;
   runningFirst: boolean;
@@ -42,6 +43,7 @@ const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
   focusAttentionOnly: false,
   focusIgnoredUntil: {},
   chatDetails: false,
+  alternatingRows: true,
   recentFirst: false,
   chatSort: "recent",
   runningFirst: false,
@@ -70,6 +72,7 @@ export function readProjectsTreeView(saved = projectsTreeSnapshot()): ProjectsTr
     focusHeight: typeof saved.focusHeight === "number" && Number.isFinite(saved.focusHeight)
       ? Math.max(72, saved.focusHeight) : DEFAULT_PROJECTS_TREE_VIEW.focusHeight,
     chatDetails: saved.chatDetails === true,
+    alternatingRows: saved.alternatingRows !== false,
     recentFirst: saved.recentFirst === true,
     chatSort: saved.chatSort === "tab" || saved.chatSort === "creation" || saved.chatSort === "name" || saved.chatSort === "nameDesc"
       ? saved.chatSort : DEFAULT_PROJECTS_TREE_VIEW.chatSort,

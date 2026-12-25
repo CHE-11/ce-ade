@@ -58,7 +58,7 @@ pub(super) fn create(dir: &Path, project: &str, agent: &str, name: &str) -> Resu
     write(&dir.join(format!("{id}.json")), &record)?;
     Ok(AgentSession {
         record_id: id, name: name.into(), cwd: project.into(), closed: false,
-        last_used_at: Some(now.clone()), created_at: Some(now), title: None, request_summary: None,
+        last_used_at: Some(now.clone()), created_at: Some(now), title: None, request_summary: None, empty: true,
     })
 }
 

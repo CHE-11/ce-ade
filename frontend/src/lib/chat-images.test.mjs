@@ -1,0 +1,50 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import test from "node:test";
+
+registerHooks({ resolve: (specifier, context, next) => next(/^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context) });
+const { chatImageFile, chatImageSources, runImages } = await import("./chat-images.ts");
+
+const SHOT = "file:///C:/Users/Me%20(work)/paseo-attachments/ab12.png";
+
+test("a saved screenshot is read from the folder it is in", () => {
+  assert.deepEqual(chatImageFile(SHOT, null, true), { root: "C:/Users/Me (work)/paseo-attachments/", path: "ab12.png", name: "ab12.png" });
+  assert.deepEqual(chatImageFile("file:///C:/shot.png", null, true), { root: "C:/", path: "shot.png", name: "shot.png" });
+  assert.deepEqual(chatImageFile("file:///home/me/shot.png", null, false), { root: "/home/me/", path: "shot.png", name: "shot.png" });
+  assert.deepEqual(chatImageFile("file:///shot.png", null, false), { root: "/", path: "shot.png", name: "shot.png" });
+});
+
+test("a relative image belongs to the project", () => {
+  assert.deepEqual(chatImageFile("./docs/a%20b.png?raw=1", "C:\\repo", true), { root: "C:\\repo", path: "docs/a b.png", name: "a b.png" });
+  assert.equal(chatImageFile("docs/a.png", null, true), null);
+});
+
+test("an image address never reaches another computer", () => {
+  for (const src of ["file://server/share/a.png", "file:////server/share/a.png", "file:///%5C%5Cserver/share/a.png",
+    "file:///%5C%5C%3F%5CUNC%5Cserver%5Cshare%5Ca.png", "file:///%3F%3F/UNC/server/share/a.png", "file:///C://server/a.png",
+    "//server/a.png", "\\\\server\\share\\a.png", "%5C%5Cserver/a.png".replaceAll("%5C", "\\")]) {
+    assert.equal(chatImageFile(src, "C:\\repo", true), null, src);
+  }
+  assert.equal(chatImageFile("file:////server/share/a.png", null, false), null);
+});
+
+test("web addresses and other files are not local images", () => {
+  for (const src of [undefined, "", "https://example.com/a.png", "data:image/png;base64,AA", "file:///C:/notes.txt", "file:///C:/%zz.png", "file:///C:/a%00.png"]) {
+    assert.equal(chatImageFile(src, "C:\\repo", true), null, String(src));
+  }
+});
+
+test("a message lists its images and leaves other text alone", () => {
+  const escaped = SHOT.replaceAll(")", "\\)");
+  assert.deepEqual(chatImageSources(`\n\n![Image](${escaped})\n\nDone.\n\n![a \\] b](file:///C:/two.png)\n\n`), [SHOT, "file:///C:/two.png"]);
+  assert.deepEqual(chatImageSources("See `![Image](file:///C:/a.png)` and ![web](https://example.com/a.png)"), []);
+});
+
+test("a finished run lists each image its final reply does not show", () => {
+  const message = (text) => ({ kind: "message", turnId: "t", text });
+  const image = (name) => `\n\n![Image](file:///C:/${name}.png)\n\n`;
+  const items = [{ kind: "user", turnId: "t", text: image("mine") }, message(image("one")), { kind: "tool", turnId: "t" },
+    message(image("two") + image("one")), message(image("three")), message(image("three") + "Done.")];
+  assert.deepEqual(runImages(items, 1, 6, 5), ["file:///C:/one.png", "file:///C:/two.png"]);
+  assert.deepEqual(runImages(items, 1, 5, 0), ["file:///C:/one.png", "file:///C:/two.png", "file:///C:/three.png"]);
+});

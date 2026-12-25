@@ -97,6 +97,12 @@ function tabPath(tab: Tab, project: string) {
   return null;
 }
 
+function tabHoverTitle(tab: Tab, title: string, path: string | null, iconOnly: boolean) {
+  if (tab.kind === "terminal") return iconOnly ? `${title}\n${tab.cwd}` : tab.cwd;
+  if (tab.kind === "agent") return tab.session ? `${title} - ${tab.session}` : title;
+  return path ?? title;
+}
+
 /** Reserve the new chat split button and the fade tabs slide under. */
 const TAB_PIN_WIDTH = "4rem";
 const tabTool = "rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-40";
@@ -253,7 +259,7 @@ const EditorTabItem = memo(function EditorTabItem({
       }}
       aria-selected={active}
       data-tab-id={tab.id}
-      title={tab.kind === "terminal" ? (iconOnly ? `${title}\n${tab.cwd}` : tab.cwd) : (path ?? title)}
+      title={tabHoverTitle(tab, title, path, iconOnly)}
       onPointerDown={(event) => {
         const onButton = event.target instanceof Element && event.target.closest("button");
         if (event.button === 0 && !onButton) {
@@ -694,6 +700,23 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
               state.splitRight();
             })}
           />
+          {menuTab.kind === "agent" && menuTab.session ? (
+            <>
+              <ContextMenuSeparator id="editor-tab-menu-separator-agent" />
+              <ContextMenuItem
+                id="editor-tab-menu-copy-chat-id"
+                icon={<Copy />}
+                label="Copy chat ID"
+                onClick={run(() => {
+                  const sessionId = menuTab.session;
+                  void navigator.clipboard.writeText(sessionId).then(
+                    () => showToast({ tone: "success", title: "Copied chat ID", message: sessionId, duration: 2500 }),
+                    (error) => showToast({ tone: "error", title: "Could not copy chat ID", message: messageOf(error) }),
+                  );
+                })}
+              />
+            </>
+          ) : null}
           {menuPath !== null ? (
             <>
               <ContextMenuSeparator id="editor-tab-menu-separator-2" />

@@ -70,8 +70,9 @@ import { closeProjectTabs, confirmLeaveProject, diffDocumentPath, usePrompts } f
 import { linkedWorktreeNames, openInTerminal, repoStatuses, revealInExplorer } from "../../../lib/git-client";
 import { addProjectFolders, openSavedProject, openSavedProjectChat, openSavedProjectTab } from "../../../lib/open-project";
 import { fileName, filePath, joinPath, projectKey, projectOwner, sameProject } from "../../../lib/paths";
-import { composerDraftKey, sessionKey, useAgents } from "../../../lib/stores/agents";
-import { failedChatStart, hasNewChatDraft, withDraftChats, type ProjectChat } from "../../../lib/project-chat-drafts";
+import { sessionKey, useAgents } from "../../../lib/stores/agents";
+import { failedChatStart, isUnusedChat, withDraftChats, type ProjectChat } from "../../../lib/project-chat-drafts";
+import { discardAbandonedChats, isAbandoned, isDraft } from "../../../lib/unused-chats";
 import { activeTabOf, closeAgentEditorTabs, listedAgentTabs, listedTabs, tabTitle, useEditor, type Tab } from "../../../lib/stores/editor";
 import { useLayout } from "../../../lib/stores/layout";
 import { useTasks } from "../../../lib/stores/tasks";
@@ -171,6 +172,7 @@ const HIDDEN_CHATS = "projects-tree-hidden-chats";
 type HiddenChats = Record<string, string[]>;
 
 const chatRowBackground = "odd:bg-zinc-800/15 even:bg-zinc-800/40 odd:hover:bg-zinc-800/75 even:hover:bg-zinc-800/75";
+const plainChatRowBackground = "hover:bg-zinc-800/60";
 
 function ChatRunTime({ id, project, agent, name }: { id: string; project: string; agent: string; name: string }) {
   const key = sessionKey(agent, name);
@@ -196,11 +198,6 @@ function ChatRunTime({ id, project, agent, name }: { id: string; project: string
 
 function closingKey(projectPath: string, agent: string, name: string) {
   return `${projectKey(projectPath)}\0${agent}\0${name}`;
-}
-
-function isDraft(project: string, agent: string, name: string) {
-  const text = readState<unknown>(composerDraftKey(project, agent, name), "");
-  return hasNewChatDraft(text, useAgents.getState().projectSessions(project)?.[sessionKey(agent, name)]);
 }
 
 function chatName(session: AgentSession) {
@@ -805,6 +802,8 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
       });
       if (agents.some(agent => agent.sessions.length)) useAgents.getState().preloadPlans(project.path);
       setChats((current) => ({ ...current, [key]: { agents, saved: current[key]?.saved, loading: false, error: null } }));
+      // Deleting any updates `summaryStamp`, which loads this project again.
+      void discardAbandonedChats(project.path, agents);
       if (project.id === ALL_PROJECTS_ID) return;
       try {
         const saved = await loadSavedChats(project.path, agents, true);
@@ -1010,14 +1009,17 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
   const displayedChats = (project: Project, saved: ChatCache["saved"] = []) => {
     const local = withSavedChats(chats[projectKey(project.path)]?.agents ?? [], saved, true);
     const tabs = agentTabsByProject.get(project.id) ?? [];
-    const drafts = tabs.filter(tab => !closing.current.has(closingKey(project.path, tab.agent, tab.session)) &&
+    // Text typed before the tab was closed is still a draft.
+    const closed = local.flatMap(agent => agent.sessions.filter(row => isUnusedChat(row)).map(row => ({ agent: agent.name, session: row.name })));
+    const drafts = [...tabs, ...closed].filter(tab => !closing.current.has(closingKey(project.path, tab.agent, tab.session)) &&
       isDraft(project.path, tab.agent, tab.session));
     const agents = withDraftChats(local, drafts, project.path);
     const rank = (agent: string, session: AgentSession) => statusFor(project.path, agent, session.name)?.kind === "running" ? 0 : 1;
     const visible = agents.map((agent) => ({
       ...agent,
       sessions: agent.sessions.filter((session) =>
-        !session.transcript || !hiddenChats[project.id]?.includes(session.transcript.id),
+        session.transcript ? !hiddenChats[project.id]?.includes(session.transcript.id)
+          : !isAbandoned(project.path, agent.name, session, tabs),
       ),
     })).filter((agent) => agent.sessions.length || agent.error);
     return orderProjectChats(visible, view, rank, tabs);
@@ -2517,7 +2519,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                 const item = session.transcript;
                 if (item) return (
                   <div id={domId("project-saved-row", project.id + item.id)} key={item.id}
-                    className={cn("flex items-center gap-1", chatRowBackground)} style={projectsRowStyle(depth, view.chatDetails)}>
+                    className={cn("flex items-center gap-1", view.alternatingRows ? chatRowBackground : plainChatRowBackground)} style={projectsRowStyle(depth, view.chatDetails)}>
                     <SavedChatRow id={domId("project-saved", project.id + item.id)}
                       item={item} grouped={false} wrap={view.chatDetails}
                       style={{ minWidth: 0, alignSelf: "stretch" }}
@@ -2566,7 +2568,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                     }}
                     className={cn(
                       "group/chat flex w-full cursor-pointer items-center gap-1 text-left focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-400",
-                      chatRowBackground,
+                      view.alternatingRows ? chatRowBackground : plainChatRowBackground,
                       view.chatDetails && "py-1",
                       focused ? "font-bold text-zinc-100" : "text-zinc-400 hover:text-zinc-200",
                     )}

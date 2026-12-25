@@ -17,9 +17,11 @@ pub(crate) mod records;
 /// `scripts/paseo-gate.mjs` pass on the new one.
 const VERSION: &str = "0.22.4";
 const BRIDGE: &str = include_str!("paseo/bridge.mjs");
+/// Pi runs tools without asking. It is started through this file, which makes it ask.
+const PI_GATE: &str = include_str!("paseo/pi-gate.mjs");
 /// Providers whose approvals were checked against their real CLI. Everything else stays on acpx.
 /// The frontend keeps the same list in `PASEO_AGENTS`.
-const AGENTS: &[&str] = &["codex", "claude", "copilot", "opencode", "grok-build", "antigravity"];
+const AGENTS: &[&str] = &["codex", "claude", "copilot", "opencode", "grok-build", "antigravity", "pi"];
 /// How long the bridge may take to end a stopped turn before the chat moves on.
 const STOP_WAIT: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(50);
@@ -98,7 +100,7 @@ pub fn install(app: &AppHandle) -> Result<PaseoStatus, String> {
 // ---------- Bridge process ----------
 
 /// How to start the providers that Paseo cannot find by itself.
-fn launch_commands() -> Value {
+fn launch_commands(node: &Path, pi_gate: &Path) -> Value {
     let found: [(&str, Option<PathBuf>, &[&str]); 3] = [
         ("opencode", crate::agent_cli::opencode_program(), &[]),
         ("grok-build", crate::agent_cli::grok_program(), &["agent", "stdio"]),
@@ -108,7 +110,8 @@ fn launch_commands() -> Value {
         let argv: Vec<String> = std::iter::once(program?.display().to_string()).chain(args.iter().map(|arg| arg.to_string())).collect();
         Some((agent.to_owned(), json!(argv)))
     });
-    Value::Object(commands.collect())
+    let pi = crate::agent_cli::pi_program().map(|program| ("pi".to_owned(), json!([node, pi_gate, program])));
+    Value::Object(commands.chain(pi).collect())
 }
 
 enum Reply {
@@ -141,12 +144,15 @@ impl Host {
         }
         let folder = folder(app)?;
         let script = folder.join(if cfg!(debug_assertions) { "bridge-dev.mjs" } else { "bridge.mjs" });
-        fs::write(&script, BRIDGE).map_err(|e| format!("Could not prepare Paseo: {e}"))?;
+        let pi_gate = folder.join(if cfg!(debug_assertions) { "pi-gate-dev.mjs" } else { "pi-gate.mjs" });
+        for (path, text) in [(&script, BRIDGE), (&pi_gate, PI_GATE)] {
+            fs::write(path, text).map_err(|e| format!("Could not prepare Paseo: {e}"))?;
+        }
         let node = crate::editor::resolve_program("node").map_err(|_| "Install Node.js first. Paseo needs it.")?;
-        let mut command = Command::new(node);
+        let mut command = Command::new(&node);
         command.arg(&script).arg("--sdk").arg(&sdk)
             .arg("--home").arg(folder.join(if cfg!(debug_assertions) { "home-dev" } else { "home" }))
-            .arg("--providers").arg(launch_commands().to_string())
+            .arg("--providers").arg(launch_commands(&node, &pi_gate).to_string())
             .current_dir(&folder)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         // Paseo looks for the providers on PATH. ce-ade can find installs that PATH misses.
@@ -297,6 +303,18 @@ pub(super) fn release(record_id: &str, link: &Link) {
     if let Some(host) = running_host() {
         host.post(json!({"op": "delete", "chat": record_id, "agentId": link.agent_id}));
     }
+}
+
+/// Record IDs of the chats whose agent the daemon has open. Never starts the daemon.
+pub(super) fn live_chats() -> Result<Vec<String>, String> {
+    let Some(host) = running_host() else { return Ok(Vec::new()) };
+    let id = format!("live-{}", MEDIA_SEQ.fetch_add(1, Ordering::Relaxed));
+    let reply = host.call(&id, json!({"op": "live"}))?.recv_timeout(Duration::from_secs(3));
+    let Ok(Reply::Done(result)) = reply else {
+        host.calls.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        return Err("Paseo did not answer.".into());
+    };
+    serde_json::from_value(result?["chats"].take()).map_err(|e| e.to_string())
 }
 
 // ---------- One turn ----------
@@ -780,6 +798,29 @@ mod tests {
         }
         for mode in ["read-project-strict", "edit-project-ask"] {
             assert!(!allows(mode, &edit(&outside)), "{mode}");
+        }
+    }
+
+    // Requests as pi-gate.mjs and bridge.mjs passed them on from the real Pi.
+    #[test]
+    fn pi_requests_follow_the_access_mode() {
+        let root = env!("CARGO_MANIFEST_DIR");
+        let inside = |path: &str| Path::new(root).join(path).display().to_string();
+        let allows = |mode: &str, call: &Value| matches!(decide(None, &request(mode, &[]), call, ""), access::Access::Allow);
+        let edit = json!({"kind": "edit", "title": "Edit", "rawInput": {"path": inside("src/lib.rs"), "old_string": "a", "new_string": "b"}});
+        let search = json!({"kind": "search", "title": "grep x", "rawInput": {"pattern": "x", "path": inside("src/agents")}});
+        assert!(allows("edit-project-ask", &edit) && !allows("read-project-strict", &edit));
+        assert!(allows("read-project-strict", &search));
+        assert!(allows("read-project-strict", &json!({"kind": "execute", "title": "rg", "rawInput": {"command": "rg -n Paseo src/agents/paseo.rs", "cwd": root}})));
+        for call in [
+            json!({"kind": "execute", "title": "cargo test", "rawInput": {"command": "cargo test", "cwd": root}}),
+            json!({"kind": "search", "title": "grep x", "rawInput": {"pattern": "x", "path": inside("src"), "follow": true}}),
+            json!({"kind": "other", "title": "deploy", "rawInput": {"path": "src/lib.rs", "name": "deploy"}}),
+            json!({"kind": "other", "title": "unknown", "rawInput": {"name": "unknown"}}),
+        ] {
+            for mode in ["read-project-strict", "edit-project-ask", "policy"] {
+                assert!(!allows(mode, &call), "{mode}: {call}");
+            }
         }
     }
 

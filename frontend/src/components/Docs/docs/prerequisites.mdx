@@ -15,7 +15,7 @@ Install notes for the CLI itself are on [acpx.sh/install](https://acpx.sh/instal
 | --- | --- | --- |
 | `node`, `npm`, `npx` | Yes, for agents | Node.js 22.13 or newer. npm and npx ship with it. |
 | `acpx` | Recommended | The agent client. If it is missing, ce-ade falls back to `npx -y acpx@latest`. |
-| The agent CLI | For that agent | `codex`, `claude`, `gemini`, `copilot`, `agent` (cursor agent), `opencode`, `openclaw`, `agy`, or a custom command. |
+| The agent CLI | For that agent | `codex`, `claude`, `copilot`, `opencode`, `pi`, `agy`, `grok`, or a custom command. |
 | `git` | For Source Control | Status, diff, commit, pull, push, and clone. |
 | `gh` | Optional | Publishing and pull requests on GitHub. |
 
@@ -72,12 +72,9 @@ These are the commands ce-ade looks up for the built-in agents:
 | --- | --- |
 | Codex | `codex` |
 | Claude Code | `claude` |
-| Gemini CLI | `gemini` |
 | GitHub Copilot | `copilot` |
-| Cursor | `agent` |
 | OpenCode | `opencode` |
 | Pi | `pi` |
-| OpenClaw | `openclaw` |
 | Antigravity | `agy` |
 
 Codex, Claude, and Pi also use an adapter package. acpx downloads that with `npx` on first use, so the first turn with a new agent can take longer. The agent's own CLI still has to be installed. A custom agent is any program that speaks ACP over stdio. Its command is saved in `~/.acpx/config.json`. See [Agent setup](agent-setup.mdx).

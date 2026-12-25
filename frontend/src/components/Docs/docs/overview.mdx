@@ -7,7 +7,7 @@ order: 0
 
 ce-ade is a desktop editor for the folders you work in. Open a project and you get an editor, a file index, terminals, Source Control, and an agent panel in the same window.
 
-ce-ade does not talk to model providers itself. Every agent turn goes through [acpx](https://acpx.sh), the headless command-line client for the Agent Client Protocol (ACP). acpx starts the agent's own CLI in the project folder, keeps the conversation, and streams the reply back. Codex, Claude, Gemini, Copilot, Cursor, and any other ACP agent go through that same path. Each agent signs in through its own CLI and keeps its own keys. ce-ade never stores them.
+ce-ade does not talk to model providers itself. Every agent turn goes through [acpx](https://acpx.sh), the headless command-line client for the Agent Client Protocol (ACP). acpx starts the agent's own CLI in the project folder, keeps the conversation, and streams the reply back. Codex, Claude, Copilot, OpenCode, and any other ACP agent go through that same path. Each agent signs in through its own CLI and keeps its own keys. ce-ade never stores them.
 
 acpx is published by OpenClaw. The docs site is [acpx.sh](https://acpx.sh/). The source, issue tracker, and changelog are in the [acpx repository](https://github.com/openclaw/acpx).
 

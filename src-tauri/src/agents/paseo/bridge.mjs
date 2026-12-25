@@ -21,7 +21,9 @@ const IDLE_MS = 15 * 60_000;
 const OUTPUT_LIMIT = 64 * 1024;
 
 const clip = (text) => text.length > OUTPUT_LIMIT ? text.slice(0, OUTPUT_LIMIT) + "\n…" : text;
-const text = (value) => value == null ? "" : typeof value === "string" ? value : JSON.stringify(value, null, 2);
+// A tool result that holds only text is shown as that text.
+const plain = (value) => Array.isArray(value.content) && value.content.length && value.content.every((block) => block?.type === "text") ? value.content.map((block) => block.text).join("\n") : null;
+const text = (value) => value == null ? "" : typeof value === "string" ? value : plain(value) ?? JSON.stringify(value, null, 2);
 const defined = (object) => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined && value !== null));
 
 // ---------- What each access mode means to a provider ----------
@@ -63,6 +65,8 @@ export function providerConfig(commands = {}) {
   return Object.fromEntries(Object.entries(commands).map(([id, command]) => [id, id === "opencode"
     // With an environment of its own, OpenCode never joins a server the user already runs.
     ? { command, env: { OPENCODE_CONFIG_CONTENT: JSON.stringify(OPENCODE_CONFIG) } }
+    // Paseo has a Pi provider of its own. The command starts Pi through pi-gate.mjs.
+    : id === "pi" ? { command }
     : { extends: "acp", label: id, command }]));
 }
 
@@ -76,6 +80,8 @@ export function accessOptions(provider, access, askFirst) {
     return { modeId: "auto", providerOptions: { sandbox_mode: sandbox, approval_policy: "on-request" } };
   }
   if (provider === "opencode") return { modeId: "build", providerOptions: { auto_accept: false } };
+  // Pi has no modes. pi-gate.mjs asks about every tool in all of them.
+  if (provider === "pi") return { providerOptions: {} };
   if (ACP_MODES[provider]) return { modeId: ACP_MODES[provider], providerOptions: ACP_OPTIONS };
   if (provider !== "claude") throw Error(`${provider} does not run on Paseo yet.`);
   if (access === "full" && !askFirst) return { modeId: "default", providerOptions: {} };
@@ -276,11 +282,62 @@ function openCodeCall(request, cwd, running, call) {
   }
 }
 
+// The title pi-gate.mjs gives its requests.
+const PI_GATE = "ce-ade-tool-call\n\n";
+const PI_FILTERS = ["glob", "ignoreCase", "literal", "context", "limit"];
+
+/** The tool call pi-gate.mjs asks about. `null` for a question of another Pi extension. */
+export function piGateCall(request) {
+  const question = request.input?.questions?.[0]?.question;
+  if (request.provider !== "pi" || request.metadata?.extensionUiMethod !== "confirm" || !question?.startsWith(PI_GATE)) return null;
+  try {
+    const call = JSON.parse(question.slice(PI_GATE.length));
+    return call && typeof call === "object" ? call : {};
+  } catch { return {}; }
+}
+
+/** Pi writes every character a name cannot hold as `_`. Two servers that match leave the name as it is. */
+function piToolName(name, servers) {
+  const found = servers.map((server) => [server, `mcp__${server.replace(/[^A-Za-z0-9_]/g, "_")}__`]).filter(([, prefix]) => name.startsWith(prefix));
+  return found.length === 1 ? `${found[0][0]}.${name.slice(found[0][1].length)}` : name;
+}
+
+/** A key this does not know stays in, and Rust refuses what it does not know. */
+function piCall({ toolCallId, toolName, input, cwd }, request, servers) {
+  const name = typeof toolName === "string" ? toolName : "unknown";
+  const given = input && typeof input === "object" ? input : {};
+  const call = (kind, title, rawInput) => ({ toolCallId: toolCallId ?? request.id, kind, title: title.trim(), rawInput });
+  switch (name) {
+    case "bash": {
+      const { timeout: _, ...rest } = given;
+      return call("execute", String(given.command ?? "Run a command"), { ...rest, cwd });
+    }
+    case "read": return call("read", `Read ${given.path ?? ""}`, given);
+    case "write": return call("edit", `Write ${given.path ?? ""}`, given);
+    case "edit": {
+      const { edits, ...rest } = given;
+      if (!Array.isArray(edits)) return call("edit", `Edit ${given.path ?? ""}`, given);
+      const side = (key) => edits.map((edit) => edit?.[key] ?? "").join("\n…\n");
+      return call("edit", `Edit ${given.path ?? ""}`, { ...rest, old_string: side("oldText"), new_string: side("newText") });
+    }
+    case "grep": case "find": case "ls": {
+      const rest = Object.fromEntries(Object.entries(given).filter(([key]) => !PI_FILTERS.includes(key)));
+      return call("search", `${name} ${given.pattern ?? given.path ?? ""}`, rest);
+    }
+    default: {
+      const known = piToolName(name, servers);
+      return call("other", known, { ...given, name: known });
+    }
+  }
+}
+
 /**
  * The ACP tool call Rust checks. Its rules refuse whatever they cannot read, so an
  * unclear request must stay unclear here and never look like a smaller one.
  */
-export function permissionCall(request, cwd, running = new Map()) {
+export function permissionCall(request, cwd, running = new Map(), servers = []) {
+  const gated = piGateCall(request);
+  if (gated) return piCall(gated, request, servers);
   if (request.metadata?.rawRequest) return acpCall(request, cwd);
   const input = request.input && typeof request.input === "object" ? request.input : {};
   const call = (kind, title, rawInput) => ({ toolCallId: request.metadata?.itemId ?? request.metadata?.toolUseId ?? request.id, kind, title, rawInput });
@@ -391,7 +448,10 @@ export class Bridge {
   async agent(turn) {
     const { daemon, api, providers } = await this.connect();
     const access = accessOptions(turn.provider, turn.access, turn.askFirst);
-    const separate = turn.provider === "opencode" || turn.provider in ACP_MODES && turn.provider !== "copilot";
+    const checked = turn.provider === "pi" || turn.provider in ACP_MODES;
+    // Pi calls it `off`, and reads a level it does not know as `medium`.
+    const thinking = turn.provider === "pi" && turn.thinking === "none" ? "off" : turn.thinking;
+    const separate = ["opencode", "pi"].includes(turn.provider) || turn.provider in ACP_MODES && turn.provider !== "copilot";
     if (providers && separate && !providers[turn.provider]) throw Error(`ce-ade could not find ${turn.provider}. Install it, then restart ce-ade.`);
     if (turn.fast) Object.assign(access.providerOptions, await this.speed(daemon, turn, access));
     const settings = { cwd: turn.cwd, ...access, mcpServers: mcpServers(turn.mcpServers, turn.provider) };
@@ -399,24 +459,24 @@ export class Bridge {
     let chat = this.chats.get(turn.chat);
     clearTimeout(chat?.timer);
     if (chat && chat.signature === signature) {
-      if (turn.model && turn.provider in ACP_MODES && chat.model !== turn.model) await this.checkModel(api, turn);
+      if (turn.model && checked && chat.model !== turn.model) await this.checkModel(api, turn);
       if (turn.model && chat.model !== turn.model) await daemon.setAgentModel(chat.agentId, turn.model);
-      if (turn.thinking && chat.thinking !== turn.thinking) await daemon.setAgentThinkingOption(chat.agentId, turn.thinking);
-      Object.assign(chat, defined({ model: turn.model, thinking: turn.thinking }));
+      if (thinking && chat.thinking !== thinking) await daemon.setAgentThinkingOption(chat.agentId, thinking);
+      Object.assign(chat, defined({ model: turn.model, thinking }));
       return chat;
     }
-    if (turn.model && turn.provider in ACP_MODES) await this.checkModel(api, turn);
+    if (turn.model && checked) await this.checkModel(api, turn);
     // Access, tools and speed are fixed when an agent opens. Reopen the same conversation with the new ones.
     const previous = chat?.agentId ?? turn.agentId;
     const handle = chat?.handle ?? turn.handle;
     this.chats.delete(turn.chat);
     if (previous) await daemon.deleteAgent(previous).catch(() => {});
-    const config = { ...settings, ...defined({ model: turn.model, thinkingOptionId: turn.thinking }) };
+    const config = { ...settings, ...defined({ model: turn.model, thinkingOptionId: thinking }) };
     const labels = { "ce-ade-chat": turn.chat };
     const opened = handle
       ? await daemon.resumeAgent(handle, config)
       : await daemon.createAgent({ ...config, provider: turn.provider, title: "ce-ade", labels });
-    chat = { agentId: opened.id, handle: opened.persistence ?? handle, signature, model: turn.model, thinking: turn.thinking };
+    chat = { agentId: opened.id, handle: opened.persistence ?? handle, signature, model: turn.model, thinking };
     if (handle) await daemon.updateAgent(opened.id, { labels }).catch(() => {});
     chat.ref = api.agents.ref(opened.id);
     this.chats.set(turn.chat, chat);
@@ -454,11 +514,11 @@ export class Bridge {
         if (event.type === "permission_requested") {
           const { request } = event;
           state.requests.set(request.id, request);
-          if (request.kind === "question") emit({ type: "question", requestId: request.id, title: request.title, questions: request.input?.questions ?? [] });
+          if (request.kind === "question" && !piGateCall(request)) emit({ type: "question", requestId: request.id, title: request.title, questions: request.input?.questions ?? [] });
           else {
-            const call = permissionCall(request, turn.cwd, running);
+            const call = permissionCall(request, turn.cwd, running, (turn.mcpServers ?? []).map((server) => server.name));
             if (typeof call.rawInput.path === "string") files.set(call.toolCallId, call.rawInput.path);
-            emit({ type: "permission", requestId: request.id, call, prompt: request.description ?? "" });
+            emit({ type: "permission", requestId: request.id, call, prompt: piGateCall(request) ? "" : request.description ?? "" });
           }
         } else if (event.type === "permission_resolved") {
           state.requests.delete(event.requestId);
@@ -527,8 +587,9 @@ export class Bridge {
         if (!request) return { stale: true };
         state.requests.delete(message.requestId);
         const { daemon } = await this.connect();
-        const response = request.kind === "question" ? questionResponse(request, message.answers)
-          : message.allow ? { behavior: "allow" } : { behavior: "deny", message: message.message || "The user or the access mode refused this." };
+        const gated = piGateCall(request);
+        const response = request.kind === "question" && !gated ? questionResponse(request, message.answers)
+          : message.allow ? { behavior: "allow", ...(gated && { selectedActionId: "Yes" }) } : { behavior: "deny", message: message.message || "The user or the access mode refused this." };
         await daemon.respondToPermission(this.chats.get(state.chat).agentId, request.id, response);
         return {};
       }
@@ -542,6 +603,8 @@ export class Bridge {
         if (message.agentId) await (await this.connect()).daemon.deleteAgent(message.agentId).catch(() => {});
         return {};
       }
+      // Agents stay open for a while after a turn. A turn that is starting has none yet.
+      case "live": return { chats: [...new Set([...this.chats.keys(), ...[...this.turns.values()].map((turn) => turn.chat)])] };
       case "status": {
         const { api } = await this.connect();
         const { entries = [] } = await api.providers.waitForReady({ providers: ["codex", "claude"] }).catch((error) => ({ entries: [], error }));

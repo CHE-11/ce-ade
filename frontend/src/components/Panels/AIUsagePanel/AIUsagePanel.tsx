@@ -1,6 +1,6 @@
 import { Gauge, RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { BUILTIN_AGENTS, builtinAgentLabel, settingsProviders, selectableAgents } from "../../../lib/agent-models";
+import { BUILTIN_AGENTS, builtinAgentLabel, runtimeAgents, selectableAgents } from "../../../lib/agent-models";
 import { cn } from "../../../lib/cn";
 import { providerUsage } from "../../../lib/git-client";
 import { createUsageStore, supported } from "../../../lib/provider-usage";
@@ -11,6 +11,8 @@ import { LocalUsageView, useLocalTurns } from "./LocalUsageView";
 import { ProviderUsageRow } from "./ProviderUsageRow";
 
 const store = createUsageStore(providerUsage);
+// These run other providers' models and have no account limits of their own.
+const unlisted = new Set(["opencode", "pi"]);
 
 export function AIUsagePanel({ visible, instance, settings }: { visible: boolean; instance: string; settings: () => void }) {
   const id = "ai-usage-" + instance;
@@ -20,8 +22,8 @@ export function AIUsagePanel({ visible, instance, settings }: { visible: boolean
   const names = useMemo(() => {
     if (!ready) return [];
     const known = builtin?.length ? builtin : BUILTIN_AGENTS;
-    return selectableAgents(settingsProviders([...known, ...customAgents.map(a => a.name.trim().toLowerCase()).filter(Boolean)], chatRuntime),
-      enabledAgents, agentOrder);
+    return selectableAgents(runtimeAgents([...known, ...customAgents.map(a => a.name.trim().toLowerCase()).filter(Boolean)], chatRuntime),
+      enabledAgents, agentOrder).filter(name => !unlisted.has(name));
   }, [ready, builtin, customAgents, chatRuntime, enabledAgents, agentOrder]);
   // A new display order should not invalidate the same accounts or restart their probes.
   const membership = JSON.stringify([...names].sort());
@@ -68,7 +70,7 @@ export function AIUsagePanel({ visible, instance, settings }: { visible: boolean
       {!ready ? <p id={id + "-loading"} className="p-3">Loading providers…</p> : names.length ? <>
         {names.some(name => supported.has(name) && name !== "codex") &&
           <label id={id + "-local-toggle"} className="flex cursor-pointer items-center gap-2 border-b border-zinc-800 px-3 py-2 text-zinc-300"
-            title="Check recent provider session files and Antigravity CLI usage on this device. Only counts and report times are returned for local history.">
+            title="Check recent provider session files on this device when account limits are unavailable. Only counts and report times are returned for local history.">
             <input id={id + "-include-local"} type="checkbox" checked={localSessions}
               onChange={event => store.setLocalSessions(event.target.checked)} />
             Include local sessions

@@ -38,7 +38,80 @@ fn claude_status_line_is_optional_and_account_scoped() {
 }
 
 #[test]
-fn copilot_limits_and_openclaw_sources() {
+fn claude_account_limits() {
+    let mut s = empty();
+    claude_usage(
+        &mut s,
+        &json!({"rate_limits_available":true,"rate_limits":{
+            "five_hour":{"utilization":53,"resets_at":"2026-12-25T10:10:00+00:00"},
+            "seven_day":{"utilization":0,"resets_at":null},"seven_day_opus":null,
+            "seven_day_sonnet":{"utilization":4},
+            "model_scoped":[{"display_name":"Sonnet","utilization":4},{"display_name":"Fable","utilization":9}],
+            "extra_usage":{"is_enabled":false,"utilization":3}}}),
+    );
+    let labels: Vec<_> = s.windows.iter().map(|w| w.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "5-hour limit",
+            "Weekly limit",
+            "Weekly limit · Sonnet",
+            "Weekly limit · Fable"
+        ]
+    );
+    assert_eq!(s.windows[0].used_percent, Some(53.));
+    assert_eq!(
+        s.windows[0].reset_date.as_deref(),
+        Some("2026-12-25T10:10:00+00:00")
+    );
+    let mut s = empty();
+    claude_usage(&mut s, &json!({"rate_limits_available":false}));
+    assert!(s.windows.is_empty() && s.status == Status::Ok);
+    claude_usage(
+        &mut s,
+        &json!({"rate_limits_available":true,"rate_limits":null}),
+    );
+    assert_eq!(s.status, Status::Failed);
+}
+
+#[test]
+fn antigravity_reports_used_share_per_group() {
+    let mut s = empty();
+    let mut report = json!({"status":"SUCCESS","command":{"data":{"groups":[
+        {"name":"Gemini Models","buckets":[
+            {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.75,"reset_time":"2026-12-26T21:51:23Z"},
+            {"id":"gemini-5h","window":"5h"}]},
+        {"name":"Claude and GPT models","buckets":[{"id":"3p-5h","window":"5h","remaining_fraction":1}]}]}}});
+    antigravity(&mut s, &report);
+    assert_eq!(s.windows.len(), 2);
+    assert_eq!(s.windows[0].label, "Gemini Models · Weekly limit");
+    assert_eq!(s.windows[0].used_percent, Some(25.));
+    assert_eq!(s.windows[1].used_percent, Some(0.));
+    report["status"] = json!("ERROR");
+    let mut s = empty();
+    antigravity(&mut s, &report);
+    assert!(s.windows.is_empty());
+}
+
+#[test]
+fn grok_plan_and_pay_as_you_go() {
+    let mut s = empty();
+    let mut report = json!({"status":"ok","plan":"Ultra","period":"monthly","usedPercent":46.5,
+        "resetsAt":"2026-12-27T04:59:12Z","payAsYouGo":{"mode":"limited","usedCents":10008,"limitCents":10000}});
+    grok(&mut s, &report);
+    assert_eq!(s.plan.as_deref(), Some("Ultra"));
+    assert_eq!(s.windows[0].label, "Monthly limit");
+    assert_eq!(s.windows[0].used_percent, Some(46.5));
+    assert_eq!(s.windows[1].used, Some(100.08));
+    assert_eq!(s.windows[1].limit, Some(100.));
+    report["payAsYouGo"] = Value::Null;
+    let mut s = empty();
+    grok(&mut s, &report);
+    assert_eq!(s.windows.len(), 1);
+}
+
+#[test]
+fn copilot_limits_and_unknown_providers() {
     let mut s = empty();
     copilot(
         &mut s,
@@ -46,11 +119,5 @@ fn copilot_limits_and_openclaw_sources() {
     );
     assert!(s.windows.iter().any(|w| w.unlimited));
     assert!(s.windows.iter().any(|w| w.used_percent == Some(25.)));
-    openclaw(
-        &mut s,
-        &json!({"usage":{"providers":[{"provider":"A","windows":[{"label":"Day","usedPercent":2}]},{"provider":"B","windows":[{"label":"Week","usedPercent":35}]}]}}),
-    );
-    assert_eq!(s.windows.len(), 4);
-    assert_eq!(s.windows[3].label, "B · Week");
     assert_eq!(probe("custom").status, Status::Unsupported);
 }

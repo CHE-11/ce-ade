@@ -1,16 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate as flush } from "node:timers/promises";
-import { settingsProviders, selectableAgents } from "./agent-models.ts";
+import { runtimeAgents, selectableAgents } from "./agent-models.ts";
 import { countdown, createUsageStore, meter } from "./provider-usage.ts";
 
 test("only enabled Settings providers are listed in saved order, including custom providers", () => {
-  const known = ["codex","openclaw","cursor","gemini","grok-build","local","cursor"];
-  const selected = (enabled, runtime = "acpx") => selectableAgents(settingsProviders(known, runtime), enabled, ["local","cursor"]);
-  assert.deepEqual(selected(["cursor","local","openclaw"]), ["local","cursor"]);
+  const known = ["codex","pi","grok-build","local","pi"];
+  const selected = (enabled, runtime = "acpx") => selectableAgents(runtimeAgents(known, runtime), enabled, ["local","pi"]);
+  assert.deepEqual(selected(["pi","local","removed"]), ["local","pi"]);
   assert.deepEqual(selected([]), []);
-  assert.deepEqual(selected(null), ["local","cursor","codex","gemini","grok-build"]);
-  assert.deepEqual(selected(["cursor","grok-build","local"], "paseo"), ["grok-build"]);
+  assert.deepEqual(selected(null), ["local","pi","codex","grok-build"]);
+  assert.deepEqual(selected(["pi","grok-build","local"], "paseo"), ["pi","grok-build"]);
 });
 
 test("quota meters preserve zero, unknown and unlimited with reset boundaries", () => {
@@ -18,6 +18,7 @@ test("quota meters preserve zero, unknown and unlimited with reset boundaries", 
   assert.equal(meter({usedPercent:null}, true).text, "Unavailable");
   assert.equal(meter({usedPercent:100}, true).text, "0%");
   assert.equal(meter({usedPercent:25,used:25,limit:100}, true).text, "75 / 100 · 75%");
+  assert.match(meter({usedPercent:50,used:50.08,limit:100,unit:"USD"}, false).text, /\$50\.08 \/ \$?100\.00.* · 50%/);
   assert.equal(meter({unlimited:true}, false).text, "Unlimited");
   assert.equal(countdown(-1), "Reset due");
   assert.equal(countdown(90000000), "1d 1h");
@@ -61,18 +62,18 @@ test("only watched report clients refresh and disabled names cannot request data
     calls.push(name);
     return {status:"unavailable",windows:[]};
   });
-  const stop = store.watch(["gemini","grok-build"]);
+  const stop = store.watch(["claude","grok-build"]);
   t.after(() => { stop(); delete globalThis.window; });
-  store.refresh("cursor");
+  store.refresh("copilot");
   await flush();
-  assert.deepEqual(calls,["gemini","grok-build"]);
+  assert.deepEqual(calls,["claude","grok-build"]);
   stop();
-  const next = store.watch(["cursor"]);
+  const next = store.watch(["copilot"]);
   try {
-    window.dispatchEvent(new CustomEvent("ce-ade:usage-changed",{detail:"gemini"}));
+    window.dispatchEvent(new CustomEvent("ce-ade:usage-changed",{detail:"claude"}));
     await flush();
-    assert.deepEqual(calls,["gemini","grok-build","cursor"]);
-    assert.equal(store.snapshot().has("gemini"),false);
+    assert.deepEqual(calls,["claude","grok-build","copilot"]);
+    assert.equal(store.snapshot().has("claude"),false);
   } finally { next(); }
 });
 
@@ -80,7 +81,7 @@ test("local session access is opt in and late results are discarded after disabl
   globalThis.window = new EventTarget();
   const probes = [];
   const store = createUsageStore((name, local) => new Promise(resolve => probes.push({ name, local, resolve })));
-  const stop = store.watch(["gemini"]);
+  const stop = store.watch(["claude"]);
   t.after(() => { stop(); delete globalThis.window; });
   store.setLocalSessions(true);
   store.setLocalSessions(false);
@@ -89,7 +90,7 @@ test("local session access is opt in and late results are discarded after disabl
   probes[1].resolve({ status: "ok", windows: [], recentTokens: 123 });
   probes[0].resolve({ status: "unavailable", windows: [] });
   await flush();
-  assert.equal(store.snapshot().get("gemini").data.recentTokens, undefined);
+  assert.equal(store.snapshot().get("claude").data.recentTokens, undefined);
 });
 
 test("visible intervals refresh once and stop after the last viewer leaves", async t => {

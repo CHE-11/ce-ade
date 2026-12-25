@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { hasNewChatDraft, withDraftChats } from "./project-chat-drafts.ts";
+import { hasNewChatDraft, isUnusedChat, withDraftChats } from "./project-chat-drafts.ts";
 
 const tab = { agent: "codex", session: "chat-1" };
 const empty = { items: [], running: null, queue: [] };
@@ -38,4 +38,17 @@ test("same-name drafts stay with their agent and disappear when their tab closes
   assert.deepEqual(groups[0], other);
   assert.equal(groups[1].sessions.length, 1);
   assert.deepEqual(withDraftChats([other], [], "project"), [other]);
+});
+
+test("only a saved chat with nothing sent and no name is unused", () => {
+  const row = { name: tab.session, recordId: "local", title: null, requestSummary: null, empty: true };
+  assert.equal(isUnusedChat(row), true);
+  assert.equal(isUnusedChat(row, empty), true);
+  for (const change of [{ empty: false }, { empty: undefined }, { title: "Named" }, { requestSummary: "Sent" }, { transcript: {} }]) {
+    assert.equal(isUnusedChat({ ...row, ...change }), false);
+  }
+  // A first message can be on its way before the list is read again.
+  for (const change of [{ items: [{}] }, { queue: [{}] }, { running: {} }]) {
+    assert.equal(isUnusedChat(row, { ...empty, ...change }), false);
+  }
 });

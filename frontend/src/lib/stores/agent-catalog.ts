@@ -35,7 +35,7 @@ function mergeAdvertised(current: SessionModelCatalog[] | null, found: SessionMo
   return [
     found,
     ...(current ?? []).filter((row) =>
-      found.agent === "cursor" ? row.agent !== found.agent : !(row.agent === found.agent && row.session === found.session),
+      !(row.agent === found.agent && row.session === found.session),
     ),
   ];
 }
@@ -228,7 +228,7 @@ export const useAgentCatalog = create<AgentCatalogState>((set, get) => ({
     void Promise.all([sessions, statuses]).then(([rows, found]) => {
       const installed = new Set(found.map((status) => status.agent));
       const missing = listed.filter(
-        (agent) => !probedThisRun.has(agent) && (agent === "codex" || (rows != null && installed.has(agent) && (agent === "cursor" || !rows.some((row) => row.agent === agent)))),
+        (agent) => !probedThisRun.has(agent) && (agent === "codex" || (rows != null && installed.has(agent) && !rows.some((row) => row.agent === agent))),
       );
       get().probeMany(missing.filter((agent) => agent !== "codex"), false);
       if (missing.includes("codex")) get().probeProvider("codex", true);

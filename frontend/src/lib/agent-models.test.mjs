@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { tokenPrice, composerModels, providerModels, sortModels, gatewayMetadata, orderAgents, PASEO_AGENTS, reorderShown, runtimeAgents } from "./agent-models.ts";
+import { tokenPrice, composerModels, providerModels, sortModels, gatewayMetadata, orderAgents, PASEO_AGENTS, reorderShown, runtimeAgents, BUILTIN_AGENTS } from "./agent-models.ts";
 
 const model = id => ({ id, name: id });
 
@@ -138,7 +138,7 @@ test("reference providers enrich all nine aliases without exposing extra choices
   const models = ["opencode/nemotron-3.5-super-vl-free", "opencode/mimo-v2.6-flash-free",
     "opencode/deepseek-v4.1-flash-free", "grok-4.6", "grok-4.7", "composer-2.5",
     "kimi-k2.7-code", "glm-5p3", "deepseek-v41-flash-1017"].map(model);
-  const agent = providerModels("cursor", "", [], [{agent: "cursor", models}], catalog);
+  const agent = providerModels("antigravity", "", [], [{agent: "antigravity", models}], catalog);
   for (const rows of [agent.rows, models.map(row => gatewayMetadata(row, catalog))]) {
     assert.deepEqual(rows.map(row => row.id), models.map(row => row.id));
     assert.deepEqual(rows.map(row => row.outputPerMillion), [0, 0, 0, 6, 7, 8, 9, 10, 4]);
@@ -154,7 +154,7 @@ test("reference providers enrich all nine aliases without exposing extra choices
   assert.equal(tokenPrice(100), "$100");
 });
 
-test("OpenCode free and named models, Cursor version aliases, Muse and Gemini Preview", () => {
+test("OpenCode free and named models, Composer version aliases, Muse and Gemini Preview", () => {
   const quote = (id, price = 2) => ({ id, name: id, inputPerMillion: price, outputPerMillion: price,
     releaseDate: "2026-09-01", lastUpdated: "2026-10-01" });
   const catalog = {
@@ -166,7 +166,7 @@ test("OpenCode free and named models, Cursor version aliases, Muse and Gemini Pr
   };
   const models = ["opencode/muse-ember-1.1-free", "opencode/flint-v1.1-free", "opencode/hy4-flash-free",
     "opencode/big-pickle", "composer-2.5", "muse-wonder-1.0", "gemini-3.1-pro", "muse-ember-1.1"].map(model);
-  const agent = providerModels("cursor", "", [], [{agent: "cursor", models}], catalog);
+  const agent = providerModels("antigravity", "", [], [{agent: "antigravity", models}], catalog);
   for (const rows of [agent.rows, models.map(row => gatewayMetadata(row, catalog))]) {
     assert.deepEqual(rows.map(row => row.id), models.map(row => row.id));
     assert.deepEqual(rows.map(row => row.outputPerMillion), [0, 0, 0, 0, 2, 2, 2, 2]);
@@ -179,14 +179,25 @@ test("OpenCode free and named models, Cursor version aliases, Muse and Gemini Pr
 });
 
 test("each runtime offers only the providers it can run", () => {
-  const known = ["codex", "gemini", "claude", "my-agent", "grok-build"];
+  const known = ["codex", "claude", "my-agent", "grok-build"];
   assert.deepEqual(runtimeAgents(known, "acpx"), known);
   assert.deepEqual(runtimeAgents(known, "paseo"), ["codex", "claude", "grok-build"]);
 });
 
+test("Gemini CLI, Cursor and OpenClaw are not built in", () => {
+  for (const name of ["gemini", "cursor", "openclaw"]) assert.equal(BUILTIN_AGENTS.includes(name), false);
+});
+
+test("the built-in list matches the one Rust uses", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const rust = await readFile(new URL("../../../src-tauri/src/agents.rs", import.meta.url), "utf8");
+  const [, list] = rust.match(/pub const BUILTIN_AGENTS: &\[&str\] = &\[([^\]]+)\]/);
+  assert.deepEqual([...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]), BUILTIN_AGENTS);
+});
+
 test("reordering the shown providers leaves the hidden ones in place", () => {
-  const all = orderAgents(["codex", "gemini", "claude", "cursor"], []);
-  assert.deepEqual(reorderShown(all, ["claude", "codex"]), ["claude", "gemini", "codex", "cursor"]);
+  const all = orderAgents(["codex", "copilot", "claude", "pi"], []);
+  assert.deepEqual(reorderShown(all, ["claude", "codex"]), ["claude", "copilot", "codex", "pi"]);
 });
 
 test("the Paseo list matches the one Rust uses", async () => {

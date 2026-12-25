@@ -347,7 +347,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     group: "ai",
     label: "AI Agent",
     description: "Providers, models, thinking levels, and security for coding agents.",
-    keywords: "acpx ai assistant provider model thinking price composer codex claude gemini copilot cursor opencode custom agent cli auth studio security",
+    keywords: "acpx ai assistant provider model thinking price composer codex claude copilot opencode pi antigravity grok custom agent cli auth studio security",
     sections: [
       {
         id: "agent-settings-providers",

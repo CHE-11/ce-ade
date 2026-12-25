@@ -200,6 +200,7 @@ fn listed(
         created_at: header.created_at,
         title: session_title(&path, header.title, request_summary.is_some()),
         request_summary,
+        empty: header.empty,
     })
 }
 

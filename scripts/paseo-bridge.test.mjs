@@ -1,8 +1,10 @@
 // The parts of the Paseo bridge that decide what Rust and the user get to see.
 import assert from "node:assert/strict";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { accessOptions, Bridge, cleanEnv, diffSides, mcpServers, patchPaths, permissionCall, providerConfig, questionResponse, updates } from "../src-tauri/src/agents/paseo/bridge.mjs";
+import gate, { cmdScript, GATE_TITLE, piArgs, piPath } from "../src-tauri/src/agents/paseo/pi-gate.mjs";
 
 test("only edit and full access open the Codex workspace for writing", () => {
   const sandbox = (access, ask) => accessOptions("codex", access, ask).providerOptions;
@@ -145,6 +147,19 @@ test("changed access reopens the same conversation, and nothing else does", asyn
   assert.deepEqual(third, { stopReason: "end_turn", agentId: "agent-2", handle: { provider: "codex", sessionId: "s" } });
 });
 
+test("a chat is live from its first turn until its agent closes", async () => {
+  const { bridge, turn, until } = fake(20);
+  const live = async () => (await bridge.run({ op: "live" })).chats;
+  assert.deepEqual(await live(), []);
+  const t = await turn("one");
+  assert.deepEqual(await live(), ["c"]);
+  t.event({ type: "turn_completed" });
+  await t.result;
+  assert.deepEqual(await live(), ["c"]);
+  await until(() => !bridge.chats.size);
+  assert.deepEqual(await live(), []);
+});
+
 test("an answer reaches only the turn that asked, once", async () => {
   const { bridge, log, sent, turn } = fake();
   const a = await turn("a", {}, "chat-a"), b = await turn("b", {}, "chat-b");
@@ -257,4 +272,95 @@ test("OpenCode's path counts only when its tool call repeats it", () => {
   assert.equal(permissionCall({ provider: "opencode", id: "p", name: "mcp-ce-ade-questions_ask_question", mcp: { server: "mcp-ce-ade-questions", tool: "ask_question" } }, repo).rawInput.name, "ce-ade-questions.ask_question");
   // A server from the user's own OpenCode settings cannot pass as ce-ade's.
   assert.equal(ask("mcp-ce-ade-questions_ask_question", "*").rawInput.name, "mcp-ce-ade-questions_ask_question");
+});
+
+// ---------- Pi ----------
+
+const piRequest = (call, extra = {}) => ({
+  provider: "pi", kind: "question", name: "Pi confirm", id: "p", metadata: { extensionUiMethod: "confirm" },
+  input: { questions: [{ question: `${GATE_TITLE}\n\n${typeof call === "string" ? call : JSON.stringify({ toolCallId: "c", cwd: "/repo", ...call })}`, header: "Response", options: [{ label: "Yes" }, { label: "No" }] }] },
+  ...extra,
+});
+const pi = (toolName, input, servers) => permissionCall(piRequest({ toolName, input }), "/repo", new Map(), servers);
+
+test("Pi's tool calls reach Rust under the names its rules know", () => {
+  assert.deepEqual(pi("bash", { command: "ls", timeout: 5 }), { toolCallId: "c", kind: "execute", title: "ls", rawInput: { command: "ls", cwd: "/repo" } });
+  assert.deepEqual(pi("write", { path: "/repo/a", content: "x" }).rawInput, { path: "/repo/a", content: "x" });
+  const edit = pi("edit", { path: "/repo/a", edits: [{ oldText: "1", newText: "2" }, { oldText: "3", newText: "4" }] });
+  assert.deepEqual([edit.kind, edit.rawInput], ["edit", { path: "/repo/a", old_string: "1\n…\n3", new_string: "2\n…\n4" }]);
+  assert.deepEqual(pi("grep", { pattern: "x", path: "/repo", glob: "*.ts", limit: 5 }).rawInput, { pattern: "x", path: "/repo" });
+});
+
+test("what the bridge does not know about a Pi call stays visible", () => {
+  assert.equal(pi("grep", { pattern: "x", path: "/repo", follow: true }).rawInput.follow, true);
+  assert.equal(pi("bash", { command: "ls", env: "x" }).rawInput.env, "x");
+  assert.deepEqual(pi("deploy", { path: "a", name: "read" }), { toolCallId: "c", kind: "other", title: "deploy", rawInput: { path: "a", name: "deploy" } });
+  assert.deepEqual(permissionCall(piRequest("not json"), "/repo"), { toolCallId: "p", kind: "other", title: "unknown", rawInput: { name: "unknown" } });
+});
+
+test("a Pi MCP tool gets its server's name back only when one server fits", () => {
+  const name = (tool, servers) => pi(tool, {}, servers).rawInput.name;
+  assert.equal(name("mcp__ce_ade_questions__ask_question", ["mail", "ce-ade-questions"]), "ce-ade-questions.ask_question");
+  assert.equal(name("mcp__ce_ade_questions__ask_question", ["ce.ade.questions", "ce-ade-questions"]), "mcp__ce_ade_questions__ask_question");
+  assert.equal(name("mcp__other__ask_question", ["ce-ade-questions"]), "mcp__other__ask_question");
+});
+
+test("Pi asks for every tool and a refusal blocks it", async () => {
+  let handler;
+  gate({ on: (event, given) => { assert.equal(event, "tool_call"); handler = given; } });
+  const call = async (toolName, input, answer) => {
+    const asked = [];
+    const result = await handler({ toolCallId: "c", toolName, input }, { cwd: resolve("/repo"), ui: { confirm: async (title, text) => { asked.push([title, JSON.parse(text)]); return answer; } } });
+    return { asked, result, input };
+  };
+  for (const tool of ["bash", "write", "read", "mcp__mail__send", "anything"]) {
+    assert.equal((await call(tool, { path: "a" }, true)).result, undefined);
+    for (const answer of [false, undefined]) assert.equal((await call(tool, { path: "a" }, answer)).result.block, true);
+  }
+  // The path that was checked is the path Pi opens.
+  const env = await call("write", { path: "@.env", content: "x" }, true);
+  assert.equal(env.asked[0][0], GATE_TITLE);
+  assert.equal(env.asked[0][1].input.path, resolve("/repo/.env"));
+  assert.equal(env.input.path, resolve("/repo/.env"));
+  assert.equal((await call("ls", {}, true)).input.path, resolve("/repo"));
+  assert.equal((await call("write", {}, true)).input.path, undefined);
+  assert.equal((await call("tool_search", {}, false)).asked.length, 0);
+});
+
+test("Pi's own ways to write a path are read as Pi reads them", () => {
+  assert.equal(piPath("~/x", "/repo"), join(homedir(), "x"));
+  assert.equal(piPath("../x", resolve("/repo/a")), resolve("/repo/x"));
+  if (process.platform !== "win32") return;
+  for (const path of ["/c/dir/x", "/mnt/c/dir/x", "/cygdrive/c/dir/x", "@C:/dir/x", "file:///C:/dir/x"]) assert.equal(piPath(path, "D:\\repo"), "C:\\dir\\x", path);
+  assert.equal(piPath("/c", "D:\\repo"), "C:\\");
+});
+
+test("Pi never trusts the project and always loads the gate", () => {
+  const args = piArgs(["--mode", "rpc", "--approve", "-a"], "/gate.mjs");
+  assert.ok(!args.includes("--approve") && !args.includes("-a") && args.includes("--no-approve"));
+  assert.equal(args[args.indexOf("-e") + 1], "/gate.mjs");
+  assert.equal(args[args.indexOf("--exclude-tools") + 1], "codemode");
+});
+
+test("the script behind a Windows launcher is found, or Pi does not start", () => {
+  const file = resolve("/bin/pi.cmd");
+  assert.equal(cmdScript(file, '"%node%" "%~dp0pi-launcher.js" %*'), resolve("/bin/pi-launcher.js"));
+  assert.equal(cmdScript(file, '"%_prog%"  "%dp0%/node_modules/pi/dist/cli.js" %*'), resolve("/bin/node_modules/pi/dist/cli.js"));
+  assert.throws(() => cmdScript(file, "@echo off"), /could not read/);
+});
+
+test("Pi runs on Paseo's own provider, and its approvals are not shown as questions", async () => {
+  assert.deepEqual(providerConfig({ pi: ["node", "gate", "pi"] }), { pi: { command: ["node", "gate", "pi"] } });
+  for (const access of ["read", "policy", "edit", "full"]) assert.deepEqual(accessOptions("pi", access), { providerOptions: {} });
+  const answers = [];
+  const bridge = new Bridge(async () => ({ daemon: { respondToPermission: async (...given) => answers.push(given) } }), () => {});
+  bridge.chats.set("chat", { agentId: "agent" });
+  const own = piRequest({}, { input: { questions: [{ question: "Deploy?", options: [{ label: "Yes" }] }] } });
+  bridge.turns.set("t", { chat: "chat", requests: new Map([["yes", piRequest({ toolName: "bash" })], ["no", piRequest({ toolName: "bash" })], ["own", own]]) });
+  await bridge.run({ op: "answer", turn: "t", requestId: "yes", allow: true });
+  await bridge.run({ op: "answer", turn: "t", requestId: "no", allow: false });
+  await bridge.run({ op: "answer", turn: "t", requestId: "own", answers: ["Yes"] });
+  assert.deepEqual(answers[0][2], { behavior: "allow", selectedActionId: "Yes" });
+  assert.equal(answers[1][2].behavior, "deny");
+  assert.deepEqual(answers[2][2].updatedInput.answers, { "Deploy?": "Yes" });
 });

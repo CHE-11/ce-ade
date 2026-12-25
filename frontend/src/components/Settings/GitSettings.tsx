@@ -70,7 +70,7 @@ function GitSyncSettings() {
   );
 }
 
-const FALLBACK_AGENTS = ["codex", "claude", "gemini"];
+const FALLBACK_AGENTS = ["codex", "claude"];
 
 const LINE_ENDINGS: { id: string; label: string }[] = [
   { id: "", label: "Keep Git's current default" },

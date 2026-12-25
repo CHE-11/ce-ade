@@ -1970,9 +1970,18 @@ async fn agent_session_delete(app: tauri::AppHandle, window: tauri::Webview, pro
 }
 
 #[tauri::command]
-async fn agent_session_discard_empty(window: tauri::Webview, project: String, agent: String, name: String) -> Result<bool, String> {
+async fn agent_session_discard_empty(app: tauri::AppHandle, window: tauri::Webview, project: String, agent: String, name: String, record_id: String) -> Result<bool, String> {
+    // Only the main window saves its tabs. Another window could have this chat open.
+    if window.label() != "main" || app.windows().keys().any(|label| window_registry::is_workspace(label)) {
+        return Ok(false);
+    }
     let _write = windows::agent(&window, &project, &agent, &name)?;
-    blocking(move || agents::discard_empty_session(&project, &agent, &name)).await
+    blocking(move || agents::discard_empty_session(&project, &agent, &name, &record_id)).await
+}
+
+#[tauri::command]
+async fn agent_live_sessions(agents: Vec<String>) -> Result<Vec<String>, String> {
+    blocking(move || agents::live_sessions(&agents)).await
 }
 
 #[tauri::command]
@@ -2928,6 +2937,7 @@ pub fn run() {
             agent_session_close,
             agent_session_delete,
             agent_session_discard_empty,
+            agent_live_sessions,
             agent_session_worktree,
             agent_session_rename,
             agent_session_summary,

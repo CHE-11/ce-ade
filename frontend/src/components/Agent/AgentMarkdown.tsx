@@ -1,17 +1,23 @@
 import { remarkCompleted } from "../../lib/agent/markdown-cache";
 import { Copy } from "lucide-react";
 import { memo, useEffect, useId, useMemo, useRef, useState, type ComponentPropsWithoutRef } from "react";
-import Markdown, { type Components, type ExtraProps } from "react-markdown";
-import rehypeSanitize from "rehype-sanitize";
+import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from "react-markdown";
+import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { composerParts } from "../../lib/agent-mentions";
+import { chatImageFile } from "../../lib/chat-images";
 import { cn } from "../../lib/cn";
 import { openAppLink } from "../../lib/open-link";
 import { relativeTo } from "../../lib/paths";
 import { useEditor } from "../../lib/stores/editor";
+import { ChatImage } from "./ChatImage";
 import { MentionChip } from "./MentionChip";
 
 const FILE_REFERENCE = /^((?:[A-Za-z]:)?[\w@.\-/\\]+\.[A-Za-z0-9]{1,8})(?::(\d+)(?::(\d+))?)?$/;
+
+// An image may be a file on this computer. `ChatImage` reads it, so the address never reaches the webview.
+const SCHEMA = { ...defaultSchema, protocols: { ...defaultSchema.protocols, src: [...(defaultSchema.protocols?.src ?? []), "file"] } };
+const urlTransform = (url: string, key: string) => key === "src" && /^file:/i.test(url) ? url : defaultUrlTransform(url);
 
 function openReference(text: string, project: string | null) {
   const match = FILE_REFERENCE.exec(text.trim());
@@ -62,7 +68,9 @@ function CopyableCodeBlock({ node: _node, children, className, ...props }: Compo
 function buildComponents(id: string, project: string | null, copyCodeBlocks: boolean): Components {
   return {
     ...(copyCodeBlocks ? { pre: CopyableCodeBlock } : {}),
-    img: ({ node: _node, ...props }) => <img {...props} loading="lazy" decoding="async" />,
+    img: ({ node: _node, src, ...props }) => typeof src === "string" && (/^file:/i.test(src) || chatImageFile(src, project))
+      ? <ChatImage src={src} alt={props.alt} project={project} />
+      : <img {...props} src={src} loading="lazy" decoding="async" />,
     span: ({ node, children, ...props }) => {
       const token = node?.properties.dataChatMention;
       const index = node?.properties.dataChatMentionIndex;
@@ -158,7 +166,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({ id, source, project, 
       )}
       style={{ fontSize: "var(--chat-text-size)", lineHeight: "var(--chat-line-height)" }}
     >
-      <Markdown remarkPlugins={streaming ? [remarkGfm] : [remarkGfm, remarkCompleted]} rehypePlugins={user ? [rehypeSanitize, rehypeChatMentions] : [rehypeSanitize]} components={components}>
+      <Markdown remarkPlugins={streaming ? [remarkGfm] : [remarkGfm, remarkCompleted]} rehypePlugins={user ? [[rehypeSanitize, SCHEMA], rehypeChatMentions] : [[rehypeSanitize, SCHEMA]]} urlTransform={urlTransform} components={components}>
         {source}
       </Markdown>
     </div>

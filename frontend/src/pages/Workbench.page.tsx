@@ -994,7 +994,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     { id: "settings-runner", label: "Code Runner settings", group: "Settings", keywords: "run execute code runner command language extension", disabled: busy, run: () => ui.openSettings("runner") },
     { id: "settings-chat", label: "Chat settings", group: "Settings", keywords: "chat enter ctrl submit composer list bullet numbered", disabled: busy, run: () => ui.openSettings("chat") },
     { id: "settings-ai-chat", label: "AI Chat settings", group: "Settings", keywords: "gateway vercel openrouter cloudflare requesty litellm key models", disabled: busy, run: () => ui.openSettings("aichat") },
-    { id: "settings-agent-providers", label: "AI Agent providers and models", group: "Settings", keywords: "provider model thinking price codex claude gemini copilot cursor opencode", disabled: busy, run: () => ui.openSettings("agents") },
+    { id: "settings-agent-providers", label: "AI Agent providers and models", group: "Settings", keywords: "provider model thinking price codex claude copilot opencode pi antigravity grok", disabled: busy, run: () => ui.openSettings("agents") },
     { id: "settings-agents", label: "AI Agent settings", group: "Settings", keywords: "acpx codex claude permissions security doppler provider model", disabled: busy, run: () => ui.openSettings("agents") },
     { id: "settings-notifications", label: "Notifications & Alerts settings", group: "Settings", keywords: "notifications alerts sound windows background", disabled: busy, run: () => ui.openSettings("notifications") },
     { id: "settings-mcp", label: "MCP settings", group: "Settings", keywords: "mcp server tools stdio", disabled: busy, run: () => ui.openSettings("mcp") },

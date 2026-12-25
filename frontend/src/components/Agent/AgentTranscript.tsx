@@ -20,6 +20,7 @@ import type { AcpPlanEntry, AgentAttachment } from "../../../../types/agents";
 import { contextMentionToken, mentionSpans } from "../../lib/agent-mentions";
 import { cn } from "../../lib/cn";
 import { completionNote } from "../../lib/agent-completion";
+import { runImages } from "../../lib/chat-images";
 import { fileName } from "../../lib/paths";
 import { planDetails, planReply } from "../../lib/agent-plan";
 import { planBuildAction } from "../../lib/agent-work-modes";
@@ -28,6 +29,7 @@ import { useCommandClock } from "../../lib/useCommandClock";
 import { useEditor } from "../../lib/stores/editor";
 import { Button } from "../Button";
 import { AgentMarkdown } from "./AgentMarkdown";
+import { ChatImage } from "./ChatImage";
 import { ToolCallCard } from "./ToolCallCard";
 
 function MessageIncludes({ id, kind, names }: { id: string; kind: "rule" | "skill"; names?: string[] }) {
@@ -176,6 +178,20 @@ function Plan({ id, entries }: { id: string; entries: AcpPlanEntry[] }) {
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+const RUN_IMAGES = 6;
+
+/** A finished run folds its steps away. The screenshots it took stay in sight. */
+function RunImages({ id, sources, project }: { id: string; sources: string[]; project: string | null }) {
+  if (!sources.length) return null;
+  const hidden = sources.length - RUN_IMAGES;
+  return (
+    <div id={id} role="group" aria-label="Images from this run" className="flex flex-wrap items-end gap-1.5">
+      {sources.slice(-RUN_IMAGES).map(src => <ChatImage key={src} src={src} project={project} small />)}
+      {hidden > 0 ? <span id={id + "-more"} className="text-xs text-zinc-400">{hidden} more in actions</span> : null}
     </div>
   );
 }
@@ -525,6 +541,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
                     : "This run ended without a final summary."}
             </p>
           )}
+          {open ? null : <RunImages id={`${runId}-images`} sources={runImages(items, row.userIndex + 1, row.endIndex, row.summaryIndex)} project={project} />}
           {row.hasResult && result ? renderItem(result, row.lastIndex, false) : null}
         </div>
         {row.detailCount > 0 ? (

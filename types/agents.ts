@@ -20,6 +20,8 @@ export interface AgentSession {
   title: string | null;
   /** Short line for the latest request. Updated on every send. */
   requestSummary: string | null;
+  /** Nothing was ever sent. Opening a chat tab already saves a record. */
+  empty?: boolean;
 }
 
 /** The private Paseo install that ce-ade manages. */

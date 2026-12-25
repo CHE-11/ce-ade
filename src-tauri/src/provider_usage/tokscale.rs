@@ -30,12 +30,7 @@ fn read_report(path: &Path) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn subscription(report: &Value, provider: &str, now: u64) -> Option<Snapshot> {
-    let expected = match provider {
-        "cursor" => "Cursor",
-        "grok-build" => "Grok",
-        _ => return None,
-    };
+fn subscription(report: &Value, now: u64) -> Option<Snapshot> {
     let timestamp = reset(&report["timestamp"])?;
     if now.checked_sub(timestamp)? > 300_000 {
         return None;
@@ -43,7 +38,7 @@ fn subscription(report: &Value, provider: &str, now: u64) -> Option<Snapshot> {
     let mut cards = report["data"]
         .as_array()?
         .iter()
-        .filter(|card| card["provider"] == expected);
+        .filter(|card| card["provider"] == "Grok");
     let first = cards.next()?;
     // Avoid silently combining or picking between accounts.
     let card = if cards.next().is_none() {
@@ -52,7 +47,7 @@ fn subscription(report: &Value, provider: &str, now: u64) -> Option<Snapshot> {
         let mut active = report["data"]
             .as_array()?
             .iter()
-            .filter(|card| card["provider"] == expected && card["account"]["is_active"] == true);
+            .filter(|card| card["provider"] == "Grok" && card["account"]["is_active"] == true);
         let selected = active.next()?;
         if active.next().is_some() {
             return None;
@@ -89,7 +84,7 @@ fn subscription(report: &Value, provider: &str, now: u64) -> Option<Snapshot> {
         };
         let end = &metric["resets_at"];
         s.windows.push(Window {
-            id: format!("{provider}-{index}"),
+            id: format!("grok-build-{index}"),
             label,
             used_percent: Some(percent),
             resets_at: reset(end),
@@ -116,17 +111,11 @@ fn today(report: &Value, client: &str) -> Option<u64> {
     total.filter(|n| *n <= 9_007_199_254_740_991)
 }
 
-pub(super) fn probe(app: &tauri::AppHandle, provider: &str) -> Snapshot {
+/// Grok Build's readings, for when `grok usage` has none.
+pub(super) fn grok(app: &tauri::AppHandle) -> Snapshot {
     let mut s = empty();
-    let client = match provider {
-        "gemini" => "gemini",
-        "cursor" => "cursor",
-        "grok-build" => "grok",
-        _ => unreachable!(),
-    };
-    if provider != "gemini"
-        && let Some(snapshot) =
-            cached_report(app).and_then(|report| subscription(&report, provider, s.measured_at))
+    if let Some(snapshot) =
+        cached_report(app).and_then(|report| subscription(&report, s.measured_at))
     {
         return snapshot;
     }
@@ -137,12 +126,12 @@ pub(super) fn probe(app: &tauri::AppHandle, provider: &str) -> Snapshot {
         "--json",
         "--today",
         "--client",
-        client,
+        "grok",
     ];
     s.source = "Tokscale local";
     s.today_tokens = transport::run("tokscale", &args, transport::document)
         .ok()
-        .and_then(|report| today(&report, client));
+        .and_then(|report| today(&report, "grok"));
     if s.today_tokens.is_none() {
         s.status = Status::Unavailable;
     }
@@ -162,23 +151,19 @@ mod tests {
             {"provider":"Grok","metrics":[{"label":"Weekly","used_percent":17,"resets_at":"2027-02-01T00:00:00Z"}]}
         ]});
         let now = 1800000000000;
-        assert_eq!(
-            subscription(&report, "cursor", now).unwrap().windows.len(),
-            2
-        );
-        let grok = subscription(&report, "grok-build", now).unwrap();
+        let grok = subscription(&report, now).unwrap();
         assert_eq!(grok.windows[0].used_percent, Some(17.));
         assert_eq!(
             grok.windows[0].reset_date.as_deref(),
             Some("2027-02-01T00:00:00Z")
         );
-        assert!(subscription(&report, "gemini", now).is_none());
-        assert!(subscription(&report, "cursor", now + 300001).is_none());
-        assert!(subscription(&report, "cursor", now - 1).is_none());
+        assert!(subscription(&report, now + 300001).is_none());
+        assert!(subscription(&report, now - 1).is_none());
         report["data"][3]["freshness"] = json!({"stale":true});
-        assert!(subscription(&report, "grok-build", now).is_none());
-        report["data"][3]["provider"] = json!("Cursor");
-        assert!(subscription(&report, "cursor", now).is_none());
+        assert!(subscription(&report, now).is_none());
+        report["data"][3]["freshness"] = Value::Null;
+        report["data"][2]["provider"] = json!("Grok");
+        assert!(subscription(&report, now).is_none());
     }
 
     #[test]
