@@ -4,7 +4,7 @@ import { flushWorkspaceState, readState, writeState } from "../workspace-state";
 
 export type ToolId = EditorToolId | typeof BOTTOM_DEFAULT[number];
 export type EditorToolId = "codeGraph" | "projects" | "explorer" | "search" | "scm" | "pullRequests" | "issues" | "tasks" | "skills" | "plugins" | "history" | "sidekick" | "logs" | "usage" | "endpointer" | "connect";
-export type LogsTab = "completion" | "focus" | "paseo" | "acpx" | "sessions" | "usage" | "processes";
+export type LogsTab = "completion" | "focus" | "worktree" | "paseo" | "acpx" | "sessions" | "usage" | "processes";
 export type SideId = "left" | "right";
 /** Where an activity-rail icon sits on its side. */
 export type RailBand = "top" | "bottom";
@@ -252,7 +252,7 @@ function legacyLog(tool: unknown): LogsTab | undefined {
 /** Keep a deliberate rail move. The old built-in bottom tabs join the default right rail. */
 function migrateLogs(raw: RawLayout): LogsTab {
   const { logsTab } = raw;
-  if (logsTab === "completion" || logsTab === "focus" || logsTab === "paseo" || logsTab === "acpx" || logsTab === "sessions" || logsTab === "usage" || logsTab === "processes") return logsTab;
+  if (logsTab === "completion" || logsTab === "focus" || logsTab === "worktree" || logsTab === "paseo" || logsTab === "acpx" || logsTab === "sessions" || logsTab === "usage" || logsTab === "processes") return logsTab;
   const sides = [raw.left, raw.right];
   const bottom = { active: raw.bottomTab, open: raw.bottomOpen && !raw.bottomCollapsed };
   const slots = [...sides, bottom];

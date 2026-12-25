@@ -8,9 +8,10 @@ import { AgentLogPanelView } from "./AgentLogPanelView";
 import { CompletionLogPanelView } from "./CompletionLogPanelView";
 import { FocusLogPanelView } from "./FocusLogPanelView";
 import { SessionsPanelView } from "./SessionsPanelView";
+import { WorktreeLogPanelView } from "./WorktreeLogPanelView";
 
-const tabs = ["completion", "focus", "paseo", "acpx", "sessions", "usage", "processes"] as const;
-const labels: Record<LogsTab, string> = { completion: "Completion", focus: "Focus", paseo: "Paseo", acpx: "ACPX", sessions: "Sessions", usage: "Usage", processes: "Processes" };
+const tabs = ["completion", "focus", "worktree", "paseo", "acpx", "sessions", "usage", "processes"] as const;
+const labels: Record<LogsTab, string> = { completion: "Completion", focus: "Focus", worktree: "Tree Name Logs", paseo: "Paseo", acpx: "ACPX", sessions: "Sessions", usage: "Usage", processes: "Processes" };
 
 type Props = { project: string | null; instance?: string; visible?: boolean };
 
@@ -84,6 +85,7 @@ export function LogsPanel({ project, instance, visible = true }: Props) {
           <Activity mode={visible && tab === item ? "visible" : "hidden"}>
             {item === "completion" ? <CompletionLogPanelView key={project} scope={scope} project={project} />
               : item === "focus" ? <FocusLogPanelView scope={scope} />
+              : item === "worktree" ? <WorktreeLogPanelView scope={scope} />
               : item === "sessions" ? <SessionsPanelView key={project} root={id} project={project} />
               : item === "usage" || item === "processes"
                 ? <UsagePanelView state={resources} id={id + "-resources-" + item} showProcesses={item === "processes"} />

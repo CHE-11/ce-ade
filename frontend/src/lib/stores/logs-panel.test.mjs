@@ -81,7 +81,7 @@ test("an open legacy agent log retains the original sidebar settings", () => {
 });
 
 test("resource tabs restore without changing the AI Usage tool", () => {
-  for (const logsTab of ["usage", "processes"]) {
+  for (const logsTab of ["usage", "processes", "worktree"]) {
     writeState("layout", { logsTab });
     const layout = savedLayout();
     assert.equal(layout.logsTab, logsTab);

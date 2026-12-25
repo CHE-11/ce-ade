@@ -34,23 +34,27 @@ function CopyLogButton({ id, getMarkdown }: { id: string; getMarkdown: () => str
   );
 }
 
-function ExchangeDetails({ id, exchange, summary, focus }: { focus: boolean; id: string; exchange: CompletionExchange; summary: string }) {
+type LogKind = "completion" | "focus" | "worktree";
+const logTitles: Record<LogKind, string> = { completion: "# Completion log", focus: "# Focus log", worktree: "# Tree name log" };
+
+function ExchangeDetails({ id, exchange, summary, kind }: { kind: LogKind; id: string; exchange: CompletionExchange; summary: string }) {
   const prompt = JSON.parse(exchange.prompt);
-  const metadata = focus ? `${prompt.length} items · ${exchange.maxOutputTokens} output tokens` : `${prompt.filename} · ${prompt.language} · ${exchange.maxOutputTokens} output tokens`;
+  const subject = kind === "focus" ? `${prompt.length} items` : kind === "worktree" ? prompt.model : `${prompt.filename} · ${prompt.language}`;
+  const metadata = `${subject} · ${exchange.maxOutputTokens} output tokens`;
   const sections: [string, string | undefined, string?][] = [
     ["Instructions", exchange.instructions],
 
     ["Raw response", exchange.response ?? exchange.outcome, exchange.response === undefined ? "Waiting for the model…" : "(empty)"],
   ];
-  if (focus) sections.splice(1, 0, ["Request items", JSON.stringify(prompt, null, 2)]);
-  else sections.splice(1, 0, ["Before cursor", prompt.before], ["After cursor", prompt.after]);
+  if (kind === "completion") sections.splice(1, 0, ["Before cursor", prompt.before], ["After cursor", prompt.after]);
+  else sections.splice(1, 0, [kind === "focus" ? "Request items" : "Request", JSON.stringify(prompt, null, 2)]);
   if (exchange.removed) sections.push(["Text to remove", exchange.removed]);
   if (exchange.insertion !== undefined) {
     sections.push(["Editor suggestion", exchange.insertion, exchange.removed ? "Delete highlighted text" : "No usable edit"]);
   }
   function getMarkdown() {
     const blocks = [...sections, ["Raw request prompt", exchange.prompt, undefined] as const];
-    return [focus ? "# Focus log" : "# Completion log", summary, metadata, ...blocks.map(([title, value, placeholder]) => {
+    return [logTitles[kind], summary, metadata, ...blocks.map(([title, value, placeholder]) => {
       const content = value || placeholder || "(empty)";
       const fenceLength = (content.match(/`+/g) ?? []).reduce((length, run) => Math.max(length, run.length + 1), 3);
       const fence = "`".repeat(fenceLength);
@@ -79,7 +83,7 @@ function ExchangeDetails({ id, exchange, summary, focus }: { focus: boolean; id:
 
 export function ExchangeLog({ scope, kind, entries, status, issue, empty, onClear }: {
   scope: string;
-  kind: "completion" | "focus";
+  kind: LogKind;
   entries: LogEntry[];
   status: string;
   issue: boolean;
@@ -151,7 +155,7 @@ export function ExchangeLog({ scope, kind, entries, status, issue, empty, onClea
               {open && m && <p id={`${id}-timing`} className="pl-4 text-zinc-400">
                 {entry.exchange.prompt.length} prompt chars · Delay {m.delayMs} ms · Rules {m.rulesMs} ms · Context {m.contextMs} ms · Setup {m.setupMs ?? "—"} ms · Generation {m.generationMs ?? "—"} ms · Processing {m.processingMs ?? "—"} ms
               </p>}
-              {open && <ExchangeDetails focus={kind === "focus"} id={`${id}-details`} exchange={entry.exchange} summary={`${time} · ${message} · ${outcome}`} />}
+              {open && <ExchangeDetails kind={kind} id={`${id}-details`} exchange={entry.exchange} summary={`${time} · ${message} · ${outcome}`} />}
             </div>
           );
         })}

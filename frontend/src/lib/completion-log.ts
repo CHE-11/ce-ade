@@ -52,6 +52,17 @@ export const {
 
 // Focus ranks all projects in one request, so it has no active-project filter.
 export const focusLog = createExchangeLog();
+export const worktreeNameLog = createExchangeLog();
+
+/** Best-effort removal of credentials from text shown in logs. */
+export function redactLogText(text: string) {
+  return text
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[redacted]")
+    .replace(/((?:authorization|api[_-]?key|token|secret|password)["']?\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?(?:"[^"]*"|'[^']*'|[^\s,;}]+)/gi, "$1[redacted]")
+    .replace(/\bBearer\s+[\w.~+/=-]{8,}/gi, "Bearer [redacted]")
+    .replace(/\b(?:sk|pk|rk|vck|vcp|gh[pousr]|github_pat|glpat|xox[abprs]|hf|npm)[-_][\w-]{8,}/g, "[redacted]")
+    .replace(/\b(?:AKIA[A-Z0-9]{16}|AIza[\w-]{30,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)/g, "[redacted]");
+}
 
 // SDK errors can include the entire request body. Only expose known categories.
 export function completionFailure(error: unknown) {

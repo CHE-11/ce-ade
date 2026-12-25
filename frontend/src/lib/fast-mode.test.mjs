@@ -158,13 +158,19 @@ test("Agent tool calls reach review through the AI SDK without leaking grants or
 test("worktree names use only bounded draft text and reject unsafe or incomplete output", async () => {
   const calls = [];
   let text = "Fix-Chat-Focus";
+  let finishReason = "stop";
+  let failure;
+  const logs = await import("./completion-log.ts");
+  const rows = logs.worktreeNameLog.useEntries.getState;
   const api = await isolatedModule("./ai-chat-gateway.ts", {
-    "./chat-client": { aiChatGatewayKey: async () => "mock" },
+    "./completion-log": logs,
+    "./chat-client": { aiChatGatewayKey: async () => "mock-gateway-key" },
     ai: {
       createGateway: () => model => model,
       generateText: async request => {
         calls.push(request);
-        return { text, finishReason: "stop" };
+        if (failure) throw failure;
+        return { text, finishReason };
       },
     },
   });
@@ -173,6 +179,7 @@ test("worktree names use only bounded draft text and reject unsafe or incomplete
   assert.equal(await suggest("  "), null);
   assert.equal(await api.generateWorktreeNames("", "task", controller.signal), null);
   const missing = await isolatedModule("./ai-chat-gateway.ts", {
+    "./completion-log": logs,
     "./chat-client": { aiChatGatewayKey: async () => "" },
   });
   await assert.rejects(missing.generateWorktreeNames("test/model", "task", controller.signal), /AI Chat settings/);
@@ -182,10 +189,24 @@ test("worktree names use only bounded draft text and reject unsafe or incomplete
   assert.equal(calls[0].model, "test/model");
   for (text of ["../outside", "-flag", "bad name", "fix-" + "a".repeat(60)]) {
     await assert.rejects(suggest("fix"), /Invalid worktree name/);
+    assert.match(rows().at(-1).exchange.outcome, /^Rejected: /);
+    assert.equal(JSON.parse(rows().at(-1).exchange.response).text, text);
   }
+  text = "";
+  finishReason = "length";
+  await assert.rejects(suggest("fix"), /256-token output limit/);
+  failure = Object.assign(new Error("Denied for Bearer abcdefgh12345678"), {
+    statusCode: 403, cause: { responseBody: '{"error":"no access","api_key":"vck_abcdefgh12345678"}' },
+  });
+  await assert.rejects(suggest("use sk-abcdefgh12345678 and password=hunter2"), /Denied/);
+  const { exchange } = rows().at(-1);
+  assert.match(exchange.response, /HTTP 403[\s\S]*no access/);
+  assert.match(calls.at(-1).prompt, /hunter2/, "redaction only affects the log");
+  assert.doesNotMatch(JSON.stringify(rows()), /abcdefgh12345678|hunter2|mock-gateway-key/);
   controller.abort();
   await assert.rejects(suggest("fix"), { name: "AbortError" });
-  assert.equal(calls.length, 5);
+  assert.equal(rows().at(-1).exchange.outcome, "Cancelled");
+  assert.equal(calls.length, 7);
 });
 
 async function isolatedModule(path, modules) {

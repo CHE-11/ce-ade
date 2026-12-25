@@ -33,7 +33,7 @@ async function load(name, imports) {
   return exports;
 }
 
-test("Logs has seven accessible tabs with keyboard navigation and scoped runtime actions", async () => {
+test("Logs has eight accessible tabs with keyboard navigation and scoped runtime actions", async () => {
   const buttons = new Map();
   let focused;
   const layout = { logsTab: "completion", update: patch => Object.assign(layout, patch) };
@@ -57,6 +57,7 @@ test("Logs has seven accessible tabs with keyboard navigation and scoped runtime
     "./CompletionLogPanelView": { CompletionLogPanelView: ({ project }) => "Suggestions for " + project },
     "./SessionsPanelView": { SessionsPanelView: ({ project }) => "Sessions for " + project },
     "./FocusLogPanelView": { FocusLogPanelView: () => "Focus requests" },
+    "./WorktreeLogPanelView": { WorktreeLogPanelView: () => "Name requests" },
     document: { getElementById: id => ({ focus() { focused = id; } }) },
   };
   imports["./AgentLogPanelView"] = await load("AgentLogPanelView", imports);
@@ -68,7 +69,7 @@ test("Logs has seven accessible tabs with keyboard navigation and scoped runtime
   const first = render();
   assert.match(first, /Suggestions for repo/);
   assert.deepEqual([...buttons.values()].filter(b => b.role === "tab").map(b => b.children),
-    ["Completion", "Focus", "Paseo", "ACPX", "Sessions", "Usage", "Processes"]);
+    ["Completion", "Focus", "Tree Name Logs", "Paseo", "ACPX", "Sessions", "Usage", "Processes"]);
   assert.equal((first.match(/aria-selected="true"/g) ?? []).length, 1);
   buttons.get("logs-tab-focus").onClick();
   assert.match(render(), /Focus requests/);
@@ -79,7 +80,8 @@ test("Logs has seven accessible tabs with keyboard navigation and scoped runtime
     assert.equal(buttons.get(focused).tabIndex, 0);
     return html;
   }
-  const fromPaseo = key("ArrowRight", "paseo");
+  assert.match(key("ArrowRight", "worktree"), /Name requests/);
+  const fromPaseo =key("ArrowRight", "paseo");
   assert.match(fromPaseo, /Explain acpx/);
   assert.doesNotMatch(fromPaseo, /Paseo unavailable/);
   buttons.get("paseo-log-clear").onClick();
