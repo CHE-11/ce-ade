@@ -48,7 +48,6 @@ type QueueGesture = {
 export const AgentQueue = memo(function AgentQueue({ id, queue, target }: QueueProps) {
   const { agent } = target;
   const advertised = useAgentCatalog(state => state.advertised);
-  const freeHand = agent.startsWith("freehand-wsl-");
   const { catalog, modelsLoading, resolve } = useAgentComposerModels(agent);
   const sendKey = useSettings((state) => state.chat.sendKey);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -387,7 +386,7 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target }: QueueP
                 onValueChange={picked => configure({ workMode: workModeOf(picked).id })}>
                 {WORK_MODES.map(mode => <option id={row + "-mode-" + mode.id} key={mode.id} value={mode.id}>{mode.label}</option>)}
               </Combobox>
-              {!freeHand && <>
+              <>
                 {item.workMode === "cheap" && <span id={row + "-cap"} title="Maximum model and thinking level">Max</span>}
                 <ModelCombobox id={row + "-model"} compact value={resolve(item.model)} models={catalog} loading={modelsLoading}
                   disabled={false} allowCustom={false} title={resolve(item.model) || "Provider default"}
@@ -399,7 +398,7 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target }: QueueP
                 </Combobox>
                 {supportsFast(advertised, agent, resolve(item.model)) &&
                   <FastToggle id={row + "-fast"} active={item.fast} onChange={fast => configure({ fast })} />}
-              </>}
+              </>
             </div>
           </li>
         );

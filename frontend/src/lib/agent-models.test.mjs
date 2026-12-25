@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { tokenPrice, composerModels, providerModels, sortModels, gatewayMetadata, orderAgents, PASEO_AGENTS, reorderShown, runtimeAgents, BUILTIN_AGENTS } from "./agent-models.ts";
+import { tokenPrice, composerModels, providerModels, sortModels, gatewayMetadata, orderAgents, PASEO_AGENTS, reorderShown, runtimeAgents, BUILTIN_AGENTS, advertisedModelsFor, antigravityEffort } from "./agent-models.ts";
 
 const model = id => ({ id, name: id });
 
@@ -176,6 +176,29 @@ test("OpenCode free and named models, Composer version aliases, Muse and Gemini 
   assert.equal(gatewayMetadata(model("composer-2.6"), catalog).outputPerMillion, undefined);
   assert.equal(gatewayMetadata(model("gemini-3.2-pro"), catalog).outputPerMillion, undefined);
   assert.equal(gatewayMetadata(model("muse-ember-1.2"), catalog).outputPerMillion, undefined);
+});
+
+test("Antigravity Settings and chat keep current IDs when a session still lists thinking suffixes", () => {
+  const advertised = [
+    { agent: "antigravity", session: "old", models: [{ id: "gemini-helium-high", name: "Gemini Helium (High)" }, { id: "gemini-helium-low", name: "Gemini Helium (Low)" }] },
+    { agent: "antigravity", session: "ce-ade-models", models: [{ id: "gemini-helium", name: "Gemini Helium" }, { id: "gemini-4-neon", name: "Gemini Neon" }] },
+  ];
+  assert.deepEqual(advertisedModelsFor(advertised, "antigravity")?.map((row) => row.id), ["gemini-helium", "gemini-4-neon"]);
+  const provider = providerModels("antigravity", "gemini-helium-high", [], advertised);
+  const choices = composerModels(provider, ["gemini-helium-low"]);
+  assert.deepEqual(choices.catalog.map((row) => row.id), ["gemini-helium", "gemini-4-neon"]);
+  assert.equal(provider.defaultModelId, "gemini-helium");
+  assert.equal(choices.resolve("gemini-helium"), "gemini-helium");
+  assert.equal(choices.resolve("gemini-helium-high"), "gemini-helium");
+  assert.equal(choices.resolve("gemini-4-neon-high"), "gemini-4-neon");
+  assert.equal(antigravityEffort("gemini-helium-high"), "high");
+  assert.equal(composerModels(providerModels("custom", "foo-high", [], [{ agent: "custom", models: [model("foo"), model("foo-high")] }])).resolve("foo-high"), "foo-high");
+});
+
+test("an older Antigravity list that only has suffixed IDs stays unchanged", () => {
+  const advertised = [{ agent: "antigravity", session: "ce-ade-models", models: [{ id: "gemini-helium-high", name: "Gemini Helium (High)" }] }];
+  assert.deepEqual(advertisedModelsFor(advertised, "antigravity")?.map((row) => row.id), ["gemini-helium-high"]);
+  assert.equal(composerModels(providerModels("antigravity", "gemini-helium-high", [], advertised)).resolve("gemini-helium-high"), "gemini-helium-high");
 });
 
 test("each runtime offers only the providers it can run", () => {

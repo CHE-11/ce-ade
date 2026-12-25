@@ -1,6 +1,6 @@
 import { Columns2, FileText, GitCompare, Play, Rows2 } from "lucide-react";
 import { runEditorFile } from "../../lib/run-file";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { AgentChat } from "../Agent/AgentChat";
 import { PlanEditor } from "./PlanEditor";
@@ -9,7 +9,7 @@ import { TerminalPanelView } from "../Panels/TerminalPanel/TerminalPanelView";
 import { cn } from "../../lib/cn";
 import { finishInteraction } from "../../lib/interaction-metrics";
 import { diffDocumentPath } from "../../lib/editor-actions";
-import { isPdfPath } from "../../lib/paths";
+import { isExcalidrawPath, isPdfPath } from "../../lib/paths";
 import { documentModel, loadDocument } from "../../lib/monaco/documents";
 import { MarkdownPreview, type MarkdownView } from "./MarkdownPreview";
 import { MarkdownToc, MarkdownToolbar } from "./MarkdownToolbar";
@@ -40,6 +40,8 @@ import { EditorTabs } from "./EditorTabs";
 import { GraphTabView, PullRequestsTabView, StashTabView } from "./GitTabs";
 import { ImagePreview } from "./ImagePreview";
 import { PdfPreview } from "./PdfPreview";
+
+const ExcalidrawEditor = lazy(() => import("./ExcalidrawEditor").then(module => ({ default: module.ExcalidrawEditor })));
 
 type Shared = {
   project: string;
@@ -171,6 +173,7 @@ const EditorGroup = memo(function EditorGroup({
   const activeFileStatus = doc?.status ?? "";
   const activeFileReady = activeFile !== null && activeFileStatus === "ready";
   const activeFilePath = activeFile?.path ?? null;
+  const [sourceKey, setSourceKey] = useState<string | null>(null);
   const [view, setView] = useState<MarkdownView | null>(null);
   const [tocKey, setTocKey] = useState<string | null>(null);
   const readingPosition = useRef({ path: "", line: 1 });
@@ -396,17 +399,28 @@ const EditorGroup = memo(function EditorGroup({
         ) : null}
         {activeFileReady ? (
           <div id={domId("editor-code-host", group.id)} className={previewing ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
-            <CodeEditor
-              project={project}
-              groupId={group.id}
-              tab={activeFile}
-              ready={activeFileReady}
-              focused={focused && !previewing}
-              visible={!previewing}
-              readingPosition={readingPosition}
-              repos={repos}
-              gitToken={gitToken}
-            />
+            {isExcalidrawPath(activeFile.path) && sourceKey !== `${project}\0${activeFile.path}` ? (
+              <Suspense fallback={<DocumentLoading id={domId("excalidraw-loading", activeFile.id)} />}>
+                <ExcalidrawEditor
+                  key={`${project}\0${activeFile.id}\0${activeFile.path}`}
+                  model={documentModel(project, activeFile.path)!}
+                  focused={focused}
+                  onOpenAsText={() => setSourceKey(`${project}\0${activeFile.path}`)}
+                />
+              </Suspense>
+            ) : (
+              <CodeEditor
+                project={project}
+                groupId={group.id}
+                tab={activeFile}
+                ready={activeFileReady}
+                focused={focused && !previewing}
+                visible={!previewing}
+                readingPosition={readingPosition}
+                repos={repos}
+                gitToken={gitToken}
+              />
+            )}
           </div>
         ) : null}
         {agentTab ? (

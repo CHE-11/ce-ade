@@ -129,7 +129,7 @@ import {
   setAgentMode,
   setAgentModel,
 } from "../agent-client";
-import { agentEnabled, composerModels, providerModels, defaultThinking, isThinkingLevel } from "../agent-models";
+import { agentEnabled, antigravityBaseModel, antigravityEffort, composerModels, providerModels, defaultThinking, isThinkingLevel } from "../agent-models";
 import { pluginContext, pluginMemory } from "../git-client";
 import { compressAttachments, usePlugins } from "./plugins";
 import { pluginEnabled } from "../plugins/configuration";
@@ -149,6 +149,7 @@ import { copyForTextBatch, finalReplyIndex, savedFinalReply } from "../agent-tra
 import { chatProjects, saveChatProjects, scopeKey } from "../chat-projects";
 import { newId, projectKey, relativeTo, sameProject } from "../paths";
 import { alertAgentApproval, alertAgentQuestion, alertAgentTurn } from "../agent-alerts";
+import { companionApprovalDetail, watchingPermissionTurn } from "../agent-permissions";
 import { activityKey, outcomeOf, type AgentActivity, type TurnRecord } from "../agent-activity";
 import { createTitleRequests, requestSummary } from "../agent-summary";
 import { generateChatTitle } from "../git-client";
@@ -211,11 +212,13 @@ function queueOptions(chat: Pick<SessionState, "agent" | "model" | "thinking" | 
   const { catalog, advertised } = useAgentCatalog.getState();
   const provider = providerModels(chat.agent, settings.models[chat.agent] ?? "", catalog[chat.agent] ?? [], advertised, catalog);
   const { resolve } = composerModels(provider, settings.hiddenModels?.[chat.agent]);
-  const model = resolve(cheap ? cheap.model ?? "" : chat.model.trim());
+  const requested = cheap ? cheap.model ?? "" : chat.model.trim();
+  const model = resolve(requested);
+  const remapped = Boolean(model && requested && model !== requested && antigravityBaseModel(requested) === model);
   return {
     model,
-    thinking: cheap ? cheap.thinking : (model === chat.model.trim() ? chat.thinking : null) ?? defaultThinking(settings, chat.agent, model),
-    fast: agentFast(settings, chat.agent, model, model === chat.model.trim() ? chat.fast : null),
+    thinking: cheap ? cheap.thinking : ((model === requested || remapped) ? chat.thinking : null) ?? (remapped ? antigravityEffort(requested) : null) ?? defaultThinking(settings, chat.agent, model),
+    fast: agentFast(settings, chat.agent, model, model === requested || remapped ? chat.fast : null),
     workMode: chat.workMode,
   };
 }
@@ -1836,7 +1839,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
     refreshSessions: async () => {
       const project = get().project;
       const agent = get().active.agent;
-      if (!project || (!get().runtime?.ready && !agent.startsWith("freehand-wsl-"))) return;
+      if (!project || !get().runtime?.ready) return;
       if (!agentEnabled(agent, useSettings.getState().agents.enabledAgents)) {
         if (get().project === project && get().active.agent === agent) set({ sessions: [], sessionsLoading: false });
         return;
@@ -2116,7 +2119,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         savePlan(project, agent, session, plan);
       }
       if (!build) return useEditor.getState().openPlan(agent, session);
-      if (!plan.markdown.trim() || (!get().runtime?.ready && !agent.startsWith("freehand-wsl-"))) return;
+      if (!plan.markdown.trim() || !get().runtime?.ready) return;
       const target = { agent, session };
       get().send("Build plan: " + planDetails(plan.markdown).name, {
         ...target, workMode: action.workMode, buildPlan: true, context: [], media: [],
@@ -2440,7 +2443,6 @@ const agentStore = () => create<AgentStore>((set, get) => {
         ? { ...request, project, agent: request.agent ?? owner?.agent ?? null, session: request.session ?? owner?.session ?? null }
         : request;
       set((state) => ({ pendingPermissions: { ...state.pendingPermissions, [request.requestId]: enriched } }));
-      const current = get().project;
       const call = request.toolCall;
       if (owner && request.turnId && call?.toolCallId) {
         // Some adapters request permission before sending the first tool update.
@@ -2454,9 +2456,10 @@ const agentStore = () => create<AgentStore>((set, get) => {
         if (!commands.running[key] && !commands.history[key] && isCommand(tool)) commands.update(key, owner, tool);
       }
       reconcileCommands();
-      const watching = Boolean(current && (!project || sameProject(current, project)) && get().active.agent === agent && get().active.name === session);
-      if (project && request.source !== "task") {
-        window.dispatchEvent(new CustomEvent("companion-alert", { detail: { project, agent, session, event: "approval" } }));
+      const watching = watchingPermissionTurn(request.turnId);
+      const companion = companionApprovalDetail(project, agent, session);
+      if (companion) {
+        window.dispatchEvent(new CustomEvent("companion-alert", { detail: companion }));
       }
       void alertAgentApproval(useSettings.getState().agents, {
         agent,

@@ -41,6 +41,33 @@ const ACP_MODES = {
   "grok-build": "default",
   antigravity: "default",
 };
+// Current Antigravity CLIs list `gemini-helium` in config options and keep
+// `gemini-helium-high` in the legacy availableModels list that Paseo catalogs.
+const ANTIGRAVITY_EFFORT = /^(.*)-(xhigh|high|medium|low|minimal)$/;
+
+export function antigravityLegacyModel(id) {
+  const match = ANTIGRAVITY_EFFORT.exec(id ?? "");
+  return match ? { id: match[1], thinking: match[2] } : null;
+}
+
+/** True when Paseo's catalog can run `model`, including Antigravity's two ID styles. */
+export function modelOffered(provider, known, model) {
+  if (!known.length || !model) return true;
+  if (known.some((row) => row.id === model)) return true;
+  if (provider !== "antigravity") return false;
+  const legacy = antigravityLegacyModel(model);
+  if (legacy && known.some((row) => row.id === legacy.id)) return true;
+  return known.some((row) => antigravityLegacyModel(row.id)?.id === model);
+}
+
+/** Prefer the catalog ID Paseo already knows. Map a retired suffix onto the current base ID. */
+export function paseoModelChoice(provider, model, known) {
+  if (provider !== "antigravity" || !model || !known.length) return { model, thinking: null };
+  if (known.some((row) => row.id === model)) return { model, thinking: null };
+  const legacy = antigravityLegacyModel(model);
+  if (legacy && known.some((row) => row.id === legacy.id)) return { model: legacy.id, thinking: legacy.thinking };
+  return { model, thinking: null };
+}
 // The daemon would run a client terminal's commands without asking anyone.
 const ACP_OPTIONS = { auto_accept: false, clientCapabilities: { terminal: false, fs: { readTextFile: false, writeTextFile: false } } };
 
@@ -450,33 +477,33 @@ export class Bridge {
     const access = accessOptions(turn.provider, turn.access, turn.askFirst);
     const checked = turn.provider === "pi" || turn.provider in ACP_MODES;
     // Pi calls it `off`, and reads a level it does not know as `medium`.
-    const thinking = turn.provider === "pi" && turn.thinking === "none" ? "off" : turn.thinking;
+    let thinking = turn.provider === "pi" && turn.thinking === "none" ? "off" : turn.thinking;
+    let model = turn.model;
     const separate = ["opencode", "pi"].includes(turn.provider) || turn.provider in ACP_MODES && turn.provider !== "copilot";
     if (providers && separate && !providers[turn.provider]) throw Error(`ce-ade could not find ${turn.provider}. Install it, then restart ce-ade.`);
     if (turn.fast) Object.assign(access.providerOptions, await this.speed(daemon, turn, access));
+    if (model && checked) ({ model, thinking } = await this.chooseModel(api, { provider: turn.provider, model, thinking }));
     const settings = { cwd: turn.cwd, ...access, mcpServers: mcpServers(turn.mcpServers, turn.provider) };
     const signature = JSON.stringify(settings);
     let chat = this.chats.get(turn.chat);
     clearTimeout(chat?.timer);
     if (chat && chat.signature === signature) {
-      if (turn.model && checked && chat.model !== turn.model) await this.checkModel(api, turn);
-      if (turn.model && chat.model !== turn.model) await daemon.setAgentModel(chat.agentId, turn.model);
+      if (model && chat.model !== model) await daemon.setAgentModel(chat.agentId, model);
       if (thinking && chat.thinking !== thinking) await daemon.setAgentThinkingOption(chat.agentId, thinking);
-      Object.assign(chat, defined({ model: turn.model, thinking }));
+      Object.assign(chat, defined({ model, thinking }));
       return chat;
     }
-    if (turn.model && checked) await this.checkModel(api, turn);
     // Access, tools and speed are fixed when an agent opens. Reopen the same conversation with the new ones.
     const previous = chat?.agentId ?? turn.agentId;
     const handle = chat?.handle ?? turn.handle;
     this.chats.delete(turn.chat);
     if (previous) await daemon.deleteAgent(previous).catch(() => {});
-    const config = { ...settings, ...defined({ model: turn.model, thinkingOptionId: thinking }) };
+    const config = { ...settings, ...defined({ model, thinkingOptionId: thinking }) };
     const labels = { "ce-ade-chat": turn.chat };
     const opened = handle
       ? await daemon.resumeAgent(handle, config)
       : await daemon.createAgent({ ...config, provider: turn.provider, title: "ce-ade", labels });
-    chat = { agentId: opened.id, handle: opened.persistence ?? handle, signature, model: turn.model, thinking };
+    chat = { agentId: opened.id, handle: opened.persistence ?? handle, signature, model, thinking };
     if (handle) await daemon.updateAgent(opened.id, { labels }).catch(() => {});
     chat.ref = api.agents.ref(opened.id);
     this.chats.set(turn.chat, chat);
@@ -484,10 +511,12 @@ export class Bridge {
   }
 
   // These agents answer with another model when they do not know the one asked for.
-  async checkModel(api, { provider, model }) {
+  async chooseModel(api, { provider, model, thinking }) {
     const { entries = [] } = await api.providers.waitForReady({ providers: [provider] }).catch(() => ({}));
     const known = entries.find((entry) => entry.provider === provider)?.models ?? [];
-    if (known.length && !known.some((row) => row.id === model)) throw Error(`${provider} does not offer the model ${model}. Choose another one.`);
+    const choice = paseoModelChoice(provider, model, known);
+    if (!modelOffered(provider, known, choice.model)) throw Error(`${provider} does not offer the model ${model}. Choose another one.`);
+    return { model: choice.model, thinking: thinking || choice.thinking || thinking };
   }
 
   async speed(daemon, turn, access) {

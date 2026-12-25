@@ -6,7 +6,7 @@ test("standalone chat rejects siblings and folder attachments", () => {
   assert.throws(() => fileAttachment("/a/x", "", [{path:"/a/y", folder:false}]));
   assert.throws(() => fileAttachment("/a/x", "", [{path:"/a", folder:true}]));
 });
-import { isTaskRunTool, permissionForSession } from "./agent-permissions.ts";
+import { companionApprovalDetail, isTaskRunTool, permissionForSession, watchingPermissionTurn } from "./agent-permissions.ts";
 
 test("isTaskRunTool matches built-in tasks run_task variants", () => {
   assert.equal(isTaskRunTool({ kind: "tool", title: "run_task", status: "in_progress" }), true);
@@ -97,4 +97,26 @@ test("permissionForSession routes by turnId, owner tuple, and unrouted task fall
     }),
     null,
   );
+});
+
+test("terminal task approvals notify companion and treat a hidden transcript as unwatched", async () => {
+  assert.deepEqual(
+    companionApprovalDetail("C:\\Repo\\App", "claude", "main"),
+    { project: "C:\\Repo\\App", agent: "claude", session: "main", event: "approval" },
+  );
+  assert.equal(companionApprovalDetail(null, "claude", "main"), null);
+  assert.equal(companionApprovalDetail("C:\\Repo\\App", "", "main"), null);
+
+  const visible = new Set(['[data-visible-agent-turn="turn-3"]']);
+  const query = (selector) => visible.has(selector) ? {} : null;
+  assert.equal(watchingPermissionTurn("turn-3", query), true);
+  assert.equal(watchingPermissionTurn("turn-other", query), false);
+  assert.equal(watchingPermissionTurn(null, query), false);
+
+  const { readFile } = await import("node:fs/promises");
+  const store = await readFile(new URL("./stores/agents.ts", import.meta.url), "utf8");
+  const apply = store.slice(store.indexOf("applyPermissionRequest: (request) => {"), store.indexOf("clearPermissionRequest: (requestId)"));
+  assert.match(apply, /companionApprovalDetail\(project, agent, session\)/);
+  assert.match(apply, /watchingPermissionTurn\(request\.turnId\)/);
+  assert.doesNotMatch(apply, /project && request\.source !== "task"/);
 });

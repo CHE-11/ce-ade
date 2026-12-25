@@ -192,7 +192,7 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
     configure((old) => ({ ...old, [tab]: { ...old[tab], picker: value, agent: "", location: "", branch: "" } }));
   }
   function choose(value: string) {
-    configure((old) => ({ ...old, [tab]: { ...old[tab], agent: value, ...(value.startsWith("freehand-wsl-") ? {location:"", branch:""} : {}) } }));
+    configure((old) => ({ ...old, [tab]: { ...old[tab], agent: value } }));
   }
   const locks = useRef(new Set<string>());
   // Relay storage is already scoped by owner. Keep existing pins and views
@@ -461,10 +461,10 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
                       label:t.desktop.data.projects.find(p=>p.id===t.project)?.name ?? "Shared project"}))}
                     onChange={pick}/>
                 </div>
-                {!activeAgent.startsWith("freehand-wsl-") && locationFields(selectedProject, location, branch, updateLocation, !!blocked, true)}
+                {locationFields(selectedProject, location, branch, updateLocation, !!blocked, true)}
               </div>
             )}
-            {entry && chat && owner?.worktrees && canCreate(d) && !chat.agent.startsWith("freehand-wsl-") &&
+            {entry && chat && owner?.worktrees && canCreate(d) &&
               !!owner.repos?.length && (
                 <SwitchWorktree key={JSON.stringify([entry.key, chat.segment, chat.worktree])} project={owner} chat={chat}
                   blocked={!!blocked || offline || chat.status === "running" || !!chat.actions.length}

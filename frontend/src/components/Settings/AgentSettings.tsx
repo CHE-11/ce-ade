@@ -16,6 +16,7 @@ import {
   joinCommand,
   NAME_PATTERN,
   splitCommand,
+  ThinkingSelect,
   type AgentSettingsDraft,
   type CustomAgentDraft,
 } from "./agent-settings-shared";
@@ -178,6 +179,8 @@ export function agentSettingsFromDraft(draft: AgentSettingsDraft, builtins: read
   return { settings: { defaultAgent, permissionMode: normalizePermissionMode(draft.permissionMode), policyJson, alwaysAsk: normalizeAlwaysAsk(draft.alwaysAsk), timeoutSecs, codexIdleSecs: draft.codexIdleSecs ?? 30, cacheChatPages: draft.cacheChatPages === true,
     suggestWorktreeNames: draft.suggestWorktreeNames === true,
     worktreeNameModel: draft.worktreeNameModel?.trim() ?? "",
+    approvalAskModel: draft.approvalAskModel?.trim() ?? "",
+    approvalAskThinking: isThinkingLevel(draft.approvalAskThinking ?? "") ? draft.approvalAskThinking : "",
     models, thinking, hiddenModels, modelThinking, modelFast: draft.modelFast, enabledAgents, agentOrder, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts), codeMode: draft.codeMode, chatRuntime: draft.chatRuntime, computerUse: draft.computerUse !== false, permissionAllow: Array.isArray(draft.permissionAllow) ? draft.permissionAllow.filter((rule) => rule && typeof rule.key === "string" && rule.key.trim()) : [] } };
 }
 
@@ -261,6 +264,27 @@ export const AgentSettings = memo(function AgentSettings({ headerActions, busy, 
           <CompletionModelSelector id="agent-settings-worktree-model" dense disabled={busy}
             emptyLabel="Choose a model for worktree names" value={value.worktreeNameModel ?? ""}
             onChange={worktreeNameModel => onChange({ worktreeNameModel })} />
+        </div>
+      </section>
+
+      <section id="agent-settings-approval-ask" className={sectionClass}>
+        <h3 id="agent-settings-approval-ask-heading" className={headingClass}>Approval Ask AI</h3>
+        <p id="agent-settings-approval-ask-hint" className="mt-1 text-xs text-zinc-400">
+          Ask AI on an agent approval sends the full command, and any local scripts it calls, to Vercel AI Gateway using the key in AI Chat settings. Charges may apply.
+        </p>
+        <div id="agent-settings-approval-ask-fields" className="mt-3 grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
+          <div id="agent-settings-approval-ask-model-field" className="min-w-0">
+            <label id="agent-settings-approval-ask-model-label" htmlFor="agent-settings-approval-ask-model" className={labelClass}>Default model</label>
+            <CompletionModelSelector id="agent-settings-approval-ask-model" dense disabled={busy}
+              emptyLabel="Choose a model for approval reviews" value={value.approvalAskModel ?? ""}
+              onChange={approvalAskModel => onChange({ approvalAskModel })} />
+          </div>
+          <div id="agent-settings-approval-ask-thinking-field">
+            <label id="agent-settings-approval-ask-thinking-label" htmlFor="agent-settings-approval-ask-thinking" className={labelClass}>Default thinking</label>
+            <ThinkingSelect id="agent-settings-approval-ask-thinking" label="Default thinking" disabled={busy}
+              value={value.approvalAskThinking ?? ""} defaultLabel="Model default"
+              onChange={approvalAskThinking => onChange({ approvalAskThinking: isThinkingLevel(approvalAskThinking) ? approvalAskThinking : "" })} />
+          </div>
         </div>
       </section>
 

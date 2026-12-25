@@ -92,6 +92,10 @@ export function isPdfPath(path: string) {
   return extension(path) === "pdf";
 }
 
+export function isExcalidrawPath(path: string) {
+  return extension(path) === "excalidraw";
+}
+
 /** The innermost repository holding a project file, with the file's path inside that repository. */
 export function repoForPath(repos: string[], project: string, relative: string) {
   const full = filePath(project, relative);

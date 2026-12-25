@@ -76,7 +76,7 @@ export function ChatProjects({ draft, id, project, agent, session, recordId, run
         className="flex h-6 items-center gap-1 rounded px-1 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-sky-500">
         <FolderPlus id={id + "-icon"} size={14} />Add project
       </button>
-      {primary && !agent.startsWith("freehand-wsl-") && (
+      {primary && (
         <ChatWorktree draft={draft} key={key + recordId} id={id + "-worktree"} project={project} agent={agent}
           session={session} recordId={recordId} running={running} />
       )}

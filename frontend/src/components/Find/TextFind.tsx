@@ -183,7 +183,7 @@ export function TextFind() {
       if (next) lastRoot.current = next;
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || isShortcutCapture()) return;
+      if (isShortcutCapture()) return;
       const action = findAction(event);
       if (!action) return;
       const target = event.target;
@@ -204,7 +204,11 @@ export function TextFind() {
         }
         return;
       }
-      if (target.closest(".monaco-editor") || target.closest(".xterm")) return;
+      const currentRoot = target.closest<HTMLElement>("[data-text-find]");
+      const recentRoot = !modal && visibleRoot(lastRoot.current) ? lastRoot.current : null;
+      if (event.defaultPrevented && (action !== "open" || (!currentRoot && !recentRoot))) return;
+      const codeEditor = target.closest<HTMLElement>(".monaco-editor");
+      if ((codeEditor && visibleRoot(codeEditor)) || target.closest(".xterm")) return;
 
       if (action === "open") {
         const owner = target.closest<HTMLElement>("[data-find-owner]");
@@ -218,7 +222,7 @@ export function TextFind() {
             return;
           }
         }
-        const next = target.closest<HTMLElement>("[data-text-find]") ?? (!modal && visibleRoot(lastRoot.current) ? lastRoot.current : null);
+        const next = currentRoot ?? recentRoot;
         if (!next || (modal && !modal.contains(next))) return;
         event.preventDefault();
         event.stopPropagation();

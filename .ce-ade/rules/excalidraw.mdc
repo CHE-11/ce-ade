@@ -1,0 +1,15 @@
+---
+description: Edit Excalidraw diagrams as native scene files
+alwaysApply: false
+globs:
+  - "*.excalidraw"
+  - "**/*.excalidraw"
+---
+
+# Excalidraw scene files
+
+- Treat `.excalidraw` files as native Excalidraw scene JSON, not images or generic JSON documents.
+- Preserve the scene's existing `type`, `version`, `source`, `appState`, and `files` fields when editing. Keep `type` set to `"excalidraw"` and `elements` an array.
+- Create diagrams with readable spacing, aligned elements, consistent colors and concise labels. Use unique element IDs and seeds; keep arrow bindings and text/container references consistent.
+- Preserve existing user-authored elements unless the request calls for replacing them. Do not remove image data from `files` unless the corresponding elements are removed.
+- After writing the scene, open the `.excalidraw` file in the editor to verify it renders.

@@ -111,7 +111,7 @@ function provider(agent: string): Provider {
 
 function validInference(agent: string, choice?: Inference) {
   if (choice === undefined) return true;
-  if (!choice || typeof choice.model !== "string" || agent.startsWith("freehand-wsl-")) return false;
+  if (!choice || typeof choice.model !== "string") return false;
   const options = provider(agent);
   return (choice.model === "" || options.models.some(m => m.id === choice.model)) &&
     (choice.thinking === null || (typeof choice.thinking === "string" && isThinkingLevel(choice.thinking)));
@@ -408,7 +408,6 @@ export function desktopBridge(): Bridge {
         let cwd: string | undefined;
         const choice = cmd.worktree;
         if (choice !== undefined || cmd.kind === "worktree") {
-          if (agent.startsWith("freehand-wsl-")) return false;
         }
         if (choice !== undefined && !(cmd.kind === "worktree" && choice === null)) {
           if (!choice || typeof choice !== "object") return false;
@@ -506,7 +505,6 @@ export function desktopBridge(): Bridge {
               r.cwd === target.cwd) || !idle()) return false;
           const worktree = target.cwd && !sameProject(target.path,target.cwd) ? target.cwd : undefined;
           if (worktree) {
-            if (agent.startsWith("freehand-wsl-")) return false;
             const choices = await locations(target.path,current.project,active);
             if (!choices.worktrees.some(w=>sameProject(w.path,worktree))) return false;
           }

@@ -14,7 +14,7 @@ mod tests {
     fn live_repositories() {
         tauri::async_runtime::block_on(async {
             let mut failures=Vec::new();
-            for source in ["obra/superpowers","DietrichGebert/ponytail","microsoft/FreeHand","thedotmack/claude-mem","headroomlabs-ai/headroom","HindsightAI/hindsight"] {
+            for source in ["obra/superpowers","DietrichGebert/ponytail","thedotmack/claude-mem","headroomlabs-ai/headroom","HindsightAI/hindsight"] {
                 let result:Result<(),String>=async {
                     let info=discovery::inspect(source.into()).await?;
                     if info.revision.len()!=40{return Err("Missing revision".into());}

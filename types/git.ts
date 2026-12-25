@@ -1062,6 +1062,10 @@ export interface AgentSettings {
   cacheChatPages?: boolean;
   suggestWorktreeNames?: boolean;
   worktreeNameModel?: string;
+  /** Default Vercel AI Gateway model for Ask AI on an agent approval. */
+  approvalAskModel?: string;
+  /** Default thinking level for Ask AI. Empty leaves thinking to the model. */
+  approvalAskThinking?: ThinkingMode | "";
   /** Agent name to model id. A missing agent uses the adapter default. */
   models: Record<string, string>;
   /** Agent name to default thinking level. A missing agent uses the adapter default. */
@@ -1340,21 +1344,6 @@ export interface CodeRunnerSettings {
   executorMap: Record<string, string>;
   /** Extension, including the dot, used when the language has no command. */
   executorMapByFileExtension: Record<string, string>;
-}
-
-export interface FreeHandTarget {
-  distro: string;
-  acpx: string;
-  freehand: string;
-  model: string;
-  provider: string;
-}
-
-export interface FreeHandSetup {
-  state: "authenticated" | "configured" | "unavailable" | null;
-  error: string | null;
-  distributions: string[];
-  targets: FreeHandTarget[];
 }
 
 export interface SettingsBackupRequest {

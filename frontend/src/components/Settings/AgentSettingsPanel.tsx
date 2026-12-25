@@ -1,5 +1,4 @@
 import { FastToggle } from "../FastToggle";
-import { FreeHandSettings } from "./FreeHandSettings";
 import {
   AlertCircle,
   ArrowUpCircle,
@@ -1565,8 +1564,6 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
         </form>
     </div>
     </div>
-
-    {navigator.userAgent.includes("Windows") && <FreeHandSettings isEnabled={agentOn} onEnabledChange={setAgentEnabled} />}
 
     <Dialog
       id="agent-providers-custom-modal"

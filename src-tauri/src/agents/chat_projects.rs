@@ -38,7 +38,7 @@ pub(super) fn instructions(app: &AppHandle, request: &PromptRequest) -> Result<S
     if request.additional_projects.is_empty() {
         return Ok(String::new());
     }
-    if super::freehand::is(&request.agent) || crate::all_projects::is_workspace_root(&request.project) {
+    if crate::all_projects::is_workspace_root(&request.project) {
         return Err("Use a local agent chat in one primary project for additional projects.".into());
     }
     let projects = crate::app_settings::app_settings(app)?.projects;

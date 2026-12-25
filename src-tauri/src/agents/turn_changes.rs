@@ -154,7 +154,7 @@ impl Turn {
         if matches!(
             req.permission_mode.as_str(),
             "deny-all" | "read-project-strict"
-        ) || super::freehand::is(&req.agent)
+        )
         {
             return None;
         }

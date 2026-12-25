@@ -612,6 +612,12 @@ pub struct AgentSettings {
     pub cache_chat_pages: bool,
     pub suggest_worktree_names: bool,
     pub worktree_name_model: String,
+    /// Default gateway model for Ask AI on an agent approval. Empty until the user picks one.
+    #[serde(default)]
+    pub approval_ask_model: String,
+    /// Default thinking level for Ask AI. Empty leaves thinking to the model.
+    #[serde(default)]
+    pub approval_ask_thinking: String,
     /// Agent name to model id. Missing agents use the adapter default.
     pub models: BTreeMap<String, String>,
     /// Agent name to reasoning effort. Missing agents use the adapter default.
@@ -680,6 +686,8 @@ impl Default for AgentSettings {
             cache_chat_pages: false,
             suggest_worktree_names: false,
             worktree_name_model: String::new(),
+            approval_ask_model: String::new(),
+            approval_ask_thinking: String::new(),
             models: BTreeMap::new(),
             thinking: BTreeMap::new(),
             hidden_models: BTreeMap::new(),
@@ -2928,6 +2936,11 @@ fn normalize_agent_settings(agents: &mut AgentSettings) {
         DEFAULT_AGENT.to_string()
     };
     agents.permission_mode = normalize_permission_mode(&agents.permission_mode);
+    agents.approval_ask_model = agents.approval_ask_model.trim().chars().take(200).collect();
+    agents.approval_ask_thinking = agents.approval_ask_thinking.trim().to_string();
+    if !agents.approval_ask_thinking.is_empty() && !THINKING_MODES.contains(&agents.approval_ask_thinking.as_str()) {
+        agents.approval_ask_thinking.clear();
+    }
     agents.policy_json = agents.policy_json.trim().to_string();
     if agents.policy_json.len() > 64 * 1024 {
         agents.policy_json.clear();
@@ -4571,6 +4584,7 @@ mod tests {
         assert_eq!((old.timeout_secs, old.codex_idle_secs, old.cache_chat_pages), (91,30,false));
         assert!(!old.keep_codex_catalog_warm);
         assert!(!old.suggest_worktree_names && old.worktree_name_model.is_empty());
+        assert!(old.approval_ask_model.is_empty() && old.approval_ask_thinking.is_empty());
         let mut configured = super::AgentSettings { suggest_worktree_names: true,
             worktree_name_model: "provider/model".into(), codex_idle_secs: 300, cache_chat_pages: true, keep_codex_catalog_warm: true, ..old };
         super::normalize_agent_settings(&mut configured);

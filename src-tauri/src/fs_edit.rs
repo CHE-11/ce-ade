@@ -147,6 +147,45 @@ pub fn read_text_file(project: &Path, relative: &str) -> Result<TextFile, String
     read_text(&path)
 }
 
+fn is_approval_script(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.to_ascii_lowercase())
+            .as_deref(),
+        Some(
+            "ps1" | "psm1" | "psd1" | "bat" | "cmd" | "sh" | "bash" | "zsh" | "fish" | "py"
+                | "pyw" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "rb" | "pl" | "php"
+        )
+    )
+}
+
+/// Reads a script named by an agent approval so Ask AI can review it.
+/// The path must be absolute. Project membership is not required.
+pub fn read_approval_script(path: &str) -> Result<TextFile, String> {
+    let trimmed = path.trim();
+    let raw = Path::new(trimmed);
+    if trimmed.is_empty() || !raw.is_absolute() {
+        return Err("Script path must be absolute.".into());
+    }
+    if !is_approval_script(raw) {
+        return Err("Only script files can be reviewed.".into());
+    }
+    let canonical = raw.canonicalize().map_err(|error| {
+        format!(
+            "Could not open {}: {error}",
+            display_path(raw).display()
+        )
+    })?;
+    if !canonical.is_file() {
+        return Err(format!("{} is not a file.", display_path(&canonical).display()));
+    }
+    if !is_approval_script(&canonical) {
+        return Err("Only script files can be reviewed.".into());
+    }
+    read_text(&canonical)
+}
+
 fn read_text(path: &Path) -> Result<TextFile, String> {
     let shown = display_path(&path).display().to_string();
     let meta = fs::metadata(&path).map_err(|error| format!("Could not open {shown}: {error}"))?;
@@ -792,8 +831,8 @@ pub fn delete_path(project: &Path, relative: &str) -> Result<(), String> {
 mod tests {
     use super::{
         create_file, create_folder, decode, delete_path, detect_eol, encode, import_paths,
-        project_file, read_text_file, rename_path, rename_with_imports, resolve, write_text_file,
-        ImportUpdate,
+        project_file, read_approval_script, read_text_file, rename_path, rename_with_imports, resolve,
+        write_text_file, ImportUpdate,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -1016,5 +1055,19 @@ mod tests {
         assert!(outside.join("note.txt").is_file());
         let _ = fs::remove_dir_all(&project);
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn approval_script_reads_an_absolute_script_and_refuses_other_paths() {
+        let folder = temp_project("approval-script");
+        let script = folder.join("setup.ps1");
+        fs::write(&script, "Write-Output 'ok'\n").unwrap();
+        fs::write(folder.join("notes.txt"), "secret").unwrap();
+        let file = read_approval_script(&script.to_string_lossy()).unwrap();
+        assert_eq!(file.text, "Write-Output 'ok'\n");
+        assert!(read_approval_script("setup.ps1").is_err());
+        assert!(read_approval_script(&folder.join("notes.txt").to_string_lossy()).is_err());
+        assert!(read_approval_script(&folder.join("missing.ps1").to_string_lossy()).is_err());
+        let _ = fs::remove_dir_all(&folder);
     }
 }

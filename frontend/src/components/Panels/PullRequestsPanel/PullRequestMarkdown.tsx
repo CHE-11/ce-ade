@@ -1,3 +1,4 @@
+import { Children, isValidElement, type ReactElement, type ReactNode } from "react";
 import type { Components } from "react-markdown";
 import Markdown from "react-markdown";
 import rehypeRaw from "rehype-raw";
@@ -5,6 +6,7 @@ import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { cn } from "../../../lib/cn";
 import { markdownSections } from "../../../lib/markdown-sections";
+import { MermaidDiagram } from "../../Editor/MermaidDiagram";
 
 type PullRequestMarkdownProps = {
   id: string;
@@ -42,7 +44,26 @@ function buildComponents(onOpenUrl: (url: string) => void, editorSection?: Compo
     li: ({ node: _node, ...props }) => <li {...props} className="my-0.5" />,
     blockquote: ({ node: _node, ...props }) => <blockquote {...props} className="my-2 border-l-4 border-zinc-700 pl-3 text-zinc-400" />,
     hr: ({ node: _node, ...props }) => <hr {...props} className="my-4 border-zinc-800" />,
-    pre: ({ node: _node, ...props }) => <pre {...props} className="my-2 overflow-x-auto rounded-md bg-zinc-950 p-3 font-mono text-xs [&>code]:bg-transparent [&>code]:p-0" />,
+    pre: ({ node: _node, children, ref: _ref, ...props }) => {
+      const code = Children.toArray(children).find((child): child is ReactElement<{ className?: string; children?: ReactNode }> =>
+        isValidElement(child));
+      const className = code?.props.className ?? "";
+      const source = typeof code?.props.children === "string" ? code.props.children : "";
+      if (/\blanguage-mermaid\b/.test(className) && source.trim()) {
+        const mdProps = props as unknown as Record<string, unknown>;
+        return (
+          <div
+            id={typeof mdProps.id === "string" ? mdProps.id : undefined}
+            data-md-start={mdProps["data-md-start"]}
+            data-md-end={mdProps["data-md-end"]}
+            className="my-2"
+          >
+            <MermaidDiagram source={source} />
+          </div>
+        );
+      }
+      return <pre {...props} className="my-2 overflow-x-auto rounded-md bg-zinc-950 p-3 font-mono text-xs [&>code]:bg-transparent [&>code]:p-0">{children}</pre>;
+    },
     code: ({ node: _node, ...props }) => <code {...props} className={cn("rounded bg-zinc-800 px-1 py-0.5 font-mono text-[0.85em]", props.className)} />,
     table: ({ node: _node, ...props }) => (
       <div className="my-2 overflow-x-auto">

@@ -34,7 +34,7 @@ export function newWindow(mode: WindowMode, launch?: CliOpen) {
 }
 
 import { getVersion } from "@tauri-apps/api/app";
-import type { FreeHandSetup, FreeHandTarget, SwarmOptions, SwarmAction } from "../../../types/git";
+import type { SwarmOptions, SwarmAction } from "../../../types/git";
 import type { PromptRequest as SwarmRequest, TurnResult as SwarmResult } from "../../../types/agents";
 import { invoke } from "./performance/ipc";
 import type { SuggestionIgnoreRequest } from "../../../types/git";
@@ -57,6 +57,10 @@ export function waitForSwarm(project: string, agent: string, session: string, tu
 
 export function cheapPrompt(request: SwarmRequest, brief: string) {
   return invoke<SwarmResult>("cheap_prompt", { request, brief });
+}
+
+export function readApprovalScript(path: string) {
+  return invoke<import("../../../types/workbench").TextFile>("read_approval_script", { path });
 }
 
 export function activeCheap(project: string, agent: string, session: string) {
@@ -781,10 +785,6 @@ export function browserWindow(request: import("../../../types/git").BrowserWindo
 
 export function browserSurfaceLayout(label: string, layout: BrowserSurfaceLayout) {
   return invoke<void>("browser_surface_layout", { label, layout });
-}
-
-export function freeHandSetup(target: FreeHandTarget | null = null, disconnect: string | null = null, inspect = target?.distro ?? null) {
-  return invoke<FreeHandSetup>("freehand_setup", { target, disconnect, inspect });
 }
 
 

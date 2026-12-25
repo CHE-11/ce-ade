@@ -102,3 +102,24 @@ export function permissionForSession<T extends RoutablePermissionRequest>(
   );
   return unrouted ?? null;
 }
+
+/** True when the matching agent transcript is on screen. */
+export function watchingPermissionTurn(
+  turnId: string | null | undefined,
+  query: (selector: string) => unknown = (selector) =>
+    typeof document === "undefined" ? null : document.querySelector(selector),
+) {
+  if (!turnId) return false;
+  const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(turnId) : turnId.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return Boolean(query(`[data-visible-agent-turn="${escaped}"]`));
+}
+
+/** Companion push payload for a tool or terminal-task approval. */
+export function companionApprovalDetail(
+  project: string | null | undefined,
+  agent: string | null | undefined,
+  session: string | null | undefined,
+) {
+  if (!project || !agent || !session) return null;
+  return { project, agent, session, event: "approval" as const };
+}

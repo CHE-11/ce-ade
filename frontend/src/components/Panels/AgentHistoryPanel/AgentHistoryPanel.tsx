@@ -371,9 +371,9 @@ export function AgentHistoryPanel({ project, active }: Props) {
       if (agent.name.trim()) names.add(agent.name);
     }
     const enabled = selectableAgents([...names], enabledAgents, agentOrder);
-    return runtime && !runtime.ready ? enabled.filter(name => name.startsWith("freehand-wsl-")) : enabled;
+    return enabled;
   }, [runtime, customAgents, enabledAgents, agentOrder]);
-  const historyReady = runtime?.ready || agentNames.some(name => name.startsWith("freehand-wsl-"));
+  const historyReady = runtime?.ready;
   const [agents, setAgents] = useState<AgentChats[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);

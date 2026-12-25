@@ -137,7 +137,14 @@ export function playAgentSound(sound: AgentSoundId) {
   const tones = PRESETS[sound];
   if (!tones) return;
   const ctx = audioContext();
-  for (const tone of tones) playTone(ctx, tone);
+  const start = () => {
+    for (const tone of tones) playTone(ctx, tone);
+  };
+  if (ctx.state === "suspended") {
+    void ctx.resume().then(start).catch(() => undefined);
+    return;
+  }
+  start();
 }
 
 export type NotificationPermission = "granted" | "denied" | "prompt";

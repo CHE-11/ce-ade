@@ -35,7 +35,7 @@ export function ChatOptions({
   existing: boolean;
 }) {
   const provider = catalog.providers?.find((p) => p.id === agent);
-  const configurable = provider && !agent.startsWith("freehand-wsl-");
+  const configurable = provider;
   if (!configurable && !choose) return null;
   const selected = value ?? (provider && initialInference(provider));
   const model = provider?.models.find((m) => m.id === selected?.model);

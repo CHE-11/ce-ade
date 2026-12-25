@@ -132,6 +132,8 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   cacheChatPages: false,
   suggestWorktreeNames: false,
   worktreeNameModel: "",
+  approvalAskModel: "",
+  approvalAskThinking: "",
   models: {},
   thinking: {},
   hiddenModels: {},
@@ -240,6 +242,8 @@ export const useSettings = create<SettingsStore>((set, get) => ({
         permissionAllow: Array.isArray(settings.agents.permissionAllow)
           ? settings.agents.permissionAllow.filter((rule) => rule && typeof rule.key === "string" && rule.key.trim())
           : [],
+        approvalAskModel: typeof settings.agents.approvalAskModel === "string" ? settings.agents.approvalAskModel : "",
+        approvalAskThinking: typeof settings.agents.approvalAskThinking === "string" ? settings.agents.approvalAskThinking : "",
       },
       keybindings: cleanKeybindings(settings.keybindings),
       singleProjectOpen: settings.singleProjectOpen === true,

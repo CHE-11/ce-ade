@@ -466,18 +466,13 @@ fn execute(
     context: String,
 ) -> Result<TurnResult, String> {
     let id = root.turn_id.clone();
-    if freehand::is(&root.agent) && (root.model.is_some() || root.thinking.is_some()) {
-        return Err("FreeHand cannot enforce explicit model or thinking limits.".into());
-    }
-    if !freehand::is(&root.agent) && root.record_id.is_none() {
+    if root.record_id.is_none() {
         root.record_id =
             Some(ensure_session(app, &root.project, &root.agent, &root.session)?.record_id);
     }
-    let mut models = Vec::new();
-    if !freehand::is(&root.agent) {
-        let options =
-            advertised_config(&root, root.record_id.as_deref()).unwrap_or_default();
-        models = routing::models(&root, &options);
+    let options =
+        advertised_config(&root, root.record_id.as_deref()).unwrap_or_default();
+    let mut models = routing::models(&root, &options);
         let current = options
             .iter()
             .find(|option| option.id == "model")
@@ -488,11 +483,10 @@ fn execute(
         if root.thinking.is_none() && current == root.model {
             root.thinking = reasoning_option(&options).and_then(|option| option.current.clone());
         }
-        publish(app, &id, |run| {
+    publish(app, &id, |run| {
             run.progress.model.clone_from(&root.model);
             run.progress.thinking.clone_from(&root.thinking);
-        });
-    }
+    });
     check(&id)?;
     if !models.is_empty() && root.attachments.is_empty() {
         tauri::async_runtime::block_on(crate::agent_models::warm_chat_prices());

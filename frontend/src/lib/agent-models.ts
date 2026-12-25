@@ -49,7 +49,6 @@ const BUILTIN_AGENT_LABELS: Record<string, string> = {
 /** Display name for a built-in agent. Custom labels stay with the caller. */
 export function builtinAgentLabel(name: string) {
   const key = name.trim().toLowerCase();
-  if (key.startsWith("freehand-wsl-")) return `Microsoft FreeHand (${name.slice(13)})`;
   return BUILTIN_AGENT_LABELS[key] ?? name;
 }
 
@@ -95,6 +94,45 @@ export function selectableAgents(known: readonly string[], enabledAgents: readon
   return unique.filter((name) => agentEnabled(name, enabledAgents));
 }
 
+const ANTIGRAVITY_EFFORT = /^(.*)-(xhigh|high|medium|low|minimal)$/;
+
+/** Current Antigravity IDs omit the thinking suffix that older CLIs baked into the model. */
+export function antigravityBaseModel(id: string) {
+  const match = ANTIGRAVITY_EFFORT.exec(id.trim());
+  return match ? match[1] : id.trim();
+}
+
+/** Thinking level that an older Antigravity model ID carried in its suffix. */
+export function antigravityEffort(id: string): ThinkingMode | null {
+  const match = ANTIGRAVITY_EFFORT.exec(id.trim());
+  return match && isThinkingLevel(match[2]) ? match[2] : null;
+}
+
+function collapseAntigravityModels(models: AdvertisedModel[]) {
+  const current = models.some((model) => !ANTIGRAVITY_EFFORT.test(model.id));
+  if (!current) return models;
+  const seen = new Set<string>();
+  const next: AdvertisedModel[] = [];
+  for (const model of models) {
+    const id = antigravityBaseModel(model.id);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const named = models.find((row) => row.id === id);
+    next.push(named ?? { id, name: model.name.replace(/\s*\((?:Minimal|Low|Medium|High|XHigh|Extra(?: high)?)\)$/i, "").trim() || id });
+  }
+  return next;
+}
+
+/** Map a saved Antigravity ID onto the list Settings and chat currently show. */
+export function canonicalAgentModel(agent: string, id: string, known: readonly { id: string }[] | null | undefined) {
+  const value = id.trim();
+  if (!value || agent.trim().toLowerCase() !== "antigravity") return value;
+  const base = antigravityBaseModel(value);
+  if (base === value) return value;
+  if (!known?.length || known.some((row) => row.id === base) || known.some((row) => !ANTIGRAVITY_EFFORT.test(row.id))) return base;
+  return value;
+}
+
 /** Both Settings and chat pickers use the provider-wide catalog. */
 export function advertisedModelsFor(rows: readonly SessionModelCatalog[], agent: string): AdvertisedModel[] | null {
   const mine = rows.filter((row) => row.agent.toLowerCase() === agent.trim().toLowerCase());
@@ -113,7 +151,7 @@ export function advertisedModelsFor(rows: readonly SessionModelCatalog[], agent:
       models.push({ id, name: model.name.trim() || id });
     }
   }
-  return models;
+  return agent.trim().toLowerCase() === "antigravity" ? collapseAntigravityModels(models) : models;
 }
 
 type Catalog = Record<string, readonly AgentModelQuote[]>;
@@ -342,21 +380,31 @@ export function sortModels<T extends AiChatModel>(rows: T[], sort: ModelSort) {
 
 export function providerModels(agent: string, defaultModelId: string, catalog: readonly AgentModelQuote[], advertised: readonly SessionModelCatalog[] | null, catalogs: Catalog = {}) {
   const accessible = advertised && advertisedModelsFor(advertised, agent);
+  const resolvedDefault = canonicalAgentModel(agent, defaultModelId, accessible);
   const quotes = agent === "codex" && accessible == null ? [] : quotesForAdvertised(catalog, accessible, agent, catalogs);
-  const rows = agent !== "codex" && defaultModelId && !quotes.some(model => model.id === defaultModelId)
-    ? [...quotes, ...quotesForAdvertised(catalog, [{ id: defaultModelId, name: defaultModelId }], agent, catalogs)]
+  const rows = agent !== "codex" && resolvedDefault && !quotes.some(model => model.id === resolvedDefault)
+    ? [...quotes, ...quotesForAdvertised(catalog, [{ id: resolvedDefault, name: resolvedDefault }], agent, catalogs)]
     : quotes;
-  return { rows, quotes, accessible, defaultModelId };
+  return { rows, quotes, accessible, defaultModelId: resolvedDefault };
 }
 
 export function composerModels(provider: ReturnType<typeof providerModels>, hiddenIds: readonly string[] = []) {
+  const known = provider.accessible ?? provider.rows;
+  const currentId = (id: string) => {
+    const value = id.trim();
+    const base = antigravityBaseModel(value);
+    return base !== value && !known.some((row) => row.id === value) && known.some((row) => row.id === base) ? base : value;
+  };
   const hidden = new Set(hiddenIds);
   const catalog = provider.rows.filter(model => !hidden.has(model.id));
   // Keep saved choices during discovery. An authoritative provider response can retire them.
   const discovering = !provider.accessible && provider.quotes.length === 0;
   const allowed = (id: string) => !hidden.has(id) && (discovering || catalog.some(model => model.id === id));
   const fallback = allowed(provider.defaultModelId) ? provider.defaultModelId : "";
-  return { catalog, resolve: (id: string) => !id || allowed(id) ? id : fallback };
+  return { catalog, resolve: (id: string) => {
+    const next = currentId(id);
+    return !next || allowed(next) ? next : fallback;
+  } };
 }
 
 /** Output price per million tokens, used to color a model. */

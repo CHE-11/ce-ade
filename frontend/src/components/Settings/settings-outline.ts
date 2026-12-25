@@ -366,15 +366,15 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
           { id: "agent-providers-custom", label: "Custom ACP Agents", keywords: "acp stdio argv command", revealedBy: "custom" },
         ],
       },
-      ...(typeof navigator !== "undefined" && navigator.userAgent.includes("Windows") ? [{
-        id: "freehand-settings",
-        label: "Microsoft FreeHand",
-        keywords: "wsl wsl2 distribution linux acpx executable provider model",
-      }] : []),
       {
         id: "agent-settings-worktree",
         label: "Worktree names",
         keywords: "git branch folder draft generate suggest model gateway",
+      },
+      {
+        id: "agent-settings-approval-ask",
+        label: "Approval Ask AI",
+        keywords: "approval ask ai safe command script model thinking gateway",
       },
       {
         id: "agent-settings-security",

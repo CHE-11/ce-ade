@@ -4,8 +4,6 @@ import { ArrowLeft, Check, ChevronRight, RefreshCw } from "lucide-react";
 import type { PluginPreview, PluginConfig, ManagedPlugin } from "../../../../../types/git";
 import { pluginCancel, pluginChange, pluginInstall, pluginPreview } from "../../../lib/git-client";
 import { useAgents } from "../../../lib/stores/agents";
-import { useLayout } from "../../../lib/stores/layout";
-import { useTerminals } from "../../../lib/stores/terminals";
 import { usePlugins } from "../../../lib/stores/plugins";
 import { pluginCompatibility, pluginEnabled } from "../../../lib/plugins/configuration";
 import { useSettings } from "../../../lib/stores/settings";
@@ -20,11 +18,6 @@ const button = "rounded px-2 py-1 text-xs text-zinc-200 bg-zinc-800 hover:bg-zin
 const input = "w-full min-w-0 rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-100 focus:border-sky-500";
 const primary = cn(button,"bg-sky-700 hover:bg-sky-600 text-white");
 const heading = "text-[10px] font-semibold uppercase tracking-wide text-zinc-400";
-
-function launch(project:string,login:boolean) {
-  useTerminals.getState().add(project,project,{title:"FreeHand",command:(/windows/i.test(navigator.userAgent)?"wsl.exe --exec ":"")+"uvx --python 3.12 --from freehand-ai freehand"+(login?" login":"")});
-  useLayout.getState().showTool("terminal");
-}
 
 function Configuration({item,project,prefix}:{prefix:string;item:ManagedPlugin;project:string|null}) {
   const {run}=usePlugins();
@@ -50,7 +43,6 @@ function Configuration({item,project,prefix}:{prefix:string;item:ManagedPlugin;p
   const [copied,setCopied]=useState(false);
   const claude=id==="thedotmack/claude-mem";
   const [memory,setMemory]=useState(config.memory[project??""]??{port:claude?37777:8888,bank:"",capture:false,recall:false,tools:false,files:false});
-  const free=id==="microsoft/freehand";
   const headroom=id==="headroomlabs-ai/headroom";
   return <div id={prefix+"plugins-config"} className="space-y-2">
     <details id={prefix+"plugins-scope-list"}><summary id={prefix+"plugins-scope-title"}>Overrides ({Object.keys(config.overrides).length})</summary>
@@ -109,11 +101,7 @@ function Configuration({item,project,prefix}:{prefix:string;item:ManagedPlugin;p
       </div>
     </details>}
     {headroom&&project&&<HeadroomProxy prefix={prefix} project={project} enabled={config.compress.includes(project)} change={on=>save({compress:on?[...config.compress,project]:config.compress.filter(p=>p!==project)})}/>}
-    {free ? <>
-      <p id={prefix+"plugins-freehand-info"}>Requires uvx and Bash, inside WSL on Windows. Runs with your terminal permissions outside chat approval controls. First launch downloads FreeHand from PyPI.</p>
-      <button id={prefix+"plugins-login"} className={button} disabled={!project||!enabled} onClick={()=>project&&launch(project,true)}>Log in</button>
-      <button id={prefix+"plugins-launch"} className={primary} disabled={!project||!enabled} onClick={()=>project&&launch(project,false)}>Launch FreeHand</button>
-    </> : <>
+    <>
       <h3 id={prefix+"plugins-mcp-title"} className={heading}>MCP · New sessions</h3>
       <label id={prefix+"plugins-alias-label"} className="block break-all">Server name · {serverName}
         <input id={prefix+"plugins-alias"} className={input} placeholder="Optional alias" maxLength={48} value={alias} onChange={e=>setAlias(e.target.value)}/>
@@ -129,7 +117,7 @@ function Configuration({item,project,prefix}:{prefix:string;item:ManagedPlugin;p
         void save({endpoints});
       }}>Save endpoint</button>}
       <label id={prefix+"plugins-mcp-label"} className="flex gap-2"><input id={prefix+"plugins-mcp"} type="checkbox" checked={config.mcp} disabled={!config.mcp&&!headroom&&(!project||!config.endpoints[project])} onChange={e=>save({mcp:e.target.checked})}/>Enable MCP for configured projects</label>
-    </>}
+    </>
     <div id={prefix+"plugins-maintenance"} className="flex flex-wrap gap-1">
       <button id={prefix+"plugins-diagnostics"} className={button} onClick={()=>run("Copying diagnostics", async()=>{
         await navigator.clipboard.writeText(JSON.stringify({id,revision:current.info.revision,installed:current.installed,enabled,
@@ -205,7 +193,7 @@ export function PluginsPanel({project,instance}:{instance?:string;project:string
         <div id={prefix+"plugins-support"} className="space-y-1 rounded border border-zinc-800 p-2 text-zinc-400">
           <p id={prefix+"plugins-agents"}>Agent chat · {preview.skills.length?"Skills and mentions":"No portable skills detected"}</p>
           <p id={prefix+"plugins-ai"}>AI Chat · {preview.skills.length?"Skills only":"Unsupported"}</p>
-          <p id={prefix+"plugins-requires"}>{preview.id==="microsoft/freehand"?"Terminal only · requires uvx and Bash":preview.id==="headroomlabs-ai/headroom"?"MCP clients · requires uvx · optional proxy":preview.id==="thedotmack/claude-mem"||preview.id==="hindsightai/hindsight"?"Memory · managed or existing local service":"MCP · requires an HTTP endpoint"}</p>
+          <p id={prefix+"plugins-requires"}>{preview.id==="headroomlabs-ai/headroom"?"MCP clients · requires uvx · optional proxy":preview.id==="thedotmack/claude-mem"||preview.id==="hindsightai/hindsight"?"Memory · managed or existing local service":"MCP · requires an HTTP endpoint"}</p>
           {installed&&<p id={prefix+"plugins-installed-at"}>Installed {new Date(installed.current.installed*1000).toLocaleDateString()} · {installed.current.info.revision.slice(0,10)}</p>}
         </div>
         {installed&&<Configuration prefix={prefix} key={JSON.stringify([preview.id,project,installed.current.directory])} item={installed} project={project}/>}
@@ -216,7 +204,7 @@ export function PluginsPanel({project,instance}:{instance?:string;project:string
         {!!changes.length&&<p id={prefix+"plugins-added"} className="break-all text-amber-300">New declarations for review · {changes.join(", ")}</p>}
         {!!preview.detected.length&&<details id={prefix+"plugins-formats"}><summary id={prefix+"plugins-format-title"}>Detected files · review only</summary><pre id={prefix+"plugins-files"} className="whitespace-pre-wrap break-all">{preview.detected.join("\n")}</pre></details>}
         {preview.skills.map((s,i)=><label id={prefix+"plugins-skill-label-"+i} key={s} className="flex items-start gap-2 break-all"><input id={prefix+"plugins-skill-"+i} type="checkbox" checked={selected.includes(s)} onChange={e=>setSelected(e.target.checked?[...selected,s]:selected.filter(x=>x!==s))}/>{s||"Root skill"}</label>)}
-        {!selected.length&&<p id={prefix+"plugins-setup"} className="text-amber-300">No skills selected. This adds a configuration entry only. {preview.id==="microsoft/freehand"?"Launch with uvx after enabling.":preview.id==="headroomlabs-ai/headroom"?"Enable uvx MCP after installation.":"Supply an existing MCP endpoint after installation."}</p>}
+        {!selected.length&&<p id={prefix+"plugins-setup"} className="text-amber-300">No skills selected. This adds a configuration entry only. {preview.id==="headroomlabs-ai/headroom"?"Enable uvx MCP after installation.":"Supply an existing MCP endpoint after installation."}</p>}
         <button id={prefix+"plugins-install"} className={primary} onClick={()=>run("Installing",async()=>{
           const list=await pluginInstall(preview,selected);
           setUpdates(old=>{const next={...old};delete next[preview.id];return next;});

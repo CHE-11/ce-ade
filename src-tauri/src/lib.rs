@@ -1119,6 +1119,11 @@ async fn read_text_file(project: String, path: String) -> Result<fs_edit::TextFi
 }
 
 #[tauri::command]
+async fn read_approval_script(path: String) -> Result<fs_edit::TextFile, String> {
+    blocking(move || fs_edit::read_approval_script(&path)).await
+}
+
+#[tauri::command]
 async fn write_text_file(
     project: String,
     path: String,
@@ -1837,27 +1842,6 @@ async fn task_snapshot(project: String, name: String) -> Result<serde_json::Valu
             "exitCode": snapshot.as_ref().and_then(|run| run.exit_code),
             "error": snapshot.as_ref().and_then(|run| run.error.clone()),
             "log": tasks::log_lines(&project, &name),
-        }))
-    }).await
-}
-
-#[tauri::command]
-async fn freehand_setup(target: Option<agents::freehand::Target>, disconnect: Option<String>, inspect: Option<String>) -> Result<serde_json::Value, String> {
-    blocking(move || {
-        if let Some(distro) = disconnect {
-            agents::freehand::disconnect(&distro)?;
-        } else if let Some(target) = target {
-            agents::freehand::connect(target)?;
-        }
-        let targets = agents::freehand::targets()?;
-        let distributions = agents::freehand::distributions();
-        let state = inspect.as_deref().and_then(|name| targets.iter().find(|t| t.id() == format!("freehand-wsl-{}", name.to_ascii_lowercase())))
-            .map(|t| t.status());
-        Ok(serde_json::json!({
-            "state": state,
-            "error": distributions.as_ref().err(),
-            "distributions": distributions.as_ref().ok().cloned().unwrap_or_default(),
-            "targets": targets,
         }))
     }).await
 }
@@ -2846,6 +2830,7 @@ pub fn run() {
             search_directory,
             head_file,
             read_text_file,
+            read_approval_script,
             write_text_file,
             read_binary_file,
             stat_path,
@@ -2926,7 +2911,6 @@ pub fn run() {
             workspace_discover,
             validation_run,
             validation_cancel,
-            freehand_setup,
             agent_runtime_status,
             open_acpx_config,
             agent_sessions,

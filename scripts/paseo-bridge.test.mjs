@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { accessOptions, Bridge, cleanEnv, diffSides, mcpServers, patchPaths, permissionCall, providerConfig, questionResponse, updates } from "../src-tauri/src/agents/paseo/bridge.mjs";
+import { accessOptions, Bridge, cleanEnv, diffSides, mcpServers, modelOffered, paseoModelChoice, patchPaths, permissionCall, providerConfig, questionResponse, updates } from "../src-tauri/src/agents/paseo/bridge.mjs";
 import gate, { cmdScript, GATE_TITLE, piArgs, piPath } from "../src-tauri/src/agents/paseo/pi-gate.mjs";
 
 test("only edit and full access open the Codex workspace for writing", () => {
@@ -202,6 +202,30 @@ test("an unused chat closes its agent, a working one does not, and the next mess
   assert.ok(log.some((row) => row[0] === "resume" && row[1] === "s"));
   third.event({ type: "turn_completed" });
   await third.result;
+});
+
+test("Antigravity accepts the current model ID when Paseo's catalog still lists thinking suffixes", async () => {
+  const known = [{ id: "gemini-helium-high" }, { id: "gemini-helium-low" }, { id: "gemini-4-neon-high" }];
+  assert.equal(modelOffered("antigravity", known, "gemini-helium"), true);
+  assert.equal(modelOffered("antigravity", known, "gemini-helium-high"), true);
+  assert.equal(modelOffered("antigravity", known, "gemini-4-carbon"), false);
+  assert.equal(modelOffered("grok-build", known, "gemini-helium"), false);
+  assert.deepEqual(paseoModelChoice("antigravity", "gemini-helium", known), { model: "gemini-helium", thinking: null });
+  assert.deepEqual(paseoModelChoice("antigravity", "gemini-helium-high", [{ id: "gemini-helium" }]), { model: "gemini-helium", thinking: "high" });
+
+  const log = [];
+  const api = { providers: { waitForReady: async () => ({ entries: [{ provider: "antigravity", models: known }] }) }, agents: { ref: () => ({}) } };
+  const daemon = {
+    createAgent: async (config) => { log.push(["create", config.model, config.thinkingOptionId]); return { id: "agent-1", persistence: { provider: "antigravity", sessionId: "s" } }; },
+    setAgentModel: async (id, model) => { log.push(["model", id, model]); },
+    setAgentThinkingOption: async (id, thinking) => { log.push(["thinking", id, thinking]); },
+    deleteAgent: async () => {},
+    updateAgent: async () => {},
+  };
+  const bridge = new Bridge(async () => ({ daemon, api }), () => {});
+  await bridge.agent({ chat: "c", provider: "antigravity", cwd: "/repo", access: "read", model: "gemini-helium", thinking: "medium" });
+  assert.deepEqual(log, [["create", "gemini-helium", "medium"]]);
+  await assert.rejects(bridge.agent({ chat: "d", provider: "antigravity", cwd: "/repo", access: "read", model: "gemini-4-carbon" }), /does not offer the model gemini-4-carbon/);
 });
 
 test("no ACP agent starts in a mode that approves by itself", () => {

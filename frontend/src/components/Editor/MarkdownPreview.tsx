@@ -231,6 +231,7 @@ export function MarkdownPreview({ groupId, project, path, workspace, view, setVi
   return (
     <div
       id={id}
+      data-text-find=""
       ref={root}
       tabIndex={0}
       className={cn("min-h-0 flex-1 overflow-auto p-6 select-text", view.live && "[&_[data-md-start]]:cursor-text")}

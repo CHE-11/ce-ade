@@ -42,6 +42,7 @@ import { transcriptSelection } from "../../lib/agent/selected-markdown";
 import { permissionForSession } from "../../lib/agent-permissions";
 import { questionForSession } from "../../lib/agent-questions";
 import { AgentFileChange } from "./AgentFileChange";
+import { AgentApprovalAsk } from "./AgentApprovalAsk";
 
 
 type Props = {
@@ -360,7 +361,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
             visible={visible}
             focusNonce={focusNonce}
             groupId={groupId}
-            runtimeReady={Boolean(runtime?.ready || (agent.startsWith("freehand-wsl-") && runtime?.builtinAgents.includes(agent)))}
+            runtimeReady={Boolean(runtime?.ready)}
             onOpenDiff={onOpenDiff}
             onOpenSettings={onOpenSettings}
             onRetry={(text, policyOverride, context, media) => useAgents.getState().send(text, { policyOverride, context, media, agent, session: sessionName })}
@@ -702,6 +703,7 @@ const ChatBody = memo(function ChatBody({
     previousTail?.kind === tail.kind && previousTail.id === tail.id ? deferredSession : session;
   const pendingPermissions = useAgents((state) => state.pendingPermissions);
   const [answeringPermission, setAnsweringPermission] = useState(false);
+  const [askingApproval, setAskingApproval] = useState(false);
   const activeSession = useAgents((state) => state.active);
   const permission = useMemo(
     () =>
@@ -729,6 +731,9 @@ const ChatBody = memo(function ChatBody({
   const [answeringQuestion, setAnsweringQuestion] = useState<string | null>(null);
   const online = useOnline();
   const preview = permission && permissionPreview(permission);
+  useEffect(() => {
+    setAskingApproval(false);
+  }, [permission?.requestId]);
   const answerPermission = (allow: boolean, decision: "once" | "deny" | "alwaysProject" | "alwaysAny" | "never") => {
     if (!permission) return;
     setAnsweringPermission(true);
@@ -746,7 +751,7 @@ const ChatBody = memo(function ChatBody({
   const openDiff = useCallback((path: string) => openDiffRef.current(path), []);
   return (
     <>
-      {!agent.startsWith("freehand-wsl-") && <RuntimeNotice scope={scope} onOpenSettings={onOpenSettings} />}
+      <RuntimeNotice scope={scope} onOpenSettings={onOpenSettings} />
       {session?.error && !session.running ? (
         <div id={sid("agent-error")} className="mx-3 mt-2 flex items-start gap-2 rounded border border-red-500/30 bg-red-500/10 px-2 py-1.5 text-xs text-red-200">
           <span id={sid("agent-error-text")} className="min-w-0 flex-1 whitespace-pre-wrap">
@@ -910,9 +915,13 @@ const ChatBody = memo(function ChatBody({
             <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-zinc-900/70 p-2 text-[10.5px]">{preview.full}</pre>
           </details>}
           <div id={sid("agent-permission-actions")} className="mt-2.5 flex flex-col gap-1.5">
-            <div className="flex flex-wrap gap-2">
+            <div id={sid("agent-permission-primary-actions")} className="flex flex-wrap gap-2">
               <Button id={sid("agent-permission-approve")} size="xs" variant="primary" disabled={answeringPermission} onClick={() => answerPermission(true, "once")}>Allow Once</Button>
               <Button id={sid("agent-permission-deny")} size="xs" disabled={answeringPermission} onClick={() => answerPermission(false, "deny")}>Deny</Button>
+              <Button id={sid("agent-permission-ask-ai")} size="xs" variant="outline" disabled={answeringPermission} onClick={() => setAskingApproval(true)}>
+                <Sparkles id={sid("agent-permission-ask-ai-icon")} size={12} />
+                Ask AI
+              </Button>
             </div>
             <div className="flex flex-wrap items-center gap-1.5 border-t border-zinc-800/80 pt-1.5 text-[11px]">
               <span className="text-[10px] text-zinc-500">Remember:</span>
@@ -922,6 +931,16 @@ const ChatBody = memo(function ChatBody({
             </div>
           </div>
         </div>
+      ) : null}
+      {permission && preview ? (
+        <AgentApprovalAsk
+          id={sid("agent-permission-ask")}
+          open={askingApproval}
+          project={project}
+          request={permission}
+          question={preview.question}
+          onClose={() => setAskingApproval(false)}
+        />
       ) : null}
       {access.writable && question ? (
         <AgentQuestionCard
@@ -952,11 +971,6 @@ const ChatBody = memo(function ChatBody({
           You're offline. Past chats stay readable here, and file editing still works. Cloud agents need an internet connection.
         </p>
       ) : null}
-      {agent.startsWith("freehand-wsl-") && (
-        <p id={sid("freehand-warning")} className="mx-3 mb-2 text-xs text-amber-300">
-          FreeHand runs Bash without ACP approval. WSL can access mounted Windows files. Set model and provider in Agent settings.
-        </p>
-      )}
       <WriterNotice id={sid("agent-writer")} access={access} />
       <AgentComposer
         providerPicker={providerPicker}

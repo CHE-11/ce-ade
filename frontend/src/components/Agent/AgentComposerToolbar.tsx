@@ -9,7 +9,7 @@ import { SwarmControls } from "./SwarmControls";
 import { ArrowUp, Bot, Bug, Check, CheckSquare, Coins, FileText, Library, List, ListOrdered, ListPlus, ListTree, MessageCircle, Paperclip, Shield, Square, Users } from "lucide-react";
 import { memo, useEffect, useCallback, useState, type ReactNode, type RefObject } from "react";
 import type { AgentPermissionMode, ThinkingMode } from "../../../../types/git";
-import { defaultThinking, PASEO_AGENTS, THINKING_LEVELS } from "../../lib/agent-models";
+import { antigravityBaseModel, antigravityEffort, defaultThinking, PASEO_AGENTS, THINKING_LEVELS } from "../../lib/agent-models";
 import { AGENT_PERMISSIONS } from "../../lib/agent-security";
 import { WORK_MODES, type WorkModeId } from "../../lib/agent-work-modes";
 import { isPaseoChat } from "../../lib/agent-client";
@@ -83,7 +83,6 @@ export function AgentComposerToolbar({
   const requested = session?.model ?? agentSettings.models[agent] ?? "";
   const model = resolve(requested);
   const modelUnavailable = Boolean(model && accessible && !accessible.some(item => item.id === model));
-  const freeHand = agent.startsWith("freehand-wsl-");
   const canFast = useAgentCatalog(state => supportsFast(state.advertised, agent, model));
   useEffect(() => {
     if (!visible || agent !== "codex") return;
@@ -92,10 +91,11 @@ export function AgentComposerToolbar({
       store.probeProvider(agent, false);
     }
   }, [agent, visible]);
+  const remapped = Boolean(model && requested && model !== requested && antigravityBaseModel(requested) === model);
   const savedThinking = defaultThinking(agentSettings, agent, model);
   const savedThinkingLevel = savedThinking ? THINKING_LEVELS.find((level) => level.id === savedThinking) : undefined;
-  const thinkingOverride = model === requested ? session?.thinking ?? null : null;
-  const thinkingValue = thinkingOverride ?? savedThinking;
+  const thinkingOverride = model === requested || remapped ? session?.thinking ?? null : null;
+  const thinkingValue = thinkingOverride ?? (remapped ? antigravityEffort(requested) : null) ?? savedThinking;
   const thinking = thinkingValue ? THINKING_LEVELS.find((level) => level.id === thinkingValue) : undefined;
   const sentSkills = useSentSkillCount();
   const work = WORK_MODES.find((item) => item.id === workMode) ?? WORK_MODES[1];
@@ -134,12 +134,11 @@ export function AgentComposerToolbar({
       <SwarmControls id={sid("agent-swarm-options")} project={project} scope={JSON.stringify([project,agent,session?.name])} agent={agent} active={workMode==="swarm"} multiProject={multiProject} models={catalog} />
       <div id={sid("agent-toolbar")} className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">
         {providerPicker}
-        {workMode === "cheap" && !freeHand && (
+        {workMode === "cheap" && (
           <span id={sid("agent-cheap-limit")} className="text-[10px] text-zinc-400"
             title={`Maximum for this run · ${model || "Provider default"} · ${thinking?.label ?? "Default thinking"}`}>Max</span>
         )}
-        {!freeHand && (
-          <MemoModelCombobox
+        <MemoModelCombobox
             id={sid("agent-model")}
             value={model}
             models={catalog}
@@ -150,7 +149,6 @@ export function AgentComposerToolbar({
             title={modelsError ?? (modelUnavailable ? `${model} is not available for ${agent}` : accessible ? "Models this agent can use" : "Model for this agent")}
             onChange={setModel}
           />
-        )}
         <div id={sid("agent-toolbar-mode-thinking")} className="inline-flex shrink-0 items-center gap-0.5">
           <button
             id={sid("agent-work-mode")}
@@ -168,8 +166,7 @@ export function AgentComposerToolbar({
             <WorkModeIcon id={sid("agent-work-mode-icon")} mode={work.id} className="size-3.5" />
             <span id={sid("agent-work-mode-label")}>{work.label}</span>
           </button>
-          {!freeHand && (
-            <button
+          <button
               id={sid("agent-thinking")}
               type="button"
               aria-label={`Thinking level: ${thinking?.label ?? "Default"}`}
@@ -190,9 +187,8 @@ export function AgentComposerToolbar({
             >
               <ThinkingLevelIcon id={sid("agent-thinking-icon")} level={thinking?.id} size={14} />
             </button>
-          )}
         </div>
-        {!freeHand && workMode !== "simple" && <>
+        {workMode !== "simple" && <>
         {canFast && !modelUnavailable && (
           <FastToggle id={sid("agent-fast")} active={agentFast(agentSettings, agent, model, model === requested ? session?.fast : null)}
             onChange={fast => {

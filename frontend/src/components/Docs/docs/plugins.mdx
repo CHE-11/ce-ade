@@ -24,8 +24,6 @@ For an HTTP MCP server open a project, save its dedicated endpoint, enable MCP a
 
 Headroom starts through uvx on compatible MCP clients. This can download and run Python packages. For optional automatic compression, start the proxy in Plugins and enable text attachment compression for this project. ce-ade sends large agent text attachments to port 8787 on localhost. It keeps the original text when compression fails or produces no savings. Model credentials and provider routing stay with the agent. Stop the proxy in Plugins or exit ce-ade.
 
-FreeHand needs uvx and Bash. On Windows the launch command uses WSL, so install both in the Linux distribution. Enable it, open a project, and use **Log in** followed by **Launch FreeHand**. It runs under your terminal permissions. Chat approval controls do not govern that terminal.
-
 The managed Headroom proxy tests compression with synthetic text after each start or restart. While it warms up, ce-ade skips compression and sends the original attachments to your agent. Wait for **Ready** before submitting a turn if you need compression. The first start may take several minutes while dependencies download.
 
 ## Memory
@@ -48,7 +46,7 @@ Cleanup is manual. ce-ade records an empty local receipt for each new successful
 
 Check for updates and review the new revision. Reselect any newly added skills before applying it. Apply the current version to repair files or restore the previous installation. Removing a plugin deletes managed versions and its configuration. Start fresh agent sessions after changing MCP settings.
 
-If no skills appear, check the selected folders and effective agent availability. For memory, check that the service is listening on the configured loopback port. For Headroom or FreeHand, check that uvx is available to the app. Plugin configuration is stored in `plugins/registry.json`. Do not put secrets in endpoint paths.
+If no skills appear, check the selected folders and effective agent availability. For memory, check that the service is listening on the configured loopback port. For Headroom, check that uvx is available to the app. Plugin configuration is stored in `plugins/registry.json`. Do not put secrets in endpoint paths.
 
 ## Managed processes
 

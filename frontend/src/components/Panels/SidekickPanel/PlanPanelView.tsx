@@ -27,7 +27,7 @@ export function PlanPanelView({ project, id, agent, name, title }: Props) {
     const entry = latestTurnItem(chat,"plan");
     return { plan: chat?.plan ?? savedPlans(project, agent, name).active, running: chat?.running,
       busy: !!(chat?.running || chat?.queue.length), mode: chat?.workMode ?? "agent",
-      ready: !!s.runtime?.ready || agent.startsWith("freehand-wsl-"),
+      ready: !!s.runtime?.ready,
       current: entry?.kind === "plan" ? entry.entries.find(e => e.status === "in_progress")?.content : undefined };
   }));
   const [full, setFull] = useState(false);

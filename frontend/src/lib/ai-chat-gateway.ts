@@ -189,6 +189,34 @@ export async function generateFocus(model: string, prompt: string, signal: Abort
   }
 }
 
+export async function generateApprovalReview(
+  model: string,
+  thinking: string,
+  prompt: string,
+  instructions: string,
+  signal: AbortSignal,
+) {
+  if (!model.trim() || !prompt.trim()) throw new Error("Choose a model and send the approval request.");
+  signal.throwIfAborted();
+  const gateway = await gatewayClient();
+  signal.throwIfAborted();
+  const level = thinkingLevel(thinking);
+  const result = await generateText({
+    model: gateway(model.trim()),
+    instructions,
+    prompt,
+    abortSignal: signal,
+    maxRetries: 0,
+    maxOutputTokens: 1200,
+    timeout: 45_000,
+    ...(level ? { reasoning: level } : {}),
+  });
+  signal.throwIfAborted();
+  const text = result.text.trim();
+  if (!text) throw new Error("The model returned no review.");
+  return text;
+}
+
 function skipModel(id: string) {
   const lower = id.toLowerCase();
   return SKIP_MODEL.some((needle) => lower.includes(needle));
