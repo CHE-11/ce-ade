@@ -1,6 +1,6 @@
 //! The one answer to "may this tool call run?". Every backend sends its approval requests here.
-use super::{AppHandle, PromptRequest, Value, project_file_request, protection};
-use crate::agent_permissions::{AutoDecision, auto_decision, rule_for};
+use super::{PromptRequest, Value, project_file_request, protection};
+use crate::agent_permissions::{AutoDecision, Memory, decide_from, rule_for};
 use crate::app_settings::PermissionRule;
 
 #[derive(Debug)]
@@ -13,11 +13,11 @@ pub(super) enum Access {
 }
 
 /// `call` is an ACP tool call. Pass `None` when the provider did not describe the operation.
-pub(super) fn decide(app: Option<&AppHandle>, request: &PromptRequest, call: Option<&Value>, preview: &str) -> Access {
+pub(super) fn decide(memory: &Memory, request: &PromptRequest, call: Option<&Value>, preview: &str) -> Access {
     if let Some(notice) = protection::block(request, call) {
         return Access::Deny(Some(notice));
     }
-    let remembered = auto_decision(app, &request.project, call, preview);
+    let remembered = decide_from(memory, &request.project, call, preview);
     if remembered == AutoDecision::Deny {
         return Access::Deny(None);
     }
@@ -70,7 +70,7 @@ mod tests {
         json!({"kind": kind, "title": "Tool", "rawInput": {"path": path.as_ref()}})
     }
     fn answer(request: &PromptRequest, call: &Value) -> &'static str {
-        match decide(None, request, Some(call), "") {
+        match decide(&Memory::default(), request, Some(call), "") {
             Access::Allow => "allow",
             Access::Deny(_) => "deny",
             Access::Ask(_) => "ask",
@@ -153,7 +153,7 @@ mod tests {
             for call in [file("read", ".env"), json!({"kind": "execute", "rawInput": {"command": "git push"}})] {
                 assert_eq!(answer(&request, &call), "deny", "{mode}: {call}");
             }
-            assert!(matches!(decide(None, &request, None, "Allow this?"), Access::Deny(_)), "{mode}");
+            assert!(matches!(decide(&Memory::default(), &request, None, "Allow this?"), Access::Deny(_)), "{mode}");
         }
     }
 

@@ -1,6 +1,7 @@
 import { Brain, Boxes, Cpu } from "lucide-react";
-import type { Catalog, Inference, Provider } from "../lib/catalog";
+import type { Catalog, Inference, Provider, QueuedMessage } from "../lib/catalog";
 import { Combobox } from "./Combobox";
+import { QueueDrawer, visibleQueue } from "./QueueDrawer";
 
 export function initialInference(provider: Provider): Inference {
   return { model: provider.defaultModel, thinking: null };
@@ -24,6 +25,10 @@ export function ChatOptions({
   change,
   disabled,
   existing,
+  queue,
+  queueAct,
+  queueBusy = false,
+  settings = true,
 }: {
   catalog: Catalog;
   agents: string[];
@@ -33,10 +38,16 @@ export function ChatOptions({
   change: (choice: Inference) => void;
   disabled: boolean;
   existing: boolean;
+  queue?: QueuedMessage[];
+  queueAct?: (item: string, action: "cancel" | "send") => void;
+  queueBusy?: boolean;
+  settings?: boolean;
 }) {
   const provider = catalog.providers?.find((p) => p.id === agent);
   const configurable = provider;
-  if (!configurable && !choose) return null;
+  const queued = visibleQueue(queue);
+  const showSettings = settings && (!!configurable || !!choose);
+  if (!showSettings && !queued.length) return null;
   const selected = value ?? (provider && initialInference(provider));
   const model = provider?.models.find((m) => m.id === selected?.model);
   const levels = catalog.thinkingLevels ?? [];
@@ -44,65 +55,70 @@ export function ChatOptions({
     (t) => t.id === (model ? model.defaultThinking : provider?.defaultThinking),
   );
   return (
-    <div className="chatOptions" role="group" aria-label="Chat settings">
-      <Combobox
-        label="Provider"
-        value={agent}
-        disabled={disabled || !choose || agents.length < 2}
-        icon={<Boxes size={15} />}
-        onChange={(id) => choose?.(id)}
-        options={agents.map((id) => ({
-          value: id,
-          label: catalog.providers?.find((p) => p.id === id)?.label ?? id,
-          detail: existing && id !== agent ? "Continue this chat on send" : undefined,
-        }))}
-      />
-      {configurable && selected && (
+    <div id="chat-options" className="chatOptions" role="group" aria-label="Chat settings">
+      {showSettings && (
         <>
           <Combobox
-            label="Model"
-            value={selected.model}
-            disabled={disabled}
-            fallback="Model unavailable"
-            icon={<Cpu size={15} />}
-            onChange={(model) => change({ model, thinking: null })}
-            options={[
-              {
-                value: "",
-                label:
-                  provider.loading && !provider.models.length ? "Loading models…" : "Provider default",
-                detail:
-                  !provider.loading && !provider.models.length
-                    ? "No models listed by desktop"
-                    : undefined,
-              },
-              ...provider.models.map((m) => ({
-                value: m.id,
-                label: m.label,
-                detail: m.id === m.label ? undefined : m.id,
-              })),
-            ]}
+            label="Provider"
+            value={agent}
+            disabled={disabled || !choose || agents.length < 2}
+            icon={<Boxes size={15} />}
+            onChange={(id) => choose?.(id)}
+            options={agents.map((id) => ({
+              value: id,
+              label: catalog.providers?.find((p) => p.id === id)?.label ?? id,
+              detail: existing && id !== agent ? "Continue this chat on send" : undefined,
+            }))}
           />
-          {!!levels.length && (
-            <Combobox
-              label="Thinking"
-              value={selected.thinking ?? ""}
-              disabled={disabled}
-              icon={<Brain size={15} />}
-              fallback="Unavailable"
-              onChange={(thinking) => change({ ...selected, thinking: thinking || null })}
-              options={[
-                {
-                  value: "",
-                  label: inherited ? inherited.label + " (default)" : "Auto",
-                  detail: "Use desktop default",
-                },
-                ...levels.map((t) => ({ value: t.id, label: t.label })),
-              ]}
-            />
+          {configurable && selected && (
+            <>
+              <Combobox
+                label="Model"
+                value={selected.model}
+                disabled={disabled}
+                fallback="Model unavailable"
+                icon={<Cpu size={15} />}
+                onChange={(model) => change({ model, thinking: null })}
+                options={[
+                  {
+                    value: "",
+                    label:
+                      provider.loading && !provider.models.length ? "Loading models…" : "Provider default",
+                    detail:
+                      !provider.loading && !provider.models.length
+                        ? "No models listed by desktop"
+                        : undefined,
+                  },
+                  ...provider.models.map((m) => ({
+                    value: m.id,
+                    label: m.label,
+                    detail: m.id === m.label ? undefined : m.id,
+                  })),
+                ]}
+              />
+              {!!levels.length && (
+                <Combobox
+                  label="Thinking"
+                  value={selected.thinking ?? ""}
+                  disabled={disabled}
+                  icon={<Brain size={15} />}
+                  fallback="Unavailable"
+                  onChange={(thinking) => change({ ...selected, thinking: thinking || null })}
+                  options={[
+                    {
+                      value: "",
+                      label: inherited ? inherited.label + " (default)" : "Auto",
+                      detail: "Use desktop default",
+                    },
+                    ...levels.map((t) => ({ value: t.id, label: t.label })),
+                  ]}
+                />
+              )}
+            </>
           )}
         </>
       )}
+      {queued.length > 0 && <QueueDrawer queue={queued} act={queueAct} busy={queueBusy} />}
     </div>
   );
 }

@@ -5,13 +5,11 @@
 //! folder, port and password, so Paseo Desktop and other agents never share it.
 use super::*;
 use super::backend::{AgentBackend, Chat};
-use records::{Link, Turn};
+use chats::{Link, Owner, Turn};
 use std::collections::VecDeque;
 use std::process::ChildStdin;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-
-pub(crate) mod records;
 
 /// The daemon and its client must be the same version. Change it only after the checks in
 /// `scripts/paseo-gate.mjs` pass on the new one.
@@ -262,7 +260,7 @@ pub(crate) fn shutdown() {
 
 /// The saved Paseo chat with this name, if it is open.
 pub(super) fn open_chat(project: &str, agent: &str, name: &str) -> Option<AgentSession> {
-    supports(agent).then(|| records::find(&records::dir(), project, agent, name)).flatten()
+    supports(agent).then(|| chats::find(&Owner::Paseo.dir(), project, agent, name)).flatten()
 }
 
 pub(super) fn create_chat(app: &AppHandle, project: &str, agent: &str, name: &str) -> Result<AgentSession, String> {
@@ -270,7 +268,7 @@ pub(super) fn create_chat(app: &AppHandle, project: &str, agent: &str, name: &st
     if !installed(&sdk(app)?) {
         return Err(MISSING.into());
     }
-    let chat = records::create(&records::dir(), project, agent, name)?;
+    let chat = chats::create(Owner::Paseo, &Owner::Paseo.dir(), project, agent, name)?;
     crate::project_identity::remember_chat(project, &chat.record_id)?;
     warm(app);
     Ok(chat)
@@ -294,7 +292,7 @@ pub(super) fn close_chat(project: &str, agent: &str, name: &str) -> Result<bool,
     let Some(chat) = open_chat(project, agent, name) else { return Ok(false) };
     let path = session_file(agent, &chat.record_id)?;
     crate::fs_edit::atomic_write(&path.with_extension("ce-ade-closed"), b"true").map_err(|e| format!("Could not close the chat: {e}"))?;
-    release(&chat.record_id, &records::link(&path));
+    release(&chat.record_id, &chats::link(&path));
     Ok(true)
 }
 
@@ -342,7 +340,7 @@ fn must_ask(request: &PromptRequest, call: &Value) -> bool {
 }
 
 /// ce-ade's own question tool, as Codex and Claude name it. The provider sets this name, not the model.
-fn is_question_tool(call: &Value) -> bool {
+pub(super) fn is_question_tool(call: &Value) -> bool {
     call["kind"] == "other" && matches!(call.pointer("/rawInput/name").and_then(Value::as_str),
         Some("ce-ade-questions.ask_question" | "mcp__ce-ade-questions__ask_question"))
 }
@@ -352,7 +350,7 @@ fn decide(app: Option<&AppHandle>, request: &PromptRequest, call: &Value, previe
     if is_question_tool(call) {
         return access::Access::Allow;
     }
-    let decision = access::decide(app, request, Some(call), preview);
+    let decision = access::decide(&crate::agent_permissions::Memory::of(app), request, Some(call), preview);
     // Full Access asks only about what the user listed. acpx approves the rest the same way.
     if matches!(decision, access::Access::Ask(_)) && request.permission_mode == "full-access" && !must_ask(request, call) {
         return access::Access::Allow;
@@ -361,7 +359,7 @@ fn decide(app: Option<&AppHandle>, request: &PromptRequest, call: &Value, previe
 }
 
 /// Paseo takes text and images. Attachments turn the prompt into ACP blocks.
-fn split_prompt(request: &PromptRequest) -> Result<(String, Vec<Value>), String> {
+pub(super) fn split_prompt(request: &PromptRequest) -> Result<(String, Vec<Value>), String> {
     if request.attachments.is_empty() {
         return Ok((request.prompt.clone(), Vec::new()));
     }
@@ -379,11 +377,11 @@ fn split_prompt(request: &PromptRequest) -> Result<(String, Vec<Value>), String>
     Ok((text.join("\n\n"), images))
 }
 
-fn mcp_servers(app: &AppHandle, request: &PromptRequest) -> Result<Value, String> {
+pub(super) fn mcp_servers(app: &AppHandle, request: &PromptRequest, runtime: AgentRuntime) -> Result<Value, String> {
     if request.work_mode.as_deref() == Some("simple") {
         return Ok(json!([]));
     }
-    prepare_dev_servers(app, request, AgentRuntime::Paseo)?;
+    prepare_dev_servers(app, request, runtime)?;
     let args = mcp_args(app, &request.project, &request.agent, &request.session)?;
     let Some(path) = args.get(1) else { return Ok(json!([])) };
     Ok(read_session_file(Path::new(path))?["mcpServers"].take())
@@ -504,10 +502,10 @@ impl Running<'_> {
 }
 
 /// Lets the question, task and usage tools find the chat a call came from.
-struct Registered(String);
+pub(super) struct Registered(String);
 
 impl Registered {
-    fn new(request: &PromptRequest) -> Self {
+    pub(super) fn new(request: &PromptRequest) -> Self {
         running_lock().insert(request.turn_id.clone(), super::Running {
             #[cfg(windows)]
             pid: None,
@@ -551,7 +549,7 @@ impl AgentBackend for Paseo {
     }
 
     fn owns(&self, record_id: Option<&str>) -> bool {
-        record_id.is_some_and(records::is)
+        record_id.is_some_and(|id| Owner::of(id) == Some(Owner::Paseo))
     }
 
     fn start(&self, app: &AppHandle, chat: &Chat, _simple: bool) -> Result<AgentSession, String> {
@@ -572,7 +570,7 @@ impl AgentBackend for Paseo {
         let _registered = Registered::new(request);
         let _scope = (request.work_mode.as_deref() != Some("simple")).then(|| crate::codemode::enter(app, request, false));
         let (text, images) = split_prompt(request)?;
-        let servers = mcp_servers(app, request)?;
+        let servers = mcp_servers(app, request, AgentRuntime::Paseo)?;
         prompt_stop::check()?;
         let mut record = Turn::begin(session_file(&request.agent, &saved.record_id)?, &text, &request.turn_id)?;
         let link = record.link().clone();

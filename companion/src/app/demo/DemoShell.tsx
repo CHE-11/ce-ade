@@ -34,6 +34,10 @@ export function initialCatalog(snapshot: Snapshot): Catalog {
     chats: snapshot.chats.map(chat => ({
       id: chat.id, segment: chat.id, project: chat.project, agent: chat.agent, title: chat.title,
       updated: chat.updated, messages: chat.messages,
+      queue: chat.id === "2" ? [
+        { id: "queued-1", text: "Check the retry path after reconnect." },
+        { id: "queued-2", text: "Summarize any remaining event gaps." },
+      ] : undefined,
       status: chat.requests.length ? "attention" : chat.status.toLowerCase(),
       stopTurn: chat.status === "Running" ? chat.turn : undefined,
       actions: chat.requests.map(request => ({
@@ -67,8 +71,24 @@ export function simulate(previous: Catalog, request: Request, id: string, update
     catalog.chats = catalog.chats.filter(c => c.id !== request.id);
     return catalog;
   }
-  if ((request.kind === "send" || request.kind === "worktree") &&
+  if ((request.kind === "send" || request.kind === "worktree" || request.kind === "queue") &&
       (request.segment ?? request.id) !== (chat.segment ?? chat.id)) return previous;
+  if (request.kind === "queue") {
+    if (!catalog.access.send || (request.action !== "cancel" && request.action !== "send")) return previous;
+    const item = chat.queue?.find((entry) => entry.id === request.item);
+    if (!item) return previous;
+    const rest = chat.queue!.filter((entry) => entry.id !== request.item);
+    if (rest.length) chat.queue = rest;
+    else delete chat.queue;
+    chat.updated = updated;
+    if (request.action === "cancel") return catalog;
+    const messages = chat.messages ??= [];
+    messages.push({ role: "You", text: item.text },
+      { role: chat.agent, text: "Demo reply · Your message stayed on this page." });
+    delete chat.stopTurn;
+    chat.status = chat.actions.length ? "attention" : "done";
+    return catalog;
+  }
   if (request.kind === "worktree" || request.kind === "create") {
     const project = catalog.projects.find(p=>p.id===chat.project);
     const choice = request.worktree;
@@ -100,6 +120,7 @@ export function simulate(previous: Catalog, request: Request, id: string, update
     messages.push({ role: chat.agent, text: "Demo decision recorded. No command was run." });
   } else if (request.kind === "stop") {
     delete chat.stopTurn;
+    delete chat.queue;
     messages.push({ role: chat.agent, text: "Stopped the demo response." });
   }
   chat.status = chat.actions.length ? "attention" : "done";

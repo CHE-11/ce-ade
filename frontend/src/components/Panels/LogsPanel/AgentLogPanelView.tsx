@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
 import type { AgentLog } from "../../../../../types/agents";
 import { filterRuntimeLogs } from "../../../lib/agent/runtime-logs";
+import { RUNTIME_LABELS } from "../../../lib/agent-models";
 import { cn } from "../../../lib/cn";
 import { useAgents } from "../../../lib/stores/agents";
 import { domId } from "../../../lib/tree";
@@ -13,8 +14,8 @@ function turnHeading(turnId: string) {
 
 /** Agent runtime activity, newest at the bottom. */
 export function AgentLogPanelView({ scope, runtime }: { scope: string; runtime: AgentLog["runtime"] }) {
-  const prefix = scope + (runtime === "acpx" ? "agent-log" : "paseo-log");
-  const label = runtime === "acpx" ? "ACPX" : "Paseo";
+  const prefix = scope + (runtime === "acpx" ? "agent-log" : `${runtime}-log`);
+  const label = RUNTIME_LABELS[runtime];
   const logs = useAgents(state => state.logs);
   const scrollRef = useRef<HTMLDivElement>(null);
   const follow = useRef(true);

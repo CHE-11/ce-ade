@@ -248,6 +248,10 @@ pub fn emit_turn<T: serde::Serialize + Clone>(app: &AppHandle, turn: &str, event
     if let Some(label) = label { app.emit_to(label, event, data) } else { app.emit(event, data) }
 }
 
+pub fn shows_turn(turn: &str) -> bool {
+    TURNS.lock().unwrap_or_else(|e| e.into_inner()).contains_key(turn)
+}
+
 pub fn verify_turn(label: &str, turn: &str) -> Result<(), String> {
     if TURNS.lock().unwrap_or_else(|e| e.into_inner()).get(turn).is_some_and(|owner| owner != label) {
         return Err("Respond in the window running this turn.".into());

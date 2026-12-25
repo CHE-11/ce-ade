@@ -13,11 +13,11 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Listener};
 
 use crate::app_settings::{self, McpPair, McpServer};
+use crate::tasks_mcp;
 
 const FIRST_PORT: u16 = 47341;
 const PORT_ATTEMPTS: u16 = 10;
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
-const SCRIPT: &str = include_str!("../../mcp/tasks-mcp.mjs");
 
 static READY: AtomicBool = AtomicBool::new(false);
 
@@ -29,7 +29,6 @@ pub fn start(app: AppHandle) -> Result<(), String> {
         match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
             Ok(listener) => {
                 write_bridge_file(port, &token)?;
-                write_script()?;
                 READY.store(true, Ordering::SeqCst);
                 std::thread::Builder::new()
                     .name("ce-ade-tasks".into())
@@ -45,24 +44,24 @@ pub fn start(app: AppHandle) -> Result<(), String> {
 
 /// The stdio server to append for one project, including projects without saved tasks.
 pub fn server(project: &str, session: &str) -> Option<McpServer> {
-    if !READY.load(Ordering::SeqCst) || !bridge_file().is_file() || !script_path().is_file() {
+    if !READY.load(Ordering::SeqCst) || !bridge_file().is_file() {
         return None;
     }
     if crate::project_ade::load(project).ok()?.tasks_error.is_some() {
         return None;
     }
-    let command = node_command()?;
+    let command = std::env::current_exe().ok()?;
     Some(McpServer {
         id: "tasks".into(),
         name: "tasks".into(),
         enabled: true,
         transport: "stdio".into(),
-        command,
-        args: vec![script_path().display().to_string()],
+        command: crate::files::display_path(&command).display().to_string(),
+        args: vec![tasks_mcp::MCP_FLAG.into()],
         env: vec![
-            pair("CE_ADE_TASKS_BRIDGE", &bridge_file().display().to_string()),
-            pair("CE_ADE_PROJECT", project),
-            pair("CE_ADE_TASK_SESSION", session),
+            pair(tasks_mcp::BRIDGE, &bridge_file().display().to_string()),
+            pair(tasks_mcp::PROJECT, project),
+            pair(tasks_mcp::SESSION, session),
         ],
         url: String::new(),
         headers: Vec::new(),
@@ -76,36 +75,12 @@ fn pair(name: &str, value: &str) -> McpPair {
     }
 }
 
-fn node_command() -> Option<String> {
-    let name = if cfg!(windows) { "node.exe" } else { "node" };
-    let mut command = std::process::Command::new(name);
-    command
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    command
-        .status()
-        .ok()
-        .filter(|status| status.success())
-        .map(|_| name.to_string())
-}
-
 fn state_dir() -> PathBuf {
     app_settings::state_folder()
 }
 
 fn bridge_file() -> PathBuf {
     state_dir().join("tasks-mcp.json")
-}
-
-fn script_path() -> PathBuf {
-    state_dir().join("tasks-mcp.mjs")
 }
 
 fn write_bridge_file(port: u16, token: &str) -> Result<(), String> {
@@ -120,14 +95,6 @@ fn write_bridge_file(port: u16, token: &str) -> Result<(), String> {
     }))
     .map_err(|error| error.to_string())?;
     std::fs::write(&path, bytes).map_err(|error| error.to_string())
-}
-
-fn write_script() -> Result<(), String> {
-    let path = script_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    std::fs::write(&path, SCRIPT).map_err(|error| error.to_string())
 }
 
 fn accept_loop(listener: TcpListener, app: AppHandle, token: String) {

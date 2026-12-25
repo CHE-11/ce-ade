@@ -16,6 +16,7 @@ export type Action = {
   build?: boolean;
 };
 export type Message = { role: string; text: string };
+export type QueuedMessage = { id: string; text: string };
 export type Inference = { model: string; thinking: string | null };
 export type Provider = {
   id: string;
@@ -39,6 +40,7 @@ export type Chat = {
   stopTurn?: string;
   actions: Action[];
   messages?: Message[];
+  queue?: QueuedMessage[];
   more?: boolean;
   error?: string;
 };
@@ -62,6 +64,7 @@ export type Catalog = {
 export type Request =
   | { kind: "worktree"; id: string; segment?: string; project: string; worktree: WorktreeChoice | null }
   | { kind: "stop"; id: string; turn: string }
+  | { kind: "queue"; id: string; segment?: string; item: string; action: "cancel" | "send" }
   | { kind: "archive"; id: string; segment: string }
   | { kind: "read"; id: string; limit: number }
   | { kind: "send"; id: string; text: string; inference?: Inference; segment?: string }
@@ -90,6 +93,7 @@ export function needsAttention(chat: Chat) {
 }
 export function permitted(access: Access, command: Request) {
   if (command.kind === "worktree" || command.kind === "switchProvider") return access.create === true && access.send === true;
+  if (command.kind === "queue") return access.send === true && (command.action === "cancel" || command.action === "send");
   return (
     command.kind === "read" ||
     ((["create", "send", "decide", "stop", "archive"] as string[]).includes(command.kind) && access[command.kind] === true)

@@ -1,6 +1,7 @@
 "use client";
 import Image from "next/image";
 import {Activity,useEffect,useEffectEvent,useRef,useState} from "react";
+import { useConfirm } from "../components/ConfirmDialog";
 import { PairScanner } from "../components/PairScanner";
 import { invitation } from "../lib/invitation";
 import {Hosted} from "../components/Hosted";
@@ -74,12 +75,16 @@ function session(options:{computer?:Computer;code:string;name:string},update:(fe
 export default function Page(){
   const [legacy,showLegacy]=useState(false);
   const [saved,setSaved]=useState<Computer[]>([]);
-  const [forgetId,requestForget]=useState("");
-  const forgetDialog=useRef<HTMLDialogElement>(null);
-  const pendingDesktop=saved.find(pc=>pc.owner===forgetId);
-  useEffect(()=>{
-    if(pendingDesktop)forgetDialog.current?.showModal();
-  },[pendingDesktop]);
+  const confirm=useConfirm();
+  function requestForget(id:string){
+    const desktop=saved.find(pc=>pc.owner===id);
+    void confirm({
+      title:"Forget "+(desktop?.name || "Desktop")+"?",
+      description:"This removes the desktop from this device. You’ll need to pair again to reconnect. Desktop history stays intact.",
+      confirmLabel:"Forget desktop",
+      danger:true,
+    }).then(ok=>{if(ok)forget(id);});
+  }
   const [code,setCode]=useState("");
   const [name,setName]=useState("My phone");
   const [current,select]=useState("");
@@ -172,21 +177,6 @@ export default function Page(){
   const items=saved.map(pc=>({id:pc.owner,name:pc.name || "Desktop",
     status:links[pc.owner]?.feed.online?"Connected":links[pc.owner]?.message || "Connect"}));
   return <div className="companion">
-    <dialog ref={forgetDialog} aria-labelledby="forget-title" aria-describedby="forget-description"
-      className="m-auto w-[min(22rem,90vw)] rounded-xl bg-[var(--bg)] p-5 text-[var(--ink)] backdrop:bg-black/40"
-      onClose={()=>requestForget("")}>
-      <h2 id="forget-title" className="text-lg font-semibold">Forget {pendingDesktop?.name || "Desktop"}?</h2>
-      <p id="forget-description" className="mt-2 text-sm text-[var(--muted)]">
-        This removes the desktop from this device. You’ll need to pair again to reconnect. Desktop history stays intact.
-      </p>
-      <div className="mt-4 flex justify-end gap-2">
-        <button className="px-3" onClick={()=>forgetDialog.current?.close()}>Cancel</button>
-        <button className="danger px-3" onClick={()=>{
-          if(pendingDesktop)forget(pendingDesktop.owner);
-          forgetDialog.current?.close();
-        }}>Forget desktop</button>
-      </div>
-    </dialog>
     {Object.entries(links).map(([owner,connection])=>owner!=="pair" &&
       <Activity key={owner} mode={owner===current?"visible":"hidden"}>
         <CompanionShell client={connection.client} feed={connection.feed}

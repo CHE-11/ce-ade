@@ -1,20 +1,32 @@
-//! Saved Paseo chats. They use acpx's record format in a folder of their own, so the chat list,
-//! history, search, rename and delete work on them without Paseo running.
-use super::super::*;
+//! Saved chats, one JSON file each. The chat list, history, search, rename and delete read them
+//! without any agent running. Only the process that runs a turn writes its messages.
+use super::*;
 
-const PREFIX: &str = "paseo-";
+/// Who runs a chat. Its record ID and folder say so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Owner {
+    Daemon,
+    Paseo,
+}
+
+impl Owner {
+    pub(crate) fn of(record_id: &str) -> Option<Self> {
+        [Self::Daemon, Self::Paseo].into_iter().find(|owner| record_id.starts_with(owner.prefix()))
+    }
+
+    fn prefix(self) -> &'static str {
+        match self { Self::Daemon => "chat-", Self::Paseo => "paseo-" }
+    }
+
+    pub(crate) fn dir(self) -> PathBuf {
+        crate::app_settings::state_folder().join(match self { Self::Daemon => "chats", Self::Paseo => "paseo-chats" })
+    }
+}
+
 /// The least time between two saves while a reply streams.
 const SAVE_EVERY: Duration = Duration::from_secs(2);
 
-pub(crate) fn is(record_id: &str) -> bool {
-    record_id.starts_with(PREFIX)
-}
-
-pub(crate) fn dir() -> PathBuf {
-    crate::app_settings::state_folder().join("paseo-chats")
-}
-
-/// The provider's own conversation, and the Paseo agent that last had it open.
+/// The provider's own conversation. Paseo also names the agent that last had it open.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(in crate::agents) struct Link {
@@ -26,6 +38,9 @@ pub(in crate::agents) struct Link {
 #[derive(Serialize, Deserialize)]
 struct Record {
     acpx_record_id: String,
+    /// The turn being written. Still set after a crash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    running: Option<String>,
     name: String,
     cwd: String,
     agent_command: String,
@@ -33,8 +48,8 @@ struct Record {
     closed: bool,
     created_at: String,
     last_used_at: String,
-    #[serde(default)]
-    paseo: Link,
+    #[serde(default, alias = "paseo")]
+    link: Link,
     #[serde(flatten)]
     extra: Map<String, Value>,
     #[serde(default)]
@@ -46,14 +61,15 @@ fn write(path: &Path, record: &Record) -> Result<(), String> {
     crate::fs_edit::atomic_write(path, &bytes).map_err(|e| format!("Could not save the chat: {e}"))
 }
 
-pub(super) fn create(dir: &Path, project: &str, agent: &str, name: &str) -> Result<AgentSession, String> {
+pub(super) fn create(owner: Owner, dir: &Path, project: &str, agent: &str, name: &str) -> Result<AgentSession, String> {
     fs::create_dir_all(dir).map_err(|e| format!("Could not save the chat: {e}"))?;
-    let id = format!("{PREFIX}{}", uuid::Uuid::new_v4());
+    let id = format!("{}{}", owner.prefix(), uuid::Uuid::new_v4());
     let now = jiff::Timestamp::now().to_string();
     let record = Record {
-        acpx_record_id: id.clone(), name: name.into(), cwd: project.into(), agent_command: format!("paseo {agent}"),
+        acpx_record_id: id.clone(), running: None, name: name.into(), cwd: project.into(),
+        agent_command: format!("{} {agent}", if owner == Owner::Paseo { "paseo" } else { "ce-ade" }),
         closed: false, created_at: now.clone(), last_used_at: now.clone(),
-        paseo: Link::default(), extra: Map::new(), messages: Vec::new(),
+        link: Link::default(), extra: Map::new(), messages: Vec::new(),
     };
     write(&dir.join(format!("{id}.json")), &record)?;
     Ok(AgentSession {
@@ -62,13 +78,15 @@ pub(super) fn create(dir: &Path, project: &str, agent: &str, name: &str) -> Resu
     })
 }
 
-/// The open Paseo chat with this name, if there is one.
+/// The open chat with this name, if there is one.
 pub(super) fn find(dir: &Path, project: &str, agent: &str, name: &str) -> Option<AgentSession> {
     local_sessions(dir, project, agent, None).ok()?.into_iter().find(|chat| chat.name == name)
 }
 
 pub(in crate::agents) fn link(path: &Path) -> Link {
-    read_session_file(path).ok().and_then(|record| serde_json::from_value(record["paseo"].clone()).ok()).unwrap_or_default()
+    let Ok(mut record) = read_session_file(path) else { return Link::default() };
+    let key = if record["link"].is_object() { "link" } else { "paseo" };
+    serde_json::from_value(record[key].take()).unwrap_or_default()
 }
 
 /// One turn being written to its chat.
@@ -85,13 +103,14 @@ impl Turn {
             .map_err(|e| format!("Chat record is not valid: {e}"))?;
         record.messages.push(json!({"User": {"id": turn_id, "content": [{"Text": prompt}]}}));
         record.messages.push(json!({"Agent": {"content": [], "tool_results": {}}}));
+        record.running = Some(turn_id.to_owned());
         let mut turn = Self { path, record, saved: Instant::now() };
         turn.save()?;
         Ok(turn)
     }
 
     pub(super) fn link(&self) -> &Link {
-        &self.record.paseo
+        &self.record.link
     }
 
     pub(super) fn save(&mut self) -> Result<(), String> {
@@ -102,8 +121,9 @@ impl Turn {
 
     pub(super) fn finish(mut self, link: Option<Link>) -> Result<(), String> {
         if let Some(link) = link {
-            self.record.paseo = link;
+            self.record.link = link;
         }
+        self.record.running = None;
         let empty = self.record.messages.last().is_some_and(|m| m["Agent"]["content"].as_array().is_some_and(Vec::is_empty));
         if empty {
             self.record.messages.pop();
@@ -171,6 +191,31 @@ fn tool(agent: &mut Value, update: &Value) {
     }
 }
 
+/// Marks the turns that a crash cut off. Their prompts are never sent again.
+pub(super) fn recover(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        // The marker is one of the first fields, so finished chats are not read in full.
+        let mut start = Vec::new();
+        let read = fs::File::open(&path).and_then(|file| file.take(1024).read_to_end(&mut start));
+        if read.is_err() || !String::from_utf8_lossy(&start).contains("\"running\":\"") {
+            continue;
+        }
+        let record = read_session_file(&path).and_then(|record| serde_json::from_value::<Record>(record).map_err(|e| e.to_string()));
+        let Ok(mut record) = record else { continue };
+        record.running = None;
+        if let Some(content) = record.messages.last_mut().and_then(|message| message["Agent"]["content"].as_array_mut()) {
+            content.push(json!({"Text": "\n\n_ce-ade's agents stopped before this reply was finished. Your message was not sent again._"}));
+        }
+        if let Err(error) = write(&path, &record) {
+            eprintln!("{error}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,7 +231,7 @@ mod tests {
     #[test]
     fn a_turn_reads_back_as_the_chat_showed_it() {
         let dir = temp();
-        let chat = create(&dir.0, "/repo", "codex", "main").unwrap();
+        let chat = create(Owner::Paseo, &dir.0, "/repo", "codex", "main").unwrap();
         let path = dir.0.join(format!("{}.json", chat.record_id));
         let mut turn = Turn::begin(path.clone(), "Fix the bug", "turn-fix").unwrap();
         // The message is on disk before the agent answers.
@@ -219,7 +264,7 @@ mod tests {
     #[test]
     fn worktree_switch_retains_paseo_handle_and_history_on_reopen() {
         let dir = temp();
-        let chat = create(&dir.0, "/primary", "codex", "main").unwrap();
+        let chat = create(Owner::Paseo, &dir.0, "/primary", "codex", "main").unwrap();
         let file = dir.0.join(format!("{}.json", chat.record_id));
         let link = Link { agent_id: Some("agent".into()), handle: Some(json!({"sessionId":"existing"})) };
         let mut first = Turn::begin(file.clone(), "First prompt", "turn-first").unwrap();
@@ -245,11 +290,30 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_that_a_crash_cut_off_is_marked_once() {
+        let dir = temp();
+        let chat = create(Owner::Daemon, &dir.0, "/repo", "codex", "main").unwrap();
+        assert_eq!(Owner::of(&chat.record_id), Some(Owner::Daemon));
+        let path = dir.0.join(format!("{}.json", chat.record_id));
+        let mut turn = Turn::begin(path.clone(), "Fix it", "turn").unwrap();
+        turn.observe(&json!({"sessionUpdate": "agent_message_chunk", "content": {"text": "Half"}}));
+        turn.save().unwrap();
+        drop(turn);
+        recover(&dir.0);
+        let after = read_session_file(&path).unwrap();
+        assert!(after.get("running").is_none());
+        let reply = after["messages"][1]["Agent"]["content"].to_string();
+        assert!(reply.contains("Half") && reply.contains("not sent again"), "{reply}");
+        recover(&dir.0);
+        assert_eq!(read_session_file(&path).unwrap(), after);
+    }
+
+    #[test]
     fn chats_are_found_by_project_agent_and_name_until_closed() {
         let dir = temp();
         assert!(find(&dir.0, "/repo", "codex", "main").is_none());
-        let chat = create(&dir.0, "/repo", "codex", "main").unwrap();
-        assert!(is(&chat.record_id));
+        let chat = create(Owner::Paseo, &dir.0, "/repo", "codex", "main").unwrap();
+        assert_eq!(Owner::of(&chat.record_id), Some(Owner::Paseo));
         assert_eq!(find(&dir.0, "/repo", "codex", "main").unwrap().record_id, chat.record_id);
         for (project, agent, name) in [("/other", "codex", "main"), ("/repo", "claude", "main"), ("/repo", "codex", "side")] {
             assert!(find(&dir.0, project, agent, name).is_none());

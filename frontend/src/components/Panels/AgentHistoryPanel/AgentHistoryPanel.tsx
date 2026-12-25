@@ -19,9 +19,9 @@ import { PanelRows, usePanelScroll } from "../../PanelRows";
 import { ChevronDown, ChevronRight, CircleX, List, ListTree, Loader2, MessageSquare, MessageSquarePlus, Pencil, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentSession } from "../../../../../types/agents";
-import { agentRecentSessions, agentSessions, isPaseoChat, reopenAgentSession } from "../../../lib/agent-client";
+import { agentRecentSessions, agentSessions, reopenAgentSession } from "../../../lib/agent-client";
 import { chatLabel } from "../../../lib/agent-summary";
-import { BUILTIN_AGENTS, PASEO_AGENTS, selectableAgents } from "../../../lib/agent-models";
+import { BUILTIN_AGENTS, chatRuntimeOf, RUNTIME_LABELS, selectableAgents } from "../../../lib/agent-models";
 import { AgentBrandIcon, hasAgentBrand } from "../../Agent/AgentBrandIcon";
 import { cn } from "../../../lib/cn";
 import { sameProject } from "../../../lib/paths";
@@ -201,11 +201,8 @@ function ChatRow({
   const cancel = useRef<(() => void) | null>(null);
   const dragged = useRef(false);
   useEffect(() => () => cancel.current?.(), [project, agent, session.name]);
-  const onPaseo = useSettings((state) => session.recordId
-    ? isPaseoChat(session.recordId)
-    : state.agents.chatRuntime === "paseo" && PASEO_AGENTS.includes(agent));
-  const runtime = onPaseo ? "Paseo" : "ACPX";
-  const tip = [provider, `Runs on ${runtime}`, label, session.closed ? "Closed — select to reopen" : "", session.lastUsedAt ? absoluteTime(session.lastUsedAt) : ""].filter(Boolean).join(" · ");
+  const runtime = useSettings((state) => chatRuntimeOf(session.recordId, agent, state.agents.chatRuntime));
+  const tip = [provider, `Runs on ${RUNTIME_LABELS[runtime]}`, label, session.closed ? "Closed — select to reopen" : "", session.lastUsedAt ? absoluteTime(session.lastUsedAt) : ""].filter(Boolean).join(" · ");
   return (
     <div
       id={chatId}
@@ -341,8 +338,8 @@ function ChatRow({
           ) : null}
           <img
             id={`${chatId}-runtime`}
-            src={onPaseo ? "/paseo.svg" : "/acpx.svg"}
-            alt={runtime}
+            src={runtime === "daemon" ? "/icon.png" : `/${runtime}.svg`}
+            alt={RUNTIME_LABELS[runtime]}
             draggable={false}
             className="size-4 shrink-0"
           />

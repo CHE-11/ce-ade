@@ -1,6 +1,7 @@
 import { useState } from "react";
 import Markdown from "react-markdown";
 import type { Action, Request } from "../lib/catalog";
+import { useConfirm } from "./ConfirmDialog";
 type Decision = Extract<Request, { kind: "decide" }>;
 export function AttentionActions({
   action,
@@ -15,6 +16,7 @@ export function AttentionActions({
   allowed: boolean;
   canSend: boolean;
 }) {
+  const confirm = useConfirm();
   const [revision, edit] = useState("");
   const [selected, set] = useState<Record<string, string[]>>({});
   const [other, write] = useState<Record<string, string>>({});
@@ -23,27 +25,33 @@ export function AttentionActions({
     selected: selected[q.id] ?? [],
     other: other[q.id]?.trim() || undefined,
   }));
-  function choose(choice: Decision["choice"]) {
-    if (
-      ["alwaysProject", "alwaysAny", "never"].includes(choice) &&
-      !confirm(
-        choice === "alwaysAny"
-          ? "Always allow this action across all desktop projects?"
-          : choice === "alwaysProject"
-            ? "Always allow this action in this project?"
-            : "Remember this denial on the desktop?",
-      )
-    )
-      return;
-    if (
-      (choice === "once" || choice === "build") &&
-      !confirm(
-        choice === "once"
-          ? "Allow this action once on the desktop?"
-          : "Start building this plan on the desktop?",
-      )
-    )
-      return;
+  async function choose(choice: Decision["choice"]) {
+    const remembered = ["alwaysProject", "alwaysAny", "never"].includes(choice);
+    const once = choice === "once" || choice === "build";
+    if (remembered || once) {
+      const ok = await confirm(
+        remembered
+          ? {
+              title:
+                choice === "alwaysAny"
+                  ? "Always allow this action across all desktop projects?"
+                  : choice === "alwaysProject"
+                    ? "Always allow this action in this project?"
+                    : "Remember this denial on the desktop?",
+              confirmLabel:
+                choice === "never" ? "Remember denial" : "Always allow",
+              danger: choice === "never",
+            }
+          : {
+              title:
+                choice === "once"
+                  ? "Allow this action once on the desktop?"
+                  : "Start building this plan on the desktop?",
+              confirmLabel: choice === "once" ? "Allow once" : "Build plan",
+            },
+      );
+      if (!ok) return;
+    }
     submit({ kind: "decide", id, action: action.id, choice, answers, text: revision });
   }
   return (

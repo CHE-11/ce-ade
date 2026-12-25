@@ -30,6 +30,8 @@ it("keeps creation, sending and approval permissions independent", () => {
   expect(permitted(access, { kind: "send", id: "x", text: "hello" })).toBe(true);
   expect(permitted(access, { kind: "decide", id: "x", action: "y", choice: "once" })).toBe(false);
   expect(permitted(access, {kind:"stop", id:"x", turn:"one"})).toBe(false);
+  expect(permitted(access, { kind: "queue", id: "x", item: "q1", action: "cancel" })).toBe(true);
+  expect(permitted({ ...access, send: false }, { kind: "queue", id: "x", item: "q1", action: "send" })).toBe(false);
 });
 it("isolates favorites, project filters, and recent chat matches by desktop", () => {
   const threads = ["office","home"].map((device, index) => ({

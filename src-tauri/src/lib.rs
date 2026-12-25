@@ -29,6 +29,7 @@ mod browser_mcp;
 mod cli;
 mod computer;
 mod computer_mcp;
+mod daemon;
 mod dev_feedback;
 mod editor;
 mod files;
@@ -52,6 +53,7 @@ mod skill_market;
 mod plugins;
 mod skills;
 mod task_bridge;
+mod tasks_mcp;
 mod tasks;
 mod terminal;
 mod update;
@@ -71,10 +73,54 @@ use dev_feedback::{dev_feedback_probe, dev_feedback_push};
 pub use agent_questions::MCP_FLAG as QUESTION_MCP_FLAG;
 pub use agent_questions_mcp::serve as serve_question_mcp;
 pub use swarm_reader::{MCP_FLAG as SWARM_READER_FLAG, serve as serve_swarm_reader};
+pub use tasks_mcp::{MCP_FLAG as TASKS_MCP_FLAG, serve as serve_tasks_mcp};
 pub use browser::MCP_FLAG as BROWSER_MCP_FLAG;
 pub use browser_mcp::serve as serve_browser_mcp;
 pub use computer::MCP_FLAG as COMPUTER_MCP_FLAG;
 pub use computer_mcp::serve as serve_computer_mcp;
+
+/// Runs this process as the agents' daemon, or as one of its helpers. False for a normal start.
+pub fn daemon_headless() -> bool {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let has = |flag: &str| args.iter().any(|arg| arg == flag);
+    #[cfg(debug_assertions)]
+    if has(daemon::fake::FLAG) {
+        daemon::fake::provider();
+        return true;
+    }
+    if let Some(at) = args.iter().position(|arg| arg == agents::GROK_HOOK_FLAG) {
+        agents::grok_hook(args.get(at + 1).map(Path::new));
+        return true;
+    }
+    let launch = has(daemon::launch::LAUNCH_FLAG);
+    if !launch && !has(daemon::FLAG) {
+        return false;
+    }
+    let home = args.iter().position(|arg| arg == daemon::HOME_FLAG).and_then(|at| args.get(at + 1)).map(PathBuf::from);
+    let Some(home) = home.filter(|home| home.is_absolute()) else { return true };
+    let result = if launch { daemon::launch::relay(&home) } else { run_daemon(home.clone()) };
+    if let Err(error) = result {
+        // Nobody reads this process's output.
+        let _ = std::fs::write(home.join("daemon-error.txt"), error);
+    }
+    true
+}
+
+fn run_daemon(home: PathBuf) -> Result<(), String> {
+    use std::time::Duration;
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    // The folder of an installed copy is named after the build that it was copied from.
+    let build = exe.parent().and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    #[cfg(debug_assertions)]
+    if let Ok(idle) = std::env::var("CE_ADE_DAEMON_FAKE") {
+        let idle_daemon = Duration::from_millis(idle.parse().unwrap_or(60_000));
+        let limits = daemon::server::Limits { idle_agent: Duration::from_secs(60), idle_daemon };
+        return daemon::server::serve(home, build, Arc::new(daemon::fake::FakeHost), limits);
+    }
+    let limits = daemon::server::Limits { idle_agent: Duration::from_secs(15 * 60), idle_daemon: Duration::from_secs(60) };
+    let host = Arc::new(agents::host::AppHost::new(&home));
+    daemon::server::serve(home, build, host, limits)
+}
 
 use batch::CommitRequest;
 use git::{RepoDiff, RepoStatus, TreeNode, refresh_status, repo_diff as read_repo_diff, status_of};
@@ -2307,9 +2353,49 @@ fn agent_question_respond(window: tauri::Webview, request_id: String, answers: V
 }
 
 #[tauri::command]
-fn agent_permission_respond(window: tauri::Webview, turn_id: Option<String>, request_id: String, allow: bool, decision: Option<String>) -> Result<(), String> {
+async fn agent_permission_respond(window: tauri::Webview, turn_id: Option<String>, request_id: String, allow: bool, decision: Option<String>) -> Result<(), String> {
     if let Some(id) = &turn_id { windows::verify_turn(window.label(), id)?; }
-    agents::respond_permission(turn_id.as_deref(), &request_id, allow, decision)
+    // The daemon confirms each answer, so this must not hold the window's thread.
+    blocking(move || agents::respond_permission(turn_id.as_deref(), &request_id, allow, decision)).await
+}
+
+/// Turns that ce-ade's agents kept running while this window was closed.
+#[tauri::command]
+async fn agent_running_turns() -> Result<Vec<agents::remote::RunningTurn>, String> {
+    blocking(|| Ok(agents::remote::running_turns())).await
+}
+
+/// Follows a running turn from its first event. Returns when it ends, as `agent_prompt` does.
+#[tauri::command]
+async fn agent_join(window: tauri::Webview, app: tauri::AppHandle, turn_id: String) -> Result<agents::TurnResult, String> {
+    windows::verify_turn(window.label(), &turn_id)?;
+    let id = turn_id.clone();
+    let request = blocking(move || {
+        agents::remote::take_over(&id);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while windows::shows_turn(&id) && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        agents::remote::request_of(&id).ok_or_else(|| "That turn has ended. Reopen the chat to see its reply.".into())
+    }).await?;
+    let _write = windows::agent(&window, &request.project, &request.agent, &request.session)?;
+    let stop = agents::prompt_stop::Guard::register(&request)?;
+    let _turn = windows::Turn::new(window.label(), &turn_id);
+    blocking(move || stop.run(|| {
+        let result = agents::remote::join(&app, &turn_id)?;
+        agents::history::completed(&app, request.project, request.agent, request.session, &result);
+        Ok(result)
+    })).await
+}
+
+#[tauri::command]
+async fn agent_service_status() -> Result<agents::remote::ServiceStatus, String> {
+    blocking(|| Ok(agents::remote::status())).await
+}
+
+#[tauri::command]
+async fn agent_service_stop() -> Result<agents::remote::ServiceStatus, String> {
+    blocking(|| agents::remote::stop().map(|()| agents::remote::status())).await
 }
 
 #[tauri::command]
@@ -2948,6 +3034,10 @@ pub fn run() {
             cheap_prompt,
             cheap_active,
             agent_permission_respond,
+            agent_running_turns,
+            agent_join,
+            agent_service_status,
+            agent_service_stop,
             agent_plans::agent_plans_list,
             agent_plans::agent_plan_save,
             agent_plans::agent_plan_delete,
@@ -2988,6 +3078,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 agent_cli::shutdown_catalog();
                 agents::native::shutdown();
+                agents::remote::shutdown(app_settings::keep_agents_running(_app));
                 agents::paseo::shutdown();
                 _app.state::<code_graph::Service>().stop();
                 browser::shutdown();

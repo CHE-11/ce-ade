@@ -208,6 +208,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
   const [chatMenu, setChatMenu] = useState<{
     x: number; y: number; field: boolean; selection: ReturnType<typeof transcriptSelection>; userId: string | null;
     messageText: string; draft: ComposerTransfer | null; attachment: ComposerTransfer | null;
+    messageDraft: ComposerTransfer | null;
   } | null>(null);
   useEffect(() => {
     savedEdit.current = null;
@@ -259,6 +260,9 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
     const messageId = userId ?? element?.closest<HTMLElement>("[data-chat-reply]")?.dataset.chatReply;
     const message = messageId && useAgents.getState().states[sessionKey(agent, sessionName)]?.items.find(item => item.id === messageId);
     const messageText = message && (message.kind === "user" || message.kind === "message") ? message.text : "";
+    const messageDraft = message && message.kind === "user" && (message.context.length > 0 || message.media.length > 0)
+      ? { text: message.text, context: message.context, media: message.media }
+      : null;
     const chip = element?.closest<HTMLElement>("[data-attachment-id], [data-attachment-media], [data-mention-token]");
     const draft = element?.closest("[data-composer-input]") ? composer.current?.draft() ?? null : null;
     let attachment: ComposerTransfer | null = null;
@@ -268,7 +272,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
       if (source) attachment = attachmentAt(source, chip.dataset, contextMentionToken);
     }
     setMenu(null);
-    setChatMenu({ x: event.clientX, y: event.clientY, field: edit != null, selection, userId, messageText, draft, attachment });
+    setChatMenu({ x: event.clientX, y: event.clientY, field: edit != null, selection, userId, messageText, draft, attachment, messageDraft });
   };
 
   const closeChatMenu = () => setChatMenu(null);
@@ -453,6 +457,15 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
               onClick={() => copyText(chatMenu.selection?.markdown ?? chatMenu.messageText)} />
           )}
           {chatMenu.messageText && <ContextMenuItem id={sid("agent-chat-menu-copy-chat")} icon={<Copy />} label="Copy Chat" onClick={() => copyText(chatMenu.messageText)} />}
+          {chatMenu.messageDraft && (
+            <ContextMenuItem
+              id={sid("agent-chat-menu-copy-message-attachments")}
+              icon={<Copy />}
+              label="Copy with attachments"
+              disabled={!hasInput(chatMenu.messageDraft)}
+              onClick={() => copyInput(chatMenu.messageDraft)}
+            />
+          )}
           <ContextMenuItem id={sid("agent-chat-menu-copy-entire-chat")} icon={<Copy />} label="Copy Entire Chat" disabled={!header.hasSession || header.itemCount === 0} onClick={copyEntireChat} />
           <ContextMenuSeparator id={sid("agent-chat-menu-separator-actions")} />
           <ContextMenuItem id={sid("agent-chat-menu-new")} icon={<MessageSquarePlus />} label="New chat" onClick={() => { closeChatMenu(); createChat(); }} />

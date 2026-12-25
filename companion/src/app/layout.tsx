@@ -1,4 +1,5 @@
 import "./globals.css";
+import { ConfirmProvider } from "../components/ConfirmDialog";
 export const metadata = {
   title: "CE-ADE Companion",
   appleWebApp: { capable: true, title: "CE-ADE", statusBarStyle: "default" },
@@ -29,7 +30,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           }
         `}}/>
       </head>
-      <body>{children}</body>
+      <body>
+        <ConfirmProvider>{children}</ConfirmProvider>
+      </body>
     </html>
   );
 }

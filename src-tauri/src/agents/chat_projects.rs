@@ -1,14 +1,14 @@
 use super::{AppHandle, Path, PromptRequest};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Access {
     Read,
     Edit,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChatProject {
     pub(super) id: String,
     pub(super) path: String,

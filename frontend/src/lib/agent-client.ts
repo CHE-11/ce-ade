@@ -4,7 +4,7 @@ import { invoke } from "./performance/ipc";
 import { timedAgentRead } from "./performance/agent-timing";
 import type { AgentHistoryCursor, AgentHistoryHit, AgentHistoryMatch, AgentHistoryPage } from "../../../types/git";
 import { profiling } from "./performance/profiler";
-import type { AgentAttachment, AgentPermissionDecision, AgentProcessStatus, AgentQuestionAnswer, AgentRuntimeStatus, AgentSession, PaseoStatus, PromptRequest, TurnResult } from "../../../types/agents";
+import type { AgentAttachment, AgentPermissionDecision, AgentProcessStatus, AgentQuestionAnswer, AgentRuntimeStatus, AgentServiceStatus, AgentSession, PaseoStatus, PromptRequest, RunningAgentTurn, TurnResult } from "../../../types/agents";
 
 export function agentRuntimeStatus() {
   return invoke<AgentRuntimeStatus>("agent_runtime_status");
@@ -17,11 +17,6 @@ export function paseoStatus() {
 /** Downloads the pinned Paseo version with npm. Resolves at once when it is already there. */
 export function installPaseo() {
   return invoke<PaseoStatus>("paseo_install");
-}
-
-/** Rust gives every Paseo chat an ID with this prefix. */
-export function isPaseoChat(recordId: string | null | undefined) {
-  return recordId?.startsWith("paseo-") === true;
 }
 
 export type SessionPresence = "present" | "closed" | "missing" | "inconclusive";
@@ -127,6 +122,25 @@ export function sendAgentPrompt(request: PromptRequest) {
   changes.onmessage = capture => rememberTurn(request.project, request.agent, request.session, request.turnId,
     request.prompt, capturedFiles(capture), capture.partial, request.recordId);
   return invoke<TurnResult>("agent_prompt", { request, profile: profiling, changes });
+}
+
+/** Turns that ce-ade's agents kept running while the window was closed or reloading. */
+export function runningAgentTurns() {
+  return invoke<RunningAgentTurn[]>("agent_running_turns");
+}
+
+/** Shows a running turn again from its first event. Resolves when the turn ends. */
+export function joinAgentTurn(turnId: string) {
+  return invoke<TurnResult>("agent_join", { turnId });
+}
+
+export function agentServiceStatus() {
+  return invoke<AgentServiceStatus>("agent_service_status");
+}
+
+/** Stops every running agent. The next message starts the service again. */
+export function stopAgentService() {
+  return invoke<AgentServiceStatus>("agent_service_stop");
 }
 
 export function cancelAgentTurn(project: string, agent: string, session: string, turnId: string | null, cooperativeOnly = false, preparationOnly = false) {

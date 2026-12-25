@@ -42,6 +42,7 @@ it("offers only the selected desktop provider's models and shows its inherited t
   expect(html).toContain("Codex Fast");
   expect(html).toContain("Low (default)");
   expect(html).not.toContain("Claude Pro");
+  expect(html).not.toContain('id="queued-messages-toggle"');
   expect(availableChoice(catalog, "Codex", value)).toBe(true);
   expect(availableChoice(catalog, "Claude", value)).toBe(false);
   expect(availableChoice(catalog, "Codex", { ...value, thinking: "missing" })).toBe(false);
@@ -57,4 +58,33 @@ it("keeps provider selection in New Chat with an older desktop without inventing
   expect(
     renderToStaticMarkup(<ChatOptions {...props} catalog={legacy} existing choose={undefined} />),
   ).toBe("");
+});
+
+it("places a queued-message icon after Thinking and keeps the queue in a drawer", () => {
+  const chat = catalog.chats.find((item) => item.id === "2")!;
+  const html = renderToStaticMarkup(
+    <ChatOptions {...props} value={{ model: "Codex-fast", thinking: null }} queue={chat.queue} />,
+  );
+  expect(html.indexOf('aria-label="Thinking"')).toBeLessThan(html.indexOf('id="queued-messages-toggle"'));
+  expect(html).toContain('aria-label="2 queued messages"');
+  expect(html).toContain('id="queued-messages-count"');
+  expect(html).toContain(">2</b>");
+  expect(html).toContain('aria-expanded="false"');
+  expect(html).toContain('id="queued-messages-drawer"');
+  expect(html).toContain("Check the retry path after reconnect.");
+  expect(html).toContain("Summarize any remaining event gaps.");
+  expect(html).not.toContain("Send now");
+  expect(
+    renderToStaticMarkup(
+      <ChatOptions {...props} catalog={{ ...catalog, providers: undefined, thinkingLevels: undefined }} existing choose={undefined} settings={false} queue={chat.queue} />,
+    ),
+  ).toContain('id="queued-messages-toggle"');
+  const acting = renderToStaticMarkup(
+    <ChatOptions {...props} value={{ model: "Codex-fast", thinking: null }} queue={chat.queue} queueAct={() => {}} />,
+  );
+  expect(acting).toContain('id="queued-message-cancel-queued-1"');
+  expect(acting).toContain('id="queued-message-send-queued-1"');
+  expect(acting).toContain("Cancel");
+  expect(acting).toContain("Send now");
+  expect(acting).toContain('aria-label="Send now: Check the retry path after reconnect."');
 });

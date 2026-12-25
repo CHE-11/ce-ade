@@ -97,6 +97,7 @@ import type {
   AgentQuestionRequest,
   AgentRuntimeStatus,
   AgentSession,
+  RunningAgentTurn,
   TurnResult,
   TurnStatus,
 } from "../../../../types/agents";
@@ -124,6 +125,8 @@ import {
   respondAgentQuestion,
   saveAgentPlan,
   truncateAgentSession,
+  joinAgentTurn,
+  runningAgentTurns,
   sendAgentPrompt,
   setAgentSessionSummary,
   setAgentMode,
@@ -326,16 +329,16 @@ type AgentStore = {
   editPlan: (key: string, markdown: string | null) => void;
   selectAIWorktree: (key: string, intent?: WorktreeIntent) => void;
   setWorkMode: (mode: WorkModeId, target?: { agent: string; session: string }) => void;
-  cancel: (target?: { agent: string; session: string }, cooperativeOnly?: boolean) => Promise<void>;
+  cancel: (target?: { agent: string; session: string }, cooperativeOnly?: boolean, project?: string) => Promise<void>;
   /** Stops a chat's turn in any project, not only the open one. */
   stopProject: (project: string) => Promise<void>;
   stopChat: (project: string, agent: string, name: string) => Promise<void>;
-  removeQueued: (turnId: string, target?: { agent: string; session: string }) => void;
+  removeQueued: (turnId: string, target?: { agent: string; session: string }, project?: string) => void;
   updateQueued: (turnId: string, text: string, target?: { agent: string; session: string }) => void;
   configureQueued: (turnId: string, changes: Partial<QueueOptions>, target?: { agent: string; session: string }) => void;
   reorderQueued: (turnId: string, index: number, target?: { agent: string; session: string }) => void;
   /** Stops the turn in progress and runs this queued one as soon as that turn ends. */
-  sendQueuedNow: (turnId: string, target?: { agent: string; session: string }) => void;
+  sendQueuedNow: (turnId: string, target?: { agent: string; session: string }, project?: string) => void;
   addContext: (context: Omit<AgentContext, "id">, stillWanted?: () => boolean, target?: AgentTarget) => void;
   addPageContext: (page: { url: string; title: string; selector: string; name: string; role: string; text: string; html: string }, target?: AgentTarget) => void;
   addMedia: (media: Omit<AgentMedia, "id">, target?: AgentTarget) => void;
@@ -574,6 +577,15 @@ function settleTools(items: TranscriptItem[], turnId: string): TranscriptItem[] 
   );
 }
 
+/** The items up to a running turn, with its own message last. What follows is about to be shown again. */
+export function beforeTurn(items: TranscriptItem[], turn: { turnId: string; prompt: string; startedAt: number }): TranscriptItem[] {
+  const at = items.map(item => item.kind).lastIndexOf("user");
+  const own = items[at];
+  // The daemon saves the message before it starts, so the last one is this turn's.
+  if (own?.kind === "user") return [...items.slice(0, at), { ...own, turnId: turn.turnId, at: turn.startedAt }];
+  return [...items, { kind: "user", id: newId("user"), turnId: turn.turnId, text: turn.prompt, context: [], media: [], at: turn.startedAt }];
+}
+
 export function historyItems(raw: unknown): TranscriptItem[] {
   const entries = raw && typeof raw === "object" && Array.isArray((raw as { entries?: unknown }).entries) ? (raw as { entries: unknown[] }).entries : [];
   const items: TranscriptItem[] = [];
@@ -786,6 +798,42 @@ const agentStore = () => create<AgentStore>((set, get) => {
     return request;
   };
 
+  /** Continues a turn that outlived its window. Every event since its start arrives again. */
+  const join = (project: string, key: string, row: RunningAgentTurn) => {
+    const { turnId, agent, session, startedAt, prompt } = row;
+    const workMode = workModeOf(row.workMode ?? "agent").id;
+    const turn: Queued = { ...queueOptions(get().states[key]), turnId, text: prompt, workMode, context: [], media: [], policyOverride: null };
+    turnOwners.set(turnId, { project, agent, session, title: null });
+    transcriptDestinations.set(turnId, transcriptDestination());
+    signalActivity(turnId, project, agent, row.recordId, () => turnOwners.has(turnId));
+    patchSession(key, () => ({
+      recordId: row.recordId,
+      running: { stage: "launched", turnId, startedAt, prompt, workMode, context: [], cancelling: false },
+    }));
+    void joinAgentTurn(turnId)
+      .catch((caught): TurnResult => ({ turnId, status: "error", code: null, stopReason: null, recordId: row.recordId, message: messageOf(caught), stderr: "", argv: [] }))
+      .then(result => finish(project, agent, session, key, result, turn, startedAt));
+  };
+
+  /** Turns can wait for an answer in chats that are not open, so look for them once per project. */
+  const joinRunning = async (project: string) => {
+    const generation = projectGeneration;
+    const rows = await runningAgentTurns().catch(() => []);
+    for (const row of rows) {
+      if (get().project !== project || generation !== projectGeneration) return;
+      if (!sameProject(row.project, project) || turnOwners.has(row.turnId)) continue;
+      const key = ensureState(row.agent, row.session);
+      const state = get().states[key];
+      if (state.running || (state.recordId && state.recordId !== row.recordId)) continue;
+      await loadHistory(row.agent, row.session);
+      // Its history was already loaded, so only the turn itself is missing.
+      if (get().project === project && !get().states[key]?.running && !turnOwners.has(row.turnId)) {
+        patchSession(key, current => ({ items: beforeTurn(current.items, row) }));
+        join(project, key, row);
+      }
+    }
+  };
+
   const readHistory = async (project: string, agent: string, name: string, key: string, generation: number, recordId: SessionState["recordId"]) => {
     const restoredCount = restoredHistory.has(key) ? get().states[key].items.length : 0;
     patchSession(key, () => ({ historyLoaded: true, readingHistory: true, older: null, pageBoundary: undefined, readingOlder: false, olderError: undefined }));
@@ -805,6 +853,9 @@ const agentStore = () => create<AgentStore>((set, get) => {
         }
       }
       const paged = recordId && useSettings.getState().agents.cacheChatPages;
+      // Read before the history. A turn that ends in between can still be joined, and nothing is shown twice.
+      const alive = (await runningAgentTurns().catch(() => []))
+        .find(row => row.agent === agent && row.session === name && sameProject(row.project, project) && (!recordId || row.recordId === recordId));
       const [raw, active, cheap] = await Promise.all([
         paged && recordId ? agentHistoryPage(project, agent, name, recordId)
           : agentSessionHistory(project, agent, name, 40, recordId),
@@ -814,12 +865,17 @@ const agentStore = () => create<AgentStore>((set, get) => {
       if (get().project !== project || generation !== projectGeneration) return;
       if (get().states[key]?.recordId !== recordId) return;
       restoredHistory.delete(key);
-      const history = historyItems(raw);
+      const joined = alive && !get().states[key]?.running && !turnOwners.has(alive.turnId) ? alive : undefined;
+      const history = joined ? beforeTurn(historyItems(raw), joined) : historyItems(raw);
       const page = paged ? raw as AgentHistoryPage : undefined;
       if (profiling && page) sample(page.cacheHit ? "agent.history.hit" : "agent.history.miss", performance.now(), 0);
       if (history.length > 0 || page?.older) patchSession(key, (state) => ({
         older: page?.older, items: [...history, ...state.items.slice(restoredCount)],
       }));
+      if (joined) {
+        join(project, key, joined);
+        return;
+      }
       if (cheap && !get().states[key]?.running && !turnOwners.has(cheap.progress.turnId)) {
         const { turnId, startedAt } = cheap.progress;
         turnOwners.set(turnId, { project, agent, session: name, title: null });
@@ -1495,6 +1551,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
           ], ITEM_LIMIT),
           ...(result.status !== "done" && result.status !== "cancelled" ? { error: result.message ?? `The agent stopped (${result.status}).` } : {}),
         };
+        if (!bgMap[key].running && bgMap[key].queue.length) runNext(key, project);
         expireBackgroundHistory(projectKey(project), key, result.turnId);
       }
       set({ summaryStamp: `${projectKey(project)}\0${Date.now()}` });
@@ -1822,7 +1879,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       for (const key of Object.keys(bgStates)) runNext(key);
       void hydrateProjectPlans(project);
       void get().refreshSessions();
-      void loadHistory(active.agent, active.name);
+      void loadHistory(active.agent, active.name).then(() => joinRunning(project));
     },
     refreshRuntime: async () => {
       set({ runtimeLoading: true });
@@ -2169,12 +2226,12 @@ const agentStore = () => create<AgentStore>((set, get) => {
       if (patch.context || patch.media) patchAttachments(key, patch);
       runNext(key);
     },
-    cancel: async (target, cooperativeOnly = false) => {
-      const project = get().project;
+    cancel: async (target, cooperativeOnly = false, owner) => {
+      const project = owner ?? get().project;
       const agent = target?.agent ?? get().active.agent;
       const name = target?.session ?? get().active.name;
       const key = sessionKey(agent, name);
-      const running = get().states[key]?.running;
+      const running = project ? sessionsFor(project)?.[key]?.running : undefined;
       if (!project || !running) return;
       const stop = localStops.get(running.turnId);
       if (stop) {
@@ -2186,7 +2243,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         if (pendingQueueCancels.has(pendingKey)) return;
         pendingQueueCancels.add(pendingKey);
       }
-      patchSession(key, (state) => ({ running: state.running ? { ...state.running, cancelling: true } : null }));
+      patchOwnedSession(project, key, (state) => ({ running: state.running ? { ...state.running, cancelling: true } : null }));
       try {
         await cancelAgentTurn(project, agent, name, running.turnId, cooperativeOnly);
       } catch (caught) {
@@ -2200,8 +2257,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       } finally {
         if (cooperativeOnly) {
           pendingQueueCancels.delete(pendingKey);
-          const current = get().project;
-          if (current && sameProject(current, project)) runNext(key);
+          runNext(key, project);
         }
       }
     },
@@ -2230,10 +2286,13 @@ const agentStore = () => create<AgentStore>((set, get) => {
       if (running) patchOwnedSession(project, key, () => ({ running: { ...running, cancelling: true } }));
       await cancelAgentTurn(project, agent, name, running?.turnId ?? null);
     },
-    removeQueued: (turnId, target) => {
+    removeQueued: (turnId, target, project) => {
       const agent = target?.agent ?? get().active.agent;
       const name = target?.session ?? get().active.name;
-      patchSession(sessionKey(agent, name), (state) => ({ queue: state.queue.filter((item) => item.turnId !== turnId) }));
+      const owner = project ?? get().project;
+      const drop = (state: SessionState) => ({ queue: state.queue.filter((item) => item.turnId !== turnId) });
+      if (owner) patchOwnedSession(owner, sessionKey(agent, name), drop);
+      else patchSession(sessionKey(agent, name), drop);
     },
     updateQueued: (turnId, text, target) => {
       const trimmed = text.trim();
@@ -2274,24 +2333,26 @@ const agentStore = () => create<AgentStore>((set, get) => {
         return { queue: next };
       });
     },
-    sendQueuedNow: (turnId, target) => {
+    sendQueuedNow: (turnId, target, project) => {
       const agent = target?.agent ?? get().active.agent;
       const name = target?.session ?? get().active.name;
+      const owner = project ?? get().project;
       const key = sessionKey(agent, name);
-      const state = get().states[key];
+      const state = owner ? sessionsFor(owner)?.[key] : get().states[key];
       const from = state?.queue.findIndex((item) => item.turnId === turnId) ?? -1;
-      if (!state || from < 0) return;
+      if (!state || from < 0 || !owner) return;
       if (from > 0) {
         const next = [...state.queue];
         const [item] = next.splice(from, 1);
         next.unshift(item);
-        patchSession(key, () => ({ queue: next }));
+        patchOwnedSession(owner, key, () => ({ queue: next }));
       }
-      if (get().states[key]?.running) {
-        if (!get().states[key]?.running?.cancelling) void get().cancel({ agent, session: name }, true);
+      const live = sessionsFor(owner)?.[key];
+      if (live?.running) {
+        if (!live.running.cancelling) void get().cancel({ agent, session: name }, true, owner);
         return;
       }
-      runNext(key);
+      runNext(key, owner);
     },
     addContext: (context, stillWanted, target) => {
       const project = get().project;

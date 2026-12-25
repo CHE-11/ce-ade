@@ -376,6 +376,7 @@ fn execute_scoped(
 ) -> Result<Report, String> {
     // Keep the same isolated tool set on every ACP connection. The lead's
     // task, computer and project-provided servers must never reach workers.
+    let mut servers = Vec::new();
     let (mcp, _config) = match crate::swarm_reader::server(&req.project, &req.always_ask)? {
         Some(mut server) => {
             if let Some((project, repo)) = source {
@@ -398,6 +399,7 @@ fn execute_scoped(
                 "swarm-reader\0{}\0{}\0{}",
                 req.project, req.agent, req.turn_id
             ));
+            servers = mcp_document(std::slice::from_ref(&server))["mcpServers"].as_array().cloned().unwrap_or_default();
             (write_mcp_config(&path, &[server])?, Some(TurnFile(path)))
         }
         None => (Vec::new(), None),
@@ -453,6 +455,20 @@ fn execute_scoped(
     } else {
         req.timeout_secs.min(300)
     };
+    if host::supports(&req.agent) {
+        let options = remote::options(&req.agent, req.model.as_deref());
+        req.thinking = req.thinking.take().filter(|level| reasoning_option(&options).is_some_and(|option| option.values.contains(level)));
+        let (attempt, reply) = remote::worker(app, &req, servers)?;
+        if attempt.cancelled {
+            return Err("Stopped".into());
+        }
+        let text = if attempt.last_message.trim().is_empty() { reply } else { attempt.last_message };
+        return match attempt.code {
+            Some(0) if text.trim().is_empty() => Err("Empty response".into()),
+            Some(0) => Ok(Report { branch: None, text, model: req.model, effort: req.thinking }),
+            _ => Err(attempt.error.unwrap_or("Worker failed".into())),
+        };
+    }
     let session = session_command(&req.project, &req.agent, "new", &req.session, &mcp)?;
     let outcome = (|| {
         if let Some(model) = &req.model {
@@ -571,7 +587,7 @@ fn worker(task: Task, opts: &Options, req: &PromptRequest, index: usize, attempt
 }
 
 pub fn start(app: &AppHandle, req: PromptRequest, opts: Options) -> Result<TurnResult, String> {
-    start_with_lead(app, req, opts, prompt)
+    start_with_lead(app, req, opts, backend::finish)
 }
 
 type Lead = fn(&AppHandle, PromptRequest) -> Result<TurnResult, String>;

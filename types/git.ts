@@ -1061,6 +1061,8 @@ export interface AgentSettings {
   keepCodexCatalogWarm?: boolean;
   cacheChatPages?: boolean;
   suggestWorktreeNames?: boolean;
+  /** Leaves running turns to the agent service when ce-ade closes. Missing means true. */
+  keepRunning?: boolean;
   worktreeNameModel?: string;
   /** Default Vercel AI Gateway model for Ask AI on an agent approval. */
   approvalAskModel?: string;

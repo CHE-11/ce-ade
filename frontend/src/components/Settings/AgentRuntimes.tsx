@@ -98,7 +98,7 @@ export function AgentRuntimes() {
       <div id="agent-runtimes-header" className="px-3 py-2">
         <h3 id="agent-runtimes-heading" className="text-sm font-medium text-zinc-100">Agent runtime</h3>
         <p id="agent-runtimes-hint" className="mt-0.5 text-xs text-zinc-500">
-          Runs new chats. Saved chats stay on the runtime they started with. Cheap, Swarm and providers that Paseo cannot run always use ACPX. Changes save immediately.
+          Runs providers that the agent service does not run yet. Saved chats stay on the runtime they started with. Cheap, Swarm and providers that Paseo cannot run always use ACPX. Changes save immediately.
         </p>
       </div>
       <div id="agent-runtimes-list" role="radiogroup" aria-labelledby="agent-runtimes-heading" aria-describedby="agent-runtimes-hint" className="divide-y divide-zinc-800 border-t border-zinc-800">

@@ -1,3 +1,28 @@
+/** A turn in ce-ade's agent service that this window can show again. */
+export interface RunningAgentTurn {
+  turnId: string;
+  project: string;
+  agent: string;
+  session: string;
+  recordId: string;
+  prompt: string;
+  workMode: string | null;
+  startedAt: number;
+}
+
+/** ce-ade's own agent process. It keeps turns running while the window is closed. */
+export interface AgentServiceStatus {
+  running: boolean;
+  /** From another build. It is replaced once it has nothing to do. */
+  outdated: boolean;
+  version: string | null;
+  pid: number | null;
+  turns: number;
+  error: string | null;
+  log: string;
+  agents: string[];
+}
+
 export interface AgentRuntimeStatus {
   ready: boolean;
   acpxPath: string | null;
@@ -110,10 +135,13 @@ export interface AgentEvent {
   message: AcpMessage;
 }
 
+/** What runs a chat. `daemon` is ce-ade's own agent service. */
+export type ChatRuntime = "acpx" | "paseo" | "daemon";
+
 /** One agent-log line. `sent` is what ce-ade gave the runtime: a command line, a Paseo turn, or a stdin body. */
 export interface AgentLog {
   turnId: string;
-  runtime: "acpx" | "paseo";
+  runtime: ChatRuntime;
   stream: "stderr" | "stdout" | "ce-ade" | "sent";
   line: string;
 }

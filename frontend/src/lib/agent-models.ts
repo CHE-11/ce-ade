@@ -1,4 +1,5 @@
 import type { AdvertisedModel, AgentModelQuote, AiChatModel, AgentSettings, SessionModelCatalog, ThinkingMode } from "../../../types/git";
+import type { ChatRuntime } from "../../../types/agents";
 
 export const THINKING_LEVELS: { id: ThinkingMode; label: string }[] = [
   { id: "none", label: "None" },
@@ -30,6 +31,18 @@ export const BUILTIN_AGENTS = ["codex", "claude", "copilot", "opencode", "pi", "
 
 /** Agents that can run on Paseo. Must match `AGENTS` in src-tauri/src/agents/paseo.rs. */
 export const PASEO_AGENTS: readonly string[] = ["codex", "claude", "copilot", "opencode", "grok-build", "antigravity", "pi"];
+
+/** Agents that run in ce-ade's own agent service. Must match `AGENTS` in src-tauri/src/agents/host.rs. */
+export const DAEMON_AGENTS: readonly string[] = ["claude", "antigravity", "grok-build"];
+
+export const RUNTIME_LABELS: Record<ChatRuntime, string> = { daemon: "ce-ade", paseo: "Paseo", acpx: "ACPX" };
+
+/** What runs a chat. Its record says so, and a chat without one starts where new chats do. */
+export function chatRuntimeOf(recordId: string | null | undefined, agent: string, setting: AgentSettings["chatRuntime"]): ChatRuntime {
+  if (recordId) return recordId.startsWith("chat-") ? "daemon" : recordId.startsWith("paseo-") ? "paseo" : "acpx";
+  if (DAEMON_AGENTS.includes(agent)) return "daemon";
+  return setting === "paseo" && PASEO_AGENTS.includes(agent) ? "paseo" : "acpx";
+}
 
 /** The agents among `known` that the selected runtime can run. ACPX runs all of them. */
 export function runtimeAgents(known: readonly string[], runtime: AgentSettings["chatRuntime"]) {

@@ -105,6 +105,15 @@ pub fn install(app: &AppHandle) {
     }
 }
 
+/// The turn is followed somewhere else now. Its questions are still open there.
+pub(crate) const WITHDRAWN: &str = "The question was withdrawn.";
+
+/// Hides a turn's questions without answering them.
+pub(crate) fn withdraw(turn_id: &str) {
+    let ids = registry().end_turn(turn_id, WITHDRAWN);
+    emit_cleared(&ids);
+}
+
 /// Asks for a provider's own question tool. Returns one answer per question, in the
 /// provider's exact wording. `None` marks a question the user left open.
 pub(crate) fn ask_turn(owner: &crate::agents::QuestionOwner, raw: &Value) -> Result<Vec<Option<String>>, String> {
@@ -257,6 +266,10 @@ impl WaiterRegistry {
     }
 
     fn cancel_for_turn(&self, turn_id: &str) -> Vec<String> {
+        self.end_turn(turn_id, "The turn was cancelled before the user answered.")
+    }
+
+    fn end_turn(&self, turn_id: &str, reason: &str) -> Vec<String> {
         let mut waiters = self
             .waiters
             .lock()
@@ -270,7 +283,7 @@ impl WaiterRegistry {
             if let Some(waiter) = waiters.remove(id) {
                 let _ = waiter
                     .sender
-                    .send(Err("The turn was cancelled before the user answered.".into()));
+                    .send(Err(reason.into()));
             }
         }
         ids

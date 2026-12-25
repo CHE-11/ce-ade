@@ -6,6 +6,7 @@ import type {
   Inference,
   Provider,
   Message,
+  QueuedMessage,
   Request,
 } from "../../../../companion/src/lib/catalog";
 import { permitted } from "../../../../companion/src/lib/catalog";
@@ -19,6 +20,7 @@ import { agentSessions, agentSessionHistory, listAgentPlans, newAgentSession, se
 import { activityKey, chatStatus, pollSessionStatuses } from "../agent-activity";
 import { planBuildAction } from "../agent-work-modes";
 import { builtinAgentLabel, composerModels, defaultThinking, isThinkingLevel, providerModels, selectableAgents, THINKING_LEVELS } from "../agent-models";
+import { displayMentions } from "../agent-mentions";
 import { chatLabel } from "../agent-summary";
 import { createWorktree, listWorktrees } from "../git-client";
 import { fileName, projectKey, sameProject, newId } from "../paths";
@@ -46,6 +48,17 @@ async function conversationLines(parts: Target[], limit: number) {
     lines.unshift(...messages(await history(part, limit - lines.length), part.agent));
   }
   return lines.slice(-limit);
+}
+
+function publishedQueue(live?: { recordId?: string | null; queue?: { turnId: string; text: string; media?: { name: string }[] }[] }, record?: string): QueuedMessage[] | undefined {
+  if (!live?.queue?.length || (live.recordId && record && live.recordId !== record)) return;
+  const queue: QueuedMessage[] = [];
+  for (const item of live.queue.slice(0, 20)) {
+    const text = (displayMentions(item.text || "") || item.media?.map((file) => file.name).join(", ") || "").trim();
+    if (!text) continue;
+    queue.push({ id: item.turnId, text: text.length > 4000 ? text.slice(0, 4000) + "…" : text });
+  }
+  return queue.length ? queue : undefined;
 }
 
 function conversationContext(lines: Message[]) {
@@ -479,6 +492,18 @@ export function desktopBridge(): Bridge {
         }
         return false;
       }
+      if (cmd.kind === "queue") {
+        const current = catalog.chats.find((chat) => chat.id === cmd.id);
+        if (!target || !current || (cmd.segment ?? cmd.id) !== current.segment || !available(target)) return false;
+        if ((cmd.action !== "cancel" && cmd.action !== "send") || typeof cmd.item !== "string" || !cmd.item) return false;
+        const live = state().projectSessions(target.path)?.[sessionKey(target.agent, target.name)];
+        if (!live || (live.recordId && live.recordId !== target.record) || !live.queue?.some((item) => item.turnId === cmd.item))
+          return false;
+        const queueTarget = { agent: target.agent, session: target.name };
+        if (cmd.action === "cancel") state().removeQueued(cmd.item, queueTarget, target.path);
+        else state().sendQueuedNow(cmd.item, queueTarget, target.path);
+        return true;
+      }
       if (cmd.kind === "read" && target && Number.isInteger(cmd.limit)) {
         watch(cmd.id, Math.min(500, Math.max(20, cmd.limit, watching.get(cmd.id)?.limit ?? 0)));
         return true;
@@ -557,6 +582,14 @@ export function desktopBridge(): Bridge {
       }
     }
     catalog.results = Object.fromEntries([...results].filter(([, id]) => targets.has(id)));
+    for (const chat of catalog.chats) {
+      const target = targets.get(chat.id);
+      if (!target) continue;
+      const live = state().projectSessions(target.path)?.[sessionKey(target.agent, target.name)];
+      const queue = publishedQueue(live, target.record);
+      if (queue) chat.queue = queue;
+      else delete chat.queue;
+    }
     catalog.chats.sort((a, b) => b.updated - a.updated || a.id.localeCompare(b.id));
     for (const chat of catalog.chats) {
       const watchInfo = watching.get(chat.id);
@@ -593,7 +626,7 @@ export function desktopBridge(): Bridge {
   // Serialize competing mutations before catalog discovery so another device
   // cannot switch providers while a worktree is being created or rebound.
   return async (access, active, cmd, receipt, scope) => {
-    if (cmd?.kind !== "worktree" && cmd?.kind !== "switchProvider" && cmd?.kind !== "send" && cmd?.kind !== "archive")
+    if (cmd?.kind !== "worktree" && cmd?.kind !== "switchProvider" && cmd?.kind !== "send" && cmd?.kind !== "archive" && cmd?.kind !== "queue")
       return execute(access, active, cmd, receipt, scope);
     const { id } = cmd;
     if (dispatching.has(id) || (cmd.segment ?? id) !== (chain(id).at(-1) ?? id)) return false;

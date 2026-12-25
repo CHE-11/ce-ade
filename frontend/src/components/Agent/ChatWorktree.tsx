@@ -91,7 +91,6 @@ export function ChatWorktree({ draft, id, project, agent, session, recordId: pin
   const locked = running || !!queued;
   const label = intent?.stage ?? (intent ? (intent.path ? "Reconnect on send" : "AI worktree on send")
     : selected ? fileName(selected) : "Project directory");
-  const disclosure = "On Send, Vercel AI Gateway receives up to 4,000 characters of your prompt. Charges may apply. Starts from committed HEAD.";
   function toggleAI() {
     const store = useAgents.getState();
     if (locked || busy || store.project !== project) return;
@@ -100,7 +99,7 @@ export function ChatWorktree({ draft, id, project, agent, session, recordId: pin
     trigger.current?.closest("[data-agent-composer]")?.querySelector<HTMLElement>('[contenteditable="true"]')?.focus();
   }
   const hint = `Git worktree · ${label}\n${selected || project}` +
-    (intent ? "\n" + (intent.path ?? disclosure) : "") +
+    (intent ? "\n" + (intent.path) : "") +
     (running ? "\nSwitch worktrees after this turn" : "");
 
   async function load() {
@@ -244,13 +243,13 @@ export function ChatWorktree({ draft, id, project, agent, session, recordId: pin
             <button id={id + "-create"} type="button" disabled={locked || !!busy} className={item}
               onClick={() => setCreating(true)}><Plus size={14} />Create worktree</button>
             <button id={id + "-create-ai"} type="button" disabled={locked || !!busy} className={item}
-              aria-pressed={!!intent} aria-describedby={id + "-ai-help"} title={disclosure} onClick={toggleAI}>
+              aria-pressed={!!intent} aria-describedby={id + "-ai-help"} title={"Choose a worktree naming model in AI Agent settings."} onClick={toggleAI}>
               <Sparkles size={14} className="shrink-0" />
               {intent ? "Cancel AI worktree" : "Create Worktree (AI Generated Name)"}
             </button>
             <p id={id + "-ai-help"} className="px-2 pb-1 pl-7 text-[11px] leading-4 text-zinc-300">
               {intent?.path ? "Send again to reconnect to " + fileName(intent.path) + "."
-                : model ? disclosure : "Choose a worktree naming model in AI Agent settings. " + disclosure}
+                : model && "Choose a worktree naming model in AI Agent settings."}
             </p>
           </div>
         </>}

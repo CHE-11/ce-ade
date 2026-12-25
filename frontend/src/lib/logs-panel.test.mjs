@@ -6,6 +6,7 @@ import * as jsx from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { filterRuntimeLogs } from "./agent/runtime-logs.ts";
+import { chatRuntimeOf, RUNTIME_LABELS } from "./agent-models.ts";
 
 const paseo = { turnId: "turn", runtime: "paseo", stream: "sent", line: "stdin\nExplain acpx" };
 const acpx = { turnId: "turn", runtime: "acpx", stream: "stderr", line: "Paseo unavailable" };
@@ -33,7 +34,16 @@ async function load(name, imports) {
   return exports;
 }
 
-test("Logs has eight accessible tabs with keyboard navigation and scoped runtime actions", async () => {
+test("a chat names what runs it", () => {
+  assert.equal(chatRuntimeOf("chat-1", "claude", "paseo"), "daemon");
+  assert.equal(chatRuntimeOf("paseo-1", "claude", "paseo"), "paseo");
+  assert.equal(chatRuntimeOf("0199", "claude", "paseo"), "acpx");
+  assert.equal(chatRuntimeOf(null, "claude", "acpx"), "daemon");
+  assert.equal(chatRuntimeOf(null, "codex", "paseo"), "paseo");
+  assert.equal(chatRuntimeOf(null, "gemini", "paseo"), "acpx");
+});
+
+test("Logs has nine accessible tabs with keyboard navigation and scoped runtime actions", async () => {
   const buttons = new Map();
   let focused;
   const layout = { logsTab: "completion", update: patch => Object.assign(layout, patch) };
@@ -50,6 +60,7 @@ test("Logs has eight accessible tabs with keyboard navigation and scoped runtime
     "../../../lib/stores/layout": { useLayout: store(layout) },
     "../../../lib/stores/agents": { useAgents: store(agents) },
     "../../../lib/agent/runtime-logs": { filterRuntimeLogs },
+    "../../../lib/agent-models": { RUNTIME_LABELS },
     "../../../lib/cn": { cn: () => "" },
     "../../../lib/tree": { domId: (prefix, id) => prefix + "-" + id },
     "../../../lib/usage": { useUsage: visible => ({ visible }) },
@@ -69,7 +80,7 @@ test("Logs has eight accessible tabs with keyboard navigation and scoped runtime
   const first = render();
   assert.match(first, /Suggestions for repo/);
   assert.deepEqual([...buttons.values()].filter(b => b.role === "tab").map(b => b.children),
-    ["Completion", "Focus", "Tree Name Logs", "Paseo", "ACPX", "Sessions", "Usage", "Processes"]);
+    ["Completion", "Focus", "Tree Name Logs", "Agent service", "Paseo", "ACPX", "Sessions", "Usage", "Processes"]);
   assert.equal((first.match(/aria-selected="true"/g) ?? []).length, 1);
   buttons.get("logs-tab-focus").onClick();
   assert.match(render(), /Focus requests/);
@@ -81,7 +92,8 @@ test("Logs has eight accessible tabs with keyboard navigation and scoped runtime
     return html;
   }
   assert.match(key("ArrowRight", "worktree"), /Name requests/);
-  const fromPaseo =key("ArrowRight", "paseo");
+  assert.match(key("ArrowRight", "daemon"), /ce-ade activity and errors/);
+  const fromPaseo = key("ArrowRight", "paseo");
   assert.match(fromPaseo, /Explain acpx/);
   assert.doesNotMatch(fromPaseo, /Paseo unavailable/);
   buttons.get("paseo-log-clear").onClick();

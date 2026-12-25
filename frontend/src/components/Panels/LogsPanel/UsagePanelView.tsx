@@ -1,6 +1,8 @@
 import { ProcessesPanelView } from "./ProcessesPanelView";
-import { Activity, Eraser, Pause, Play } from "lucide-react";
-import { appCpu, clearUsageHistory, setUsagePaused, type useUsage, type UsageSample } from "../../../lib/usage";
+import { formatUsageDiagnostics, usageClues } from "./usageDiagnostics";
+import { Activity, Check, Copy, Eraser, Pause, Play } from "lucide-react";
+import { useEffect, useState } from "react";
+import { appCpu, clearUsageHistory, setUsagePaused, type useUsage } from "../../../lib/usage";
 
 function percent(value: number | null | undefined) {
   return value == null ? "Unavailable" : `${value.toFixed(1)}%`;
@@ -21,24 +23,15 @@ function Metric({ id, label, value, detail }: { id: string; label: string; value
   );
 }
 
-function clues(sample: UsageSample) {
-  const result: string[] = [];
-  const native = sample.native;
-  const hottest = native?.processes.find((row) => (row.cpuPercent ?? 0) >= 10);
-  if (hottest) result.push(`${hottest.name} (PID ${hottest.pid}) used ${percent(hottest.cpuPercent)} of total CPU capacity. Check the matching task, agent or WebView workload.`);
-  if ((native?.systemCpuPercent ?? 0) >= 85) result.push("System CPU is busy. Other applications may compete with ce-ade for CPU time.");
-  if (native?.systemMemoryTotal && (native.systemMemoryUsed ?? 0) / native.systemMemoryTotal >= 0.9) result.push("System memory is above 90%. Memory pressure may cause pauses; compare process memory while closing unused workloads.");
-  if ((native?.appGpuPercent ?? 0) >= 85) result.push("An app GPU engine is busy. Compare this with browser content and rendering activity.");
-  if (sample.frameStalls > 0) result.push(`${sample.frameStalls} frame gap${sample.frameStalls === 1 ? "" : "s"} exceeded 50 ms in this interval. Long tasks suggest main-thread work; GPU and scheduling pressure can also delay frames.`);
-  if ((sample.longTasks ?? 0) > 0) result.push(`${sample.longTasks} main-thread task${sample.longTasks === 1 ? "" : "s"} exceeded 50 ms. Use developer tools to find the responsible code.`);
-  if (sample.roundTripMs > 500) result.push("The resource request took over 500 ms. This includes collection, IPC and UI scheduling time.");
-  if (result.length === 0) result.push("No threshold crossed in this sample. Reproduce the slowdown with Usage visible and compare the timeline and process list.");
-  return result;
-}
-
 export function UsagePanelView({ state, id, showProcesses }: {
   state: ReturnType<typeof useUsage>; id: string; showProcesses: boolean;
 }) {
+  const [copyFeedback, setCopyFeedback] = useState("");
+  useEffect(() => {
+    if (!copyFeedback) return;
+    const timer = window.setTimeout(() => setCopyFeedback(""), 1800);
+    return () => window.clearTimeout(timer);
+  }, [copyFeedback]);
   const sample = state.samples.at(-1);
   const native = sample?.native;
   const processes = native?.processes ?? [];
@@ -60,6 +53,12 @@ export function UsagePanelView({ state, id, showProcesses }: {
         <button id={`${id}-pause`} type="button" aria-label={state.paused ? "Resume usage sampling" : "Pause usage sampling"} title={state.paused ? "Resume" : "Pause"} onClick={() => setUsagePaused(!state.paused)} className="rounded p-1 text-zinc-400 hover:bg-zinc-800">
           {state.paused ? <Play size={14} /> : <Pause size={14} />}
         </button>
+        <button id={`${id}-copy`} type="button" aria-label="Copy usage diagnostics" title={copyFeedback || "Copy diagnostics"} onClick={() => {
+          void navigator.clipboard.writeText(formatUsageDiagnostics(state)).then(() => setCopyFeedback("Copied"), () => setCopyFeedback("Copy failed"));
+        }} className={`rounded p-1 hover:bg-zinc-800 ${copyFeedback === "Copied" ? "text-emerald-400" : copyFeedback ? "text-red-400" : "text-zinc-400"}`}>
+          {copyFeedback === "Copied" ? <Check id={`${id}-copy-icon`} size={14} /> : <Copy id={`${id}-copy-icon`} size={14} />}
+        </button>
+        <span id={`${id}-copy-feedback`} className="sr-only" aria-live="polite">{copyFeedback}</span>
         <button id={`${id}-clear`} type="button" aria-label="Clear usage history" title="Clear history" onClick={clearUsageHistory} className="rounded p-1 text-zinc-400 hover:bg-zinc-800"><Eraser size={14} /></button>
       </header>
       <div id={`${id}-content`} className="min-h-0 flex-1 space-y-4 overflow-auto p-3">
@@ -105,7 +104,7 @@ export function UsagePanelView({ state, id, showProcesses }: {
         <div id={`${id}-clues`}>
           <h3 className="mb-2 font-medium text-zinc-300">What to investigate</h3>
           <ul className="space-y-2 text-[11px] leading-relaxed text-zinc-400">
-            {sample ? clues(sample).map((clue) => <li key={clue}>{clue}</li>) : <li>Open a workload and watch for CPU, GPU or frame-time spikes.</li>}
+            {sample ? usageClues(sample).map((clue) => <li key={clue}>{clue}</li>) : <li>Open a workload and watch for CPU, GPU or frame-time spikes.</li>}
           </ul>
           <p className="mt-2 text-[10px] text-zinc-500">These are clues, not proof of a cause. Measurements do not identify individual React components.</p>
         </div>

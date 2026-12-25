@@ -2,6 +2,7 @@ import { LogOut, Monitor } from "lucide-react";
 import { useTheme } from "../hooks/useTheme";
 import { useEffect, useState } from "react";
 import { notificationPermission } from "../lib/notifications";
+import { useConfirm } from "./ConfirmDialog";
 
 import { pushSettings, setPush } from "../lib/push";
 
@@ -59,6 +60,7 @@ export function SettingsView({
   me: string;
 }) {
   const [theme, choose] = useTheme();
+  const confirm = useConfirm();
   return (
     <>
       <header>
@@ -88,12 +90,22 @@ export function SettingsView({
         <button
           className="danger secondary"
           onClick={() => {
-            if (
-              confirm(
-                me.length===64 ? "Disconnect and return to My computers?" : "Disconnect this device? Local messages, credentials and drafts will be cleared. Desktop history will remain.",
-              )
-            )
-              disconnect();
+            void confirm(
+              me.length===64
+                ? {
+                    title: "Disconnect and return to My computers?",
+                    confirmLabel: "Disconnect",
+                    danger: true,
+                  }
+                : {
+                    title: "Disconnect this device?",
+                    description: "Local messages, credentials and drafts will be cleared. Desktop history will remain.",
+                    confirmLabel: "Disconnect",
+                    danger: true,
+                  },
+            ).then((ok) => {
+              if (ok) disconnect();
+            });
           }}
         >
           <LogOut size={17} /> Disconnect

@@ -93,7 +93,7 @@ pub struct AgentProcessStatus {
     pub uptime: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptRequest {
     // Derived from the owned session record, never accepted from IPC.
@@ -410,6 +410,8 @@ struct PendingPermission {
 enum PermissionReply {
     Terminal(Arc<Mutex<Box<dyn Write + Send>>>),
     Native(std::sync::mpsc::Sender<bool>),
+    /// The daemon holds the request for this turn of its own, so it can outlive this window.
+    Daemon(String),
 }
 
 fn pending_permissions() -> &'static Mutex<HashMap<String, PendingPermission>> {
@@ -430,10 +432,22 @@ pub fn respond_permission(turn_id: Option<&str>, request_id: &str, allow: bool, 
     if request.request_id != request_id {
         return Err("That permission request is no longer active.".into());
     }
-    if matches!(&request.reply, PermissionReply::Native(_))
+    if matches!(&request.reply, PermissionReply::Native(_) | PermissionReply::Daemon(_))
         && !matches!(decision.as_str(), "once" | "alwaysProject" | "alwaysAny" | "deny" | "never")
     {
         return Err("Unknown native permission decision.".into());
+    }
+    if let PermissionReply::Daemon(source) = &request.reply {
+        let source = source.clone();
+        // Only the settings belong to the window. The daemon saves the project's rules.
+        if decision == "alwaysAny" {
+            crate::agent_permissions::remember(emitter(), &request.project, &request.rule, &decision)?;
+        }
+        // The daemon's answer clears it. Until then the user can try again.
+        drop(pending);
+        remote::permission(&source, request_id, &decision)?;
+        if !allow { cheap::deny(turn_id); }
+        return Ok(());
     }
     if matches!(decision.as_str(), "alwaysProject" | "alwaysAny" | "never") {
         crate::agent_permissions::remember(emitter(), &request.project, &request.rule, &decision)?;
@@ -444,6 +458,7 @@ pub fn respond_permission(turn_id: Option<&str>, request_id: &str, allow: bool, 
         PermissionReply::Native(tx) => return tx.send(allow)
             .map_err(|_| "That native permission request expired.".to_string()),
         PermissionReply::Terminal(writer) => writer,
+        PermissionReply::Daemon(_) => unreachable!("answered above"),
     };
     let mut writer = writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     writer.write_all(if allow { b"y\r" } else { b"n\r" })
@@ -2173,7 +2188,7 @@ pub fn new_session(
 pub fn close_session(project: &str, agent: &str, name: &str) -> Result<(), String> {
     validate_token(agent, "agent")?;
     validate_token(name, "session name")?;
-    if paseo::close_chat(project, agent, name)? {
+    if remote::close_chat(project, agent, name)? || paseo::close_chat(project, agent, name)? {
         return Ok(());
     }
     let mut args = base_args(&session_directory(project, agent, name).unwrap_or_else(|_| project.into()), true);
@@ -2251,10 +2266,12 @@ pub fn delete_session(app: &AppHandle, project: &str, agent: &str, name: &str, r
     let path = selected_record_path(project, agent, name, record_id)?;
     if path.is_symlink() { return Err("Unexpected chat link".into()); }
     crate::agent_transcripts::remove_session_copy(app, project, agent, record_id)?;
-    let link = paseo::records::is(record_id).then(|| paseo::records::link(&path));
+    let link = (chats::Owner::of(record_id) == Some(chats::Owner::Paseo)).then(|| chats::link(&path));
     remove_session_files(&path)?;
     if let Some(link) = link {
         paseo::release(record_id, &link);
+    } else if chats::Owner::of(record_id) == Some(chats::Owner::Daemon) {
+        remote::release(record_id);
     }
     if let Some(root) = page_root(app) {
         crate::agent_cache::forget(root, project, agent, name, record_id);
@@ -2338,6 +2355,7 @@ pub fn live_sessions(agents: &[String]) -> Result<Vec<String>, String> {
     let mut live: Vec<String> = dirs.iter().filter_map(|dir| dir.parent())
         .flat_map(|home| queue_owners(&home.join("queues"), now)).collect();
     live.extend(paseo::live_chats()?);
+    live.extend(remote::live_chats());
     Ok(live)
 }
 
@@ -2431,8 +2449,9 @@ fn record_dir(_agent: &str) -> Result<PathBuf, String> {
 fn record_dirs(agent: &str) -> Result<Vec<PathBuf>, String> {
     let mut dirs = vec![record_dir(agent)?];
     if paseo::supports(agent) {
-        dirs.push(paseo::records::dir());
+        dirs.push(chats::Owner::Paseo.dir());
     }
+    dirs.push(chats::Owner::Daemon.dir());
     Ok(dirs)
 }
 
@@ -2447,7 +2466,9 @@ pub(crate) fn relocate_chats(previous: &str, project: &str, id: &str, registry: 
         return Err("Finish active chats before switching checkouts.".into());
     }
     link_session_dir(&sessions_dir()?, previous, project, id, registry)?;
-    link_session_dir(&paseo::records::dir(), previous, project, id, registry)?;
+    for owner in [chats::Owner::Daemon, chats::Owner::Paseo] {
+        link_session_dir(&owner.dir(), previous, project, id, registry)?;
+    }
     if moving {
         chat_ids::relocate(previous, project)?;
     }
@@ -2506,7 +2527,10 @@ fn session_file(agent: &str, record_id: &str) -> Result<PathBuf, String> {
     if !valid_record_id(record_id) {
         return Err("Invalid chat record.".into());
     }
-    let dir = if paseo::records::is(record_id) { paseo::records::dir() } else { record_dir(agent)? };
+    let dir = match chats::Owner::of(record_id) {
+        Some(owner) => owner.dir(),
+        None => record_dir(agent)?,
+    };
     Ok(dir.join(format!("{record_id}.json")))
 }
 
@@ -2560,6 +2584,23 @@ fn write_session_title(path: &Path, title: Option<&str>) -> Result<(), String> {
     )
 }
 
+/// The text of a reply that has no chat.
+fn completed((attempt, reply): (Attempt, String)) -> Result<String, String> {
+    let status = status_for(attempt.code, attempt.cancelled);
+    if status != TurnStatus::Done {
+        return Err(match status {
+            TurnStatus::Usage => "acpx rejected the command line. This is a ce-ade bug.".into(),
+            TurnStatus::Timeout => "The agent did not finish before the timeout.".into(),
+            TurnStatus::NoSession => "acpx could not find or create the session.".into(),
+            TurnStatus::PermissionDenied => "The agent was not allowed to continue.".into(),
+            TurnStatus::Cancelled => "The agent was stopped.".into(),
+            _ => attempt.error.or_else(|| last_error_line(&attempt.stderr)).unwrap_or_else(|| "The agent stopped with an error.".into()),
+        });
+    }
+    let reply = reply.trim().to_string();
+    if reply.is_empty() { Err("The agent returned an empty reply.".into()) } else { Ok(reply) }
+}
+
 /// Stateless background requests must stay out of the chat and its tool context.
 pub(crate) fn restricted_completion(
     project: &str,
@@ -2569,6 +2610,14 @@ pub(crate) fn restricted_completion(
     timeout: &str,
 ) -> Result<String, String> {
     validate_token(agent, "agent")?;
+    if host::supports(agent) {
+        let request = PromptRequest {
+            turn_id: format!("text-{}", uuid::Uuid::new_v4()), project: project.into(), agent: agent.into(), session: "ce-ade-text".into(), prompt, model,
+            permission_mode: "policy".into(), policy_json: r#"{"defaultAction":"deny"}"#.into(), timeout_secs: timeout.parse().unwrap_or(60),
+            ..Default::default()
+        };
+        return completed(remote::complete(None, &request, "none")?);
+    }
     let mut args = base_args(project, false);
     args.extend(["--format", "quiet", "--deny-all", "--timeout", timeout].map(String::from));
     if let Some(model) = model.filter(|value| !value.trim().is_empty()) {
@@ -3571,7 +3620,7 @@ pub fn set_mode(
     simple: bool,
 ) -> Result<Value, String> {
     validate_token(mode, "mode")?;
-    if paseo::open_chat(project, agent, session).is_some() {
+    if remote::open_chat(project, agent, session).or_else(|| paseo::open_chat(project, agent, session)).is_some() {
         // ce-ade's access mode decides, and every prompt carries it.
         return Ok(Value::Null);
     }
@@ -3597,7 +3646,7 @@ pub fn status(
 ) -> Result<AgentProcessStatus, String> {
     validate_token(agent, "agent")?;
     validate_token(session, "session name")?;
-    if paseo::open_chat(project, agent, session).is_some() {
+    if remote::open_chat(project, agent, session).or_else(|| paseo::open_chat(project, agent, session)).is_some() {
         let busy = running_lock().values().any(|run| run.project == project && run.agent == agent && run.session == session);
         return Ok(paseo_status(busy));
     }
@@ -4459,7 +4508,7 @@ pub struct SessionModelCatalog {
     pub models: Vec<AdvertisedModel>,
 }
 
-/// Agents whose own CLI lists the account's models, without opening a chat.
+/// Agents whose own CLI lists the account's models, without opening a chat. So does ce-ade's agent service.
 const CLI_MODEL_AGENTS: [&str; 1] = ["pi"];
 
 fn cli_models_cache_path(agent: &str) -> PathBuf {
@@ -4478,7 +4527,7 @@ fn read_cli_models_cache(path: &Path) -> Option<Vec<AdvertisedModel>> {
             }
             let name = model.name.trim();
             Some(AdvertisedModel {
-                fast: false,
+                fast: model.fast,
                 name: if name.is_empty() {
                     id.clone()
                 } else {
@@ -4554,7 +4603,7 @@ fn listed_models(entry: &fs::DirEntry, path: &Path) -> Option<Vec<AdvertisedMode
 /// Models each saved chat's agent advertised. Newest sessions come first.
 /// A chat whose record has no `available_models` is omitted.
 pub fn advertised_session_models(agents: &[String]) -> Vec<SessionModelCatalog> {
-    let cached: Vec<(&str, Vec<AdvertisedModel>)> = CLI_MODEL_AGENTS.into_iter()
+    let cached: Vec<(&str, Vec<AdvertisedModel>)> = CLI_MODEL_AGENTS.iter().chain(host::AGENTS).copied()
         .filter(|name| agents.iter().any(|agent| agent.eq_ignore_ascii_case(name)))
         .filter_map(|name| Some((name, read_cli_models_cache(&cli_models_cache_path(name))?)))
         .collect();
@@ -4659,6 +4708,11 @@ pub fn probe_agent_models(agent: &str) -> Result<SessionModelCatalog, String> {
             cwd: String::new(),
             models,
         });
+    }
+    if host::supports(agent) {
+        let models = remote::models(agent)?.into_iter()
+            .map(|model| AdvertisedModel { id: model.id, name: model.name, fast: model.fast }).collect();
+        return Ok(SessionModelCatalog { agent: agent.into(), session: MODEL_PROBE_SESSION.into(), cwd: String::new(), models });
     }
     if CLI_MODEL_AGENTS.contains(&agent) {
         let models = crate::agent_cli::pi_models()?
@@ -5730,7 +5784,7 @@ fn run_interactive_turn(
                             let _ = sink.write_all(if allow { b"y\r" } else { b"n\r" });
                             let _ = sink.flush();
                         };
-                        match access::decide(Some(app), request, tool_call.as_ref(), &preview) {
+                        match access::decide(&crate::agent_permissions::Memory::of(Some(app)), request, tool_call.as_ref(), &preview) {
                             access::Access::Allow => answer(true),
                             access::Access::Deny(notice) => {
                                 if let Some(update) = notice {
@@ -6394,7 +6448,13 @@ pub(crate) mod protection;
 mod access;
 pub(crate) mod backend;
 mod chat_ids;
+pub(crate) mod chats;
 mod checkout;
+mod drivers;
+pub(crate) mod host;
+pub(crate) use drivers::grok::{HOOK_FLAG as GROK_HOOK_FLAG, hook as grok_hook};
+pub(crate) mod remote;
+mod policy;
 pub(crate) mod paseo;
 
 fn prepare_prompt(app: &AppHandle, request: &mut PromptRequest) -> Result<Vec<String>, String> {
@@ -6629,6 +6689,10 @@ pub fn ask(
     if request.prompt.trim().is_empty() {
         return Err("Nothing to send to the agent.".into());
     }
+    if host::supports(agent) {
+        let _registered = paseo::Registered::new(&request);
+        return completed(remote::complete(Some(app), &request, "read")?);
+    }
     let (mut attempt, mut reply) = run_turn(app, &request, None, true)?;
     if attempt.code == Some(4) && !attempt.cancelled {
         let session = ensure_session(app, project, &request.agent, &request.session)?;
@@ -6636,27 +6700,7 @@ pub fn ask(
         attempt = retry;
         reply = retry_reply;
     }
-    let status = status_for(attempt.code, attempt.cancelled);
-    if status != TurnStatus::Done {
-        return Err(match status {
-            TurnStatus::Usage => "acpx rejected the command line. This is a ce-ade bug.".into(),
-            TurnStatus::Timeout => "The agent did not finish before the timeout.".into(),
-            TurnStatus::NoSession => "acpx could not find or create the session.".into(),
-            TurnStatus::PermissionDenied => "The agent was not allowed to continue.".into(),
-            TurnStatus::Cancelled => "The agent was stopped.".into(),
-            TurnStatus::Done => "The agent returned an empty reply.".into(),
-            TurnStatus::Error => attempt
-                .error
-                .clone()
-                .or_else(|| last_error_line(&attempt.stderr))
-                .unwrap_or_else(|| "The agent stopped with an error.".into()),
-        });
-    }
-    let reply = reply.trim().to_string();
-    if reply.is_empty() {
-        return Err("The agent returned an empty reply.".into());
-    }
-    Ok(reply)
+    completed((attempt, reply))
 }
 
 #[cfg(windows)]

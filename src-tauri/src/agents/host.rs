@@ -1,0 +1,266 @@
+//! ce-ade's rules, chats and providers, as the daemon uses them. Nothing here has a window.
+use super::*;
+use crate::agent_permissions::Memory;
+use crate::daemon::driver::{Decision, Driver, Host, Record, Spec};
+
+/// The providers that passed every check in `tests/providers.rs`. The rest stay on their old runtime.
+pub(super) const AGENTS: &[&str] = &["claude", "antigravity", "grok-build"];
+
+pub(crate) fn supports(agent: &str) -> bool {
+    AGENTS.contains(&agent)
+}
+
+/// What a tool call is checked against. The window sends it with every turn.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Rules {
+    pub request: PromptRequest,
+    /// Validated by the window. `PromptRequest` never reads it from outside.
+    pub worktree: Option<String>,
+    pub memory: Memory,
+}
+
+impl Rules {
+    pub fn read(value: &Value) -> Result<Self, String> {
+        let mut rules = Self::deserialize(value).map_err(|error| format!("The turn's rules are not valid: {error}"))?;
+        rules.request.worktree = rules.worktree.clone();
+        Ok(rules)
+    }
+}
+
+/// One answer for every provider. The strictest of protection, policy and access mode wins.
+fn decide(rules: &Rules, call: &Value, preview: &str) -> access::Access {
+    use access::Access;
+    use policy::Verdict;
+    // Asking the user something is safe in every mode.
+    if paseo::is_question_tool(call) {
+        return Access::Allow;
+    }
+    let request = &rules.request;
+    let verdict = policy::verdict(request, call);
+    if verdict == Verdict::Deny {
+        return Access::Deny(None);
+    }
+    // `access` cannot see which files an MCP tool touches. The worker's own server can.
+    if verdict == Verdict::Allow && is_worker_tool(call) {
+        return Access::Allow;
+    }
+    let rule = match access::decide(&rules.memory, request, Some(call), preview) {
+        Access::Ask(rule) => rule,
+        decided => return decided,
+    };
+    // `access` leaves these open. Protection has already refused what no policy may allow.
+    let allowed = match verdict {
+        Verdict::Allow => request.permission_mode == "full-access" || in_scope(request, call),
+        Verdict::None => request.permission_mode == "full-access",
+        _ => false,
+    };
+    if allowed { Access::Allow } else { Access::Ask(rule) }
+}
+
+/// A policy approves work inside the project by itself. Anything further still needs the user.
+fn in_scope(request: &PromptRequest, call: &Value) -> bool {
+    match call["kind"].as_str() {
+        Some("execute") => true,
+        Some(kind) => single_file_path(call).is_some_and(|path| in_project(request, &Path::new(request.cwd()).join(path), matches!(kind, "edit" | "write"))),
+        None => false,
+    }
+}
+
+/// A Swarm worker's own tools. Their server checks every path against the worker's assignment.
+fn is_worker_tool(call: &Value) -> bool {
+    let name = call["rawInput"]["name"].as_str().unwrap_or_default();
+    call["kind"] == "other" && matches!(name.strip_prefix("mcp__ce-ade-swarm__").or_else(|| name.strip_prefix("ce-ade-swarm.")),
+        Some("read_project" | "edit_owned_file"))
+}
+
+struct Saved(chats::Turn);
+
+impl Record for Saved {
+    fn observe(&mut self, update: &Value) {
+        self.0.observe(update);
+    }
+
+    fn finish(self: Box<Self>, handle: Option<Value>) -> Result<(), String> {
+        self.0.finish(handle.map(|handle| chats::Link { agent_id: None, handle: Some(handle) }))
+    }
+}
+
+pub(crate) struct AppHost {
+    chats: PathBuf,
+    scratch: PathBuf,
+    grok: PathBuf,
+}
+
+impl AppHost {
+    /// Chats are saved beside the daemon's own folder, which is where the window reads them.
+    pub(crate) fn new(home: &Path) -> Self {
+        Self { chats: home.with_file_name("chats"), scratch: home.join("run"), grok: home.join("grok") }
+    }
+}
+
+impl Host for AppHost {
+    fn prepare(&self, spec: &mut Spec) {
+        // The daemon runs from a copy. Tools started from the window's own file would block its next update.
+        if let Ok(own) = std::env::current_exe() {
+            for server in spec.servers.iter_mut().filter(|server| server["args"][0].as_str().is_some_and(|flag| flag.starts_with("--ce-ade-"))) {
+                server["command"] = json!(crate::files::display_path(&own));
+            }
+        }
+        // The window can close while a question waits. The daemon stays, so the tool talks to it.
+        for server in spec.servers.iter_mut().filter(|server| server["name"] == crate::agent_questions::SERVER_NAME) {
+            server["env"] = json!([
+                {"name": crate::agent_questions_mcp::DAEMON_ADDRESS, "value": spec.tools.address},
+                {"name": crate::agent_questions_mcp::DAEMON_TOKEN, "value": spec.tools.token},
+            ]);
+        }
+    }
+
+    fn open(&self, spec: &Spec, handle: Option<&Value>) -> Result<Box<dyn Driver>, String> {
+        Ok(match spec.provider.as_str() {
+            "codex" => Box::new(drivers::codex::open(spec, handle)?),
+            "claude" => Box::new(drivers::claude::open(spec, handle, &self.scratch)?),
+            "antigravity" | "grok-build" => Box::new(drivers::acp::open(spec, handle, &self.grok)?),
+            #[cfg(debug_assertions)]
+            "fake" => Box::new(crate::daemon::fake::Fake::open(spec)?),
+            other => return Err(format!("{other} does not run in ce-ade's agent service yet.")),
+        })
+    }
+
+    fn record(&self, spec: &Spec) -> Result<(Box<dyn Record>, Option<Value>), String> {
+        if !valid_record_id(&spec.chat) || chats::Owner::of(&spec.chat) != Some(chats::Owner::Daemon) {
+            return Err("Invalid chat record.".into());
+        }
+        let turn = chats::Turn::begin(self.chats.join(format!("{}.json", spec.chat)), &spec.text, &spec.turn)?;
+        let handle = turn.link().handle.clone();
+        Ok((Box::new(Saved(turn)), handle))
+    }
+
+    fn decide(&self, spec: &Spec, call: &Value, preview: &str) -> Decision {
+        // Rules that cannot be read allow nothing.
+        let Ok(rules) = Rules::read(&spec.rules) else { return Decision::Deny(None) };
+        match decide(&rules, call, preview) {
+            access::Access::Allow => Decision::Allow,
+            access::Access::Deny(notice) => Decision::Deny(notice),
+            access::Access::Ask(rule) => Decision::Ask(json!(rule)),
+        }
+    }
+
+    fn remember(&self, spec: &mut Spec, rule: &Value, choice: &str) -> Result<(), String> {
+        let mut rules = Rules::read(&spec.rules)?;
+        let rule = crate::app_settings::PermissionRule::deserialize(rule).map_err(|error| error.to_string())?;
+        if choice == "alwaysAny" {
+            // The window has saved it in the settings, which belong to it.
+            rules.memory.allow.push(rule);
+            spec.rules["memory"] = json!(rules.memory);
+            return Ok(());
+        }
+        crate::agent_permissions::remember(None, &rules.request.project, &rule, choice)
+    }
+
+    fn reserve(&self, spec: &Spec, waiting: &dyn Fn(), stopped: &dyn Fn() -> bool) -> Result<Box<dyn std::any::Any>, String> {
+        Ok(Box::new(checkout::acquire(&Rules::read(&spec.rules)?.request, waiting, stopped)?))
+    }
+
+    fn models(&self, provider: &str) -> Result<Value, String> {
+        let folder = self.scratch.join("models");
+        fs::create_dir_all(&folder).map_err(|error| format!("Could not list the models: {error}"))?;
+        // An empty folder and no tools. Nothing is asked, so no account usage either.
+        self.open(&Spec {
+            provider: provider.into(), cwd: folder.display().to_string(), access: "none".into(), unattended: true, temporary: true, ..Default::default()
+        }, None)?.models()
+    }
+
+    fn recover(&self) {
+        chats::recover(&self.chats);
+        // Left over from a crash. These can hold keys for MCP servers.
+        let _ = fs::remove_dir_all(&self.scratch);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rules(mode: &str, policy: &str, always_ask: &[&str]) -> Rules {
+        let request: PromptRequest = serde_json::from_value(json!({"turnId": "t", "project": env!("CARGO_MANIFEST_DIR"), "agent": "codex", "session": "s",
+            "prompt": "", "permissionMode": mode, "policyJson": policy, "alwaysAsk": always_ask})).unwrap();
+        Rules { request, worktree: None, memory: Memory::default() }
+    }
+    fn file(kind: &str, path: &str) -> Value {
+        json!({"kind": kind, "title": "Tool", "rawInput": {"path": path}})
+    }
+    fn answer(rules: &Rules, call: &Value) -> &'static str {
+        match decide(rules, call, "") {
+            access::Access::Allow => "allow",
+            access::Access::Deny(_) => "deny",
+            access::Access::Ask(_) => "ask",
+        }
+    }
+
+    #[test]
+    fn a_policy_decides_only_inside_the_protection() {
+        let open = rules("policy", r#"{"autoApprove":["read","edit"],"defaultAction":"escalate"}"#, &[]);
+        assert_eq!(answer(&open, &file("read", "src/lib.rs")), "allow");
+        assert_eq!(answer(&open, &file("edit", "src/lib.rs")), "allow");
+        for path in [".env", "id_rsa"] {
+            assert_eq!(answer(&open, &file("read", path)), "deny", "{path}");
+        }
+        // Outside the project, a rule for "read" is not enough.
+        assert_eq!(answer(&open, &file("read", "../package.json")), "ask");
+        assert_eq!(answer(&rules("policy", r#"{"autoDeny":["read"],"defaultAction":"approve"}"#, &[]), &file("read", "src/lib.rs")), "deny");
+        assert_eq!(answer(&rules("policy", r#"{"defaultAction":"approve"}"#, &[]), &json!({"kind": "execute", "title": "x", "rawInput": {"command": "cargo test"}})), "deny");
+    }
+
+    #[test]
+    fn a_worker_gets_only_the_tools_on_its_list() {
+        let tool = |name: &str| json!({"kind": "other", "title": name, "rawInput": {"name": name}});
+        let reader = rules("policy", r#"{"autoApprove":["read_project"],"defaultAction":"deny"}"#, &[]);
+        assert_eq!(answer(&reader, &tool("mcp__ce-ade-swarm__read_project")), "allow");
+        assert_eq!(answer(&reader, &tool("ce-ade-swarm.read_project")), "allow");
+        for name in ["mcp__ce-ade-swarm__edit_owned_file", "mcp__other__read_project", "read_project", "mcp__ce-ade-tasks__run_task"] {
+            assert_eq!(answer(&reader, &tool(name)), "deny", "{name}");
+        }
+        assert_eq!(answer(&rules("edit-project-ask", "", &[]), &tool("ce-ade-swarm.edit_owned_file")), "deny");
+        assert_eq!(answer(&reader, &json!({"kind": "execute", "title": "read_project", "rawInput": {"command": "read_project"}})), "deny");
+    }
+
+    #[test]
+    fn full_access_still_asks_about_what_the_user_listed() {
+        let full = rules("full-access", "", &["deploy"]);
+        let run = |command: &str| json!({"kind": "execute", "title": command, "rawInput": {"command": command}});
+        assert_eq!(answer(&full, &run("cargo test")), "allow");
+        assert_eq!(answer(&full, &run("cd x && npm run deploy")), "ask");
+        assert_eq!(answer(&rules("edit-project-ask", "", &["edit"]), &file("edit", "src/lib.rs")), "ask");
+        assert_eq!(answer(&rules("read-project-strict", "", &["read"]), &file("read", "src/lib.rs")), "deny");
+    }
+
+    #[test]
+    fn rules_survive_the_trip_and_unreadable_ones_allow_nothing() {
+        let host = AppHost::new(Path::new("."));
+        let mut sent = rules("edit-project-ask", "", &[]);
+        sent.worktree = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("src").display().to_string());
+        let read = Rules::read(&json!(sent)).unwrap();
+        assert_eq!(read.request.cwd(), sent.worktree.as_deref().unwrap());
+        let call = file("read", "lib.rs");
+        let mut spec = Spec { rules: json!(sent), ..Default::default() };
+        assert_eq!(host.decide(&spec, &call, ""), Decision::Allow);
+        spec.rules = json!({"request": "broken"});
+        assert_eq!(host.decide(&spec, &call, ""), Decision::Deny(None));
+    }
+
+    #[test]
+    fn the_window_reads_the_folder_that_the_daemon_writes() {
+        assert_eq!(AppHost::new(&remote::home()).chats, chats::Owner::Daemon.dir());
+    }
+
+    #[test]
+    fn a_choice_for_every_project_counts_for_the_rest_of_the_turn() {
+        let host = AppHost::new(Path::new("."));
+        let call = json!({"kind": "execute", "title": "deploy", "rawInput": {"command": "deploy"}});
+        let mut spec = Spec { rules: json!(rules("full-access", "", &["deploy"])), ..Default::default() };
+        let Decision::Ask(rule) = host.decide(&spec, &call, "") else { panic!("not asked") };
+        host.remember(&mut spec, &rule, "alwaysAny").unwrap();
+        assert_eq!(host.decide(&spec, &call, ""), Decision::Allow);
+    }
+}

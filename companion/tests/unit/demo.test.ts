@@ -25,6 +25,10 @@ test("demo decisions and stops change only the local catalog", () => {
   const original = initialCatalog(demo());
   const approval = original.chats.find(c => c.actions[0]?.kind === "approval")!;
   const running = original.chats.find(c => c.stopTurn)!;
+  expect(running.queue?.map(item => item.text)).toEqual([
+    "Check the retry path after reconnect.",
+    "Summarize any remaining event gaps.",
+  ]);
   const decided = simulate(original, {
     kind: "decide", id: approval.id, action: approval.actions[0].id, choice: "once",
   }, "decision", 1);
@@ -33,8 +37,31 @@ test("demo decisions and stops change only the local catalog", () => {
   }, "stop", 2);
   expect(stopped.chats.find(c => c.id === approval.id)?.actions).toEqual([]);
   expect(stopped.chats.find(c => c.id === running.id)?.stopTurn).toBeUndefined();
+  expect(stopped.chats.find(c => c.id === running.id)?.queue).toBeUndefined();
   expect(approval.actions).toHaveLength(1);
   expect(running.status).toBe("running");
+});
+
+test("demo queue cancel and send now change only that queued item", () => {
+  const original = initialCatalog(demo());
+  const running = original.chats.find(c => c.id === "2")!;
+  const cancel = { kind: "queue", id: "2", segment: "2", item: "queued-1", action: "cancel" } as const;
+  const send = { kind: "queue", id: "2", segment: "2", item: "queued-2", action: "send" } as const;
+  expect(permitted({ ...original.access, send: false }, cancel)).toBe(false);
+  expect(simulate(original, { ...cancel, segment: "old" }, "stale", 1)).toBe(original);
+  expect(simulate(original, { ...cancel, item: "missing" }, "gone", 2)).toBe(original);
+  const cancelled = simulate(original, cancel, "cancel", 3);
+  expect(cancelled.chats.find(c => c.id === "2")?.queue?.map(item => item.id)).toEqual(["queued-2"]);
+  expect(cancelled.chats.find(c => c.id === "2")?.status).toBe("running");
+  const sent = simulate(cancelled, send, "send", 4);
+  const chat = sent.chats.find(c => c.id === "2")!;
+  expect(chat.queue).toBeUndefined();
+  expect(chat.stopTurn).toBeUndefined();
+  expect(chat.messages?.slice(-2)).toEqual([
+    { role: "You", text: "Summarize any remaining event gaps." },
+    { role: chat.agent, text: "Demo reply · Your message stayed on this page." },
+  ]);
+  expect(original.chats.find(c => c.id === "2")?.queue).toHaveLength(2);
 });
 
 test("new chat receipts open a conversation that accepts follow-ups", () => {

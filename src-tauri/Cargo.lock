@@ -473,7 +473,7 @@ dependencies = [
 
 [[package]]
 name = "ce-ade"
-version = "1.0.104"
+version = "1.0.105"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -486,6 +486,7 @@ dependencies = [
  "ignore",
  "jiff 0.2.46",
  "keyring",
+ "libc",
  "notify",
  "notify-debouncer-full",
  "nucleo-matcher",

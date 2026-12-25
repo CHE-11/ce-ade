@@ -28,6 +28,12 @@
   isBackground: true
   readyPattern: "Finished .*dev.* profile"
 
+"Run Daemon":
+  command: "node scripts/run-daemon.mjs"
+  detail: "Starts the debug profile's agent daemon without opening the window. It still stops after 60 seconds with nothing to do."
+  isBackground: true
+  readyPattern: "Daemon ready"
+
 "Hosted Companion":
   command: "pnpm --dir companion dev"
   isBackground: true

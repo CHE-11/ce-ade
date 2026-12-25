@@ -3,11 +3,13 @@ import { useMobileViewport } from "../hooks/useMobileViewport";
 import { Archive, ArrowLeft, ChevronRight, Plus, Check, Monitor, Square, Trash2 } from "lucide-react";
 import { Combobox } from "./Combobox";
 import { ChatOptions, availableChoice } from "./ChatOptions";
+import { visibleQueue } from "./QueueDrawer";
 import { CatalogList, DesktopField, useListing } from "./CatalogList";
 import { blank, keyOf, projectList, type Desktop, type Entry } from "../lib/list-filters";
 import type { MobileProps } from "./Hosted";
 import { BottomNavigation, tabs } from "./BottomNavigation";
 import { SettingsView } from "./SettingsView";
+import { useConfirm } from "./ConfirmDialog";
 import { ChatComposer, Timeline } from "./ConversationView";
 import { needsAttention, type Catalog, type Chat, type Inference, type Request } from "../lib/catalog";
 import type { Feed } from "../lib/hosted";
@@ -167,6 +169,7 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
     try { localStorage.setItem(pinKey, JSON.stringify(next)); } catch { /* Session only. */ }
   }
   const { shell, installed, active } = useMobileViewport();
+  const confirm = useConfirm();
   const [historyError, warn] = useState("");
   const [drafts, write] = useState<Record<string, string>>({});
   const [selections, setSelections] = useState<Record<string, {
@@ -337,9 +340,14 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
     if (!feed.online || !d.catalog || !d.data.access.archive || chat.status === "running" ||
         chat.actions.length || commandState(key, d, chat).blocked) return;
     return () => {
-      if (window.confirm("Archive “" + chat.title + "”?\n\nThis closes the chat on " + d.device +
-          ". You can reopen it from desktop history."))
-        void submit(key, d, { kind: "archive", id: chat.id, segment: chat.segment ?? chat.id });
+      void confirm({
+        title: "Archive “" + chat.title + "”?",
+        description: "This closes the chat on " + d.device + ". You can reopen it from desktop history.",
+        confirmLabel: "Archive chat",
+        danger: true,
+      }).then((ok) => {
+        if (ok) void submit(key, d, { kind: "archive", id: chat.id, segment: chat.segment ?? chat.id });
+      });
     };
   }
   function conversation(n: number) {
@@ -434,8 +442,16 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
               aria-label="Stop running chat"
               disabled={!!blocked || !!offline || (p?.request.kind === "stop" && p.request.turn === chat.stopTurn && status === "submitted")}
               onClick={() => {
-                if (chat.stopTurn && window.confirm("Stop the current response in " + chat.title + "?"))
-                  void submit(key, d, {kind:"stop", id:chat.id, turn:chat.stopTurn});
+                if (!chat.stopTurn) return;
+                void confirm({
+                  title: "Stop the current response?",
+                  description: "This stops " + chat.title + " on the desktop.",
+                  confirmLabel: "Stop response",
+                  danger: true,
+                }).then((ok) => {
+                  if (ok && chat.stopTurn)
+                    void submit(key, d, {kind:"stop", id:chat.id, turn:chat.stopTurn});
+                });
               }}
             >
               <Square size={15} fill="currentColor" /> Stop
@@ -515,10 +531,16 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
               Sending switches to {d.data.providers?.find(p=>p.id===providerId)?.label ?? providerId} and shares recent chat text.
               <button onClick={()=>resetSelection(key)} disabled={!!blocked}>Cancel</button>
             </small>}
-            {!created && d.data.access.send && (
+            {!created && (d.data.access.send || visibleQueue(chat?.queue).length > 0) && (
               <ChatOptions catalog={d.data} agent={providerId} agents={(owner ?? selectedProject)?.agents ?? []}
                 value={inference ?? (switching ? undefined : chat?.inference)} existing={!!entry}
                 disabled={!!blocked || offline || chat?.status === "running"}
+                queue={chat?.queue}
+                queueBusy={!!blocked || offline}
+                queueAct={d.data.access.send && chat ? (item, action) => {
+                  void submit(key, d, { kind: "queue", id: chat.id, segment: chat.segment, item, action });
+                } : undefined}
+                settings={d.data.access.send}
                 choose={fresh ? id => {
                   if (!dest) return;
                   const nextKey = keyOf(d, ["new", serial, dest.project, id].join("/"));

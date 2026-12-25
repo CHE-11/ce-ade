@@ -56,6 +56,7 @@ import {
 } from "./agent-settings-shared";
 import { AgentCombobox } from "./AgentCombobox";
 import { AgentRuntimes } from "./AgentRuntimes";
+import { AgentService } from "./AgentService";
 import { ModelSortSelect } from "./ModelSortSelect";
 import { ModelGroupToggle } from "./ModelGroupToggle";
 import { ModelCombobox, ModelPrice } from "./ModelCombobox";
@@ -622,6 +623,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
         >
           {/* Runtime and defaults */}
           <section id="agent-providers-overview" className="flex flex-col gap-2.5">
+            <AgentService keepRunning={value.keepRunning !== false} disabled={busy} onKeepRunning={(keepRunning) => onChange({ keepRunning })} />
             <AgentRuntimes />
 
             <div id="agent-providers-default-row" className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">

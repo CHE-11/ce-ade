@@ -131,6 +131,7 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   codexIdleSecs: 30,
   cacheChatPages: false,
   suggestWorktreeNames: false,
+  keepRunning: true,
   worktreeNameModel: "",
   approvalAskModel: "",
   approvalAskThinking: "",

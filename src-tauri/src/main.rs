@@ -3,8 +3,13 @@
 
 fn main() {
     if ce_ade_lib::code_mode_headless() { return; }
+    if ce_ade_lib::daemon_headless() { return; }
     if std::env::args().any(|arg| arg == ce_ade_lib::SWARM_READER_FLAG) {
         ce_ade_lib::serve_swarm_reader();
+        return;
+    }
+    if std::env::args().any(|arg| arg == ce_ade_lib::TASKS_MCP_FLAG) {
+        ce_ade_lib::serve_tasks_mcp();
         return;
     }
     if std::env::args().any(|arg| arg == ce_ade_lib::BROWSER_MCP_FLAG) {

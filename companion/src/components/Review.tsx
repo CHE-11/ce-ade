@@ -1,5 +1,7 @@
-﻿import { choices, type FileChange, type RequestCard } from "../lib/api";
+﻿"use client";
+import { choices, type FileChange, type RequestCard } from "../lib/api";
 import { useState } from "react";
+import { useConfirm } from "./ConfirmDialog";
 const expired = (until: number) => until <= Date.now();
 export function Review({
   item,
@@ -8,6 +10,7 @@ export function Review({
   item: RequestCard;
   submit: (body: object) => void;
 }) {
+  const confirm = useConfirm();
   const [error, setError] = useState("");
   if (item.restricted)
     return <article>Restricted request. Review on the desktop.</article>;
@@ -75,14 +78,18 @@ export function Review({
             className={d === "once" ? "primary" : "secondary"}
             key={d}
             onClick={() => {
-              if (
-                ["once", "deny"].includes(d) ||
-                confirm(
-                  choices[d] +
-                    " for this operation? This changes future permissions.",
-                )
-              )
+              if (["once", "deny"].includes(d)) {
                 send({ decision: d });
+                return;
+              }
+              void confirm({
+                title: choices[d] + " for this operation?",
+                description: "This changes future permissions.",
+                confirmLabel: choices[d],
+                danger: d === "never",
+              }).then((ok) => {
+                if (ok) send({ decision: d });
+              });
             }}
           >
             {choices[d]}

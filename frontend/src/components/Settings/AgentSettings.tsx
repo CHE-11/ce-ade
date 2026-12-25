@@ -178,6 +178,7 @@ export function agentSettingsFromDraft(draft: AgentSettingsDraft, builtins: read
   const defaultAgent = allowed.has(draft.defaultAgent) ? draft.defaultAgent : [...allowed][0] ?? (known.has(draft.defaultAgent) ? draft.defaultAgent : builtins[0] ?? "codex");
   return { settings: { defaultAgent, permissionMode: normalizePermissionMode(draft.permissionMode), policyJson, alwaysAsk: normalizeAlwaysAsk(draft.alwaysAsk), timeoutSecs, codexIdleSecs: draft.codexIdleSecs ?? 30, cacheChatPages: draft.cacheChatPages === true,
     suggestWorktreeNames: draft.suggestWorktreeNames === true,
+    keepRunning: draft.keepRunning !== false,
     worktreeNameModel: draft.worktreeNameModel?.trim() ?? "",
     approvalAskModel: draft.approvalAskModel?.trim() ?? "",
     approvalAskThinking: isThinkingLevel(draft.approvalAskThinking ?? "") ? draft.approvalAskThinking : "",

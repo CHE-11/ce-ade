@@ -22,6 +22,10 @@ const META: ServerMeta<'_> = ServerMeta {
     instructions: "Ask the user one or more clarifying questions when requirements, scope, or design decisions are genuinely ambiguous. Inspect the codebase first so your questions are grounded in facts. Do not call this for trivial yes/no confirmations or things you can look up in the repository. Calling ask_question pauses until the user submits their answers (or skips) in the chat UI.",
 };
 
+/// Set for chats that the daemon runs. The window may be closed when the agent asks.
+pub(crate) const DAEMON_ADDRESS: &str = "CE_ADE_DAEMON_TOOLS";
+pub(crate) const DAEMON_TOKEN: &str = "CE_ADE_DAEMON_TOKEN";
+
 const ASK_HTTP_TIMEOUT: Duration = Duration::from_secs(3660);
 const HEALTH_HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -89,6 +93,9 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
     if name != "ask_question" {
         return Err(format!("Unknown tool: {name}"));
     }
+    if let Ok(address) = std::env::var(DAEMON_ADDRESS) {
+        return ask_daemon(&address, args);
+    }
     let endpoint = live_endpoint()?;
     let project = std::env::var("CE_ADE_PROJECT").unwrap_or_default();
     let key = std::env::var("CE_ADE_QUESTION_SESSION")
@@ -101,6 +108,30 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         return Err("Invalid arguments for ask_question.".into());
     }
     post(&endpoint, "/questions/ask", &payload, ASK_HTTP_TIMEOUT)
+}
+
+fn ask_daemon(address: &str, args: &Value) -> Result<Value, String> {
+    use std::io::{BufRead, BufReader};
+    // Reject a malformed question before the user sees it.
+    let (_, questions) = crate::agent_questions::normalize_questions(args)?;
+    let gone = |error: std::io::Error| format!("ce-ade's agents are not reachable: {error}");
+    let mut stream = crate::daemon::transport::Stream::connect(address).map_err(gone)?;
+    let token = std::env::var(DAEMON_TOKEN).unwrap_or_default();
+    writeln!(stream, "{}", json!({"id": 1, "op": "question", "token": token, "body": args})).map_err(gone)?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).map_err(gone)?;
+    let reply: Value = serde_json::from_str(&line).map_err(|_| "ce-ade's agents closed before the user answered.")?;
+    if let Some(error) = reply["error"].as_str() {
+        return Err(error.to_owned());
+    }
+    let answers = reply["result"]["answers"].as_array().cloned().unwrap_or_default();
+    if !answers.iter().any(Value::is_string) {
+        return Ok(json!({"status": "skipped", "message": "The user skipped answering these questions. Proceed using your best judgment and reasonable defaults."}));
+    }
+    let questions = serde_json::to_value(questions).map_err(|error| error.to_string())?;
+    let rows: Vec<Value> = questions.as_array().into_iter().flatten().zip(answers)
+        .map(|(question, answer)| json!({"question": question["question"], "answer": answer})).collect();
+    Ok(json!({"status": "answered", "answers": rows}))
 }
 
 pub(crate) fn code_request(name: &str, args: &Value) -> Result<Value, String> {

@@ -1,6 +1,6 @@
 [package]
 name = "ce-ade"
-version = "1.0.104"
+version = "1.0.105"
 description = "Agentic development environment"
 authors = ["you"]
 edition = "2024"
@@ -56,7 +56,10 @@ trash = "5"
 winreg = "0.55"
 webview2-com = "0.39"
 windows-core = "0.62"
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # Keep source locations for app backtraces and Cargo's default incremental builds.
 [profile.dev]
@@ -68,7 +71,8 @@ debug = false
 # Cargo's release defaults already optimize and compile crates in parallel.
 # Fat LTO plus a single codegen unit was the long link step, and this app's time is spent in git.
 [profile.release]
-panic = "abort"
+# Not "abort". One agent's defect would end the daemon and every other chat with it.
+panic = "unwind"
 strip = true
 
 [features]

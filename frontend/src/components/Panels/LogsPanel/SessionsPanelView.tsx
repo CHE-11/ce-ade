@@ -1,8 +1,8 @@
 import { Loader2, RefreshCw, Sparkles, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentSession } from "../../../../../types/agents";
-import { agentSessions, isPaseoChat, liveAgentSessions } from "../../../lib/agent-client";
-import { BUILTIN_AGENTS, builtinAgentLabel, selectableAgents } from "../../../lib/agent-models";
+import { agentSessions, liveAgentSessions } from "../../../lib/agent-client";
+import { BUILTIN_AGENTS, builtinAgentLabel, chatRuntimeOf, RUNTIME_LABELS, selectableAgents } from "../../../lib/agent-models";
 import { cn } from "../../../lib/cn";
 import { reconcile } from "../../../lib/runtime/background-jobs";
 import { useAgents } from "../../../lib/stores/agents";
@@ -184,7 +184,7 @@ export function SessionsPanelView({ root, project }: { root: string; project: st
                     const when = session.lastUsedAt ? relativeTime(session.lastUsedAt) : "";
                     const selected = active.agent === name && active.name === session.name;
                     const detail = [session.name, session.recordId, session.cwd, session.lastUsedAt ? absoluteTime(session.lastUsedAt) : ""].filter(Boolean).join(" · ");
-                    const meta = [isPaseoChat(session.recordId) ? "Paseo" : "ACPX", title && session.name, session.recordId].filter(Boolean).join(" · ");
+                    const meta = [RUNTIME_LABELS[chatRuntimeOf(session.recordId, name, "acpx")], title && session.name, session.recordId].filter(Boolean).join(" · ");
                     const closeKey = `${name}:${session.name}`;
                     const canClose = Boolean(session.name.trim());
                     const isRunning = live?.has(session.recordId) ?? false;

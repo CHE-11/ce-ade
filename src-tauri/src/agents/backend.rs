@@ -33,7 +33,7 @@ impl AgentBackend for Acpx {
     }
 
     fn owns(&self, record_id: Option<&str>) -> bool {
-        record_id.is_none_or(|id| !paseo::records::is(id))
+        record_id.is_none_or(|id| chats::Owner::of(id).is_none())
     }
 
     fn start(&self, app: &AppHandle, chat: &Chat, simple: bool) -> Result<AgentSession, String> {
@@ -58,12 +58,29 @@ impl AgentBackend for Acpx {
 
 /// The runtime that owns a chat now. A saved chat stays on the one it started with.
 pub(crate) fn of(chat: &Chat) -> &'static dyn AgentBackend {
+    if remote::open_chat(chat.project, chat.agent, chat.session).is_some() {
+        return &remote::Remote;
+    }
     if paseo::open_chat(chat.project, chat.agent, chat.session).is_some() { &paseo::Paseo } else { &Acpx }
 }
 
 /// The runtime for a chat about to be used. An empty chat follows the runtime chosen in Settings.
 pub(crate) fn pick(app: &AppHandle, chat: &Chat) -> Result<&'static dyn AgentBackend, String> {
+    if remote::open_chat(chat.project, chat.agent, chat.session).is_some() {
+        return Ok(&remote::Remote);
+    }
     let open = paseo::open_chat(chat.project, chat.agent, chat.session);
+    if host::supports(chat.agent) {
+        let saved = match &open {
+            Some(open) => Some(open.record_id.clone()),
+            None => sessions(chat.project, chat.agent)?.into_iter().find(|saved| saved.name == chat.session).map(|saved| saved.record_id),
+        };
+        // A chat with messages stays where they are.
+        if saved.map_or(Ok(true), |id| discard_if_empty(chat, &id))? {
+            return Ok(&remote::Remote);
+        }
+        return Ok(if open.is_some() { &paseo::Paseo } else { &Acpx });
+    }
     let wanted = paseo::supports(chat.agent) && paseo::selected(app);
     if open.is_some() == wanted {
         return Ok(if wanted { &paseo::Paseo } else { &Acpx });
@@ -92,6 +109,15 @@ fn discard_if_empty(chat: &Chat, record_id: &str) -> Result<bool, String> {
 
 /// Starts a fresh chat under a name. An earlier one with that name is closed.
 pub(crate) fn new(app: &AppHandle, chat: &Chat, simple: bool) -> Result<AgentSession, String> {
+    remote::close_chat(chat.project, chat.agent, chat.session)?;
+    if host::supports(chat.agent) {
+        if !paseo::close_chat(chat.project, chat.agent, chat.session)?
+            && sessions(chat.project, chat.agent)?.iter().any(|saved| saved.name == chat.session)
+        {
+            close_session(chat.project, chat.agent, chat.session)?;
+        }
+        return remote::create_chat(chat.project, chat.agent, chat.session);
+    }
     if paseo::supports(chat.agent) && paseo::selected(app) {
         if sessions(chat.project, chat.agent)?.iter().any(|saved| saved.name == chat.session) {
             close_session(chat.project, chat.agent, chat.session)?;
@@ -177,24 +203,36 @@ pub(crate) fn enter(app: &AppHandle, request: &PromptRequest) -> Result<Active, 
     Ok(Active { _lease: lease, tag })
 }
 
+/// The last step of Cheap and Swarm: the visible reply, from the runtime that has the chat.
+pub(super) fn finish(app: &AppHandle, request: PromptRequest) -> Result<TurnResult, String> {
+    if remote::open_chat(&request.project, &request.agent, &request.session).is_some() {
+        return remote::Remote.send(app, request, false);
+    }
+    prompt(app, request)
+}
+
 /// For Cheap and Swarm, which register their own stop handling once they start.
 pub(crate) fn guarded(
     app: &AppHandle,
     mut request: PromptRequest,
     run: impl FnOnce(PromptRequest) -> Result<TurnResult, String>,
 ) -> Result<TurnResult, String> {
-    // Both modes drive acpx sessions themselves.
-    if let Some(open) = paseo::open_chat(&request.project, &request.agent, &request.session) {
-        let chat = Chat { project: &request.project, agent: &request.agent, session: &request.session };
+    let chat = Chat { project: &request.project, agent: &request.agent, session: &request.session };
+    let mut runtime = AgentRuntime::Acpx;
+    if host::supports(chat.agent) && pick(app, &chat)?.runtime() == AgentRuntime::Daemon {
+        runtime = AgentRuntime::Daemon;
+        request.record_id = Some(remote::Remote.start(app, &chat, false)?.record_id);
+    } else if let Some(open) = paseo::open_chat(chat.project, chat.agent, chat.session) {
+        // Without the agent service, both modes drive acpx sessions themselves.
         if !discard_if_empty(&chat, &open.record_id)? {
-            return Err("Cheap and Swarm run on ACPX, and this chat runs on Paseo. Start them in a new chat.".into());
+            return Err("Cheap and Swarm cannot continue this chat. Start them in a new one.".into());
         }
         request.record_id = None;
     }
     let mut _active = None;
     let waited = prompt_stop::Guard::register(&request)?.run(|| {
         let active = enter(app, &request)?;
-        active.report_tag_error(&request.turn_id, AgentRuntime::Acpx);
+        active.report_tag_error(&request.turn_id, runtime);
         _active = Some(active);
         Ok(TurnResult {
             turn_id: request.turn_id.clone(), status: TurnStatus::Done, code: None, stop_reason: None,

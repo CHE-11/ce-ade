@@ -200,8 +200,10 @@ test("routes encrypted requests to the selected desktop and preserves drafts", a
     .getByRole("button", { name: /Mobile redesign/ })
     .first()
     .tap();
-  page.once("dialog", (d) => d.accept());
   await page.getByRole("button", { name: "Allow once" }).tap();
+  await page.getByRole("dialog", { name: "Allow this action once on the desktop?" })
+    .getByRole("button", { name: "Allow once" })
+    .tap();
   await expect
     .poll(() =>
       sent.some(

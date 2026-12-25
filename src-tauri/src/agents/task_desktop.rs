@@ -20,7 +20,9 @@ impl Client {
         let config: Value = serde_json::from_slice(&fs::read(&args[1]).unwrap()).unwrap();
         let server = config["mcpServers"].as_array().unwrap().iter()
             .find(|s| s["name"] == "tasks").expect("missing Tasks MCP");
-        let mut child = Command::new(server["command"].as_str().unwrap())
+        // The server is ce-ade itself, and this is the test program.
+        let program = std::env::current_exe().unwrap().parent().unwrap().with_file_name(if cfg!(windows) { "ce-ade.exe" } else { "ce-ade" });
+        let mut child = Command::new(program)
             .args(server["args"].as_array().unwrap().iter().map(|arg| arg.as_str().unwrap()))
             .envs(server["env"].as_array().unwrap().iter().map(|p| {
                 (p["name"].as_str().unwrap(), p["value"].as_str().unwrap())

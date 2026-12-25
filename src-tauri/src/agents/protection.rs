@@ -46,6 +46,20 @@ pub(super) fn prepare(req: &mut PromptRequest) -> Result<(), String> {
     Ok(())
 }
 
+/// The same names as `sensitive`, for a provider that enforces them in its own sandbox.
+pub(super) const SECRET_GLOBS: &[&str] = &[
+    "**/.env", "**/.env.*", "**/*.env", "**/.ssh/**", "**/.aws/**", "**/.azure/**", "**/.gnupg/**", "**/.docker/**", "**/.kube/**",
+    "**/.npmrc", "**/.netrc", "**/.git-credentials", "**/credentials", "**/credentials.json", "**/auth.json",
+    "**/id_rsa", "**/id_ed25519", "**/id_ecdsa", "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx",
+];
+
+#[test]
+fn a_sandbox_hides_what_the_rules_call_sensitive() {
+    for glob in SECRET_GLOBS {
+        assert!(sensitive(Path::new(&glob.replace("**/", "").replace("/**", "/x").replace('*', "x"))), "{glob}");
+    }
+}
+
 pub(crate) fn sensitive(path: &Path) -> bool {
     path.iter().any(|part| {
         let name = part.to_string_lossy().to_ascii_lowercase();

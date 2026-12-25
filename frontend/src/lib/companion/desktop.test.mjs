@@ -117,6 +117,7 @@ async function setup() {
     },
     "../agent-activity": { chatStatus: () => null, activityKey: () => "" },
     "../agent-work-modes": { planBuildAction: () => ({ disabled: false }) },
+    "../agent-mentions": { displayMentions: (text) => text },
     "../agent-summary": { chatLabel: (r) => r.name },
     "../agent-models": await load("../agent-models.ts"),
     "../use-online": { isOnline: () => true },
@@ -361,6 +362,57 @@ test("each pending action uses its exact owner and revision", async () => {
   assert.equal(calls[1][1][0].question, "Choose");
   assert.equal(calls[2][6].turnId, "plan");
   assert.equal(calls[2][7], true);
+});
+test("catalog publishes queued messages from the live session", async () => {
+  const { state, run, catalog } = await setup();
+  const chat = catalog.chats.find((c) => c.project === catalog.projects[0].id);
+  assert.equal(chat.queue, undefined);
+  state.projectSessions = () => ({
+    "": {
+      recordId: "recone",
+      running: { turnId: "turn", cancelling: false },
+      queue: [
+        { turnId: "q1", text: "Follow up on the failing test", media: [] },
+        { turnId: "q2", text: "", media: [{ name: "notes.md" }] },
+      ],
+    },
+  });
+  const next = await run();
+  const updated = next.chats.find((c) => c.id === chat.id);
+  assert.deepEqual(updated.queue, [
+    { id: "q1", text: "Follow up on the failing test" },
+    { id: "q2", text: "notes.md" },
+  ]);
+  state.projectSessions = () => ({
+    "": { recordId: "other", queue: [{ turnId: "q3", text: "Stale queue", media: [] }] },
+  });
+  assert.equal((await run()).chats.find((c) => c.id === chat.id).queue, undefined);
+});
+test("queue cancel and send now require send access and the live queued turn", async () => {
+  const { state, run, catalog, calls } = await setup();
+  const chat = catalog.chats.find((c) => c.project === catalog.projects[1].id);
+  const live = {
+    recordId: "rectwo",
+    running: { turnId: "turn", cancelling: false },
+    queue: [{ turnId: "q1", text: "Follow up", media: [] }, { turnId: "q2", text: "Then summarize", media: [] }],
+  };
+  state.projectSessions = (path) => path === "two" ? { "": live } : undefined;
+  state.removeQueued = (...args) => calls.push(["cancel", ...args]);
+  state.sendQueuedNow = (...args) => calls.push(["send", ...args]);
+  const cancel = { kind: "queue", id: chat.id, segment: chat.segment, item: "q1", action: "cancel" };
+  const send = { kind: "queue", id: chat.id, segment: chat.segment, item: "q2", action: "send" };
+  assert.equal(await run(cancel, { ...access, send: false }), false);
+  assert.equal(await run({ ...cancel, segment: "old" }), false);
+  assert.equal(await run({ ...cancel, item: "missing" }), false);
+  live.recordId = "other";
+  assert.equal(await run(cancel), false);
+  live.recordId = "rectwo";
+  assert.equal(await run(cancel), true);
+  assert.equal(await run(send), true);
+  assert.deepEqual(calls, [
+    ["cancel", "q1", { agent: "Agent", session: "chat" }, "two"],
+    ["send", "q2", { agent: "Agent", session: "chat" }, "two"],
+  ]);
 });
 test("old AI grants cannot expose or operate on non-project chats", async () => {
   const { calls, run, catalog } = await setup();

@@ -87,6 +87,22 @@ pub fn match_key(command: Option<&str>, kind: &str, title: &str, tool_name: &str
     )
 }
 
+/// What the user chose for every project. The daemon has no app, so the window sends it along.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Memory {
+    /// The repository that is open in the window.
+    pub selected: String,
+    pub allow: Vec<PermissionRule>,
+}
+
+impl Memory {
+    pub fn of(app: Option<&AppHandle>) -> Self {
+        let (selected, allow) = app.map(app_settings::permission_memory).unwrap_or_default();
+        Self { selected, allow }
+    }
+}
+
 /// Decides a permission request before the chat is asked.
 pub fn auto_decision(
     app: Option<&AppHandle>,
@@ -94,17 +110,17 @@ pub fn auto_decision(
     tool_call: Option<&Value>,
     prompt: &str,
 ) -> AutoDecision {
-    let (selected, global) = match app {
-        Some(app) => app_settings::permission_memory(app),
-        None => (String::new(), Vec::new()),
-    };
+    decide_from(&Memory::of(app), project, tool_call, prompt)
+}
+
+pub fn decide_from(memory: &Memory, project: &str, tool_call: Option<&Value>, prompt: &str) -> AutoDecision {
     if is_builtin_question_tool(tool_call, prompt) {
         return AutoDecision::Allow;
     }
     let command = extract_command(tool_call, prompt);
     if let Some(command) = command.as_deref() {
         let cwd = command_cwd(tool_call, project);
-        if is_readonly_git_for_repo(command, project, &selected, &cwd) {
+        if is_readonly_git_for_repo(command, project, &memory.selected, &cwd) {
             return AutoDecision::Allow;
         }
     }
@@ -119,7 +135,7 @@ pub fn auto_decision(
     if project_rules.allow.iter().any(|item| item.key == rule.key) {
         return AutoDecision::Allow;
     }
-    if global.iter().any(|item| item.key == rule.key) {
+    if memory.allow.iter().any(|item| item.key == rule.key) {
         return AutoDecision::Allow;
     }
     AutoDecision::Ask

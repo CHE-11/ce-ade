@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { it, expect } from "vitest";
 import { CatalogList, DesktopField, useListing } from "../../src/components/CatalogList";
+import { Timeline } from "../../src/components/ConversationView";
 import { blank, projectList, type Desktop } from "../../src/lib/list-filters";
 import { demo } from "../../src/lib/demo";
 import { initialCatalog } from "../../src/app/demo/DemoShell";
@@ -35,6 +36,16 @@ function Preview({ attention = false, query = "" }) {
     />
   );
 }
+it("keeps queued messages out of the conversation timeline", () => {
+  const chat = data.chats.find((item) => item.stopTurn)!;
+  const html = renderToStaticMarkup(
+    <Timeline chat={chat} decide={false} send={false} submit={() => {}} load={() => {}} />,
+  );
+  expect(html).toContain("Working…");
+  expect(html).not.toContain("Queued messages");
+  expect(html).not.toContain("Check the retry path after reconnect.");
+  expect(html).not.toContain('id="queued-messages"');
+});
 it("renders collapsed projects with custom controls and reveals search matches", () => {
   const html = renderToStaticMarkup(<Preview />);
   expect(html).not.toContain("<select");

@@ -645,6 +645,9 @@ pub struct AgentSettings {
     /// What runs new Codex and Claude chats. A saved chat stays on the one it started with.
     #[serde(default, deserialize_with = "read_runtime")]
     pub chat_runtime: AgentRuntime,
+    /// Leaves running turns to the daemon when ce-ade closes. Off stops them with the window.
+    #[serde(default = "default_true")]
+    pub keep_running: bool,
     #[serde(default = "default_true", deserialize_with = "graph_preference")]
     pub code_graph: bool,
     /// Commands and tools the user allowed for every project.
@@ -658,11 +661,14 @@ pub enum AgentRuntime {
     Acpx,
     #[default]
     Paseo,
+    /// ce-ade's own agent service. Never a setting: a provider moves to it once it passes its checks.
+    Daemon,
 }
 
 // A value from a newer version must not make the whole settings file unreadable.
 fn read_runtime<'de, D: serde::Deserializer<'de>>(input: D) -> Result<AgentRuntime, D::Error> {
-    Ok(serde_json::from_value(serde_json::Value::deserialize(input)?).unwrap_or_default())
+    let runtime = serde_json::from_value(serde_json::Value::deserialize(input)?).unwrap_or_default();
+    Ok(if runtime == AgentRuntime::Daemon { AgentRuntime::default() } else { runtime })
 }
 
 /// One remembered agent permission. `key` is the match used on later requests.
@@ -701,6 +707,7 @@ impl Default for AgentSettings {
             computer_use: true,
             code_mode: Default::default(),
             chat_runtime: AgentRuntime::Paseo,
+            keep_running: true,
             code_graph: true,
             permission_allow: Vec::new(),
         }
@@ -1397,6 +1404,18 @@ pub async fn set_agent_runtime(app: AppHandle, runtime: AgentRuntime) -> Result<
         }
         Ok(())
     })).await.map_err(|e| e.to_string())?
+}
+
+pub fn keep_agents_running(app: &AppHandle) -> bool {
+    app_settings(app).map_or(true, |settings| settings.agents.keep_running)
+}
+
+#[test]
+fn agents_keep_running_unless_turned_off() {
+    assert!(serde_json::from_str::<AgentSettings>("{}").unwrap().keep_running);
+    assert!(!serde_json::from_str::<AgentSettings>(r#"{"keepRunning":false}"#).unwrap().keep_running);
+    // The daemon is not a choice, so a file that names it falls back.
+    assert_eq!(serde_json::from_str::<AgentSettings>(r#"{"chatRuntime":"daemon"}"#).unwrap().chat_runtime, AgentRuntime::Paseo);
 }
 
 #[test]

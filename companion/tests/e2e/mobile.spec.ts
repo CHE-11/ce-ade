@@ -22,8 +22,8 @@ test("connects explicitly and forgets credentials on disconnect",async({page})=>
   await page.getByRole("button",{name:"dark",exact:true}).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme","dark");
   await expect(page.getByText("Hosted sync · phone")).toBeVisible();
-  page.once("dialog",dialog=>dialog.accept());
   await page.getByRole("button",{name:"Disconnect"}).click();
+  await page.getByRole("dialog",{name:"Disconnect this device?"}).getByRole("button",{name:"Disconnect"}).click();
   await expect(page.getByLabel("Device token")).toHaveValue("");
   await expect(page.locator("body")).not.toHaveCSS("position","fixed");
   await expect(page.locator("html")).not.toHaveCSS("overflow","hidden");

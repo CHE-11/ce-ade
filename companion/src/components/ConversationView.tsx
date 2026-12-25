@@ -114,8 +114,8 @@ export function Timeline({
           <Markdown components={{ pre: Code }}>{m.text}</Markdown>
         </article>
       ))}
-      {chat.error && <p role="alert">{chat.error}</p>}
-      {chat.status === "running" && <p role="status">Working…</p>}
+      {chat.error && <p id="conversation-error" role="alert">{chat.error}</p>}
+      {chat.status === "running" && <p id="conversation-working" role="status">Working…</p>}
       {chat.actions.map((action) => (
         <AttentionActions
           key={action.id}
