@@ -3,7 +3,7 @@ import type { fileChangeView, Mark } from "./diff-kernel";
 import type { DiffRow } from "./line-diff";
 import { profiling, sample } from "./performance/profiler";
 
-export type DiffResults = { gutter: Mark[]; card: ReturnType<typeof fileChangeView>; stash: DiffRow[] };
+export type DiffResults = { review: DiffRow[]; stats: { additions:number; deletions:number }; gutter: Mark[]; card: ReturnType<typeof fileChangeView>; stash: DiffRow[] };
 export type DiffRequest = { kind: keyof DiffResults; left: string; right: string };
 
 type Job = { request: DiffRequest; accept: (value: unknown) => void; fail: () => void };
@@ -46,6 +46,7 @@ function start(slot: Slot, job: Job) {
   const worker = slot.worker;
   worker.onmessage = event => {
     if (slot.job !== job) return;
+    window.clearTimeout(slot.timer);
     if (profiling) sample("diff." + job.request.kind, at);
     worker.onmessage = worker.onerror = worker.onmessageerror = null;
     slot.job = undefined;
@@ -57,6 +58,13 @@ function start(slot: Slot, job: Job) {
     release(slot);
     try { job.fail(); } finally { pump(); }
   };
+  if (job.request.kind === "review" || job.request.kind === "stats") {
+    slot.timer = window.setTimeout(() => {
+      if (slot.job !== job) return;
+      release(slot);
+      try { job.fail(); } finally { pump(); }
+    }, 8000);
+  }
   worker.postMessage(job.request);
 }
 
@@ -66,7 +74,12 @@ export function requestDiff<K extends keyof DiffResults>(
   kind: K, left: string, right: string, accept: (result: DiffResults[K]) => void, fail: () => void,
 ) {
   const job: Job = { request: { kind, left, right }, accept: value => accept(value as DiffResults[K]), fail };
-  waiting.add(job);
+  if (kind === "review") {
+    const background = [...waiting].filter(item => item.request.kind === "stats");
+    for (const item of background) waiting.delete(item);
+    waiting.add(job);
+    for (const item of background) waiting.add(item);
+  } else waiting.add(job);
   pump();
   return () => {
     if (waiting.delete(job)) return;

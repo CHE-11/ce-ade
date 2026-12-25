@@ -546,6 +546,9 @@ impl AgentBackend for Paseo {
 
     fn send(&self, app: &AppHandle, mut request: PromptRequest, _profile: bool) -> Result<TurnResult, String> {
         let saved = open_chat(&request.project, &request.agent, &request.session).ok_or("This chat was closed. Reopen it to continue.")?;
+        if request.record_id.as_deref().is_some_and(|id| !id.is_empty() && id != saved.record_id) {
+            return Err("This chat changed. Reopen it and try again.".into());
+        }
         let rules = prepare_prompt(app, &mut request)?;
         let request = &request;
         let _registered = Registered::new(request);
@@ -553,7 +556,7 @@ impl AgentBackend for Paseo {
         let (text, images) = split_prompt(request)?;
         let servers = mcp_servers(app, request)?;
         prompt_stop::check()?;
-        let mut record = Turn::begin(session_file(&request.agent, &saved.record_id)?, &text)?;
+        let mut record = Turn::begin(session_file(&request.agent, &saved.record_id)?, &text, &request.turn_id)?;
         let link = record.link().clone();
         let given = |value: &Option<String>| value.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
         let sent = host(app).and_then(|host| {

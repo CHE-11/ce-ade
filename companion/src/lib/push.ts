@@ -1,4 +1,5 @@
-import type { Subscription } from "./web-push";
+import { base64url, type Subscription } from "./web-push";
+import type { NotificationResult } from "./relay";
 
 type Link = { key: string; save: (subscription: Subscription | null) => Promise<void> };
 const links = new Map<string, Link>();
@@ -8,6 +9,25 @@ const refresh = () => window.dispatchEvent(new Event("push-settings"));
 
 export function pushSettings(owner: string) {
   return { enabled: localStorage.getItem(preference(owner)) === "on", connected: links.has(owner) };
+}
+
+export async function showChatNotification(owner: string, event: string, id: string): Promise<NotificationResult> {
+  if (!pushSettings(owner).enabled || Notification.permission !== "granted") return "blocked";
+  if (document.visibilityState !== "visible") return "unsupported";
+  const reg = await navigator.serviceWorker.getRegistration(scope(owner));
+  if (!reg?.active || new URL(reg.scope).pathname !== scope(owner)) return "failed";
+  const worker = reg.active;
+  const { port1, port2 } = new MessageChannel();
+  return new Promise(resolve => {
+    const timer = setTimeout(() => finish(false), 1500);
+    function finish(ok: boolean) {
+      clearTimeout(timer);
+      port1.close();
+      resolve(ok ? "accepted" : "failed");
+    }
+    port1.onmessage = reply => finish(reply.data === true);
+    worker.postMessage({ kind: "chat-alert", event, id }, [port2]);
+  });
 }
 
 export function unlinkPush(owner: string) {
@@ -61,11 +81,20 @@ export async function setPush(owner: string, enabled: boolean, restoring = false
       };
     });
   }
-  const sub = await reg.pushManager.getSubscription() ??
-    await reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:link.key});
+  let sub = await reg.pushManager.getSubscription();
+  const previousKey = sub?.options?.applicationServerKey;
+  if (sub && previousKey && base64url(new Uint8Array(previousKey)) !== link.key) {
+    await sub.unsubscribe();
+    sub = null;
+  }
+  sub ??= await reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:link.key});
   if (restoring && !pushSettings(owner).enabled) return;
   if (links.get(owner) !== link) throw Error("Reconnect and try again.");
-  await link.save(sub.toJSON() as Subscription);
+  const auth = sub.getKey("auth"), p256dh = sub.getKey("p256dh");
+  if (!auth || !p256dh) throw Error("Missing push subscription keys.");
+  await link.save({ endpoint: sub.endpoint, keys: {
+    auth: base64url(new Uint8Array(auth)), p256dh: base64url(new Uint8Array(p256dh)),
+  } });
   localStorage.setItem(preference(owner), "on");
   refresh();
 }

@@ -522,7 +522,15 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     const indexTimers = new Map<string, number>();
     const indexing = new Set<string>();
     const indexDirty = new Set<string>();
-    const changes = gitChanges(() => workspaceRef.current.checkForChanges());
+    const changes = gitChanges(() => {
+      // Ordinary saves can change a patch without changing HEAD or the index.
+      const editor = useEditor.getState();
+      if (editor.groups.some(group => {
+        const tab = group.active && editor.tabs[group.active];
+        return tab && tab.kind === "changes" && tab.mode === "git";
+      })) setGitToken(String(Date.now()));
+      return workspaceRef.current.checkForChanges();
+    });
     let tasksTimer = 0;
 
     const resetPending = () => {

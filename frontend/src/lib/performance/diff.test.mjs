@@ -38,6 +38,8 @@ test("worker returns gutter markers, capped card summaries and highlighted stash
   const left = "a\r\nold word\r\nz", right = "a\r\nnew word\r\nz";
   assert.deepEqual(await send("gutter",left,right), [{line:2,kind:"modified"}]);
   assert.deepEqual(await send("stash",left,right),diffLines(left,right));
+  assert.deepEqual(await send("review",left,right),diffLines(left,right));
+  assert.deepEqual(await send("stats",left,right),{additions:1,deletions:1});
   const preview = await send("card","","line\n".repeat(2000));
   assert.equal(preview.added,2000);
   assert.equal(preview.lines.length,120);

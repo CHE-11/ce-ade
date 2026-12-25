@@ -15,7 +15,7 @@ import { sessionKey, useSessionSlice, useAgents, type AgentPermissionRequest, ty
 import { CodeModeCard } from "./CodeMode/CodeModeCard";
 import { useEditor } from "../../lib/stores/editor";
 import { openNewAgentChat, switchAgentProvider } from "../../lib/reuse-editor-tab";
-import { useLayout } from "../../lib/stores/layout";
+import { useTurns } from "../../lib/turn-changes";
 import { useSettings } from "../../lib/stores/settings";
 import { useOnline } from "../../lib/use-online";
 import { relativeTo, sameProject } from "../../lib/paths";
@@ -822,7 +822,11 @@ const ChatBody = memo(function ChatBody({
             <button
               id={sid("agent-changes-review")}
               type="button"
-              onClick={() => useLayout.getState().showTool("scm")}
+              onClick={() => {
+                const latest = session.items.at(-1)?.turnId;
+                const turn = useTurns.getState().turns.find(t => t.project === project && t.agent === agent && t.session === sessionName && t.revision === latest && t.files.length);
+                useEditor.getState().openChanges(turn ? { mode: "turn", turn: turn.revision } : { mode: "git", repo: repos[0] });
+              }}
               className="rounded px-1.5 py-0.5 text-xs text-sky-300 hover:bg-zinc-800"
             >
               Review

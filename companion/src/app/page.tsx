@@ -6,7 +6,7 @@ import { invitation } from "../lib/invitation";
 import {Hosted} from "../components/Hosted";
 import {CompanionShell} from "../components/CompanionShell";
 import {identity,relayClient,type Computer} from "../lib/relay";
-import {linkPush, unlinkPush, setPush} from "../lib/push";
+import {linkPush, unlinkPush, setPush, showChatNotification} from "../lib/push";
 import {showTestNotification} from "../lib/notifications";
 import type {Feed,MobileClient} from "../lib/hosted";
 
@@ -30,7 +30,7 @@ function session(options:{computer?:Computer;code:string;name:string},update:(fe
   void identity("phone").then(self=>{
     if(closed)return;
     const transport=relay=relayClient({...options,origin:location.origin,self,
-      notify:showTestNotification, onPushKey:linkPush,
+      notify:showTestNotification, notifyChat:showChatNotification, onPushKey:linkPush,
       remember(pc){
         if(closed)return;
         device=pc.name || "Desktop";

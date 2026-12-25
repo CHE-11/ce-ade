@@ -451,6 +451,15 @@ export function repoStatuses(paths: string[], fetchRemote = false) {
   return invoke<RepoStatus[]>("repo_statuses", { paths, fetch: fetchRemote });
 }
 
+export function reviewFiles(path: string) {
+  return invoke<import("../../../types/git").ReviewEntry[]>("review_files", { path });
+}
+
+export function reviewPair(repo: string, file: import("../../../types/git").ReviewEntry) {
+  const { scope, path, previousPath, status } = file;
+  return invoke<import("../../../types/git").ReviewPair>("review_pair", { repo, scope, path, previousPath, status });
+}
+
 export function repoDiff(path: string) {
   return invoke<RepoDiff>("repo_diff", { path });
 }

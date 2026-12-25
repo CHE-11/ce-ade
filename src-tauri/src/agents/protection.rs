@@ -61,10 +61,21 @@ pub(crate) fn sensitive(path: &Path) -> bool {
 // A provider search cannot apply ce-ade's exclusions. Only hand it a directory
 // when the entire tree can be checked. Bound the work for large repositories.
 pub(crate) fn readable_tree(root: &Path, target: &Path) -> bool {
+    check_tree(root, target, None)
+}
+
+pub(super) fn readable_for_chat(req: &PromptRequest, root: &Path, target: &Path) -> bool {
+    // Local ignore rules may be uncommitted and absent from a fresh checkout.
+    let original = req.worktree.as_ref().map(|_| Path::new(&req.project));
+    check_tree(root, target, original)
+}
+
+fn check_tree(root: &Path, target: &Path, original: Option<&Path>) -> bool {
     let Ok(root) = root.canonicalize() else { return false };
     let Ok(real) = target.canonicalize() else { return false };
     if sensitive(target) || !real.starts_with(&root) { return false; }
     let ignored = crate::agent_ignore::matcher(&root);
+    let inherited = original.map(crate::agent_ignore::matcher);
     let mut pending = vec![real];
     let mut remaining = 8192usize;
     while let Some(path) = pending.pop() {
@@ -74,7 +85,9 @@ pub(crate) fn readable_tree(root: &Path, target: &Path) -> bool {
             return false;
         }
         let Ok(relative) = path.strip_prefix(&root) else { return false };
-        if sensitive(&path) || ignored(&relative.to_string_lossy(), meta.is_dir()) {
+        let relative = relative.to_string_lossy();
+        if sensitive(&path) || ignored(&relative, meta.is_dir())
+            || inherited.as_ref().is_some_and(|check| check(&relative, meta.is_dir())) {
             return false;
         }
         if meta.is_file() { continue; }
@@ -135,7 +148,7 @@ pub(super) fn block(req: &PromptRequest, call: Option<&Value>) -> Option<Value> 
     let Some(path) = super::single_file_path(call) else {
         return denied("path", "The tool did not supply a single verifiable path.");
     };
-    let path = Path::new(&req.project).join(path);
+    let path = Path::new(req.cwd()).join(path);
     let Some(real) = destination(&path, write) else {
         return denied("path", "The destination cannot be verified.");
     };
@@ -143,9 +156,15 @@ pub(super) fn block(req: &PromptRequest, call: Option<&Value>) -> Option<Value> 
         return denied("sensitive", "Environment files and credentials require Full Access.");
     }
     if real.is_dir() {
-        let root = std::iter::once(&req.project).chain(req.additional_projects.iter().map(|p| &p.path))
-            .map(Path::new).find(|root| real.starts_with(root.canonicalize().unwrap_or_else(|_| root.to_path_buf())));
-        if write || !readable_tree(root.unwrap_or(&real), &real) {
+        let cwd = Path::new(req.cwd());
+        let readable = if cwd.canonicalize().is_ok_and(|root| real.starts_with(root)) {
+            readable_for_chat(req, cwd, &real)
+        } else {
+            let root = req.additional_projects.iter().map(|p| Path::new(&p.path))
+                .find(|root| root.canonicalize().is_ok_and(|dir| real.starts_with(dir)));
+            readable_tree(root.unwrap_or(&real), &real)
+        };
+        if write || !readable {
             return denied("directory", "This directory cannot be checked safely. Select individual files or a smaller folder.");
         }
     }

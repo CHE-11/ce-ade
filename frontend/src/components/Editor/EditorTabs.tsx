@@ -50,6 +50,7 @@ function TabIcon({ tab, status }: { tab: Tab; status?: ReturnType<typeof chatSta
       return <FileIcon id={id} path={tabTitle(tab)} size={13} />;
     case "file":
       return <FileIcon id={id} path={tab.path} size={13} />;
+    case "changes":
     case "diff":
       return <GitCompare id={id} size={13} strokeWidth={1.75} className="shrink-0 text-amber-300" />;
     case "graph":

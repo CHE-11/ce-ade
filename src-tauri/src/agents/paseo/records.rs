@@ -80,10 +80,10 @@ pub(super) struct Turn {
 
 impl Turn {
     /// Saves the user's message right away, so a crash cannot lose it.
-    pub(super) fn begin(path: PathBuf, prompt: &str) -> Result<Self, String> {
+    pub(super) fn begin(path: PathBuf, prompt: &str, turn_id: &str) -> Result<Self, String> {
         let mut record: Record = serde_json::from_value(read_session_file(&path)?)
             .map_err(|e| format!("Chat record is not valid: {e}"))?;
-        record.messages.push(json!({"User": {"id": uuid::Uuid::new_v4().to_string(), "content": [{"Text": prompt}]}}));
+        record.messages.push(json!({"User": {"id": turn_id, "content": [{"Text": prompt}]}}));
         record.messages.push(json!({"Agent": {"content": [], "tool_results": {}}}));
         let mut turn = Self { path, record, saved: Instant::now() };
         turn.save()?;
@@ -145,6 +145,9 @@ fn tool(agent: &mut Value, update: &Value) {
     if let Some(diff) = blocks.iter().find(|b| b["type"] == "diff")
         && let Some(input) = input.as_object_mut()
     {
+        if !input.contains_key("path") && !input.contains_key("file_path") && diff["path"].is_string() {
+            input.insert("path".into(), diff["path"].clone());
+        }
         input.insert("old_string".into(), diff["oldText"].clone());
         input.insert("new_string".into(), diff["newText"].clone());
     }
@@ -185,7 +188,7 @@ mod tests {
         let dir = temp();
         let chat = create(&dir.0, "/repo", "codex", "main").unwrap();
         let path = dir.0.join(format!("{}.json", chat.record_id));
-        let mut turn = Turn::begin(path.clone(), "Fix the bug").unwrap();
+        let mut turn = Turn::begin(path.clone(), "Fix the bug", "turn-fix").unwrap();
         // The message is on disk before the agent answers.
         assert_eq!(transcript_from_record(&read_session_file(&path).unwrap(), "/repo", 10)["entries"][0]["text"], "Fix the bug");
         for update in [
@@ -211,6 +214,34 @@ mod tests {
         assert_eq!(entries[3]["input"]["new_string"], "2");
         assert_eq!((entries[4]["status"].as_str(), entries[4]["output"].as_str()), (Some("failed"), Some("boom")));
         assert_eq!(super::link(&path), link);
+    }
+
+    #[test]
+    fn worktree_switch_retains_paseo_handle_and_history_on_reopen() {
+        let dir = temp();
+        let chat = create(&dir.0, "/primary", "codex", "main").unwrap();
+        let file = dir.0.join(format!("{}.json", chat.record_id));
+        let link = Link { agent_id: Some("agent".into()), handle: Some(json!({"sessionId":"existing"})) };
+        let mut first = Turn::begin(file.clone(), "First prompt", "turn-first").unwrap();
+        first.observe(&json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"First answer"}}));
+        first.finish(Some(link.clone())).unwrap();
+
+        write_chat_directory(&file, "main", &chat.record_id, "/linked").unwrap();
+        let next = Turn::begin(file.clone(), "Follow-up", "turn-next").unwrap();
+        assert_eq!(next.link(), &link);
+        next.finish(None).unwrap();
+
+        let header = read_session_header(&file).unwrap();
+        assert_eq!(header.record_id, chat.record_id);
+        assert_eq!(header.cwd, "/linked");
+        assert_eq!(super::link(&file), link);
+        let record = read_session_file(&file).unwrap();
+        let history = transcript_from_record(&record, "/primary", 10);
+        assert_eq!(history["entries"][0]["id"], "turn-first");
+        assert_eq!(history["entries"][2]["id"], "turn-next");
+        assert_eq!(history["entries"][0]["text"], "First prompt");
+        assert_eq!(history["entries"][1]["text"], "First answer");
+        assert_eq!(history["entries"][2]["text"], "Follow-up");
     }
 
     #[test]

@@ -2,7 +2,12 @@ import { registerHooks } from "node:module";
 import test from "node:test";
 import assert from "node:assert/strict";
 
-test("stats totals distinguish missing and zero, reset is isolated by project and session", async () => {
+test("stats totals distinguish missing and zero, reset is isolated by project and session", async t => {
+  const original = globalThis.window;
+  if (!original) {
+    globalThis.window = new EventTarget();
+    t.after(() => { delete globalThis.window; });
+  }
   const mocks = {
     "./agent-edits": "export const editedPaths=()=>[], toolLocations=()=>[]",
     "./paths": "export const relativeTo=()=>''",

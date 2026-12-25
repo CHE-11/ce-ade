@@ -28,6 +28,7 @@ import { useRailBodyZone } from "../../lib/rail-drag";
 import { useTabBodyZone, useTabDrag, type TabDropZone } from "../../lib/tab-drag";
 import { useTerminalBodyZone } from "../../lib/terminal-drag";
 import { ViewTab } from "./ViewTab";
+import { ChangesEditorTab } from "./ChangesEditorTab";
 import { readState, writeState } from "../../lib/workspace-state";
 import { Breadcrumbs } from "./Breadcrumbs";
 import { BrowserTab } from "./BrowserTab";
@@ -212,6 +213,8 @@ const EditorGroup = memo(function EditorGroup({
         Open a file from the explorer or press Ctrl+P.
       </div>
     );
+  } else if (tab.kind === "changes") {
+    body = <ChangesEditorTab key={project + tab.id} tab={tab} project={project} workspace={workspace} gitToken={gitToken} />;
   } else if (tab.kind === "diff") {
     const documentPath = diffDocumentPath(tab, project);
     const pdf = isPdfPath(tab.path) && tab.status !== "deleted";

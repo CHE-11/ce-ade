@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
+import { archiveGesture } from "../lib/archive-swipe";
 import {
   ArrowDownWideNarrow,
   Check,
@@ -186,8 +187,13 @@ function age(now: number, updated: number) {
         ? Math.floor(minutes / 60) + "h"
         : Math.floor(minutes / 1440) + "d";
 }
-function ChatRow({ entry, open, now }: { entry: Entry; open: () => void; now: number }) {
+function ChatRow({ entry, open, now, archive }: {
+  entry: Entry; open: () => void; now: number; archive?: () => void;
+}) {
   const { chat: c, desktop: d } = entry;
+  const start = useRef<{ pointerId: number; clientX: number; clientY: number } | null>(null);
+  const dragged = useRef(false);
+  const [ready, setReady] = useState(false);
   const kinds = [...new Set(c.actions.map((a) => a.kind))];
   const context = [
     c.actions[0]?.title,
@@ -199,7 +205,40 @@ function ChatRow({ entry, open, now }: { entry: Entry; open: () => void; now: nu
     .filter(Boolean)
     .join(" · ");
   return (
-    <button className="chatRow result" onClick={open} title={c.title + " · " + context}>
+    <button className="chatRow result" title={c.title + " · " + context}
+      style={archive ? { touchAction: "pan-y pinch-zoom", userSelect: "none" } : undefined}
+      data-on={ready && !!archive}
+      onPointerDown={(event) => {
+        if (!event.isPrimary || event.button !== 0) return;
+        dragged.current = false;
+        if (!archive) return;
+        const { pointerId, clientX, clientY } = event;
+        event.currentTarget.setPointerCapture(pointerId);
+        start.current = { pointerId, clientX, clientY };
+      }}
+      onPointerMove={(event) => {
+        if (start.current?.pointerId !== event.pointerId) return;
+        const gesture = archiveGesture(start.current, event);
+        if (gesture !== "tap") dragged.current = true;
+        setReady(gesture === "archive");
+      }}
+      onLostPointerCapture={(event) => {
+        if (start.current?.pointerId !== event.pointerId) return;
+        start.current = null;
+        setReady(false);
+      }}
+      onPointerUp={(event) => {
+        if (start.current?.pointerId !== event.pointerId) return;
+        const gesture = archiveGesture(start.current, event);
+        start.current = null;
+        setReady(false);
+        if (gesture !== "tap") dragged.current = true;
+        if (gesture === "archive") archive?.();
+      }}
+      onClick={(event) => {
+        if (!event.detail || !dragged.current) open();
+      }}
+    >
       {kinds.map((kind) => (
         <Signal key={kind} kind={kind} />
       ))}
@@ -211,7 +250,8 @@ function ChatRow({ entry, open, now }: { entry: Entry; open: () => void; now: nu
         <small>{context}</small>
       </span>
       {c.worktree && <Signal kind="activeTree" detail={c.worktree} />}
-      {!!c.updated && <time title={new Date(c.updated).toLocaleString()}>{age(now, c.updated)}</time>}
+      {ready && archive ? <><Archive size={16} /> Archive</> :
+        !!c.updated && <time title={new Date(c.updated).toLocaleString()}>{age(now, c.updated)}</time>}
     </button>
   );
 }
@@ -226,6 +266,7 @@ export function CatalogList({
   pin,
   create,
   open,
+  archiveAction,
   empty,
   now,
 }: {
@@ -236,6 +277,7 @@ export function CatalogList({
   pin: (id: string) => void;
   create: (id: string) => void;
   open: (id: string) => void;
+  archiveAction: (entry: Entry) => (() => void) | undefined;
   empty: string;
   now: number;
 }) {
@@ -270,7 +312,9 @@ export function CatalogList({
   ] as const;
   const active = fields.filter(([key]) => f[key]);
   const count = active.length + Number(f.star);
-  const row = (e: Entry) => <ChatRow key={e.key} entry={e} open={() => open(e.key)} now={now} />;
+  const row = (e: Entry) => (
+    <ChatRow key={e.key} entry={e} open={() => open(e.key)} now={now} archive={archiveAction(e)} />
+  );
   const placeholder = attention ? "Search attention items" : "Search projects and chats";
   function query(value: string) {
     set({ ...f, query: value });

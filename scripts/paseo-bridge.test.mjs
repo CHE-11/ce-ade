@@ -87,7 +87,11 @@ test("settings from another Paseo or Claude session do not leak in", () => {
 function fake(idle) {
   const log = [], sent = [], listeners = new Map();
   let next = 0;
-  const open = (config) => ({ id: `agent-${++next}`, persistence: { provider: "codex", sessionId: "s" }, config });
+  const opened = [];
+  const open = (config) => {
+    opened.push(config);
+    return { id: `agent-${++next}`, persistence: { provider: "codex", sessionId: "s" }, config };
+  };
   const daemon = {
     createAgent: async (config) => { log.push(["create", config.providerOptions.sandbox_mode]); return open(config); },
     resumeAgent: async (handle, config) => { log.push(["resume", handle.sessionId, config.providerOptions.sandbox_mode]); return open(config); },
@@ -109,8 +113,22 @@ function fake(idle) {
     const agent = log.findLast((row) => row[0] === "send" && row[2] === id)[1];
     return { result, agent, event: (event) => listeners.get(agent)({ event }) };
   };
-  return { bridge, log, sent, turn, until };
+  return { bridge, log, sent, turn, until, opened };
 }
+
+test("switching worktrees reopens the same Paseo handle once with the new directory", async () => {
+  const { log, turn, opened } = fake();
+  for (const [id, cwd] of [["one", "/repo"], ["two", "/linked"], ["three", "/linked"]]) {
+    const t = await turn(id, { cwd, access: "edit" });
+    t.event({ type: "turn_completed" });
+    await t.result;
+  }
+  assert.deepEqual(opened.map(config => config.cwd), ["/repo", "/linked"]);
+  assert.deepEqual(log.filter(row => row[0] !== "send"), [
+    ["create", "workspace-write"], ["delete", "agent-1"], ["resume", "s", "workspace-write"],
+  ]);
+  assert.deepEqual(log.at(-1), ["send", "agent-2", "three"]);
+});
 
 test("changed access reopens the same conversation, and nothing else does", async () => {
   const { log, turn } = fake();

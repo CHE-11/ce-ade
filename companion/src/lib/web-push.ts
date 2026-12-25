@@ -18,7 +18,7 @@ async function derive(secret: ArrayBuffer, salt: Uint8Array<ArrayBuffer>, info: 
   return crypto.subtle.deriveBits({name:"HKDF",hash:"SHA-256",salt,info}, key, length);
 }
 
-export async function pushRequest(sender: Sender, sub: Subscription, event: string, origin: string) {
+export async function pushRequest(sender: Sender, sub: Subscription, event: string, origin: string, id: string) {
   const {endpoint, keys} = sub;
   const jwt = [ {typ:"JWT",alg:"ES256"}, {
     aud:new URL(endpoint).origin, exp:Math.floor(Date.now()/1000)+3600, sub:origin+"/",
@@ -39,7 +39,7 @@ export async function pushRequest(sender: Sender, sub: Subscription, event: stri
   const cek = await derive(ikm, salt, utf.encode("Content-Encoding: aes128gcm\0"), 128);
   const iv = await derive(ikm, salt, utf.encode("Content-Encoding: nonce\0"), 96);
   const key = await crypto.subtle.importKey("raw", cek, "AES-GCM", false, ["encrypt"]);
-  const payload = utf.encode(JSON.stringify({event})+"\x02");
+  const payload = utf.encode(JSON.stringify({event,id})+"\x02");
   const cipher = await crypto.subtle.encrypt({name:"AES-GCM",iv}, key, payload);
   const body = base64url(new Uint8Array([...salt,0,0,16,0,pub.length,...pub,...new Uint8Array(cipher)]));
   return {endpoint, authorization, body};

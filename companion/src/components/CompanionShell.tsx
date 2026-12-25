@@ -4,7 +4,7 @@ import { Archive, ArrowLeft, ChevronRight, Plus, Check, Monitor, Square, Trash2 
 import { Combobox } from "./Combobox";
 import { ChatOptions, availableChoice } from "./ChatOptions";
 import { CatalogList, DesktopField, useListing } from "./CatalogList";
-import { blank, keyOf, projectList, type Desktop } from "../lib/list-filters";
+import { blank, keyOf, projectList, type Desktop, type Entry } from "../lib/list-filters";
 import type { MobileProps } from "./Hosted";
 import { BottomNavigation, tabs } from "./BottomNavigation";
 import { SettingsView } from "./SettingsView";
@@ -319,6 +319,29 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
       clearInterval(timer);
     };
   }, [client, readDevice, thread, id, modern]);
+  function commandState(key: string, d?: Desktop, chat?: Chat) {
+    const p = pending[key];
+    if (!p) return { blocked: false };
+    const result = d?.data.results[p.id];
+    const status = feed.commands.find((c) => c.id === p.id)?.status;
+    const waiting =
+      !p.error && !result && !["submitted", "rejected", "uncertain"].includes(status ?? "");
+    const blocked =
+      waiting ||
+      (p.creating && status === "submitted" && !result) ||
+      status === "uncertain" ||
+      !!(p.action && chat?.actions.some((a) => a.id === p.action) && status === "submitted");
+    return { status, result, blocked };
+  }
+  function archiveAction({ key, desktop: d, chat }: Entry) {
+    if (!feed.online || !d.catalog || !d.data.access.archive || chat.status === "running" ||
+        chat.actions.length || commandState(key, d, chat).blocked) return;
+    return () => {
+      if (window.confirm("Archive “" + chat.title + "”?\n\nThis closes the chat on " + d.device +
+          ". You can reopen it from desktop history."))
+        void submit(key, d, { kind: "archive", id: chat.id, segment: chat.segment ?? chat.id });
+    };
+  }
   function conversation(n: number) {
     const fresh = views[n] === "new";
     const entry = entries.find((e) => e.key === views[n]);
@@ -327,21 +350,14 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
     const key =
       entry?.key ?? (dest ? keyOf(dest.desktop, ["new", serial, dest.project, activeAgent].join("/")) : "");
     const p = pending[key];
-    const result = d?.data.results[p?.id];
+    const { result, status, blocked } = commandState(key, d, entry?.chat);
     const created =
       p?.creating && result && !result.startsWith("error:")
         ? entries.find((e) => e.desktop === d && e.chat.id === result)
         : undefined;
     const chat = entry?.chat ?? created?.chat;
     const owner = d?.data.projects.find(project => project.id === chat?.project);
-    const status = feed.commands.find((c) => c.id === p?.id)?.status;
-    const waiting =
-      p && !p.error && !result && !["submitted", "rejected", "uncertain"].includes(status ?? "");
-    const blocked =
-      waiting ||
-      !!(p?.creating && status === "submitted" && !result) ||
-      status === "uncertain" ||
-      !!(p?.action && chat?.actions.some((a) => a.id === p.action) && status === "submitted");
+    const archive = entry && archiveAction(entry);
     const draft = drafts[key] ?? "";
     const submitted =
       p?.draft === draft &&
@@ -406,12 +422,8 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
             <button
               aria-label="Archive chat"
               title={chat.actions.length ? "Resolve pending requests before archiving" : "Archive chat"}
-              disabled={!!blocked || offline || !!chat.actions.length}
-              onClick={() => {
-                if (window.confirm("Archive “" + chat.title + "”?\n\nThis closes the chat on " + d.device +
-                    ". You can reopen it from desktop history."))
-                  void submit(key, d, { kind: "archive", id: chat.id, segment: chat.segment ?? chat.id });
-              }}
+              disabled={!archive}
+              onClick={archive}
             >
               <Archive size={18} />
             </button>
@@ -590,6 +602,7 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
               {!items.length && <p>Open ce-ade on a desktop and enable Companion.</p>}
             </>}
             {(n === 0 || n === 1) && <CatalogList
+              archiveAction={archiveAction}
               listing={n === 0 ? projectView : attentionView} model={n === 0 ? projectModel : attentionModel}
               now={now} pins={pins} pin={togglePin} create={create} open={key=>go(n,key)}
               empty={!feed.online ? "Offline · Waiting for a connection" :

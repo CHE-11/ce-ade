@@ -90,6 +90,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
         agent: current.agent,
         name: current.name,
         recordId: current.recordId,
+        worktreeIntent: current.worktreeIntent,
         rewindNotice: current.rewind?.notice,
         running: current.running,
         queue: current.queue,
@@ -457,7 +458,11 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
 
   const send = () => {
     if (disabled || (!text.trim() && media.length === 0)) return;
-    useAgents.getState().send(text, { ...target, fromComposer: true });
+    const store = useAgents.getState();
+    if (!session || store.project !== project) return;
+    const chat = store.states[session.key];
+    if (!chat || (chat.worktreeIntent && (chat.running || chat.queue.some(item => item.worktree) || !text.trim()))) return;
+    store.send(text, { ...target, fromComposer: true });
     clearDraft();
   };
 
@@ -516,6 +521,13 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
       {project && session && !multiProject && <ChatProjects draft={text} readOnly={workMode === "plan" || workMode === "ask"} id={sid("agent-projects")} project={project}
         agent={session.agent} session={session.name} recordId={session.recordId} running={running} />}
       <div id={sid("agent-composer-box")} className={cn("relative rounded-lg border border-zinc-700 focus-within:border-zinc-500", (pathOver || tabOver || pointerOver) && "border-sky-500 bg-sky-500/5")}>
+        {session?.worktreeIntent && !running && (session.worktreeIntent.failed || (!text.trim() && media.length > 0)) && (
+          <p id={sid("agent-worktree-retry")} role="status" className="px-2.5 pt-2 text-xs text-amber-300">
+            {!text.trim() && media.length ? "Enter a prompt to name the worktree."
+              : session.worktreeIntent.path ? "Worktree created. Send again to reconnect or choose a directory."
+              : "Send again to retry or choose a directory in the worktree menu."}
+          </p>
+        )}
         {notice ? (
           <p id={sid("agent-ignore-notice")} className="px-2.5 pt-2 text-[11px] text-amber-200/90">
             {notice}
@@ -714,7 +726,8 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
           running={running}
           providerPicker={providerPicker}
           onSummarize={disabled || running || queue.length ? undefined : onSummarize}
-          sendDisabled={disabled || (!text.trim() && media.length === 0)}
+          sendDisabled={disabled || (!text.trim() && (media.length === 0 || !!session?.worktreeIntent)) ||
+            (!!session?.worktreeIntent && (running || queue.some(turn => turn.worktree)))}
           submitHint={submitHint}
           send={send}
           pickMedia={pickMedia}

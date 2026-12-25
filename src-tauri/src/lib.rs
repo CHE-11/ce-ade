@@ -517,6 +517,16 @@ async fn repo_statuses(paths: Vec<String>, fetch: Option<bool>) -> Result<Vec<Re
 }
 
 #[tauri::command]
+async fn review_files(path: String) -> Result<Vec<git::review::Entry>,String> {
+    spawn_git(move || git::review::list(Path::new(&path))).await?
+}
+
+#[tauri::command]
+async fn review_pair(repo:String, scope:String, path:String, previous_path:Option<String>, status:String) -> Result<git::review::Pair,String> {
+    spawn_git(move || git::review::pair(Path::new(&repo), &scope, &path, previous_path.as_deref(), &status)).await?
+}
+
+#[tauri::command]
 async fn repo_diff(path: String) -> Result<RepoDiff, String> {
     spawn_git(move || read_repo_diff(Path::new(&path))).await?
 }
@@ -2245,6 +2255,7 @@ async fn agent_prompt(
     window: tauri::Webview,
     app: tauri::AppHandle,
     mut request: agents::PromptRequest,
+    changes: tauri::ipc::Channel<agents::turn_changes::Capture>,
     profile: Option<bool>,
 ) -> Result<agents::TurnResult, String> {
     let _write = windows::agent(&window, &request.project, &request.agent, &request.session)?;
@@ -2252,6 +2263,7 @@ async fn agent_prompt(
     let _turn = windows::Turn::new(window.label(), &request.turn_id);
     blocking(move || stop.run(|| {
         let (project, agent, name) = (request.project.clone(), request.agent.clone(), request.session.clone());
+        request.resolve_checkout()?;
         let active = agents::backend::enter(&app, &request)?;
         let chat = agents::backend::Chat { project: &project, agent: &agent, session: &name };
         let backend = agents::backend::pick(&app, &chat)?;
@@ -2260,7 +2272,12 @@ async fn agent_prompt(
             request.record_id = Some(backend.start(&app, &chat, request.work_mode.as_deref() == Some("simple"))?.record_id);
         }
         active.report_tag_error(&request.turn_id, backend.runtime());
-        let result = backend.send(&app, request, profile.unwrap_or(false))?;
+        let capture = agents::turn_changes::Turn::start(&app,&request);
+        let outcome = backend.send(&app, request, profile.unwrap_or(false));
+        if let Some(turn) = capture {
+            let _ = changes.send(turn.finish());
+        }
+        let result = outcome?;
         agents::history::completed(&app, project, agent, name, &result);
         Ok(result)
     })).await
@@ -2749,6 +2766,8 @@ pub fn run() {
             update_agent_cli,
             discover_repos,
             repo_statuses,
+            review_files,
+            review_pair,
             repo_diff,
             file_diff,
             repo_graph,

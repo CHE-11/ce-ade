@@ -171,6 +171,11 @@ test("worktree names use only bounded draft text and reject unsafe or incomplete
   const controller = new AbortController();
   const suggest = draft => api.generateWorktreeNames("test/model", draft, controller.signal);
   assert.equal(await suggest("  "), null);
+  assert.equal(await api.generateWorktreeNames("", "task", controller.signal), null);
+  const missing = await isolatedModule("./ai-chat-gateway.ts", {
+    "./chat-client": { aiChatGatewayKey: async () => "" },
+  });
+  await assert.rejects(missing.generateWorktreeNames("test/model", "task", controller.signal), /AI Chat settings/);
   assert.equal(calls.length, 0);
   assert.deepEqual(await suggest("x".repeat(4100)), { branch: "fix-chat-focus", folder: "worktree-fix-chat-focus" });
   assert.equal(calls[0].prompt, "x".repeat(4000));

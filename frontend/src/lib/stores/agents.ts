@@ -1,3 +1,4 @@
+import { prepareWorktree, type WorktreeIntent } from "../agent-worktree";
 import { agentFast, supportsFast } from "../fast-mode";
 import { useAgentCatalog } from "./agent-catalog";
 import { activeCheap, cheapPrompt } from "../git-client";
@@ -218,7 +219,7 @@ function queueOptions(chat: Pick<SessionState, "agent" | "model" | "thinking" | 
   };
 }
 
-type Queued = QueueOptions & { previousConversation?: string; fromComposer?: boolean; modeCommand?: WorkModeId; swarm?: SwarmOptions; validationFiles?: string[]; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; policyOverride: string | null; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } };
+type Queued = QueueOptions & { worktree?: WorktreeIntent; previousConversation?: string; fromComposer?: boolean; modeCommand?: WorkModeId; swarm?: SwarmOptions; validationFiles?: string[]; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; policyOverride: string | null; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } };
 
 let flushAgentEvents: ((turnId: string) => void) | undefined;
 
@@ -227,6 +228,7 @@ function attachmentOf(media: AgentMedia): AgentAttachment & { mentionToken?: str
 }
 
 export type SessionState = {
+  worktreeIntent?: WorktreeIntent;
   key: string;
   agent: string;
   name: string;
@@ -316,6 +318,7 @@ type AgentStore = {
   send: (text: string, options?: { fromComposer?: boolean; cheap?: CheapLimits; resumeSwarm?: string; repairs?: SwarmOptions['repairs']; validationFiles?: string[]; policyOverride?: string | null; context?: AgentContext[]; media?: AgentAttachment[]; agent?: string; session?: string; workMode?: WorkModeId; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } }) => void;
   usePlan: (key: string, id: string, build: boolean) => void;
   editPlan: (key: string, markdown: string | null) => void;
+  selectAIWorktree: (key: string, intent?: WorktreeIntent) => void;
   setWorkMode: (mode: WorkModeId, target?: { agent: string; session: string }) => void;
   cancel: (target?: { agent: string; session: string }, cooperativeOnly?: boolean) => Promise<void>;
   /** Stops a chat's turn in any project, not only the open one. */
@@ -1029,6 +1032,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       }
     }
     const [next, ...rest] = state.queue;
+    if (state.worktreeIntent?.failed && !next.worktree) return;
     if (profiling) {
       beginTurnTrace(next.turnId);
       markTurn(next.turnId, "dequeued");
@@ -1071,11 +1075,46 @@ const agentStore = () => create<AgentStore>((set, get) => {
       turnId: next.turnId, status: "cancelled", code: null, stopReason: null, recordId: null, message: null, stderr: "", argv: [],
     }, next, startedAt);
     let dispatched = false;
+    const preparation = next.worktree ? new AbortController() : null;
+    let preparingWorktree = !!preparation;
+    let boundRecord: string | undefined;
+    let expectedWorktree: string | undefined;
     localStops.set(next.turnId, () => {
+      if (preparingWorktree) {
+        patchOwnedSession(project, key, chat => ({
+          worktreeIntent: chat.worktreeIntent && { ...chat.worktreeIntent, stage: "Cancelling…" },
+        }));
+        preparation?.abort();
+        return;
+      }
       void cancelAgentTurn(project, agentName, sessionName, next.turnId, false, true).catch(() => undefined);
       stopLocal();
     });
     void (async () => {
+      if (next.worktree && preparation) {
+        await pendingSession.get(activityKey(project, agentName, sessionName));
+        preparation.signal.throwIfAborted();
+        const recordId = next.worktree.recordId ?? sessionsFor(project)?.[key]?.recordId ?? null;
+        const bound = await prepareWorktree({
+          project, agent: agentName, session: sessionName, simple,
+          model: settings.worktreeNameModel ?? "", prompt: next.text,
+          intent: { ...next.worktree, recordId }, signal: preparation.signal,
+          current: id => {
+            const chat = sessionsFor(project)?.[key];
+            return active() && (!chat?.recordId || chat.recordId === id);
+          },
+          progress: intent => patchOwnedSession(project, key, () => ({ worktreeIntent: intent })),
+        });
+        if (!active()) return;
+        boundRecord = bound.recordId;
+        expectedWorktree = bound.path;
+        preparingWorktree = false;
+        patchOwnedSession(project, key, () => ({ recordId: bound.recordId, worktreeIntent: undefined }));
+        if (get().project === project && get().active.agent === agentName) {
+          set({ sessions: get().sessions.map(row => row.recordId === bound.recordId ? { ...row, cwd: bound.path } : row) });
+          void get().refreshSessions();
+        }
+      }
       const modeForTurn = workModeOf(next.workMode);
       const additionalProjects = chatProjects(scopeKey(project, agentName, sessionName));
       const permissions = await currentAgentPermissions();
@@ -1196,6 +1235,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       if (!active()) return;
       const owner = sessionsFor(project)?.[key];
       if (owner?.running?.turnId !== next.turnId || owner.running.cancelling) return;
+      if (boundRecord && owner.recordId !== boundRecord) throw new Error("The chat changed before dispatch.");
       localStops.delete(next.turnId);
       patchOwnedSession(project, key, current => ({
         running: current.running && { ...current.running, stage: "starting" },
@@ -1231,6 +1271,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         agent: agentName,
         session: sessionName,
         recordId: owner.recordId,
+        expectedWorktree,
         prompt,
         rulePaths: paths,
         permissionMode,
@@ -1252,9 +1293,14 @@ const agentStore = () => create<AgentStore>((set, get) => {
       finish(project, agentName, sessionName, key, result, { ...next, workMode: modeForTurn.id, context: kept, media: keptMedia }, startedAt);
     })().catch((caught) => {
       if (sessionsFor(project)?.[key]?.running?.turnId !== next.turnId) return;
+      if (preparingWorktree && next.worktree) {
+        patchOwnedSession(project, key, chat => ({
+          worktreeIntent: { ...(chat.worktreeIntent ?? next.worktree!), stage: undefined, failed: true },
+        }));
+      }
       // Only restore a local preparation failure. Once submitted, a transport
       // error cannot prove the request was never accepted.
-      if (!dispatched && next.fromComposer && get().project === project && !get().states[key]?.queue.length &&
+      if (!dispatched && next.fromComposer && get().project === project && (preparingWorktree || !get().states[key]?.queue.length) &&
           !readState<string>(composerDraftKey(project, agentName, sessionName), "") &&
           !attachmentsFor(key).context.length && !attachmentsFor(key).media.length) {
         patchAttachments(key, { context: next.context, media: next.media.map(file => ({
@@ -1262,6 +1308,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         })) });
         set({ composerDraft: { key, text: next.text, nonce: ++draftNonce, recover: true } });
       }
+      if (preparation?.signal.aborted) return stopLocal();
       finish(project, agentName, sessionName, key, {
         turnId: next.turnId, status: "error", code: null, stopReason: null, recordId: null, message: messageOf(caught), stderr: "", argv: [],
       }, next, startedAt);
@@ -1319,6 +1366,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
 
     const turnSession = sessionsFor(project)?.[key];
     if (turnSession?.running?.turnId !== result.turnId) return;
+    void import("../turn-changes").then(({ corroborate }) => corroborate(result.turnId,project,turnSession.items));
     if (turn.workMode !== "simple" && result.status === "done" && !turn.handoff && !turnSession.running.cancelling) {
       const answer = turnSession.items.flatMap(item => item.kind === "message" && item.turnId === result.turnId ? [item.text] : []).join("\n");
       if (answer) void pluginMemory(project, agent, "capture", turn.text + "\n" + answer);
@@ -1815,7 +1863,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         patchSession(sKey, (state) => {
           if (state.running || state.queue.length || state.rewind) return {};
           if (state.recordId && state.recordId !== recordId) {
-            return { recordId, historyLoaded: false, readingHistory: false, readingOlder: false, older: null, pageBoundary: undefined, items: [] };
+            return { recordId, worktreeIntent: undefined, historyLoaded: false, readingHistory: false, readingOlder: false, older: null, pageBoundary: undefined, items: [] };
           }
           return { recordId, historyLoaded: state.historyLoaded && (state.recordId === recordId || state.items.length > 0) };
         });
@@ -1937,6 +1985,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       if (state?.running) throw new Error("Stop the running chat before deleting it.");
       if (state?.recordId && state.recordId !== recordId) throw new Error("Chat changed. Refresh history and try again.");
       await deleteAgentSession(target);
+      (await import("../turn-changes")).forgetTurns(project, agent, name);
       noteClosed(project, agent, [name]);
     },
     closeSession: async (agent, name) => {
@@ -2067,6 +2116,13 @@ const agentStore = () => create<AgentStore>((set, get) => {
       savePlan(project, states[key].agent, states[key].name, markdown === null ? undefined : { ...states[key].plan!, markdown });
       patchSession(key, (state) => ({ plan: state.plan && markdown !== null ? { ...state.plan, markdown } : undefined }));
     },
+    selectAIWorktree: (key, intent) => {
+      const chat = get().states[key];
+      if (!chat || chat.running || chat.queue.some(item => item.worktree)) return;
+      if (intent?.recordId && chat.recordId && chat.recordId !== intent.recordId) return;
+      patchSession(key, () => ({ worktreeIntent: intent }));
+      if (!intent) runNext(key);
+    },
     send: (text, options = {}) => {
       const trimmed = text.trim();
       const project = get().project;
@@ -2080,11 +2136,14 @@ const agentStore = () => create<AgentStore>((set, get) => {
       get().clearRewind(key);
       const context = options.context ?? draft.context;
       const chat = get().states[key];
+      const worktree = options.fromComposer ? chat.worktreeIntent : undefined;
+      if (worktree && (chat.running || chat.queue.some(item => item.worktree) || !trimmed)) return;
       const modeCommand = options.cheap || options.buildPlan || options.isAutoFix || (options.workMode ?? chat.workMode) === "simple" ? undefined : slashEffects(trimmed, skillsCatalog()).mode ?? undefined;
       const workMode = options.cheap ? "cheap" : modeCommand ?? options.workMode ?? chat.workMode;
       const turnId = newId("turn");
       if (profiling) beginTurnTrace(turnId);
-      patchSession(key, (state) => ({ queue: [...state.queue, { turnId, fromComposer: options.fromComposer, ...queueOptions(chat, options.cheap), modeCommand, validationFiles: options.validationFiles, swarm: { ...preferences(JSON.stringify([project, agent, name])), resumeFrom: options.resumeSwarm, repairs: options.repairs }, text: trimmed, context, media, policyOverride: options.policyOverride ?? null, workMode, buildPlan: options.buildPlan, validationAttempt: options.validationAttempt, isAutoFix: options.isAutoFix, handoff: options.handoff }] }));
+      const queued: Queued = { turnId, worktree, fromComposer: options.fromComposer, ...queueOptions(chat, options.cheap), modeCommand, validationFiles: options.validationFiles, swarm: { ...preferences(JSON.stringify([project, agent, name])), resumeFrom: options.resumeSwarm, repairs: options.repairs }, text: trimmed, context, media, policyOverride: options.policyOverride ?? null, workMode, buildPlan: options.buildPlan, validationAttempt: options.validationAttempt, isAutoFix: options.isAutoFix, handoff: options.handoff };
+      patchSession(key, state => ({ queue: worktree?.failed ? [queued, ...state.queue] : [...state.queue, queued] }));
       const patch: Partial<ComposerAttachments> = {};
       if (!options.context) patch.context = [];
       if (!options.media) {

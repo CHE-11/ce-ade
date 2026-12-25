@@ -7,6 +7,7 @@ pub(crate) mod command;
 pub(crate) mod sync_token;
 mod commit;
 mod diff;
+pub(crate) mod review;
 mod discover;
 mod github;
 mod graph;

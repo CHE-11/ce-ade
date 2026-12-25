@@ -45,6 +45,7 @@ type Config={origin:string;self:Identity;name:string;computer?:Computer;code?:st
   pushError?:()=>void;
   onPushKey?:(owner:string,key:string,save:(subscription:Subscription|null)=>Promise<void>)=>void;
   notify?:(desktop:string)=>Promise<NotificationResult>;
+  notifyChat?:(owner:string,event:string,id:string)=>Promise<NotificationResult>;
   update:()=>void;remember?:(computer:Computer)=>void;save?:(phones:Phone[])=>void};
 export function relayClient(config:Config){
   const {origin,self,phones}=config;
@@ -53,18 +54,18 @@ export function relayClient(config:Config){
   let socket:WebSocket|undefined,retry:ReturnType<typeof setTimeout>,watch:ReturnType<typeof setTimeout>;
   let sid="",attempt=0,stopped=false,offer:Offer|undefined,pending:Peer|undefined;
   const peers=new Map<string,Peer>();
-  const tests=new Map<Peer,{id:string;finish:(status:TestResult)=>void}>();
-  function testPeer(p:Peer):Promise<TestResult>{
+  const notices=new Map<string,{peer:Peer;kind:string;finish:(status:TestResult)=>void}>();
+  function notifyPeer(p:Peer,id:string,event?:string):Promise<TestResult>{
+    const kind=event?"chat-alert":"notification-test";
     return new Promise(resolve=>{
-      const id=crypto.randomUUID();
-      const timer=setTimeout(()=>finish("no reply"),8000);
+      const timer=setTimeout(()=>finish("no reply"),event?2000:8000);
       function finish(status:TestResult){
         clearTimeout(timer);
-        if(tests.get(p)?.id===id)tests.delete(p);
+        notices.delete(id);
         resolve(status);
       }
-      tests.set(p,{id,finish});
-      void seal(p,"update",{kind:"notification-test",id}).catch(()=>finish("failed"));
+      notices.set(id,{peer:p,kind,finish});
+      void seal(p,"update",{kind,id,event}).catch(()=>finish("failed"));
     });
   }
   // Keep receipts across socket reconnects so a repeated prompt runs only once.
@@ -97,7 +98,7 @@ export function relayClient(config:Config){
     send({...header,thread:meta?.thread??crypto.randomUUID(),id:meta?.id??crypto.randomUUID(),body:encode(iv.buffer)+encode(bytes)});
   }
   function deny(p:Peer){
-    tests.get(p)?.finish("no reply");
+    for(const notice of notices.values())if(notice.peer===p)notice.finish("no reply");
     peers.delete(p.sid);
     if(p===pending){pending=undefined;state.match="";}
     if(socket?.readyState===1)send({type:"deny",to:p.sid});
@@ -200,18 +201,19 @@ export function relayClient(config:Config){
       return;
     }
     // Use the v3 update/command envelopes without publishing a chat or invoking an agent.
-    if(data?.kind==="notification-test"){
+    if(data?.kind==="notification-test"||data?.kind==="chat-alert"){
       if(data.id!==f.id)return;
       if(!desktop&&f.type==="update"){
-        const notify=config.notify;
-        void Promise.resolve().then(()=>notify?.(config.computer?.name || "Desktop") ?? "unsupported")
+        void Promise.resolve().then(()=>(data.kind==="chat-alert"
+          ? config.notifyChat?.(p.owner,data.event,f.id)
+          : config.notify?.(config.computer?.name || "Desktop")) ?? "unsupported")
           .catch(()=>"failed").then(status=>{
-            if(active(p))return seal(p,"command",{kind:"notification-test",id:f.id,status});
+            if(active(p))return seal(p,"command",{kind:data.kind,id:f.id,status});
           }).catch(()=>{ /* The desktop times out if the connection drops. */ });
       }else if(desktop&&f.type==="command"){
-        const test=tests.get(p);
-        if(test?.id===f.id&&["accepted","blocked","unsupported","failed"].includes(data.status))
-          test?.finish(data.status);
+        const notice=notices.get(f.id);
+        if(notice?.peer===p&&notice.kind===data.kind&&["accepted","blocked","unsupported","failed"].includes(data.status))
+          notice.finish(data.status);
       }
       return;
     }
@@ -230,7 +232,7 @@ export function relayClient(config:Config){
     }
   }
   function reset(){
-    for(const test of tests.values())test.finish("no reply");
+    for(const notice of notices.values())notice.finish("no reply");
     clearTimeout(watch);clearTimeout(retry);socket?.close();socket=undefined;
     peers.clear();pending=offer=state.offer=undefined;state.ready=false;state.match="";state.name="";state.connected=[];
   }
@@ -319,16 +321,21 @@ export function relayClient(config:Config){
       const sender=await config.sender;
       await Promise.all(phones?.map(async phone=>{
         const sub=phone.subscription;
-        if(!sub)return;
-        const request=await pushRequest(sender,sub,event,origin);
-        if(state.ready && phones.includes(phone) && phone.subscription===sub && allowed())
+        const current=()=>state.ready && phones.includes(phone) && phone.subscription===sub && allowed();
+        if(!sub || !current())return;
+        const id=crypto.randomUUID();
+        const peer=[...peers.values()].find(p=>p.key===phone.key&&active(p));
+        if(peer && await notifyPeer(peer,id,event)==="accepted")return;
+        if(!current())return;
+        const request=await pushRequest(sender,sub,event,origin,id);
+        if(current())
           send({type:"push",...request});
       }) ?? []);
     },
     async testNotifications(){
-      if(!desktop||tests.size)return [];
+      if(!desktop||[...notices.values()].some(n=>n.kind==="notification-test"))return [];
       return Promise.all([...peers.values()].filter(active).map(async p=>({
-        key:p.key,status:await testPeer(p)
+        key:p.key,status:await notifyPeer(p,crypto.randomUUID())
       })));
     },
     listen(fn:typeof deliver){deliver=fn;},

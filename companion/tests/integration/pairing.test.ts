@@ -61,7 +61,8 @@ it("authenticates desktops, matches before approval, routes encrypted commands a
     }};
     const post=vi.fn(async()=>new Response(null,{status:201}));
     vi.stubGlobal("fetch",post);
-    const client=relayClient({origin,self:phone,name:"Phone",code,update,notify,remember:pc=>{computer=pc;},
+    const notifyChat=vi.fn(async():Promise<"accepted"|"unsupported">=>"unsupported");
+    const client=relayClient({origin,self:phone,name:"Phone",code,update,notify,notifyChat,remember:pc=>{computer=pc;},
       onPushKey:(_, _key,save)=>{void save(subscription);}});
     stops.push(client.start());
     await wait(()=>!!client.state.match&&client.state.match===host.state.match);
@@ -85,6 +86,10 @@ it("authenticates desktops, matches before approval, routes encrypted commands a
     await wait(()=>!!phones[0].subscription);
     expect(frames.join("")).not.toContain(subscription.endpoint);
     await host.push("done",()=>false);
+    expect(notifyChat).not.toHaveBeenCalled();
+    notifyChat.mockResolvedValueOnce("accepted");
+    await host.push("question",()=>true);
+    expect(notifyChat).toHaveBeenCalledWith(computer!.owner,"question",expect.any(String));
     expect(post).not.toHaveBeenCalled();
     await host.push("approval",()=>true);
     await wait(()=>post.mock.calls.length===1);

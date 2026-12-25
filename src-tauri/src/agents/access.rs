@@ -22,7 +22,8 @@ pub(super) fn decide(app: Option<&AppHandle>, request: &PromptRequest, call: Opt
         return Access::Deny(None);
     }
     // A remembered approval in the home project cannot authorize a different root.
-    let trusted = request.permission_mode == "full-access" && request.additional_projects.is_empty();
+    let trusted = request.permission_mode == "full-access" && request.worktree.is_none()
+        && request.additional_projects.is_empty();
     if remembered == AutoDecision::Allow && trusted
         || call.is_some_and(|call| project_file_request(request, call))
     {
@@ -93,6 +94,28 @@ mod tests {
         assert_eq!(answer(&dir.request("read-project-strict"), &write), "deny");
         assert_eq!(answer(&dir.request("edit-project-ask"), &write), "allow");
         assert_eq!(answer(&dir.request("policy"), &write), "ask");
+    }
+
+    #[test]
+    fn worktree_permissions_follow_the_checkout_and_keep_local_ignores() {
+        let dir = Fixture::new();
+        let mut req = dir.request("edit-project-ask");
+        let linked = dir.0.join("project-other");
+        req.worktree = Some(linked.to_string_lossy().into_owned());
+        assert_eq!(answer(&req, &file("edit", "b.rs")), "allow");
+        assert_eq!(answer(&req, &file("edit", linked.join("b.rs"))), "allow");
+        assert_eq!(answer(&req, &file("edit", dir.0.join("project/src/a.rs"))), "deny");
+        assert_eq!(answer(&req, &file("read", "src/a.rs")), "deny");
+        let search = json!({"kind": "execute", "rawInput": {"command": "rg test b.rs", "cwd": linked}});
+        assert_eq!(answer(&req, &search), "allow");
+        req.permission_mode = "read-project-strict".into();
+        assert_eq!(answer(&req, &file("edit", "b.rs")), "deny");
+        assert_eq!(answer(&req, &file("read", "b.rs")), "allow");
+        let rules = Path::new(&req.project).join(crate::agent_ignore::RULES);
+        fs::create_dir_all(rules.parent().unwrap()).unwrap();
+        fs::write(rules, "b.rs\n").unwrap();
+        assert_eq!(answer(&req, &file("read", "b.rs")), "deny");
+        assert_eq!(answer(&req, &search), "deny");
     }
 
     #[test]

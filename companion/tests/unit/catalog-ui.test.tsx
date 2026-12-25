@@ -29,6 +29,7 @@ function Preview({ attention = false, query = "" }) {
       pins={[]}
       pin={() => {}}
       open={() => {}}
+      archiveAction={() => () => {}}
       create={() => {}}
       empty=""
     />

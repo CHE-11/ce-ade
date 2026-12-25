@@ -61,6 +61,7 @@ export interface ChatProject {
 }
 
 export interface PromptRequest {
+  expectedWorktree?: string;
   additionalProjects?: ChatProject[];
   turnId: string;
   project: string;

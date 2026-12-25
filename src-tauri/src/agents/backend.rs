@@ -80,7 +80,10 @@ pub(crate) fn pick(app: &AppHandle, chat: &Chat) -> Result<&'static dyn AgentBac
 
 fn discard_if_empty(chat: &Chat, record_id: &str) -> Result<bool, String> {
     let path = session_file(chat.agent, record_id)?;
-    if !read_session_file(&path)?["messages"].as_array().is_some_and(Vec::is_empty) {
+    let record = read_session_file(&path)?;
+    // An empty chat can already own a checkout. Switching runtimes would lose it.
+    if record["cwd"].as_str().is_some_and(|cwd| !cwd.is_empty() && !same_dir(cwd, chat.project))
+        || !record["messages"].as_array().is_some_and(Vec::is_empty) {
         return Ok(false);
     }
     remove_session_files(&path)?;

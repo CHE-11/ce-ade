@@ -15,11 +15,12 @@ type Props = {
   source?: FileReview["source"];
   loading?: boolean;
   error?: string;
+  onReview?: () => void;
   onKeep?: () => void;
   onCancel?: () => Promise<void>;
 };
 
-export function FileChangeCard({ id, path, oldText, newText, source, loading, error, onKeep, onCancel }: Props) {
+export function FileChangeCard({ id, path, oldText, newText, source, loading, error, onReview, onKeep, onCancel }: Props) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const name = fileName(path);
@@ -77,6 +78,7 @@ export function FileChangeCard({ id, path, oldText, newText, source, loading, er
             {source === "head" ? "vs HEAD" : "No HEAD version"}
           </span>
         ) : null}
+        {onReview && <button type="button" className="rounded px-1 text-xs text-sky-400 hover:bg-zinc-800" onClick={onReview}>Review ↗</button>}
         {onKeep && <button id={`${id}-keep`} type="button" title="Keep changes" aria-label={`Keep changes to ${name}`} disabled={busy} onClick={onKeep} className="flex h-5 shrink-0 items-center gap-1 rounded px-1 text-xs text-emerald-300 hover:bg-zinc-800">
           <Check id={`${id}-keep-icon`} size={11} /> Keep
         </button>}

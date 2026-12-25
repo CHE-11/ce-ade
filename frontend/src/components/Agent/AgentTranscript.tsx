@@ -187,6 +187,8 @@ type ViewState = {
 const views = new Map<string, ViewState>();
 
 /** The conversation for one session. Follows new output while the user is scrolled to the bottom. */
+import { TurnChangesSummary } from "./TurnChangesSummary";
+
 export const AgentTranscript = memo(function AgentTranscript({ session, project, onRetry, onOpenDiff, scope = "", visible = true }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -581,10 +583,14 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
   };
   const renderedItems = rows.slice(windowRange.start, windowRange.end).map((row, offset) => {
     const index = windowRange.start + offset;
+    const end = row.kind === "item" ? row.index : row.kind === "run" ? row.lastIndex : items.lastIndexOf(row.items[row.items.length - 1]);
+    const next = items[end + 1];
+    const summary = end >= 0 && (!next || next.kind === "user" || next.turnId !== items[end].turnId);
     const rowId = sid(`agent-transcript-row-${row.key.replace(/[^\w-]/g, "_")}`);
     return (
       <div id={`${rowId}-slot`} key={row.key} data-transcript-row={index}>
         <StableRow id={rowId} deps={rowDeps(row)} render={() => renderRow(row)} />
+        {summary && project && <TurnChangesSummary id={rowId+"-changes"} session={session} end={end} project={project} />}
       </div>
     );
   });

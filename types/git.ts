@@ -1411,6 +1411,20 @@ export interface AgentHistoryMatch {
   text: string;
 }
 
+export interface ReviewEntry {
+  path: string;
+  previousPath: string | null;
+  scope: "Staged" | "Unstaged" | "Untracked" | "Conflicts" | "Observed" | "Tool";
+  status: string;
+  additions: number | null;
+  deletions: number | null;
+}
+export type ReviewPair = { before: string | null; after: string | null };
+export type TurnCapture = {
+  partial: boolean;
+  files: { repo: string; path: string; pair: ReviewPair | null; error: string | null }[];
+};
+
 export interface AppSettings {
   settingsFolder: string;
   settingsFile: string;

@@ -1,6 +1,6 @@
 import { useWorktreeProject } from "../../lib/use-worktree-project";
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, Folder, Plus, Search, TreePine } from "lucide-react";
+import { Check, ChevronDown, Folder, Plus, Search, Sparkles, TreePine } from "lucide-react";
 import type { WorktreeCheckout } from "../../../../types/git";
 import { agentSessions, ensureAgentSession, setSessionWorktree } from "../../lib/agent-client";
 import { createWorktree, listWorktrees } from "../../lib/git-client";
@@ -10,7 +10,7 @@ import { useSettings } from "../../lib/stores/settings";
 import { generateWorktreeNames } from "../../lib/ai-chat-gateway";
 
 
-const item = "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-zinc-800 focus-visible:bg-zinc-800 focus-visible:outline-sky-500 disabled:opacity-50";
+const item = "group flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-zinc-800 focus-visible:bg-zinc-800 focus-visible:outline-sky-500 disabled:opacity-50";
 const field = "h-7 w-full rounded border border-zinc-700 bg-zinc-900 px-2 outline-sky-500";
 
 function WorktreeFields({ id, draft }: { id: string; draft: string }) {
@@ -52,8 +52,8 @@ function WorktreeFields({ id, draft }: { id: string; draft: string }) {
     </label>
     <input id={id + "-folder"} className={field} required name="folder" aria-label="Host worktree folder name" placeholder="Folder name on this computer"
       value={folder ?? (existing ? "" : suggestion?.folder ?? "")} onChange={event => setFolder(event.target.value)} />
-    <p id={id + "-storage"} className="text-zinc-400">Stored in local app data on this computer, outside the project.</p>
-    {!existing && hint && <p id={id + "-hint"} role="status" className="text-zinc-400">{hint}</p>}
+    <p id={id + "-storage"} className="text-zinc-300">Stored in local app data on this computer, outside the project.</p>
+    {!existing && hint && <p id={id + "-hint"} role="status" className="text-zinc-300">{hint}</p>}
   </>;
 }
 
@@ -84,9 +84,23 @@ export function ChatWorktree({ draft, id, project, agent, session, recordId: pin
   const [creating, setCreating] = useState(false);
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
-  const locked = running;
-  const label = selected ? fileName(selected) : "Project directory";
+  const key = sessionKey(agent, session);
+  const intent = useAgents(s => s.project === project ? s.states[key]?.worktreeIntent : undefined);
+  const queued = useAgents(s => s.project === project && s.states[key]?.queue.some(turn => turn.worktree));
+  const model = useSettings(s => s.agents.worktreeNameModel);
+  const locked = running || !!queued;
+  const label = intent?.stage ?? (intent ? (intent.path ? "Reconnect on send" : "AI worktree on send")
+    : selected ? fileName(selected) : "Project directory");
+  const disclosure = "On Send, Vercel AI Gateway receives up to 4,000 characters of your prompt. Charges may apply. Starts from committed HEAD.";
+  function toggleAI() {
+    const store = useAgents.getState();
+    if (locked || busy || store.project !== project) return;
+    store.selectAIWorktree(key, intent ? undefined : { recordId: recordId ?? null });
+    panel.current?.hidePopover();
+    trigger.current?.closest("[data-agent-composer]")?.querySelector<HTMLElement>('[contenteditable="true"]')?.focus();
+  }
   const hint = `Git worktree · ${label}\n${selected || project}` +
+    (intent ? "\n" + (intent.path ?? disclosure) : "") +
     (running ? "\nSwitch worktrees after this turn" : "");
 
   async function load() {
@@ -120,6 +134,7 @@ export function ChatWorktree({ draft, id, project, agent, session, recordId: pin
         setCreating(false);
       }
       await setSessionWorktree(project, agent, session, id, path);
+      if (useAgents.getState().project === project) useAgents.getState().selectAIWorktree(key);
       if (target) setResolved({ ...target, cwd: path ?? project });
       if (useAgents.getState().project === project) await useAgents.getState().refreshSessions();
       if (panel.current?.matches(":popover-open")) {
@@ -140,8 +155,7 @@ export function ChatWorktree({ draft, id, project, agent, session, recordId: pin
     <div id={id} className="ml-auto min-w-0 max-w-[45%]">
       <button id={id + "-toggle"} ref={trigger} type="button" popoverTarget={id + "-panel"}
         title={hint} aria-label={hint} aria-haspopup="dialog" aria-expanded={open} disabled={locked || !!busy && !open}
-        className={"flex h-6 max-w-full items-center gap-1 rounded px-1 hover:bg-zinc-800 focus-visible:outline-sky-500 disabled:opacity-50 " +
-          (selected ? "text-sky-400" : "text-zinc-400 hover:text-zinc-100")}
+        className="flex h-6 max-w-full items-center gap-1 rounded px-1 text-zinc-200 hover:bg-zinc-800 focus-visible:outline-sky-500 disabled:opacity-50"
         onClick={() => {
           const r = trigger.current!.getBoundingClientRect();
           const above = r.top >= innerHeight - r.bottom;
@@ -152,9 +166,10 @@ export function ChatWorktree({ draft, id, project, agent, session, recordId: pin
             maxHeight: Math.max(r.top, innerHeight - r.bottom) - 8 + "px",
           });
         }}>
-        {selected ? <TreePine id={id + "-icon"} size={14} className="shrink-0" />
+        {intent ? <Sparkles id={id + "-ai-icon"} size={14} className="shrink-0 text-sky-400" />
+          : selected ? <TreePine id={id + "-icon"} size={14} className="shrink-0 text-sky-400" />
           : <Folder id={id + "-icon"} size={14} className="shrink-0" />}
-        <span id={id + "-name"} className="truncate text-xs">{label}</span>
+        <span id={id + "-name"} aria-live="polite" className="truncate text-xs">{label}</span>
         <ChevronDown id={id + "-arrow"} size={12} className="shrink-0" />
       </button>
       <div id={id + "-panel"} ref={panel} popover="auto" role="dialog" aria-label="Git worktree"
@@ -190,47 +205,56 @@ export function ChatWorktree({ draft, id, project, agent, session, recordId: pin
             </div>
           </form>
         ) : <>
-          <div className="flex items-center gap-2 border-b border-zinc-800 px-3 text-zinc-400">
+          <div className="flex items-center gap-2 border-b border-zinc-800 px-3 text-zinc-300">
             <Search size={14} />
             <input id={id + "-filter"} role="combobox" aria-expanded={open} aria-controls={id + "-list"} aria-label="Find a worktree"
-              className="h-9 min-w-0 flex-1 bg-transparent text-zinc-100 outline-none" placeholder="Find a worktree" value={query}
+              className="h-9 min-w-0 flex-1 bg-transparent text-zinc-200 outline-none" placeholder="Find a worktree" value={query}
               onChange={e => setQuery(e.target.value)} onKeyDown={e => {
                 if (e.key === "Enter" && !e.nativeEvent.isComposing) panel.current?.querySelector<HTMLButtonElement>("[data-checkout]:enabled")?.click();
               }} />
           </div>
           <div id={id + "-list"} role="listbox" aria-label="Working directory" className="max-h-[36vh] overflow-y-auto p-1">
-            <button id={id + "-root"} type="button" role="option" aria-selected={!selected} className={item} disabled={locked || !!busy}
+            <button id={id + "-root"} type="button" role="option" aria-selected={!selected && !intent} className={item} disabled={locked || !!busy}
               title={project} onClick={() => void select(null)}>
               <Folder size={14} className="shrink-0" />
               <span id={id + "-root-info"} className="min-w-0 flex-1">
                 <span id={id + "-root-name"} className="block truncate">Project directory</span>
-                <span id={id + "-root-path"} className="block truncate text-zinc-400">{project}</span>
+                <span id={id + "-root-path"} className="block truncate text-zinc-300 group-hover:text-zinc-200 group-focus-visible:text-zinc-200">{project}</span>
               </span>
-              {!selected && <Check size={14} />}
+              {!intent && !selected && <Check size={14} />}
             </button>
             {matches.map((row, i) => {
-              const active = !!selected && sameProject(row.path, selected);
+              const active = !intent && !!selected && sameProject(row.path, selected);
               const reason = row.external ? "Unmanaged worktree" : row.missing || row.prunable !== null ? "Unavailable" : "";
               return <button id={id + "-option-" + i} key={row.path} type="button" data-checkout role="option" aria-selected={active}
                 title={`${row.branch || row.head}\n${row.path}`} disabled={locked || !!busy || !!reason} className={item} onClick={() => void select(row.path)}>
                 <TreePine size={14} className="shrink-0" />
                 <span id={id + "-info-" + i} className="min-w-0 flex-1">
                   <span id={id + "-name-" + i} className="block truncate">{fileName(row.path)}</span>
-                  <span id={id + "-details-" + i} className="block truncate text-zinc-400">
+                  <span id={id + "-details-" + i} className="block truncate text-zinc-300 group-hover:text-zinc-200 group-focus-visible:text-zinc-200">
                     {row.branch || row.head.slice(0, 8)} · {relativeTo(project, row.path) || row.path}
                   </span>
                 </span>
                 {reason || (active && <Check size={14} />)}
               </button>;
             })}
-            {!matches.length && !busy && !error && <p className="p-2 text-zinc-400">No matching linked worktrees</p>}
+            {!matches.length && !busy && !error && <p className="p-2 text-zinc-300">No matching linked worktrees</p>}
           </div>
-          <div className="border-t border-zinc-800 p-1">
+          <div id={id + "-actions"} className="border-t border-zinc-800 p-1">
             <button id={id + "-create"} type="button" disabled={locked || !!busy} className={item}
               onClick={() => setCreating(true)}><Plus size={14} />Create worktree</button>
+            <button id={id + "-create-ai"} type="button" disabled={locked || !!busy} className={item}
+              aria-pressed={!!intent} aria-describedby={id + "-ai-help"} title={disclosure} onClick={toggleAI}>
+              <Sparkles size={14} className="shrink-0" />
+              {intent ? "Cancel AI worktree" : "Create Worktree (AI Generated Name)"}
+            </button>
+            <p id={id + "-ai-help"} className="px-2 pb-1 pl-7 text-[11px] leading-4 text-zinc-300">
+              {intent?.path ? "Send again to reconnect to " + fileName(intent.path) + "."
+                : model ? disclosure : "Choose a worktree naming model in AI Agent settings. " + disclosure}
+            </p>
           </div>
         </>}
-        {busy && <p role="status" className="px-3 py-2 text-zinc-400">{busy}</p>}
+        {busy && <p role="status" className="px-3 py-2 text-zinc-300">{busy}</p>}
         {error && <p role="alert" className="break-words px-3 py-2 text-red-400">{error}{" "}
           {!creating && <button type="button" className="underline" onClick={() => void load()}>Refresh</button>}</p>}
       </div>

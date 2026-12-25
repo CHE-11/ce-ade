@@ -100,6 +100,9 @@ pub struct PromptRequest {
     // Derived from the owned session record, never accepted from IPC.
     #[serde(skip)]
     worktree: Option<String>,
+    // The client may require a checkout, but only the owned record can select it.
+    #[serde(default)]
+    expected_worktree: Option<String>,
     #[serde(default)]
     pub additional_projects: Vec<chat_projects::ChatProject>,
     pub turn_id: String,
@@ -2112,6 +2115,42 @@ pub fn ensure_session(
 }
 
 impl PromptRequest {
+    pub(crate) fn resolve_checkout(&mut self) -> Result<(), String> {
+        if freehand::is(&self.agent) { return Ok(()); }
+        let saved = match self.record_id.as_deref().filter(|id| !id.is_empty()) {
+            Some(id) => {
+                let path = selected_record_path(&self.project, &self.agent, &self.session, id)?;
+                read_session_header(&path).ok_or("Could not read the chat directory.")?.cwd
+            }
+            None => session_directory(&self.project, &self.agent, &self.session)?,
+        };
+        let path = if saved.is_empty() || same_dir(&saved, &self.project) {
+            None
+        } else {
+            Some(crate::git::worktrees::chat_directory(&self.project, &saved)?)
+        };
+        self.check_checkout(path.as_deref())?;
+        self.worktree = path;
+        Ok(())
+    }
+
+    fn check_checkout(&self, path: Option<&str>) -> Result<(), String> {
+        if let Some(expected) = self.expected_worktree.as_deref()
+            && !path.is_some_and(|actual| same_dir(actual, expected)) {
+            return Err("The chat worktree changed. Select it again before sending.".into());
+        }
+        Ok(())
+    }
+
+    fn checkout_roots(&self) -> Vec<PathBuf> {
+        if let Some(path) = &self.worktree {
+            return vec![PathBuf::from(path)];
+        }
+        let mut roots = crate::all_projects::workspace_roots(&self.project);
+        if roots.is_empty() { roots.push(PathBuf::from(&self.project)); }
+        roots
+    }
+
     fn cwd(&self) -> &str {
         self.worktree.as_deref().unwrap_or(&self.project)
     }
@@ -2132,18 +2171,21 @@ pub fn set_session_worktree(project: &str, agent: &str, name: &str, id: &str, pa
     if !crate::project_identity::session_owner(id, &cwd, project) {
         return Err("Register this project before switching worktrees.".into());
     }
-    prompt_stop::while_idle(project, agent, name, || {
-        let mut record = read_session_file(&file)?;
-        let saved_id = string_field(&record, &["acpx_record_id", "acpxRecordId", "recordId"]);
-        if record["closed"] == true || saved_id.as_deref() != Some(id) || record_name(&record) != name {
-            return Err("This chat changed. Reopen it and try again.".into());
-        }
-        record["cwd"] = Value::String(cwd.clone());
-        for key in ["absoluteCwd", "absolute_cwd"] {
-            if record.get(key).is_some() { record[key] = Value::String(cwd.clone()); }
-        }
-        crate::fs_edit::atomic_write(&file, &serde_json::to_vec(&record).map_err(|e| e.to_string())?)
-    })
+    prompt_stop::while_idle(project, agent, name, || write_chat_directory(&file, name, id, &cwd))
+}
+
+// Called while the chat is idle, after validating project ownership and Git membership.
+fn write_chat_directory(file: &Path, name: &str, id: &str, cwd: &str) -> Result<(), String> {
+    let mut record = read_session_file(file)?;
+    let saved_id = string_field(&record, &["acpx_record_id", "acpxRecordId", "recordId"]);
+    if record["closed"] == true || saved_id.as_deref() != Some(id) || record_name(&record) != name {
+        return Err("This chat changed. Reopen it and try again.".into());
+    }
+    record["cwd"] = Value::String(cwd.to_owned());
+    for key in ["absoluteCwd", "absolute_cwd"] {
+        if record.get(key).is_some() { record[key] = Value::String(cwd.to_owned()); }
+    }
+    crate::fs_edit::atomic_write(file, &serde_json::to_vec(&record).map_err(|e| e.to_string())?)
 }
 
 fn session_directory(project: &str, agent: &str, name: &str) -> Result<String, String> {
@@ -5474,13 +5516,13 @@ fn project_rg(request: &PromptRequest, call: &Value) -> bool {
         (Some(Value::String(s)), None) | (None, Some(Value::String(s))) => s,
         _ => return false,
     };
-    let Ok(root) = Path::new(&request.project).canonicalize() else { return false };
+    let Ok(root) = Path::new(request.cwd()).canonicalize() else { return false };
     let mut cwd = root.clone();
     let mut directories = ["cwd", "workdir", "workingDirectory", "working_directory"]
         .into_iter().filter_map(|key| input.get(key));
     if let Some(dir) = directories.next() {
         let Some(dir) = dir.as_str() else { return false };
-        let Ok(path) = Path::new(&request.project).join(dir).canonicalize() else { return false };
+        let Ok(path) = Path::new(request.cwd()).join(dir).canonicalize() else { return false };
         if directories.next().is_some() || !path.starts_with(&root) || !path.is_dir() { return false; }
         cwd = path;
     }
@@ -5497,7 +5539,7 @@ fn project_rg(request: &PromptRequest, call: &Value) -> bool {
     let paths = &found["paths"];
     paths.split_ascii_whitespace().all(|path| {
         !path.starts_with(['-', '/']) && !path.split('/').any(|part| part == "..")
-            && protection::readable_tree(&root, &cwd.join(path))
+            && protection::readable_for_chat(request, &root, &cwd.join(path))
     })
 }
 
@@ -5522,7 +5564,7 @@ fn project_file_request(request: &PromptRequest, call: &Value) -> bool {
         _ => return false,
     }
     let Some(path) = single_file_path(call) else { return false };
-    let target = Path::new(&request.project).join(path);
+    let target = Path::new(request.cwd()).join(path);
     in_project(request, &target, matches!(kind, Some("edit" | "write")))
 }
 
@@ -5543,10 +5585,12 @@ fn in_project(request: &PromptRequest, target: &Path, write: bool) -> bool {
     if request.additional_projects.iter().any(|row| row.allows(target, write)) {
         return true;
     }
-    let mut roots = crate::all_projects::workspace_roots(&request.project);
-    if roots.is_empty() { roots.push(PathBuf::from(&request.project)); }
-    roots.iter().any(|root| target.starts_with(root) && match (root.canonicalize(), protection::destination(target, write)) {
-        (Ok(root), Some(target)) => target.starts_with(&root) && !protection::sensitive(&target) && target.strip_prefix(&root).is_ok_and(|rel| !crate::agent_ignore::is_blocked(&root, &rel.to_string_lossy(), target.is_dir())),
+    request.checkout_roots().iter().any(|root| target.starts_with(root) && match (root.canonicalize(), protection::destination(target, write)) {
+        (Ok(root), Some(target)) => !protection::sensitive(&target) && target.strip_prefix(&root).is_ok_and(|rel| {
+            let relative = rel.to_string_lossy();
+            !crate::agent_ignore::is_blocked(&root, &relative, target.is_dir())
+                && (request.worktree.is_none() || !crate::agent_ignore::is_blocked(Path::new(&request.project), &relative, target.is_dir()))
+        }),
         _ => false,
     })
 }
@@ -6370,6 +6414,7 @@ pub(crate) mod native;
 pub mod cheap;
 mod simple;
 mod chat_projects;
+pub(crate) mod turn_changes;
 pub(crate) mod protection;
 mod access;
 pub(crate) mod backend;
@@ -6390,20 +6435,10 @@ fn prepare_prompt(app: &AppHandle, request: &mut PromptRequest) -> Result<Vec<St
     if request.prompt.trim().is_empty() && request.attachments.is_empty() {
         return Err("Type a prompt first.".into());
     }
+    request.resolve_checkout()?;
     let root = Path::new(&request.project);
-    if !freehand::is(&request.agent) {
-        let saved = match request.record_id.as_deref().filter(|id| !id.is_empty()) {
-            Some(id) => {
-                let path = selected_record_path(&request.project, &request.agent, &request.session, id)?;
-                read_session_header(&path).ok_or("Could not read the chat directory.")?.cwd
-            }
-            None => session_directory(&request.project, &request.agent, &request.session)?,
-        };
-        if !saved.is_empty() && !same_dir(&saved, &request.project) {
-            request.worktree = Some(crate::git::worktrees::chat_directory(&request.project, &saved)?);
-        }
-    }
     let cwd = record_project(request.cwd(), &request.agent)?;
+
     if freehand::is(&request.agent) {
         request.model = None;
     }
@@ -6549,6 +6584,7 @@ pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult,
             record_id: record_id.clone(),
             prompt: continue_prompt(attempt.tool_calls == 0),
             worktree: request.worktree.clone(),
+            expected_worktree: request.expected_worktree.clone(),
             additional_projects: request.additional_projects.clone(),
             rule_paths: Vec::new(),
             permission_mode: request.permission_mode.clone(),
@@ -6621,6 +6657,7 @@ pub fn ask(
         record_id: None,
         prompt: prompt.to_string(),
         worktree: None,
+        expected_worktree: None,
         additional_projects: Vec::new(),
         rule_paths: Vec::new(),
         permission_mode: "read-project-strict".into(),
@@ -7117,6 +7154,7 @@ mod tests {
             record_id: Some("rec-1".into()),
             prompt: "hi".into(),
             worktree: None,
+            expected_worktree: None,
             additional_projects: Vec::new(),
             rule_paths: Vec::new(),
             permission_mode: "read-project-ask".into(),
@@ -7325,7 +7363,11 @@ mod tests {
         let mut req = request();
         req.worktree = Some("/repo/topic".into());
         let args = super::prompt_args(&req, req.record_id.as_deref(), &[], &[]);
-        assert_eq!(args[1], "/repo/topic");
+        assert_eq!(&args[..2], ["--cwd", "/repo/topic"]);
+        req.expected_worktree = req.worktree.clone();
+        assert!(req.check_checkout(Some("/repo/topic")).is_ok());
+        assert!(req.check_checkout(None).is_err());
+        assert!(req.check_checkout(Some("/repo/other")).is_err());
         assert!(args.windows(2).any(|pair| pair == ["--expect-record", "rec-1"]));
         assert_eq!(req.project, "/repo");
     }
@@ -7755,6 +7797,34 @@ mod tests {
         assert_eq!(parsed[3]["result"]["stopReason"], "end_turn");
         let failed = json!({"jsonrpc":"2.0","id":"req-1","error":{"code":-32603,"message":"Internal error","data":{"details":"quota exceeded"}}});
         assert_eq!(error_message(&failed).as_deref(), Some("quota exceeded"));
+    }
+
+    #[test]
+    fn worktree_switch_preserves_acpx_history_and_rejects_stale_records() {
+        let file = std::path::Path::new("target").join(format!("chat-{}.json", uuid::Uuid::new_v4()));
+        let mut chat = json!({
+            "acpx_record_id": "record-a", "name": "main", "cwd": "/primary",
+            "absoluteCwd": "/primary", "absolute_cwd": "/primary", "closed": false,
+            "messages": [{"text": "x".repeat(32000)}], "title": "Existing chat",
+            "acpx": {"sessionId": "provider-a"}
+        });
+        std::fs::write(&file, chat.to_string()).unwrap();
+        for cwd in ["/tree-one", "/tree-two", "/primary"] {
+            super::write_chat_directory(&file, "main", "record-a", cwd).unwrap();
+            for key in ["cwd", "absoluteCwd", "absolute_cwd"] { chat[key] = json!(cwd); }
+            assert_eq!(super::read_session_file(&file).unwrap(), chat);
+            let header = super::read_session_header(&file).unwrap();
+            assert_eq!(header.record_id, "record-a");
+            assert_eq!(header.cwd, cwd);
+        }
+        assert!(super::write_chat_directory(&file, "main", "record-b", "/wrong").is_err());
+        assert!(super::write_chat_directory(&file, "other", "record-a", "/wrong").is_err());
+        assert_eq!(super::read_session_file(&file).unwrap(), chat);
+        chat["closed"] = json!(true);
+        std::fs::write(&file, chat.to_string()).unwrap();
+        assert!(super::write_chat_directory(&file, "main", "record-a", "/wrong").is_err());
+        assert_eq!(super::read_session_file(&file).unwrap(), chat);
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

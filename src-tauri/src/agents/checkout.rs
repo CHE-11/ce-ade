@@ -36,10 +36,7 @@ fn roots(request: &PromptRequest) -> Vec<Root> {
     if !can_edit(request) {
         return Vec::new();
     }
-    let mut paths = crate::all_projects::workspace_roots(&request.project);
-    if paths.is_empty() {
-        paths.push(PathBuf::from(&request.project));
-    }
+    let mut paths = request.checkout_roots();
     paths.extend(request.additional_projects.iter().filter(|p| !p.read_only()).map(|p| PathBuf::from(&p.path)));
     paths.iter().map(|path| Root::of(path)).collect()
 }
@@ -180,11 +177,84 @@ mod tests {
         let tree = repo.join("trees/one");
         fs::create_dir_all(&tree).unwrap();
         fs::write(tree.join(".git"), "gitdir: elsewhere").unwrap();
+        let primary = request(&repo, "edit-project-ask");
+        let mut linked = primary.clone();
+        linked.worktree = Some(tree.to_string_lossy().into_owned());
+        let _primary = now(&primary).unwrap();
+        let _linked = now(&linked).unwrap();
+        assert!(now(&linked).is_err());
         let main = Root::of(&repo);
         assert!(!main.overlaps(&Root::of(&tree)));
         let parent = Root { path: dir.0.canonicalize().unwrap(), repo: false };
         assert!(parent.overlaps(&main) && main.overlaps(&parent));
         assert!(!Root { path: dir.0.canonicalize().unwrap().join("ab"), repo: false }.overlaps(&main));
+    }
+
+    #[test]
+    fn managed_chats_edit_the_same_file_independently() {
+        use crate::git::{command::git, worktrees};
+        let dir = Folder::new();
+        let repo = dir.0.join("primary");
+        fs::create_dir(&repo).unwrap();
+        let repo = crate::files::display_path(&repo.canonicalize().unwrap());
+        let project = repo.to_str().unwrap();
+        git(&repo, &["init", "-b", "main"]).unwrap();
+        fs::write(repo.join("shared.txt"), "committed").unwrap();
+        git(&repo, &["add", "shared.txt"]).unwrap();
+        git(&repo, &["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "-c", "commit.gpgSign=false", "commit", "-m", "base"]).unwrap();
+        fs::write(repo.join("shared.txt"), "unsaved primary edits").unwrap();
+
+        let make_chat = |branch: &str| {
+            let folder = format!("worktree-{branch}");
+            let path = worktrees::create(project, ".", &folder, branch, Some("HEAD".into())).unwrap();
+            let mut chat = request(&repo, "edit-project-ask");
+            chat.session = branch.into();
+            chat.worktree = Some(worktrees::chat_directory(project, &path).unwrap());
+            chat
+        };
+        let mut a = make_chat("fix-focus");
+        let mut b = make_chat("fix-focus-2");
+        let edit = |chat: &PromptRequest| {
+            let cwd = Path::new(chat.cwd());
+            assert_eq!(git(cwd, &["branch", "--show-current"]).unwrap().trim(), chat.session);
+            assert_eq!(fs::read_to_string(cwd.join("shared.txt")).unwrap(), "committed");
+            fs::write(cwd.join("shared.txt"), &chat.session).unwrap();
+        };
+        {
+            let _first = now(&a).unwrap();
+            let _second = now(&b).unwrap();
+            assert!(now(&a).is_err());
+            std::thread::scope(|scope| {
+                scope.spawn(|| edit(&a));
+                scope.spawn(|| edit(&b));
+            });
+        }
+        for chat in [&a, &b] {
+            let cwd = worktrees::chat_directory(project, chat.cwd()).unwrap();
+            assert_eq!(fs::read_to_string(Path::new(&cwd).join("shared.txt")).unwrap(), chat.session);
+            let mut follow_up = chat.clone();
+            for path in ["shared.txt".to_owned(), repo.join("shared.txt").to_string_lossy().into_owned()] {
+                follow_up.rule_paths = vec![path];
+                let prompt = super::super::simple::input(&follow_up).unwrap();
+                assert!(prompt.contains(&chat.session));
+                assert!(!prompt.contains("unsaved primary edits"));
+            }
+        }
+        assert_eq!(fs::read_to_string(repo.join("shared.txt")).unwrap(), "unsaved primary edits");
+        assert_eq!(git(&repo, &["branch", "--show-current"]).unwrap().trim(), "main");
+
+        // Separate worktrees still contend when both chats may edit a shared project.
+        let shared = dir.repo("shared");
+        let extra = |access: &str| serde_json::from_value(serde_json::json!({
+            "id": "shared", "path": shared, "access": access
+        })).unwrap();
+        a.additional_projects = vec![extra("edit")];
+        let _writer = now(&a).unwrap();
+        b.additional_projects = vec![extra("edit")];
+        assert!(now(&b).is_err());
+        b.additional_projects = vec![extra("read")];
+        now(&b).unwrap();
     }
 
     #[test]

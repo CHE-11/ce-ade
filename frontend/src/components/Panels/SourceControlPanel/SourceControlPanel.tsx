@@ -53,7 +53,9 @@ export function SourceControlPanel({ workspace, visible, instance = "scm" }: {
             </summary>
             {visible && <Branches key={JSON.stringify([path, status?.branch, status?.branchCount, revision])} path={path} id={instance} />}
           </details>
-          <h2 id={instance+"-changes"} className="px-3 py-2 font-medium">Changes {diff?.files.length}</h2>
+          <h2 id={instance+"-changes"} className="px-3 py-2 font-medium">Changes {diff?.files.length}
+            <button id={instance+"-review"} className="float-right rounded px-1 text-sky-400 hover:bg-zinc-800"
+              onClick={() => useEditor.getState().openChanges({ mode: "git", repo: path })}>Review changes</button></h2>
           {!diff?.files.length && <p id={instance+"-empty"} className="px-3 text-zinc-400">
             {workspace.diffLoading ? "Loading…" : diff ? "No changes" : "Diff unavailable"}
           </p>}
@@ -63,7 +65,7 @@ export function SourceControlPanel({ workspace, visible, instance = "scm" }: {
             return (
               <button id={id} key={file.path} type="button" title={file.path} aria-current={selected === file.path}
                 className={cn("flex w-full items-center gap-2 px-3 py-1 text-left hover:bg-zinc-800 focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-sky-500", selected === file.path && "bg-sky-500/15")}
-                onClick={() => useEditor.getState().openDiff(path, file, { preview: false })}>
+                onClick={() => useEditor.getState().openChanges({ mode: "git", repo: path, target: file.path })}>
                 <span id={id+"-name"} className="truncate">{name}</span>
                 <span id={id+"-dir"} className="min-w-0 flex-1 truncate text-zinc-500">{file.path.slice(0, -name.length)}</span>
                 <span id={id+"-status"} className="text-zinc-400">{file.status}</span>

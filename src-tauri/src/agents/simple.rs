@@ -10,7 +10,16 @@ pub(super) fn input(request: &PromptRequest) -> Result<String, String> {
     if request.prompt.trim().is_empty() && request.attachments.is_empty() {
         return Err("Describe the edit first.".into());
     }
-    let root = Path::new(&request.project).canonicalize().map_err(|e| e.to_string())?;
+    let root = Path::new(request.cwd()).canonicalize().map_err(|e| e.to_string())?;
+    let paths = request.rule_paths.iter().map(|path| {
+        if request.worktree.is_some() {
+            // Composer references may still be absolute paths in the primary checkout.
+            if let Ok(relative) = Path::new(path).strip_prefix(&request.project) {
+                return relative.to_string_lossy().into_owned();
+            }
+        }
+        path.clone()
+    }).collect::<Vec<_>>();
     if !root.is_dir() { return Err("Project folder is unavailable.".into()); }
     // Media goes through the shared prompt_payload path after the security wrapper.
     let mut text = String::new();
@@ -21,15 +30,16 @@ pub(super) fn input(request: &PromptRequest) -> Result<String, String> {
         text.push_str("<!-- ce-ade-mode -->\nKeep edits focused. Skip builds and checks unless requested.\n<!-- /ce-ade-mode -->\n\n");
     }
     if !request.rule_paths.is_empty() {
-        let labels = serde_json::to_string(&request.rule_paths).map_err(|e| e.to_string())?;
+        let labels = serde_json::to_string(&paths).map_err(|e| e.to_string())?;
         text.push_str(&format!("<!-- ce-ade-attachments -->\n{labels}\n"));
     }
     const END: &str = "\n<!-- /ce-ade-attachments -->\n\n";
     let mut remaining = LIMIT.saturating_sub(text.len() + request.prompt.len() + END.len());
-    for path in &request.rule_paths {
+    for path in &paths {
         let file = root.join(path).canonicalize().map_err(|e| format!("Cannot open {path}: {e}"))?;
         let relative = file.strip_prefix(&root).map_err(|_| "Simple only accepts files in this project.")?;
         if !file.is_file() || crate::agent_ignore::is_blocked(&root, &relative.to_string_lossy(), false)
+            || (request.worktree.is_some() && crate::agent_ignore::is_blocked(Path::new(&request.project), &relative.to_string_lossy(), false))
             || (request.permission_mode != "full-access" && protection::sensitive(&file))
         {
             return Err(format!("Cannot attach {path} in Simple mode."));

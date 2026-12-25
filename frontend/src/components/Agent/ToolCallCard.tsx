@@ -28,6 +28,8 @@ import { historyItems, useAgents, type ToolItem } from "../../lib/stores/agents"
 import { agentHistoryDetail } from "../../lib/agent-client";
 import { messageOf } from "../../lib/tree";
 import { useEditor } from "../../lib/stores/editor";
+import { useTurns } from "../../lib/turn-changes";
+import { fileKey } from "../../lib/changes-model";
 import { FileChangeCard } from "./FileChangeCard";
 import { TaskProgressCard } from "./TaskProgressCard";
 import { questionSummaryFrom } from "../../lib/agent-questions";
@@ -73,6 +75,7 @@ export const ToolCallCard = memo(function ToolCallCard({ item: source, initially
   const [detail, setDetail] = useState<{ source: ToolItem; item?: ToolItem; error?: string }>();
   const current = detail?.source === source ? detail : undefined;
   const item = current?.item ?? source;
+  const captured = useTurns(state => state.turns.find(t => t.project === project && t.revision === item.turnId));
   const loading = !!current && !current.item && !current.error;
   async function toggle() {
     if (!item.deferred) return setOpen(value => !value);
@@ -186,11 +189,13 @@ export const ToolCallCard = memo(function ToolCallCard({ item: source, initially
         <div id={`${id}-diffs`} className="flex flex-col gap-1 px-2 pb-2">
           {diffs.map((content, index) => {
             const path = projectPath(project, content.path ?? "");
+            const file = captured?.files.find(f => f.repo === project && f.path === path);
             return (
               <FileChangeCard
                 key={`${content.path}:${index}`}
                 id={`${id}-diff-${index}`}
                 path={path}
+                onReview={file ? () => useEditor.getState().openChanges({ mode: "turn", turn: item.turnId, target: fileKey(file) }) : undefined}
                 oldText={content.oldText}
                 newText={content.newText}
                 onKeep={!reviewPath(path) ? undefined : () => useAgents.getState().clearChanged(agent && session ? { agent, session } : undefined, path)}

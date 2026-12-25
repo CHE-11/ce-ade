@@ -44,6 +44,13 @@ export function ConnectPanel({editor = false}: {editor?: boolean}) {
   </div>;
 }
 
+const alertOptions = [
+  ["done", "Chat finished"], ["cancelled", "Chat stopped"],
+  ["approval", "Approval needed"], ["question", "Question asked"],
+  ["error", "Chat error"], ["permissionDenied", "Permission denied"],
+  ["timeout", "Chat timed out"], ["usage", "Usage limit reached"],
+] as const;
+
 export function ConnectRuntime() {
   const [target, setTarget] = useState<HTMLElement | null>(null);
   const [error, setError] = useState("");
@@ -92,11 +99,14 @@ export function ConnectRuntime() {
   const [label, setLabel] = useState("My desktop");
   const [phones, setPhones] = useState<Phone[]>([]);
   const [alerts, setAlerts] = useState(true);
+  const [muted, setMuted] = useState<string[]>([]);
   const [, redraw] = useState(0);
   useEffect(() => {
     if (!main) return;
     const savedOrigin = localStorage.getItem("relay.origin") ?? "";
     setAlerts(localStorage.getItem("relay.alerts") !== "off");
+    setMuted(alertOptions.map(([event]) => event).filter(event =>
+      localStorage.getItem("relay.alerts." + event) === "off"));
     setRelayUrl(savedOrigin);
     setSettings(!savedOrigin);
     setLabel(localStorage.getItem("relay.name") ?? "My desktop");
@@ -157,12 +167,13 @@ export function ConnectRuntime() {
     let active = true;
     function notify(e: Event) {
       const detail = (e as CustomEvent<CompanionAlert>).detail;
+      if (muted.includes(detail.event === "noSession" ? "error" : detail.event)) return;
       const allowed = () => active && sharesAlert(connection?.grant, detail);
       if (allowed()) void relay?.push(detail.event, allowed).catch(() => setNotice("Could not send a chat notification."));
     }
     window.addEventListener("companion-alert", notify);
     return () => { active = false; window.removeEventListener("companion-alert", notify); };
-  }, [relay, connection, alerts]);
+  }, [relay, connection, alerts, muted]);
   const state = relay?.state;
   const ready = state?.ready;
   const notification = useNotificationTest(ready && phones.length ? relay : undefined, phones);
@@ -245,9 +256,27 @@ export function ConnectRuntime() {
           setAlerts(enabled);
         }}/>
         <span id="connect-alerts-text">Send chat notifications
-          <span id="connect-alerts-hint" className="mt-1 block text-zinc-400">Shared chats only. Enable notifications in Companion settings on each device.</span>
+          <span id="connect-alerts-hint" className="mt-1 block text-zinc-400">Shared chats only. Keep this desktop connected to the relay.</span>
         </span>
       </label>
+      {alerts && <fieldset id="connect-alert-options" className="mb-3 grid gap-1 pl-5">
+        <legend className="sr-only">Chat notifications</legend>
+        {alertOptions.map(([event, label]) =>
+          <label key={event} className="flex min-h-6 items-center gap-2">
+            <input id={"connect-alert-" + event} type="checkbox" checked={!muted.includes(event)}
+              onChange={e => {
+                const enabled = e.currentTarget.checked;
+                localStorage.setItem("relay.alerts." + event, enabled ? "on" : "off");
+                setMuted(enabled ? muted.filter(item => item !== event) : [...muted, event]);
+              }}/>
+            {label}
+          </label>)}
+        <p id="connect-alert-status" role="status" className="mt-1 text-zinc-400">
+          {!connection?.grant ? "Start sharing to send alerts. " : ""}
+          {phones.length > 0 && `${phones.filter(phone => phone.subscription).length} of ${phones.length} devices subscribed. `}
+          {phones.some(phone => !phone.subscription) && "Enable notifications in Companion settings on each device."}
+        </p>
+      </fieldset>}
       {pairError && <p id="connect-pair-error" role="alert" className="text-red-400">{pairError}</p>}
       {showPairing && relay && (waiting && !pending ? <p id="connect-generating" role="status">Creating invitation…</p> :
         <PairDevice key={pending || offer?.token} relay={relay} access={sharingSummary(connection?.grant, true)}

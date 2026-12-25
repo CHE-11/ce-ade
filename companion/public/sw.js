@@ -7,16 +7,28 @@ const messages = new Map([
   ["timeout", "A chat timed out."],
   ["usage", "A chat reached a usage limit."],
 ]);
-self.addEventListener("push", event => {
+async function showAlert(payload) {
   const owner = new URL(self.registration.scope).pathname.match(/^\/push\/([a-f0-9]{64})\/$/)?.[1];
-  if (!owner) return;
-  let kind;
-  try { kind = event.data?.json()?.event; } catch {}
-  event.waitUntil(self.registration.showNotification("CE-ADE", {
-    body: messages.get(kind) ?? "A chat encountered an error.",
+  if (!owner) return false;
+  await self.registration.showNotification("CE-ADE", {
+    body: messages.get(payload?.event) ?? "A chat encountered an error.",
+    tag: payload?.id,
     icon: "/icons/192.png",
     data: { owner },
-  }));
+  });
+  return true;
+}
+
+self.addEventListener("push", event => {
+  let payload;
+  try { payload = event.data?.json(); } catch {}
+  event.waitUntil(showAlert(payload));
+});
+
+self.addEventListener("message", event => {
+  const port = event.ports[0];
+  if (!port || event.data?.kind !== "chat-alert") return;
+  event.waitUntil(showAlert(event.data).then(ok => port.postMessage(ok), () => port.postMessage(false)));
 });
 
 self.addEventListener("notificationclick", event => {

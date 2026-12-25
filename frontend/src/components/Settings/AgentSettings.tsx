@@ -253,13 +253,15 @@ export const AgentSettings = memo(function AgentSettings({ headerActions, busy, 
             </span>
           </span>
         </label>
-        {value.suggestWorktreeNames && (
-          <div id="agent-settings-worktree-model-field" className="mt-3 min-w-0">
-            <CompletionModelSelector id="agent-settings-worktree-model" dense disabled={busy}
-              emptyLabel="Choose a model for worktree names" value={value.worktreeNameModel ?? ""}
-              onChange={worktreeNameModel => onChange({ worktreeNameModel })} />
-          </div>
-        )}
+        <p id="agent-settings-worktree-send" className="mt-2 text-xs text-zinc-400">
+          Create Worktree (AI Generated Name) uses the model below even when suggestions are off.
+          On Send, Vercel AI Gateway receives up to 4,000 characters of your prompt. Charges may apply.
+        </p>
+        <div id="agent-settings-worktree-model-field" className="mt-3 min-w-0">
+          <CompletionModelSelector id="agent-settings-worktree-model" dense disabled={busy}
+            emptyLabel="Choose a model for worktree names" value={value.worktreeNameModel ?? ""}
+            onChange={worktreeNameModel => onChange({ worktreeNameModel })} />
+        </div>
       </section>
 
       <section id="agent-settings-computer-use-section" className={sectionClass}>

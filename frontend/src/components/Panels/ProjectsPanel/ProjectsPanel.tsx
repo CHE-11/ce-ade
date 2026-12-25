@@ -255,6 +255,7 @@ function tabLocations(projectPath: string, tab: Tab) {
       const copy = joinPath(tab.repo, tab.path);
       return { copy: filled(copy), relative: filled(tab.path), reveal: filled(copy) };
     }
+    case "changes":
     case "settings":
     case "docs":
     case "shortcuts":

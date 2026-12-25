@@ -1,3 +1,5 @@
+import { Channel } from "@tauri-apps/api/core";
+import { capturedFiles, rememberTurn } from "./turn-changes";
 import { invoke } from "./performance/ipc";
 import { timedAgentRead } from "./performance/agent-timing";
 import type { AgentHistoryCursor, AgentHistoryHit, AgentHistoryMatch, AgentHistoryPage } from "../../../types/git";
@@ -115,7 +117,10 @@ export function saveAgentMedia(name: string, mime: string, dataBase64: string) {
 }
 
 export function sendAgentPrompt(request: PromptRequest) {
-  return invoke<TurnResult>("agent_prompt", { request, profile: profiling });
+  const changes = new Channel<import("../../../types/git").TurnCapture>();
+  changes.onmessage = capture => rememberTurn(request.project, request.agent, request.session, request.turnId,
+    request.prompt, capturedFiles(capture), capture.partial, request.recordId);
+  return invoke<TurnResult>("agent_prompt", { request, profile: profiling, changes });
 }
 
 export function cancelAgentTurn(project: string, agent: string, session: string, turnId: string | null, cooperativeOnly = false, preparationOnly = false) {

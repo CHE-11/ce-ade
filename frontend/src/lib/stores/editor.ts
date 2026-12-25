@@ -17,6 +17,7 @@ import { planFileName } from "../agent-plan";
 /** Pinned tabs sit first in their group and survive Close Others, Close All, and Ctrl+W. */
 type TabBase = { id: string; pinned?: boolean };
 export type FileTab = TabBase & { kind: "file"; path: string; preview: boolean };
+export type ChangesTab = TabBase & { kind: "changes"; mode: "git" | "turn"; repo?: string; turn?: string; target?: string; nonce: number };
 export type DiffTab = TabBase & {
   kind: "diff";
   /** Repository folder. `path` is relative to it. */
@@ -75,6 +76,7 @@ export type SkillEditorTab = TabBase & { kind: "skill"; root: string; path: stri
 export type Tab =
   | FileTab
   | DiffTab
+  | ChangesTab
   | GraphTab
   | PrsTab
   | StashTab
@@ -136,6 +138,7 @@ type EditorStore = {
   cursor: CursorInfo | null;
   setProject: (project: string | null, initialDocs?: Record<string, DocState>) => void;
   openFile: (path: string, options?: OpenOptions) => string;
+  openChanges: (input: Pick<ChangesTab, "mode" | "repo" | "turn" | "target">, group?: string) => string;
   openDiff: (repo: string, file: { path: string; previousPath?: string | null; status: string }, options?: OpenOptions) => string;
   openGraph: (repo: string) => string;
   openPrs: (repo: string, focus: number | null) => string;
@@ -201,6 +204,7 @@ export function tabIdentity(tab: TabDraft | Tab) {
   switch (tab.kind) {
     case "file":
       return `file:${tab.path}`;
+    case "changes": return "changes";
     case "diff":
       return `diff:${projectKey(tab.repo)}:${tab.path}`;
     case "graph":
@@ -238,6 +242,7 @@ export function tabTitle(tab: Tab) {
   switch (tab.kind) {
     case "file":
       return fileName(tab.path);
+    case "changes": return "Changes";
     case "diff":
       return `${fileName(tab.path)} (changes)`;
     case "graph":
@@ -535,6 +540,9 @@ function isSavedTab(value: unknown): value is TabDraft {
   switch (tab.kind) {
     case "file":
       return typeof tab.path === "string";
+    case "changes":
+      return (tab.mode === "git" || tab.mode === "turn") && typeof tab.nonce === "number" &&
+        [tab.turn, tab.repo, tab.target].every(v => v == null || typeof v === "string");
     case "diff":
       return typeof tab.repo === "string" && typeof tab.path === "string";
     case "graph":
@@ -798,6 +806,8 @@ export const useEditor = create<EditorStore>((set, get) => {
         tabs[id] = { ...existing, focus: draft.focus, nonce: existing.nonce + 1 };
       } else if (existing.kind === "stash" && draft.kind === "stash") {
         tabs[id] = { ...existing, path: draft.path, label: draft.label };
+      } else if (existing.kind === "changes" && draft.kind === "changes") {
+        tabs[id] = { ...existing, ...draft, target: draft.target, nonce: existing.nonce + 1 };
       } else if (existing.kind === "diff" && draft.kind === "diff") {
         tabs[id] = { ...existing, status: draft.status, previousPath: draft.previousPath };
       }
@@ -940,6 +950,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       if (added) persist(get());
     },
     openFile: (path, options = {}) => open({ kind: "file", path, preview: options.preview ?? false }, options),
+    openChanges: (input, group) => open({ kind: "changes", ...input, nonce: 0 }, { group }),
     openDiff: (repo, file, options = {}) =>
       open({ kind: "diff", repo, path: file.path, previousPath: file.previousPath ?? null, status: file.status, preview: options.preview ?? true }, options),
     openGraph: (repo) => open({ kind: "graph", repo }),
@@ -1230,9 +1241,9 @@ export const useEditor = create<EditorStore>((set, get) => {
       const from = state.groups.find((group) => group.tabs.includes(tabId));
       const groups = [...state.groups, { id: newId, tabs: [], active: null }];
       set({ groups, tree });
-      if (from?.id === groupId && from.tabs.length === 1 && (tab.kind === "file" || tab.kind === "diff")) {
+      if (from?.id === groupId && from.tabs.length === 1 && (tab.kind === "file" || tab.kind === "diff" || tab.kind === "changes")) {
         const { id: _id, ...draft } = tab;
-        open({ ...draft, preview: false }, { group: newId });
+        open(draft.kind === "changes" ? draft : { ...draft, preview: false }, { group: newId });
         return newId;
       }
       relocate(tabId, newId);

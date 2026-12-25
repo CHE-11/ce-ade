@@ -183,8 +183,10 @@ pub fn create(project:&str, relative:&str, destination:&str, branch:&str, base:O
     }
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     let path = root.join(destination);
-    if crate::files::display_path(&root.canonicalize().map_err(|e| e.to_string())?) != root
-        || path.try_exists().map_err(|e| e.to_string())? || path.is_symlink() {
+    if crate::files::display_path(&root.canonicalize().map_err(|e| e.to_string())?) != root {
+        return Err("Host worktree storage is redirected".into());
+    }
+    if path.try_exists().map_err(|e| e.to_string())? || path.is_symlink() {
         return Err("Choose an unused host worktree folder name".into());
     }
     let display = crate::files::display_path(&path);
@@ -195,6 +197,10 @@ pub fn create(project:&str, relative:&str, destination:&str, branch:&str, base:O
     git(&repo,&["check-ref-format",&format!("refs/heads/{branch}")])?;
     if let Some(base) = base {
         let sha = git(&repo,&["rev-parse","--verify","--end-of-options",&format!("{base}^{{commit}}")])?;
+        // Check under MANAGEMENT so parallel chats cannot claim the same local ref.
+        if git(&repo, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok() {
+            return Err("Choose an unused local branch name".into());
+        }
         git(&repo,&["worktree","add","-b",branch,"--",target,sha.trim()])?;
     } else {
         git(&repo,&["show-ref","--verify",&format!("refs/heads/{branch}")])?;
@@ -222,6 +228,14 @@ fn sidekick_checkout_lifecycle() {
     assert!(repository(project,"..").is_err());
     let created = create(project,".","test \u{03bb}","topic",Some("HEAD".into())).unwrap();
     assert!(!Path::new(&created).starts_with(&repo));
+    std::thread::scope(|scope| {
+        let folder = scope.spawn(|| create(project, ".", "test λ", "different", Some("HEAD".into())));
+        let branch = scope.spawn(|| create(project, ".", "other", "topic", Some("HEAD".into())));
+        assert_eq!(folder.join().unwrap().unwrap_err(), "Choose an unused host worktree folder name");
+        assert_eq!(branch.join().unwrap().unwrap_err(), "Choose an unused local branch name");
+    });
+    assert_eq!(git(&repo, &["branch", "--show-current"]).unwrap().trim(), "main");
+    assert!(!Path::new(&created).with_file_name("other").exists());
     let linked = || list(project,".").unwrap().into_iter().find(|r| !r.main).unwrap();
     let row = linked();
     assert!(!row.external);
@@ -258,6 +272,10 @@ fn sidekick_checkout_lifecycle() {
     assert!(chat_directory(project, &external.path).is_err());
     assert!(change(project,".",external,"remove","").is_err());
     change(project,".",linked(),"remove","").unwrap();
+    assert!(chat_directory(project, &created).is_err());
+    // Even a new directory at the saved path must not impersonate the removed checkout.
+    std::fs::create_dir(&created).unwrap();
+    assert!(chat_directory(project, &created).is_err());
     assert!(git(&repo,&["show-ref","--verify","refs/heads/topic"]).is_ok());
 }
 
