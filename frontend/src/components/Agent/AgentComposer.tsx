@@ -555,7 +555,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
           disabled={disabled}
           spellCheck={chatSettings.spellCheck}
           placeholder={
-            disabled ? "Set up acpx to talk to an agent"
+            disabled ? "This chat is open for editing in another window"
               : running ? "Queue a follow-up"
               : workMode === "simple" ? "Describe a quick edit, @ a file, or paste a screenshot..."
               : workMode === "cheap" ? "Describe the task. Cheap mode will route routine work to lower-cost models..."

@@ -5,7 +5,6 @@ import { shortcutLabel } from "../lib/shortcuts";
 import { useSettings } from "../lib/stores/settings";
 import { orderedProjects, useProjects } from "../lib/stores/projects";
 import { useEditor } from "../lib/stores/editor";
-import { useAgents } from "../lib/stores/agents";
 import { useOnline } from "../lib/use-online";
 import { dirName, fileName } from "../lib/paths";
 import { domId } from "../lib/tree";
@@ -38,11 +37,10 @@ export function WelcomeView({ project, onOpenProject, onAddProject, onCloneProje
   const projects = useProjects((state) => state.projects);
   const recent = useEditor((state) => state.recent);
   const keybindings = useSettings((state) => state.keybindings);
-  const runtimeReady = useAgents((state) => state.runtime?.ready ?? false);
   const online = useOnline();
   const newAgentShortcut = shortcutLabel("agent-new-chat", keybindings);
   const newAgentDisabled = isCommandDisabled("agent-new-chat");
-  const newAgentTitle = !project ? "Open a project to start an agent" : !runtimeReady ? "The agent runtime is not ready" : "Start a new agent chat";
+  const newAgentTitle = !project ? "Open a project to start an agent" : "Start a new agent chat";
 
   return (
     <div id="welcome-view" data-text-find="" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto p-6">

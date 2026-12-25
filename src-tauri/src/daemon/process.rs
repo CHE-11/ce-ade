@@ -227,10 +227,26 @@ impl Process {
     }
 
     fn gone(&self) -> String {
-        match self.stderr().lines().rev().find(|line| !line.trim().is_empty()) {
-            Some(line) => format!("The agent stopped unexpectedly: {}", line.trim()),
-            None => "The agent stopped unexpectedly.".into(),
+        let stderr = self.stderr();
+        let mut lines: Vec<&str> = stderr
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .rev()
+            .take(6)
+            .collect();
+        lines.reverse();
+        if lines.is_empty() {
+            return "The agent stopped unexpectedly.".into();
         }
+        let mut tail = lines.join(" | ");
+        if tail.len() > 600 {
+            let start = (tail.len() - 600..=tail.len())
+                .find(|idx| tail.is_char_boundary(*idx))
+                .unwrap_or(0);
+            tail = format!("…{}", &tail[start..]);
+        }
+        format!("The agent stopped unexpectedly: {tail}")
     }
 }
 

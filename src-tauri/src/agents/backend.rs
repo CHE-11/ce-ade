@@ -66,33 +66,35 @@ pub(crate) fn of(chat: &Chat) -> &'static dyn AgentBackend {
 
 /// The runtime for a chat about to be used. An empty chat follows the runtime chosen in Settings.
 pub(crate) fn pick(app: &AppHandle, chat: &Chat) -> Result<&'static dyn AgentBackend, String> {
-    if remote::open_chat(chat.project, chat.agent, chat.session).is_some() {
-        return Ok(&remote::Remote);
-    }
-    let open = paseo::open_chat(chat.project, chat.agent, chat.session);
-    if host::supports(chat.agent) {
-        let saved = match &open {
-            Some(open) => Some(open.record_id.clone()),
-            None => sessions(chat.project, chat.agent)?.into_iter().find(|saved| saved.name == chat.session).map(|saved| saved.record_id),
-        };
-        // A chat with messages stays where they are.
-        if saved.map_or(Ok(true), |id| discard_if_empty(chat, &id))? {
+    let want_daemon = remote::selected(app) && host::supports(chat.agent);
+    let want_paseo = !want_daemon && paseo::supports(chat.agent);
+    let wanted: &'static dyn AgentBackend = if want_daemon {
+        &remote::Remote
+    } else if want_paseo {
+        &paseo::Paseo
+    } else {
+        &Acpx
+    };
+
+    if let Some(open) = remote::open_chat(chat.project, chat.agent, chat.session) {
+        if want_daemon {
             return Ok(&remote::Remote);
         }
-        return Ok(if open.is_some() { &paseo::Paseo } else { &Acpx });
+        return Ok(if discard_if_empty(chat, &open.record_id)? { wanted } else { &remote::Remote });
     }
-    let wanted = paseo::supports(chat.agent) && paseo::selected(app);
-    if open.is_some() == wanted {
-        return Ok(if wanted { &paseo::Paseo } else { &Acpx });
-    }
-    if let Some(open) = open {
-        // acpx is selected. Only a chat with no messages can still move to it.
-        return Ok(if discard_if_empty(chat, &open.record_id)? { &Acpx } else { &paseo::Paseo });
+    if let Some(open) = paseo::open_chat(chat.project, chat.agent, chat.session) {
+        if want_paseo {
+            return Ok(&paseo::Paseo);
+        }
+        return Ok(if discard_if_empty(chat, &open.record_id)? { wanted } else { &paseo::Paseo });
     }
     let Some(saved) = sessions(chat.project, chat.agent)?.into_iter().find(|saved| saved.name == chat.session) else {
-        return Ok(&paseo::Paseo);
+        return Ok(wanted);
     };
-    Ok(if discard_if_empty(chat, &saved.record_id)? { &paseo::Paseo } else { &Acpx })
+    if !want_daemon && !want_paseo {
+        return Ok(&Acpx);
+    }
+    Ok(if discard_if_empty(chat, &saved.record_id)? { wanted } else { &Acpx })
 }
 
 fn discard_if_empty(chat: &Chat, record_id: &str) -> Result<bool, String> {
@@ -110,7 +112,7 @@ fn discard_if_empty(chat: &Chat, record_id: &str) -> Result<bool, String> {
 /// Starts a fresh chat under a name. An earlier one with that name is closed.
 pub(crate) fn new(app: &AppHandle, chat: &Chat, simple: bool) -> Result<AgentSession, String> {
     remote::close_chat(chat.project, chat.agent, chat.session)?;
-    if host::supports(chat.agent) {
+    if remote::selected(app) && host::supports(chat.agent) {
         if !paseo::close_chat(chat.project, chat.agent, chat.session)?
             && sessions(chat.project, chat.agent)?.iter().any(|saved| saved.name == chat.session)
         {
@@ -118,7 +120,7 @@ pub(crate) fn new(app: &AppHandle, chat: &Chat, simple: bool) -> Result<AgentSes
         }
         return remote::create_chat(chat.project, chat.agent, chat.session);
     }
-    if paseo::supports(chat.agent) && paseo::selected(app) {
+    if paseo::supports(chat.agent) {
         if sessions(chat.project, chat.agent)?.iter().any(|saved| saved.name == chat.session) {
             close_session(chat.project, chat.agent, chat.session)?;
         }

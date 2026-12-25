@@ -56,7 +56,6 @@ import {
 } from "./agent-settings-shared";
 import { AgentCombobox } from "./AgentCombobox";
 import { AgentRuntimes } from "./AgentRuntimes";
-import { AgentService } from "./AgentService";
 import { ModelSortSelect } from "./ModelSortSelect";
 import { ModelGroupToggle } from "./ModelGroupToggle";
 import { ModelCombobox, ModelPrice } from "./ModelCombobox";
@@ -623,8 +622,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
         >
           {/* Runtime and defaults */}
           <section id="agent-providers-overview" className="flex flex-col gap-2.5">
-            <AgentService keepRunning={value.keepRunning !== false} disabled={busy} onKeepRunning={(keepRunning) => onChange({ keepRunning })} />
-            <AgentRuntimes />
+            <AgentRuntimes keepRunning={value.keepRunning !== false} disabled={busy} onKeepRunning={(keepRunning) => onChange({ keepRunning })} />
 
             <div id="agent-providers-default-row" className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
               <div id="agent-providers-default-agent-field" className={settingBoxClass}>
@@ -641,11 +639,6 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                     onChange={(agent) => onChange({ defaultAgent: agent })}
                   />
                 </div>
-                {defaultAgent && !visibleAgents.includes(defaultAgent) ? (
-                  <p id="agent-providers-default-agent-unavailable" className="mt-1 text-[11px] text-amber-300">
-                    {labelFor(defaultAgent)} does not run on Paseo. Its chats use ACPX.
-                  </p>
-                ) : null}
               </div>
 
               <div id="agent-providers-default-model-field" className={settingBoxClass}>
@@ -840,12 +833,6 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
               ))}
             </div>
           </div>
-
-          {visibleAgents.length < agents.length ? (
-            <p id="agent-providers-runtime-hint" className="text-xs text-zinc-500">
-              Showing providers that run on Paseo. Select ACPX above to see {agents.filter((name) => !visibleAgents.includes(name)).map(labelFor).join(", ")}.
-            </p>
-          ) : null}
 
           {/* Studio split view */}
             <section id="agent-providers-models" className="grid grid-cols-1 gap-3 lg:grid-cols-[17.5rem_minmax(0,1fr)]">
@@ -1588,7 +1575,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
           }}
         >
           <p id="agent-providers-custom-hint" className="text-xs leading-5 text-zinc-500">
-            Any program that speaks the Agent Client Protocol over stdio. Saving writes it to ~/.acpx/config.json as agents.&lt;name&gt;.argv, keeping your other acpx settings.
+            Any program that speaks the Agent Client Protocol over stdio.
           </p>
           <label id="agent-providers-custom-modal-name-field" className="flex flex-col gap-1">
             <span id="agent-providers-custom-modal-name-label" className="mb-1 block text-xs text-zinc-400">Name</span>

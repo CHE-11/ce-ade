@@ -3,8 +3,8 @@ use super::*;
 use crate::agent_permissions::Memory;
 use crate::daemon::driver::{Decision, Driver, Host, Record, Spec};
 
-/// The providers that passed every check in `tests/providers.rs`. The rest stay on their old runtime.
-pub(super) const AGENTS: &[&str] = &["claude", "antigravity", "grok-build"];
+/// The providers supported by ce-ade's agent service. Must match `DAEMON_AGENTS` in `agent-models.ts`.
+pub(super) const AGENTS: &[&str] = &["codex", "claude", "copilot", "opencode", "antigravity", "grok-build"];
 
 pub(crate) fn supports(agent: &str) -> bool {
     AGENTS.contains(&agent)
@@ -120,7 +120,7 @@ impl Host for AppHost {
         Ok(match spec.provider.as_str() {
             "codex" => Box::new(drivers::codex::open(spec, handle)?),
             "claude" => Box::new(drivers::claude::open(spec, handle, &self.scratch)?),
-            "antigravity" | "grok-build" => Box::new(drivers::acp::open(spec, handle, &self.grok)?),
+            "antigravity" | "grok-build" | "copilot" | "opencode" => Box::new(drivers::acp::open(spec, handle, &self.grok)?),
             #[cfg(debug_assertions)]
             "fake" => Box::new(crate::daemon::fake::Fake::open(spec)?),
             other => return Err(format!("{other} does not run in ce-ade's agent service yet.")),
@@ -165,10 +165,17 @@ impl Host for AppHost {
     fn models(&self, provider: &str) -> Result<Value, String> {
         let folder = self.scratch.join("models");
         fs::create_dir_all(&folder).map_err(|error| format!("Could not list the models: {error}"))?;
+        if provider == "codex" {
+            return drivers::codex::models_only(&folder.display().to_string());
+        }
         // An empty folder and no tools. Nothing is asked, so no account usage either.
         self.open(&Spec {
             provider: provider.into(), cwd: folder.display().to_string(), access: "none".into(), unattended: true, temporary: true, ..Default::default()
         }, None)?.models()
+    }
+
+    fn providers(&self) -> &'static [&'static str] {
+        AGENTS
     }
 
     fn recover(&self) {

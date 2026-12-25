@@ -123,6 +123,10 @@ pub trait Host: Send + Sync + 'static {
     /// Waits until no other turn edits the same files. The result is held for the whole turn.
     fn reserve(&self, spec: &Spec, waiting: &dyn Fn(), stopped: &dyn Fn() -> bool) -> Result<Box<dyn std::any::Any>, String>;
     fn models(&self, provider: &str) -> Result<Value, String>;
+    /// Provider IDs enabled in this daemon build.
+    fn providers(&self) -> &'static [&'static str] {
+        &[]
+    }
     /// Called once at startup, for turns that a crash left open.
     fn recover(&self) {}
 }

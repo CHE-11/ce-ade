@@ -22,6 +22,8 @@ fn models(provider: &str) -> Models {
     match provider {
         "codex" => Models { first: "gpt-6-luna", other: "gpt-5.6-luna" },
         "claude" => Models { first: "claude-haiku-5-5", other: "claude-sonnet-5-6" },
+        "copilot" => Models { first: "gpt-4.1", other: "claude-sonnet-4.5" },
+        "opencode" => Models { first: "opencode/big-pickle", other: "opencode/nemotron-3.5-super-vl-free" },
         "antigravity" => Models { first: "gemini-helium-low", other: "gemini-4-carbon-low" },
         "grok-build" => Models { first: "composer-2.5", other: "grok-4.7" },
         other => panic!("no models for {other}"),

@@ -20,6 +20,7 @@ import { IssuesPanel } from "../Panels/IssuesPanel/IssuesPanel";
 import { PullRequestsPanel } from "../Panels/PullRequestsPanel/PullRequestsPanel";
 import { TasksPanel } from "../Panels/TasksPanel/TasksPanel";
 import { AIUsagePanel } from "../Panels/AIUsagePanel/AIUsagePanel"
+import { ModelsPanel } from "../Panels/ModelsPanel/ModelsPanel";
 
 type Props = {
   id: string;
@@ -71,6 +72,9 @@ export function ViewTab({ id, tabId, sidekickView, tool, project, projectName, w
       break;
     case "usage":
       body = <AIUsagePanel settings={() => ui.openSettings("agents")} visible={active} instance={id} />;
+      break;
+    case "models":
+      body = <ModelsPanel instance={id} />;
       break;
     case "logs":
       body = <LogsPanel project={root} instance={id} visible={active} />;

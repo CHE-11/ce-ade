@@ -23,6 +23,88 @@ export interface AgentServiceStatus {
   agents: string[];
 }
 
+export interface DaemonHello {
+  protocol: number;
+  build: string;
+  pid: number;
+  epoch: string;
+}
+
+export interface DaemonDriverCheck {
+  provider: string;
+  enabled: boolean;
+  cliPath: string | null;
+  cliFound: boolean;
+  note: string;
+}
+
+export interface DaemonActiveTurn {
+  chat: string;
+  turn: string;
+  provider: string;
+  cwd: string;
+}
+
+export interface AgentServiceDiagnostics {
+  status: AgentServiceStatus;
+  selectedRuntime: "daemon" | "paseo";
+  home: string;
+  chatsDir: string;
+  currentExe: string | null;
+  currentBuild: string | null;
+  installedExe: string | null;
+  installedExeExists: boolean;
+  controlAddress: string;
+  toolsAddress: string;
+  stateFile: string;
+  stateJson: unknown;
+  errorFile: string;
+  errorText: string | null;
+  hello: DaemonHello | null;
+  activeTurns: DaemonActiveTurn[];
+  openChats: string[];
+  closing: boolean;
+  connectError: string | null;
+  pingMs: number | null;
+  drivers: DaemonDriverCheck[];
+}
+
+export interface DaemonTestEvent {
+  elapsedMs: number;
+  seq: number | null;
+  kind: string;
+  data: unknown;
+}
+
+export interface DaemonTestResult {
+  ok: boolean;
+  action: "start" | "ping" | "restart" | "models" | "prompt" | string;
+  provider: string | null;
+  durationMs: number;
+  connectMs: number | null;
+  firstEventMs: number | null;
+  status: string | null;
+  stopReason: string | null;
+  reply: string | null;
+  thought: string | null;
+  usage: unknown;
+  summary: string;
+  error: string | null;
+  data: unknown;
+  events: DaemonTestEvent[];
+}
+
+export interface DaemonTestPromptInput {
+  provider: string;
+  cwd?: string | null;
+  prompt: string;
+  model?: string | null;
+  effort?: string | null;
+  access?: "none" | "read";
+  timeoutSecs?: number;
+  includeMcp?: boolean;
+}
+
 export interface AgentRuntimeStatus {
   ready: boolean;
   acpxPath: string | null;

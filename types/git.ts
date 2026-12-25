@@ -322,6 +322,44 @@ export interface OpenAiModel {
   price: string;
 }
 
+/** One provider offer for a canonical models.dev model. Prices are USD per million tokens. */
+export interface ModelsDevOffer {
+  provider: string;
+  providerName: string;
+  modelId: string;
+  inputPrice: number | null;
+  outputPrice: number | null;
+}
+
+/** A canonical models.dev model, merged with provider offers. */
+export interface ModelsDevModel {
+  id: string;
+  name: string;
+  description: string;
+  family: string | null;
+  labId: string;
+  lab: string;
+  providers: number;
+  context: number | null;
+  outputLimit: number | null;
+  input: string[];
+  reasoning: boolean | null;
+  toolCall: boolean | null;
+  structured: boolean | null;
+  temperature: boolean | null;
+  openWeights: boolean;
+  weightsUrl: string | null;
+  inputPrice: number | null;
+  outputPrice: number | null;
+  releaseDate: string | null;
+  lastUpdated: string | null;
+  offers: ModelsDevOffer[];
+}
+
+export interface ModelsDevCatalog {
+  models: ModelsDevModel[];
+}
+
 /** A model from the models.dev catalog. Prices are USD per million tokens. */
 export interface ModelDates {
   /** Display-only source for an unversioned family alias. */
@@ -1048,7 +1086,7 @@ export interface CodeProgress {
 export interface AgentSettings {
   defaultAgent: string;
   permissionMode: AgentPermissionMode;
-  /** JSON policy passed to acpx when `permissionMode` is `policy`. */
+  /** JSON policy applied when `permissionMode` is `policy`. */
   policyJson: string;
   /**
    * Tool names and command heads that are denied even when the permission mode would allow them.
@@ -1088,13 +1126,13 @@ export interface AgentSettings {
    */
   agentOrder: string[];
   customAgents: CustomAgent[];
-  /** MCP servers sent to the agent. An empty list leaves acpx's own MCP config alone. */
+  /** MCP servers sent to the agent. */
   mcpServers: McpServer[];
   /** Expose the built-in computer use MCP server (`ce-ade-computer`) to agents. */
   computerUse: boolean;
   codeMode: "off" | "readOnly" | "full";
-  /** What runs new Codex and Claude chats. A saved chat stays on the one it started with. */
-  chatRuntime: "acpx" | "paseo";
+  /** What runs new chats. A saved chat stays on the runtime it started with. */
+  chatRuntime: "daemon" | "paseo";
   codeGraph?: boolean;
   /** Commands and tools the user allowed for every project. Missing from an older settings file. */
   permissionAllow: AgentPermissionRule[];

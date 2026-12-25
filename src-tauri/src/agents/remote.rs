@@ -48,6 +48,10 @@ fn with_link<T>(run: impl FnOnce(&mut Link) -> T) -> T {
     run(LINK.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default())
 }
 
+pub(super) fn selected(app: &AppHandle) -> bool {
+    crate::app_settings::app_settings(app).is_ok_and(|s| s.agents.chat_runtime == crate::app_settings::AgentRuntime::Daemon)
+}
+
 pub(crate) fn home() -> PathBuf {
     crate::app_settings::state_folder().join("daemon")
 }
@@ -696,5 +700,806 @@ impl AgentBackend for Remote {
     fn set_model(&self, _app: &AppHandle, _chat: &Chat, model: &str) -> Result<Value, String> {
         validate_token(model, "model")?;
         Ok(Value::Null)
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriverCheck {
+    pub provider: String,
+    pub enabled: bool,
+    pub cli_path: Option<String>,
+    pub cli_found: bool,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveTurnInfo {
+    pub chat: String,
+    pub turn: String,
+    pub provider: String,
+    pub cwd: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceDiagnostics {
+    pub status: ServiceStatus,
+    pub selected_runtime: String,
+    pub home: String,
+    pub chats_dir: String,
+    pub current_exe: Option<String>,
+    pub current_build: Option<String>,
+    pub installed_exe: Option<String>,
+    pub installed_exe_exists: bool,
+    pub control_address: String,
+    pub tools_address: String,
+    pub state_file: String,
+    pub state_json: Option<Value>,
+    pub error_file: String,
+    pub error_text: Option<String>,
+    pub hello: Option<crate::daemon::Hello>,
+    pub active_turns: Vec<ActiveTurnInfo>,
+    pub open_chats: Vec<String>,
+    pub closing: bool,
+    pub connect_error: Option<String>,
+    pub ping_ms: Option<u64>,
+    pub drivers: Vec<DriverCheck>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonTestEvent {
+    pub elapsed_ms: u64,
+    pub seq: Option<u64>,
+    pub kind: String,
+    pub data: Value,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonTestResult {
+    pub ok: bool,
+    pub action: String,
+    pub provider: Option<String>,
+    pub duration_ms: u64,
+    pub connect_ms: Option<u64>,
+    pub first_event_ms: Option<u64>,
+    pub status: Option<String>,
+    pub stop_reason: Option<String>,
+    pub reply: Option<String>,
+    pub thought: Option<String>,
+    pub usage: Option<Value>,
+    pub summary: String,
+    pub error: Option<String>,
+    pub data: Option<Value>,
+    pub events: Vec<DaemonTestEvent>,
+}
+
+const KNOWN_DRIVERS: &[&str] = &["codex", "claude", "copilot", "opencode", "antigravity", "grok-build"];
+const MAX_TEST_EVENTS: usize = 500;
+
+fn is_known_driver(provider: &str) -> bool {
+    if KNOWN_DRIVERS.contains(&provider) {
+        return true;
+    }
+    #[cfg(debug_assertions)]
+    if provider == "fake" {
+        return true;
+    }
+    false
+}
+
+fn read_daemon_error(daemon_home: &Path) -> Option<String> {
+    fs::read_to_string(daemon_home.join("daemon-error.txt"))
+        .ok()
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
+fn driver_check(provider: &str) -> DriverCheck {
+    let cli = match provider {
+        "claude" => crate::agent_cli::usage_program("claude"),
+        "codex" => crate::agent_cli::codex_program(),
+        "copilot" => crate::agent_cli::copilot_program(),
+        "opencode" => crate::agent_cli::opencode_program(),
+        "antigravity" => crate::agent_cli::antigravity_program(),
+        "grok-build" => crate::agent_cli::grok_program(),
+        #[cfg(debug_assertions)]
+        "fake" => std::env::current_exe().ok(),
+        _ => None,
+    };
+    let enabled = host::supports(provider);
+    let note = match (provider, enabled, cli.is_some()) {
+        ("fake", _, true) => "Built-in debug scripted provider.".into(),
+        (_, true, true) => "Active in ce-ade daemon.".into(),
+        (_, true, false) => "Enabled in ce-ade daemon, but CLI was not found.".into(),
+        (_, false, true) => "Driver available for testing; not yet enabled in host::AGENTS.".into(),
+        (_, false, false) => "Not yet enabled in host::AGENTS and CLI was not found.".into(),
+    };
+    DriverCheck {
+        provider: provider.to_owned(),
+        enabled,
+        cli_found: cli.is_some(),
+        cli_path: cli.map(|path| path.display().to_string()),
+        note,
+    }
+}
+
+fn check_drivers() -> Vec<DriverCheck> {
+    let mut drivers: Vec<DriverCheck> = KNOWN_DRIVERS.iter().map(|provider| driver_check(provider)).collect();
+    #[cfg(debug_assertions)]
+    drivers.push(driver_check("fake"));
+    drivers
+}
+
+fn installed_exe_path(daemon_home: &Path, exe: &Path, build: &str) -> Option<PathBuf> {
+    let name = exe.file_name()?;
+    Some(daemon_home.join("bin").join(build).join(name))
+}
+
+fn attach_error_file(mut base: String, daemon_home: &Path) -> String {
+    if let Some(logged) = read_daemon_error(daemon_home) {
+        if !base.contains(&logged) {
+            base = format!("{base}\ndaemon-error.txt: {logged}");
+        }
+    }
+    base
+}
+
+fn parse_status_turns(answer: &Value) -> Vec<ActiveTurnInfo> {
+    answer["turns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|row| ActiveTurnInfo {
+            chat: row["chat"].as_str().unwrap_or_default().to_owned(),
+            turn: row["turn"].as_str().unwrap_or_default().to_owned(),
+            provider: row["provider"].as_str().unwrap_or_default().to_owned(),
+            cwd: row["cwd"].as_str().unwrap_or_default().to_owned(),
+        })
+        .collect()
+}
+
+/// Inspects the daemon without starting it.
+pub fn diagnostics(app: &AppHandle) -> ServiceDiagnostics {
+    let daemon_home = home();
+    let chats_dir = Owner::Daemon.dir();
+    let current_exe = std::env::current_exe().ok();
+    let current_build = current_exe.as_deref().and_then(|exe| launch::build_id(exe).ok());
+    let installed_exe = current_exe
+        .as_deref()
+        .zip(current_build.as_deref())
+        .and_then(|(exe, build)| installed_exe_path(&daemon_home, exe, build));
+    let installed_exe_exists = installed_exe.as_deref().is_some_and(Path::is_file);
+    let control_address = crate::daemon::transport::address(&daemon_home, "control");
+    let tools_address = crate::daemon::transport::address(&daemon_home, "tools");
+    let state_path = daemon_home.join("daemon.json");
+    let state_json = fs::read(&state_path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let error_path = daemon_home.join("daemon-error.txt");
+    let error_text = read_daemon_error(&daemon_home);
+    let selected_runtime = match crate::app_settings::app_settings(app).map(|s| s.agents.chat_runtime) {
+        Ok(crate::app_settings::AgentRuntime::Daemon) => "daemon",
+        _ => "paseo",
+    }
+    .to_owned();
+
+    let mut found_status = ServiceStatus {
+        running: false,
+        outdated: false,
+        version: None,
+        pid: None,
+        turns: 0,
+        error: None,
+        log: error_path.display().to_string(),
+        agents: host::AGENTS,
+    };
+    let mut hello: Option<crate::daemon::Hello> = None;
+    let mut active_turns = Vec::new();
+    let mut open_chats = Vec::new();
+    let mut closing = false;
+    let mut connect_error = None;
+    let mut ping_ms = None;
+
+    let started = Instant::now();
+    let probe = Client::connect(&daemon_home, |_| {}).and_then(|client| {
+        let answer = client.call(json!({"op": "status"}), CALL_WAIT)?;
+        Ok((client.hello().clone(), answer))
+    });
+    match probe {
+        Ok((daemon_hello, answer)) => {
+            ping_ms = Some(started.elapsed().as_millis() as u64);
+            let build = answer["hello"]["build"].as_str().unwrap_or(&daemon_hello.build);
+            found_status.running = true;
+            found_status.outdated = current_build.as_deref().is_some_and(|own| own != build);
+            found_status.version = build.split('-').next().map(str::to_owned);
+            found_status.pid = answer["hello"]["pid"].as_u64().map(|pid| pid as u32).or(Some(daemon_hello.pid));
+            active_turns = parse_status_turns(&answer);
+            found_status.turns = active_turns.len();
+            open_chats = answer["open"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|value| value.as_str().map(str::to_owned))
+                .collect();
+            closing = answer["closing"].as_bool().unwrap_or(false);
+            hello = Some(daemon_hello);
+        }
+        Err(error) => {
+            connect_error = Some(error);
+            found_status.error = error_text.clone();
+        }
+    }
+
+    ServiceDiagnostics {
+        status: found_status,
+        selected_runtime,
+        home: daemon_home.display().to_string(),
+        chats_dir: chats_dir.display().to_string(),
+        current_exe: current_exe.map(|path| path.display().to_string()),
+        current_build,
+        installed_exe: installed_exe.map(|path| path.display().to_string()),
+        installed_exe_exists,
+        control_address,
+        tools_address,
+        state_file: state_path.display().to_string(),
+        state_json,
+        error_file: error_path.display().to_string(),
+        error_text,
+        hello,
+        active_turns,
+        open_chats,
+        closing,
+        connect_error,
+        ping_ms,
+        drivers: check_drivers(),
+    }
+}
+
+pub fn clear_error(app: &AppHandle) -> Result<ServiceDiagnostics, String> {
+    let path = home().join("daemon-error.txt");
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Could not remove {}: {error}", path.display())),
+    }
+    Ok(diagnostics(app))
+}
+
+pub fn start_service(_app: &AppHandle) -> DaemonTestResult {
+    let started = Instant::now();
+    let daemon_home = home();
+    match client(true).and_then(|c| c.call(json!({"op": "status"}), CALL_WAIT).map(|status| (c.hello().clone(), status))) {
+        Ok((hello, status)) => {
+            let duration_ms = started.elapsed().as_millis() as u64;
+            DaemonTestResult {
+                ok: true,
+                action: "start".into(),
+                provider: None,
+                duration_ms,
+                connect_ms: Some(duration_ms),
+                first_event_ms: None,
+                status: Some("running".into()),
+                stop_reason: None,
+                reply: None,
+                thought: None,
+                usage: None,
+                summary: format!("Daemon ready (PID {}, build {}).", hello.pid, hello.build),
+                error: None,
+                data: Some(json!({"hello": hello, "status": status})),
+                events: Vec::new(),
+            }
+        }
+        Err(error) => DaemonTestResult {
+            ok: false,
+            action: "start".into(),
+            provider: None,
+            duration_ms: started.elapsed().as_millis() as u64,
+            connect_ms: None,
+            first_event_ms: None,
+            status: Some("error".into()),
+            stop_reason: None,
+            reply: None,
+            thought: None,
+            usage: None,
+            summary: "Failed to start or connect to the ce-ade daemon.".into(),
+            error: Some(attach_error_file(error, &daemon_home)),
+            data: None,
+            events: Vec::new(),
+        },
+    }
+}
+
+pub fn ping_service() -> DaemonTestResult {
+    let started = Instant::now();
+    let daemon_home = home();
+    let res = Client::connect(&daemon_home, |_| {}).and_then(|client| {
+        let connect_ms = started.elapsed().as_millis() as u64;
+        let answer = client.call(json!({"op": "status"}), CALL_WAIT)?;
+        Ok((client.hello().clone(), connect_ms, answer))
+    });
+    match res {
+        Ok((hello, connect_ms, answer)) => {
+            let duration_ms = started.elapsed().as_millis() as u64;
+            let turns = answer["turns"].as_array().map_or(0, Vec::len);
+            let open = answer["open"].as_array().map_or(0, Vec::len);
+            DaemonTestResult {
+                ok: true,
+                action: "ping".into(),
+                provider: None,
+                duration_ms,
+                connect_ms: Some(connect_ms),
+                first_event_ms: None,
+                status: Some("running".into()),
+                stop_reason: None,
+                reply: None,
+                thought: None,
+                usage: None,
+                summary: format!("Pong from PID {} in {duration_ms} ms ({turns} active turn(s), {open} idle chat(s)).", hello.pid),
+                error: None,
+                data: Some(answer),
+                events: Vec::new(),
+            }
+        }
+        Err(error) => DaemonTestResult {
+            ok: false,
+            action: "ping".into(),
+            provider: None,
+            duration_ms: started.elapsed().as_millis() as u64,
+            connect_ms: None,
+            first_event_ms: None,
+            status: Some("error".into()),
+            stop_reason: None,
+            reply: None,
+            thought: None,
+            usage: None,
+            summary: "Ping failed.".into(),
+            error: Some(attach_error_file(error, &daemon_home)),
+            data: None,
+            events: Vec::new(),
+        },
+    }
+}
+
+pub fn test_models(provider: &str) -> DaemonTestResult {
+    let provider = provider.trim().to_owned();
+    let started = Instant::now();
+    let daemon_home = home();
+    if !is_known_driver(&provider) {
+        return DaemonTestResult {
+            ok: false,
+            action: "models".into(),
+            provider: Some(provider.clone()),
+            duration_ms: 0,
+            connect_ms: None,
+            first_event_ms: None,
+            status: Some("error".into()),
+            stop_reason: None,
+            reply: None,
+            thought: None,
+            usage: None,
+            summary: format!("Unknown daemon driver: {provider}"),
+            error: Some(format!("Supported daemon drivers are: {}.", KNOWN_DRIVERS.join(", "))),
+            data: None,
+            events: Vec::new(),
+        };
+    }
+    let connected = match client(true) {
+        Ok(c) => c,
+        Err(error) => {
+            return DaemonTestResult {
+                ok: false,
+                action: "models".into(),
+                provider: Some(provider),
+                duration_ms: started.elapsed().as_millis() as u64,
+                connect_ms: None,
+                first_event_ms: None,
+                status: Some("error".into()),
+                stop_reason: None,
+                reply: None,
+                thought: None,
+                usage: None,
+                summary: "Could not start or connect to daemon before probing models.".into(),
+                error: Some(attach_error_file(error, &daemon_home)),
+                data: None,
+                events: Vec::new(),
+            };
+        }
+    };
+    let connect_ms = started.elapsed().as_millis() as u64;
+    match connected.call(json!({"op": "models", "provider": provider}), MODELS_WAIT) {
+        Ok(list) => {
+            let count = list.as_array().map_or(0, Vec::len);
+            DaemonTestResult {
+                ok: count > 0,
+                action: "models".into(),
+                provider: Some(provider.clone()),
+                duration_ms: started.elapsed().as_millis() as u64,
+                connect_ms: Some(connect_ms),
+                first_event_ms: None,
+                status: Some(if count > 0 { "done" } else { "error" }.into()),
+                stop_reason: None,
+                reply: None,
+                thought: None,
+                usage: None,
+                summary: if count > 0 {
+                    format!("{provider} returned {count} model(s).")
+                } else {
+                    format!("{provider} returned an empty model list.")
+                },
+                error: (count == 0).then(|| "Provider returned no models.".into()),
+                data: Some(list),
+                events: Vec::new(),
+            }
+        }
+        Err(error) => DaemonTestResult {
+            ok: false,
+            action: "models".into(),
+            provider: Some(provider.clone()),
+            duration_ms: started.elapsed().as_millis() as u64,
+            connect_ms: Some(connect_ms),
+            first_event_ms: None,
+            status: Some("error".into()),
+            stop_reason: None,
+            reply: None,
+            thought: None,
+            usage: None,
+            summary: format!("Model probe failed for {provider}."),
+            error: Some(attach_error_file(error, &daemon_home)),
+            data: None,
+            events: Vec::new(),
+        },
+    }
+}
+
+pub fn test_prompt(
+    app: &AppHandle,
+    provider: &str,
+    cwd: Option<String>,
+    prompt: String,
+    model: Option<String>,
+    effort: Option<String>,
+    access: Option<String>,
+    timeout_secs: Option<u64>,
+    include_mcp: Option<bool>,
+) -> DaemonTestResult {
+    let provider = provider.trim().to_owned();
+    let started = Instant::now();
+    let daemon_home = home();
+    if !is_known_driver(&provider) {
+        return DaemonTestResult {
+            ok: false,
+            action: "prompt".into(),
+            provider: Some(provider.clone()),
+            duration_ms: 0,
+            connect_ms: None,
+            first_event_ms: None,
+            status: Some("error".into()),
+            stop_reason: None,
+            reply: None,
+            thought: None,
+            usage: None,
+            summary: format!("Unknown daemon driver: {provider}"),
+            error: Some(format!("Supported daemon drivers are: {}.", KNOWN_DRIVERS.join(", "))),
+            data: None,
+            events: Vec::new(),
+        };
+    }
+    let prompt_text = if prompt.trim().is_empty() {
+        "Reply with the single word ok.".to_owned()
+    } else {
+        prompt
+    };
+    let access_mode = match access.as_deref() {
+        Some("read") => "read",
+        _ => "none",
+    };
+    let timeout = timeout_secs.unwrap_or(45).clamp(5, 180);
+    let work_dir = match cwd.as_deref().map(str::trim).filter(|path| !path.is_empty() && Path::new(path).is_dir()) {
+        Some(existing) => PathBuf::from(existing),
+        None => {
+            let scratch = daemon_home.join("test-cwd");
+            if let Err(error) = fs::create_dir_all(&scratch) {
+                return DaemonTestResult {
+                    ok: false,
+                    action: "prompt".into(),
+                    provider: Some(provider),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    connect_ms: None,
+                    first_event_ms: None,
+                    status: Some("error".into()),
+                    stop_reason: None,
+                    reply: None,
+                    thought: None,
+                    usage: None,
+                    summary: "Could not prepare test working directory.".into(),
+                    error: Some(error.to_string()),
+                    data: None,
+                    events: Vec::new(),
+                };
+            }
+            scratch
+        }
+    };
+
+    let (sender, receiver) = std::sync::mpsc::channel::<Option<Value>>();
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(error) => {
+            return DaemonTestResult {
+                ok: false,
+                action: "prompt".into(),
+                provider: Some(provider),
+                duration_ms: started.elapsed().as_millis() as u64,
+                connect_ms: None,
+                first_event_ms: None,
+                status: Some("error".into()),
+                stop_reason: None,
+                reply: None,
+                thought: None,
+                usage: None,
+                summary: "Could not locate current executable.".into(),
+                error: Some(error.to_string()),
+                data: None,
+                events: Vec::new(),
+            };
+        }
+    };
+    let test_client = match launch::ensure(&daemon_home, &exe, move |event| {
+        let _ = sender.send(event);
+    }) {
+        Ok(client) => client,
+        Err(error) => {
+            return DaemonTestResult {
+                ok: false,
+                action: "prompt".into(),
+                provider: Some(provider),
+                duration_ms: started.elapsed().as_millis() as u64,
+                connect_ms: None,
+                first_event_ms: None,
+                status: Some("error".into()),
+                stop_reason: None,
+                reply: None,
+                thought: None,
+                usage: None,
+                summary: "Could not start or connect to the ce-ade daemon.".into(),
+                error: Some(attach_error_file(error, &daemon_home)),
+                data: None,
+                events: Vec::new(),
+            };
+        }
+    };
+    let connect_ms = started.elapsed().as_millis() as u64;
+    let epoch = test_client.hello().epoch.clone();
+    if let Err(error) = test_client.call(json!({"op": "subscribe", "epoch": epoch, "after": 0}), CALL_WAIT) {
+        return DaemonTestResult {
+            ok: false,
+            action: "prompt".into(),
+            provider: Some(provider),
+            duration_ms: started.elapsed().as_millis() as u64,
+            connect_ms: Some(connect_ms),
+            first_event_ms: None,
+            status: Some("error".into()),
+            stop_reason: None,
+            reply: None,
+            thought: None,
+            usage: None,
+            summary: "Failed to subscribe to daemon event stream.".into(),
+            error: Some(attach_error_file(error, &daemon_home)),
+            data: None,
+            events: Vec::new(),
+        };
+    }
+
+    let chat_id = format!("{TEMPORARY}diag-{}", uuid::Uuid::new_v4());
+    let turn_id = format!("diag-{}", uuid::Uuid::new_v4());
+    let cwd_text = work_dir.display().to_string();
+    let request = PromptRequest {
+        turn_id: turn_id.clone(),
+        project: cwd_text.clone(),
+        agent: provider.clone(),
+        session: chat_id.clone(),
+        prompt: String::new(),
+        permission_mode: if access_mode == "read" { "read-project-strict".into() } else { "policy".into() },
+        policy_json: if access_mode == "read" { String::new() } else { r#"{"defaultAction":"deny"}"#.into() },
+        timeout_secs: timeout as u32,
+        ..Default::default()
+    };
+    let mcp_servers = if include_mcp.unwrap_or(false) {
+        match servers(app, &request) {
+            Ok(list) => list,
+            Err(error) => {
+                return DaemonTestResult {
+                    ok: false,
+                    action: "prompt".into(),
+                    provider: Some(provider),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    connect_ms: Some(connect_ms),
+                    first_event_ms: None,
+                    status: Some("error".into()),
+                    stop_reason: None,
+                    reply: None,
+                    thought: None,
+                    usage: None,
+                    summary: "Failed to prepare MCP server configuration for test prompt.".into(),
+                    error: Some(error),
+                    data: None,
+                    events: Vec::new(),
+                };
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    let mcp_count = mcp_servers.len();
+    let spec = Spec {
+        turn: turn_id.clone(),
+        chat: chat_id.clone(),
+        provider: provider.clone(),
+        cwd: cwd_text,
+        text: prompt_text,
+        images: Vec::new(),
+        model: named(&model),
+        effort: named(&effort),
+        fast: false,
+        servers: mcp_servers,
+        access: access_mode.into(),
+        ask_first: false,
+        unattended: true,
+        temporary: true,
+        writable: Vec::new(),
+        timeout_secs: timeout,
+        tools: Default::default(),
+        rules: json!(Rules { worktree: None, memory: Memory::default(), request }),
+    };
+
+    emit_log(
+        AgentRuntime::Daemon,
+        &turn_id,
+        "sent",
+        format!(
+            "[test] {} --model {} --effort {} --access {} --mcp {} --temporary",
+            provider,
+            spec.model.as_deref().unwrap_or("default"),
+            spec.effort.as_deref().unwrap_or("default"),
+            spec.access,
+            mcp_count
+        ),
+    );
+
+    if let Err(error) = test_client.call(json!({"op": "prompt", "spec": spec}), CALL_WAIT) {
+        emit_log(AgentRuntime::Daemon, &turn_id, "ce-ade", format!("[test] prompt error: {error}"));
+        return DaemonTestResult {
+            ok: false,
+            action: "prompt".into(),
+            provider: Some(provider),
+            duration_ms: started.elapsed().as_millis() as u64,
+            connect_ms: Some(connect_ms),
+            first_event_ms: None,
+            status: Some("error".into()),
+            stop_reason: None,
+            reply: None,
+            thought: None,
+            usage: None,
+            summary: "Daemon rejected the test prompt.".into(),
+            error: Some(attach_error_file(error, &daemon_home)),
+            data: None,
+            events: Vec::new(),
+        };
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(timeout + 15);
+    let mut events = Vec::new();
+    let mut first_event_ms = None;
+    let mut reply = String::new();
+    let mut thought = String::new();
+    let finished_status;
+    let mut stop_reason = None;
+    let mut usage = None;
+    let error_message;
+
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            let _ = test_client.call(json!({"op": "cancel", "turn": turn_id}), Duration::from_secs(5));
+            error_message = Some(format!("Timed out after {}s waiting for finished event.", timeout + 15));
+            finished_status = Some("timeout".to_owned());
+            break;
+        }
+        match receiver.recv_timeout(remaining) {
+            Ok(Some(event)) => {
+                if event["turn"].as_str() != Some(turn_id.as_str()) {
+                    continue;
+                }
+                let elapsed_ms = started.elapsed().as_millis() as u64;
+                if first_event_ms.is_none() {
+                    first_event_ms = Some(elapsed_ms);
+                }
+                let kind = event["event"].as_str().unwrap_or_default().to_owned();
+                let data = event["data"].clone();
+                if kind == "update" {
+                    match data["sessionUpdate"].as_str() {
+                        Some("agent_message_chunk") => {
+                            if let Some(text) = data["content"]["text"].as_str() {
+                                reply.push_str(text);
+                            }
+                        }
+                        Some("agent_thought_chunk") => {
+                            if let Some(text) = data["content"]["text"].as_str() {
+                                thought.push_str(text);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if events.len() < MAX_TEST_EVENTS {
+                    events.push(DaemonTestEvent {
+                        elapsed_ms,
+                        seq: event["seq"].as_u64(),
+                        kind: kind.clone(),
+                        data: data.clone(),
+                    });
+                }
+                if kind == "finished" {
+                    finished_status = data["status"].as_str().map(str::to_owned);
+                    stop_reason = data["stopReason"].as_str().map(str::to_owned);
+                    if !data["usage"].is_null() {
+                        usage = Some(data["usage"].clone());
+                    }
+                    error_message = data["message"].as_str().map(str::to_owned);
+                    break;
+                }
+            }
+            Ok(None) => {
+                error_message = Some(attach_error_file("Daemon connection closed before the test turn finished.".into(), &daemon_home));
+                finished_status = Some("error".to_owned());
+                break;
+            }
+            Err(_) => {
+                let _ = test_client.call(json!({"op": "cancel", "turn": turn_id}), Duration::from_secs(5));
+                error_message = Some(format!("Timed out after {}s waiting for finished event.", timeout + 15));
+                finished_status = Some("timeout".to_owned());
+                break;
+            }
+        }
+    }
+
+    let _ = test_client.call(json!({"op": "close", "chat": chat_id}), Duration::from_secs(5));
+    let ok = finished_status.as_deref() == Some("done");
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let reply_opt = (!reply.is_empty()).then_some(reply);
+    let thought_opt = (!thought.is_empty()).then_some(thought);
+    let summary = if ok {
+        format!("{provider} finished in {duration_ms} ms.")
+    } else {
+        format!(
+            "{provider} ended with status {} after {duration_ms} ms.",
+            finished_status.as_deref().unwrap_or("unknown")
+        )
+    };
+    emit_log(
+        AgentRuntime::Daemon,
+        &turn_id,
+        "ce-ade",
+        format!("[test] ← {}", error_message.as_deref().unwrap_or(if ok { "done" } else { "failed" })),
+    );
+
+    DaemonTestResult {
+        ok,
+        action: "prompt".into(),
+        provider: Some(provider),
+        duration_ms,
+        connect_ms: Some(connect_ms),
+        first_event_ms,
+        status: finished_status,
+        stop_reason,
+        reply: reply_opt,
+        thought: thought_opt,
+        usage,
+        summary,
+        error: error_message,
+        data: None,
+        events,
     }
 }

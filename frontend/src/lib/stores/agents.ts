@@ -1896,7 +1896,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
     refreshSessions: async () => {
       const project = get().project;
       const agent = get().active.agent;
-      if (!project || !get().runtime?.ready) return;
+      if (!project) return;
       if (!agentEnabled(agent, useSettings.getState().agents.enabledAgents)) {
         if (get().project === project && get().active.agent === agent) set({ sessions: [], sessionsLoading: false });
         return;
@@ -2176,7 +2176,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         savePlan(project, agent, session, plan);
       }
       if (!build) return useEditor.getState().openPlan(agent, session);
-      if (!plan.markdown.trim() || !get().runtime?.ready) return;
+      if (!plan.markdown.trim()) return;
       const target = { agent, session };
       get().send("Build plan: " + planDetails(plan.markdown).name, {
         ...target, workMode: action.workMode, buildPlan: true, context: [], media: [],

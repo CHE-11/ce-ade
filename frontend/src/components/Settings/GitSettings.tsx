@@ -414,11 +414,6 @@ export const GitSettings = memo(function GitSettings({
                 Default verbosity when generating AI commit messages in Source Control.
               </p>
             </div>
-            {runtime && !runtime.ready ? (
-              <p id="git-ai-runtime" className="mt-1 text-xs text-amber-200">
-                {runtime.message ?? "acpx is not ready. Install it from Agent settings."}
-              </p>
-            ) : null}
             <div id="ai-prompts" className="mt-4">
               <p id="ai-prompts-label" className="mb-1 text-xs font-semibold tracking-wide text-zinc-500 uppercase">
                 AI prompts

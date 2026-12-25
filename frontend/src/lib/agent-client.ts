@@ -4,7 +4,7 @@ import { invoke } from "./performance/ipc";
 import { timedAgentRead } from "./performance/agent-timing";
 import type { AgentHistoryCursor, AgentHistoryHit, AgentHistoryMatch, AgentHistoryPage } from "../../../types/git";
 import { profiling } from "./performance/profiler";
-import type { AgentAttachment, AgentPermissionDecision, AgentProcessStatus, AgentQuestionAnswer, AgentRuntimeStatus, AgentServiceStatus, AgentSession, PaseoStatus, PromptRequest, RunningAgentTurn, TurnResult } from "../../../types/agents";
+import type { AgentAttachment, AgentPermissionDecision, AgentProcessStatus, AgentQuestionAnswer, AgentRuntimeStatus, AgentServiceDiagnostics, AgentServiceStatus, AgentSession, DaemonTestPromptInput, DaemonTestResult, PaseoStatus, PromptRequest, RunningAgentTurn, TurnResult } from "../../../types/agents";
 
 export function agentRuntimeStatus() {
   return invoke<AgentRuntimeStatus>("agent_runtime_status");
@@ -141,6 +141,40 @@ export function agentServiceStatus() {
 /** Stops every running agent. The next message starts the service again. */
 export function stopAgentService() {
   return invoke<AgentServiceStatus>("agent_service_stop");
+}
+
+/** Reads daemon status, paths, build info, error log, and driver CLI checks without starting it. */
+export function agentServiceDiagnostics() {
+  return invoke<AgentServiceDiagnostics>("agent_service_diagnostics");
+}
+
+export function startAgentService() {
+  return invoke<DaemonTestResult>("agent_service_start");
+}
+
+export function pingAgentService() {
+  return invoke<DaemonTestResult>("agent_service_ping");
+}
+
+export function clearAgentServiceError() {
+  return invoke<AgentServiceDiagnostics>("agent_service_clear_error");
+}
+
+export function testAgentServiceModels(provider: string) {
+  return invoke<DaemonTestResult>("agent_service_test_models", { provider });
+}
+
+export function testAgentServicePrompt(input: DaemonTestPromptInput) {
+  return invoke<DaemonTestResult>("agent_service_test_prompt", {
+    provider: input.provider,
+    cwd: input.cwd ?? null,
+    prompt: input.prompt,
+    model: input.model ?? null,
+    effort: input.effort ?? null,
+    access: input.access ?? "none",
+    timeoutSecs: input.timeoutSecs ?? 45,
+    includeMcp: input.includeMcp ?? false,
+  });
 }
 
 export function cancelAgentTurn(project: string, agent: string, session: string, turnId: string | null, cooperativeOnly = false, preparationOnly = false) {

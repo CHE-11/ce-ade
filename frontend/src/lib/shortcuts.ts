@@ -79,6 +79,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   { id: "show-endpointer", label: "Show Endpointer", group: "View", binding: "" },
   ...foldCommands,
   { id: "show-ai-usage", label: "Show AI Usage", group: "View", binding: "" },
+  { id: "show-models", label: "Show Models", group: "View", binding: "" },
   { id: "settings-shortcuts", label: "Keyboard shortcuts", group: "View", binding: "" },
   { id: "reveal-active", label: "Reveal active file in Explorer", group: "View", binding: "" },
 
@@ -125,7 +126,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   { id: "agent-new-chat", label: "New agent chat", group: "Agent", binding: "Mod+N" },
   { id: "agent-cancel", label: "Stop the agent", group: "Agent", binding: "" },
   { id: "agent-clear", label: "Clear agent transcript", group: "Agent", binding: "" },
-  { id: "agent-check", label: "Check acpx installation", group: "Agent", binding: "" },
+  { id: "agent-check", label: "Test ce-ade runtime", group: "Agent", binding: "" },
 
   { id: "new-terminal", label: "New terminal", group: "Terminal", binding: "Mod+Shift+Backquote" },
   { id: "run-file", label: "Run file", group: "Terminal", binding: "Mod+Alt+N" },

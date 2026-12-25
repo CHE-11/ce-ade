@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 const CATALOG_URL: &str = "https://models.dev/api.json";
+const MODELS_DEV_CATALOG_URL: &str = "https://models.dev/catalog.json";
 const CACHE_TTL: Duration = Duration::from_secs(60 * 60);
 const MAX_MODELS: usize = 80;
 
@@ -82,6 +83,7 @@ struct PriceIndex {
 }
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+static MODELS_DEV_CACHE: Mutex<Option<(Instant, Value)>> = Mutex::new(None);
 
 #[cfg(all(test, windows))]
 pub(crate) fn fixture_prices(catalog: Value) {
@@ -90,6 +92,53 @@ pub(crate) fn fixture_prices(catalog: Value) {
         groups: groups_from_catalog(&catalog),
         prices: prices_from_catalog(&catalog),
     });
+}
+
+async fn fetch_json(url: &str, label: &str) -> Result<Value, String> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(45))
+        .build()
+        .map_err(|error| error.to_string())?;
+    let response = client
+        .get(url)
+        .header("user-agent", "ce-ade")
+        .send()
+        .await
+        .map_err(|error| format!("Could not load the {label}: {error}"))?;
+    let status = response.status();
+    let text = response
+        .text()
+        .await
+        .map_err(|error| format!("Could not read the {label}: {error}"))?;
+    if !status.is_success() {
+        return Err(format!("The {label} returned {status}."));
+    }
+    serde_json::from_str(&text).map_err(|error| format!("The {label} was not JSON: {error}"))
+}
+
+/// Full models.dev catalog (`catalog.json`) for the Models panel. Cached for an hour.
+#[tauri::command]
+pub async fn models_dev_catalog(refresh: bool) -> Result<Value, String> {
+    if !refresh {
+        if let Ok(cache) = MODELS_DEV_CACHE.lock() {
+            if let Some((at, catalog)) = cache.as_ref() {
+                if at.elapsed() < CACHE_TTL {
+                    return Ok(catalog.clone());
+                }
+            }
+        }
+    }
+    let catalog = fetch_json(MODELS_DEV_CATALOG_URL, "models.dev catalog").await?;
+    if catalog.get("models").and_then(Value::as_object).is_none()
+        || catalog.get("providers").and_then(Value::as_object).is_none()
+    {
+        return Err("The models.dev catalog was missing models or providers.".into());
+    }
+    if let Ok(mut cache) = MODELS_DEV_CACHE.lock() {
+        *cache = Some((Instant::now(), catalog.clone()));
+    }
+    Ok(catalog)
 }
 
 pub async fn list_agent_models(refresh: bool) -> Result<Vec<AgentModelGroup>, String> {

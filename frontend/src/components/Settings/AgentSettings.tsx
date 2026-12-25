@@ -360,7 +360,7 @@ export const AgentSettings = memo(function AgentSettings({ headerActions, busy, 
             Always ask
           </h4>
           <p id="agent-settings-security-ask-hint" className="mt-1 text-xs text-zinc-500">
-            A checked rule denies that tool for the turn, including in Allow all, and the transcript offers Allow and retry. Allow and retry approves that one turn. acpx matches the tool name or the first word of the title, so a command that starts with doppler is caught. A doppler call later in a bash title is not caught.
+            A checked rule denies that tool for the turn, including in Allow all, and the transcript offers Allow and retry. Allow and retry approves that one turn. ce-ade matches the tool name or the first word of the title, so a command that starts with doppler is caught. A doppler call later in a bash title is not caught.
           </p>
           <table id="agent-settings-security-ask-list" className="mt-3 w-full border-collapse overflow-visible text-left">
             <caption id="agent-settings-security-ask-caption" className="sr-only">

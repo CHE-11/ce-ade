@@ -6,12 +6,13 @@ import { cn } from "../../../lib/cn";
 import { useLayout, type LogsTab } from "../../../lib/stores/layout";
 import { AgentLogPanelView } from "./AgentLogPanelView";
 import { CompletionLogPanelView } from "./CompletionLogPanelView";
+import { DaemonTestPanelView } from "./DaemonTestPanelView";
 import { FocusLogPanelView } from "./FocusLogPanelView";
 import { SessionsPanelView } from "./SessionsPanelView";
 import { WorktreeLogPanelView } from "./WorktreeLogPanelView";
 
-const tabs = ["completion", "focus", "worktree", "daemon", "paseo", "acpx", "sessions", "usage", "processes"] as const;
-const labels: Record<LogsTab, string> = { completion: "Completion", focus: "Focus", worktree: "Tree Name Logs", daemon: "Agent service", paseo: "Paseo", acpx: "ACPX", sessions: "Sessions", usage: "Usage", processes: "Processes" };
+const tabs = ["completion", "focus", "worktree", "daemon", "daemonTest", "paseo", "sessions", "usage", "processes"] as const;
+const labels: Record<LogsTab, string> = { completion: "Completion", focus: "Focus", worktree: "Tree Name Logs", daemon: "ce-ade", daemonTest: "ce-ade Test", paseo: "Paseo", sessions: "Sessions", usage: "Usage", processes: "Processes" };
 
 type Props = { project: string | null; instance?: string; visible?: boolean };
 
@@ -86,6 +87,7 @@ export function LogsPanel({ project, instance, visible = true }: Props) {
             {item === "completion" ? <CompletionLogPanelView key={project} scope={scope} project={project} />
               : item === "focus" ? <FocusLogPanelView scope={scope} />
               : item === "worktree" ? <WorktreeLogPanelView scope={scope} />
+              : item === "daemonTest" ? <DaemonTestPanelView scope={scope} project={project} inEditor={Boolean(instance)} />
               : item === "sessions" ? <SessionsPanelView key={project} root={id} project={project} />
               : item === "usage" || item === "processes"
                 ? <UsagePanelView state={resources} id={id + "-resources-" + item} showProcesses={item === "processes"} />

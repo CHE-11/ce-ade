@@ -346,7 +346,7 @@ export function setCodeGraph(enabled: boolean) {
   return invoke<void>("set_code_graph", { enabled });
 }
 
-export function setAgentRuntime(runtime: "acpx" | "paseo") {
+export function setAgentRuntime(runtime: "daemon" | "paseo") {
   return invoke<void>("set_agent_runtime", { runtime });
 }
 
@@ -399,6 +399,10 @@ export function saveAiSettings(settings: { agent: string; prompts: AiPrompts }) 
 
 export function gatewayModelDates(ids: string[]) {
   return invoke<Record<string, ModelDates>>("gateway_model_dates", { ids });
+}
+
+export function modelsDevCatalog(refresh = false) {
+  return invoke<unknown>("models_dev_catalog", { refresh });
 }
 
 export async function listAgentModels(refresh = false): Promise<AgentModelGroup[]> {

@@ -48,7 +48,7 @@ fn profile_config(spec: &Spec, profile: &str) -> Vec<(String, Value)> {
     let roots: Map<String, Value> = spec.writable.iter().map(|root| (root.clone(), json!(true))).collect();
     let body = match profile {
         READ => {
-            project.insert(".".into(), json!("read"));
+            project.insert(".".into(), json!(if spec.access == "none" { "deny" } else { "read" }));
             json!({"filesystem": {":minimal": "read", "glob_scan_max_depth": 12, ":workspace_roots": project}, "network": {"enabled": false}})
         }
         EDIT => json!({"extends": ":workspace", "workspace_roots": roots,
@@ -77,6 +77,29 @@ fn server_config(servers: &[Value]) -> Vec<(String, Value)> {
 pub(in crate::agents) fn open(spec: &Spec, handle: Option<&Value>) -> Result<Codex<Process>, String> {
     let command = launch(crate::agent_cli::codex_program(), "Codex", &["app-server"], &spec.cwd)?;
     Codex::connect(Process::spawn(command)?, spec, handle)
+}
+
+/// Lists Codex's advertised models without opening a conversation thread or sandbox.
+pub(in crate::agents) fn models_only(cwd: &str) -> Result<Value, String> {
+    let command = launch(crate::agent_cli::codex_program(), "Codex", &["app-server"], cwd)?;
+    let mut rpc = Rpc::new(Process::spawn(command)?, false);
+    rpc.call("initialize", json!({
+        "clientInfo": {"name": "ce-ade", "title": "ce-ade", "version": env!("CARGO_PKG_VERSION")},
+        "capabilities": {"experimentalApi": true, "requestAttestation": false},
+    }))?;
+    rpc.notify("initialized", json!({}))?;
+    let rows = rpc.call("model/list", json!({"includeHidden": true}))?["data"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    Ok(format_models(&rows))
+}
+
+fn format_models(rows: &[Value]) -> Value {
+    rows.iter().filter(|row| row["hidden"] != true).map(|row| json!({
+        "id": row["model"], "name": row["displayName"], "fast": fast(row).is_some(), "current": row["isDefault"] == true,
+        "efforts": row["supportedReasoningEfforts"].as_array().into_iter().flatten().map(|level| &level["reasoningEffort"]).collect::<Vec<_>>(),
+    })).collect()
 }
 
 fn fast(row: &Value) -> Option<&Value> {
@@ -429,10 +452,7 @@ impl<W: Wire> Driver for Codex<W> {
     }
 
     fn models(&mut self) -> Result<Value, String> {
-        Ok(self.list_models()?.iter().filter(|row| row["hidden"] != true).map(|row| json!({
-            "id": row["model"], "name": row["displayName"], "fast": fast(row).is_some(), "current": row["isDefault"] == true,
-            "efforts": row["supportedReasoningEfforts"].as_array().into_iter().flatten().map(|level| &level["reasoningEffort"]).collect::<Vec<_>>(),
-        })).collect())
+        Ok(format_models(self.list_models()?))
     }
 
     fn handle(&self) -> Option<Value> {
@@ -495,6 +515,8 @@ mod tests {
         assert!(files.get(":root").is_none(), "{files}");
         assert_eq!(files[":workspace_roots"]["."], "read");
         assert_eq!(files[":workspace_roots"]["**/.env"], "deny");
+        let none = profile_config(&spec("none"), READ);
+        assert_eq!(none[1].1["filesystem"][":workspace_roots"]["."], "deny");
         let edit = profile_config(&Spec { writable: vec!["C:/other".into()], ..spec("edit") }, EDIT);
         assert_eq!(edit[1].1["workspace_roots"]["C:/other"], true);
         assert_eq!(edit[1].1["filesystem"][":workspace_roots"]["**/*.pem"], "deny");

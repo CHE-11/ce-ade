@@ -658,17 +658,18 @@ pub struct AgentSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentRuntime {
+    /// Retired setting kept only for reading/logging legacy records. Not selectable in settings.
     Acpx,
     #[default]
     Paseo,
-    /// ce-ade's own agent service. Never a setting: a provider moves to it once it passes its checks.
+    /// ce-ade's own agent service ("ce-ade" in the UI).
     Daemon,
 }
 
-// A value from a newer version must not make the whole settings file unreadable.
+// A retired or unknown value from another version must not make the whole settings file unreadable.
 fn read_runtime<'de, D: serde::Deserializer<'de>>(input: D) -> Result<AgentRuntime, D::Error> {
     let runtime = serde_json::from_value(serde_json::Value::deserialize(input)?).unwrap_or_default();
-    Ok(if runtime == AgentRuntime::Daemon { AgentRuntime::default() } else { runtime })
+    Ok(if runtime == AgentRuntime::Acpx { AgentRuntime::default() } else { runtime })
 }
 
 /// One remembered agent permission. `key` is the match used on later requests.
@@ -1395,6 +1396,9 @@ pub async fn set_code_mode(app: AppHandle, mode: crate::codemode::Mode) -> Resul
 /// Saves at once. New chats use the choice, and open chats keep theirs.
 #[tauri::command]
 pub async fn set_agent_runtime(app: AppHandle, runtime: AgentRuntime) -> Result<(), String> {
+    if runtime == AgentRuntime::Acpx {
+        return Err("ACPX is no longer a selectable runtime. Choose ce-ade or Paseo.".into());
+    }
     tauri::async_runtime::spawn_blocking(move || with_settings_lock(|| {
         let (path, mut file) = writable_file(&app)?;
         file.agents.chat_runtime = runtime;
@@ -1414,17 +1418,18 @@ pub fn keep_agents_running(app: &AppHandle) -> bool {
 fn agents_keep_running_unless_turned_off() {
     assert!(serde_json::from_str::<AgentSettings>("{}").unwrap().keep_running);
     assert!(!serde_json::from_str::<AgentSettings>(r#"{"keepRunning":false}"#).unwrap().keep_running);
-    // The daemon is not a choice, so a file that names it falls back.
-    assert_eq!(serde_json::from_str::<AgentSettings>(r#"{"chatRuntime":"daemon"}"#).unwrap().chat_runtime, AgentRuntime::Paseo);
+    let daemon: AgentSettings = serde_json::from_str(r#"{"chatRuntime":"daemon"}"#).unwrap();
+    assert_eq!(daemon.chat_runtime, AgentRuntime::Daemon);
+    assert_eq!(serde_json::to_value(daemon).unwrap()["chatRuntime"], "daemon");
 }
 
 #[test]
 fn agent_runtime_defaults_to_paseo() {
-    for raw in ["{}", r#"{"chatRuntime":"next"}"#, r#"{"chatRuntime":null}"#, r#"{"chatRuntime":3}"#] {
+    for raw in ["{}", r#"{"chatRuntime":"acpx"}"#, r#"{"chatRuntime":"next"}"#, r#"{"chatRuntime":null}"#, r#"{"chatRuntime":3}"#] {
         assert_eq!(serde_json::from_str::<AgentSettings>(raw).unwrap().chat_runtime, AgentRuntime::Paseo);
     }
-    let saved: AgentSettings = serde_json::from_str(r#"{"chatRuntime":"acpx"}"#).unwrap();
-    assert_eq!(serde_json::to_value(saved).unwrap()["chatRuntime"], "acpx");
+    let saved: AgentSettings = serde_json::from_str(r#"{"chatRuntime":"paseo"}"#).unwrap();
+    assert_eq!(serde_json::to_value(saved).unwrap()["chatRuntime"], "paseo");
 }
 
 #[test]

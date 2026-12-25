@@ -21,6 +21,7 @@ import { PluginsPanel } from "../PluginsPanel/PluginsPanel";
 import { SkillsPanel } from "../SkillsPanel/SkillsPanel";
 import { TasksPanel } from "../TasksPanel/TasksPanel";
 import { AIUsagePanel } from "../AIUsagePanel/AIUsagePanel";
+import { ModelsPanel } from "../ModelsPanel/ModelsPanel";
 
 type Props = {
   side: SideId | "bottom";
@@ -73,6 +74,11 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
       {order.includes("usage") ? (
         <div id={`side-view-usage-${side}`} className={cn("min-h-0 min-w-0 flex-1 flex-col", view === "usage" ? "flex" : "hidden")}>
           <AIUsagePanel settings={() => ui.openSettings("agents")} visible={usageVisible} instance={side} />
+        </div>
+      ) : null}
+      {order.includes("models") ? (
+        <div id={`side-view-models-${side}`} className={cn("min-h-0 min-w-0 flex-1 flex-col", view === "models" ? "flex" : "hidden")}>
+          <ModelsPanel instance={side} />
         </div>
       ) : null}
       {order.includes("projects") ? (

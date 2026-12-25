@@ -277,7 +277,7 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
     <form id="settings-panel-ai-chat" role="tabpanel" aria-labelledby={modelsOnly ? "chat-tools-title" : "settings-tab-ai-chat"} className="mt-4 flex flex-col gap-3" onSubmit={(event) => event.preventDefault()}>
       {(!modelsOnly || !providerConfigured) && <>
       <p id="ai-chat-settings-intro" className="text-sm leading-5 text-zinc-400">
-        AI Chat uses the Vercel AI Gateway through the AI SDK. It does not use acpx, and it cannot change files. Keys stay in the system credential manager.
+        AI Chat uses the Vercel AI Gateway through the AI SDK. It does not use a coding agent runtime, and it cannot change files. Keys stay in the system credential manager.
       </p>
 
       <section id="ai-chat-settings-provider" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3">

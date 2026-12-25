@@ -74,19 +74,21 @@ test("an open legacy agent log retains the original sidebar settings", () => {
   assert.equal(layout.left.active, "tasks");
   assert.equal(layout.right.width, 420);
   assert.equal(layout.right.active, "logs");
-  assert.equal(layout.logsTab, "acpx");
+  assert.equal(layout.logsTab, "daemon");
   assert.deepEqual(layout.right.order.slice(layout.right.topCount), ["logs"]);
   writeState("layout", layout);
   assert.deepEqual(savedLayout(), layout);
 });
 
 test("resource tabs restore without changing the AI Usage tool", () => {
-  for (const logsTab of ["usage", "processes", "worktree"]) {
+  for (const logsTab of ["usage", "processes", "worktree", "daemonTest"]) {
     writeState("layout", { logsTab });
     const layout = savedLayout();
     assert.equal(layout.logsTab, logsTab);
     assert.ok(layout.right.order.includes("usage"));
   }
+  writeState("layout", { logsTab: "acpx" });
+  assert.equal(savedLayout().logsTab, "daemon");
 });
 
 test("an invalid log selection falls back without moving an explicitly docked Logs panel", () => {

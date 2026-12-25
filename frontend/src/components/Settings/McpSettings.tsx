@@ -470,7 +470,7 @@ function McpDiscover({
         </Button>
       </div>
       <p id="mcp-settings-discover-hint" className="mt-1 text-xs text-zinc-500">
-        Looks through Cursor, Claude, VS Code, Codex, Gemini, Windsurf, Zed, Continue, Cline, Copilot, acpx, and saved projects. Adding a server copies it into the list above.
+        Looks through Cursor, Claude, VS Code, Codex, Gemini, Windsurf, Zed, Continue, Cline, Copilot, and saved projects. Adding a server copies it into the list above.
       </p>
       <div id="mcp-settings-discover-filter" className="relative mt-2">
         <Search id="mcp-settings-discover-filter-icon" size={12} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-zinc-500" />
@@ -623,7 +623,7 @@ function McpImport({ busy, onImport }: { busy: boolean; onImport: (text: string)
         Import
       </h3>
       <p id="mcp-settings-import-hint" className="mt-1 text-xs text-zinc-500">
-        Paste a Cursor, Claude, or acpx MCP config. Matching names replace servers already in the list.
+        Paste a Cursor, Claude, or standard MCP JSON config. Matching names replace servers already in the list.
       </p>
       <textarea
         id="mcp-settings-import-json"

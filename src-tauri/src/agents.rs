@@ -918,8 +918,8 @@ fn version_of(program: &Path, prefix: &[String]) -> Option<String> {
 pub fn runtime_status() -> AgentRuntimeStatus {
     let node = crate::editor::resolve_program("node").ok();
     let node_version = node.as_deref().and_then(|path| version_of(path, &[]));
-    let mut status = AgentRuntimeStatus {
-        ready: false,
+    AgentRuntimeStatus {
+        ready: true,
         acpx_path: None,
         acpx_version: None,
         via_npx: false,
@@ -927,24 +927,7 @@ pub fn runtime_status() -> AgentRuntimeStatus {
         node_version,
         builtin_agents: BUILTIN_AGENTS.iter().map(|name| name.to_string()).collect(),
         message: None,
-    };
-    match acpx() {
-        Ok(runner) => {
-            status.acpx_path = Some(runner.program.display().to_string());
-            status.via_npx = runner.via_npx;
-            status.acpx_version = if runner.via_npx {
-                None
-            } else {
-                version_of(&runner.program, &[])
-            };
-            status.ready = runner.via_npx || status.acpx_version.is_some();
-            if !status.ready {
-                status.message = Some("acpx is on PATH but did not report a version.".into());
-            }
-        }
-        Err(error) => status.message = Some(error),
     }
-    status
 }
 
 fn string_field(value: &Value, keys: &[&str]) -> Option<String> {
@@ -6689,7 +6672,7 @@ pub fn ask(
     if request.prompt.trim().is_empty() {
         return Err("Nothing to send to the agent.".into());
     }
-    if host::supports(agent) {
+    if remote::selected(app) && host::supports(agent) {
         let _registered = paseo::Registered::new(&request);
         return completed(remote::complete(Some(app), &request, "read")?);
     }

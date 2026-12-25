@@ -227,7 +227,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
         ...settings.agents,
         permissionMode: normalizePermissionMode(settings.agents.permissionMode),
         codeMode: settings.agents.codeMode === "full" || settings.agents.codeMode === "readOnly" ? settings.agents.codeMode : "off",
-        chatRuntime: settings.agents.chatRuntime === "acpx" ? "acpx" : "paseo",
+        chatRuntime: settings.agents.chatRuntime === "daemon" ? "daemon" : "paseo",
         computerUse: settings.agents.computerUse !== false,
         models: settings.agents.models ?? {},
         thinking: settings.agents.thinking ?? {},

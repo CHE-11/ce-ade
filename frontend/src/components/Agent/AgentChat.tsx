@@ -4,7 +4,7 @@ import { projectKey } from "../../lib/paths";
 import { openTaskConfiguration } from "../../lib/open-task-configuration";
 import { watchTaskConfig } from "../../lib/runtime/task-config";
 import { useViewMetrics } from "../../lib/performance/resource-tracker";
-import { Check, ChevronDown, ChevronRight, ClipboardPaste, Copy, Eraser, Eye, FileCode2, FilePen, Loader2, MessageSquarePlus, Pencil, RefreshCw, Scissors, ScrollText, ShieldAlert, ShieldCheck, Sparkles, Square, SquareTerminal, Trash2, Undo2, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, ClipboardPaste, Copy, Eraser, Eye, FileCode2, FilePen, MessageSquarePlus, Pencil, Scissors, ScrollText, ShieldAlert, ShieldCheck, Sparkles, Square, SquareTerminal, Trash2, Undo2, X } from "lucide-react";
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useChatRename } from "./useChatRename";
 import { useShallow } from "zustand/react/shallow";
@@ -59,43 +59,6 @@ type Props = {
   onOpenDiff: (path: string) => void;
   onOpenSettings: () => void;
 };
-
-function RuntimeNotice({ scope, onOpenSettings }: { scope: string; onOpenSettings: () => void }) {
-  const sid = (id: string) => (scope ? `${scope}-${id}` : id);
-  const runtime = useAgents((state) => state.runtime);
-  const loading = useAgents((state) => state.runtimeLoading);
-  if (runtime?.ready) return null;
-  return (
-    <div id={sid("agent-runtime-notice")} className="m-3 flex flex-col gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 p-3 text-xs text-zinc-300">
-      <p id={sid("agent-runtime-title")} className="font-medium text-amber-200">
-        {runtime ? "acpx is not ready" : "Checking for acpx…"}
-      </p>
-      {runtime ? (
-        <>
-          <p id={sid("agent-runtime-message")} className="whitespace-pre-wrap text-zinc-400">
-            {runtime.message ?? "ce-ade runs agents through the acpx CLI."}
-          </p>
-          <p id={sid("agent-runtime-install")} className="text-zinc-400">
-            Install Node.js 22.13 or later, then run{" "}
-            <code id={sid("agent-runtime-command")} className="rounded bg-zinc-800 px-1 font-mono text-zinc-200">
-              npm install -g acpx
-            </code>
-            . Agents such as Codex or Claude Code also need their own sign-in.
-          </p>
-        </>
-      ) : null}
-      <div id={sid("agent-runtime-actions")} className="flex gap-1.5">
-        <Button id={sid("agent-runtime-retry")} size="xs" disabled={loading} onClick={() => void useAgents.getState().refreshRuntime().then(() => useAgents.getState().refreshSessions())}>
-          {loading ? <Loader2 id={sid("agent-runtime-retry-spinner")} size={12} className="animate-spin" /> : <RefreshCw id={sid("agent-runtime-retry-icon")} size={12} />}
-          Check again
-        </Button>
-        <Button id={sid("agent-runtime-settings")} size="xs" variant="ghost" onClick={onOpenSettings}>
-          Agent settings
-        </Button>
-      </div>
-    </div>
-  );
-}
 
 const RULES_TEMPLATE = `---
 description: Project rules for the agent.
@@ -188,7 +151,6 @@ function useChatProviders() {
 export const AgentChat = memo(function AgentChat({ project, repos, agent, sessionName, focusNonce, scope = "", groupId, visible = true, onOpenDiff, onOpenSettings }: Props) {
   useViewMetrics("agent", visible);
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
-  const runtime = useAgents((state) => state.runtime);
   const sessions = useAgents((state) => state.sessions);
   const header = useSessionSlice(
     sessionKey(agent, sessionName),
@@ -365,9 +327,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
             visible={visible}
             focusNonce={focusNonce}
             groupId={groupId}
-            runtimeReady={Boolean(runtime?.ready)}
             onOpenDiff={onOpenDiff}
-            onOpenSettings={onOpenSettings}
             onRetry={(text, policyOverride, context, media) => useAgents.getState().send(text, { policyOverride, context, media, agent, session: sessionName })}
           />
         )}
@@ -655,10 +615,8 @@ const ChatBody = memo(function ChatBody({
   sessionName,
   visible,
   focusNonce,
-  runtimeReady,
   groupId,
   onOpenDiff,
-  onOpenSettings,
   onRetry,
 }: {
   composer: React.RefObject<ComposerActions | null>;
@@ -670,10 +628,8 @@ const ChatBody = memo(function ChatBody({
   sessionName: string;
   visible: boolean;
   focusNonce: number;
-  runtimeReady: boolean;
   groupId?: string;
   onOpenDiff: (path: string) => void;
-  onOpenSettings: () => void;
   onRetry: (text: string, policyOverride: string | null, context: Extract<TranscriptItem, { kind: "user" }>["context"], media: Extract<TranscriptItem, { kind: "user" }>["media"]) => void;
 }) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
@@ -764,7 +720,6 @@ const ChatBody = memo(function ChatBody({
   const openDiff = useCallback((path: string) => openDiffRef.current(path), []);
   return (
     <>
-      <RuntimeNotice scope={scope} onOpenSettings={onOpenSettings} />
       {session?.error && !session.running ? (
         <div id={sid("agent-error")} className="mx-3 mt-2 flex items-start gap-2 rounded border border-red-500/30 bg-red-500/10 px-2 py-1.5 text-xs text-red-200">
           <span id={sid("agent-error-text")} className="min-w-0 flex-1 whitespace-pre-wrap">
@@ -993,7 +948,7 @@ const ChatBody = memo(function ChatBody({
         project={project}
         sessionId={session?.key ?? null}
         visible={visible}
-        disabled={!runtimeReady || !access.writable}
+        disabled={!access.writable}
         focusNonce={focusNonce}
         onSummarize={session?.items.some(item => item.kind === "user" || item.kind === "message")
           ? () => useAgents.getState().send(

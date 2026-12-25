@@ -38,8 +38,13 @@ test("a chat names what runs it", () => {
   assert.equal(chatRuntimeOf("chat-1", "claude", "paseo"), "daemon");
   assert.equal(chatRuntimeOf("paseo-1", "claude", "paseo"), "paseo");
   assert.equal(chatRuntimeOf("0199", "claude", "paseo"), "acpx");
-  assert.equal(chatRuntimeOf(null, "claude", "acpx"), "daemon");
+  assert.equal(chatRuntimeOf(null, "claude", "daemon"), "daemon");
+  assert.equal(chatRuntimeOf(null, "claude", "paseo"), "paseo");
   assert.equal(chatRuntimeOf(null, "codex", "paseo"), "paseo");
+  assert.equal(chatRuntimeOf(null, "codex", "daemon"), "daemon");
+  assert.equal(chatRuntimeOf(null, "copilot", "daemon"), "daemon");
+  assert.equal(chatRuntimeOf(null, "opencode", "daemon"), "daemon");
+  assert.equal(chatRuntimeOf(null, "pi", "daemon"), "paseo");
   assert.equal(chatRuntimeOf(null, "gemini", "paseo"), "acpx");
 });
 
@@ -66,6 +71,7 @@ test("Logs has nine accessible tabs with keyboard navigation and scoped runtime 
     "../../../lib/usage": { useUsage: visible => ({ visible }) },
     "./UsagePanelView": { UsagePanelView: ({ state, showProcesses }) => state.visible ? (showProcesses ? "Process list" : "CPU history") : "Inactive" },
     "./CompletionLogPanelView": { CompletionLogPanelView: ({ project }) => "Suggestions for " + project },
+    "./DaemonTestPanelView": { DaemonTestPanelView: ({ project }) => "Daemon tester for " + project },
     "./SessionsPanelView": { SessionsPanelView: ({ project }) => "Sessions for " + project },
     "./FocusLogPanelView": { FocusLogPanelView: () => "Focus requests" },
     "./WorktreeLogPanelView": { WorktreeLogPanelView: () => "Name requests" },
@@ -80,7 +86,7 @@ test("Logs has nine accessible tabs with keyboard navigation and scoped runtime 
   const first = render();
   assert.match(first, /Suggestions for repo/);
   assert.deepEqual([...buttons.values()].filter(b => b.role === "tab").map(b => b.children),
-    ["Completion", "Focus", "Tree Name Logs", "Agent service", "Paseo", "ACPX", "Sessions", "Usage", "Processes"]);
+    ["Completion", "Focus", "Tree Name Logs", "ce-ade", "ce-ade Test", "Paseo", "Sessions", "Usage", "Processes"]);
   assert.equal((first.match(/aria-selected="true"/g) ?? []).length, 1);
   buttons.get("logs-tab-focus").onClick();
   assert.match(render(), /Focus requests/);
@@ -93,12 +99,12 @@ test("Logs has nine accessible tabs with keyboard navigation and scoped runtime 
   }
   assert.match(key("ArrowRight", "worktree"), /Name requests/);
   assert.match(key("ArrowRight", "daemon"), /ce-ade activity and errors/);
+  assert.match(key("ArrowRight", "daemonTest"), /Daemon tester for repo/);
   const fromPaseo = key("ArrowRight", "paseo");
   assert.match(fromPaseo, /Explain acpx/);
   assert.doesNotMatch(fromPaseo, /Paseo unavailable/);
   buttons.get("paseo-log-clear").onClick();
   assert.match(render(), /Paseo activity and errors/);
-  assert.match(key("ArrowRight", "acpx"), /Paseo unavailable/);
   assert.match(key("ArrowRight", "sessions"), /Sessions for repo/);
   assert.match(key("ArrowRight", "usage"), /CPU history/);
   assert.match(key("End", "processes"), /Process list/);
@@ -106,6 +112,6 @@ test("Logs has nine accessible tabs with keyboard navigation and scoped runtime 
   key("ArrowLeft", "processes");
   key("Home", "completion");
   assert.match(render("editor"), /id="editor-logs-tab-completion"/);
-  buttons.get("editor-logs-tab-acpx").onClick();
+  buttons.get("editor-logs-tab-daemonTest").onClick();
   assert.equal(layout.logsTab, "completion");
 });

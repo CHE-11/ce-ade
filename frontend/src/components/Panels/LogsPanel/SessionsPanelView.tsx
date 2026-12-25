@@ -25,6 +25,7 @@ export function SessionsPanelView({ root, project }: { root: string; project: st
   const customAgents = useSettings((state) => state.agents.customAgents);
   const agentOrder = useSettings((state) => state.agents.agentOrder);
   const enabledAgents = useSettings((state) => state.agents.enabledAgents);
+  const chatRuntime = useSettings((state) => state.agents.chatRuntime);
   const providers = useMemo(() => selectableAgents([
     ...BUILTIN_AGENTS, ...(builtinAgents ?? []), ...customAgents.map(item => item.name.trim()).filter(Boolean),
   ], enabledAgents, agentOrder), [agentOrder, builtinAgents, customAgents, enabledAgents]);
@@ -184,7 +185,7 @@ export function SessionsPanelView({ root, project }: { root: string; project: st
                     const when = session.lastUsedAt ? relativeTime(session.lastUsedAt) : "";
                     const selected = active.agent === name && active.name === session.name;
                     const detail = [session.name, session.recordId, session.cwd, session.lastUsedAt ? absoluteTime(session.lastUsedAt) : ""].filter(Boolean).join(" · ");
-                    const meta = [RUNTIME_LABELS[chatRuntimeOf(session.recordId, name, "acpx")], title && session.name, session.recordId].filter(Boolean).join(" · ");
+                    const meta = [RUNTIME_LABELS[chatRuntimeOf(session.recordId, name, chatRuntime)], title && session.name, session.recordId].filter(Boolean).join(" · ");
                     const closeKey = `${name}:${session.name}`;
                     const canClose = Boolean(session.name.trim());
                     const isRunning = live?.has(session.recordId) ?? false;

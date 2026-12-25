@@ -121,10 +121,26 @@ pub(super) fn id_key(id: &Value) -> String {
 
 /// Settings of an agent that started ce-ade must not reach the agents that ce-ade starts.
 pub(super) fn clean_env(command: &mut Command) {
-    const PREFIXES: [&str; 6] = ["CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION", "CLAUDE_CODE_SSE", "CLAUDE_CODE_CHILD", "CLAUDE_AGENT_SDK", "CE_ADE_"];
+    const PREFIXES: [&str; 7] = [
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_SESSION",
+        "CLAUDE_CODE_SSE",
+        "CLAUDE_CODE_CHILD",
+        "CLAUDE_AGENT_SDK",
+        "CE_ADE_",
+        "PASEO_",
+    ];
     for (name, _) in std::env::vars_os() {
         let upper = name.to_string_lossy().to_ascii_uppercase();
-        if matches!(upper.as_str(), "CLAUDECODE" | "ELECTRON_RUN_AS_NODE") || PREFIXES.iter().any(|prefix| upper.starts_with(prefix)) {
+        if matches!(
+            upper.as_str(),
+            "CLAUDECODE"
+                | "ELECTRON_RUN_AS_NODE"
+                | "OPENCODE_CONFIG_CONTENT"
+                | "OPENCODE_SERVER_PASSWORD"
+                | "OPENCODE_SERVER_USERNAME"
+        ) || PREFIXES.iter().any(|prefix| upper.starts_with(prefix))
+        {
             command.env_remove(&name);
         }
     }

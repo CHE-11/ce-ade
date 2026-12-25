@@ -227,7 +227,6 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
       return { running: Boolean(session?.running), hasItems: (session?.items.length ?? 0) > 0, hasSession: session !== undefined };
     }),
   );
-  const runtimeReady = useAgents((state) => state.runtime?.ready ?? false);
   const online = useOnline();
   const terminalCount = useTerminals((state) => state.terminals.length);
   const [mode, setMode] = useState<WorkspaceMode>(() => initialMode(getCurrentWindow().label));
@@ -904,9 +903,10 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     { id: "show-code-graph", label: "Show Code Graph", group: "View", keywords: "symbols dependencies references callers", run: () => useLayout.getState().showTool("codeGraph") },
     { id: "show-sidekick", label: "Show Sidekick", group: "View", keywords: "agent sessions workspace rename", run: () => useLayout.getState().toggleTool("sidekick") },
     { id: "show-chat-stats", label: "Show Chat Stats", group: "View", keywords: "tokens usage cost context sources agent chat statistics", run: () => { const layout = useLayout.getState(); layout.update({ sidekickView: "Chat Stats" }); layout.showTool("sidekick"); } },
-    { id: "show-logs", label: "Show Logs", group: "View", keywords: "completion focus agent paseo acpx runtime sessions cpu gpu memory processes performance resources", run: () => useLayout.getState().toggleTool("logs") },
+    { id: "show-logs", label: "Show Logs", group: "View", keywords: "completion focus agent ce-ade daemon test paseo runtime sessions cpu gpu memory processes performance resources", run: () => useLayout.getState().toggleTool("logs") },
     { id: "show-usage", label: "Show resource usage in Logs", group: "View", keywords: "cpu gpu memory performance lag diagnostics resources", run: () => { const layout = useLayout.getState(); layout.update({ logsTab: "usage" }); layout.showTool("logs"); } },
     { id: "show-ai-usage", label: "Show AI Usage", group: "View", keywords: "providers quotas limits credits tokens costs reset weekly", run: () => useLayout.getState().toggleTool("usage") },
+    { id: "show-models", label: "Show Models", group: "View", keywords: "models.dev catalog llm pricing context enabled", run: () => useLayout.getState().toggleTool("models") },
     { id: "settings-shortcuts", label: "Keyboard shortcuts", group: "View", keywords: "keybindings hotkeys settings shortcuts", run: () => useEditor.getState().openShortcuts() },
     { id: "reveal-active", label: "Reveal active file in Explorer", group: "View", disabled: !hasTabs, run: () => {
       const tab = activeTabOf(useEditor.getState());
@@ -973,12 +973,12 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
       setAgentFocus((nonce) => nonce + 1);
     } },
     { id: "agent-add-selection", label: "Add selection to agent", group: "Agent", keybinding: "Mod+L", disabled: !hasTabs, run: () => runEditorAction("ce-ade.addSelectionToAgent") },
-    { id: "agent-new-chat", label: "New agent chat", group: "Agent", keybinding: "Mod+N", global: true, disabled: !hasProject || !runtimeReady, run: () => {
+    { id: "agent-new-chat", label: "New agent chat", group: "Agent", keybinding: "Mod+N", global: true, disabled: !hasProject, run: () => {
       openNewAgentChat(useAgents.getState().active.agent);
     } },
     { id: "agent-cancel", label: "Stop the agent", group: "Agent", disabled: !agentCommand.running, run: () => void useAgents.getState().cancel() },
     { id: "agent-clear", label: "Clear agent transcript", group: "Agent", disabled: !agentCommand.hasSession || !agentCommand.hasItems, run: () => useAgents.getState().clearTranscript() },
-    { id: "agent-check", label: "Check acpx installation", group: "Agent", run: () => void useAgents.getState().refreshRuntime() },
+    { id: "agent-check", label: "Test ce-ade runtime", group: "Agent", keywords: "daemon runtime test diagnostics debug", run: () => { const layout = useLayout.getState(); layout.update({ logsTab: "daemonTest" }); layout.showTool("logs"); } },
 
     { id: "new-terminal", label: "New terminal", group: "Terminal", keybinding: "Mod+Shift+Backquote", global: true, disabled: !hasProject, run: () => openTerminal() },
     { id: "run-file", label: "Run file", group: "Terminal", keybinding: "Mod+Alt+N", keywords: "code runner execute script", global: true, disabled: !hasProject || !canRunFile, run: () => { if (projectPath) void runEditorFile(projectPath); } },
@@ -995,7 +995,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     { id: "settings-chat", label: "Chat settings", group: "Settings", keywords: "chat enter ctrl submit composer list bullet numbered", disabled: busy, run: () => ui.openSettings("chat") },
     { id: "settings-ai-chat", label: "AI Chat settings", group: "Settings", keywords: "gateway vercel openrouter cloudflare requesty litellm key models", disabled: busy, run: () => ui.openSettings("aichat") },
     { id: "settings-agent-providers", label: "AI Agent providers and models", group: "Settings", keywords: "provider model thinking price codex claude copilot opencode pi antigravity grok", disabled: busy, run: () => ui.openSettings("agents") },
-    { id: "settings-agents", label: "AI Agent settings", group: "Settings", keywords: "acpx codex claude permissions security doppler provider model", disabled: busy, run: () => ui.openSettings("agents") },
+    { id: "settings-agents", label: "AI Agent settings", group: "Settings", keywords: "ce-ade daemon paseo codex claude permissions security doppler provider model", disabled: busy, run: () => ui.openSettings("agents") },
     { id: "settings-notifications", label: "Notifications & Alerts settings", group: "Settings", keywords: "notifications alerts sound windows background", disabled: busy, run: () => ui.openSettings("notifications") },
     { id: "settings-mcp", label: "MCP settings", group: "Settings", keywords: "mcp server tools stdio", disabled: busy, run: () => ui.openSettings("mcp") },
     { id: "settings-git", label: "Git settings", group: "Settings", keywords: "name email sign in agent prompt commit", disabled: busy, run: () => ui.openSettings("git") },
@@ -1078,7 +1078,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     },
   });
 
-  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "codeGraph" || tool === "projects" || tool === "search" || tool === "skills" || tool === "plugins" || tool === "history" || tool === "sidekick" || tool === "logs" || tool === "usage" || tool === "connect";
+  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "codeGraph" || tool === "projects" || tool === "search" || tool === "skills" || tool === "plugins" || tool === "history" || tool === "sidekick" || tool === "logs" || tool === "usage" || tool === "models" || tool === "connect";
   const showLeft = leftPane.open && !zen && leftPane.count > 0 && (hasProject || showsWithoutProject(leftPane.active));
   const showRight = rightPane.open && rightPane.count > 0 && !zen && (hasProject || showsWithoutProject(rightPane.active));
   const hasProjectsExplorerTarget = useMemo(

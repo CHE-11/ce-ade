@@ -33,20 +33,20 @@ export const BUILTIN_AGENTS = ["codex", "claude", "copilot", "opencode", "pi", "
 export const PASEO_AGENTS: readonly string[] = ["codex", "claude", "copilot", "opencode", "grok-build", "antigravity", "pi"];
 
 /** Agents that run in ce-ade's own agent service. Must match `AGENTS` in src-tauri/src/agents/host.rs. */
-export const DAEMON_AGENTS: readonly string[] = ["claude", "antigravity", "grok-build"];
+export const DAEMON_AGENTS: readonly string[] = ["codex", "claude", "copilot", "opencode", "antigravity", "grok-build"];
 
 export const RUNTIME_LABELS: Record<ChatRuntime, string> = { daemon: "ce-ade", paseo: "Paseo", acpx: "ACPX" };
 
 /** What runs a chat. Its record says so, and a chat without one starts where new chats do. */
 export function chatRuntimeOf(recordId: string | null | undefined, agent: string, setting: AgentSettings["chatRuntime"]): ChatRuntime {
   if (recordId) return recordId.startsWith("chat-") ? "daemon" : recordId.startsWith("paseo-") ? "paseo" : "acpx";
-  if (DAEMON_AGENTS.includes(agent)) return "daemon";
-  return setting === "paseo" && PASEO_AGENTS.includes(agent) ? "paseo" : "acpx";
+  if (setting === "daemon" && DAEMON_AGENTS.includes(agent)) return "daemon";
+  return PASEO_AGENTS.includes(agent) ? "paseo" : "acpx";
 }
 
-/** The agents among `known` that the selected runtime can run. ACPX runs all of them. */
-export function runtimeAgents(known: readonly string[], runtime: AgentSettings["chatRuntime"]) {
-  return runtime === "paseo" ? known.filter((name) => PASEO_AGENTS.includes(name)) : [...known];
+/** The agents among `known` that ce-ade or Paseo can run. */
+export function runtimeAgents(known: readonly string[], _runtime: AgentSettings["chatRuntime"]) {
+  return known.filter((name) => PASEO_AGENTS.includes(name) || DAEMON_AGENTS.includes(name));
 }
 
 const BUILTIN_AGENT_LABELS: Record<string, string> = {

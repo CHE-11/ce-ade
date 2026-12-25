@@ -28,10 +28,6 @@ pub(crate) fn supports(agent: &str) -> bool {
     AGENTS.contains(&agent)
 }
 
-pub(super) fn selected(app: &AppHandle) -> bool {
-    crate::app_settings::app_settings(app).is_ok_and(|s| s.agents.chat_runtime == crate::app_settings::AgentRuntime::Paseo)
-}
-
 // ---------- Install ----------
 
 fn folder(app: &AppHandle) -> Result<PathBuf, String> {
@@ -48,7 +44,7 @@ fn installed(sdk: &Path) -> bool {
     sdk.join("installed").is_file() && sdk.join("node_modules/@getpaseo/cli/dist/index.js").is_file()
 }
 
-const MISSING: &str = "Paseo is not installed. Install it in Settings > Agents, or switch the runtime to ACPX.";
+const MISSING: &str = "Paseo is not installed. Install it in Settings > AI Agent, or switch the runtime to ce-ade.";
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

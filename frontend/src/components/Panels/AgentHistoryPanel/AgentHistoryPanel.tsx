@@ -338,7 +338,7 @@ function ChatRow({
           ) : null}
           <img
             id={`${chatId}-runtime`}
-            src={runtime === "daemon" ? "/icon.png" : `/${runtime}.svg`}
+            src={runtime === "paseo" ? "/paseo.svg" : "/icon.png"}
             alt={RUNTIME_LABELS[runtime]}
             draggable={false}
             className="size-4 shrink-0"
@@ -370,7 +370,6 @@ export function AgentHistoryPanel({ project, active }: Props) {
     const enabled = selectableAgents([...names], enabledAgents, agentOrder);
     return enabled;
   }, [runtime, customAgents, enabledAgents, agentOrder]);
-  const historyReady = runtime?.ready;
   const [agents, setAgents] = useState<AgentChats[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -412,14 +411,10 @@ export function AgentHistoryPanel({ project, active }: Props) {
       setError(null);
       return;
     }
-    if (!runtime || !historyReady) {
-      setLoading(false);
-      return;
-    }
     if (agentNames.length === 0) {
       setAgents([]);
       setLoading(false);
-      setError(runtime.message);
+      setError(null);
       return;
     }
     setLoading(true);
@@ -448,7 +443,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
       setAgents(next);
       setLoading(false);
     })();
-  }, [project, runtime, agentNames, historyReady, indexed, listAgent]);
+  }, [project, agentNames, indexed, listAgent]);
 
   useEffect(() => {
     if (seenProject.current === project) return;
@@ -532,7 +527,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
   }, [filteredGroups, grouped, runningStamp]);
   const failed = displayed.filter((agent) => agent.error && agent.sessions.length === 0);
   const allFailed = displayed.length > 0 && groups.length === 0 && failed.length === displayed.length;
-  const canStart = Boolean(project && historyReady && agentNames.length > 0);
+  const canStart = Boolean(project && agentNames.length > 0);
 
   const startChat = (agent?: string) => {
     if (!project) return;
@@ -719,7 +714,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
         >
           {grouped ? <ListTree id="agent-history-group-icon" size={13} /> : <List id="agent-history-group-icon" size={13} />}
         </HeaderButton>
-        <HeaderButton id="agent-history-refresh" label="Refresh chats" disabled={!project || !historyReady} onClick={load}>
+        <HeaderButton id="agent-history-refresh" label="Refresh chats" disabled={!project} onClick={load}>
           <RefreshCw id="agent-history-refresh-icon" size={13} className={loading ? "animate-spin" : undefined} />
         </HeaderButton>
         <HeaderButton id="agent-history-new" label="New chat" disabled={!canStart} onClick={() => startChat()}>
@@ -748,18 +743,6 @@ export function AgentHistoryPanel({ project, active }: Props) {
         </p>
       ) : null}
 
-      {project && runtime && !historyReady ? (
-        <p id="agent-history-runtime" className="px-3 pb-2 text-xs leading-5 text-amber-200">
-          {runtime.message ?? "acpx is not ready. Chats load once it is available."}
-        </p>
-      ) : null}
-
-      {project && !runtime ? (
-        <p id="agent-history-runtime-checking" className="px-3 py-2 text-xs text-zinc-500">
-          Checking for acpx…
-        </p>
-      ) : null}
-
       {error ? (
         <p id="agent-history-error" className="px-3 pb-2 text-xs text-red-300">
           {error}
@@ -778,7 +761,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
         </p>
       ) : null}
 
-      {project && !loading && groups.length === 0 && !error && !allFailed && historyReady ? (
+      {project && !loading && groups.length === 0 && !error && !allFailed ? (
         <div id="agent-history-empty" className="flex flex-col gap-2 px-3 py-2">
           <p id="agent-history-empty-copy" className="text-xs leading-5 text-zinc-500">
             No local chats yet.

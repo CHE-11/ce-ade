@@ -2399,6 +2399,59 @@ async fn agent_service_stop() -> Result<agents::remote::ServiceStatus, String> {
 }
 
 #[tauri::command]
+async fn agent_service_diagnostics(app: tauri::AppHandle) -> Result<agents::remote::ServiceDiagnostics, String> {
+    blocking(move || Ok(agents::remote::diagnostics(&app))).await
+}
+
+#[tauri::command]
+async fn agent_service_start(app: tauri::AppHandle) -> Result<agents::remote::DaemonTestResult, String> {
+    blocking(move || Ok(agents::remote::start_service(&app))).await
+}
+
+#[tauri::command]
+async fn agent_service_ping() -> Result<agents::remote::DaemonTestResult, String> {
+    blocking(|| Ok(agents::remote::ping_service())).await
+}
+
+#[tauri::command]
+async fn agent_service_clear_error(app: tauri::AppHandle) -> Result<agents::remote::ServiceDiagnostics, String> {
+    blocking(move || agents::remote::clear_error(&app)).await
+}
+
+#[tauri::command]
+async fn agent_service_test_models(provider: String) -> Result<agents::remote::DaemonTestResult, String> {
+    blocking(move || Ok(agents::remote::test_models(&provider))).await
+}
+
+#[tauri::command]
+async fn agent_service_test_prompt(
+    app: tauri::AppHandle,
+    provider: String,
+    cwd: Option<String>,
+    prompt: String,
+    model: Option<String>,
+    effort: Option<String>,
+    access: Option<String>,
+    timeout_secs: Option<u64>,
+    include_mcp: Option<bool>,
+) -> Result<agents::remote::DaemonTestResult, String> {
+    blocking(move || {
+        Ok(agents::remote::test_prompt(
+            &app,
+            &provider,
+            cwd,
+            prompt,
+            model,
+            effort,
+            access,
+            timeout_secs,
+            include_mcp,
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
 async fn agent_set_model(
     window: tauri::Webview,
     app: tauri::AppHandle,
@@ -2837,6 +2890,7 @@ pub fn run() {
 
             app_storage::transcript_settings,
             list_agent_models,
+            agent_models::models_dev_catalog,
             agent_models::gateway_model_dates,
             agent_advertised_models,
             probe_agent_models,
@@ -3038,6 +3092,12 @@ pub fn run() {
             agent_join,
             agent_service_status,
             agent_service_stop,
+            agent_service_diagnostics,
+            agent_service_start,
+            agent_service_ping,
+            agent_service_clear_error,
+            agent_service_test_models,
+            agent_service_test_prompt,
             agent_plans::agent_plans_list,
             agent_plans::agent_plan_save,
             agent_plans::agent_plan_delete,

@@ -73,10 +73,16 @@ struct Daemon {
 }
 
 pub fn serve(home: PathBuf, build: String, host: Arc<dyn Host>, limits: Limits) -> Result<(), String> {
-    let mut control = match Listener::bind(&address(&home, "control")) {
+    let control_address = address(&home, "control");
+    let mut control = match Listener::bind(&control_address) {
         Ok(listener) => listener,
-        // Another daemon got there first. The window connects to that one.
-        Err(_) => return Ok(()),
+        Err(error) => {
+            // Only treat bind failure as benign when another healthy daemon actually owns the pipe.
+            if super::client::Client::connect(&home, |_| {}).is_ok() {
+                return Ok(());
+            }
+            return Err(format!("Could not bind daemon control pipe ({control_address}): {error}"));
+        }
     };
     let tools_address = address(&home, "tools");
     let mut tools = Listener::bind(&tools_address).map_err(|error| format!("Could not open the tool connection: {error}"))?;
@@ -84,6 +90,7 @@ pub fn serve(home: PathBuf, build: String, host: Arc<dyn Host>, limits: Limits) 
     let group = Group::enclose()?;
     let hello = Hello { protocol: PROTOCOL, build, pid: std::process::id(), epoch: uuid::Uuid::new_v4().to_string() };
     super::write_state(&home, &hello)?;
+    let _ = std::fs::remove_file(home.join("daemon-error.txt"));
     host.recover();
     let daemon = Arc::new(Daemon {
         host, hello, group, limits, tools: tools_address,
@@ -236,7 +243,7 @@ impl Daemon {
                 let turns: Vec<Value> = chats.active.iter()
                     .map(|(chat, active)| json!({"chat": chat, "turn": active.turn, "provider": active.provider, "cwd": active.cwd})).collect();
                 let open: Vec<&String> = chats.idle.keys().collect();
-                Ok(json!({"hello": self.hello, "turns": turns, "open": open, "closing": chats.closing}))
+                Ok(json!({"hello": self.hello, "turns": turns, "open": open, "closing": chats.closing, "providers": self.host.providers()}))
             }
             "prompt" => self.prompt(Spec::deserialize(message["spec"].take()).map_err(|e| format!("The prompt is not valid: {e}"))?),
             "cancel" => {

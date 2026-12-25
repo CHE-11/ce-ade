@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { tokenPrice, composerModels, providerModels, sortModels, gatewayMetadata, orderAgents, PASEO_AGENTS, reorderShown, runtimeAgents, BUILTIN_AGENTS, advertisedModelsFor, antigravityEffort } from "./agent-models.ts";
+import { tokenPrice, composerModels, providerModels, sortModels, gatewayMetadata, orderAgents, PASEO_AGENTS, DAEMON_AGENTS, reorderShown, runtimeAgents, BUILTIN_AGENTS, advertisedModelsFor, antigravityEffort } from "./agent-models.ts";
 
 const model = id => ({ id, name: id });
 
@@ -201,9 +201,9 @@ test("an older Antigravity list that only has suffixed IDs stays unchanged", () 
   assert.equal(composerModels(providerModels("antigravity", "gemini-helium-high", [], advertised)).resolve("gemini-helium-high"), "gemini-helium-high");
 });
 
-test("each runtime offers only the providers it can run", () => {
+test("each runtime offers only the supported providers", () => {
   const known = ["codex", "claude", "my-agent", "grok-build"];
-  assert.deepEqual(runtimeAgents(known, "acpx"), known);
+  assert.deepEqual(runtimeAgents(known, "daemon"), ["codex", "claude", "grok-build"]);
   assert.deepEqual(runtimeAgents(known, "paseo"), ["codex", "claude", "grok-build"]);
 });
 
@@ -228,4 +228,11 @@ test("the Paseo list matches the one Rust uses", async () => {
   const rust = await readFile(new URL("../../../src-tauri/src/agents/paseo.rs", import.meta.url), "utf8");
   const [, list] = rust.match(/const AGENTS: &\[&str\] = &\[([^\]]+)\]/);
   assert.deepEqual([...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]), [...PASEO_AGENTS]);
+});
+
+test("the ce-ade daemon list matches the one Rust uses", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const rust = await readFile(new URL("../../../src-tauri/src/agents/host.rs", import.meta.url), "utf8");
+  const [, list] = rust.match(/const AGENTS: &\[&str\] = &\[([^\]]+)\]/);
+  assert.deepEqual([...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]), [...DAEMON_AGENTS]);
 });

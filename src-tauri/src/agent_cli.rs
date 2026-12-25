@@ -176,11 +176,18 @@ pub(crate) fn antigravity_runtime_on_path() -> bool {
 /// The installed OpenCode CLI. acpx's built-in command is `npx opencode-ai`, a different
 /// package that does not load the providers this CLI is signed in to.
 pub(crate) fn opencode_program() -> Option<PathBuf> {
-    on_path("opencode").or_else(|| {
-        install_locations("opencode")
-            .into_iter()
-            .find(|path| path.is_file())
-    })
+    on_path("opencode")
+        .or_else(|| {
+            install_locations("opencode")
+                .into_iter()
+                .find(|path| path.is_file())
+        })
+        .or_else(|| usage_program("opencode"))
+}
+
+/// The installed GitHub Copilot CLI (`copilot --acp --stdio`).
+pub(crate) fn copilot_program() -> Option<PathBuf> {
+    on_path("copilot").or_else(|| usage_program("copilot"))
 }
 
 /// The installed Pi CLI.
@@ -1032,7 +1039,7 @@ fn check_auth(agent: &str) -> AgentCliAuth {
             agent: name,
             state: AuthState::Unknown,
             installed: None,
-            detail: "ce-ade can only check sign-in for built-in agents. Send a test prompt from the ACPX test panel to check this one.".into(),
+            detail: "ce-ade can only check sign-in for built-in agents. Send a test prompt from the Runtime Tester panel to check this one.".into(),
             login_command: None,
         };
     };
@@ -1064,7 +1071,7 @@ fn check_auth(agent: &str) -> AgentCliAuth {
         _ => (
             AuthState::Unknown,
             format!(
-                "{} has no sign-in check ce-ade can run. Send a test prompt from the ACPX test panel.",
+                "{} has no sign-in check ce-ade can run. Send a test prompt from the Runtime Tester panel.",
                 spec.agent
             ),
         ),

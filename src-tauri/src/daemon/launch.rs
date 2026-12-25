@@ -84,15 +84,31 @@ pub fn ensure(home: &Path, exe: &Path, on_event: impl Fn(Option<Value>) + Clone 
     if let Ok(client) = Client::connect(home, on_event.clone()) {
         return Ok(client);
     }
+    let error_file = home.join("daemon-error.txt");
+    let _ = std::fs::remove_file(&error_file);
     let program = install(home, exe, &build_id(exe)?)?;
     let mut launcher = start(detached(&program, LAUNCH_FLAG, home)).map_err(|error| format!("Could not start ce-ade's agents: {error}"))?;
-    let _ = launcher.wait();
-    let end = Instant::now() + START_WAIT;
+    let status = launcher.wait().map_err(|error| format!("Could not wait for ce-ade's agent launcher: {error}"))?;
+    if !status.success() {
+        let logged = std::fs::read_to_string(&error_file).ok().map(|text| text.trim().to_owned()).filter(|text| !text.is_empty());
+        let detail = logged.unwrap_or_else(|| format!("Launcher exited with {status}."));
+        return Err(format!("ce-ade's agents did not start. {detail}"));
+    }
+    let started = Instant::now();
+    let end = started + START_WAIT;
     loop {
         match Client::connect(home, on_event.clone()) {
             Ok(client) => return Ok(client),
-            Err(error) if Instant::now() >= end => return Err(format!("ce-ade's agents did not start. {error}")),
-            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            Err(error) => {
+                let logged = std::fs::read_to_string(&error_file).ok().map(|text| text.trim().to_owned()).filter(|text| !text.is_empty());
+                if let Some(detail) = logged.filter(|_| started.elapsed() >= Duration::from_millis(500) || Instant::now() >= end) {
+                    return Err(format!("ce-ade's agents did not start. {detail}"));
+                }
+                if Instant::now() >= end {
+                    return Err(format!("ce-ade's agents did not start. {error}"));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
     }
 }
