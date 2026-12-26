@@ -1,5 +1,5 @@
 import { useWorktreeProject } from "../../lib/use-worktree-project";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Folder, Plus, Search, Sparkles, TreePine } from "lucide-react";
 import type { WorktreeCheckout } from "../../../../types/git";
 import { agentSessions, ensureAgentSession, setSessionWorktree } from "../../lib/agent-client";
@@ -13,11 +13,12 @@ import { generateWorktreeNames } from "../../lib/ai-chat-gateway";
 const item = "group flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-zinc-800 focus-visible:bg-zinc-800 focus-visible:outline-sky-500 disabled:opacity-50";
 const field = "h-7 w-full rounded border border-zinc-700 bg-zinc-900 px-2 outline-sky-500";
 
-function WorktreeFields({ id, draft }: { id: string; draft: string }) {
+function WorktreeFields({ id, draft, getDraft }: { id: string; draft?: string; getDraft?: () => string }) {
   const [request] = useState(() => {
+    const currentDraft = getDraft ? getDraft() : (draft ?? "");
     const settings = useSettings.getState().agents;
-    return settings.suggestWorktreeNames && draft.trim()
-      ? { model: settings.worktreeNameModel ?? "", draft } : null;
+    return settings.suggestWorktreeNames && currentDraft.trim()
+      ? { model: settings.worktreeNameModel ?? "", draft: currentDraft } : null;
   });
   const [branch, setBranch] = useState<string | null>(null);
   const [folder, setFolder] = useState<string | null>(null);
@@ -57,8 +58,8 @@ function WorktreeFields({ id, draft }: { id: string; draft: string }) {
   </>;
 }
 
-export function ChatWorktree({ draft, id, project, agent, session, recordId: pinned, running }: {
-  draft: string; id: string; project: string; agent: string; session: string; recordId: string | null; running: boolean;
+export const ChatWorktree = memo(function ChatWorktree({ draft, getDraft, id, project, agent, session, recordId: pinned, running }: {
+  draft?: string; getDraft?: () => string; id: string; project: string; agent: string; session: string; recordId: string | null; running: boolean;
 }) {
   const listed = useAgents(s => s.project === project && s.active.agent === agent
     ? s.sessions.find(row => row.name === session && (!pinned || row.recordId === pinned)) : undefined);
@@ -196,7 +197,7 @@ export function ChatWorktree({ draft, id, project, agent, session, recordId: pin
             void select(null, new FormData(e.currentTarget));
           }}>
             <strong className="font-medium">Create worktree</strong>
-            <WorktreeFields id={id} draft={draft} />
+            <WorktreeFields id={id} draft={draft} getDraft={getDraft} />
             <div className="flex justify-end gap-2">
               <button type="button" disabled={!!busy} onClick={() => setCreating(false)}>Cancel</button>
               <button type="submit" disabled={locked || !!busy} className="rounded bg-sky-700 px-2 py-1 text-white disabled:opacity-50">Create and use</button>
@@ -257,4 +258,4 @@ export function ChatWorktree({ draft, id, project, agent, session, recordId: pin
       </div>
     </div>
   );
-}
+});

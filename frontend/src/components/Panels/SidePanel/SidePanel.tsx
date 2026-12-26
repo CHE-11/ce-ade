@@ -3,7 +3,7 @@ import { LogsPanel } from "../LogsPanel/LogsPanel";
 import { TerminalPanel } from "../TerminalPanel/TerminalPanel";
 import { SidekickPanel } from "../SidekickPanel/SidekickPanel";
 import { EndpointerPanel } from "../EndpointerPanel/EndpointerPanel";
-import { memo, useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { cn } from "../../../lib/cn";
 import { useLayout, type SideId } from "../../../lib/stores/layout";
 import { useProjects } from "../../../lib/stores/projects";
@@ -54,6 +54,7 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
   const projects = useProjects((state) => state.projects);
   const group = useProjects((state) => state.groups.find((item) => item.id === state.activeId) ?? null);
   const visibleProjects = useMemo(() => group ? projects.filter((project) => group.projectIds.includes(project.id)) : projects, [group, projects]);
+  const openAgentSettings = useCallback(() => ui.openSettings("agents"), [ui.openSettings]);
 
   return (
     <aside id={side === "bottom" ? "bottom-tools" : side === "left" ? "side-panel" : "side-panel-right"} className={cn("min-h-0 min-w-0 flex-1 flex-col bg-chrome", side === "bottom" && !view ? "hidden" : "flex")}>
@@ -73,12 +74,12 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
       )}
       {order.includes("usage") ? (
         <div id={`side-view-usage-${side}`} className={cn("min-h-0 min-w-0 flex-1 flex-col", view === "usage" ? "flex" : "hidden")}>
-          <AIUsagePanel settings={() => ui.openSettings("agents")} visible={usageVisible} instance={side} />
+          <AIUsagePanel settings={openAgentSettings} visible={usageVisible} instance={side} />
         </div>
       ) : null}
       {order.includes("models") ? (
         <div id={`side-view-models-${side}`} className={cn("min-h-0 min-w-0 flex-1 flex-col", view === "models" ? "flex" : "hidden")}>
-          <ModelsPanel instance={side} />
+          <ModelsPanel instance={side} visible={sideVisible && view === "models"} />
         </div>
       ) : null}
       {order.includes("projects") ? (

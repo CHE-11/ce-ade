@@ -1,5 +1,5 @@
 import { Check, ChevronRight, Copy, ExternalLink, Folder, FolderOpen, FolderPlus, Minus, Plus, RefreshCw, Search, Store, TextCursorInput, ToggleLeft, ToggleRight, Trash2, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../../ContextMenu";
 import { SkillMarketDialog } from "./SkillMarketDialog";
 import { ActionConfirmDialog } from "../../Dialogs/ActionConfirmDialog";
@@ -51,7 +51,7 @@ function nameError(value: string) {
   return null;
 }
 
-export function SkillsPanel({ project, instance, onReveal }: { project: string | null; instance?: string; onReveal: (path: string, expand?: boolean) => void }) {
+export const SkillsPanel = memo(function SkillsPanel({ project, instance, onReveal }: { project: string | null; instance?: string; onReveal: (path: string, expand?: boolean) => void }) {
   const sid = useCallback((id: string) => (instance ? `${instance}-${id}` : id), [instance]);
   const ready = useSkills((state) => state.ready);
   const roots = useSkills((state) => state.roots);
@@ -796,7 +796,7 @@ export function SkillsPanel({ project, instance, onReveal }: { project: string |
       />
     </div>
   );
-}
+});
 
 function SkillGroupToggle({ id, label, skills }: { id: string; label: string; skills: Skill[] }) {
   const saving = useSkills(state => state.saving);

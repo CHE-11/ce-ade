@@ -1,7 +1,7 @@
 import { usePlugins } from "@/lib/stores/plugins";
 import { readText as readClipboardText } from "@tauri-apps/plugin-clipboard-manager";
 import { pluginCommands } from "@/lib/plugins/configuration";
-import { memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, AGENT_MOVE_DRAFT_EVENT, insertMentionTokens, insertPathMentions, pathMentionToken, type AgentContext } from "../../lib/agent-context";
 import { mediaInfo, mediaFromFile, releasePreview, type AgentMedia } from "../../lib/agent-media";
@@ -37,6 +37,7 @@ import { useAgentComposerAttachments } from "./useAgentComposerAttachments";
 
 const EMPTY_CONTEXT: AgentContext[] = [];
 const EMPTY_MEDIA: AgentMedia[] = [];
+const EMPTY_TOKENS: ReadonlySet<string> = new Set();
 
 export type ComposerActions = {
   draft: () => ComposerTransfer;
@@ -205,15 +206,23 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
   const dirty = !!text || !!attachments?.context.length || !!attachments?.media.length;
   useEffect(() => onDirty?.(dirty), [onDirty, dirty]);
   const context = attachments?.context ?? EMPTY_CONTEXT;
-  const mentionedTokens = useMemo(() => new Set(mentionSpans(text).map((span) => span.token)), [text]);
+  const mentionedTokens = useMemo(
+    () => (text.includes("@") ? new Set(mentionSpans(text).map((span) => span.token)) : EMPTY_TOKENS),
+    [text],
+  );
   const visibleContext = useMemo(
-    () => context.filter((item) => {
+    () => (context.length === 0 ? EMPTY_CONTEXT : context.filter((item) => {
       const token = contextMentionToken(item);
       return token == null || !mentionedTokens.has(token);
-    }),
+    })),
     [context, mentionedTokens],
   );
   const media = attachments?.media ?? EMPTY_MEDIA;
+  const visibleMedia = useMemo(
+    () => (media.length === 0 ? EMPTY_MEDIA : media.filter((item) => !item.mentionToken || !mentionedTokens.has(item.mentionToken))),
+    [media, mentionedTokens],
+  );
+  const getDraft = useCallback(() => textRef.current, []);
   const history = useRef(new ComposerHistory());
   const inputType = useRef("");
   useLayoutEffect(() => {
@@ -518,7 +527,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
         />
       )}
       {queue.length > 0 && session && target ? <AgentQueue id={sid("agent-queue")} queue={queue} target={target} /> : null}
-      {project && session && !multiProject && <ChatProjects draft={text} readOnly={workMode === "plan" || workMode === "ask"} id={sid("agent-projects")} project={project}
+      {project && session && !multiProject && <ChatProjects getDraft={getDraft} readOnly={workMode === "plan" || workMode === "ask"} id={sid("agent-projects")} project={project}
         agent={session.agent} session={session.name} recordId={session.recordId} running={running} />}
       <div id={sid("agent-composer-box")} className={cn("relative rounded-lg border border-zinc-700 focus-within:border-zinc-500", (pathOver || tabOver || pointerOver) && "border-sky-500 bg-sky-500/5")}>
         {session?.worktreeIntent && !running && (session.worktreeIntent.failed || (!text.trim() && media.length > 0)) && (
@@ -538,7 +547,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
           sid={sid}
           project={project}
           context={visibleContext}
-          media={media.filter((item) => !item.mentionToken || !mentionedTokens.has(item.mentionToken))}
+          media={visibleMedia}
           onRemoveContext={(id) => {
             useAgents.getState().removeContext(id, target);
             inputRef.current?.focusAtLastCaret();

@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Copy, FileJson, Folder, FolderOpen, List, ListTree, Plus, RefreshCw, Search, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { cn } from "../../../lib/cn";
 import { addEndpointerConfig, configPath, openEndpoint } from "../../../lib/Endpointer";
 import { refreshEndpointer, useEndpointer } from "../../../lib/stores/endpointer";
@@ -15,7 +15,7 @@ const methodColors: Record<string, string> = {
   DELETE: "text-rose-400",
 };
 
-export function EndpointerPanel() {
+export const EndpointerPanel = memo(function EndpointerPanel() {
   const { indexes, loading } = useEndpointer();
   const [error, setError] = useState("");
   const [tree, setTree] = useState(false);
@@ -242,4 +242,4 @@ export function EndpointerPanel() {
       </footer>
     </section>
   );
-}
+});

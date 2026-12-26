@@ -74,7 +74,7 @@ export function ViewTab({ id, tabId, sidekickView, tool, project, projectName, w
       body = <AIUsagePanel settings={() => ui.openSettings("agents")} visible={active} instance={id} />;
       break;
     case "models":
-      body = <ModelsPanel instance={id} />;
+      body = <ModelsPanel instance={id} visible={active} />;
       break;
     case "logs":
       body = <LogsPanel project={root} instance={id} visible={active} />;

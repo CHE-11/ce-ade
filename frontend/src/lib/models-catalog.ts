@@ -347,8 +347,12 @@ function matchesFlag(value: boolean | null, filter: FlagFilter) {
   return value === false;
 }
 
+const searchHaystackCache = new WeakMap<ModelsDevModel, string>();
+
 function searchHaystack(model: ModelsDevModel) {
-  return [
+  const cached = searchHaystackCache.get(model);
+  if (cached !== undefined) return cached;
+  const haystack = [
     model.name,
     model.id,
     model.lab,
@@ -358,13 +362,27 @@ function searchHaystack(model: ModelsDevModel) {
     model.input.join(" "),
     ...model.offers.map((offer) => `${offer.provider} ${offer.providerName} ${offer.modelId}`),
   ].join(" ").toLowerCase();
+  searchHaystackCache.set(model, haystack);
+  return haystack;
 }
 
 export function modelMatchKey(value: string) {
   return value.trim().toLowerCase().replace(/^.*\//, "").replace(/[^a-z0-9]+/g, "-").replace(/-$/, "");
 }
 
-export function catalogModelKeys(model: Pick<ModelsDevModel, "id" | "name" | "offers">) {
+type CatalogKeySource = Pick<ModelsDevModel, "id" | "name" | "offers">;
+const catalogModelKeysCache = new WeakMap<CatalogKeySource, {
+  id: string;
+  name: string;
+  offers: readonly ModelsDevOffer[];
+  keys: Set<string>;
+}>();
+
+export function catalogModelKeys(model: CatalogKeySource) {
+  const cached = catalogModelKeysCache.get(model);
+  if (cached && cached.id === model.id && cached.name === model.name && cached.offers === model.offers) {
+    return cached.keys;
+  }
   const keys = new Set<string>();
   const add = (value: string) => {
     const raw = value.trim().toLowerCase();
@@ -377,6 +395,7 @@ export function catalogModelKeys(model: Pick<ModelsDevModel, "id" | "name" | "of
   add(model.id);
   add(model.name);
   for (const offer of model.offers) add(offer.modelId);
+  catalogModelKeysCache.set(model, { id: model.id, name: model.name, offers: model.offers, keys });
   return keys;
 }
 
@@ -401,6 +420,38 @@ export function catalogMatchesAgentModel(model: Pick<ModelsDevModel, "id" | "nam
     if (catalog.has(key)) return true;
   }
   return false;
+}
+
+export function matchCatalogAgentModels<T extends { id: string; name?: string }>(
+  models: readonly ModelsDevModel[],
+  agentModels: readonly T[],
+): Map<string, T[]> {
+  const matched = new Map<string, T[]>();
+  if (!models.length || !agentModels.length) return matched;
+  const byKey = new Map<string, number[]>();
+  for (let index = 0; index < agentModels.length; index += 1) {
+    for (const key of agentModelKeys(agentModels[index])) {
+      const list = byKey.get(key);
+      if (list) list.push(index);
+      else byKey.set(key, [index]);
+    }
+  }
+  for (const model of models) {
+    let indices: number[] | null = null;
+    for (const key of catalogModelKeys(model)) {
+      const hits = byKey.get(key);
+      if (!hits) continue;
+      indices ??= [];
+      for (const index of hits) {
+        if (!indices.includes(index)) indices.push(index);
+      }
+    }
+    if (indices && indices.length > 0) {
+      if (indices.length > 1) indices.sort((left, right) => left - right);
+      matched.set(model.id, indices.map((index) => agentModels[index]));
+    }
+  }
+  return matched;
 }
 
 export function enabledCatalogIds(models: readonly ModelsDevModel[], agentModels: readonly { id: string; name?: string }[]) {

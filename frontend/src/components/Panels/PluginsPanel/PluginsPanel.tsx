@@ -1,5 +1,5 @@
 import { Combobox } from "@/components/Combobox";
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { ArrowLeft, Check, ChevronRight, RefreshCw } from "lucide-react";
 import type { PluginPreview, PluginConfig, ManagedPlugin } from "../../../../../types/git";
 import { pluginCancel, pluginChange, pluginInstall, pluginPreview } from "../../../lib/git-client";
@@ -132,7 +132,7 @@ function Configuration({item,project,prefix}:{prefix:string;item:ManagedPlugin;p
   </div>;
 }
 
-export function PluginsPanel({project,instance}:{instance?:string;project:string|null}) {
+export const PluginsPanel = memo(function PluginsPanel({project,instance}:{instance?:string;project:string|null}) {
   const prefix=instance?instance+"-":"";
   const {items,run,busy,error}=usePlugins();
   const activeAgent=useAgents(state=>state.active.agent);
@@ -214,4 +214,4 @@ export function PluginsPanel({project,instance}:{instance?:string;project:string
       </>}
     </fieldset>
   </section>;
-}
+});

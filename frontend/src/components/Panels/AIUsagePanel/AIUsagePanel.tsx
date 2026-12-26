@@ -1,5 +1,5 @@
 import { Gauge, RefreshCw } from "lucide-react";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { memo, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { BUILTIN_AGENTS, builtinAgentLabel, runtimeAgents, selectableAgents } from "../../../lib/agent-models";
 import { cn } from "../../../lib/cn";
 import { providerUsage } from "../../../lib/git-client";
@@ -14,7 +14,7 @@ const store = createUsageStore(providerUsage);
 // These run other providers' models and have no account limits of their own.
 const unlisted = new Set(["opencode", "pi"]);
 
-export function AIUsagePanel({ visible, instance, settings }: { visible: boolean; instance: string; settings: () => void }) {
+export const AIUsagePanel = memo(function AIUsagePanel({ visible, instance, settings }: { visible: boolean; instance: string; settings: () => void }) {
   const id = "ai-usage-" + instance;
   const ready = useSettings(state => state.settings !== null);
   const builtin = useAgents(state => state.runtime?.builtinAgents);
@@ -83,4 +83,4 @@ export function AIUsagePanel({ visible, instance, settings }: { visible: boolean
       </> : <p id={id + "-empty"} className="p-3 text-zinc-400">No enabled providers. <button id={id + "-settings"} type="button" className="text-sky-400 hover:underline" onClick={settings}>Open Settings → Agents</button></p>}
     </div>
   </section>;
-}
+});

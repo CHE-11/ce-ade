@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { ChatWorktree } from "./ChatWorktree";
 import { BookOpen, Bot, Folder, FolderOpen, FolderPlus, Plus, Search, X } from "lucide-react";
 import { chatProjects, includeProjects, saveChatProjects, scopeKey, useProjectScopeRevision } from "../../lib/chat-projects";
@@ -6,8 +6,8 @@ import { sameProject } from "../../lib/paths";
 import { useProjects } from "../../lib/stores/projects";
 import { useSettings } from "../../lib/stores/settings";
 
-export function ChatProjects({ draft, id, project, agent, session, recordId, running, readOnly }: {
-  draft: string; id: string; project: string; agent: string; session: string; recordId: string | null; running: boolean; readOnly: boolean;
+export const ChatProjects = memo(function ChatProjects({ draft, getDraft, id, project, agent, session, recordId, running, readOnly }: {
+  draft?: string; getDraft?: () => string; id: string; project: string; agent: string; session: string; recordId: string | null; running: boolean; readOnly: boolean;
 }) {
   useProjectScopeRevision();
   const projects = useProjects(s => s.projects);
@@ -77,7 +77,7 @@ export function ChatProjects({ draft, id, project, agent, session, recordId, run
         <FolderPlus id={id + "-icon"} size={14} />Add project
       </button>
       {primary && (
-        <ChatWorktree draft={draft} key={key + recordId} id={id + "-worktree"} project={project} agent={agent}
+        <ChatWorktree draft={draft} getDraft={getDraft} key={key + recordId} id={id + "-worktree"} project={project} agent={agent}
           session={session} recordId={recordId} running={running} />
       )}
       <div id={id + "-panel"} ref={panel} popover="auto" aria-label="Add project"
@@ -126,4 +126,4 @@ export function ChatProjects({ draft, id, project, agent, session, recordId, run
       </div>
     </div>
   );
-}
+});

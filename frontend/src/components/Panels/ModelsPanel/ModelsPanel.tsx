@@ -16,7 +16,7 @@ import {
   Video,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Activity, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ModelsDevModel } from "../../../../../types/git";
 import { Combobox } from "../../Combobox";
 import { AgentBrandIcon, hasAgentBrand } from "../../Agent/AgentBrandIcon";
@@ -32,15 +32,14 @@ import { modelsDevCatalog } from "../../../lib/git-client";
 import {
   catalogInputs,
   catalogLabs,
-  catalogMatchesAgentModel,
   DEFAULT_MODELS_QUERY,
-  enabledCatalogIds,
   formatCount,
   formatFlag,
   formatPrice,
   groupModelsByLab,
   isModelEnabled,
   labLogoUrl,
+  matchCatalogAgentModels,
   MODELS_DEV_CATALOG_URL,
   MODELS_DEV_SITE,
   modelPageUrl,
@@ -127,16 +126,30 @@ function Flag({ id, value }: { id: string; value: boolean | null }) {
   );
 }
 
+const failedLabLogos = new Set<string>();
+
 function LabMark({ id, labId, lab }: { id: string; labId: string; lab: string }) {
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(() => failedLabLogos.has(labId) ? labId : null);
+  const broken = failed === labId || failedLabLogos.has(labId);
   return (
     <span id={id} className="flex min-w-0 items-center gap-1.5">
-      {failed ? (
+      {broken ? (
         <span id={id + "-fallback"} className="flex size-4 shrink-0 items-center justify-center rounded bg-zinc-800 text-[9px] font-semibold text-zinc-300">
           {lab.slice(0, 1)}
         </span>
       ) : (
-        <img id={id + "-logo"} src={labLogoUrl(labId)} alt="" className="size-4 shrink-0 rounded-sm bg-zinc-800 object-contain p-px" onError={() => setFailed(true)} />
+        <img
+          id={id + "-logo"}
+          src={labLogoUrl(labId)}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          className="size-4 shrink-0 rounded-sm bg-zinc-800 object-contain p-px"
+          onError={() => {
+            failedLabLogos.add(labId);
+            setFailed(labId);
+          }}
+        />
       )}
       <span id={id + "-name"} className="truncate">{lab}</span>
     </span>
@@ -201,11 +214,130 @@ function FilterChip({ id, active, children, onClick }: { id: string; active: boo
   );
 }
 
-export function ModelsPanel({ instance }: { instance?: string }) {
+type OfferedRow = { agent: string; id: string; name: string; hidden: boolean };
+type ProviderBadge = { agent: string; hidden: boolean };
+const EMPTY_OFFERED: OfferedRow[] = [];
+const EMPTY_PROVIDERS: ProviderBadge[] = [];
+
+type ModelRowProps = {
+  id: (name: string) => string;
+  model: ModelsDevModel;
+  enabled: boolean;
+  providers: ProviderBadge[];
+  active: boolean;
+  agentLabel: (agent: string) => string;
+  onSelect: (modelId: string) => void;
+  onSetEnabled: (model: ModelsDevModel, enabled: boolean) => void;
+};
+
+const CompactModelRow = memo(function CompactModelRow({ id, model, enabled, providers, active, agentLabel, onSelect, onSetEnabled }: ModelRowProps) {
+  const offered = providers.length > 0;
+  const rowId = model.id.replace(/[^a-zA-Z0-9_-]/g, "-");
+  return (
+    <li
+      id={id("models-compact-row-" + rowId)}
+      className={cn("flex items-start gap-2 px-3 py-2 hover:bg-zinc-900/80", active && "bg-sky-500/10", !enabled && "opacity-55")}
+    >
+      <label id={id("models-compact-enabled-label-" + rowId)} className="mt-0.5 inline-flex" onClick={(event) => event.stopPropagation()}>
+        <input
+          id={id("models-compact-enabled-" + rowId)}
+          type="checkbox"
+          checked={enabled}
+          disabled={!offered}
+          title={offered ? undefined : "Not offered by an enabled agent"}
+          onChange={(event) => onSetEnabled(model, event.target.checked)}
+          aria-label={`${enabled ? "Disable" : "Enable"} ${model.name}`}
+        />
+      </label>
+      <button id={id("models-compact-open-" + rowId)} type="button" onClick={() => onSelect(model.id)} className="min-w-0 flex-1 text-left">
+        <span id={id("models-compact-title-" + rowId)} className="flex items-center gap-2">
+          <span id={id("models-compact-name-" + rowId)} className="min-w-0 flex-1 truncate font-medium text-zinc-100">{model.name}</span>
+          <ProviderIcons id={id("models-compact-providers-" + rowId)} agents={providers} label={agentLabel} />
+        </span>
+        <span id={id("models-compact-id-" + rowId)} className="block truncate font-mono text-[10px] text-zinc-500">{model.id}</span>
+        <span id={id("models-compact-meta-" + rowId)} className="mt-1 flex min-w-0 items-center gap-2 text-[11px] text-zinc-400">
+          <LabMark id={id("models-compact-lab-" + rowId)} labId={model.labId} lab={model.lab} />
+          <span id={id("models-compact-price-" + rowId)} className="ml-auto shrink-0 tabular-nums">{formatPrice(model.inputPrice, model.outputPrice)}</span>
+        </span>
+      </button>
+    </li>
+  );
+});
+
+const WideModelRow = memo(function WideModelRow({ id, model, enabled, providers, active, agentLabel, onSelect, onSetEnabled }: ModelRowProps) {
+  const offered = providers.length > 0;
+  return (
+    <tr
+      id={id("models-row-" + model.id.replace(/[^a-zA-Z0-9_-]/g, "-"))}
+      onClick={() => onSelect(model.id)}
+      className={cn("cursor-pointer border-b border-zinc-900 hover:bg-zinc-900/80", active && "bg-sky-500/10", !enabled && "opacity-55")}
+    >
+      <td id={id("models-cell-enabled-" + model.id)} className="sticky left-0 z-10 border-b border-zinc-900 bg-zinc-950 px-2 py-2">
+        <label id={id("models-enabled-label-" + model.id)} className="inline-flex items-center" onClick={(event) => event.stopPropagation()}>
+          <input
+            id={id("models-enabled-toggle-" + model.id)}
+            type="checkbox"
+            checked={enabled}
+            disabled={!offered}
+            title={offered ? undefined : "Not offered by an enabled agent"}
+            onChange={(event) => onSetEnabled(model, event.target.checked)}
+            aria-label={`${enabled ? "Disable" : "Enable"} ${model.name}`}
+          />
+        </label>
+      </td>
+      <td id={id("models-cell-name-" + model.id)} className="sticky left-16 z-10 border-b border-zinc-900 bg-zinc-950 px-2 py-2">
+        <div id={id("models-title-" + model.id)} className="flex items-center gap-2">
+          <div id={id("models-name-" + model.id)} className="min-w-0 flex-1 font-medium text-zinc-100">{model.name}</div>
+          <ProviderIcons id={id("models-providers-" + model.id)} agents={providers} label={agentLabel} />
+        </div>
+        <div id={id("models-id-" + model.id)} className="font-mono text-[10px] text-zinc-500">{model.id}</div>
+      </td>
+      <td id={id("models-cell-lab-" + model.id)} className="border-b border-zinc-900 px-2 py-2">
+        <LabMark id={id("models-labmark-" + model.id)} labId={model.labId} lab={model.lab} />
+      </td>
+      <td id={id("models-cell-providers-" + model.id)} className="border-b border-zinc-900 px-2 py-2 text-right tabular-nums text-zinc-300">{model.providers}</td>
+      <td id={id("models-cell-context-" + model.id)} className="border-b border-zinc-900 px-2 py-2 text-right tabular-nums text-zinc-300">{formatCount(model.context)}</td>
+      <td id={id("models-cell-output-" + model.id)} className="border-b border-zinc-900 px-2 py-2 text-right tabular-nums text-zinc-300">{formatCount(model.outputLimit)}</td>
+      <td id={id("models-cell-input-" + model.id)} className="border-b border-zinc-900 px-2 py-2"><Modalities id={id("models-modalities-" + model.id)} input={model.input} /></td>
+      <td id={id("models-cell-reasoning-" + model.id)} className="border-b border-zinc-900 px-2 py-2"><Flag id={id("models-reasoning-" + model.id)} value={model.reasoning} /></td>
+      <td id={id("models-cell-tools-" + model.id)} className="border-b border-zinc-900 px-2 py-2"><Flag id={id("models-tools-" + model.id)} value={model.toolCall} /></td>
+      <td id={id("models-cell-structured-" + model.id)} className="border-b border-zinc-900 px-2 py-2"><Flag id={id("models-structured-" + model.id)} value={model.structured} /></td>
+      <td id={id("models-cell-temp-" + model.id)} className="border-b border-zinc-900 px-2 py-2"><Flag id={id("models-temp-" + model.id)} value={model.temperature} /></td>
+      <td id={id("models-cell-weights-" + model.id)} className="border-b border-zinc-900 px-2 py-2">
+        {model.openWeights && model.weightsUrl ? (
+          <button id={id("models-weights-link-" + model.id)} type="button" className="text-sky-400 hover:underline" onClick={(event) => { event.stopPropagation(); void openAppLink(model.weightsUrl!); }}>Open</button>
+        ) : <span id={id("models-weights-closed-" + model.id)} className="text-zinc-500">{model.openWeights ? "Open" : "Closed"}</span>}
+      </td>
+      <td id={id("models-cell-price-" + model.id)} className="border-b border-zinc-900 px-2 py-2 text-right tabular-nums text-zinc-300">{formatPrice(model.inputPrice, model.outputPrice)}</td>
+      <td id={id("models-cell-release-" + model.id)} className="border-b border-zinc-900 px-2 py-2 tabular-nums text-zinc-400">{model.releaseDate ?? "-"}</td>
+      <td id={id("models-cell-updated-" + model.id)} className="border-b border-zinc-900 px-2 py-2 tabular-nums text-zinc-400">{model.lastUpdated ?? "-"}</td>
+    </tr>
+  );
+});
+
+function Retained({ active, children }: { active: boolean; children: ReactNode }) {
+  const [visited, setVisited] = useState(active);
+  useLayoutEffect(() => {
+    if (active) setVisited(true);
+  }, [active]);
+  return active || visited ? <Activity mode={active ? "visible" : "hidden"}>{children}</Activity> : null;
+}
+
+export const ModelsPanel = memo(function ModelsPanel({ instance, visible = true }: { instance?: string; visible?: boolean }) {
+  return (
+    <Retained active={visible}>
+      <ModelsPanelBody instance={instance} visible={visible} />
+    </Retained>
+  );
+});
+
+function ModelsPanelBody({ instance, visible }: { instance?: string; visible: boolean }) {
   const id = useCallback((name: string) => sid(instance, name), [instance]);
   const saved = useMemo(() => readSaved(instance), [instance]);
   const searchRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLElement>(null);
+  const initialLoadRef = useRef(false);
+  const lastSavedRef = useRef<string | null>(null);
   const [wide, setWide] = useState(true);
   const [query, setQuery] = useState<ModelsCatalogQuery>(saved.query);
   const [selected, setSelected] = useState<string | null>(saved.selected);
@@ -228,13 +360,6 @@ export function ModelsPanel({ instance }: { instance?: string }) {
     return selectableAgents(runtimeAgents([...known, ...custom], agents.chatRuntime), agents.enabledAgents, agents.agentOrder);
   }, [builtin, agents.customAgents, agents.chatRuntime, agents.enabledAgents, agents.agentOrder]);
 
-  const persist = useCallback((next: Partial<Saved>) => {
-    writeState(viewKey(instance), {
-      query: next.query ?? query,
-      selected: next.selected === undefined ? selected : next.selected,
-    });
-  }, [instance, query, selected]);
-
   const refresh = useCallback(async (force = false) => {
     setLoading(true);
     setError(null);
@@ -248,11 +373,15 @@ export function ModelsPanel({ instance }: { instance?: string }) {
     }
   }, []);
 
-  useEffect(() => { void refresh(false); }, [refresh]);
+  useEffect(() => {
+    if (initialLoadRef.current) return;
+    initialLoadRef.current = true;
+    void refresh(false);
+  }, [refresh]);
 
   useEffect(() => {
-    if (ready) ensureLoaded(listed, online);
-  }, [ready, listed, online, ensureLoaded]);
+    if (visible && ready) ensureLoaded(listed, online);
+  }, [visible, ready, listed, online, ensureLoaded]);
 
   useEffect(() => {
     const node = panelRef.current;
@@ -263,10 +392,14 @@ export function ModelsPanel({ instance }: { instance?: string }) {
   }, []);
 
   useEffect(() => {
-    persist({ query, selected });
-  }, [persist, query, selected]);
+    const next = JSON.stringify({ instance, query, selected });
+    if (lastSavedRef.current === next) return;
+    lastSavedRef.current = next;
+    writeState(viewKey(instance), { query, selected });
+  }, [instance, query, selected]);
 
   useEffect(() => {
+    if (!visible) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
@@ -276,12 +409,12 @@ export function ModelsPanel({ instance }: { instance?: string }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [visible]);
 
   const labs = useMemo(() => catalogLabs(models), [models]);
   const inputs = useMemo(() => catalogInputs(models), [models]);
   const offeredAgentModels = useMemo(() => {
-    const rows: { agent: string; id: string; name: string; hidden: boolean }[] = [];
+    const rows: OfferedRow[] = [];
     for (const agent of listed) {
       const hidden = new Set(agents.hiddenModels[agent] ?? []);
       const data = providerModels(agent, agents.models[agent] ?? "", catalog[agent] ?? [], advertised, catalog);
@@ -289,14 +422,42 @@ export function ModelsPanel({ instance }: { instance?: string }) {
     }
     return rows;
   }, [listed, agents.hiddenModels, agents.models, catalog, advertised]);
-  const enabledIds = useMemo(
-    () => enabledCatalogIds(models, offeredAgentModels.filter((model) => !model.hidden)),
-    [models, offeredAgentModels],
-  );
+  const agentLabels = useMemo(() => {
+    const labels = new Map<string, string>();
+    for (const item of agents.customAgents) {
+      const key = item.name.trim().toLowerCase();
+      if (key && item.label) labels.set(key, item.label);
+    }
+    return labels;
+  }, [agents.customAgents]);
+  const agentLabel = useCallback((agent: string) => agentLabels.get(agent) || builtinAgentLabel(agent), [agentLabels]);
+  const { offeredByModelId, providersByModelId, enabledIds } = useMemo(() => {
+    const offeredMap = matchCatalogAgentModels(models, offeredAgentModels);
+    const providersMap = new Map<string, ProviderBadge[]>();
+    const enabled = new Set<string>();
+    for (const [modelId, matches] of offeredMap) {
+      const hiddenByAgent = new Map<string, boolean>();
+      let anyVisible = false;
+      for (const row of matches) {
+        if (!row.hidden) anyVisible = true;
+        const currentHidden = hiddenByAgent.get(row.agent);
+        hiddenByAgent.set(row.agent, currentHidden == null ? row.hidden : currentHidden && row.hidden);
+      }
+      if (anyVisible) enabled.add(modelId);
+      providersMap.set(
+        modelId,
+        listed.filter((agent) => hiddenByAgent.has(agent)).map((agent) => ({ agent, hidden: hiddenByAgent.get(agent) === true })),
+      );
+    }
+    return { offeredByModelId: offeredMap, providersByModelId: providersMap, enabledIds: enabled };
+  }, [models, offeredAgentModels, listed]);
   const rows = useMemo(() => visibleModels(models, query, enabledIds), [models, query, enabledIds]);
   const groups = useMemo(() => query.groupByLab ? groupModelsByLab(rows) : null, [query.groupByLab, rows]);
-  const enabledCount = models.filter((model) => enabledIds.has(model.id)).length;
-  const current = rows.find((model) => model.id === selected) ?? models.find((model) => model.id === selected) ?? null;
+  const enabledCount = enabledIds.size;
+  const current = useMemo(
+    () => (selected ? rows.find((model) => model.id === selected) ?? models.find((model) => model.id === selected) ?? null : null),
+    [selected, rows, models],
+  );
   const searching = query.search.trim().length > 0;
   const labOpen = (labId: string) => searching || expandedLabs.has(labId);
 
@@ -316,16 +477,9 @@ export function ModelsPanel({ instance }: { instance?: string }) {
     });
   };
 
-  const offeredFor = (model: ModelsDevModel) => offeredAgentModels.filter((row) => catalogMatchesAgentModel(model, row));
-  const agentLabel = (agent: string) => agents.customAgents.find((item) => item.name.trim().toLowerCase() === agent)?.label || builtinAgentLabel(agent);
-  const providersFor = (model: ModelsDevModel) => {
-    const hidden = new Map<string, boolean>();
-    for (const row of offeredFor(model)) {
-      const current = hidden.get(row.agent);
-      hidden.set(row.agent, current == null ? row.hidden : current && row.hidden);
-    }
-    return listed.filter((agent) => hidden.has(agent)).map((agent) => ({ agent, hidden: hidden.get(agent) === true }));
-  };
+  const offeredFor = useCallback((model: ModelsDevModel) => offeredByModelId.get(model.id) ?? EMPTY_OFFERED, [offeredByModelId]);
+  const providersFor = useCallback((model: ModelsDevModel) => providersByModelId.get(model.id) ?? EMPTY_PROVIDERS, [providersByModelId]);
+  const onSelect = useCallback((modelId: string) => setSelected(modelId), []);
 
   const toggleSort = (key: ModelsSortKey) => {
     setQuery((currentQuery) => currentQuery.sort === key
@@ -333,11 +487,14 @@ export function ModelsPanel({ instance }: { instance?: string }) {
       : { ...currentQuery, sort: key, direction: key === "name" || key === "lab" ? "asc" : "desc" });
   };
 
-  const setEnabled = (model: ModelsDevModel, enabled: boolean) => {
-    const matches = offeredFor(model);
+  const setEnabledStateRef = useRef({ agents, listed, offeredByModelId, saveAgents });
+  setEnabledStateRef.current = { agents, listed, offeredByModelId, saveAgents };
+  const setEnabled = useCallback((model: ModelsDevModel, enabled: boolean) => {
+    const { agents: currentAgents, listed: currentListed, offeredByModelId: currentOffered, saveAgents: save } = setEnabledStateRef.current;
+    const matches = currentOffered.get(model.id) ?? EMPTY_OFFERED;
     if (!matches.length) return;
-    const hiddenModels = { ...agents.hiddenModels };
-    for (const agent of listed) {
+    const hiddenModels = { ...currentAgents.hiddenModels };
+    for (const agent of currentListed) {
       const ids = matches.filter((row) => row.agent === agent).map((row) => row.id);
       if (!ids.length) continue;
       const hidden = new Set(hiddenModels[agent] ?? []);
@@ -348,8 +505,8 @@ export function ModelsPanel({ instance }: { instance?: string }) {
       if (hidden.size) hiddenModels[agent] = [...hidden];
       else delete hiddenModels[agent];
     }
-    void saveAgents({ ...agents, hiddenModels });
-  };
+    void save({ ...currentAgents, hiddenModels });
+  }, []);
 
   const setShownEnabled = (enabled: boolean) => {
     const hiddenModels = { ...agents.hiddenModels };
@@ -490,42 +647,19 @@ export function ModelsPanel({ instance }: { instance?: string }) {
                     ) : null}
                     {open ? (
                       <ul id={id("models-compact-group-list-" + group.id)} className="divide-y divide-zinc-900">
-                        {group.models.map((model) => {
-                          const enabled = isModelEnabled(model.id, enabledIds);
-                          const offered = offeredFor(model).length > 0;
-                          const active = current?.id === model.id;
-                          const rowId = model.id.replace(/[^a-zA-Z0-9_-]/g, "-");
-                          return (
-                            <li
-                              key={model.id}
-                              id={id("models-compact-row-" + rowId)}
-                              className={cn("flex items-start gap-2 px-3 py-2 hover:bg-zinc-900/80", active && "bg-sky-500/10", !enabled && "opacity-55")}
-                            >
-                              <label id={id("models-compact-enabled-label-" + rowId)} className="mt-0.5 inline-flex" onClick={(event) => event.stopPropagation()}>
-                                <input
-                                  id={id("models-compact-enabled-" + rowId)}
-                                  type="checkbox"
-                                  checked={enabled}
-                                  disabled={!offered}
-                                  title={offered ? undefined : "Not offered by an enabled agent"}
-                                  onChange={(event) => setEnabled(model, event.target.checked)}
-                                  aria-label={`${enabled ? "Disable" : "Enable"} ${model.name}`}
-                                />
-                              </label>
-                              <button id={id("models-compact-open-" + rowId)} type="button" onClick={() => setSelected(model.id)} className="min-w-0 flex-1 text-left">
-                                <span id={id("models-compact-title-" + rowId)} className="flex items-center gap-2">
-                                  <span id={id("models-compact-name-" + rowId)} className="min-w-0 flex-1 truncate font-medium text-zinc-100">{model.name}</span>
-                                  <ProviderIcons id={id("models-compact-providers-" + rowId)} agents={providersFor(model)} label={agentLabel} />
-                                </span>
-                                <span id={id("models-compact-id-" + rowId)} className="block truncate font-mono text-[10px] text-zinc-500">{model.id}</span>
-                                <span id={id("models-compact-meta-" + rowId)} className="mt-1 flex min-w-0 items-center gap-2 text-[11px] text-zinc-400">
-                                  <LabMark id={id("models-compact-lab-" + rowId)} labId={model.labId} lab={model.lab} />
-                                  <span id={id("models-compact-price-" + rowId)} className="ml-auto shrink-0 tabular-nums">{formatPrice(model.inputPrice, model.outputPrice)}</span>
-                                </span>
-                              </button>
-                            </li>
-                          );
-                        })}
+                        {group.models.map((model) => (
+                          <CompactModelRow
+                            key={model.id}
+                            id={id}
+                            model={model}
+                            enabled={isModelEnabled(model.id, enabledIds)}
+                            providers={providersFor(model)}
+                            active={current?.id === model.id}
+                            agentLabel={agentLabel}
+                            onSelect={onSelect}
+                            onSetEnabled={setEnabled}
+                          />
+                        ))}
                       </ul>
                     ) : null}
                   </section>
@@ -565,59 +699,19 @@ export function ModelsPanel({ instance }: { instance?: string }) {
                     </tr>
                   )] : [];
                   if (!open) return header;
-                  return [...header, ...group.models.map((model) => {
-                  const enabled = isModelEnabled(model.id, enabledIds);
-                  const offered = offeredFor(model).length > 0;
-                  const active = current?.id === model.id;
-                  return (
-                    <tr
+                  return [...header, ...group.models.map((model) => (
+                    <WideModelRow
                       key={model.id}
-                      id={id("models-row-" + model.id.replace(/[^a-zA-Z0-9_-]/g, "-"))}
-                      onClick={() => setSelected(model.id)}
-                      className={cn("cursor-pointer border-b border-zinc-900 hover:bg-zinc-900/80", active && "bg-sky-500/10", !enabled && "opacity-55")}
-                    >
-                      <td id={id("models-cell-enabled-" + model.id)} className="sticky left-0 z-10 border-b border-zinc-900 bg-zinc-950 px-2 py-2">
-                        <label id={id("models-enabled-label-" + model.id)} className="inline-flex items-center" onClick={(event) => event.stopPropagation()}>
-                          <input
-                            id={id("models-enabled-toggle-" + model.id)}
-                            type="checkbox"
-                            checked={enabled}
-                            disabled={!offered}
-                            title={offered ? undefined : "Not offered by an enabled agent"}
-                            onChange={(event) => setEnabled(model, event.target.checked)}
-                            aria-label={`${enabled ? "Disable" : "Enable"} ${model.name}`}
-                          />
-                        </label>
-                      </td>
-                      <td id={id("models-cell-name-" + model.id)} className="sticky left-16 z-10 border-b border-zinc-900 bg-zinc-950 px-2 py-2">
-                        <div id={id("models-title-" + model.id)} className="flex items-center gap-2">
-                          <div id={id("models-name-" + model.id)} className="min-w-0 flex-1 font-medium text-zinc-100">{model.name}</div>
-                          <ProviderIcons id={id("models-providers-" + model.id)} agents={providersFor(model)} label={agentLabel} />
-                        </div>
-                        <div id={id("models-id-" + model.id)} className="font-mono text-[10px] text-zinc-500">{model.id}</div>
-                      </td>
-                      <td id={id("models-cell-lab-" + model.id)} className="border-b border-zinc-900 px-2 py-2">
-                        <LabMark id={id("models-labmark-" + model.id)} labId={model.labId} lab={model.lab} />
-                      </td>
-                      <td id={id("models-cell-providers-" + model.id)} className="border-b border-zinc-900 px-2 py-2 text-right tabular-nums text-zinc-300">{model.providers}</td>
-                      <td id={id("models-cell-context-" + model.id)} className="border-b border-zinc-900 px-2 py-2 text-right tabular-nums text-zinc-300">{formatCount(model.context)}</td>
-                      <td id={id("models-cell-output-" + model.id)} className="border-b border-zinc-900 px-2 py-2 text-right tabular-nums text-zinc-300">{formatCount(model.outputLimit)}</td>
-                      <td id={id("models-cell-input-" + model.id)} className="border-b border-zinc-900 px-2 py-2"><Modalities id={id("models-modalities-" + model.id)} input={model.input} /></td>
-                      <td id={id("models-cell-reasoning-" + model.id)} className="border-b border-zinc-900 px-2 py-2"><Flag id={id("models-reasoning-" + model.id)} value={model.reasoning} /></td>
-                      <td id={id("models-cell-tools-" + model.id)} className="border-b border-zinc-900 px-2 py-2"><Flag id={id("models-tools-" + model.id)} value={model.toolCall} /></td>
-                      <td id={id("models-cell-structured-" + model.id)} className="border-b border-zinc-900 px-2 py-2"><Flag id={id("models-structured-" + model.id)} value={model.structured} /></td>
-                      <td id={id("models-cell-temp-" + model.id)} className="border-b border-zinc-900 px-2 py-2"><Flag id={id("models-temp-" + model.id)} value={model.temperature} /></td>
-                      <td id={id("models-cell-weights-" + model.id)} className="border-b border-zinc-900 px-2 py-2">
-                        {model.openWeights && model.weightsUrl ? (
-                          <button id={id("models-weights-link-" + model.id)} type="button" className="text-sky-400 hover:underline" onClick={(event) => { event.stopPropagation(); void openAppLink(model.weightsUrl!); }}>Open</button>
-                        ) : <span id={id("models-weights-closed-" + model.id)} className="text-zinc-500">{model.openWeights ? "Open" : "Closed"}</span>}
-                      </td>
-                      <td id={id("models-cell-price-" + model.id)} className="border-b border-zinc-900 px-2 py-2 text-right tabular-nums text-zinc-300">{formatPrice(model.inputPrice, model.outputPrice)}</td>
-                      <td id={id("models-cell-release-" + model.id)} className="border-b border-zinc-900 px-2 py-2 tabular-nums text-zinc-400">{model.releaseDate ?? "-"}</td>
-                      <td id={id("models-cell-updated-" + model.id)} className="border-b border-zinc-900 px-2 py-2 tabular-nums text-zinc-400">{model.lastUpdated ?? "-"}</td>
-                    </tr>
-                  );
-                  })];
+                      id={id}
+                      model={model}
+                      enabled={isModelEnabled(model.id, enabledIds)}
+                      providers={providersFor(model)}
+                      active={current?.id === model.id}
+                      agentLabel={agentLabel}
+                      onSelect={onSelect}
+                      onSetEnabled={setEnabled}
+                    />
+                  ))];
                 })}
               </tbody>
             </table>
