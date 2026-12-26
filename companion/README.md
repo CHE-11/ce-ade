@@ -16,7 +16,7 @@ Open **Connect**, enter your relay's HTTPS address and select **Connect to relay
 
 ### Chat notifications
 
-Deploy the updated relay and Companion together and update the desktop. Keep ce-ade awake and connected with **Connect → Send chat notifications** checked. Choose which chats to share. On each paired device open the desktop in Companion and choose **Settings → Notifications → Enable notifications**. On iPhone, first add Companion to the Home Screen and launch it there.
+Deploy the updated relay and Companion together and update the desktop. Keep ce-ade awake and connected with **Connect → Chat Notifications → Send chat notifications** checked. Choose which chats to share. On each paired device open the desktop in Companion and choose **Settings → Notifications → Enable notifications**. On iPhone, first add Companion to the Home Screen and launch it there.
 
 Opt-in applies to that desktop and browser profile. Closing the phone app or disconnecting the live session leaves alerts enabled. Disable them in Companion settings, revoke the device, or turn off sending in Connect. The existing **Test alert** checks browser permission while connected. To check background delivery, close Companion and finish a shared chat.
 
