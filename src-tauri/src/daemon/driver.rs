@@ -35,6 +35,8 @@ pub struct Spec {
     pub tools: Tools,
     /// The settings that `Host::decide` reads. The daemon itself does not look inside.
     pub rules: Value,
+    /// Custom ACP agent command. Empty for a built-in provider.
+    pub launch: Vec<String>,
 }
 
 /// Lets ce-ade's MCP servers prove which chat they belong to. It opens nothing else.
@@ -98,8 +100,8 @@ pub enum Decision {
     Allow,
     /// Carries a notice for the chat when a protection rule blocked the call.
     Deny(Option<Value>),
-    /// Carries what the user can choose to remember.
-    Ask(Value),
+    /// Carries what the user can choose to remember, and why the call is waiting.
+    Ask { rule: Value, reason: String },
 }
 
 /// Saves one turn while it runs.
@@ -122,7 +124,7 @@ pub trait Host: Send + Sync + 'static {
     fn remember(&self, spec: &mut Spec, rule: &Value, choice: &str) -> Result<(), String>;
     /// Waits until no other turn edits the same files. The result is held for the whole turn.
     fn reserve(&self, spec: &Spec, waiting: &dyn Fn(), stopped: &dyn Fn() -> bool) -> Result<Box<dyn std::any::Any>, String>;
-    fn models(&self, provider: &str) -> Result<Value, String>;
+    fn models(&self, provider: &str, launch: &[String]) -> Result<Value, String>;
     /// Provider IDs enabled in this daemon build.
     fn providers(&self) -> &'static [&'static str] {
         &[]

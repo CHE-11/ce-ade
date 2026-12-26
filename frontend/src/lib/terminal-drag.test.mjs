@@ -95,9 +95,10 @@ test("project tree terminal visibility can override legacy agents only mode", as
     "../components/Panels/ProjectsPanel/projects-tree-view.ts",
     { "../../../lib/workspace-state": { readState: () => saved, writeState: (_, value) => { saved = value; } } },
   );
-  assert.equal(readProjectsTreeView().hideTerminals, false);
+  assert.equal(readProjectsTreeView().hideTerminals, true);
   saved = { agentsOnly: true };
   assert.equal(readProjectsTreeView().hideTerminals, true);
+  assert.equal(readProjectsTreeView({ agentsOnly: false }).hideTerminals, true);
   writeProjectsTreeView({ ...readProjectsTreeView(), hideTerminals: false });
   assert.equal(readProjectsTreeView().agentsOnly, true);
   assert.equal(readProjectsTreeView().hideTerminals, false);

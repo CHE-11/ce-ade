@@ -287,19 +287,19 @@ mod tests {
             );
             for term in ["private", "secret", "security"] {
                 assert!(
-                    index::search(&db, &h.project, "codex", term, 0)
+                    index::search(&db, &h.project, "codex", term, 0, false)
                         .unwrap()
                         .is_empty()
                 );
             }
             assert!(
-                index::search(&db, &h.project, "other", "arrows", 0)
+                index::search(&db, &h.project, "other", "arrows", 0, false)
                     .unwrap()
                     .is_empty()
             );
             for term in ["ARROWS", "バナナ", "ow", "title"] {
                 assert_eq!(
-                    index::search(&db, &h.project, "codex", term, 0)
+                    index::search(&db, &h.project, "codex", term, 0, false)
                         .unwrap()
                         .len(),
                     1
@@ -314,24 +314,24 @@ mod tests {
         assert!(index::context(&db, &a.key, 3).unwrap().is_empty());
         index::replace(&mut db, &a.key, &[json!({"kind":"user","text":"updated"})]).unwrap();
         assert!(
-            index::search(&db, "a", "codex", "arrows", 0)
+            index::search(&db, "a", "codex", "arrows", 0, false)
                 .unwrap()
                 .is_empty()
         );
         assert_eq!(
-            index::search(&db, "a", "codex", "updated", 0)
+            index::search(&db, "a", "codex", "updated", 0, false)
                 .unwrap()
                 .len(),
             1
         );
         forget_scope(&mut db, &a.key.scope).unwrap();
         assert!(
-            index::search(&db, "a", "codex", "updated", 0)
+            index::search(&db, "a", "codex", "updated", 0, false)
                 .unwrap()
                 .is_empty()
         );
         assert_eq!(
-            index::search(&db, "b", "codex", "arrows", 0).unwrap().len(),
+            index::search(&db, "b", "codex", "arrows", 0, false).unwrap().len(),
             1
         );
     }
@@ -387,7 +387,7 @@ mod tests {
         let mut db = open_cache(&dir).unwrap();
         assert!(index::headers(&mut db, &[h.clone()]).unwrap().is_empty());
         assert_eq!(
-            index::search(&db, "fixture", "codex", "locate", 0)
+            index::search(&db, "fixture", "codex", "locate", 0, false)
                 .unwrap()
                 .len(),
             1
@@ -430,11 +430,45 @@ mod tests {
             )
             .unwrap();
         }
-        let first = index::search(&db, "a", "codex", "BROWN", 0).unwrap();
-        let last = index::search(&db, "a", "codex", "BROWN", 50).unwrap();
+        let first = index::search(&db, "a", "codex", "BROWN", 0, false).unwrap();
+        let last = index::search(&db, "a", "codex", "BROWN", 50, false).unwrap();
         assert_eq!((first.len(), last.len()), (51, 2));
         assert_eq!(first[50].1, last[0].1);
         assert_eq!(last[1].1["recordId"], "1");
+    }
+
+    #[test]
+    fn search_matches_reordered_tokens_and_can_sort_oldest_first() {
+        let mut db = Connection::open_in_memory().unwrap();
+        initialize(&mut db).unwrap();
+        for (scope, activity, text) in [
+            ("older", "2026-01-01T00:00:00Z", "Quick brown fox"),
+            ("newer", "2026-12-01T00:00:00Z", "A fox that is brown"),
+        ] {
+            let mut h = header("a");
+            h.key.scope = scope.into();
+            h.record = scope.into();
+            h.name = scope.into();
+            h.activity = activity.into();
+            index::headers(&mut db, &[h.clone()]).unwrap();
+            index::replace(
+                &mut db,
+                &h.key,
+                &[serde_json::json!({"kind":"message","text":text})],
+            )
+            .unwrap();
+        }
+        let newest = index::search(&db, "a", "codex", "fox brown", 0, false).unwrap();
+        let oldest = index::search(&db, "a", "codex", "fox brown", 0, true).unwrap();
+        assert_eq!(
+            newest.iter().map(|hit| hit.1["recordId"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["newer", "older"]
+        );
+        assert_eq!(
+            oldest.iter().map(|hit| hit.1["recordId"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["older", "newer"]
+        );
+        assert!(index::search(&db, "a", "codex", "fox zebra", 0, false).unwrap().is_empty());
     }
 
     #[test]
@@ -570,7 +604,7 @@ mod tests {
             .collect();
         for _ in 0..2 {
             index::replace(&mut db, key, &rows).unwrap();
-            let hits = index::search(&db, "here", "codex", "number 9999", 0).unwrap();
+            let hits = index::search(&db, "here", "codex", "number 9999", 0, false).unwrap();
             assert_eq!(hits.len(), 1);
             assert_eq!(hits[0].1["seq"], 9999);
             assert_eq!(
@@ -578,12 +612,12 @@ mod tests {
                 "answer number 9999"
             );
             assert!(
-                index::search(&db, "here", "codex", "number 9998", 0)
+                index::search(&db, "here", "codex", "number 9998", 0, false)
                     .unwrap()
                     .is_empty()
             );
             assert!(
-                index::search(&db, "elsewhere", "codex", "number 9999", 0)
+                index::search(&db, "elsewhere", "codex", "number 9999", 0, false)
                     .unwrap()
                     .is_empty()
             );

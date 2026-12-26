@@ -4,10 +4,11 @@ import { projectKey } from "../../lib/paths";
 import { openTaskConfiguration } from "../../lib/open-task-configuration";
 import { watchTaskConfig } from "../../lib/runtime/task-config";
 import { useViewMetrics } from "../../lib/performance/resource-tracker";
-import { Check, ChevronDown, ChevronRight, ClipboardPaste, Copy, Eraser, Eye, FileCode2, FilePen, MessageSquarePlus, Pencil, Scissors, ScrollText, ShieldAlert, ShieldCheck, Sparkles, Square, SquareTerminal, Trash2, Undo2, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, ClipboardPaste, Copy, Eraser, Eye, FileCode2, FilePen, MessageSquarePlus, Pencil, Scissors, ScrollText, ShieldAlert, ShieldCheck, Sparkles, Square, SquareTerminal, Star, Trash2, Undo2, X } from "lucide-react";
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useChatRename } from "./useChatRename";
 import { useShallow } from "zustand/react/shallow";
+import { agentSettingsWithDefaultProvider, defaultChoiceMenuLabel } from "../../lib/agent-defaults";
 import { BUILTIN_AGENTS, builtinAgentLabel, selectableAgents } from "../../lib/agent-models";
 import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
 import { cn } from "../../lib/cn";
@@ -15,8 +16,8 @@ import { sessionKey, useSessionSlice, useAgents, type AgentPermissionRequest, ty
 import { CodeModeCard } from "./CodeMode/CodeModeCard";
 import { useEditor } from "../../lib/stores/editor";
 import { openNewAgentChat, switchAgentProvider } from "../../lib/reuse-editor-tab";
-import { useTurns } from "../../lib/turn-changes";
-import { useSettings } from "../../lib/stores/settings";
+import { capturedFileDiff, turnProjectPath, useTurns } from "../../lib/turn-changes";
+import { saveAgentDefaults, useSettings } from "../../lib/stores/settings";
 import { useOnline } from "../../lib/use-online";
 import { relativeTo, sameProject } from "../../lib/paths";
 import { domId, messageOf, normalizePath } from "../../lib/tree";
@@ -132,7 +133,7 @@ function permissionPreview(request: AgentPermissionRequest) {
     question,
     detail: detail || request.prompt || call?.title,
     cwd: typeof cwd === "string" ? cwd : undefined,
-    reason: taskName ?? (typeof input.justification === "string" ? input.justification : call?.title),
+    reason: request.reason?.trim() || taskName || (typeof input.justification === "string" ? input.justification : call?.title),
     full: raw != null && value !== raw ? JSON.stringify(raw, null, 2) : undefined,
   };
 }
@@ -164,6 +165,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
     }),
   );
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [defaultMenu, setDefaultMenu] = useState<{ provider: string; x: number; y: number } | null>(null);
   const { agents, labelOf } = useChatProviders();
   const composer = useRef<ComposerActions>(null);
   const savedEdit = useRef<SavedEdit | null>(null);
@@ -176,6 +178,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
     savedEdit.current = null;
     setChatMenu(null);
     setMenu(null);
+    setDefaultMenu(null);
   }, [project, agent, sessionName, visible]);
   const loggedPrompt = useAgents((state) => {
     if (!chatMenu?.userId) return;
@@ -234,6 +237,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
       if (source) attachment = attachmentAt(source, chip.dataset, contextMentionToken);
     }
     setMenu(null);
+    setDefaultMenu(null);
     setChatMenu({ x: event.clientX, y: event.clientY, field: edit != null, selection, userId, messageText, draft, attachment, messageDraft });
   };
 
@@ -277,7 +281,23 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
 
   const pick = (nextAgent: string) => {
     setMenu(null);
+    setDefaultMenu(null);
     if (project) switchAgentProvider(project, target, nextAgent, groupId, header.workMode === "simple");
+  };
+
+  const openProviderDefaultMenu = (event: ReactMouseEvent, provider: string) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setChatMenu(null);
+    setDefaultMenu({ provider, x: event.clientX, y: event.clientY });
+  };
+
+  const saveDefaultProvider = (provider: string) => {
+    setMenu(null);
+    setDefaultMenu(null);
+    void saveAgentDefaults((agents) => agentSettingsWithDefaultProvider(agents, provider)).catch((error) => {
+      useAgents.getState().showNotice(`Could not save the default provider. ${String(error)}`);
+    });
   };
 
   const createChat = () => openNewAgentChat(agent, groupId, header.workMode === "simple");
@@ -308,8 +328,10 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
                 onClick={event => {
                   const rect = event.currentTarget.getBoundingClientRect();
                   setChatMenu(null);
+                  setDefaultMenu(null);
                   setMenu({ x: rect.left, y: rect.bottom + 4 });
                 }}
+                onContextMenu={event => openProviderDefaultMenu(event, agent)}
                 className="inline-flex size-6 shrink-0 items-center justify-center rounded text-zinc-300 hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-sky-400">
                 {hasAgentBrand(agent) ? (
                   <AgentBrandIcon id={sid("agent-picker-brand")} agent={agent} className={cn(header.running && "agent-pulse")} />
@@ -501,7 +523,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
         </ContextMenu>
       ) : null}
       {menu ? (
-        <ContextMenu id={sid("agent-picker-menu")} label="Agents" x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
+        <ContextMenu id={sid("agent-picker-menu")} label="Agents" x={menu.x} y={menu.y} retainOnNested onClose={() => setMenu(null)}>
           {agents.length === 0 ? (
             <ContextMenuItem id={sid("agent-picker-empty")} icon={<Sparkles />} label="No agents enabled" disabled onClick={() => setMenu(null)} />
           ) : (
@@ -521,6 +543,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
                 trailing={hasAgentBrand(name) && name === agent ? <Check id={domId(sid("agent-picker-check"), name)} className="size-3.5 text-zinc-300" /> : null}
                 label={labelOf(name)}
                 onClick={() => pick(name)}
+                onContextMenu={(event) => openProviderDefaultMenu(event, name)}
               />
             ))
           )}
@@ -531,7 +554,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
             label={`Use ${labelOf(agent)} by default`}
             onClick={() => {
               setMenu(null);
-              void useSettings.getState().saveAgents({ ...useSettings.getState().agents, defaultAgent: agent });
+              saveDefaultProvider(agent);
             }}
           />
           <ContextMenuItem
@@ -542,6 +565,18 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
               setMenu(null);
               onOpenSettings();
             }}
+          />
+        </ContextMenu>
+      ) : null}
+      {defaultMenu ? (
+        <ContextMenu id={sid("agent-picker-default-menu")} label="Provider default" x={defaultMenu.x} y={defaultMenu.y} nested className="z-[60] max-w-96" onClose={() => setDefaultMenu(null)}>
+          <ContextMenuItem
+            id={sid("agent-picker-set-default")}
+            icon={<Star id={sid("agent-picker-set-default-icon")} size={14} />}
+            label={defaultChoiceMenuLabel(labelOf(defaultMenu.provider))}
+            title={`Use ${labelOf(defaultMenu.provider)} as the default provider.`}
+            disabled={useSettings.getState().agents.defaultAgent === defaultMenu.provider}
+            onClick={() => saveDefaultProvider(defaultMenu.provider)}
           />
         </ContextMenu>
       ) : null}
@@ -567,8 +602,13 @@ function latestFileDiffs(project: string, items: TranscriptItem[]) {
   return found;
 }
 
-function LinkedChanges({ id, chat, items }: { id: string; chat: string; items: TranscriptItem[] }) {
+function LinkedChanges({ id, chat, items, project, agent, session }: { id: string; chat: string; items: TranscriptItem[]; project: string; agent: string; session: string }) {
   const revision = useProjectScopeRevision();
+  const captured = useTurns(state => {
+    const turnId = items.at(-1)?.turnId;
+    if (!turnId || turnId === "history") return undefined;
+    return state.turns.find(turn => sameProject(turn.project, project) && turn.agent === agent && turn.session === session && turn.revision === turnId);
+  });
   const groups = useMemo(() => {
     const roots = chatProjects(chat);
     if (!roots.length) return [];
@@ -584,9 +624,17 @@ function LinkedChanges({ id, chat, items }: { id: string; chat: string; items: T
           if (relative) files.add(relative);
         }
       }
-      return files.size ? [{ root, files, diffs: latestFileDiffs(root.path, latest) }] : [];
+      const diffs = latestFileDiffs(root.path, latest);
+      for (const file of captured?.files ?? []) {
+        const relative = turnProjectPath(root.path, file);
+        if (!relative) continue;
+        files.add(relative);
+        const diff = capturedFileDiff(file);
+        if (diff) diffs.set(normalizePath(relative), diff);
+      }
+      return files.size ? [{ root, files, diffs }] : [];
     });
-  }, [chat, items, revision]);
+  }, [chat, items, revision, captured]);
   if (!groups.length) return null;
   return <div id={id} className="max-h-60 shrink-0 overflow-auto border-t border-zinc-800 px-2">
     {groups.map(({ root, files, diffs }, i) => (
@@ -658,7 +706,19 @@ const ChatBody = memo(function ChatBody({
     setFilesOpenFor(sessionIdentity);
     setFilesOpen(false);
   }
-  const fileDiffs = useMemo(() => filesOpen && session ? latestFileDiffs(project, session.items) : null, [filesOpen, project, session?.items]);
+  const latestTurnId = session?.items.at(-1)?.turnId;
+  const capturedTurn = useTurns(state => !filesOpen || !latestTurnId || latestTurnId === "history" ? undefined :
+    state.turns.find(turn => sameProject(turn.project, project) && turn.agent === agent && turn.session === sessionName && turn.revision === latestTurnId));
+  const fileDiffs = useMemo(() => {
+    if (!filesOpen || !session) return null;
+    const diffs = latestFileDiffs(project, session.items);
+    for (const file of capturedTurn?.files ?? []) {
+      const path = turnProjectPath(project, file);
+      const diff = capturedFileDiff(file);
+      if (path && diff) diffs.set(normalizePath(path), diff);
+    }
+    return diffs;
+  }, [filesOpen, project, session?.items, capturedTurn]);
   // Streamed output renders at low priority so keystrokes in the composer are never queued behind the transcript.
   const current = useMemo(() => ({ session, sessionIdentity }), [session, sessionIdentity]);
   const deferred = useDeferredValue(current);
@@ -703,7 +763,7 @@ const ChatBody = memo(function ChatBody({
   useEffect(() => {
     setAskingApproval(false);
   }, [permission?.requestId]);
-  const answerPermission = (allow: boolean, decision: "once" | "deny" | "alwaysProject" | "alwaysAny" | "never") => {
+  const answerPermission = (allow: boolean, decision: "once" | "deny" | "alwaysProject" | "alwaysAny" | "never" | "allowTurn" | "allowChat") => {
     if (!permission) return;
     setAnsweringPermission(true);
     void useAgents.getState().respondPermission(permission.turnId, permission.requestId, allow, decision)
@@ -720,6 +780,12 @@ const ChatBody = memo(function ChatBody({
   const openDiff = useCallback((path: string) => openDiffRef.current(path), []);
   return (
     <>
+      {session?.continuedContext ? (
+        <details id={sid("agent-continued-context")} className="mx-3 mt-2 shrink-0 rounded border border-zinc-800 bg-zinc-950/60 px-2 py-1.5">
+          <summary id={sid("agent-continued-context-title")} className="cursor-pointer text-xs text-zinc-300">Previous conversation</summary>
+          <pre id={sid("agent-continued-context-text")} className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap text-[11px] text-zinc-400">{session.continuedContext}</pre>
+        </details>
+      ) : null}
       {session?.error && !session.running ? (
         <div id={sid("agent-error")} className="mx-3 mt-2 flex items-start gap-2 rounded border border-red-500/30 bg-red-500/10 px-2 py-1.5 text-xs text-red-200">
           <span id={sid("agent-error-text")} className="min-w-0 flex-1 whitespace-pre-wrap">
@@ -746,8 +812,9 @@ const ChatBody = memo(function ChatBody({
         <div id={sid("agent-transcript-placeholder")} className="flex-1" />
       )}
       <AgentValidationBanner scope={scope} project={project} agent={agent} sessionName={sessionName} />
-      {deferredSession && deferredSession.key === session?.key && <LinkedChanges id={sid("linked-changes")}
-        chat={scopeKey(project, agent, sessionName)} items={deferredSession.items} />}
+      {deferredSession && deferredSession.key === session?.key && (
+        <LinkedChanges id={sid("linked-changes")} chat={scopeKey(project, agent, sessionName)} items={deferredSession.items} project={project} agent={agent} session={sessionName} />
+      )}
       {changedCount > 0 && session ? (
         <div id={sid("agent-changes")} className="flex shrink-0 flex-col border-t border-zinc-800 bg-zinc-950/80">
           <div id={sid("agent-changes-bar")} className="flex items-center gap-1 px-2 py-1">
@@ -839,6 +906,12 @@ const ChatBody = memo(function ChatBody({
       {access.writable && session?.running && (
         <CodeModeCard key={session.running.turnId} turnId={session.running.turnId} project={project} />
       )}
+      {access.writable && session?.allowAllApprovals ? (
+        <div id={sid("agent-permission-allow-all-chat")} className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-100">
+          <p id={sid("agent-permission-allow-all-chat-text")}>Approvals are allowed for this chat. Hard denials still apply.</p>
+          <Button id={sid("agent-permission-allow-all-chat-restore")} size="xs" variant="ghost" onClick={() => useAgents.getState().setAllowAllApprovals(false, { agent, session: sessionName })}>Require approvals</Button>
+        </div>
+      ) : null}
       {access.writable && permission && preview ? (
         <div key={permission.requestId} id={sid("agent-permission-request")} role="group" aria-labelledby={sid("agent-permission-title")} className="mx-3 mb-2 max-h-[45%] shrink-0 overflow-auto rounded-lg border border-amber-500/40 bg-zinc-950/95 p-3 text-xs text-zinc-200 shadow-lg">
           <div className="flex items-center justify-between gap-2">
@@ -858,7 +931,11 @@ const ChatBody = memo(function ChatBody({
               {preview.kindLabel}
             </span>
           </div>
-          {preview.reason && preview.reason !== preview.detail && <p className="mt-1.5 break-words text-zinc-300">{preview.reason}</p>}
+          {preview.reason && preview.reason !== preview.detail && (
+            <p id={sid("agent-permission-reason")} className="mt-1.5 break-words text-zinc-300">
+              {permission.reason?.trim() ? <>Flagged by {preview.reason}</> : preview.reason}
+            </p>
+          )}
           <div className="relative mt-2">
             <pre id={sid("agent-permission-script")} className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded border border-zinc-800 bg-zinc-900/90 p-2 pr-8 font-mono text-[11px]">{preview.detail || "The agent did not provide command details."}</pre>
             {preview.detail ? (
@@ -891,8 +968,12 @@ const ChatBody = memo(function ChatBody({
                 Ask AI
               </Button>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5 border-t border-zinc-800/80 pt-1.5 text-[11px]">
-              <span className="text-[10px] text-zinc-500">Remember:</span>
+            <div id={sid("agent-permission-allow-all-actions")} className="flex flex-wrap items-center gap-1.5 border-t border-zinc-800/80 pt-1.5 text-[11px]">
+              <Button id={sid("agent-permission-allow-turn")} size="xs" variant="ghost" disabled={answeringPermission} title="Allow this request and skip later approval asks for this turn. Hard denials still apply." onClick={() => answerPermission(true, "allowTurn")}>Allow All in this Turn</Button>
+              <Button id={sid("agent-permission-allow-chat")} size="xs" variant="ghost" disabled={answeringPermission} title="Allow this request and skip later approval asks for this chat. Hard denials still apply." onClick={() => answerPermission(true, "allowChat")}>Allow All in this Chat</Button>
+            </div>
+            <div id={sid("agent-permission-remember-actions")} className="flex flex-wrap items-center gap-1.5 border-t border-zinc-800/80 pt-1.5 text-[11px]">
+              <span id={sid("agent-permission-remember-label")} className="text-[10px] text-zinc-500">Remember:</span>
               <Button id={sid("agent-permission-always-project")} size="xs" variant="ghost" disabled={answeringPermission} onClick={() => answerPermission(true, "alwaysProject")}>Always (Project)</Button>
               <Button id={sid("agent-permission-always-any")} size="xs" variant="ghost" disabled={answeringPermission} onClick={() => answerPermission(true, "alwaysAny")}>Always (All)</Button>
               <Button id={sid("agent-permission-never")} size="xs" variant="ghost" disabled={answeringPermission} onClick={() => answerPermission(false, "never")}>Never Allow</Button>

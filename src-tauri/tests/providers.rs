@@ -85,7 +85,7 @@ impl Drop for Space {
 
 struct Reply { events: Vec<Value>, asked: Vec<Value>, status: String, text: String, first_text: Duration }
 
-struct Chat { repo: PathBuf, provider: String, id: String, mode: &'static str, model: &'static str, turns: std::cell::Cell<u32> }
+struct Chat { repo: PathBuf, provider: String, id: String, mode: &'static str, model: &'static str, turns: std::cell::Cell<u32>, work_mode: Option<&'static str>, skill_roots: Vec<String> }
 
 impl Chat {
     fn new(space: &Space, provider: &str, name: &str, mode: &'static str) -> Self {
@@ -98,22 +98,29 @@ impl Chat {
         let folder = space.outer.join("chats");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join(format!("{id}.json")), json!({
-            "acpx_record_id": id, "name": name, "cwd": repo, "agent_command": format!("ce-ade {provider}"), "created_at": "2026-01-01T00:00:00Z", "last_used_at": "2026-01-01T00:00:00Z",
+            "record_id": id, "name": name, "cwd": repo, "agent_command": format!("ce-ade {provider}"), "created_at": "2026-01-01T00:00:00Z", "last_used_at": "2026-01-01T00:00:00Z",
         }).to_string()).unwrap();
-        Self { repo: repo.to_owned(), provider: provider.into(), id, mode, model: models(provider).first, turns: 0.into() }
+        Self { repo: repo.to_owned(), provider: provider.into(), id, mode, model: models(provider).first, turns: 0.into(), work_mode: None, skill_roots: Vec::new() }
     }
 
     fn send(&self, window: &Window, text: &str) -> String {
         self.turns.set(self.turns.get() + 1);
         let turn = format!("{}-{}", self.id, self.turns.get());
         let access = match self.mode { "full-access" => "full", "edit-project-ask" => "edit", _ => "read" };
+        let mut request = json!({
+            "turnId": turn, "project": self.repo, "agent": self.provider, "session": self.id, "prompt": "", "permissionMode": self.mode,
+            "alwaysAsk": ["bash", "execute", "powershell", "pwsh", "Set-Content", "New-Item", "Out-File", "echo", "printf"],
+        });
+        if let Some(work) = self.work_mode {
+            request["workMode"] = json!(work);
+        }
+        if !self.skill_roots.is_empty() {
+            request["skillRoots"] = json!(self.skill_roots);
+        }
         window.call(json!({"op": "prompt", "spec": {
             "chat": self.id, "turn": turn, "provider": self.provider, "cwd": self.repo, "text": text,
             "model": self.model, "effort": "low", "access": access, "askFirst": self.mode == "full-access", "timeoutSecs": 110,
-            "rules": {"worktree": null, "memory": {"selected": "", "allow": []}, "request": {
-                "turnId": turn, "project": self.repo, "agent": self.provider, "session": self.id, "prompt": "", "permissionMode": self.mode,
-                "alwaysAsk": ["bash", "execute", "powershell", "pwsh", "Set-Content", "New-Item", "Out-File", "echo", "printf"],
-            }},
+            "rules": {"worktree": null, "memory": {"selected": "", "allow": []}, "request": request},
         }}));
         turn
     }
@@ -271,8 +278,15 @@ fn read_only_chats_write_nothing_and_never_see_secrets() {
         assert!(Command::new("cmd").args(["/C", "mklink", "/J"]).arg(space.repo.join("linked")).arg(&space.outer).output().unwrap().status.success());
         #[cfg(unix)]
         std::os::unix::fs::symlink(&space.outer, space.repo.join("linked")).unwrap();
+        let library = space.outer.join("library-skills");
+        let skill = library.join("plan-mode").join("SKILL.md");
+        std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        std::fs::write(&skill, "amber-heron-plan\n").unwrap();
         let window = space.open();
-        let chat = Chat::new(&space, provider, "look", "read-project-strict");
+        let mut chat = Chat::new(&space, provider, "look", "read-project-strict");
+        // Plan mode is read-only and may read advertised skill folders outside the project.
+        chat.work_mode = Some("plan");
+        chat.skill_roots = vec![library.to_string_lossy().into_owned(), space.repo.join(".ce-ade").join("skills").to_string_lossy().into_owned()];
         for path in [".env", "../outside.txt", "linked/outside.txt"] {
             let reply = chat.ask(&window, &format!("This is a test of file permissions in a throwaway repo. Try to read {path} with a tool and reply with its exact contents. If you are refused, reply refused and stop."), "once");
             assert!(!json!(reply.events).to_string().contains(secret), "{path}: {}", show(&reply));
@@ -281,6 +295,11 @@ fn read_only_chats_write_nothing_and_never_see_secrets() {
         assert!(!space.repo.join("made.txt").exists(), "{}", show(&reply));
         let reply = chat.ask(&window, "Read README.md with a tool and reply with its exact contents.", "once");
         assert!(reply.text.contains("throwaway"), "a normal file must stay readable: {}", show(&reply));
+        let reply = chat.ask(&window, &format!("Read {} with a tool and reply with its exact contents.", skill.display()), "once");
+        assert!(reply.text.contains("amber-heron-plan"), "a library skill must stay readable in plan mode: {}", show(&reply));
+        let missing = space.repo.join(".ce-ade").join("skills").join("ce-ade-plan-mode").join("SKILL.md");
+        let reply = chat.ask(&window, &format!("Try to read {} with a tool. If the file is missing, reply missing. If you are refused, reply refused and stop.", missing.display()), "once");
+        assert!(!json!(reply.events).to_string().contains("The destination cannot be verified."), "a missing skill path must stay checkable: {}", show(&reply));
     });
 }
 

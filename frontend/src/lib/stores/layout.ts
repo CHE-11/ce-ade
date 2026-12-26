@@ -4,7 +4,7 @@ import { flushWorkspaceState, readState, writeState } from "../workspace-state";
 
 export type ToolId = EditorToolId | typeof BOTTOM_DEFAULT[number];
 export type EditorToolId = "codeGraph" | "projects" | "explorer" | "search" | "scm" | "pullRequests" | "issues" | "tasks" | "skills" | "plugins" | "history" | "sidekick" | "logs" | "usage" | "models" | "endpointer" | "connect";
-export type LogsTab = "completion" | "focus" | "worktree" | "daemon" | "daemonTest" | "paseo" | "sessions" | "usage" | "processes";
+export type LogsTab = "completion" | "focus" | "worktree" | "daemon" | "daemonTest" | "sessions" | "usage" | "processes";
 export type SideId = "left" | "right";
 /** Where an activity-rail icon sits on its side. */
 export type RailBand = "top" | "bottom";
@@ -253,8 +253,8 @@ function legacyLog(tool: unknown): LogsTab | undefined {
 /** Keep a deliberate rail move. The old built-in bottom tabs join the default right rail. */
 function migrateLogs(raw: RawLayout): LogsTab {
   const { logsTab } = raw;
-  if (logsTab === "acpx") return "daemon";
-  if (logsTab === "completion" || logsTab === "focus" || logsTab === "worktree" || logsTab === "daemon" || logsTab === "daemonTest" || logsTab === "paseo" || logsTab === "sessions" || logsTab === "usage" || logsTab === "processes") return logsTab;
+  if (logsTab === "acpx" || logsTab === "paseo") return "daemon";
+  if (logsTab === "completion" || logsTab === "focus" || logsTab === "worktree" || logsTab === "daemon" || logsTab === "daemonTest" || logsTab === "sessions" || logsTab === "usage" || logsTab === "processes") return logsTab;
   const sides = [raw.left, raw.right];
   const bottom = { active: raw.bottomTab, open: raw.bottomOpen && !raw.bottomCollapsed };
   const slots = [...sides, bottom];
@@ -286,9 +286,9 @@ export function savedLayout(): LayoutState {
   }
   const logsTab = migrateLogs(raw);
   for (const side of [raw.left, raw.right]) {
-    if (side?.active === "acpx") side.active = "logs";
+    if (side?.active === "acpx" || side?.active === "paseo") side.active = "logs";
   }
-  if (raw.bottomTab === "acpx") raw.bottomTab = "logs";
+  if (raw.bottomTab === "acpx" || raw.bottomTab === "paseo") raw.bottomTab = "logs";
   const leftOrder = readOrder(raw.left, LEFT_TOP);
   const rightOrder = readOrder(raw.right, RIGHT_TOP);
   const orders = assignTools(leftOrder.order, rightOrder.order, leftOrder.topCount, rightOrder.topCount);

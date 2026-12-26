@@ -1,9 +1,11 @@
 import { useContext } from "react";
+import { open as openFolder } from "@tauri-apps/plugin-dialog";
 import { SettingsActions } from "@/lib/settings-window";
 import { SettingsSwitch } from "./SettingsSwitch";
 import { useSettings } from "@/lib/stores/settings";
 import { openGithubUrl, backupSettingsNow, migrationStatus, patchAppSettings, transcriptSettings } from "@/lib/git-client";
 import { fileManagerLabel } from "@/lib/changes";
+import { pickedFolderPath } from "@/lib/tree";
 import type { UpdateCheck } from "../../lib/use-app-update";
 import { ExternalLink, FileJson, FolderOpen, FolderSearch, Keyboard, Loader2, RefreshCcw, Trash2 } from "lucide-react";
 import { memo, useEffect, useState, type ReactNode } from "react";
@@ -87,6 +89,52 @@ export const AppSettings = memo(function AppSettings({
   const [savingZone, setSavingZone] = useState<string | null>(null);
   const zone = useSettings(state => state.settings?.backupTimeZone ?? "UTC");
   const [zoneError, setZoneError] = useState("");
+  const savedDefaultProjectsFolder = useSettings(state => state.settings?.defaultProjectsFolder ?? "");
+  const [defaultProjectsFolder, setDefaultProjectsFolder] = useState(savedDefaultProjectsFolder);
+  const [savingDefaultProjectsFolder, setSavingDefaultProjectsFolder] = useState(false);
+  const [defaultProjectsFolderError, setDefaultProjectsFolderError] = useState("");
+
+  useEffect(() => {
+    setDefaultProjectsFolder(savedDefaultProjectsFolder);
+  }, [savedDefaultProjectsFolder]);
+
+  async function saveDefaultProjectsFolder(nextFolder: string) {
+    const trimmed = nextFolder.trim();
+    if (trimmed === savedDefaultProjectsFolder.trim()) {
+      setDefaultProjectsFolder(savedDefaultProjectsFolder);
+      setDefaultProjectsFolderError("");
+      return;
+    }
+    setSavingDefaultProjectsFolder(true);
+    setDefaultProjectsFolderError("");
+    try {
+      await patchAppSettings({ defaultProjectsFolder: trimmed });
+      await useSettings.getState().load();
+    } catch (caught) {
+      setDefaultProjectsFolderError(`Couldn’t save the default new project folder. ${String(caught)}`);
+    } finally {
+      setSavingDefaultProjectsFolder(false);
+    }
+  }
+
+  async function browseDefaultProjectsFolder() {
+    setDefaultProjectsFolderError("");
+    try {
+      const picked = await openFolder({
+        directory: true,
+        multiple: false,
+        title: "Choose default new project folder",
+        defaultPath: defaultProjectsFolder.trim() || undefined,
+      });
+      const path = pickedFolderPath(picked);
+      if (path) {
+        setDefaultProjectsFolder(path);
+        await saveDefaultProjectsFolder(path);
+      }
+    } catch (caught) {
+      setDefaultProjectsFolderError(String(caught));
+    }
+  }
 
   async function saveZone(backupTimeZone: string) {
     setSavingZone(backupTimeZone);
@@ -328,7 +376,82 @@ export const AppSettings = memo(function AppSettings({
           </div>
         </SettingsSection>
         <SettingsSection id="app-settings-projects" title="Projects">
-          <div className="flex flex-col gap-3">
+          <div id="app-settings-projects-fields" className="flex flex-col gap-3">
+            <div id="app-settings-default-projects-folder-field" className="border-b border-zinc-800 pb-3">
+              <label
+                id="app-settings-default-projects-folder-label"
+                htmlFor="app-settings-default-projects-folder-input"
+                className="mb-1 block text-xs font-medium text-zinc-400"
+              >
+                Default new project folder
+              </label>
+              <div id="app-settings-default-projects-folder-row" className="flex items-center gap-2">
+                <div id="app-settings-default-projects-folder-input-wrap" className="relative min-w-0 flex-1">
+                  <input
+                    id="app-settings-default-projects-folder-input"
+                    value={defaultProjectsFolder}
+                    onChange={(event) => {
+                      setDefaultProjectsFolder(event.target.value);
+                      setDefaultProjectsFolderError("");
+                    }}
+                    onBlur={(event) => {
+                      const next = event.relatedTarget;
+                      if (
+                        next instanceof HTMLElement &&
+                        (next.id === "app-settings-default-projects-folder-browse" ||
+                          next.id === "app-settings-default-projects-folder-clear")
+                      ) {
+                        return;
+                      }
+                      void saveDefaultProjectsFolder(defaultProjectsFolder);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void saveDefaultProjectsFolder(defaultProjectsFolder);
+                      }
+                    }}
+                    autoComplete="off"
+                    spellCheck={false}
+                    disabled={busy || pendingFolder || savingDefaultProjectsFolder}
+                    placeholder="Choose a folder for new projects"
+                    className="h-8 w-full rounded-md border border-zinc-700 bg-zinc-950 pr-20 pl-3 font-mono text-sm text-zinc-100 outline-none focus:border-sky-500 disabled:opacity-50"
+                  />
+                  <Button
+                    id="app-settings-default-projects-folder-clear"
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="absolute top-1/2 right-1 -translate-y-1/2"
+                    onClick={() => {
+                      setDefaultProjectsFolder("");
+                      void saveDefaultProjectsFolder("");
+                    }}
+                    disabled={busy || pendingFolder || savingDefaultProjectsFolder || defaultProjectsFolder.trim().length === 0}
+                  >
+                    <Trash2 id="app-settings-default-projects-folder-clear-icon" className="size-3.5" aria-hidden="true" />
+                    <span id="app-settings-default-projects-folder-clear-label">Clear</span>
+                  </Button>
+                </div>
+                <Button
+                  id="app-settings-default-projects-folder-browse"
+                  type="button"
+                  onClick={() => void browseDefaultProjectsFolder()}
+                  disabled={busy || pendingFolder || savingDefaultProjectsFolder}
+                >
+                  <FolderSearch id="app-settings-default-projects-folder-browse-icon" className="size-3.5" aria-hidden="true" />
+                  <span id="app-settings-default-projects-folder-browse-label">Browse</span>
+                </Button>
+              </div>
+              <p id="app-settings-default-projects-folder-hint" className="mt-1.5 text-xs leading-5 text-zinc-500">
+                New projects created from the command palette, Projects panel, or Companion mobile app are initialized here as Git repositories with a default .gitignore.
+              </p>
+              {defaultProjectsFolderError ? (
+                <p id="app-settings-default-projects-folder-error" role="alert" className="mt-1.5 text-xs text-red-300">
+                  {defaultProjectsFolderError}
+                </p>
+              ) : null}
+            </div>
             <label
               id="app-settings-single-project-label"
               htmlFor="app-settings-single-project"

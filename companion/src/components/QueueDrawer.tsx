@@ -76,8 +76,6 @@ export function QueueDrawer({
               const id = item.id || String(index);
               return (
                 <li id={"queued-message-" + id} key={id}>
-                  <small id={"queued-message-label-" + id}>Queued</small>
-                  <p id={"queued-message-text-" + id}>{item.text}</p>
                   {act && item.id && (
                     <div id={"queued-message-actions-" + id} className="queuedActions">
                       <button
@@ -101,6 +99,7 @@ export function QueueDrawer({
                       </button>
                     </div>
                   )}
+                  <p id={"queued-message-text-" + id}>{item.text}</p>
                 </li>
               );
             })}

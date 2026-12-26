@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildLayout, layoutBlock, rowOffset, visibleRange } from "../transcript-layout.ts";
-import { startupWarning, copyForTextBatch, finalReplyIndex, savedFinalReply, groupTranscript, indexTranscript, transcriptWindow, transcriptOffset } from "../agent-transcript-rows.ts";
+import { startupWarning, copyForTextBatch, finalReplyIndex, savedFinalReply, groupTranscript, indexTranscript, transcriptWindow, transcriptOffset, activitySummary } from "../agent-transcript-rows.ts";
 
 test("failed MCP startup is a system warning between real tool calls", () => {
   const tool = { kind: "tool", turnId: "turn", title: "Read", status: "completed", id: "read" };
@@ -96,6 +96,52 @@ test("a streamed tail and measured change reuse untouched blocks without mutatin
   assert.equal(rowOffset(next, 200), 11650);
   assert.equal(rowOffset(old, 200), 11600);
   assert.equal(rowOffset(next, 10001), 10001 * 58 + 50 - 8);
+});
+
+test("thoughts and tool calls fold into one collapsed activity group", () => {
+  const tool = { kind: "tool", turnId: "t", title: "Read", status: "completed", id: "read", locations: [] };
+  const rows = groupTranscript([
+    { kind: "user", id: "u", turnId: "t", text: "Go" },
+    { kind: "thought", id: "th1", turnId: "t", text: "plan" },
+    tool,
+    { ...tool, id: "edit", status: "failed" },
+    { kind: "thought", id: "th2", turnId: "t", text: "next" },
+    { ...tool, id: "write" },
+    { kind: "message", id: "m", turnId: "t", text: "Done" },
+  ]);
+  assert.deepEqual(rows.map(row => row.kind), ["item", "activity", "item"]);
+  assert.equal(rows[1].items.length, 5);
+  assert.equal(activitySummary(rows[1].items), "2 thoughts · 3 tool calls");
+
+  const asked = groupTranscript([
+    { kind: "user", id: "u", turnId: "t", text: "Go" },
+    tool,
+    { ...tool, id: "q", title: "ask_question" },
+    { ...tool, id: "after" },
+  ]);
+  assert.deepEqual(asked.map(row => row.kind === "activity" ? row.items.map(item => item.id) : row.item.id), ["u", ["read"], "q", ["after"]]);
+});
+
+test("streaming a thought after tools keeps the activity group together", () => {
+  const tool = { kind: "tool", turnId: "live", title: "Read", status: "completed", id: "read", locations: [] };
+  const initial = indexTranscript([
+    { kind: "user", id: "u", turnId: "live", text: "Go" },
+    tool,
+    { ...tool, id: "edit" },
+  ]);
+  const appended = copyForTextBatch(initial.items);
+  appended.push({ kind: "thought", id: "th", turnId: "live", text: "still" });
+  const next = indexTranscript(appended, initial);
+  assert.deepEqual(next.rows, groupTranscript(appended));
+  assert.equal(next.rows.at(-1).kind, "activity");
+  assert.equal(next.rows.at(-1).items.length, 3);
+
+  const streamed = copyForTextBatch(next.items);
+  streamed[streamed.length - 1] = { ...streamed.at(-1), text: "still thinking" };
+  const updated = indexTranscript(streamed, next);
+  assert.equal(updated.reused, next.rows.length - 1);
+  assert.deepEqual(updated.rows, groupTranscript(streamed));
+  assert.equal(updated.rows.at(-1).items.at(-1).text, "still thinking");
 });
 
 test("groupTranscript does not promote a pre-tool preamble into Run summary", () => {

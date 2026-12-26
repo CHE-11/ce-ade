@@ -12,7 +12,6 @@ export const sorts = ["Updated", "Project name", "Priority", "Running first"];
 export const blank = {
   query: "",
   project: "",
-  star: false,
   status: "",
   tree: "",
   agent: "",
@@ -47,7 +46,6 @@ export function projectList(
   all: Desktop[],
   device: string,
   f: Filters,
-  pins: string[],
   sort: string,
   attention: boolean,
   now: number,
@@ -81,7 +79,6 @@ export function projectList(
   const candidates = projects.filter(
     (p) =>
       (!currentProject || currentProject === p.key) &&
-      (!f.star || pins.includes(p.key)) &&
       (f.tree !== "Has worktrees" || p.project.worktrees?.length),
   );
   const allowed = new Set(candidates);
@@ -148,10 +145,12 @@ export function projectList(
         ? sections.indexOf(section(a.chat)) - sections.indexOf(section(b.chat))
         : sort === "Running first"
           ? Number(b.chat.status === "running") - Number(a.chat.status === "running")
-          : compare(byProject(a), byProject(b))) || b.chat.updated - a.chat.updated,
+          : compare(byProject(a), byProject(b))) ||
+        b.chat.updated - a.chat.updated ||
+        a.chat.id.localeCompare(b.chat.id),
   );
   for (const e of matching) byProject(e).rows.push(e);
-  groups.sort((a, b) => compare(a, b) || b.latest - a.latest);
+  groups.sort((a, b) => compare(a, b) || b.latest - a.latest || a.key.localeCompare(b.key));
   return {
     entries,
     projects,

@@ -1,5 +1,5 @@
 use super::{MAX_BYTES, Page};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
 use serde_json::{Value, json};
 
 pub(crate) fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
@@ -210,52 +210,91 @@ pub(crate) fn replace(db: &mut Connection, key: &Page, rows: &[Value]) -> rusqli
     tx.commit()
 }
 
+fn search_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Page, Value)> {
+    Ok((
+        Page {
+            scope: row.get(0)?,
+            revision: row.get(1)?,
+        },
+        json!({
+            "recordId":row.get::<_,String>(2)?, "name":row.get::<_,String>(3)?,
+            "seq":row.get::<_,Option<i64>>(4)?
+        }),
+    ))
+}
+
 pub(crate) fn search(
     db: &Connection,
     project: &str,
     agent: &str,
     query: &str,
     offset: u32,
+    oldest: bool,
 ) -> rusqlite::Result<Vec<(Page, Value)>> {
     let needle = query.trim().to_lowercase();
     if needle.is_empty() || needle.len() > 512 || needle.contains('\0') {
         return Ok(vec![]);
     }
-    let fts = needle.chars().count() >= 3 && db.table_exists(None, "message_search")?;
-    let source = if fts {
-        "messages m JOIN message_search ON message_search.rowid=m.id WHERE message_search MATCH ?3"
-    } else {
-        "messages m WHERE instr(m.folded,?3)>0"
-    };
-    let pattern = if fts {
-        format!("\"{}\"", needle.replace('"', "\"\""))
-    } else {
-        needle.clone()
-    };
+    let tokens: Vec<String> = needle.split_whitespace().map(str::to_string).collect();
+    if tokens.is_empty() {
+        return Ok(vec![]);
+    }
+    let order = if oldest { "ASC" } else { "DESC" };
+    if tokens.len() == 1 {
+        let token = &tokens[0];
+        let fts = token.chars().count() >= 3 && db.table_exists(None, "message_search")?;
+        let source = if fts {
+            "messages m JOIN message_search ON message_search.rowid=m.id WHERE message_search MATCH ?3"
+        } else {
+            "messages m WHERE instr(m.folded,?3)>0"
+        };
+        let pattern = if fts {
+            format!("\"{}\"", token.replace('"', "\"\""))
+        } else {
+            token.clone()
+        };
+        let sql = format!(
+            "WITH hits AS (
+            SELECT m.session,max(m.seq) seq FROM {source}
+            AND m.session IN (SELECT id FROM sessions WHERE project=?1 AND agent=?2)
+            GROUP BY m.session)
+            SELECT s.scope,s.revision,s.record,s.name,h.seq
+            FROM sessions s LEFT JOIN hits h ON s.id=h.session
+            WHERE s.project=?1 AND s.agent=?2 AND s.revision IS NOT NULL
+              AND (h.seq IS NOT NULL OR instr(lower(s.title),?4)>0)
+            ORDER BY s.activity {order},s.id {order} LIMIT 51 OFFSET ?5"
+        );
+        return db.prepare(&sql)?
+            .query_map(params![project, agent, pattern, token, offset], search_hit)?
+            .collect();
+    }
+    let message_clause = (0..tokens.len())
+        .map(|index| format!("instr(m.folded,?{})>0", index + 3))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let title_start = 3 + tokens.len();
+    let title_clause = (0..tokens.len())
+        .map(|index| format!("instr(lower(s.title),?{})>0", title_start + index))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let offset_param = title_start + tokens.len();
     let sql = format!(
         "WITH hits AS (
-        SELECT m.session,max(m.seq) seq FROM {source}
+        SELECT m.session,max(m.seq) seq FROM messages m WHERE {message_clause}
         AND m.session IN (SELECT id FROM sessions WHERE project=?1 AND agent=?2)
         GROUP BY m.session)
         SELECT s.scope,s.revision,s.record,s.name,h.seq
         FROM sessions s LEFT JOIN hits h ON s.id=h.session
         WHERE s.project=?1 AND s.agent=?2 AND s.revision IS NOT NULL
-          AND (h.seq IS NOT NULL OR instr(lower(s.title),?4)>0)
-        ORDER BY s.activity DESC,s.id DESC LIMIT 51 OFFSET ?5"
+          AND (h.seq IS NOT NULL OR ({title_clause}))
+        ORDER BY s.activity {order},s.id {order} LIMIT 51 OFFSET ?{offset_param}"
     );
+    let mut values: Vec<rusqlite::types::Value> = vec![project.to_owned().into(), agent.to_owned().into()];
+    values.extend(tokens.iter().cloned().map(Into::into));
+    values.extend(tokens.iter().cloned().map(Into::into));
+    values.push((offset as i64).into());
     db.prepare(&sql)?
-        .query_map(params![project, agent, pattern, needle, offset], |row| {
-            Ok((
-                Page {
-                    scope: row.get(0)?,
-                    revision: row.get(1)?,
-                },
-                json!({
-                    "recordId":row.get::<_,String>(2)?, "name":row.get::<_,String>(3)?,
-                    "seq":row.get::<_,Option<i64>>(4)?
-                }),
-            ))
-        })?
+        .query_map(params_from_iter(values), search_hit)?
         .collect()
 }
 

@@ -1,6 +1,7 @@
 import { usePlugins } from "@/lib/stores/plugins";
 import { readText as readClipboardText } from "@tauri-apps/plugin-clipboard-manager";
 import { pluginCommands } from "@/lib/plugins/configuration";
+import { ArrowUp, ListPlus, Square } from "lucide-react";
 import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, AGENT_MOVE_DRAFT_EVENT, insertMentionTokens, insertPathMentions, pathMentionToken, type AgentContext } from "../../lib/agent-context";
@@ -98,8 +99,10 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
         model: current.model,
         thinking: current.thinking,
         fast: current.fast,
+        computerUse: current.computerUse,
         workMode: current.workMode,
         plan: current.plan,
+        continuedContext: current.continuedContext,
       };
     }),
   );
@@ -497,6 +500,8 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
   };
 
   const queue = session?.queue ?? [];
+  const sendDisabled = disabled || (!text.trim() && (media.length === 0 || !!session?.worktreeIntent)) ||
+    (!!session?.worktreeIntent && (running || queue.some(turn => turn.worktree)));
 
   return (
     <div
@@ -542,6 +547,11 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
             {notice}
           </p>
         ) : null}
+        {session?.continuedContext ? (
+          <p id={sid("agent-continued-notice")} className="px-2.5 pt-2 text-[11px] text-zinc-400">
+            Continuing with the previous conversation. Switch provider or model here to keep going.
+          </p>
+        ) : null}
         <AgentComposerAttachments
           key={JSON.stringify([session?.key, project, visible])}
           sid={sid}
@@ -557,157 +567,189 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
             inputRef.current?.focusAtLastCaret();
           }}
         />
-        <ComposerInput
-          id={sid("agent-input")}
-          ref={inputRef}
-          value={text}
-          disabled={disabled}
-          spellCheck={chatSettings.spellCheck}
-          placeholder={
-            disabled ? "This chat is open for editing in another window"
-              : running ? "Queue a follow-up"
-              : workMode === "simple" ? "Describe a quick edit, @ a file, or paste a screenshot..."
-              : workMode === "cheap" ? "Describe the task. Cheap mode will route routine work to lower-cost models..."
-              : workMode === "swarm" ? "Describe the goal. Swarm will coordinate research, changes and verification..."
-              : workMode === "plan" ? (session?.plan ? "Ask for changes to the plan..." : "What should we plan?")
-              : `Ask ${agent} (@ for mentions, Ctrl+Shift+V to paste as code, /plan)`
-          }
-          onValue={(value, caret, type) => {
-            inputType.current = type;
-            dropRemovedMentionContext(textRef.current, value, target);
-            setDraftText(value);
-            updateMention(value, caret);
-            updateSlash(value, caret);
-          }}
-          onCaret={(caret, chips) => {
-            if (chips && history.current.current) history.current.current.chips = chips;
-            history.current.moveCaret(caret);
-            updateMention(textRef.current, caret);
-            updateSlash(textRef.current, caret);
-          }}
-          onBlur={flushDraft}
-          onKeyDown={(event) => {
-            const key = event.key.toLowerCase();
-            if (!event.nativeEvent.isComposing && (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && key === "v") {
-              event.preventDefault();
-              event.stopPropagation();
-              const editor = event.currentTarget;
-              const previous = textRef.current;
-              void readClipboardText().then((clipboard) => {
-                if (!clipboard || document.activeElement !== editor || draftIdRef.current !== draftId || textRef.current !== previous) return;
-                const code = fenceCode(clipboard);
-                inputRef.current?.insertText(previous ? `\n${code}\n` : `${code}\n`);
-              }).catch(() => useAgents.getState().showNotice("Could not read clipboard text."));
-              return;
-            }
-            if (!event.nativeEvent.isComposing && (event.ctrlKey || event.metaKey) && !event.altKey && (key === "z" || key === "y")) {
-              event.preventDefault();
-              event.stopPropagation();
-              restoreHistory(key === "y" || event.shiftKey);
-              return;
-            }
-            const mentionOpen = Boolean(mention && mentionItems.length > 0);
-            const indexingMention = mentionIndexing || mentionLocal;
-            const slashOpen = Boolean(slash && slashHits.length > 0 && !mention);
-            if (mentionOpen || slashOpen) {
-              const count = mentionOpen ? mentionItems.length : slashHits.length;
-              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                event.preventDefault();
-                setSelected((current) => (current + (event.key === "ArrowDown" ? 1 : count - 1)) % count);
-                return;
+        <div id={sid("agent-composer-input-row")} className="flex items-start">
+          <div id={sid("agent-composer-input-slot")} className="min-w-0 flex-1">
+            <ComposerInput
+              id={sid("agent-input")}
+              ref={inputRef}
+              value={text}
+              disabled={disabled}
+              spellCheck={chatSettings.spellCheck}
+              placeholder={
+                disabled ? "This chat is open for editing in another window"
+                  : running ? "Queue a follow-up"
+                  : workMode === "simple" ? "Describe a quick edit, @ a file, or paste a screenshot..."
+                  : workMode === "cheap" ? "Describe the task. Cheap mode will route routine work to lower-cost models..."
+                  : workMode === "swarm" ? "Describe the goal. Swarm will coordinate research, changes and verification..."
+                  : workMode === "plan" ? (session?.plan ? "Ask for changes to the plan..." : "What should we plan?")
+                  : `Ask ${agent} (@ for mentions, Ctrl+Shift+V to paste as code, /plan)`
               }
-              if (event.key === "Enter" || (event.key === "Tab" && !event.shiftKey)) {
-                event.preventDefault();
-                if (mentionOpen) {
-                  const item = mentionItems[selected % count] ?? mentionItems[0];
-                  pickMention(item);
-                } else pickSlash(slashHits[selected] ?? slashHits[0]);
-                return;
-              }
-              if (event.key === "Escape") {
-                event.preventDefault();
-                if (mentionOpen) {
-                  mentionRef.current = null;
-                  setMention(null);
-                } else setSlash(null);
-                return;
-              }
-            }
-            if (mention && indexingMention && event.key === "Escape") {
-              event.preventDefault();
-              mentionRef.current = null;
-              setMention(null);
-              return;
-            }
-            if (event.nativeEvent.isComposing) return;
-            const caret = inputRef.current?.caret() ?? textRef.current.length;
-            if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
-              if (chatSettings.autoLists) {
-                const edit = indentListOnTab(textRef.current, caret, false);
-                if (edit) {
+              onValue={(value, caret, type) => {
+                inputType.current = type;
+                dropRemovedMentionContext(textRef.current, value, target);
+                setDraftText(value);
+                updateMention(value, caret);
+                updateSlash(value, caret);
+              }}
+              onCaret={(caret, chips) => {
+                if (chips && history.current.current) history.current.current.chips = chips;
+                history.current.moveCaret(caret);
+                updateMention(textRef.current, caret);
+                updateSlash(textRef.current, caret);
+              }}
+              onBlur={flushDraft}
+              onKeyDown={(event) => {
+                const key = event.key.toLowerCase();
+                if (!event.nativeEvent.isComposing && (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && key === "v") {
                   event.preventDefault();
-                  applyComposerEdit(edit);
+                  event.stopPropagation();
+                  const editor = event.currentTarget;
+                  const previous = textRef.current;
+                  void readClipboardText().then((clipboard) => {
+                    if (!clipboard || document.activeElement !== editor || draftIdRef.current !== draftId || textRef.current !== previous) return;
+                    const code = fenceCode(clipboard);
+                    inputRef.current?.insertText(previous ? `\n${code}\n` : `${code}\n`);
+                  }).catch(() => useAgents.getState().showNotice("Could not read clipboard text."));
                   return;
                 }
-              }
-            }
-            if (event.key === "Tab" && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
-              if (chatSettings.autoLists) {
-                const edit = indentListOnTab(textRef.current, caret, true);
-                if (edit) {
+                if (!event.nativeEvent.isComposing && (event.ctrlKey || event.metaKey) && !event.altKey && (key === "z" || key === "y")) {
                   event.preventDefault();
-                  applyComposerEdit(edit);
+                  event.stopPropagation();
+                  restoreHistory(key === "y" || event.shiftKey);
                   return;
                 }
-              }
-              event.preventDefault();
-              useAgents.getState().setWorkMode(nextWorkMode(workMode).id, target);
-              return;
-            }
-            if (event.key === "Backspace" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
-              if (chatSettings.autoLists) {
-                const selection = window.getSelection();
-                if (selection?.isCollapsed) {
-                  const edit = backspaceEmptyListMarker(textRef.current, caret);
-                  if (edit) {
+                const mentionOpen = Boolean(mention && mentionItems.length > 0);
+                const indexingMention = mentionIndexing || mentionLocal;
+                const slashOpen = Boolean(slash && slashHits.length > 0 && !mention);
+                if (mentionOpen || slashOpen) {
+                  const count = mentionOpen ? mentionItems.length : slashHits.length;
+                  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                     event.preventDefault();
-                    applyComposerEdit(edit);
+                    setSelected((current) => (current + (event.key === "ArrowDown" ? 1 : count - 1)) % count);
+                    return;
+                  }
+                  if (event.key === "Enter" || (event.key === "Tab" && !event.shiftKey)) {
+                    event.preventDefault();
+                    if (mentionOpen) {
+                      const item = mentionItems[selected % count] ?? mentionItems[0];
+                      pickMention(item);
+                    } else pickSlash(slashHits[selected] ?? slashHits[0]);
+                    return;
+                  }
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    if (mentionOpen) {
+                      mentionRef.current = null;
+                      setMention(null);
+                    } else setSlash(null);
                     return;
                   }
                 }
-              }
-            }
-            if (event.key === "Enter") {
-              const isSubmit =
-                chatSettings.sendKey === "ctrl-enter"
-                  ? (event.ctrlKey || event.metaKey) && !event.altKey
-                  : !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
-              if (isSubmit) {
-                event.preventDefault();
-                send();
-                return;
-              }
-              event.preventDefault();
-              const shouldContinueList =
-                chatSettings.autoLists && !(chatSettings.sendKey === "ctrl-enter" && event.shiftKey);
-              if (shouldContinueList) {
-                const edit = continueListOnEnter(textRef.current, caret);
-                if (edit) {
-                  applyComposerEdit(edit);
+                if (mention && indexingMention && event.key === "Escape") {
+                  event.preventDefault();
+                  mentionRef.current = null;
+                  setMention(null);
                   return;
                 }
-              }
-              inputRef.current?.insertText("\n");
-            }
-          }}
-          onPaste={event => {
-            const copied = project && pastedDraft(event.clipboardData, project);
-            if (!copied) return onPaste(event);
-            event.preventDefault();
-            paste(copied);
-            return true;
-          }}
-        />
+                if (event.nativeEvent.isComposing) return;
+                const caret = inputRef.current?.caret() ?? textRef.current.length;
+                if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+                  if (chatSettings.autoLists) {
+                    const edit = indentListOnTab(textRef.current, caret, false);
+                    if (edit) {
+                      event.preventDefault();
+                      applyComposerEdit(edit);
+                      return;
+                    }
+                  }
+                }
+                if (event.key === "Tab" && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+                  if (chatSettings.autoLists) {
+                    const edit = indentListOnTab(textRef.current, caret, true);
+                    if (edit) {
+                      event.preventDefault();
+                      applyComposerEdit(edit);
+                      return;
+                    }
+                  }
+                  event.preventDefault();
+                  useAgents.getState().setWorkMode(nextWorkMode(workMode).id, target);
+                  return;
+                }
+                if (event.key === "Backspace" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+                  if (chatSettings.autoLists) {
+                    const selection = window.getSelection();
+                    if (selection?.isCollapsed) {
+                      const edit = backspaceEmptyListMarker(textRef.current, caret);
+                      if (edit) {
+                        event.preventDefault();
+                        applyComposerEdit(edit);
+                        return;
+                      }
+                    }
+                  }
+                }
+                if (event.key === "Enter") {
+                  const isSubmit =
+                    chatSettings.sendKey === "ctrl-enter"
+                      ? (event.ctrlKey || event.metaKey) && !event.altKey
+                      : !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
+                  if (isSubmit) {
+                    event.preventDefault();
+                    send();
+                    return;
+                  }
+                  event.preventDefault();
+                  const shouldContinueList =
+                    chatSettings.autoLists && !(chatSettings.sendKey === "ctrl-enter" && event.shiftKey);
+                  if (shouldContinueList) {
+                    const edit = continueListOnEnter(textRef.current, caret);
+                    if (edit) {
+                      applyComposerEdit(edit);
+                      return;
+                    }
+                  }
+                  inputRef.current?.insertText("\n");
+                }
+              }}
+              onPaste={event => {
+                const copied = project && pastedDraft(event.clipboardData, project);
+                if (!copied) return onPaste(event);
+                event.preventDefault();
+                paste(copied);
+                return true;
+              }}
+            />
+          </div>
+          <div id={sid("agent-composer-send-actions")} className="flex shrink-0 items-center gap-0.5 pt-1.5 pr-1.5">
+            {running ? (
+              <button
+                id={sid("agent-stop")}
+                type="button"
+                title="Stop (Esc)"
+                aria-label="Stop the agent"
+                onClick={() => {
+                  void useAgents.getState().cancel(target);
+                  inputRef.current?.focusAtLastCaret();
+                }}
+                className="flex size-7 items-center justify-center rounded-md bg-zinc-700 text-zinc-100 hover:bg-zinc-600"
+              >
+                <Square id={sid("agent-stop-icon")} size={11} fill="currentColor" />
+              </button>
+            ) : null}
+            <button
+              id={sid("agent-send")}
+              type="button"
+              title={running ? `Queue (${submitHint})` : `Send (${submitHint})`}
+              aria-label="Send"
+              disabled={sendDisabled}
+              onClick={send}
+              className="flex size-7 items-center justify-center rounded-md bg-sky-600 text-white hover:bg-sky-500 disabled:bg-zinc-800 disabled:text-zinc-600"
+            >
+              {running ? <ListPlus id={sid("agent-send-icon")} size={14} /> : <ArrowUp id={sid("agent-send-icon")} size={14} />}
+            </button>
+          </div>
+        </div>
         {mention && (mentionItems.length > 0 || mentionIndexing || mentionLocal) ? (
           <MentionPopover
             id={sid("agent-mentions")}
@@ -732,13 +774,8 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
           agent={agent}
           workMode={workMode}
           visible={visible}
-          running={running}
           providerPicker={providerPicker}
           onSummarize={disabled || running || queue.length ? undefined : onSummarize}
-          sendDisabled={disabled || (!text.trim() && (media.length === 0 || !!session?.worktreeIntent)) ||
-            (!!session?.worktreeIntent && (running || queue.some(turn => turn.worktree)))}
-          submitHint={submitHint}
-          send={send}
           pickMedia={pickMedia}
           pickComponent={draftId && !disabled ? startPick : undefined}
           picking={picking}

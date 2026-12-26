@@ -6,6 +6,7 @@ import { useState } from "react";
 import { type Source, type SharingProps } from "../../../../../companion/src/components/Hosted";
 import type { Access } from "../../../../../companion/src/lib/catalog";
 import { useProjects } from "@/lib/stores/projects";
+import { useSettings } from "@/lib/stores/settings";
 import { sessionKey, useAgents } from "@/lib/stores/agents";
 import { desktopBridge } from "@/lib/companion/desktop";
 
@@ -31,7 +32,7 @@ function agent(): Source | undefined {
 }
 
 export function observe(refresh:()=>void) {
-  const stops=[useAgents.subscribe(refresh),useProjects.subscribe(refresh)];
+  const stops=[useAgents.subscribe(refresh),useProjects.subscribe(refresh),useSettings.subscribe(refresh)];
   return ()=>stops.forEach(stop=>stop());
 }
 export const bridge = desktopBridge;

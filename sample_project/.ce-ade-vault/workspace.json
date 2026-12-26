@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "sidebar": 420,
+  "rightWidth": 180,
+  "leftOpen": true,
+  "rightOpen": true,
+  "leftView": "files",
+  "rightView": "outgoing",
+  "focusedPane": "knowledge-pane",
+  "layout": {
+    "kind": "pane",
+    "id": "knowledge-pane",
+    "tabs": [],
+    "active": ""
+  },
+  "views": {
+    "knowledge-pane": "live"
+  }
+}

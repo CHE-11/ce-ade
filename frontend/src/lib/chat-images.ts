@@ -6,7 +6,7 @@ export type ChatImageFile = { root: string; path: string; name: string };
 
 /**
  * The file on this computer an image in a reply points to. `null` for a web address and for
- * anything that is not a local image. Paseo saves a screenshot and sends `file:///C:/….png`.
+ * anything that is not a local image. Saved screenshots can use `file:///C:/….png`.
  */
 export function chatImageFile(src: string | undefined, project: string | null, windows = WINDOWS): ChatImageFile | null {
   if (!src) return null;
@@ -36,7 +36,7 @@ export function chatImageFile(src: string | undefined, project: string | null, w
 
 const WINDOWS = typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);
 
-// Paseo puts each image on a line of its own and escapes `)` in the address.
+// Saved screenshots can appear on a line of their own with `)` escaped in the address.
 const IMAGE_LINE = /^!\[(?:\\.|[^\]\\])*\]\((file:(?:\\.|[^)\\\s])+)\)$/gim;
 
 /** Addresses of the local images in one message, in order. */

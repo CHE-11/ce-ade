@@ -89,6 +89,7 @@ export default function Page(){
   const [name,setName]=useState("My phone");
   const [current,select]=useState("");
   const [returnTo,setReturnTo]=useState("");
+  const [openChat,setOpenChat]=useState<{owner:string;chat:string}>();
   const [links,setLinks]=useState<Record<string,{feed:Feed;client:MobileClient;message:string}>>({});
   const sessions=useRef(new Map<string,ReturnType<typeof session>>());
   function remove(id:string){
@@ -97,6 +98,18 @@ export default function Page(){
     setLinks(old=>{const next={...old};delete next[id];return next;});
   }
   function forget(id:string){
+    if(!id){
+      for(const pc of computers()){
+        void setPush(pc.owner,false).catch(()=>{});
+        remove(pc.owner);
+      }
+      localStorage.setItem(storage,"[]");
+      localStorage.removeItem(last);
+      setSaved([]);
+      select("");
+      setReturnTo("");
+      return;
+    }
     void setPush(id,false).catch(()=>{});
     const next=computers().filter(pc=>pc.owner!==id);
     localStorage.setItem(storage,JSON.stringify(next));
@@ -155,23 +168,52 @@ export default function Page(){
       }
       const list = computers();
       setSaved(list);
-      const target = new URLSearchParams(location.search).get("desktop");
+      const params = new URLSearchParams(location.search);
+      const target = params.get("desktop");
+      const chat = params.get("chat") ?? "";
       const pc = list.find(x => x.owner === target) ?? list.find(x => x.owner === localStorage.getItem(last));
       if (target) history.replaceState(null, "", "/");
+      if (target && chat && chat.length <= 128) setOpenChat({owner:target, chat});
       if (pc && !invite) resume(pc);
       else if (!invite && !list.length && location.hash) showLegacy(true);
     });
+    const onNotice = (event: MessageEvent) => {
+      const data = event.data;
+      if (data?.kind !== "open-chat" || typeof data.owner !== "string") return;
+      const pc = computers().find(x => x.owner === data.owner);
+      if (pc) resume(pc);
+      if (typeof data.chat === "string" && data.chat && data.chat.length <= 128)
+        setOpenChat({owner:data.owner, chat:data.chat});
+    };
+    navigator.serviceWorker?.addEventListener("message", onNotice);
     const pool=sessions.current;
     return () => {
       active = false;
+      navigator.serviceWorker?.removeEventListener("message", onNotice);
       for(const connection of pool.values())connection.stop();
       pool.clear();
     };
   },[]);
-  async function disconnect(){
+  async function leave(){
     remove(current);
-    if(current!=="pair")localStorage.removeItem(last);
+    if(current&&current!=="pair")localStorage.removeItem(last);
     select(returnTo);setReturnTo("");setCode("");
+  }
+  async function disconnect(id?:string){
+    if(id===""){
+      for(const key of [...sessions.current.keys()])if(key!=="pair")remove(key);
+      localStorage.removeItem(last);
+      select("");setReturnTo("");setCode("");
+      return;
+    }
+    const target=typeof id==="string"&&id?id:current;
+    const others=[...sessions.current.keys()].filter(key=>key!==target&&key!=="pair");
+    remove(target);
+    if(target&&target!=="pair"&&localStorage.getItem(last)===target)localStorage.removeItem(last);
+    if(current===target||current==="pair"){
+      select(others[0] ?? (returnTo && returnTo !== target ? returnTo : ""));
+      setReturnTo("");setCode("");
+    }
   }
   const link=links[current];
   const items=saved.map(pc=>({id:pc.owner,name:pc.name || "Desktop",
@@ -181,9 +223,12 @@ export default function Page(){
       <Activity key={owner} mode={owner===current?"visible":"hidden"}>
         <CompanionShell client={connection.client} feed={connection.feed}
           error={connection.feed.online?"":connection.message} disconnect={disconnect}
+          forget={forget} leave={leave}
+          openChat={openChat?.owner===owner?openChat.chat:undefined}
+          onOpenChat={()=>setOpenChat(undefined)}
           onAddDesktop={()=>{setReturnTo(owner);setCode("");select("");}}
           picker={{
-            owner,current,items,requestForget,
+            owner,current,items,
             choose:id=>connect({computer:saved.find(pc=>pc.owner===id)!,name,code:""}),
           }}/>
       </Activity>)}
@@ -194,7 +239,7 @@ export default function Page(){
           <Image src="/icons/192.png" alt="" width={64} height={64} className="rounded-xl" unoptimized />
         </header>
         {returnTo && <h1>Add desktop</h1>}
-        {link?<><p role="status">{link.message}</p><button onClick={disconnect}>{returnTo?"Cancel":"Back to computers"}</button></>:<>
+        {link?<><p role="status">{link.message}</p><button onClick={()=>void disconnect()}>{returnTo?"Cancel":"Back to computers"}</button></>:<>
           {!returnTo && saved.map(pc=><div key={pc.owner}>
             <button onClick={()=>connect({computer:pc,name,code:""})}>{pc.name} · {links[pc.owner]?.feed.online?"Resume":"Relay · Connect"}</button>{" "}
             <button aria-haspopup="dialog" onClick={()=>requestForget(pc.owner)}>Forget</button>

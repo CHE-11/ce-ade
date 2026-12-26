@@ -11,6 +11,7 @@ import {
   indexTranscript,
   groupTranscript,
   startupWarning,
+  activitySummary,
   type TranscriptGroup,
 } from "../../lib/agent-transcript-rows";
 import { observeResize } from "../../lib/observe-resize";
@@ -126,24 +127,33 @@ function Thought({ id, text, live }: { id: string; text: string; live: boolean }
   );
 }
 
-function ToolGroup({ id, tools, children }: {
+function ActivityGroup({ id, items, open, live, onToggle, children }: {
   id: string;
-  tools: Extract<TranscriptGroup, { kind: "activity" }>["items"];
+  items: Extract<TranscriptGroup, { kind: "activity" }>["items"];
+  open: boolean;
+  live: boolean;
+  onToggle: () => void;
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
-  const failed = tools.filter(tool => tool.status === "failed").length;
-  const active = tools.some(tool => tool.status === "pending" || tool.status === "in_progress");
+  const tools = items.filter((item) => item.kind === "tool");
+  const failed = tools.filter((tool) => tool.status === "failed").length;
+  const active = live || tools.some((tool) => tool.status === "pending" || tool.status === "in_progress");
   return (
     <div id={id} className="flex min-w-0 flex-col gap-2">
-      <button id={id + "-toggle"} type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}
-        className="flex items-center gap-1.5 self-start text-xs text-zinc-400 hover:text-zinc-200">
-        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-        {tools.length} tool calls
-        {active && <Loader2 size={12} aria-label="Running" className="animate-spin text-sky-300" />}
-        {failed > 0 && <span className="text-red-400">{failed} failed</span>}
+      <button
+        id={id + "-toggle"}
+        type="button"
+        aria-expanded={open}
+        aria-controls={id + "-details"}
+        onClick={onToggle}
+        className="flex items-center gap-1.5 self-start rounded text-xs text-zinc-400 hover:text-zinc-200 focus-visible:outline-2 focus-visible:outline-sky-400"
+      >
+        {open ? <ChevronDown id={id + "-chevron"} size={13} /> : <ChevronRight id={id + "-chevron"} size={13} />}
+        <span id={id + "-label"}>{activitySummary(items)}</span>
+        {active ? <Loader2 id={id + "-running"} size={12} aria-label="Running" className="animate-spin text-sky-300 motion-reduce:animate-none" /> : null}
+        {failed > 0 ? <span id={id + "-failed"} className="text-red-400">{failed} failed</span> : null}
       </button>
-      {open && <div id={id + "-tools"} className="flex flex-col gap-2 border-l border-zinc-800 pl-3">{children}</div>}
+      {open ? <div id={id + "-details"} className="flex flex-col gap-2 border-l border-zinc-800 pl-3">{children}</div> : null}
     </div>
   );
 }
@@ -199,7 +209,7 @@ function RunImages({ id, sources, project }: { id: string; sources: string[]; pr
 
 type ViewState = {
   top: number; stick: boolean; runs: Record<string, boolean>; logs: Record<string, boolean>;
-  heights: Record<string, number>;
+  activity: Record<string, boolean>; heights: Record<string, number>;
 };
 const views = new Map<string, ViewState>();
 
@@ -224,6 +234,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
   const now = useCommandClock(Boolean(session.running) && visible);
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>(saved?.logs ?? {});
   const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>(saved?.runs ?? {});
+  const [expandedActivity, setExpandedActivity] = useState<Record<string, boolean>>(saved?.activity ?? {});
   const [scrollTop, setScrollTop] = useState(saved?.top ?? 0);
   const [viewport, setViewport] = useState(480);
   const [gap, setGap] = useState(8);
@@ -235,9 +246,9 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
   useLayoutEffect(() => () => {
     views.delete(viewKey);
     views.set(viewKey, { top: savedScrollTopRef.current, stick: stickRef.current,
-      runs: expandedRuns, logs: expandedLogs, heights: heightsRef.current });
+      runs: expandedRuns, logs: expandedLogs, activity: expandedActivity, heights: heightsRef.current });
     if (views.size > 48) views.delete(views.keys().next().value!);
-  }, [viewKey, expandedRuns, expandedLogs]);
+  }, [viewKey, expandedRuns, expandedLogs, expandedActivity]);
   const runningTurn = session.running?.turnId ?? null;
 
   useEffect(() => {
@@ -329,6 +340,9 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
         if (target.kind === "run" && target.detailCount && !expandedRuns[target.groupKey]) {
           setExpandedRuns(current => ({ ...current, [target.groupKey]: true }));
         }
+        if (target.kind === "activity" && target.items.length > 1 && !expandedActivity[target.key]) {
+          setExpandedActivity(current => ({ ...current, [target.key]: true }));
+        }
         stickRef.current = false;
         scroller.scrollTop = Math.max(0, rowOffset(layout, row) - 24);
         savedScrollTopRef.current = scroller.scrollTop;
@@ -337,7 +351,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
         if (node instanceof HTMLElement) node.scrollIntoView({ block: "nearest" });
       },
     });
-  }, [index, rows, expandedRuns, layout, search]);
+  }, [index, rows, expandedRuns, expandedActivity, layout, search]);
 
   const renderItem = (item: TranscriptItem, index: number, showCompletionNote = true) => {
     const id = `agent-item-${item.id.replace(/[^\w-]/g, "_")}`;
@@ -516,12 +530,26 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
   const renderRow = (row: TranscriptGroup): ReactNode => {
     if (row.kind === "item") return renderItem(row.item, row.index, row.showCompletionNote);
     if (row.kind === "activity") {
-      if (row.items.length === 1) return <ToolCallCard key={row.key} item={row.items[0]} project={project} onOpenDiff={onOpenDiff} agent={session.agent} session={session.name} />;
+      if (row.items.length === 1 && row.items[0].kind === "tool") {
+        return <ToolCallCard key={row.key} item={row.items[0]} project={project} onOpenDiff={onOpenDiff} agent={session.agent} session={session.name} />;
+      }
       const activityId = sid(`agent-activity-${row.key.replace(/[^\w-]/g, "_")}`);
+      const open = Boolean(expandedActivity[row.key]);
+      const last = row.items[row.items.length - 1];
+      const live = Boolean(runningTurn && last.turnId === runningTurn && last === items[items.length - 1]);
       return (
-        <ToolGroup key={row.key} id={activityId} tools={row.items}>
-          {row.items.map(tool => <ToolCallCard key={tool.id} item={tool} initiallyOpen={false} project={project} onOpenDiff={onOpenDiff} agent={session.agent} session={session.name} />)}
-        </ToolGroup>
+        <ActivityGroup
+          key={row.key}
+          id={activityId}
+          items={row.items}
+          open={open}
+          live={live}
+          onToggle={() => setExpandedActivity((current) => ({ ...current, [row.key]: !current[row.key] }))}
+        >
+          {row.items.map((entry, entryIndex) => entry.kind === "thought"
+            ? <Thought key={entry.id} id={`agent-item-${entry.id.replace(/[^\w-]/g, "_")}`} text={entry.text} live={live && entryIndex === row.items.length - 1} />
+            : <ToolCallCard key={entry.id} item={entry} initiallyOpen={false} project={project} onOpenDiff={onOpenDiff} agent={session.agent} session={session.name} />)}
+        </ActivityGroup>
       );
     }
     const result = items[row.lastIndex];
@@ -584,7 +612,10 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
   windowStartRef.current = windowRange.start;
   const rowDeps = (row: TranscriptGroup): unknown[] => {
     const base = [row.kind, project, session.key, onOpenDiff];
-    if (row.kind === "activity") return [...base, ...row.items];
+    if (row.kind === "activity") {
+      const last = row.items[row.items.length - 1];
+      return [...base, ...row.items, Boolean(expandedActivity[row.key]), Boolean(runningTurn && last.turnId === runningTurn && last === items[items.length - 1])];
+    }
     if (row.kind === "item") {
       const item = row.item;
       const deps: unknown[] = [...base, item, row.showCompletionNote];
@@ -653,7 +684,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
     if (virtual || anchoredNode) setScrollTop(scroller.scrollTop);
     if (scroller.clientHeight > 0) setViewport(scroller.clientHeight);
     if (changed) setHeightTick((tick) => tick + 1);
-  }, [visible, session.items, runningTurn, heightTick, expandedRuns, expandedLogs, virtual, rows, gap, session.key, windowRange.start, windowRange.end, anchoredRow, pending]);
+  }, [visible, session.items, runningTurn, heightTick, expandedRuns, expandedLogs, expandedActivity, virtual, rows, gap, session.key, windowRange.start, windowRange.end, anchoredRow, pending]);
 
   useLayoutEffect(() => {
     if (!session.readingOlder && anchoredRow < 0) anchor.current = null;

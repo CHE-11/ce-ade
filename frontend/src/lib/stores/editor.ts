@@ -124,7 +124,7 @@ export type RevealRequest = { tabId: string; line: number; column: number; endCo
 
 export type CursorInfo = { line: number; column: number; selected: number };
 
-type OpenOptions = { preview?: boolean; group?: string; line?: number; column?: number; endColumn?: number; background?: boolean };
+type OpenOptions = { preview?: boolean; group?: string; line?: number; column?: number; endColumn?: number; background?: boolean; index?: number };
 
 type EditorStore = {
   project: string | null;
@@ -824,7 +824,10 @@ export const useEditor = create<EditorStore>((set, get) => {
         delete tabs[previewId];
       } else {
         const pinnedCount = ids.filter((other) => tabs[other]?.pinned).length;
-        const at = Math.max(pinnedCount, group.active ? ids.indexOf(group.active) + 1 : ids.length);
+        const at =
+          options.index !== undefined
+            ? Math.max(pinnedCount, Math.min(options.index, ids.length))
+            : Math.max(pinnedCount, group.active ? ids.indexOf(group.active) + 1 : ids.length);
         ids.splice(at, 0, id);
       }
     }

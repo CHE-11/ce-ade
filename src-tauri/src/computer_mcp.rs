@@ -1,6 +1,6 @@
 //! Stdio MCP server for desktop computer use.
 //!
-//! acpx launches this executable with `--ce-ade-computer-mcp`.
+//! The agent service launches this executable with `--ce-ade-computer-mcp`.
 
 use serde_json::{Value, json};
 
@@ -10,13 +10,14 @@ use crate::mcp_stdio::{self, ServerMeta};
 const META: ServerMeta<'_> = ServerMeta {
     name: "ce-ade-computer",
     version: "1.0.0",
-    instructions: "Control desktop applications, windows, mouse, and keyboard on this computer. Take a screenshot with screenshot_screen or screenshot_window first to inspect what is on screen. Every screenshot reports originX, originY, scaleX, and scaleY so you can convert image pixel coordinates (ix, iy) to screen coordinates (originX + ix * scaleX, originY + iy * scaleY) for mouse_click and mouse_drag. Prefer keyboard_press or focus_window before typing.",
+    instructions: "Control desktop applications, windows, mouse, and keyboard on this computer. Take a screenshot with screenshot_screen or screenshot_window first to inspect what is on screen. Every screenshot reports originX, originY, scaleX, and scaleY so you can convert image pixel coordinates (ix, iy) to screen coordinates (originX + ix * scaleX, originY + iy * scaleY) for mouse_click and mouse_drag. Prefer keyboard_press or focus_window before typing. Leave applications that were already open when computer use started running: do not close those windows, and if launch_program reports alreadyRunning, use that existing window.",
 };
 
 pub fn serve() {
     #[cfg(windows)]
     let _marker = crate::usage::mark_mcp("computer");
     computer::init_dpi_awareness();
+    computer::protect_open_windows();
     let stdin = std::io::stdin();
     let mut reader = stdin.lock();
     let mut stdout = std::io::stdout();

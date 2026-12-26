@@ -1,4 +1,4 @@
-//! The Agent Client Protocol, for Antigravity, Grok Build, GitHub Copilot and OpenCode.
+//! The Agent Client Protocol, for Antigravity, Grok Build, GitHub Copilot, OpenCode and custom agents.
 //! The chat already speaks ACP, so most updates pass through as they are.
 use super::*;
 use crate::daemon::driver::{Answers, Driver, Event, Outcome, Spec};
@@ -11,9 +11,15 @@ const OPENCODE_MCP_PREFIX: &str = "mcp-";
 /// Fields that name a file. Agents disagree about the name.
 const PATH_KEYS: [&str; 8] = ["target_file", "path", "Path", "file_path", "filePath", "fileName", "directory", "target_directory"];
 /// What an agent adds to a request that does not change what it does.
-const EXTRA_KEYS: [&str; 11] = [
+const EXTRA_KEYS: [&str; 14] = [
     "variant", "diff", "commands", "description", "toolSummary", "WaitMsBeforeAsync",
     "is_background", "Overwrite", "replace_all", "replaceAll", "view_range",
+    "StartLine", "EndLine", "ImageOptions",
+];
+/// These only narrow a search. `access` can check the folder without them.
+const SEARCH_FILTERS: [&str; 13] = [
+    "-i", "-A", "-B", "-C", "glob", "multiline", "output_mode", "head_limit",
+    "ignoreCase", "literal", "context", "type", "include",
 ];
 /// Config option IDs/categories used by ACP providers for reasoning effort.
 const EFFORT_KEYS: [&str; 4] = ["thought_level", "reasoning_effort", "effort", "variant"];
@@ -168,8 +174,24 @@ pub(in crate::agents) fn open(spec: &Spec, handle: Option<&Value>, folder: &Path
             plugin.wait(&opened.session, Duration::from_secs(20))?;
             Ok(opened)
         }
+        other if !spec.launch.is_empty() => {
+            let command = launch_argv(&spec.launch, other, &spec.cwd)?;
+            Acp::connect(Process::spawn(command)?, spec, handle)
+        }
         other => Err(format!("ce-ade does not know how to start {other}.")),
     }
+}
+
+fn launch_argv(argv: &[String], name: &str, cwd: &str) -> Result<Command, String> {
+    let program = argv.first().map(String::as_str).filter(|part| !part.is_empty())
+        .ok_or_else(|| format!("{name} has no command."))?;
+    let path = if Path::new(program).is_absolute() || program.contains(['/', '\\']) {
+        PathBuf::from(program)
+    } else {
+        crate::editor::resolve_program(program).unwrap_or_else(|_| PathBuf::from(program))
+    };
+    let args: Vec<&str> = argv.iter().skip(1).map(String::as_str).collect();
+    launch(Some(path), name, &args, cwd)
 }
 
 /// Whether secret files stay hidden from the agent.
@@ -304,6 +326,9 @@ fn describe_with(
     if let Some((name, input)) = mcp {
         return call("other", with(input, json!({"name": name})));
     }
+    if raw["variant"] == "SearchTool" || tool["rawInput"]["variant"] == "SearchTool" {
+        return call("other", json!({"name": "SearchTool", "query": raw["query"]}));
+    }
     let mut rest: Map<String, Value> = raw
         .as_object()
         .into_iter()
@@ -329,7 +354,7 @@ fn describe_with(
     // Copilot asks to "read" a folder even when the underlying tool wants to write or execute there.
     let requested_kind = tool["kind"].as_str();
     let seen_kind = seen.and_then(|s| s["kind"].as_str());
-    let kind = if external_dir {
+    let mut kind = if external_dir {
         "other"
     } else if matches!(requested_kind, None | Some("read" | "search"))
         && seen_kind.is_some_and(|sk| !matches!(sk, "read" | "search"))
@@ -338,6 +363,11 @@ fn describe_with(
     } else {
         requested_kind.or(seen_kind).unwrap_or("other")
     };
+    if !matches!(kind, "read" | "edit" | "write" | "delete" | "move" | "search")
+        && (rest.contains_key("pattern") || rest.contains_key("glob") || rest.contains_key("target_directory"))
+    {
+        kind = "search";
+    }
     if !matches!(kind, "read" | "edit" | "write" | "delete" | "move" | "search") {
         return call(kind, Value::Object(rest));
     }
@@ -345,6 +375,17 @@ fn describe_with(
     let mut named = collect_paths(tool, &tool["rawInput"], false);
     if let Some(seen) = seen {
         named.extend(collect_paths(seen, seen_raw, true));
+    }
+    let glob = rest.get("glob").and_then(Value::as_str).or_else(|| seen_raw.get("glob").and_then(Value::as_str)).unwrap_or_default().to_owned();
+    if matches!(kind, "search" | "read") {
+        for key in SEARCH_FILTERS {
+            rest.remove(key);
+        }
+        if named.iter().all(|path| path.is_empty()) {
+            named.clear();
+            named.push(if glob.is_empty() { cwd } else { glob.as_str() });
+        }
+        named = named.into_iter().map(|path| search_root(path, cwd)).collect();
     }
     for key in PATH_KEYS {
         rest.remove(key);
@@ -365,6 +406,20 @@ fn describe_with(
     }
     rest.insert("path".into(), one_path(named.into_iter().map(local_path), cwd));
     call(kind, Value::Object(rest))
+}
+
+/// A glob is a filter. The folder before the first wildcard is the path `access` can check.
+fn search_root<'a>(path: &'a str, cwd: &'a str) -> &'a str {
+    let path = local_path(path);
+    if !path.contains(['*', '?', '[']) {
+        return path;
+    }
+    if path.split(['/', '\\']).any(|part| part == "..") {
+        return path;
+    }
+    let cut = path.find(['*', '?', '[']).unwrap_or(path.len());
+    let prefix = path[..cut].trim_end_matches(['/', '\\']);
+    if prefix.is_empty() { cwd } else { prefix }
 }
 
 /// The same update with readable paths and without output that is too long to show.
@@ -874,6 +929,42 @@ mod tests {
         let folder = Path::new(CWD).join("src").display().to_string();
         let asked = ask("read", json!({"variant": "ReadFile", "target_file": folder}));
         assert_eq!(asked["rawInput"], json!({"path": folder}));
+        let missing = Path::new(CWD).join(".ce-ade").join("skills").join("ce-ade-plan-mode").join("SKILL.md").display().to_string();
+        let guessed = ask("read", json!({"variant": "ReadFile", "target_file": missing.clone()}));
+        assert_eq!(guessed["rawInput"], json!({"path": missing}));
+        let grep = ask("search", json!({"-i": false, "glob": "src/**/*.rs", "multiline": false, "offset": 0, "output_mode": "content", "pattern": "plan"}));
+        assert_eq!(grep["rawInput"], json!({"pattern": "plan", "offset": 0, "path": folder}));
+        let listed = ask("other", json!({"target_directory": format!("{}/**/*permission*", CWD.replace('\\', "/"))}));
+        assert_eq!(listed["kind"], "search");
+        assert_eq!(listed["rawInput"]["path"].as_str().unwrap().replace('/', "\\"), CWD.replace('/', "\\"));
+        let tools = ask("other", json!({"query": "*", "variant": "SearchTool"}));
+        assert_eq!(tools["rawInput"]["name"], "SearchTool");
+    }
+
+    #[test]
+    fn plan_mode_reads_keep_one_path() {
+        let file = Path::new(CWD).join("src").join("a.rs").display().to_string();
+        let ranged = ask("read", json!({"Path": format!("/{}", file.replace('\\', "/")), "StartLine": 1, "EndLine": 40}));
+        assert_eq!(ranged["kind"], "read");
+        assert_eq!(ranged["rawInput"], json!({"path": file.replace('\\', "/")}));
+        let image = ask("read", json!({"Path": file.clone(), "ImageOptions": {"maxWidth": 800}}));
+        assert_eq!(image["rawInput"], json!({"path": file}));
+        let same = |left: &str, right: &str| left.replace('/', "\\").eq_ignore_ascii_case(&right.replace('/', "\\"));
+        let opencode = describe_with(
+            &json!({"toolCallId": "t", "kind": "read", "rawInput": {"filePath": "src/a.rs", "offset": 2, "limit": 20}}),
+            None, CWD, &[], OPENCODE,
+        );
+        assert!(same(opencode["rawInput"]["path"].as_str().unwrap(), &file));
+        assert_eq!(opencode["rawInput"]["offset"], 2);
+        assert_eq!(opencode["rawInput"]["limit"], 20);
+        let copilot = ask("read", json!({"path": "src/a.rs"}));
+        assert!(same(copilot["rawInput"]["path"].as_str().unwrap(), &file));
+        let grep = describe_with(
+            &json!({"toolCallId": "t", "kind": "search", "rawInput": {"pattern": "plan", "path": "src", "include": "*.rs"}}),
+            None, CWD, &[], OPENCODE,
+        );
+        assert!(same(grep["rawInput"]["path"].as_str().unwrap(), &Path::new(CWD).join("src").display().to_string()));
+        assert!(grep["rawInput"].get("include").is_none());
     }
 
     #[test]

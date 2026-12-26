@@ -7,7 +7,7 @@ import { useAgents, type SessionState } from "../../lib/stores/agents";
 import { useSettings } from "../../lib/stores/settings";
 import { domId } from "../../lib/tree";
 
-import { THINKING_LEVELS, isThinkingLevel } from "../../lib/agent-models";
+import { THINKING_LEVELS, isThinkingLevel, offeredThinking } from "../../lib/agent-models";
 import { WORK_MODES, workModeOf } from "../../lib/agent-work-modes";
 import { supportsFast } from "../../lib/fast-mode";
 import { useAgentCatalog } from "../../lib/stores/agent-catalog";
@@ -394,7 +394,10 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target }: QueueP
                 <Combobox id={row + "-thinking"} aria-label="Queued thinking level" title="Thinking level" value={item.thinking ?? ""}
                   onValueChange={value => configure({ thinking: isThinkingLevel(value) ? value : null })}>
                   <option id={row + "-default"} value="">Auto think</option>
-                  {THINKING_LEVELS.map(level => <option id={row + "-think-" + level.id} key={level.id} value={level.id}>{level.label}</option>)}
+                  {THINKING_LEVELS.map(level => {
+                    const offered = offeredThinking(advertised, agent, resolve(item.model));
+                    return <option id={row + "-think-" + level.id} key={level.id} value={level.id} disabled={offered != null && !offered.includes(level.id)}>{level.label}</option>;
+                  })}
                 </Combobox>
                 {supportsFast(advertised, agent, resolve(item.model)) &&
                   <FastToggle id={row + "-fast"} active={item.fast} onChange={fast => configure({ fast })} />}

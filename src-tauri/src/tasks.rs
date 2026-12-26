@@ -33,6 +33,8 @@ struct PendingTaskApproval {
     app: Option<AppHandle>,
     turn_id: Option<String>,
     project: String,
+    agent: Option<String>,
+    session: Option<String>,
     rule: PermissionRule,
     sender: Sender<Result<bool, String>>,
 }
@@ -56,7 +58,7 @@ pub fn respond_approval(
     app: Option<&AppHandle>,
 ) -> Result<(), String> {
     let choice = decision.unwrap_or(if allow { "once" } else { "deny" });
-    let allow_final = matches!(choice, "once" | "alwaysProject" | "alwaysAny")
+    let allow_final = matches!(choice, "once" | "alwaysProject" | "alwaysAny" | "allowTurn" | "allowChat")
         || (choice != "deny" && choice != "never" && allow);
     let mut approvals = pending_approvals()
         .lock()
@@ -67,6 +69,18 @@ pub fn respond_approval(
     if matches!(choice, "alwaysProject" | "alwaysAny" | "never") {
         let host = app.or(pending.app.as_ref());
         crate::agent_permissions::remember(host, &pending.project, &pending.rule, choice)?;
+    }
+    if choice == "allowTurn" {
+        if let Some(turn_id) = pending.turn_id.as_deref() {
+            crate::agents::note_allow_all_turn(turn_id);
+        }
+    } else if choice == "allowChat" {
+        if let Some(turn_id) = pending.turn_id.as_deref() {
+            crate::agents::note_allow_all_turn(turn_id);
+        }
+        if let (Some(agent), Some(session)) = (pending.agent.as_deref(), pending.session.as_deref()) {
+            crate::agents::note_allow_all_chat(&pending.project, agent, session);
+        }
     }
     let pending = approvals
         .remove(request_id)
@@ -144,6 +158,9 @@ fn request_task_approval(app: &AppHandle, project: &str, task: &ProjectTask) -> 
     let turn_id = routed.as_ref().map(|(turn_id, _, _)| turn_id.clone());
     let agent = routed.as_ref().map(|(_, agent, _)| agent.clone());
     let session = routed.as_ref().map(|(_, _, session)| session.clone());
+    if crate::agents::allow_all_active(turn_id.as_deref(), project, agent.as_deref(), session.as_deref()) {
+        return Ok(());
+    }
     let rule = crate::agent_permissions::rule_for(Some(&tool_call), &task.command);
     let request_id = format!("task-perm-{}", NEXT_GENERATION.fetch_add(1, Ordering::Relaxed));
     let (tx, rx) = mpsc::channel();
@@ -156,6 +173,8 @@ fn request_task_approval(app: &AppHandle, project: &str, task: &ProjectTask) -> 
                 app: Some(app.clone()),
                 turn_id: turn_id.clone(),
                 project: project.to_string(),
+                agent: agent.clone(),
+                session: session.clone(),
                 rule,
                 sender: tx,
             },
@@ -172,6 +191,7 @@ fn request_task_approval(app: &AppHandle, project: &str, task: &ProjectTask) -> 
             "source": "task",
             "toolCall": tool_call,
             "prompt": "Run this agent command in the built-in terminal?",
+            "reason": "Terminal task",
         }),
     ) {
         pending_approvals()
@@ -1684,6 +1704,8 @@ mod tests {
                     app: None,
                     turn_id: Some("turn-a".into()),
                     project: "repo".into(),
+                    agent: None,
+                    session: None,
                     rule: PermissionRule { key: "cmd:test".into(), label: "test".into() },
                     sender: tx1,
                 },
@@ -1694,6 +1716,8 @@ mod tests {
                     app: None,
                     turn_id: Some("turn-a".into()),
                     project: "repo".into(),
+                    agent: None,
+                    session: None,
                     rule: PermissionRule { key: "cmd:test2".into(), label: "test2".into() },
                     sender: tx2,
                 },
@@ -1704,6 +1728,8 @@ mod tests {
                     app: None,
                     turn_id: Some("turn-b".into()),
                     project: "repo".into(),
+                    agent: None,
+                    session: None,
                     rule: PermissionRule { key: "cmd:test3".into(), label: "test3".into() },
                     sender: tx3,
                 },

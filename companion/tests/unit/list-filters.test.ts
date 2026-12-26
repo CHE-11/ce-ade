@@ -20,7 +20,7 @@ function fixture() {
   });
   const desktop = { device: "home", thread: "demo", data } as Desktop;
   return (filters: Partial<typeof blank> = {}, sort = "Updated", attention = false) =>
-    projectList([desktop], "", { ...blank, ...filters }, [], sort, attention, Date.now());
+    projectList([desktop], "", { ...blank, ...filters }, sort, attention, Date.now());
 }
 
 it("combines action search, tree, agent, time and status without changing routing", () => {
@@ -37,7 +37,6 @@ it("combines action search, tree, agent, time and status without changing routin
   expect(filtered.groups[0].waiting).toBe(2);
   expect(filtered.matching).toHaveLength(1);
   expect(filtered.entries).toHaveLength(4);
-  expect(list({ star: true }).groups).toEqual([]);
   expect(list({ tree: "Has worktrees" }).groups.map((p) => p.project.id)).toEqual(["ade"]);
   expect(list({ status: "failure" }).groups[0].failures).toBe(1);
   expect(list({ query: "missing" }).matching).toEqual([]);
@@ -54,6 +53,21 @@ it("orders groups and counts each actionable conversation once", () => {
     "Running",
   ]);
   expect(model.groups[0].waiting).toBe(3);
+});
+it("keeps chat order stable when updated times match", () => {
+  const data = initialCatalog(demo());
+  for (const chat of data.chats) {
+    chat.updated = 50;
+    chat.status = "running";
+    chat.actions = [];
+  }
+  const desktop = { device: "home", thread: "demo", data } as Desktop;
+  const ids = () =>
+    projectList([desktop], "", blank, "Updated", false, Date.now()).matching.map((entry) => entry.chat.id);
+  const order = ids();
+  data.chats.reverse();
+  expect(ids()).toEqual(order);
+  expect(order).toEqual([...order].sort());
 });
 it("loads saved views defensively", () => {
   expect(preferences("invalid", true)).toEqual({ compact: false, sort: "Priority" });

@@ -31,7 +31,7 @@ impl Group {
             }
             let job = OwnedHandle::from_raw_handle(raw);
             let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
             if SetInformationJobObject(job.as_raw_handle(), JobObjectExtendedLimitInformation,
                 std::ptr::from_ref(&limits).cast(), size_of_val(&limits) as u32) == 0
             {

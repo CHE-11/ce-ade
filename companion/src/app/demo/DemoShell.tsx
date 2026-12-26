@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import type { Snapshot } from "../../lib/api";
@@ -18,6 +18,7 @@ export function initialCatalog(snapshot: Snapshot): Catalog {
     version: 2,
     seen: 1,
     access: { create: true, send: true, decide: true, stop: true, archive: true },
+    canCreateProject: true,
     // Fixture choices stay local to the demo. Connected clients use the desktop catalog.
     providers: snapshot.agents.map(({id}) => ({
       id, label:id, defaultModel:id+"-standard", defaultThinking:"medium",
@@ -28,6 +29,13 @@ export function initialCatalog(snapshot: Snapshot): Catalog {
     })),
     thinkingLevels:["Low","Medium","High"].map(label=>({id:label.toLowerCase(),label})),
     results: {},
+    reviews: {},
+    approvalAsk: {
+      model: "demo-review",
+      thinking: "medium",
+      models: [{ id: "demo-review", label: "Demo review" }],
+      ready: true,
+    },
     projects: snapshot.projects.map(project => ({
       ...project, agents: snapshot.agents.map(agent => agent.id),
     })),
@@ -43,6 +51,7 @@ export function initialCatalog(snapshot: Snapshot): Catalog {
       actions: chat.requests.map(request => ({
         id: request.id, title: request.command, body: request.reason,
         kind: request.questions ? "question" : "approval",
+        reason: request.questions ? undefined : "Always Ask: sudo",
         questions: request.questions?.map(q => ({
           id: q.id, question: q.title, multiSelect: q.multiple,
           options: q.options.map(label => ({ label, recommended: false })),
@@ -55,6 +64,15 @@ export function initialCatalog(snapshot: Snapshot): Catalog {
 export function simulate(previous: Catalog, request: Request, id: string, updated: number) {
   if (request.kind === "read") return previous;
   const catalog = structuredClone(previous);
+  if (request.kind === "createProject") {
+    const name = request.name.trim();
+    if (!name) return previous;
+    const projectId = "demo-project-" + id;
+    const agents = catalog.providers?.map((p) => p.id) ?? catalog.projects[0]?.agents ?? [];
+    catalog.projects.unshift({ id: projectId, name, agents });
+    catalog.results[id] = projectId;
+    return catalog;
+  }
   let chat: Chat | undefined;
   if (request.kind === "create") {
     chat = { id, project: request.project, agent: request.agent, title: request.text.slice(0, 64),
@@ -122,6 +140,11 @@ export function simulate(previous: Catalog, request: Request, id: string, update
   } else if (request.kind === "decide") {
     chat.actions = chat.actions.filter(a => a.id !== request.action);
     messages.push({ role: chat.agent, text: "Demo decision recorded. No command was run." });
+  } else if (request.kind === "askApproval") {
+    catalog.reviews = {
+      ...catalog.reviews,
+      [id]: "**Verdict:** Unclear\n\nDemo review only. The desktop was not asked, and the command was not run.",
+    };
   } else if (request.kind === "stop") {
     delete chat.stopTurn;
     delete chat.queue;
@@ -171,6 +194,7 @@ export function DemoShell({ snapshot }: { snapshot: Snapshot }) {
     return { ["Demo · " + snapshot.name]: studio, "Demo · Laptop": laptop };
   });
   const duplicate = Object.hasOwn(catalogs, desktop);
+  const [disconnected, setDisconnected] = useState<string[]>([]);
   const [commands, setCommands] = useState<Feed["commands"]>([]);
   const [client] = useState<MobileClient>(() => ({
     async prepare({ device, thread }, request) {
@@ -183,16 +207,37 @@ export function DemoShell({ snapshot }: { snapshot: Snapshot }) {
       }, { id });
     },
   }));
+  useEffect(() => {
+    if (!Object.keys(catalogs).length) router.replace("/");
+  }, [catalogs, router]);
   const feed: Feed = {
     kind: "mobile", me: "demo", online: true, commands,
     peers: Object.keys(catalogs).map(device => ({ device, session: device })),
-    threads: Object.entries(catalogs).map(([device, catalog]) => ({
+    threads: Object.entries(catalogs).filter(([device]) => !disconnected.includes(device)).map(([device, catalog]) => ({
       device, thread: snapshot.desktop, surface: "Agent Chat", title: device, messages: [], catalog,
     })),
   };
   return (
     <div className="companion">
-      <CompanionShell feed={feed} client={client} error="" disconnect={async () => router.replace("/")}
+      <CompanionShell feed={feed} client={client} error="" disconnect={async (id) => {
+        setDisconnected(old => {
+          const ids = id ? [id] : Object.keys(catalogs);
+          return [...new Set([...old, ...ids.filter(device => Object.hasOwn(catalogs, device))])];
+        });
+      }}
+        forget={(id) => {
+          setCatalogs(old => {
+            if (!id) return {};
+            if (!Object.hasOwn(old, id)) return old;
+            const next = { ...old };
+            delete next[id];
+            return next;
+          });
+          setDisconnected(old => id ? old.filter(device => device !== id) : []);
+        }}
+        reconnect={(id) => {
+          setDisconnected(old => id ? old.filter(device => device !== id) : []);
+        }}
         onAddDesktop={() => { setName(""); dialog.current?.showModal(); }} />
       <dialog ref={dialog} aria-labelledby="add-demo-title" className="m-auto rounded-xl bg-[var(--bg)] text-[var(--ink)] backdrop:bg-black/40">
         <form className="grid gap-4 p-5" onSubmit={event => {

@@ -60,25 +60,14 @@ const CASES: [Scenario; 2] = [
     },
 ];
 
-fn models(root: &Path) -> Result<[String; 2], String> {
-    let probe = request(root, "catalog");
-    session_command(&probe.project, "codex", "new", &probe.session, &[])?;
-    let advertised = advertised_config(&probe, None);
-    let _ = close_session(&probe.project, "codex", &probe.session);
-    let config = advertised
-        .unwrap_or_default()
+fn models(_root: &Path) -> Result<[String; 2], String> {
+    let catalog = probe_agent_models("codex")?;
+    let values: Vec<String> = catalog.models.into_iter().map(|model| model.id).filter(|id| !id.is_empty()).collect();
+    eprintln!("Codex choices {:?}", values);
+    let primary = values.first().cloned().ok_or("No model catalog")?;
+    let alternate = values
         .into_iter()
-        .find(|o| o.id == "model")
-        .ok_or("No model catalog")?;
-    eprintln!(
-        "Codex default {:?}, choices {:?}",
-        config.current, config.values
-    );
-    let primary = config.current.ok_or("Missing default model")?;
-    let alternate = config
-        .values
-        .into_iter()
-        .filter(|m| m != &primary && !m.is_empty())
+        .filter(|m| m != &primary)
         .min_by_key(|m| (!m.contains("mini"), !m.contains("nano")))
         .ok_or("This account did not advertise a second model")?;
     Ok([primary, alternate])

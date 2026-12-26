@@ -41,7 +41,7 @@ export function outcomeOf(status: TurnStatus, message: string | null): AgentActi
   }
 }
 
-/** acpx calls every stopped owner "dead", including a normal shutdown. A missing or zero exit code means the next prompt starts the owner again. */
+/** A stopped agent is reported as "dead", including a normal shutdown. A missing or zero exit code means the next prompt starts the agent again. */
 function resumableOwner(status: AgentProcessStatus) {
   return status.state === "dead" && (status.exitCode === null || status.exitCode === 0);
 }

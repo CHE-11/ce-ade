@@ -6,7 +6,7 @@ Successful executor responses expose local measurements at `result._meta["ce-ade
 
 On Windows the launcher creates a fresh AppContainer profile with no requested capabilities, a restricted handle list and a single-process job with a 192 MiB process memory ceiling and termination on job close. The container can access resources permitted by Windows AppContainer ACLs. No project ACLs are changed. Only Windows profile and system directory environment entries are forwarded. Normal teardown attempts to delete the unique profile. An abnormal desktop exit may leave a profile behind. Other platforms still use the process and QuickJS limits alone.
 
-The JavaScript runtime exposes connector RPC. Worker startup failures suspend Code Mode for that chat until the setting changes. Compatible installed ACPX launchers use direct session transport with the existing record once a chat advertises Code Mode. Older launchers and npx may still cache the original catalog. A server from an earlier settings generation cannot authorize requests after a switch.
+The JavaScript runtime exposes connector RPC. Worker startup failures suspend Code Mode for that chat until the setting changes. A server from an earlier settings generation cannot authorize requests after a switch.
 
 Group turns snapshot the ordered workspace roots and allow only reads. Use `await workspace.members()` and then `workspace.at(index).project` or `workspace.at(index).git`. The host checks membership, member permissions and canonical paths on dispatch. Restart the turn after a membership change.
 

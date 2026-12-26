@@ -1,12 +1,14 @@
 import { create } from "zustand";
 import { disposeDocument, revertDocument, saveDocument, type SaveOutcome } from "./monaco/documents";
 import { sessionKey, useAgents } from "./stores/agents";
-import { activeTabOf, dirtyPaths, useEditor, type Tab } from "./stores/editor";
+import { chatsToArchive } from "./editor-archive";
+import { activeTabOf, closeAgentEditorTabs, dirtyPaths, useEditor, type Tab } from "./stores/editor";
 import { useLayout } from "./stores/layout";
 import { dismissToast, showToast } from "./stores/toasts";
 import { fileName, sameProject } from "./paths";
 
 export const NEW_FILE_EVENT = "ce-ade:new-file";
+export const CLOSE_ARCHIVE_TAB_EVENT = "ce-ade:close-archive-tab-request";
 
 /** Shows the Explorer with a name box for a new file or folder next to the selected row. */
 export function requestNewFile(folder = false) {
@@ -184,6 +186,35 @@ export async function closeProjectTabs(projectPath: string, tabs: Tab[]) {
   if (state.project && sameProject(state.project, projectPath)) return closeTabsGuarded(tabs.map((tab) => tab.id));
   state.dropSavedTabs(projectPath, tabs.map((tab) => tab.id));
   return true;
+}
+
+/** Closes tabs and archives any agent chat sessions among them. */
+export async function closeAndArchiveTabs(tabIds: string[]) {
+  if (tabIds.length === 0) return true;
+  const state = useEditor.getState();
+  const root = state.project;
+  const agentTargets = chatsToArchive(tabIds.map((id) => state.tabs[id]));
+  const closed = await closeTabsGuarded(tabIds);
+  if (!closed) return false;
+  if (root && agentTargets.size > 0) {
+    const agents = useAgents.getState();
+    for (const [agent, names] of agentTargets) {
+      const list = [...names];
+      closeAgentEditorTabs(root, agent, list);
+      const result = await agents.closeChats(root, agent, list);
+      if (result.error) {
+        showToast({ tone: "error", title: "Could not archive chat", message: result.error });
+      }
+    }
+  }
+  return true;
+}
+
+export function closeAndArchiveActiveTab() {
+  const state = useEditor.getState();
+  const group = state.groups.find((item) => item.id === state.activeGroup);
+  if (!group) return;
+  window.dispatchEvent(new CustomEvent(CLOSE_ARCHIVE_TAB_EVENT, { detail: { groupId: group.id } }));
 }
 
 export function closeActiveTab() {

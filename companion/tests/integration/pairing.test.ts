@@ -88,8 +88,8 @@ it("authenticates desktops, matches before approval, routes encrypted commands a
     await host.push("done",()=>false);
     expect(notifyChat).not.toHaveBeenCalled();
     notifyChat.mockResolvedValueOnce("accepted");
-    await host.push("question",()=>true);
-    expect(notifyChat).toHaveBeenCalledWith(computer!.owner,"question",expect.any(String));
+    await host.push("question",()=>true,"chat-1");
+    expect(notifyChat).toHaveBeenCalledWith(computer!.owner,"question",expect.any(String),"chat-1");
     expect(post).not.toHaveBeenCalled();
     await host.push("approval",()=>true);
     await wait(()=>post.mock.calls.length===1);

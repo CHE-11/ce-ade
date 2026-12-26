@@ -25,6 +25,7 @@ import {
   BUILTIN_AGENTS,
   builtinAgentLabel,
   isThinkingLevel,
+  offeredThinking,
   sortModels,
   type ModelSort,
   selectableAgents,
@@ -36,7 +37,6 @@ import {
 import { cn } from "../../lib/cn";
 import { useAgentCatalog } from "../../lib/stores/agent-catalog";
 import { useAgents } from "../../lib/stores/agents";
-import { useSettings } from "../../lib/stores/settings";
 import { groupModelsByProvider } from "../../lib/model-groups";
 import { domId } from "../../lib/tree";
 import { useOnline } from "../../lib/use-online";
@@ -162,8 +162,6 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
   embedded = false,
 }: AgentSettingsPanelProps) {
   const runtime = useAgents((state) => state.runtime);
-  // The runtime saves on its own, so it is not part of the draft in `value`.
-  const chatRuntime = useSettings((state) => state.agents.chatRuntime);
   const catalog = useAgentCatalog((state) => state.catalog);
   const advertised = useAgentCatalog((state) => state.advertised);
   const clis = useAgentCatalog((state) => state.clis);
@@ -213,7 +211,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
   );
   const customSet = useMemo(() => new Set(customNames), [customNames]);
   const agents = useMemo(() => [...new Set([...builtins, ...customNames])], [builtins, customNames]);
-  const visibleAgents = useMemo(() => runtimeAgents(agents, chatRuntime), [agents, chatRuntime]);
+  const visibleAgents = useMemo(() => runtimeAgents(agents), [agents]);
   const ordered = useMemo(() => orderAgents(visibleAgents, value.agentOrder), [visibleAgents, value.agentOrder]);
   const listed = useMemo(
     () => selectableAgents(visibleAgents, value.enabledAgents, value.agentOrder),
@@ -223,7 +221,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
   useEffect(() => {
     ensureLoaded(listed, online);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [online, chatRuntime]);
+  }, [online]);
 
   useEffect(() => {
     if (defaultAgent && !auth[defaultAgent] && !authErrors[defaultAgent] && !authChecking.includes(defaultAgent)) {
@@ -676,6 +674,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                     value={value.thinking?.[defaultAgent] ?? ""}
                     disabled={busy || !defaultAgent}
                     defaultLabel="Agent default"
+                    offered={offeredThinking(advertised, defaultAgent, defaultAgentData.defaultModelId)}
                     onChange={(level) => setAgentThinking(defaultAgent, level)}
                   />
                 </div>
@@ -1183,6 +1182,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                             value={providerThinking}
                             disabled={busy}
                             defaultLabel="Agent default"
+                            offered={offeredThinking(advertised, provider, activeData.defaultModelId)}
                             onChange={(level) => setAgentThinking(provider, level)}
                           />
                         </div>
@@ -1485,6 +1485,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                                     value={value.modelThinking[provider]?.[model.id] ?? ""}
                                     disabled={busy}
                                     defaultLabel={providerThinkingLabel ? `Inherit (${providerThinkingLabel})` : "Default"}
+                                    offered={offeredThinking(advertised, provider, model.id)}
                                     onChange={(level) => setModelThinking(provider, model.id, level)}
                                   />
                                 </div>

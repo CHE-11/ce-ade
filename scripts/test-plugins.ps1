@@ -13,7 +13,7 @@ try {
     if ($Live) { $options += @("--include-ignored", "--nocapture", "--skip", "live_headroom_proxy", "--skip", "competing_proxy_instance") }
     # Use a disposable home for the test process. Never inspect real agent settings.
     $fixture = Join-Path $PWD "src-tauri/target/plugin-checks/home-$([guid]::NewGuid())"
-    $names = @(".claude/settings.json", ".codex/config.toml", ".hermes/config.yaml", ".acpx/config.json")
+    $names = @(".claude/settings.json", ".codex/config.toml", ".hermes/config.yaml")
     foreach ($name in $names) {
         $file = Join-Path $fixture $name
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))

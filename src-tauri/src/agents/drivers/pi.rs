@@ -6,7 +6,7 @@ use super::*;
 use crate::daemon::driver::{Answers, Driver, Event, Outcome, Spec};
 use std::collections::HashMap;
 
-const GATE: &str = include_str!("../paseo/pi-gate.mjs");
+const GATE: &str = include_str!("pi-gate.mjs");
 /// `GATE_TITLE` in `pi-gate.mjs`.
 const GATE_TITLE: &str = "ce-ade-tool-call";
 /// Read by `pi-gate.mjs`.
@@ -132,7 +132,13 @@ fn describe(name: &str, input: &Value, cwd: &str, servers: &[Value]) -> Value {
             };
             ("edit", format!("Edit {}", text("path")), raw)
         }
-        "grep" | "find" | "ls" => ("search", format!("{name} {}", if text("pattern").is_empty() { text("path") } else { text("pattern") }), without(&FILTERS)),
+        "grep" | "find" | "ls" => {
+            let mut raw = without(&FILTERS);
+            if raw["path"].as_str().unwrap_or_default().is_empty() {
+                raw["path"] = json!(cwd);
+            }
+            ("search", format!("{name} {}", if text("pattern").is_empty() { text("path") } else { text("pattern") }), raw)
+        }
         _ => {
             // The name comes last, so an argument cannot replace it.
             let name = tool_name(name, servers);
@@ -510,6 +516,18 @@ mod tests {
         let count = script.sent.lock().unwrap().len();
         pi.allow("1", true).unwrap();
         assert_eq!(script.sent.lock().unwrap().len(), count, "a request is answered once");
+    }
+
+    #[test]
+    fn plan_mode_reads_keep_a_verifiable_path() {
+        let read = describe("read", &json!({"path": "src/a.rs", "offset": 1, "limit": 20}), CWD, &[]);
+        assert_eq!(read["kind"], "read");
+        assert_eq!(read["rawInput"], json!({"path": "src/a.rs", "offset": 1, "limit": 20}));
+        let grep = describe("grep", &json!({"pattern": "plan", "glob": "*.rs", "ignoreCase": true, "limit": 5}), CWD, &[]);
+        assert_eq!(grep["kind"], "search");
+        assert_eq!(grep["rawInput"], json!({"pattern": "plan", "path": CWD}));
+        let listed = describe("ls", &json!({}), CWD, &[]);
+        assert_eq!(listed["rawInput"]["path"], CWD);
     }
 
     #[test]

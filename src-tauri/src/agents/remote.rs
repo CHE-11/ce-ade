@@ -48,8 +48,33 @@ fn with_link<T>(run: impl FnOnce(&mut Link) -> T) -> T {
     run(LINK.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default())
 }
 
-pub(super) fn selected(app: &AppHandle) -> bool {
-    crate::app_settings::app_settings(app).is_ok_and(|s| s.agents.chat_runtime == crate::app_settings::AgentRuntime::Daemon)
+/// Lets the question, task and usage tools find the chat a call came from.
+pub(super) struct Registered(String);
+
+impl Registered {
+    pub(super) fn new(request: &PromptRequest) -> Self {
+        running_lock().insert(request.turn_id.clone(), super::Running {
+            #[cfg(windows)]
+            pid: None,
+            child: RunningChild::Daemon, cancelled: false,
+            project: request.project.clone(), agent: request.agent.clone(), session: request.session.clone(),
+            task_tool_seen_at: None, task_usage: Arc::new(()),
+        });
+        if request.allow_all {
+            super::note_allow_all_chat(&request.project, &request.agent, &request.session);
+        }
+        Self(request.turn_id.clone())
+    }
+}
+
+impl Drop for Registered {
+    fn drop(&mut self) {
+        running_lock().remove(&self.0);
+        super::clear_allow_all_turn(&self.0);
+        pending_permissions().lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+        crate::agent_questions::cancel_for_turn(&self.0);
+        crate::tasks::cancel_approvals_for_turn(&self.0);
+    }
 }
 
 pub(crate) fn home() -> PathBuf {
@@ -281,7 +306,7 @@ pub fn running_turns() -> Vec<RunningTurn> {
 pub(crate) fn join(app: &AppHandle, turn: &str) -> Result<TurnResult, String> {
     client(false)?;
     let (rules, ..) = started(turn).ok_or("That turn has ended. Reopen the chat to see its reply.")?;
-    let _registered = paseo::Registered::new(&rules.request);
+    let _registered = Registered::new(&rules.request);
     follow(app, &rules.request)
 }
 
@@ -310,7 +335,7 @@ pub(super) fn create_chat(project: &str, agent: &str, name: &str) -> Result<Agen
 }
 
 /// Marks a chat closed. The provider's conversation stays, so reopening it continues.
-pub(super) fn close_chat(project: &str, agent: &str, name: &str) -> Result<bool, String> {
+pub(crate) fn close_chat(project: &str, agent: &str, name: &str) -> Result<bool, String> {
     let Some(chat) = open_chat(project, agent, name) else { return Ok(false) };
     let path = session_file(agent, &chat.record_id)?;
     crate::fs_edit::atomic_write(&path.with_extension("ce-ade-closed"), b"true").map_err(|e| format!("Could not close the chat: {e}"))?;
@@ -384,6 +409,10 @@ impl View<'_> {
             "permission" if open => {
                 let app = self.app?;
                 let id = data["id"].as_str().unwrap_or_default().to_owned();
+                if super::allow_all_active(Some(turn), &request.project, Some(&request.agent), Some(&request.session)) {
+                    let _ = permission(self.source, &id, "once");
+                    return None;
+                }
                 let rule = serde_json::from_value(data["rule"].clone()).unwrap_or_default();
                 pending_permissions().lock().unwrap_or_else(|e| e.into_inner()).insert(turn.clone(), PendingPermission {
                     request_id: id.clone(), reply: PermissionReply::Daemon(self.source.to_owned()), project: request.project.clone(), rule,
@@ -391,6 +420,7 @@ impl View<'_> {
                 self.emit(json!({"method": "session/request_permission", "params": {"toolCall": data["call"]}}));
                 let _ = crate::windows::emit_turn(app, turn, "agent-permission-request", json!({
                     "turnId": turn, "requestId": id, "toolCall": data["call"], "prompt": data["preview"],
+                    "reason": data["reason"].as_str().filter(|text| !text.is_empty()).unwrap_or("Provider request"),
                 }));
             }
             "permissionCleared" => clear_permission(self.app?, turn, &data["id"]),
@@ -529,13 +559,35 @@ pub(super) fn access_name(request: &PromptRequest) -> &'static str {
     }
 }
 
+/// Splits a prompt with ACP attachment blocks into text and images.
+fn split_prompt(request: &PromptRequest) -> Result<(String, Vec<Value>), String> {
+    if request.attachments.is_empty() {
+        return Ok((request.prompt.clone(), Vec::new()));
+    }
+    let blocks: Vec<Value> = serde_json::from_str(&request.prompt).map_err(|e| e.to_string())?;
+    let mut text = Vec::new();
+    let mut images = Vec::new();
+    for mut block in blocks {
+        match block["type"].as_str() {
+            Some("image") => images.push(json!({"data": block["data"].take(), "mimeType": block["mimeType"].take()})),
+            Some("text") => text.extend(block["text"].as_str().map(str::to_owned)),
+            // A video is already named in the text.
+            _ => {}
+        }
+    }
+    Ok((text.join("\n\n"), images))
+}
+
 fn spec(app: Option<&AppHandle>, request: &PromptRequest, chat: &str, servers: Vec<Value>) -> Result<Spec, String> {
-    let (text, images) = paseo::split_prompt(request)?;
+    let (text, images) = split_prompt(request)?;
     let access = access_name(request);
     let mut kept = request.clone();
     // The rules need neither. The prompt can be large, and a joining window shows only the user's words.
     kept.prompt = display_user_text(&request.project, &text);
     kept.attachments = Vec::new();
+    if let Some(app) = app {
+        fill_skill_roots(app, &mut kept);
+    }
     Ok(Spec {
         turn: request.turn_id.clone(), chat: chat.to_owned(), provider: request.agent.clone(), cwd: request.cwd().to_owned(), text, images,
         model: named(&request.model), effort: named(&request.thinking), fast: request.fast == Some(true),
@@ -544,14 +596,27 @@ fn spec(app: Option<&AppHandle>, request: &PromptRequest, chat: &str, servers: V
         writable: if access == "edit" { request.additional_projects.iter().filter(|row| !row.read_only()).map(|row| row.path.clone()).collect() } else { Vec::new() },
         timeout_secs: request.timeout_secs.into(), tools: Default::default(),
         rules: json!(Rules { worktree: request.worktree.clone(), memory: Memory::of(app), request: kept }),
+        launch: host::custom_launch(&request.agent).unwrap_or_default(),
     })
 }
 
 fn servers(app: &AppHandle, request: &PromptRequest) -> Result<Vec<Value>, String> {
-    Ok(paseo::mcp_servers(app, request, AgentRuntime::Daemon)?.as_array().cloned().unwrap_or_default())
+    if request.work_mode.as_deref() == Some("simple") {
+        return Ok(Vec::new());
+    }
+    prepare_dev_servers(app, request, AgentRuntime::Daemon)?;
+    crate::computer::apply_prompt_computer_use(
+        &request.project,
+        &request.agent,
+        &request.session,
+        request.computer_use,
+    );
+    let args = mcp_args(app, &request.project, &request.agent, &request.session)?;
+    let Some(path) = args.get(1) else { return Ok(Vec::new()) };
+    Ok(read_session_file(Path::new(path))?["mcpServers"].take().as_array().cloned().unwrap_or_default())
 }
 
-/// ACPX needs the policy rewritten. The daemon applies it as the user wrote it.
+/// The daemon applies the permission policy as the user wrote it.
 pub(super) fn prepare(app: &AppHandle, request: &mut PromptRequest) -> Result<Vec<String>, String> {
     let policy = request.policy_json.clone();
     let rules = prepare_prompt(app, request)?;
@@ -570,6 +635,10 @@ fn begin(request: &PromptRequest, spec: &Spec) -> Result<(), String> {
 /// Names a conversation that is never saved. `release` ends it.
 pub(super) fn temporary_chat() -> String {
     format!("{TEMPORARY}{}", uuid::Uuid::new_v4())
+}
+
+pub(super) fn temporary(id: &str) -> bool {
+    id.starts_with(TEMPORARY)
 }
 
 fn private(app: Option<&AppHandle>, request: &PromptRequest, mut spec: Spec) -> Result<(Attempt, String), String> {
@@ -592,14 +661,14 @@ fn private(app: Option<&AppHandle>, request: &PromptRequest, mut spec: Spec) -> 
 /// One step of a Cheap run. Its approvals and file changes show in the chat, its words do not.
 pub(super) fn stage(app: &AppHandle, request: &PromptRequest) -> Result<(Attempt, String), String> {
     let chat = request.record_id.as_deref().filter(|id| id.starts_with(TEMPORARY)).ok_or("This step has no session.")?;
-    let _registered = paseo::Registered::new(request);
+    let _registered = Registered::new(request);
     let _scope = crate::codemode::enter(app, request, false);
     private(Some(app), request, spec(Some(app), request, chat, servers(app, request)?)?)
 }
 
 /// One Swarm worker. It gets the given tools, and nothing of its provider's own when there are any.
 pub(super) fn worker(app: &AppHandle, request: &PromptRequest, servers: Vec<Value>) -> Result<(Attempt, String), String> {
-    let _registered = paseo::Registered::new(request);
+    let _registered = Registered::new(request);
     let access = if servers.is_empty() { "read" } else { "none" };
     private(None, request, Spec { access: access.into(), unattended: true, ..spec(Some(app), request, &temporary_chat(), servers)? })
 }
@@ -621,7 +690,7 @@ pub(super) struct Model {
 
 /// Asks the provider which models the account can use, and keeps the answer for the next start.
 pub(super) fn models(agent: &str) -> Result<Vec<Model>, String> {
-    let list = client(true)?.call(json!({"op": "models", "provider": agent}), MODELS_WAIT)?;
+    let list = client(true)?.call(json!({"op": "models", "provider": agent, "launch": host::custom_launch(agent).unwrap_or_default()}), MODELS_WAIT)?;
     let mut models: Vec<Model> = serde_json::from_value(list).map_err(|error| format!("{agent} sent a model list that ce-ade cannot read: {error}"))?;
     models.retain(|model| !model.id.trim().is_empty());
     if models.is_empty() {
@@ -646,7 +715,9 @@ fn config(models: &[Model], model: Option<&str>) -> Vec<AdvertisedConfig> {
     let current = models.iter().find(|row| model.map_or(row.current, |model| row.id == model));
     let mut options = vec![AdvertisedConfig { id: "model".into(), current: current.map(|row| row.id.clone()), values: models.iter().map(|row| row.id.clone()).collect() }];
     if let Some(row) = current.filter(|row| !row.efforts.is_empty()) {
-        options.push(AdvertisedConfig { id: "reasoning_effort".into(), current: None, values: row.efforts.clone() });
+        // Claude lists supported efforts without a current value. Medium is the usual default.
+        let current = row.efforts.iter().find(|level| *level == "medium").cloned().or_else(|| row.efforts.first().cloned());
+        options.push(AdvertisedConfig { id: "reasoning_effort".into(), current, values: row.efforts.clone() });
     }
     options
 }
@@ -676,8 +747,11 @@ impl AgentBackend for Remote {
             return Err("This chat changed. Reopen it and try again.".into());
         }
         let rules = prepare(app, &mut request)?;
+        if let Some(prior) = chats::prior_context(&saved.record_id) {
+            request.prompt = format!("Continue this conversation from the earlier transcript.\n\n{prior}\n\n{}", request.prompt);
+        }
         let request = &request;
-        let _registered = paseo::Registered::new(request);
+        let _registered = Registered::new(request);
         let _scope = (request.work_mode.as_deref() != Some("simple")).then(|| crate::codemode::enter(app, request, false));
         begin(request, &spec(Some(app), request, &saved.record_id, servers(app, request)?)?)?;
         emit(app, request, session_update(&json!({"sessionUpdate": "ce_ade_rules", "rules": rules})));
@@ -687,13 +761,30 @@ impl AgentBackend for Remote {
         Ok(result)
     }
 
-    fn cancel(&self, app: &AppHandle, chat: &Chat, turn: Option<&str>, cooperative: bool) -> Result<(), String> {
+    fn cancel(&self, _app: &AppHandle, chat: &Chat, turn: Option<&str>, _cooperative: bool) -> Result<(), String> {
         if let Some(turn) = turn {
             // The turn can still be at a step before the chat's own reply.
             cheap::cancel(turn, chat.project, chat.agent, chat.session)?;
             swarm::stop(turn);
         }
-        paseo::Paseo.cancel(app, chat, turn, cooperative)
+        let turns: Vec<String> = match turn {
+            Some(turn) => vec![turn.to_owned()],
+            None => running_lock().iter()
+                .filter(|(_, run)| run.project == chat.project && run.agent == chat.agent && run.session == chat.session)
+                .map(|(id, _)| id.clone()).collect(),
+        };
+        // `follow` watches for the stop and passes it on.
+        for turn in turns {
+            prompt_stop::request(&turn, chat.project, chat.agent, chat.session)?;
+            if let Some(run) = running_lock().get_mut(&turn) {
+                run.cancelled = true;
+                run.task_usage = Arc::new(());
+            }
+            crate::agent_questions::cancel_for_turn(&turn);
+            crate::plugins::lifecycle::cancel(&turn);
+            crate::tasks::cancel_approvals_for_turn(&turn);
+        }
+        Ok(())
     }
 
     // Every prompt carries its model, so the next one applies the change.
@@ -726,7 +817,6 @@ pub struct ActiveTurnInfo {
 #[serde(rename_all = "camelCase")]
 pub struct ServiceDiagnostics {
     pub status: ServiceStatus,
-    pub selected_runtime: String,
     pub home: String,
     pub chats_dir: String,
     pub current_exe: Option<String>,
@@ -779,6 +869,14 @@ pub struct DaemonTestResult {
 
 const KNOWN_DRIVERS: &[&str] = &["codex", "claude", "copilot", "opencode", "antigravity", "grok-build", "pi"];
 const MAX_TEST_EVENTS: usize = 500;
+
+pub(crate) fn known_drivers() -> &'static [&'static str] {
+    KNOWN_DRIVERS
+}
+
+pub(crate) fn driver_cli_found(provider: &str) -> bool {
+    driver_check(provider).cli_found
+}
 
 fn is_known_driver(provider: &str) -> bool {
     if KNOWN_DRIVERS.contains(&provider) {
@@ -864,7 +962,7 @@ fn parse_status_turns(answer: &Value) -> Vec<ActiveTurnInfo> {
 }
 
 /// Inspects the daemon without starting it.
-pub fn diagnostics(app: &AppHandle) -> ServiceDiagnostics {
+pub fn diagnostics(_app: &AppHandle) -> ServiceDiagnostics {
     let daemon_home = home();
     let chats_dir = Owner::Daemon.dir();
     let current_exe = std::env::current_exe().ok();
@@ -880,11 +978,6 @@ pub fn diagnostics(app: &AppHandle) -> ServiceDiagnostics {
     let state_json = fs::read(&state_path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
     let error_path = daemon_home.join("daemon-error.txt");
     let error_text = read_daemon_error(&daemon_home);
-    let selected_runtime = match crate::app_settings::app_settings(app).map(|s| s.agents.chat_runtime) {
-        Ok(crate::app_settings::AgentRuntime::Daemon) => "daemon",
-        _ => "paseo",
-    }
-    .to_owned();
 
     let mut found_status = ServiceStatus {
         running: false,
@@ -935,7 +1028,6 @@ pub fn diagnostics(app: &AppHandle) -> ServiceDiagnostics {
 
     ServiceDiagnostics {
         status: found_status,
-        selected_runtime,
         home: daemon_home.display().to_string(),
         chats_dir: chats_dir.display().to_string(),
         current_exe: current_exe.map(|path| path.display().to_string()),
@@ -1353,6 +1445,7 @@ pub fn test_prompt(
         timeout_secs: timeout,
         tools: Default::default(),
         rules: json!(Rules { worktree: None, memory: Memory::default(), request }),
+        launch: host::custom_launch(&provider).unwrap_or_default(),
     };
 
     emit_log(
@@ -1502,5 +1595,220 @@ pub fn test_prompt(
         error: error_message,
         data: None,
         events,
+    }
+}
+
+/// One unattended turn on the same permission and work-mode path a chat uses.
+pub(crate) fn run_compat_prompt(app: &AppHandle, mut request: PromptRequest, timeout_secs: u64) -> DaemonTestResult {
+    let provider = request.agent.clone();
+    let started = Instant::now();
+    let daemon_home = home();
+    let timeout = timeout_secs.clamp(5, 180);
+    request.timeout_secs = timeout as u32;
+    if let Err(error) = prepare(app, &mut request) {
+        return compat_error(&provider, started, "Could not prepare the compatibility prompt.", error);
+    }
+    let servers = match servers(app, &request) {
+        Ok(list) => list,
+        Err(error) => return compat_error(&provider, started, "Could not prepare MCP servers for the compatibility prompt.", error),
+    };
+    let (sender, receiver) = std::sync::mpsc::channel::<Option<Value>>();
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(error) => return compat_error(&provider, started, "Could not locate current executable.", error.to_string()),
+    };
+    let test_client = match launch::ensure(&daemon_home, &exe, move |event| {
+        let _ = sender.send(event);
+    }) {
+        Ok(client) => client,
+        Err(error) => return compat_error(&provider, started, "Could not start or connect to the ce-ade daemon.", attach_error_file(error, &daemon_home)),
+    };
+    let connect_ms = started.elapsed().as_millis() as u64;
+    let epoch = test_client.hello().epoch.clone();
+    if let Err(error) = test_client.call(json!({"op": "subscribe", "epoch": epoch, "after": 0}), CALL_WAIT) {
+        return compat_error(&provider, started, "Failed to subscribe to daemon event stream.", attach_error_file(error, &daemon_home));
+    }
+    let chat_id = temporary_chat();
+    let turn_id = request.turn_id.clone();
+    let spec = match spec(Some(app), &request, &chat_id, servers) {
+        Ok(mut spec) => {
+            spec.unattended = true;
+            spec.temporary = true;
+            spec.timeout_secs = timeout;
+            spec
+        }
+        Err(error) => return compat_error(&provider, started, "Could not build the compatibility turn.", error),
+    };
+    emit_log(
+        AgentRuntime::Daemon,
+        &turn_id,
+        "sent",
+        format!(
+            "[compat] {} --mode {} --permission {} --access {} --temporary",
+            provider,
+            request.work_mode.as_deref().unwrap_or("agent"),
+            request.permission_mode,
+            spec.access
+        ),
+    );
+    if let Err(error) = test_client.call(json!({"op": "prompt", "spec": spec}), CALL_WAIT) {
+        emit_log(AgentRuntime::Daemon, &turn_id, "ce-ade", format!("[compat] prompt error: {error}"));
+        return DaemonTestResult {
+            ok: false,
+            action: "compat".into(),
+            provider: Some(provider),
+            duration_ms: started.elapsed().as_millis() as u64,
+            connect_ms: Some(connect_ms),
+            first_event_ms: None,
+            status: Some("error".into()),
+            stop_reason: None,
+            reply: None,
+            thought: None,
+            usage: None,
+            summary: "Daemon rejected the compatibility prompt.".into(),
+            error: Some(attach_error_file(error, &daemon_home)),
+            data: None,
+            events: Vec::new(),
+        };
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(timeout + 15);
+    let mut events = Vec::new();
+    let mut first_event_ms = None;
+    let mut reply = String::new();
+    let mut thought = String::new();
+    let finished_status;
+    let mut stop_reason = None;
+    let mut usage = None;
+    let error_message;
+
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            let _ = test_client.call(json!({"op": "cancel", "turn": turn_id}), Duration::from_secs(5));
+            error_message = Some(format!("Timed out after {}s waiting for finished event.", timeout + 15));
+            finished_status = Some("timeout".to_owned());
+            break;
+        }
+        match receiver.recv_timeout(remaining) {
+            Ok(Some(event)) => {
+                if event["turn"].as_str() != Some(turn_id.as_str()) {
+                    continue;
+                }
+                let elapsed_ms = started.elapsed().as_millis() as u64;
+                if first_event_ms.is_none() {
+                    first_event_ms = Some(elapsed_ms);
+                }
+                let kind = event["event"].as_str().unwrap_or_default().to_owned();
+                let data = event["data"].clone();
+                if kind == "update" {
+                    match data["sessionUpdate"].as_str() {
+                        Some("agent_message_chunk") => {
+                            if let Some(text) = data["content"]["text"].as_str() {
+                                reply.push_str(text);
+                            }
+                        }
+                        Some("agent_thought_chunk") => {
+                            if let Some(text) = data["content"]["text"].as_str() {
+                                thought.push_str(text);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if events.len() < MAX_TEST_EVENTS {
+                    events.push(DaemonTestEvent {
+                        elapsed_ms,
+                        seq: event["seq"].as_u64(),
+                        kind: kind.clone(),
+                        data: data.clone(),
+                    });
+                }
+                if kind == "finished" {
+                    finished_status = data["status"].as_str().map(str::to_owned);
+                    stop_reason = data["stopReason"].as_str().map(str::to_owned);
+                    if !data["usage"].is_null() {
+                        usage = Some(data["usage"].clone());
+                    }
+                    error_message = data["message"].as_str().map(str::to_owned);
+                    break;
+                }
+            }
+            Ok(None) => {
+                error_message = Some(attach_error_file("Daemon connection closed before the compatibility turn finished.".into(), &daemon_home));
+                finished_status = Some("error".to_owned());
+                break;
+            }
+            Err(_) => {
+                let _ = test_client.call(json!({"op": "cancel", "turn": turn_id}), Duration::from_secs(5));
+                error_message = Some(format!("Timed out after {}s waiting for finished event.", timeout + 15));
+                finished_status = Some("timeout".to_owned());
+                break;
+            }
+        }
+    }
+
+    let _ = test_client.call(json!({"op": "close", "chat": chat_id}), Duration::from_secs(5));
+    let ok = finished_status.as_deref() == Some("done") && !reply.trim().is_empty();
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let reply_opt = (!reply.is_empty()).then_some(reply);
+    let thought_opt = (!thought.is_empty()).then_some(thought);
+    let summary = if ok {
+        format!("{provider} finished in {duration_ms} ms.")
+    } else if finished_status.as_deref() == Some("done") {
+        format!("{provider} finished without a reply after {duration_ms} ms.")
+    } else {
+        format!(
+            "{provider} ended with status {} after {duration_ms} ms.",
+            finished_status.as_deref().unwrap_or("unknown")
+        )
+    };
+    emit_log(
+        AgentRuntime::Daemon,
+        &turn_id,
+        "ce-ade",
+        format!("[compat] ← {}", error_message.as_deref().unwrap_or(if ok { "done" } else { "failed" })),
+    );
+
+    DaemonTestResult {
+        ok,
+        action: "compat".into(),
+        provider: Some(provider),
+        duration_ms,
+        connect_ms: Some(connect_ms),
+        first_event_ms,
+        status: finished_status,
+        stop_reason,
+        reply: reply_opt,
+        thought: thought_opt,
+        usage,
+        summary,
+        error: if ok { None } else { error_message.or_else(|| Some("The compatibility turn did not return a reply.".into())) },
+        data: None,
+        events,
+    }
+}
+
+pub(crate) fn cancel_compat_turn(turn: &str) -> Result<(), String> {
+    client(true)?.call(json!({"op": "cancel", "turn": turn}), Duration::from_secs(5)).map(drop)
+}
+
+fn compat_error(provider: &str, started: Instant, summary: &str, error: String) -> DaemonTestResult {
+    DaemonTestResult {
+        ok: false,
+        action: "compat".into(),
+        provider: Some(provider.to_owned()),
+        duration_ms: started.elapsed().as_millis() as u64,
+        connect_ms: None,
+        first_event_ms: None,
+        status: Some("error".into()),
+        stop_reason: None,
+        reply: None,
+        thought: None,
+        usage: None,
+        summary: summary.into(),
+        error: Some(error),
+        data: None,
+        events: Vec::new(),
     }
 }

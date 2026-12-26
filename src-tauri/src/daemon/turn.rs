@@ -13,7 +13,7 @@ const POLL: Duration = Duration::from_millis(50);
 const STOP_WAIT: Duration = Duration::from_secs(15);
 
 pub enum Control {
-    /// `choice` is `once`, `deny`, `alwaysProject`, `alwaysAny` or `never`.
+    /// `choice` is `once`, `deny`, `alwaysProject`, `alwaysAny`, `never`, `allowTurn` or `allowChat`.
     Permission { id: String, choice: String, reply: Sender<Result<(), String>> },
     Question { id: String, answers: Option<Answers>, reply: Sender<Result<(), String>> },
     /// A question from ce-ade's own tool. Dropping `reply` tells the tool that the turn ended.
@@ -50,6 +50,7 @@ struct Waiting {
     call: Value,
     preview: String,
     rule: Value,
+    reason: String,
 }
 
 struct Asked {
@@ -98,9 +99,9 @@ impl<'a> Turn<'a> {
                 }
                 driver.allow(&provider, false)
             }
-            Decision::Ask(_) if self.spec.unattended => driver.allow(&provider, false),
-            Decision::Ask(rule) => {
-                self.waiting.push_back(Waiting { provider, call, preview, rule });
+            Decision::Ask { .. } if self.spec.unattended => driver.allow(&provider, false),
+            Decision::Ask { rule, reason } => {
+                self.waiting.push_back(Waiting { provider, call, preview, rule, reason });
                 self.show_next(driver)
             }
         }
@@ -114,9 +115,9 @@ impl<'a> Turn<'a> {
             match self.host.decide(&self.spec, &next.call, &next.preview) {
                 Decision::Allow => driver.allow(&next.provider, true)?,
                 Decision::Deny(_) => driver.allow(&next.provider, false)?,
-                Decision::Ask(_) => {
+                Decision::Ask { reason, .. } => {
                     let shown = shown_id("permission");
-                    self.publish("permission", json!({"id": shown, "call": next.call, "preview": next.preview, "rule": next.rule}));
+                    self.publish("permission", json!({"id": shown, "call": next.call, "preview": next.preview, "rule": next.rule, "reason": reason}));
                     self.asked = Some(Asked { provider: next.provider, shown, rule: next.rule });
                 }
             }
@@ -127,7 +128,7 @@ impl<'a> Turn<'a> {
     fn decided(&mut self, driver: &mut dyn Driver, id: &str, choice: &str) -> Result<(), String> {
         const EXPIRED: &str = "That permission request is no longer active.";
         let allow = match choice {
-            "once" | "alwaysProject" | "alwaysAny" => true,
+            "once" | "alwaysProject" | "alwaysAny" | "allowTurn" | "allowChat" => true,
             "deny" | "never" => false,
             _ => return Err("Unknown permission decision.".into()),
         };

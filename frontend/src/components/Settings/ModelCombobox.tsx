@@ -1,5 +1,5 @@
 import { ChevronDown, Cpu } from "lucide-react";
-import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
 import type { AgentModelQuote } from "../../../../types/git";
 import { priceTone, tokenPrice } from "../../lib/agent-models";
@@ -33,11 +33,13 @@ type ModelComboboxProps = {
   emptyLabel?: string;
   /** Shorter field used in settings cards. */
   dense?: boolean;
+  /** Right-click the trigger or a model row. An open list stays open so the chosen row stays visible. */
+  onDefaultMenu?: (event: ReactMouseEvent<HTMLButtonElement>, model: string) => void;
 };
 
 type Anchor = { left: number; width: number } & ({ top: number } | { bottom: number });
 
-export function ModelCombobox({ id, value, models, loading, disabled, onChange, compact = false, title, className, allowCustom = true, emptyLabel, dense = false }: ModelComboboxProps) {
+export function ModelCombobox({ id, value, models, loading, disabled, onChange, compact = false, title, className, allowCustom = true, emptyLabel, dense = false, onDefaultMenu }: ModelComboboxProps) {
   const listId = useId();
   const [box, setBox] = useState<Anchor | null>(null);
   const open = box !== null;
@@ -89,26 +91,38 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
     searchRef.current?.focus({ preventScroll: true });
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      const nested = document.querySelector("[data-nested-menu]");
       event.preventDefault();
-      event.stopPropagation();
+      if (!nested) event.stopPropagation();
       setBox(null);
-      buttonRef.current?.focus({ preventScroll: true });
+      setQuery("");
+      if (!nested) buttonRef.current?.focus({ preventScroll: true });
     };
     const onPointer = (event: MouseEvent) => {
       const target = event.target;
       if (!(target instanceof Node)) return;
       if (buttonRef.current?.contains(target) || document.getElementById(`${id}-menu`)?.contains(target)) return;
+      if (target instanceof Element && target.closest("[data-nested-menu]")) return;
       setBox(null);
+    };
+    const onNestedClick = (event: MouseEvent) => {
+      const target = event.target;
+      if (target instanceof Element && target.closest("[data-nested-menu]")) {
+        setBox(null);
+        setQuery("");
+      }
     };
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     window.addEventListener("mousedown", onPointer);
+    window.addEventListener("click", onNestedClick);
     return () => {
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
       window.removeEventListener("mousedown", onPointer);
+      window.removeEventListener("click", onNestedClick);
     };
   }, [open, id]);
 
@@ -117,6 +131,13 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
     setBox(null);
     setQuery("");
     buttonRef.current?.focus({ preventScroll: true });
+  };
+
+  const openDefaultMenu = (event: ReactMouseEvent<HTMLButtonElement>, model: string) => {
+    if (!onDefaultMenu) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onDefaultMenu(event, model);
   };
 
   return (
@@ -142,6 +163,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
           if (open) setBox(null);
           else place();
         }}
+        onContextMenu={(event) => openDefaultMenu(event, value)}
         className={
           compact
             ? "flex h-6 max-w-40 min-w-0 items-center gap-1 rounded px-1.5 text-left text-[11px] text-zinc-400 outline-none hover:bg-zinc-800 disabled:opacity-50"
@@ -205,6 +227,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                     role="option"
                     aria-selected={value === ""}
                     onClick={() => choose("")}
+                    onContextMenu={(event) => openDefaultMenu(event, "")}
                     className={cn("flex w-full items-center px-2.5 py-1.5 text-left text-sm", value === "" ? "bg-zinc-800 text-zinc-50" : "text-zinc-300 hover:bg-zinc-800", current === "" && highlightStyle)}
                   >
                     {emptyLabel ?? "Default"}
@@ -222,6 +245,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                         role="option"
                         aria-selected={active}
                         onClick={() => choose(model.id)}
+                        onContextMenu={(event) => openDefaultMenu(event, model.id)}
                         className={cn("flex w-full items-center gap-2 px-2.5 py-1.5 text-left", active && tone ? tone.row : "hover:bg-zinc-800", active && !tone && "bg-zinc-800", current === model.id && highlightStyle)}
                       >
                         <span id={`${id}-option-${index}-dot`} className={cn("size-2 shrink-0 rounded-full", tone?.dot ?? "bg-zinc-500")} aria-hidden="true" />

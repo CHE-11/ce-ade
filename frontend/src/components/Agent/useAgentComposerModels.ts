@@ -14,8 +14,12 @@ export function useAgentComposerModels(agent: string) {
   const hidden = useSettings(state => state.agents.hiddenModels?.[agent]);
 
   useEffect(() => {
-    useAgentCatalog.getState().ensureModels(online);
-  }, [online, agent]);
+    const store = useAgentCatalog.getState();
+    void store.ensureModels(online);
+    const probe = store.advertised?.find(row => row.agent === agent && row.session === "ce-ade-models" && !row.cwd);
+    const stale = advertised != null && (!probe || probe.models.every(item => item.efforts == null));
+    if (stale && !store.probing.includes(agent) && !store.probes.has(agent)) store.probeProvider(agent, false);
+  }, [online, agent, advertised]);
 
   const choices = useMemo(() => {
     const provider = providerModels(agent, defaultId, catalog[agent] ?? [], advertised, catalog);

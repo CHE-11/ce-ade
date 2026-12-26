@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -39,6 +40,10 @@ type ContextMenuProps = {
   children: ReactNode;
   onKeyDown?: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
   onEscape?: () => boolean;
+  /** Marks this menu so an open parent menu stays open while it is used. */
+  nested?: boolean;
+  /** Keep this menu open when the pointer lands in a nested menu. */
+  retainOnNested?: boolean;
 };
 
 export function ContextMenu({
@@ -55,6 +60,8 @@ export function ContextMenu({
   children,
   onKeyDown,
   onEscape,
+  nested = false,
+  retainOnNested = false,
 }: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [point, setPoint] = useState(() => placeContextMenu(x, y, 240, 200, above, anchorRight));
@@ -85,6 +92,9 @@ export function ContextMenu({
       if (target instanceof Node && menuRef.current?.contains(target)) {
         return;
       }
+      if (retainOnNested && target instanceof Element && target.closest("[data-nested-menu]")) {
+        return;
+      }
       onClose();
     };
     const scroller = scrollParentId ? document.getElementById(scrollParentId) : null;
@@ -98,13 +108,14 @@ export function ContextMenu({
       window.removeEventListener("resize", onClose);
       scroller?.removeEventListener("scroll", onClose);
     };
-  }, [onClose, onEscape, scrollParentId]);
+  }, [onClose, onEscape, retainOnNested, scrollParentId]);
 
   return createPortal(
     <div
       id={id}
       ref={menuRef}
       data-covers-browser=""
+      data-nested-menu={nested ? "" : undefined}
       role="menu"
       aria-label={label}
       tabIndex={-1}
@@ -140,6 +151,7 @@ export function ContextMenuItem({
   scope,
   labelClassName,
   onClick,
+  onContextMenu,
   trailing,
 }: {
   id: string;
@@ -153,6 +165,7 @@ export function ContextMenuItem({
   scope?: string;
   labelClassName?: string;
   onClick: () => void;
+  onContextMenu?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   trailing?: ReactNode;
 }) {
   return (
@@ -168,6 +181,7 @@ export function ContextMenuItem({
       style={itemStyle}
       disabled={disabled}
       onClick={onClick}
+      onContextMenu={onContextMenu}
     >
       <span id={`${id}-content`} className="flex min-w-0 items-center gap-[0.4em]">
         {icon != null ? (

@@ -4,19 +4,10 @@ import { invoke } from "./performance/ipc";
 import { timedAgentRead } from "./performance/agent-timing";
 import type { AgentHistoryCursor, AgentHistoryHit, AgentHistoryMatch, AgentHistoryPage } from "../../../types/git";
 import { profiling } from "./performance/profiler";
-import type { AgentAttachment, AgentPermissionDecision, AgentProcessStatus, AgentQuestionAnswer, AgentRuntimeStatus, AgentServiceDiagnostics, AgentServiceStatus, AgentSession, DaemonTestPromptInput, DaemonTestResult, PaseoStatus, PromptRequest, RunningAgentTurn, TurnResult } from "../../../types/agents";
+import type { AgentAttachment, AgentPermissionDecision, AgentProcessStatus, AgentQuestionAnswer, AgentRuntimeStatus, AgentServiceDiagnostics, AgentServiceStatus, AgentSession, CompatMatrixInput, CompatMatrixResult, DaemonTestPromptInput, DaemonTestResult, PromptRequest, RunningAgentTurn, TurnResult } from "../../../types/agents";
 
 export function agentRuntimeStatus() {
   return invoke<AgentRuntimeStatus>("agent_runtime_status");
-}
-
-export function paseoStatus() {
-  return invoke<PaseoStatus>("paseo_status");
-}
-
-/** Downloads the pinned Paseo version with npm. Resolves at once when it is already there. */
-export function installPaseo() {
-  return invoke<PaseoStatus>("paseo_install");
 }
 
 export type SessionPresence = "present" | "closed" | "missing" | "inconclusive";
@@ -25,20 +16,24 @@ export function agentSessionPresence(project: string, agent: string, names: stri
   return invoke<Record<string, SessionPresence>>("agent_session_presence", { project, agent, names });
 }
 
+function withoutKnowledgeChat(sessions: AgentSession[]) {
+  return sessions.filter(session => session.name !== "knowledge-vault");
+}
+
 export function agentRecentSessions(project: string, agent: string) {
-  return timedAgentRead("list", () => invoke<AgentSession[]>("agent_recent_sessions", { project, agent }));
+  return timedAgentRead("list", () => invoke<AgentSession[]>("agent_recent_sessions", { project, agent })).then(withoutKnowledgeChat);
 }
 
 export function agentSessions(project: string, agent: string, includeClosed = false, indexHistory = false) {
-  return timedAgentRead("list", () => invoke<AgentSession[]>("agent_sessions", { project, agent, includeClosed, indexHistory }));
+  return timedAgentRead("list", () => invoke<AgentSession[]>("agent_sessions", { project, agent, includeClosed, indexHistory })).then(withoutKnowledgeChat);
 }
 
 export function agentHistoryDetail(project: string, agent: string, name: string, cursor: AgentHistoryCursor & { recordId: string }) {
   return invoke<AgentHistoryPage>("agent_history_detail", { project, agent, name, cursor });
 }
 
-export function agentHistorySearch(project: string, agent: string, text: string, offset: number) {
-  return invoke<{ hits: AgentHistoryHit[]; more: boolean }>("agent_history_search", { project, agent, text, offset });
+export function agentHistorySearch(project: string, agent: string, text: string, offset: number, oldest = false) {
+  return invoke<{ hits: AgentHistoryHit[]; more: boolean }>("agent_history_search", { project, agent, text, offset, oldest });
 }
 
 export function agentHistoryContext(project: string, agent: string, name: string, recordId: string, seq: number, revision: string) {
@@ -121,8 +116,13 @@ export function saveAgentMedia(name: string, mime: string, dataBase64: string) {
 
 export function sendAgentPrompt(request: PromptRequest) {
   const changes = new Channel<import("../../../types/git").TurnCapture>();
-  changes.onmessage = capture => rememberTurn(request.project, request.agent, request.session, request.turnId,
-    request.prompt, capturedFiles(capture), capture.partial, request.recordId);
+  changes.onmessage = capture => {
+    rememberTurn(request.project, request.agent, request.session, request.turnId,
+      request.prompt, capturedFiles(capture), capture.partial, request.recordId);
+    void import("./stores/agents").then(({ useAgents }) => {
+      useAgents.getState().noteCapturedChanges(request.project, request.agent, request.session, request.turnId);
+    }).catch(() => undefined);
+  };
   return invoke<TurnResult>("agent_prompt", { request, profile: profiling, changes });
 }
 
@@ -179,12 +179,32 @@ export function testAgentServicePrompt(input: DaemonTestPromptInput) {
   });
 }
 
+export function testAgentServiceMatrix(input: CompatMatrixInput) {
+  return invoke<CompatMatrixResult>("agent_service_test_matrix", {
+    cwd: input.cwd ?? null,
+    timeoutSecs: input.timeoutSecs ?? 60,
+    cases: input.cases,
+  });
+}
+
+export function cancelAgentServiceMatrix() {
+  return invoke<void>("agent_service_test_matrix_cancel");
+}
+
+export function setAgentSessionComputerUse(project: string, agent: string, session: string, enabled: boolean) {
+  return invoke<void>("agent_session_computer_use", { project, agent, session, enabled });
+}
+
 export function cancelAgentTurn(project: string, agent: string, session: string, turnId: string | null, cooperativeOnly = false, preparationOnly = false) {
   return invoke<void>("agent_cancel", { project, agent, session, turnId, cooperativeOnly, preparationOnly });
 }
 
 export function respondAgentPermission(turnId: string | null, requestId: string, allow: boolean, decision: AgentPermissionDecision) {
   return invoke<void>("agent_permission_respond", { turnId, requestId, allow, decision });
+}
+
+export function setAgentAllowAllChat(project: string, agent: string, session: string, enabled: boolean) {
+  return invoke<void>("agent_allow_all_chat", { project, agent, session, enabled });
 }
 
 export function respondAgentQuestion(requestId: string, answers: AgentQuestionAnswer[], cancelled = false, note?: string | null) {

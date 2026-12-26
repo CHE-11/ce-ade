@@ -36,7 +36,7 @@ export function transcriptPrompt(source: string) {
   const clipped = /(?:…|\.\.\.)\s*$/.test(source);
   // Imported conversations may still contain the provider's complete prompt.
   while (true) {
-    if (text.startsWith("Follow these project rules from .ce-ade on every turn.")) {
+    if (text.startsWith("Follow these project rules from .ce-ade on every turn.") || text.startsWith("Follow these knowledge vault rules from .ce-ade-vault on every turn.")) {
       const boundary = /\n<!-- ce-ade-(?:tasks|mode) -->|\nSkills from the user\.|\n<!-- \/ce-ade-rules -->\r?\n+/.exec(text);
       if (!boundary) {
         if (clipped) return incomplete;

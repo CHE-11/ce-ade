@@ -251,8 +251,11 @@ pub struct AppSettings {
     /// Expanding a project in the Projects tree collapses every other project.
     pub single_project_open: bool,
     pub icon_only_tabs: bool,
+    pub show_icon_names_on_hover: bool,
     pub tab_style: TabStyle,
     pub backup_time_zone: String,
+    /// Default parent folder where new projects are created.
+    pub default_projects_folder: String,
     /// Height of a row in the projects tree, in pixels.
     pub projects_row_height: u32,
     /// Horizontal inset of a row in the projects tree, in pixels.
@@ -338,7 +341,7 @@ pub struct ProjectGroup {
 mod editor_settings;
 pub use editor_settings::{EditorSettings, LanguageServerConfig, default_language_servers};
 
-/// A named acpx agent. `argv` is the executable and its arguments, as acpx `agents.<name>.argv`.
+/// A named custom agent. `argv` is the executable and its arguments.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CustomAgent {
@@ -359,7 +362,7 @@ pub struct McpPair {
     pub value: String,
 }
 
-/// An MCP server passed to acpx as `--mcp-config` when the agent starts or reconnects.
+/// An MCP server passed to the agent service when the agent starts or reconnects.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct McpServer {
@@ -635,6 +638,9 @@ pub struct AgentSettings {
     pub enabled_agents: Option<Vec<String>>,
     /// Agent names in menu order. Empty means the built-in order, so an older file stays unchanged.
     pub agent_order: Vec<String>,
+    /// Continue a chat on the next enabled provider when the current one runs out of usage.
+    #[serde(default)]
+    pub auto_continue: bool,
     pub custom_agents: Vec<CustomAgent>,
     /// MCP servers sent to the agent. The built-in browser server is added when a session starts.
     pub mcp_servers: Vec<McpServer>,
@@ -661,18 +667,15 @@ pub struct AgentSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentRuntime {
-    /// Retired setting kept only for reading/logging legacy records. Not selectable in settings.
-    Acpx,
-    #[default]
-    Paseo,
     /// ce-ade's own agent service ("ce-ade" in the UI).
+    #[default]
     Daemon,
 }
 
 // A retired or unknown value from another version must not make the whole settings file unreadable.
 fn read_runtime<'de, D: serde::Deserializer<'de>>(input: D) -> Result<AgentRuntime, D::Error> {
-    let runtime = serde_json::from_value(serde_json::Value::deserialize(input)?).unwrap_or_default();
-    Ok(if runtime == AgentRuntime::Acpx { AgentRuntime::default() } else { runtime })
+    let _ = serde_json::Value::deserialize(input)?;
+    Ok(AgentRuntime::Daemon)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -733,12 +736,13 @@ impl Default for AgentSettings {
             model_thinking: BTreeMap::new(),
             enabled_agents: None,
             agent_order: Vec::new(),
+            auto_continue: false,
             custom_agents: Vec::new(),
             mcp_servers: Vec::new(),
             alerts: AgentAlerts::default(),
             computer_use: true,
             code_mode: Default::default(),
-            chat_runtime: AgentRuntime::Paseo,
+            chat_runtime: AgentRuntime::Daemon,
             keep_running: true,
             code_graph: true,
             permission_allow: Vec::new(),
@@ -999,7 +1003,7 @@ fn clean_run_command(value: &str) -> String {
         .collect()
 }
 
-/// `None` means every agent. A saved list is the only set acpx should be asked about.
+/// `None` means every agent. A saved list is the only set the agent service should be asked about.
 pub fn agent_enabled(agents: &AgentSettings, name: &str) -> bool {
     let Some(enabled) = agents.enabled_agents.as_deref() else {
         return true;
@@ -1027,8 +1031,10 @@ pub struct AppSettingsPatch {
     pub keybindings: Option<BTreeMap<String, String>>,
     pub single_project_open: Option<bool>,
     pub icon_only_tabs: Option<bool>,
+    pub show_icon_names_on_hover: Option<bool>,
     pub tab_style: Option<TabStyle>,
     pub backup_time_zone: Option<String>,
+    pub default_projects_folder: Option<String>,
     pub link_target: Option<String>,
     pub browser_zoom: Option<u32>,
     pub devtools_zoom: Option<u32>,
@@ -1054,8 +1060,10 @@ impl Default for AppSettingsPatch {
             keybindings: None,
             single_project_open: None,
             icon_only_tabs: None,
+            show_icon_names_on_hover: None,
             tab_style: None,
             backup_time_zone: None,
+            default_projects_folder: None,
             link_target: None,
             browser_zoom: None,
             devtools_zoom: None,
@@ -1098,10 +1106,12 @@ struct PortableFile {
     folder_indicator: bool,
     single_project_open: bool,
     icon_only_tabs: bool,
+    show_icon_names_on_hover: bool,
     #[serde(deserialize_with = "read_tab_style")]
     tab_style: TabStyle,
     #[serde(deserialize_with = "crate::settings_backup::read_zone")]
     backup_time_zone: String,
+    default_projects_folder: String,
     projects_row_height: u32,
     projects_padding: u32,
     #[serde(deserialize_with = "read_project_bottom_padding")]
@@ -1162,8 +1172,10 @@ impl Default for PortableFile {
             folder_indicator: false,
             single_project_open: false,
             icon_only_tabs: false,
+            show_icon_names_on_hover: false,
             tab_style: TabStyle::default(),
             backup_time_zone: "UTC".into(),
+            default_projects_folder: String::new(),
             projects_row_height: DEFAULT_PROJECTS_ROW_HEIGHT,
             projects_padding: DEFAULT_PROJECTS_PADDING,
             projects_bottom_padding: 0,
@@ -1424,23 +1436,6 @@ pub async fn set_code_mode(app: AppHandle, mode: crate::codemode::Mode) -> Resul
     }))
 }
 
-/// Saves at once. New chats use the choice, and open chats keep theirs.
-#[tauri::command]
-pub async fn set_agent_runtime(app: AppHandle, runtime: AgentRuntime) -> Result<(), String> {
-    if runtime == AgentRuntime::Acpx {
-        return Err("ACPX is no longer a selectable runtime. Choose ce-ade or Paseo.".into());
-    }
-    tauri::async_runtime::spawn_blocking(move || with_settings_lock(|| {
-        let (path, mut file) = writable_file(&app)?;
-        file.agents.chat_runtime = runtime;
-        write_portable_file(&path, &file)?;
-        if let Some(dir) = path.parent() {
-            cache_settings_file(&dir.to_string_lossy(), Some(&cached_settings_path()), &file);
-        }
-        Ok(())
-    })).await.map_err(|e| e.to_string())?
-}
-
 pub fn keep_agents_running(app: &AppHandle) -> bool {
     app_settings(app).map_or(true, |settings| settings.agents.keep_running)
 }
@@ -1455,12 +1450,12 @@ fn agents_keep_running_unless_turned_off() {
 }
 
 #[test]
-fn agent_runtime_defaults_to_paseo() {
-    for raw in ["{}", r#"{"chatRuntime":"acpx"}"#, r#"{"chatRuntime":"next"}"#, r#"{"chatRuntime":null}"#, r#"{"chatRuntime":3}"#] {
-        assert_eq!(serde_json::from_str::<AgentSettings>(raw).unwrap().chat_runtime, AgentRuntime::Paseo);
+fn agent_runtime_defaults_to_daemon() {
+    for raw in ["{}", r#"{"chatRuntime":"acpx"}"#, r#"{"chatRuntime":"paseo"}"#, r#"{"chatRuntime":"next"}"#, r#"{"chatRuntime":null}"#, r#"{"chatRuntime":3}"#] {
+        assert_eq!(serde_json::from_str::<AgentSettings>(raw).unwrap().chat_runtime, AgentRuntime::Daemon);
     }
     let saved: AgentSettings = serde_json::from_str(r#"{"chatRuntime":"paseo"}"#).unwrap();
-    assert_eq!(serde_json::to_value(saved).unwrap()["chatRuntime"], "paseo");
+    assert_eq!(serde_json::to_value(saved).unwrap()["chatRuntime"], "daemon");
 }
 
 #[test]
@@ -1535,12 +1530,18 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
         if let Some(enabled) = patch.icon_only_tabs {
             file.icon_only_tabs = enabled;
         }
+        if let Some(enabled) = patch.show_icon_names_on_hover {
+            file.show_icon_names_on_hover = enabled;
+        }
         if let Some(style) = patch.tab_style {
             file.tab_style = style;
         }
         if let Some(zone) = patch.backup_time_zone {
             jiff::tz::TimeZone::get(&zone).map_err(|_| "Choose a valid backup time zone.")?;
             file.backup_time_zone = zone;
+        }
+        if let Some(folder) = patch.default_projects_folder {
+            file.default_projects_folder = folder.trim().to_string();
         }
         if let Some(target) = patch.link_target {
             file.link_target = target;
@@ -1822,8 +1823,10 @@ fn view_of(loaded: &Loaded) -> AppSettings {
         folder_indicator: file.folder_indicator,
         single_project_open: file.single_project_open,
         icon_only_tabs: file.icon_only_tabs,
+        show_icon_names_on_hover: file.show_icon_names_on_hover,
         tab_style: file.tab_style.clone(),
         backup_time_zone: file.backup_time_zone.clone(),
+        default_projects_folder: file.default_projects_folder.clone(),
         projects_row_height: file.projects_row_height,
         projects_padding: file.projects_padding,
         projects_bottom_padding: file.projects_bottom_padding,
@@ -1950,7 +1953,7 @@ pub fn read_workspace_state() -> Result<JsonValue, String> {
     read_state_file(&workspace_state_path())
 }
 
-/// Saved tabs and drafts of the installed app and of the debug build. Both list the same acpx chats.
+/// Saved tabs and drafts of the installed app and of the debug build. Both list the same chats.
 /// Fails when one exists but cannot be read, so nobody takes that for "no tabs".
 pub(crate) fn saved_workspaces() -> Result<Vec<JsonValue>, String> {
     let mut found = Vec::new();
@@ -4558,20 +4561,24 @@ mod tests {
         let loaded = super::read_portable_file(&path).unwrap().normalize();
         assert!(!loaded.single_project_open);
         assert!(!loaded.icon_only_tabs);
+        assert!(!loaded.show_icon_names_on_hover);
         assert_eq!(loaded.font_zoom, 120);
 
         let mut next = loaded;
         next.single_project_open = true;
         next.icon_only_tabs = true;
+        next.show_icon_names_on_hover = true;
         assert_eq!(next.tab_style, super::TabStyle::default());
         next.tab_style = super::TabStyle { width: 144, show_title: false, text_size: 14, padding: 0, vertical_padding: 8 };
         write_portable_file(&path, &next).unwrap();
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(saved.contains("\"singleProjectOpen\": true"));
         assert!(saved.contains("\"iconOnlyTabs\": true"));
+        assert!(saved.contains("\"showIconNamesOnHover\": true"));
         let again = super::read_portable_file(&path).unwrap().normalize();
         assert!(again.single_project_open);
         assert!(again.icon_only_tabs);
+        assert!(again.show_icon_names_on_hover);
         assert_eq!(again, next);
         let _ = std::fs::remove_dir_all(&directory);
     }
@@ -4639,6 +4646,7 @@ mod tests {
         assert_eq!((old.timeout_secs, old.codex_idle_secs, old.cache_chat_pages), (91,30,false));
         assert!(!old.keep_codex_catalog_warm);
         assert!(!old.suggest_worktree_names && old.worktree_name_model.is_empty());
+        assert!(!old.auto_continue);
         assert!(old.approval_ask_model.is_empty() && old.approval_ask_thinking.is_empty());
         let mut configured = super::AgentSettings { suggest_worktree_names: true,
             worktree_name_model: "provider/model".into(), codex_idle_secs: 300, cache_chat_pages: true, keep_codex_catalog_warm: true, ..old };

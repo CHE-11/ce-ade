@@ -1,6 +1,7 @@
 //! Exercise the actual stdio servers, bridge, PTYs and frontend task pump.
 //! The two provider turns are represented by local clients in the running registry.
 use super::*;
+use std::io::{BufRead, BufReader};
 use std::sync::mpsc;
 use tauri::utils::config::{AppDirectoriesOverride, AppDirectoryOverrides};
 use tauri::{Listener, WebviewUrl, WebviewWindowBuilder};

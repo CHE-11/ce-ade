@@ -86,7 +86,7 @@ pub(super) fn owner(mut o: QuestionOwner) -> QuestionOwner {
     o
 }
 
-pub(super) fn cancel(
+pub(crate) fn cancel(
     id: &str,
     project: &str,
     agent: &str,
@@ -282,7 +282,7 @@ fn failure_reason(phase: &str, message: &str) -> String {
     } else {
         "provider request failed"
     };
-    format!("{phase} stopped ({kind}). Check Logs → ACPX for details.")
+    format!("{phase} stopped ({kind}). Check Logs for details.")
 }
 
 #[derive(Deserialize)]
@@ -333,7 +333,7 @@ impl Drop for Sessions<'_> {
 impl Sessions<'_> {
     fn open(
         &mut self,
-        app: &AppHandle,
+        _app: &AppHandle,
         model: &str,
         worker: bool,
     ) -> Result<PromptRequest, String> {
@@ -342,18 +342,11 @@ impl Sessions<'_> {
         stage.session = format!("ce-ade-cheap-{}-{}", stage.turn_id, self.names.len() + self.temporary.len());
         if stage.model.as_deref() != Some(model) { stage.fast = None; }
         stage.model = Some(model.into());
-        let options = if host::supports(&stage.agent) {
+        let options = {
             let chat = remote::temporary_chat();
             self.temporary.push(chat.clone());
             stage.record_id = Some(chat);
             remote::options(&stage.agent, Some(model))
-        } else {
-            stage.record_id =
-                Some(new_session(app, &stage.project, &stage.agent, &stage.session)?.record_id);
-            self.names.push(stage.session.clone());
-            check(&stage.turn_id)?;
-            set_model(app, &stage.project, &stage.agent, &stage.session, model)?;
-            advertised_config(&stage, stage.record_id.as_deref()).unwrap_or_default()
         };
         if options
             .iter()
@@ -398,14 +391,10 @@ impl Pipeline<'_> {
         } else {
             instructions.into()
         };
-        let result = if host::supports(&call.agent) {
+        let result = {
             remote::prepare(self.app, &mut call)?;
             begin(self.app, &call, phase, self.prices)?;
             remote::stage(self.app, &call)
-        } else {
-            prepare_prompt(self.app, &mut call)?;
-            begin(self.app, &call, phase, self.prices)?;
-            run_turn(self.app, &call, call.record_id.as_deref(), false)
         };
         let (attempt, _) = result?;
         check(&call.turn_id)?;
@@ -483,15 +472,10 @@ fn execute(
 ) -> Result<TurnResult, String> {
     let id = root.turn_id.clone();
     if root.record_id.is_none() {
-        root.record_id =
-            Some(ensure_session(app, &root.project, &root.agent, &root.session)?.record_id);
+        root.record_id = Some(remote::create_chat(&root.project, &root.agent, &root.session)?.record_id);
     }
-    let options = if host::supports(&root.agent) {
-        remote::options(&root.agent, root.model.as_deref())
-    } else {
-        advertised_config(&root, root.record_id.as_deref()).unwrap_or_default()
-    };
-    let mut models = routing::models(&root, &options);
+    let options = remote::options(&root.agent, root.model.as_deref());
+    let models = routing::models(&root, &options);
         let current = options
             .iter()
             .find(|option| option.id == "model")

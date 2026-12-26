@@ -89,6 +89,8 @@ test("resource tabs restore without changing the AI Usage tool", () => {
   }
   writeState("layout", { logsTab: "acpx" });
   assert.equal(savedLayout().logsTab, "daemon");
+  writeState("layout", { logsTab: "paseo" });
+  assert.equal(savedLayout().logsTab, "daemon");
 });
 
 test("an invalid log selection falls back without moving an explicitly docked Logs panel", () => {

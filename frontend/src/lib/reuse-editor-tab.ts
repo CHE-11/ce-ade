@@ -1,6 +1,8 @@
 import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, AGENT_MOVE_DRAFT_EVENT, requestAgentFocus } from "./agent-context";
+import { hasConversation } from "./agent-continue";
 import { chatLabel } from "./agent-summary";
 import { chatProjects, scopeKey } from "./chat-projects";
+import { continueChatOnProvider } from "./continue-agent-chat";
 import { sameProject } from "./paths";
 import { composerDraftKey, sessionKey, useAgents } from "./stores/agents";
 import { agentTabFor, useEditor } from "./stores/editor";
@@ -40,6 +42,34 @@ export function switchAgentProvider(project: string, source: { agent: string; se
   const saved = agents.active.agent === agent && agents.sessions.find(item => item.name === session);
   const closeSource = tab && !tab.pinned && emptyChat(project, agent, session) &&
     chatLabel(saved || { name: session }) === "New Chat";
+  if (hasConversation(agents.states[from])) {
+    window.dispatchEvent(new Event(AGENT_FLUSH_DRAFT_EVENT));
+    const continued = continueChatOnProvider(project, source, nextAgent, { groupId, workMode: simple ? "simple" : undefined });
+    if (!continued) return;
+    const destination = agentTabFor(useEditor.getState().tabs, continued.agent, continued.session);
+    if (!destination) return;
+    const to = sessionKey(continued.agent, continued.session);
+    const oldKey = composerDraftKey(project, agent, session);
+    const newKey = composerDraftKey(project, continued.agent, continued.session);
+    const text = readState<string>(oldKey, "");
+    if (text) {
+      writeState(newKey, text);
+      writeState(oldKey, "");
+      agents.clearRewind(from);
+    }
+    if (text || agents.attachments[from]) {
+      window.dispatchEvent(new CustomEvent(AGENT_MOVE_DRAFT_EVENT, { detail: [oldKey, newKey] }));
+      window.dispatchEvent(new Event(AGENT_DRAFT_PRESENCE_EVENT));
+    }
+    useAgents.setState(state => {
+      if (!state.attachments[from]) return state;
+      const attachments = { ...state.attachments, [to]: state.attachments[from] };
+      delete attachments[from];
+      return { attachments };
+    });
+    requestAgentFocus();
+    return destination.id;
+  }
 
   // Opening flushes pending input and only reuses a destination with no draft.
   const id = openNewAgentChat(nextAgent, groupId, simple);

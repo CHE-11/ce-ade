@@ -781,6 +781,14 @@ test("transcript groups adjacent calls within a turn and labels individual tools
   ];
   const rows = groupTranscript(items);
   assert.deepEqual(Array.from(rows, row => row.items?.length ?? row.kind), ["item", 2, "item", 1, 1]);
+  const mixed = groupTranscript([
+    { kind: "user", turnId: "t", id: "u" },
+    { kind: "thought", turnId: "t", id: "th", text: "plan" },
+    tool, { ...tool, id: "b" },
+    { kind: "thought", turnId: "t", id: "th2", text: "next" },
+  ]);
+  assert.equal(mixed[1].kind, "activity");
+  assert.equal(mixed[1].items.length, 4);
   const details = groupTranscript(items, 1, 4);
   assert.equal(details[0].items.length, 2);
   assert.equal(details[1].index, 3);

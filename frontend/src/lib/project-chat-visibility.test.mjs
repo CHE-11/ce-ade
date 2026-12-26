@@ -45,12 +45,13 @@ test("old chat age preferences retire on save without losing other tree settings
     "../../../lib/workspace-state": { readState: () => saved, writeState: (_, value) => { saved = value; } },
   });
   assert.equal("chatAge" in view.readProjectsTreeView(), false);
-  assert.equal(view.readProjectsTreeView().chatSort, "recent");
-  assert.equal(view.readProjectsTreeView({ chatSort: "default" }).chatSort, "recent");
-  assert.equal(view.readProjectsTreeView({ chatSort: "unknown" }).chatSort, "recent");
+  assert.equal(view.readProjectsTreeView().chatSort, "tab");
+  assert.equal(view.readProjectsTreeView({ chatSort: "recent" }).chatSort, "recent");
+  assert.equal(view.readProjectsTreeView({ chatSort: "default" }).chatSort, "tab");
+  assert.equal(view.readProjectsTreeView({ chatSort: "unknown" }).chatSort, "tab");
   view.writeProjectsTreeView({ chatSort: "creation" });
   assert.equal(view.readProjectsTreeView().chatSort, "creation");
-  assert.equal(view.readProjectsTreeView({ chatSort: "oldest" }).chatSort, "recent");
+  assert.equal(view.readProjectsTreeView({ chatSort: "oldest" }).chatSort, "tab");
   view.writeProjectsTreeView({ hideTerminals: true, chatSort: "nameDesc" });
   assert.equal(view.readProjectsTreeView().chatSort, "nameDesc");
   view.writeProjectsTreeView({ chatSort: "tab" });
@@ -58,6 +59,14 @@ test("old chat age preferences retire on save without losing other tree settings
   assert.equal("chatAge" in saved, false);
   assert.equal(saved.agents, "flat");
   assert.equal(saved.recentFirst, true);
+  const kept = view.readProjectsTreeView({
+    agents: "provider", agentsOnly: false, hideTerminals: false, alternatingRows: true, chatSort: "recent",
+  });
+  assert.equal(kept.agents, "provider");
+  assert.equal(kept.agentsOnly, false);
+  assert.equal(kept.hideTerminals, false);
+  assert.equal(kept.alternatingRows, true);
+  assert.equal(kept.chatSort, "recent");
 });
 
 test("inside project sorting respects layout, visible labels, drafts and running chats", async () => {

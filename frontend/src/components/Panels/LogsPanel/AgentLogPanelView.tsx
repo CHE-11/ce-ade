@@ -7,14 +7,13 @@ import { useAgents } from "../../../lib/stores/agents";
 import { domId } from "../../../lib/tree";
 
 function turnHeading(turnId: string) {
-  if (turnId.startsWith("acpx-")) return `── acpx ${turnId.slice("acpx-".length)}`;
   if (turnId.startsWith("git-")) return `── git ${turnId.slice(-8)}`;
   return `── turn ${turnId.slice(-8)}`;
 }
 
 /** Agent runtime activity, newest at the bottom. */
 export function AgentLogPanelView({ scope, runtime }: { scope: string; runtime: AgentLog["runtime"] }) {
-  const prefix = scope + (runtime === "acpx" ? "agent-log" : `${runtime}-log`);
+  const prefix = scope + `${runtime}-log`;
   const label = RUNTIME_LABELS[runtime];
   const logs = useAgents(state => state.logs);
   const scrollRef = useRef<HTMLDivElement>(null);

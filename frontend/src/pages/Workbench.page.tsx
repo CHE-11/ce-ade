@@ -3,6 +3,7 @@ import { initialMode } from "../lib/window-state";
 import { LocalFileEditor } from "../components/ChatMode/LocalFileEditor";
 import type { ExplorerChat } from "@/lib/explorer-selection";
 import { ChatMode } from "../components/ChatMode/ChatMode";
+import { KnowledgeMode } from "../components/KnowledgeMode/KnowledgeMode";
 import { CommandViewer } from "../components/Agent/CommandViewer";
 import { taskConfigChanged } from "../lib/runtime/task-config";
 import { listen } from "@tauri-apps/api/event";
@@ -11,6 +12,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useShallow } from "zustand/react/shallow";
 import type { FsChanged, IndexStatus } from "../../../types/workbench";
 import { ActionConfirmDialog } from "../components/Dialogs/ActionConfirmDialog";
+import { NewProjectDialog, useNewProjectDialog } from "../components/Dialogs/NewProjectDialog";
 import { focusedCodeEditor } from "../components/Editor/CodeEditor";
 import { applyFoldLevel, foldCommands } from "../lib/fold-level";
 import { useEndpointerIndex } from "../lib/Endpointer";
@@ -43,6 +45,7 @@ import { runEditorFile } from "../lib/run-file";
 import {
   closeActiveTab,
   closeAllTabs,
+  closeAndArchiveActiveTab,
   closeSavedTabs,
   confirmLeaveProject,
   cycleTab,
@@ -229,18 +232,28 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   );
   const online = useOnline();
   const terminalCount = useTerminals((state) => state.terminals.length);
-  const [mode, setMode] = useState<WorkspaceMode>(() => initialMode(getCurrentWindow().label));
+  const [mode, setMode] = useState<WorkspaceMode>(() => {
+    const launch = launches[0]?.mode;
+    if (launch === "chat" || launch === "knowledge" || launch === "agent") return launch;
+    return initialMode(getCurrentWindow().label);
+  });
   const agentMode = mode === "agent";
   const chatMode = mode === "chat";
+  const knowledgeMode = mode === "knowledge";
   const modeRef = useRef(mode);
   const [localRoot, setLocalRoot] = useState<string>();
   const localRootRef = useRef<string | undefined>(undefined);
   const [localFileScope, setLocalFileScope] = useState<string>();
   const localFileScopeRef = useRef(localFileScope);
   localFileScopeRef.current = localFileScope;
+  const [knowledgeRoot, setKnowledgeRoot] = useState<string | undefined>(() => launches[0]?.mode === "knowledge" ? launches[0].folders[0] : undefined);
+  const [knowledgeFiles, setKnowledgeFiles] = useState<string[]>([]);
+  const [knowledgeFileNonce, setKnowledgeFileNonce] = useState(0);
+  const [knowledgeCommandNonce, setKnowledgeCommandNonce] = useState(0);
   const settingsFolder = useSettings(state => state.settings?.settingsFolder);
   useTranscriptSync(active?.localPath && active.path === agentProject ? active.path : null, settingsFolder);
   const [chatStarted, setChatStarted] = useState(chatMode);
+  const [knowledgeStarted, setKnowledgeStarted] = useState(knowledgeMode);
   const [explorerChat, setExplorerChat] = useState<ExplorerChat>();
   useEffect(() => {
     const open = (event: Event) => {
@@ -349,11 +362,11 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   useEffect(() => setBottomHeight(bottomHeightStored), [bottomHeightStored]);
 
   useEffect(() => {
-    const local = chatMode ? localRoot ?? localFileScope : undefined;
+    const local = chatMode ? localRoot ?? localFileScope : knowledgeMode ? knowledgeRoot : undefined;
     const name = local ? fileName(local) || local : projectName;
     const base = name ? `ce-ade - ${name}` : "ce-ade";
     document.title = import.meta.env.DEV ? `${base} (DEV MODE)` : base;
-  }, [chatMode, localRoot, localFileScope, projectName]);
+  }, [chatMode, knowledgeMode, knowledgeRoot, localRoot, localFileScope, projectName]);
 
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
@@ -383,6 +396,40 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
             continue;
           }
           if (errors.length) workspaceRef.current.reportError(errors.join(" "));
+          if (mode === "knowledge") {
+            const roots = folders.length ? folders : files[0] ? [files[0].replace(/[\\/][^\\/]+$/, "")] : [];
+            for (const [index, folder] of roots.entries()) {
+              if (index > 0) {
+                await newWindow("knowledge", { folders: folder ? [folder] : [], files: index === 0 ? files : [], errors: [], mode: "knowledge", forwarded: false });
+                continue;
+              }
+              if (folder) setKnowledgeRoot(folder);
+              modeRef.current = "knowledge";
+              setMode("knowledge");
+              setKnowledgeStarted(true);
+              if (files.length) {
+                setKnowledgeFiles(files);
+                setKnowledgeFileNonce(nonce => nonce + 1);
+              }
+            }
+            if (!roots.length) {
+              modeRef.current = "knowledge";
+              setMode("knowledge");
+              setKnowledgeStarted(true);
+            }
+            continue;
+          }
+          if (mode === "chat" && !folders.length && !files.length) {
+            modeRef.current = "chat";
+            setMode("chat");
+            setChatStarted(true);
+            continue;
+          }
+          if (mode === "agent" && !folders.length && !files.length) {
+            modeRef.current = "agent";
+            setMode("agent");
+            continue;
+          }
           if (folders.length && mode !== "chat") {
             modeRef.current = "agent";
             setMode("agent");
@@ -832,7 +879,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     }
   };
 
-  const openWindow = newWindowCommand(chatMode ? "chat" : "agent", message => workspace.reportError(message));
+  const openWindow = newWindowCommand(knowledgeMode ? "knowledge" : chatMode ? "chat" : "agent", message => workspace.reportError(message));
   const commands: Command[] = ([
     openWindow,
     ...foldCommands.map(({ id, label, group, level }) => ({
@@ -864,6 +911,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     { id: "save-all", label: "Save all", group: "File", keybinding: "Mod+K S", global: true, disabled: !hasTabs, run: () => void saveAll() },
     { id: "revert", label: "Revert file", group: "File", keywords: "discard reload undo changes", disabled: !hasTabs, run: () => void revertActive() },
     { id: "close-tab", label: "Close tab", group: "File", keybinding: "Mod+W", global: true, disabled: !agentPath && !hasTabs, run: agentPath ? closeAgentFile : closeActiveTab },
+    { id: "close-archive-tab", label: "Close and archive tab", group: "File", keybinding: "Mod+Shift+W", global: true, disabled: !hasTabs, run: closeAndArchiveActiveTab },
     { id: "close-saved", label: "Close saved tabs", group: "File", keybinding: "Mod+K U", disabled: !hasTabs, run: () => void closeSavedTabs() },
     { id: "close-all", label: "Close all tabs", group: "File", keybinding: "Mod+K W", disabled: !hasTabs, run: () => void closeAllTabs() },
 
@@ -903,7 +951,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     { id: "show-code-graph", label: "Show Code Graph", group: "View", keywords: "symbols dependencies references callers", run: () => useLayout.getState().showTool("codeGraph") },
     { id: "show-sidekick", label: "Show Sidekick", group: "View", keywords: "agent sessions workspace rename", run: () => useLayout.getState().toggleTool("sidekick") },
     { id: "show-chat-stats", label: "Show Chat Stats", group: "View", keywords: "tokens usage cost context sources agent chat statistics", run: () => { const layout = useLayout.getState(); layout.update({ sidekickView: "Chat Stats" }); layout.showTool("sidekick"); } },
-    { id: "show-logs", label: "Show Logs", group: "View", keywords: "completion focus agent ce-ade daemon test paseo runtime sessions cpu gpu memory processes performance resources", run: () => useLayout.getState().toggleTool("logs") },
+    { id: "show-logs", label: "Show Logs", group: "View", keywords: "completion focus agent ce-ade daemon test runtime sessions cpu gpu memory processes performance resources", run: () => useLayout.getState().toggleTool("logs") },
     { id: "show-usage", label: "Show resource usage in Logs", group: "View", keywords: "cpu gpu memory performance lag diagnostics resources", run: () => { const layout = useLayout.getState(); layout.update({ logsTab: "usage" }); layout.showTool("logs"); } },
     { id: "show-ai-usage", label: "Show AI Usage", group: "View", keywords: "providers quotas limits credits tokens costs reset weekly", run: () => useLayout.getState().toggleTool("usage") },
     { id: "show-models", label: "Show Models", group: "View", keywords: "models.dev catalog llm pricing context enabled", run: () => useLayout.getState().toggleTool("models") },
@@ -915,6 +963,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
 
     { id: "select-project", label: "Select a project by name", group: "Project", keywords: "switch open recent workspace folder", disabled: savedProjectCount === 0, run: () => openQuick("", "projects") },
     { id: "open-standalone", label: "Open File…", group: "File", global: true, keybinding: "Mod+O", run: () => void chooseFile() },
+    { id: "new-project", label: "New project", group: "Project", keywords: "create git folder init", disabled: busy, run: () => useNewProjectDialog.getState().openDialog() },
     { id: "add-project", label: "Add project folder", group: "Project", keywords: "open folder", disabled: busy, run: () => void workspace.chooseFolder() },
     { id: "clone-project", label: "Clone repository", group: "Project", keywords: "git clone", disabled: busy || !online, run: () => ui.setCloneRepoOpen(true) },
     { id: "clone-gist", label: "Clone gist", group: "Project", disabled: busy || !online, run: () => ui.setCloneGistOpen(true) },
@@ -995,7 +1044,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     { id: "settings-chat", label: "Chat settings", group: "Settings", keywords: "chat enter ctrl submit composer list bullet numbered", disabled: busy, run: () => ui.openSettings("chat") },
     { id: "settings-ai-chat", label: "AI Chat settings", group: "Settings", keywords: "gateway vercel openrouter cloudflare requesty litellm key models", disabled: busy, run: () => ui.openSettings("aichat") },
     { id: "settings-agent-providers", label: "AI Agent providers and models", group: "Settings", keywords: "provider model thinking price codex claude copilot opencode pi antigravity grok", disabled: busy, run: () => ui.openSettings("agents") },
-    { id: "settings-agents", label: "AI Agent settings", group: "Settings", keywords: "ce-ade daemon paseo codex claude permissions security doppler provider model", disabled: busy, run: () => ui.openSettings("agents") },
+    { id: "settings-agents", label: "AI Agent settings", group: "Settings", keywords: "ce-ade daemon codex claude permissions security doppler provider model", disabled: busy, run: () => ui.openSettings("agents") },
     { id: "settings-notifications", label: "Notifications & Alerts settings", group: "Settings", keywords: "notifications alerts sound windows background", disabled: busy, run: () => ui.openSettings("notifications") },
     { id: "settings-mcp", label: "MCP settings", group: "Settings", keywords: "mcp server tools stdio", disabled: busy, run: () => ui.openSettings("mcp") },
     { id: "settings-git", label: "Git settings", group: "Settings", keywords: "name email sign in agent prompt commit", disabled: busy, run: () => ui.openSettings("git") },
@@ -1137,6 +1186,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
             return;
           }
           if (next === "chat") setChatStarted(true);
+          if (next === "knowledge") setKnowledgeStarted(true);
           modeRef.current = next;
           setMode(next);
         }}
@@ -1144,11 +1194,15 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
         onQuickOpen={() => openQuick("")}
         onDeepSearch={() => openQuick("", "deep-search")}
         canDeepSearch={projects.some((item) => item.localPath && item.path)}
-        onCommands={() => openQuick(">")}
+        onCommands={() => knowledgeMode ? setKnowledgeCommandNonce(nonce => nonce + 1) : openQuick(">")}
       />
       {chatStarted && <ChatMode key={settingsFolder} folder={settingsFolder} visible={chatMode} workspace={workspace}
         explorerChat={explorerChat} localRoot={localRoot} localFileScope={localFileScope} localPath={standalone || undefined}
         showStatusBar={!zen} updates={updates} onOpenEditorSettings={() => ui.openSettings("editor")} />}
+      {knowledgeStarted && <KnowledgeMode visible={knowledgeMode} root={knowledgeRoot ?? projectPath} files={knowledgeFiles}
+        fileNonce={knowledgeFileNonce} commandNonce={knowledgeCommandNonce} workspace={workspace} showStatusBar={!zen} updates={updates}
+        onOpenEditorSettings={() => ui.openSettings("editor")}
+        onRootChange={folder => { setKnowledgeRoot(folder); setKnowledgeFiles([]); }} />}
       <div id="agent-workspace" inert={!agentMode} className={agentMode ? "contents" : "hidden"}>
       {!workspace.gitReady ? (
         <p id="git-missing" className="border-b border-amber-900 bg-amber-950/50 px-3 py-1.5 text-xs text-amber-200">
@@ -1423,6 +1477,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
         onConfirm={() => void confirmDeleteFile()}
       />
       <CommandViewer />
+      <NewProjectDialog onCreated={(path) => addProject(path)} />
       <GitDialogs workspace={workspace} ui={ui} updates={updates} defaultParent={projectPath ?? ""} />
       <QuickOpen
         open={agentMode && quick.open}

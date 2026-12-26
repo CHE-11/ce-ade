@@ -8,7 +8,7 @@ use tauri::utils::config::{AppDirectoriesOverride, AppDirectoryOverrides};
 fn concurrent_chat_routing() {
     let home = PathBuf::from(std::env::var_os("CE_ADE_ROUTING_FIXTURE").unwrap());
     assert!(crate::app_settings::state_folder().starts_with(&home));
-    assert_eq!(acpx_home().unwrap(), home);
+    assert_eq!(home_dir().unwrap(), home);
     let mut context = tauri::generate_context!();
     context.config_mut().app.windows.clear();
     context.config_mut().app.app_directories_override =
@@ -55,7 +55,7 @@ fn concurrent_chat_routing() {
         let request: PromptRequest = serde_json::from_value(json!({
             "turnId":format!("turn-{session}"), "project":project, "agent":"claude",
             "session":session,"recordId":record.record_id, "permissionMode":"approve-all",
-            "model":"claude-sonnet-4", "thinking":"medium", "prompt":"Read and check a fixture."
+            "shareCheckout":true, "model":"claude-sonnet-4", "thinking":"medium", "prompt":"Read and check a fixture."
         }))
         .unwrap();
         let handle = app.clone();
@@ -139,6 +139,10 @@ fn concurrent_chat_routing() {
 
     // A worker has no license to promote itself. An unsupported ceiling stays
     // on one model, including when the user chose the provider's default.
+    let previous_hidden = crate::app_settings::app_settings(app).unwrap().agents.hidden_models.clone();
+    let mut agents = crate::app_settings::app_settings(app).unwrap().agents;
+    agents.hidden_models.insert("claude".into(), vec!["claude-haiku-4".into()]);
+    crate::app_settings::patch_app_settings(app, serde_json::from_value(json!({"agents": agents})).unwrap()).unwrap();
     let record = new_session(app, project, "claude", "single").unwrap();
     let single: PromptRequest = serde_json::from_value(json!({
         "turnId":"turn-single","project":project,"agent":"claude","session":"single",
@@ -153,6 +157,9 @@ fn concurrent_chat_routing() {
     assert!(last["fallback"].is_string());
     assert_eq!(last["model"], "claude-sonnet-4");
     assert_eq!(last["thinking"], "medium");
+    let mut agents = crate::app_settings::app_settings(app).unwrap().agents;
+    agents.hidden_models = previous_hidden;
+    crate::app_settings::patch_app_settings(app, serde_json::from_value(json!({"agents": agents})).unwrap()).unwrap();
 
     for session in ["repair", "partial"] {
         let record = new_session(app, project, "claude", session).unwrap();

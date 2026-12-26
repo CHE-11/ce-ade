@@ -101,14 +101,14 @@ export function AgentApprovalAsk({ id, open, project, request, question, onClose
         <pre id={`${id}-command`} className="max-h-32 overflow-auto whitespace-pre-wrap break-all rounded border border-zinc-800 bg-zinc-950 p-2 font-mono text-[11px] text-zinc-200">
           {command.command || request.prompt || "The agent did not provide command details."}
         </pre>
-        <div id={`${id}-model-row`} className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_10rem]">
+        <div id={`${id}-model-row`} className="grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-2">
           <div id={`${id}-model-field`} className="min-w-0">
             <label id={`${id}-model-label`} htmlFor={`${id}-model`} className="mb-1 block text-xs text-zinc-400">Model</label>
             <CompletionModelSelector id={`${id}-model`} dense disabled={busy} emptyLabel="Choose a model" value={model} onChange={setModel} />
           </div>
-          <div id={`${id}-thinking-field`}>
+          <div id={`${id}-thinking-field`} className="min-w-0">
             <label id={`${id}-thinking-label`} htmlFor={`${id}-thinking`} className="mb-1 block text-xs text-zinc-400">Thinking</label>
-            <ThinkingSelect id={`${id}-thinking`} label="Thinking" value={thinking} disabled={busy} defaultLabel="Model default" onChange={setThinking} />
+            <ThinkingSelect id={`${id}-thinking`} label="Thinking" value={thinking} disabled={busy} defaultLabel="Model default" className="w-full" onChange={setThinking} />
           </div>
         </div>
         <div id={`${id}-actions`} className="flex flex-wrap gap-2">

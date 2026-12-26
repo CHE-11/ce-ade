@@ -1,8 +1,9 @@
-import { UnfoldHorizontal, ArrowLeftToLine, ArrowRightToLine, FileCheck, FileX, MessageSquareX, CircleAlert, CircleCheck, CircleDashed, CircleHelp, CircleSlash, CircleX, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Keyboard, Layers, Loader2, MessageSquarePlus, Pin, PinOff, Settings, Sparkles, SquareTerminal, X, XCircle } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { Archive, UnfoldHorizontal, ArrowLeftToLine, ArrowRightToLine, Check, FileCheck, FileX, MessageSquareX, CircleAlert, CircleCheck, CircleDashed, CircleHelp, CircleSlash, CircleX, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Keyboard, Layers, Loader2, MessageSquarePlus, Monitor, Pin, PinOff, Settings, Sparkles, SquareTerminal, Type, X, XCircle } from "lucide-react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { TOOL_ICONS } from "../tool-icons";
-import { closeTabsGuarded, diffDocumentPath, requestNewFile } from "../../lib/editor-actions";
+import { CLOSE_ARCHIVE_TAB_EVENT, closeAndArchiveTabs, closeTabsGuarded, diffDocumentPath, requestNewFile } from "../../lib/editor-actions";
+import { archiveMenuTabIds, archiveTabIds, canArchiveTabs } from "../../lib/editor-archive";
 import { openNewAgentChat, reuseEditorTab } from "../../lib/reuse-editor-tab";
 import { PROJECT_DROP_EVENT, projectTabDrop, type ProjectDrop } from "../../lib/agent-context";
 import { cn } from "../../lib/cn";
@@ -30,6 +31,7 @@ import { domId, messageOf } from "../../lib/tree";
 import { useSettings } from "../../lib/stores/settings";
 import { showToast } from "../../lib/stores/toasts";
 import { AgentBrandIcon, hasAgentBrand } from "../Agent/AgentBrandIcon";
+import { computerUseInAction } from "../../lib/computer-use";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
 import { TerminalShellControl } from "../Panels/TerminalPanel/TerminalShellControl";
 import { FileIcon } from "./FileIcon";
@@ -194,6 +196,7 @@ function useChatLabels(project: string, tabs: Record<string, Tab>) {
 
 type TabItemProps = {
   iconOnly: boolean;
+  revealNamesOnHover: boolean;
   tabStyle: import("../../../../types/git").TabStyle;
   title: string;
   hasApproval: boolean;
@@ -202,16 +205,21 @@ type TabItemProps = {
   tab: Tab;
   groupId: string;
   active: boolean;
+  selected: boolean;
   project: string;
   dropBefore: boolean;
   dropAfter: boolean;
   dragging: boolean;
+  onSelectTab: (tabId: string, event: PointerEvent) => void;
   onOpenMenu: (tabId: string, x: number, y: number) => void;
   onRequestClose: (tabIds: string[]) => void;
+  onRequestCloseAndArchive: (tabIds: string[]) => void;
+  archiveIds: string[];
 };
 
 const EditorTabItem = memo(function EditorTabItem({
   iconOnly,
+  revealNamesOnHover,
   tabStyle,
   title,
   hasApproval,
@@ -220,12 +228,16 @@ const EditorTabItem = memo(function EditorTabItem({
   tab,
   groupId,
   active,
+  selected,
   project,
   dropBefore,
   dropAfter,
   dragging,
+  onSelectTab,
   onOpenMenu,
   onRequestClose,
+  onRequestCloseAndArchive,
+  archiveIds,
 }: TabItemProps) {
   const path = tabPath(tab, project);
   const errorCount = useFileErrors(files => tab.kind === "file" ? files[project + "\0" + tab.path]?.errors.length : 0);
@@ -242,7 +254,17 @@ const EditorTabItem = memo(function EditorTabItem({
     tab.kind === "agent" && state.project ? Boolean(state.states[sessionKey(tab.agent, tab.session)]?.running) : false,
   );
   const status = tab.kind === "agent" && agentProject ? chatStatus(agentRecord, undefined, agentRunning) : null;
+  const computerActive = useAgents((state) =>
+    tab.kind === "agent" && state.project ? computerUseInAction(state.states[sessionKey(tab.agent, tab.session)]) : false,
+  );
   const showPlan = hasPlan && status?.kind !== "running";
+  const showBrand = tab.kind === "agent" && Boolean(hasApproval || hasQuestion || showPlan || status);
+  const canArchive = tab.kind === "agent" && !pinned;
+  const brandIcon = showBrand ? <TabIcon tab={tab} /> : null;
+  const markIcon = hasApproval ? <AgentTaskApprovalIcon id={domId("editor-tab-approval", tab.id)} size={13} /> :
+    hasQuestion ? <AgentQuestionIcon id={domId("editor-tab-question", tab.id)} size={13} /> :
+    showPlan ? <AgentPlanIcon id={domId("editor-tab-plan", tab.id)} size={13} /> :
+    <TabIcon tab={tab} status={status} />;
 
   return (
     <div
@@ -257,12 +279,15 @@ const EditorTabItem = memo(function EditorTabItem({
         paddingLeft: tabStyle.padding,
         paddingRight: iconOnly ? tabStyle.padding : Math.max(0, tabStyle.padding - 8),
       }}
-      aria-selected={active}
+      aria-selected={active || selected}
       data-tab-id={tab.id}
       title={tabHoverTitle(tab, title, path, iconOnly)}
       onPointerDown={(event) => {
         const onButton = event.target instanceof Element && event.target.closest("button");
         if (event.button === 0 && !onButton) {
+          const multi = event.ctrlKey || event.metaKey || event.shiftKey;
+          onSelectTab(tab.id, event);
+          if (multi) return;
           useEditor.getState().activate(tab.id, groupId);
           if (tab.kind === "agent") {
             const agentState = useAgents.getState();
@@ -291,20 +316,62 @@ const EditorTabItem = memo(function EditorTabItem({
       className={cn(
         "editor-tab group relative flex max-w-56 min-w-0 shrink-0 cursor-pointer items-center border-r border-zinc-800/80 text-xs select-none",
         iconOnly ? "min-w-10 justify-center gap-1" : "gap-1.5",
+        iconOnly && revealNamesOnHover && "editor-tab-hover-names hover:justify-start hover:gap-1.5 focus-within:justify-start focus-within:gap-1.5",
         active ? "editor-tab-active bg-zinc-900 text-zinc-100" : "text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-200",
+        selected && "bg-sky-500/15 text-zinc-100 ring-1 ring-inset ring-sky-400/35",
         dropBefore && "editor-tab-drop-before",
         dropAfter && "editor-tab-drop-after",
         dragging && "opacity-40",
       )}
     >
-      {tab.kind === "agent" && (hasApproval || hasQuestion || showPlan || status) && <TabIcon tab={tab} />}
-      {hasApproval ? <AgentTaskApprovalIcon id={domId("editor-tab-approval", tab.id)} size={13} /> :
-        hasQuestion ? <AgentQuestionIcon id={domId("editor-tab-question", tab.id)} size={13} /> :
-        showPlan ? <AgentPlanIcon id={domId("editor-tab-plan", tab.id)} size={13} /> : <TabIcon tab={tab} status={status} />}
-      {!iconOnly && <span
+      {canArchive ? (
+        <span
+          id={domId("editor-tab-provider", tab.id)}
+          className="relative inline-flex size-3.5 shrink-0 items-center justify-center"
+        >
+          <button
+            id={domId("editor-tab-archive", tab.id)}
+            type="button"
+            title="Close and archive chat (Ctrl+Shift+W)"
+            aria-label={`Close and archive ${title}`}
+            onPointerDown={(event) => event.stopPropagation()}
+            onMouseDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              onRequestCloseAndArchive(archiveIds);
+            }}
+            className="peer absolute inset-0 z-10 flex items-center justify-center rounded text-zinc-500 opacity-0 hover:bg-zinc-700/80 hover:text-zinc-100 group-hover:opacity-100 focus-visible:opacity-100"
+          >
+            <Archive id={domId("editor-tab-archive-icon", tab.id)} size={iconOnly ? 10 : 12} strokeWidth={2} />
+          </button>
+          <span
+            id={domId("editor-tab-provider-face", tab.id)}
+            className="inline-flex items-center justify-center group-hover:opacity-0 peer-focus-visible:opacity-0"
+          >
+            {brandIcon ?? markIcon}
+          </span>
+        </span>
+      ) : (
+        <>
+          {brandIcon}
+          {markIcon}
+        </>
+      )}
+      {canArchive && showBrand ? markIcon : null}
+      {computerActive ? (
+        <Monitor
+          id={domId("editor-tab-computer", tab.id)}
+          size={12}
+          strokeWidth={1.75}
+          className="shrink-0 text-sky-300"
+          aria-label="Computer use in action"
+        />
+      ) : null}
+      {(!iconOnly || revealNamesOnHover) && <span
         id={domId("editor-tab-title", tab.id)}
         className={cn(
           "truncate",
+          iconOnly && revealNamesOnHover && "editor-tab-hover-title",
           tabStyle.width > 0 && "flex-1",
           preview && "italic",
           (mark === "deleted" || tab.kind === "diff") && "text-amber-200/90",
@@ -402,7 +469,9 @@ async function createTabFile(project: string, group: string, root: string | unde
 export const EditorTabs = memo(function EditorTabs({ group, focused, project, onReveal }: Props) {
   const root = useActiveProject()?.path;
   const iconOnlyTabs = useSettings(state => state.iconOnlyTabs);
+  const showIconNamesOnHover = useSettings(state => state.showIconNamesOnHover);
   const tabStyle = useSettings(state => state.tabStyle);
+  const namesHidden = iconOnlyTabs || !tabStyle.showTitle;
   const questions = useQuestionChats();
   const plans = usePlanChats();
   const approvals = useTaskApprovalChats();
@@ -426,13 +495,62 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
   const groupCount = useEditor((state) => state.groups.length);
   const unpinned = (ids: string[]) => ids.filter((id) => !tabs[id]?.pinned);
   const [menu, setMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const selectionAnchorRef = useRef<string | null>(null);
   const [pendingClose, setPendingClose] = useState<string | null>(null);
   const [pendingCloseRest, setPendingCloseRest] = useState<string[]>([]);
+  const [pendingCloseMode, setPendingCloseMode] = useState<"close" | "archive">("close");
   const dragTabId = useTabDraggingId();
   const tabStripDrop = useTabStripDropIndex(group.id);
   const railStripDrop = useRailStripDropIndex(group.id);
   const terminalStripDrop = useTerminalStripDropIndex(group.id);
   const stripDrop = tabStripDrop ?? railStripDrop ?? terminalStripDrop;
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.length === 0) return prev;
+      const valid = prev.filter((id) => group.tabs.includes(id));
+      return valid.length === prev.length ? prev : valid;
+    });
+  }, [group.tabs]);
+
+  useEffect(() => {
+    if (selectedIds.length === 0) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSelectedIds([]);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedIds.length]);
+
+  const handleSelectTab = useCallback(
+    (tabId: string, event: PointerEvent) => {
+      if (event.shiftKey) {
+        const anchor = selectionAnchorRef.current ?? group.active ?? tabId;
+        const from = group.tabs.indexOf(anchor);
+        const to = group.tabs.indexOf(tabId);
+        if (from >= 0 && to >= 0) {
+          const start = Math.min(from, to);
+          const end = Math.max(from, to);
+          setSelectedIds(group.tabs.slice(start, end + 1));
+          return;
+        }
+      }
+      if (event.ctrlKey || event.metaKey) {
+        selectionAnchorRef.current = tabId;
+        setSelectedIds((prev) => {
+          const base = prev.length > 0 ? prev : group.active && group.tabs.includes(group.active) ? [group.active] : [];
+          const next = base.includes(tabId) ? base.filter((id) => id !== tabId) : [...base, tabId];
+          return next.length <= 1 && next[0] === group.active ? [] : next;
+        });
+        return;
+      }
+      selectionAnchorRef.current = tabId;
+      setSelectedIds((prev) => (prev.length === 0 ? prev : []));
+    },
+    [group.active, group.tabs],
+  );
 
   const menuTab = menu ? tabs[menu.tabId] : null;
   const agentTabIds: string[] = [];
@@ -474,6 +592,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
     work();
   };
   const openMenu = useCallback((tabId: string, x: number, y: number) => {
+    setSelectedIds((prev) => (prev.includes(tabId) ? prev : []));
     setMenu({ tabId, x, y });
   }, []);
   const requestCloseTabs = useCallback((tabIds: string[]) => {
@@ -484,18 +603,43 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
       return Boolean(agentState.project && tab?.kind === "agent" && agentState.states[sessionKey(tab.agent, tab.session)]?.running);
     });
     if (runningId) {
+      setPendingCloseMode("close");
       setPendingClose(runningId);
       setPendingCloseRest(tabIds.filter((id) => id !== runningId));
       return;
     }
     void closeTabsGuarded(tabIds);
   }, []);
+  const requestCloseAndArchiveTabs = useCallback((tabIds: string[]) => {
+    const targets = tabIds.filter((id) => !useEditor.getState().tabs[id]?.pinned);
+    if (targets.length === 0) return;
+    const closing = new Set(targets);
+    setSelectedIds((prev) => prev.filter((id) => !closing.has(id)));
+    const agentState = useAgents.getState();
+    const editorTabs = useEditor.getState().tabs;
+    const runningId = targets.find((id) => {
+      const tab = editorTabs[id];
+      return Boolean(agentState.project && tab?.kind === "agent" && agentState.states[sessionKey(tab.agent, tab.session)]?.running);
+    });
+    if (runningId) {
+      setPendingCloseMode("archive");
+      setPendingClose(runningId);
+      setPendingCloseRest(targets.filter((id) => id !== runningId));
+      return;
+    }
+    void closeAndArchiveTabs(targets);
+  }, []);
   const requestCloseRef = useRef(requestCloseTabs);
   requestCloseRef.current = requestCloseTabs;
+  const requestCloseAndArchiveRef = useRef(requestCloseAndArchiveTabs);
+  requestCloseAndArchiveRef.current = requestCloseAndArchiveTabs;
+  const selectedIdsRef = useRef(selectedIds);
+  selectedIdsRef.current = selectedIds;
 
   const closePendingTab = async (stopAgent: boolean) => {
     const tab = pendingClose ? useEditor.getState().tabs[pendingClose] : null;
     const rest = pendingCloseRest;
+    const mode = pendingCloseMode;
     setPendingClose(null);
     setPendingCloseRest([]);
     if (!tab) return;
@@ -503,8 +647,13 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
     if (stopAgent && agentProject && tab.kind === "agent") {
       await useAgents.getState().stopChat(agentProject, tab.agent, tab.session);
     }
-    await closeTabsGuarded([tab.id]);
-    if (rest.length > 0) requestCloseTabs(rest);
+    if (mode === "archive") {
+      await closeAndArchiveTabs([tab.id]);
+      if (rest.length > 0) requestCloseAndArchiveTabs(rest);
+    } else {
+      await closeTabsGuarded([tab.id]);
+      if (rest.length > 0) requestCloseTabs(rest);
+    }
   };
 
   useEffect(() => {
@@ -513,8 +662,23 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
       const currentGroup = useEditor.getState().groups.find((item) => item.id === group.id);
       if (currentGroup?.tabs.includes(tabId)) requestCloseRef.current([tabId]);
     };
+    const onCloseArchiveRequest = (event: Event) => {
+      const detail = (event as CustomEvent<{ groupId: string }>).detail;
+      if (detail?.groupId !== group.id) return;
+      const state = useEditor.getState();
+      const currentGroup = state.groups.find((item) => item.id === group.id);
+      if (!currentGroup) return;
+      const targets = archiveTabIds(currentGroup.tabs, selectedIdsRef.current, currentGroup.active, state.tabs);
+      if (canArchiveTabs(targets, state.tabs)) {
+        requestCloseAndArchiveRef.current(targets);
+      }
+    };
     window.addEventListener("ce-ade:close-tab-request", onCloseRequest);
-    return () => window.removeEventListener("ce-ade:close-tab-request", onCloseRequest);
+    window.addEventListener(CLOSE_ARCHIVE_TAB_EVENT, onCloseArchiveRequest);
+    return () => {
+      window.removeEventListener("ce-ade:close-tab-request", onCloseRequest);
+      window.removeEventListener(CLOSE_ARCHIVE_TAB_EVENT, onCloseArchiveRequest);
+    };
   }, [group.id]);
 
   useLayoutEffect(() => {
@@ -554,6 +718,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
               key={tabId}
               tabStyle={tabStyle}
               iconOnly={!tabStyle.showTitle || (iconOnlyTabs && (tab.kind === "agent" || tab.kind === "terminal" || tab.kind === "browser" || tab.kind === "settings"))}
+              revealNamesOnHover={showIconNamesOnHover}
               title={tab.kind === "agent" ? chatTitle(tab) : tabTitle(tab)}
               hasApproval={tab.kind === "agent" && approvals.includes(activityKey(project, tab.agent, tab.session))}
               hasQuestion={tab.kind === "agent" && questions.includes(activityKey(project, tab.agent, tab.session))}
@@ -561,12 +726,16 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
               tab={tab}
               groupId={group.id}
               active={group.active === tabId}
+              selected={selectedSet.has(tabId)}
               project={project}
               dropBefore={stripDrop === index}
               dropAfter={stripDrop === index + 1 && index === group.tabs.length - 1}
               dragging={dragTabId === tabId}
+              onSelectTab={handleSelectTab}
               onOpenMenu={openMenu}
               onRequestClose={requestCloseTabs}
+              onRequestCloseAndArchive={requestCloseAndArchiveTabs}
+              archiveIds={selectedSet.has(tabId) && selectedIds.length > 1 ? unpinned(selectedIds) : [tabId]}
             />
           );
         })}
@@ -614,6 +783,19 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
             <ContextMenuItem id="editor-tab-menu-add-to-chat" icon={<MessageSquarePlus />} label="Add to Chat" onClick={run(addToChat)} />
           )}
           <ContextMenuItem id="editor-tab-menu-close" icon={<X />} label="Close" trailing={<Kbd text="Ctrl+W" />} onClick={run(() => requestCloseTabs([menu.tabId]))} />
+          {(() => {
+            const selectedTargets = archiveMenuTabIds(menu.tabId, selectedIds, tabs);
+            return (
+              <ContextMenuItem
+                id="editor-tab-menu-close-archive-selected"
+                icon={<Archive />}
+                label={selectedTargets.length > 1 ? `Close and Archive Selected (${selectedTargets.length})` : "Close and Archive Selected"}
+                trailing={<Kbd text="Ctrl+Shift+W" />}
+                disabled={!canArchiveTabs(selectedTargets, tabs)}
+                onClick={run(() => requestCloseAndArchiveTabs(selectedTargets))}
+              />
+            );
+          })()}
           <ContextMenuItem
             id="editor-tab-menu-close-others"
             icon={<UnfoldHorizontal />}
@@ -673,6 +855,18 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
             label={iconOnlyTabs ? "Show tab names" : "Use icon-only tabs"}
             onClick={run(() => {
               void useSettings.getState().saveIconOnlyTabs(!iconOnlyTabs).catch(error => {
+                showToast({ tone: "error", title: "Could not save tab appearance", message: messageOf(error) });
+              });
+            })}
+          />
+          <ContextMenuItem
+            id="editor-tab-menu-hover-names"
+            icon={<Type />}
+            disabled={!namesHidden}
+            label="Show Icon names on hover"
+            trailing={showIconNamesOnHover ? <Check id="editor-tab-menu-hover-names-check" className="size-3.5 text-zinc-300" /> : null}
+            onClick={run(() => {
+              void useSettings.getState().saveShowIconNamesOnHover(!showIconNamesOnHover).catch(error => {
                 showToast({ tone: "error", title: "Could not save tab appearance", message: messageOf(error) });
               });
             })}
@@ -741,11 +935,21 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
         </ContextMenu>
       ) : null}
       <Dialog id={`editor-tab-running-close-${group.id}`} title="Agent is running" open={Boolean(pendingClose)} onClose={() => setPendingClose(null)}>
-        <p className="text-sm text-zinc-300">Closing this tab will not stop the Agent from running.</p>
-        <div className="mt-4 flex justify-end gap-2">
+        <p id={`editor-tab-running-close-message-${group.id}`} className="text-sm text-zinc-300">
+          {pendingCloseMode === "archive"
+            ? "Archiving this chat will stop the Agent and remove it from active chats."
+            : "Closing this tab will not stop the Agent from running."}
+        </p>
+        <div id={`editor-tab-running-close-actions-${group.id}`} className="mt-4 flex justify-end gap-2">
           <Button id={`editor-tab-running-close-cancel-${group.id}`} variant="ghost" onClick={() => setPendingClose(null)}>Cancel</Button>
-          <Button id={`editor-tab-running-close-stop-${group.id}`} variant="destructive" onClick={() => void closePendingTab(true)}>Stop Agent and Close</Button>
-          <Button id={`editor-tab-running-close-keep-${group.id}`} variant="secondary" autoFocus onClick={() => void closePendingTab(false)}>Close tab</Button>
+          {pendingCloseMode === "archive" ? (
+            <Button id={`editor-tab-running-close-archive-${group.id}`} variant="destructive" autoFocus onClick={() => void closePendingTab(true)}>Stop Agent and Archive</Button>
+          ) : (
+            <>
+              <Button id={`editor-tab-running-close-stop-${group.id}`} variant="destructive" onClick={() => void closePendingTab(true)}>Stop Agent and Close</Button>
+              <Button id={`editor-tab-running-close-keep-${group.id}`} variant="secondary" autoFocus onClick={() => void closePendingTab(false)}>Close tab</Button>
+            </>
+          )}
         </div>
       </Dialog>
     </div>

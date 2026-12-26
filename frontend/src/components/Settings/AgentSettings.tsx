@@ -189,7 +189,7 @@ export function agentSettingsFromDraft(draft: AgentSettingsDraft, builtins: read
     parallelChats: draft.parallelChats ?? "share",
     approvalAskModel: draft.approvalAskModel?.trim() ?? "",
     approvalAskThinking: isThinkingLevel(draft.approvalAskThinking ?? "") ? draft.approvalAskThinking : "",
-    models, thinking, hiddenModels, modelThinking, modelFast: draft.modelFast, enabledAgents, agentOrder, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts), codeMode: draft.codeMode, chatRuntime: draft.chatRuntime, computerUse: draft.computerUse !== false, permissionAllow: Array.isArray(draft.permissionAllow) ? draft.permissionAllow.filter((rule) => rule && typeof rule.key === "string" && rule.key.trim()) : [] } };
+    models, thinking, hiddenModels, modelThinking, modelFast: draft.modelFast, enabledAgents, agentOrder, autoContinue: draft.autoContinue === true, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts), codeMode: draft.codeMode, chatRuntime: draft.chatRuntime, computerUse: draft.computerUse !== false, permissionAllow: Array.isArray(draft.permissionAllow) ? draft.permissionAllow.filter((rule) => rule && typeof rule.key === "string" && rule.key.trim()) : [] } };
 }
 
 type AgentSettingsProps = {
@@ -250,6 +250,29 @@ export const AgentSettings = memo(function AgentSettings({ headerActions, busy, 
       />
 
       <CodeModeSelector />
+
+      <section id="agent-settings-auto-continue-section" className={sectionClass}>
+        <h3 id="agent-settings-auto-continue-heading" className={headingClass}>
+          Auto continue
+        </h3>
+        <label id="agent-settings-auto-continue-label" htmlFor="agent-settings-auto-continue" className="mt-3 flex cursor-pointer items-start gap-2 rounded-md border border-zinc-800 px-2.5 py-2 hover:border-zinc-700">
+          <SettingsSwitch
+            id="agent-settings-auto-continue"
+            checked={value.autoContinue === true}
+            disabled={busy}
+            onChange={(event) => onChange({ autoContinue: event.target.checked })}
+            className="mt-0.5"
+          />
+          <span id="agent-settings-auto-continue-text" className="flex flex-col">
+            <span id="agent-settings-auto-continue-title" className="text-sm text-zinc-100">
+              Continue when a provider runs out of usage
+            </span>
+            <span id="agent-settings-auto-continue-hint" className="text-xs text-zinc-500">
+              The chat moves to the next enabled provider in the order above, using that provider&apos;s default model and thinking, in Agent mode.
+            </span>
+          </span>
+        </label>
+      </section>
 
       <section id="agent-settings-parallel" className={sectionClass}>
         <div id="agent-settings-parallel-row" className="flex items-center justify-between gap-2 text-sm">

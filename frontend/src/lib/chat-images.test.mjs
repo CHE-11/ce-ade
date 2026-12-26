@@ -5,10 +5,10 @@ import test from "node:test";
 registerHooks({ resolve: (specifier, context, next) => next(/^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context) });
 const { chatImageFile, chatImageSources, runImages } = await import("./chat-images.ts");
 
-const SHOT = "file:///C:/Users/Me%20(work)/paseo-attachments/ab12.png";
+const SHOT = "file:///C:/Users/Me%20(work)/chat-attachments/ab12.png";
 
 test("a saved screenshot is read from the folder it is in", () => {
-  assert.deepEqual(chatImageFile(SHOT, null, true), { root: "C:/Users/Me (work)/paseo-attachments/", path: "ab12.png", name: "ab12.png" });
+  assert.deepEqual(chatImageFile(SHOT, null, true), { root: "C:/Users/Me (work)/chat-attachments/", path: "ab12.png", name: "ab12.png" });
   assert.deepEqual(chatImageFile("file:///C:/shot.png", null, true), { root: "C:/", path: "shot.png", name: "shot.png" });
   assert.deepEqual(chatImageFile("file:///home/me/shot.png", null, false), { root: "/home/me/", path: "shot.png", name: "shot.png" });
   assert.deepEqual(chatImageFile("file:///shot.png", null, false), { root: "/", path: "shot.png", name: "shot.png" });

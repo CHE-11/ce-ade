@@ -3,9 +3,8 @@ use std::{
     sync::{LazyLock, Mutex},
 };
 
-// A detached ACPX queue owner may retain its first MCP catalog across prompts.
-// Once a session has advertised Code Mode, send subsequent prompts directly
-// with the current config and the same session name and record guard.
+// A session keeps the Code Mode catalog it first advertised.
+// Later prompts reuse that registration with the same session name.
 #[derive(Default)]
 struct Sessions {
     registered: HashSet<(String, String)>,

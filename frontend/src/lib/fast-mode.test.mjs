@@ -236,6 +236,8 @@ test("discarding a Fast draft leaves the saved default intact and saving preserv
   assert.equal("runtime" in migrated, false);
   assert.equal(migrated.defaultAgent, "codex");
   assert.equal(migrated.suggestWorktreeNames, false);
+  assert.equal(migrated.autoContinue, false);
+  assert.equal(api.agentSettingsFromDraft(api.agentDraftFrom({ ...old, autoContinue: true }), ["codex"], []).settings.autoContinue, true);
   const naming = api.agentDraftFrom({ ...old, suggestWorktreeNames: true, worktreeNameModel: "test/model" });
   const settings = api.agentSettingsFromDraft(naming, ["codex"], []).settings;
   assert.equal(settings.suggestWorktreeNames, true);

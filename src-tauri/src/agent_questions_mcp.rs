@@ -1,6 +1,6 @@
 //! Stdio MCP server for clarifying questions (`ce-ade-questions`).
 //!
-//! acpx launches this executable with `--ce-ade-question-mcp`. The server talks
+//! The agent service launches this executable with `--ce-ade-question-mcp`. The server talks
 //! to the running app over the loopback bridge so agents can ask the user
 //! clarifying questions and wait for their answers mid-turn.
 

@@ -47,7 +47,6 @@ export interface DaemonActiveTurn {
 
 export interface AgentServiceDiagnostics {
   status: AgentServiceStatus;
-  selectedRuntime: "daemon" | "paseo";
   home: string;
   chatsDir: string;
   currentExe: string | null;
@@ -105,12 +104,59 @@ export interface DaemonTestPromptInput {
   includeMcp?: boolean;
 }
 
+/** One provider × work mode × security level in the Logs compatibility matrix. */
+export interface CompatMatrixCase {
+  provider: string;
+  workMode: string;
+  permissionMode: string;
+  prompt: string;
+}
+
+export interface CompatMatrixInput {
+  cwd?: string | null;
+  timeoutSecs?: number;
+  cases: CompatMatrixCase[];
+}
+
+export interface CompatMatrixCaseResult {
+  ok: boolean;
+  skipped: boolean;
+  provider: string;
+  workMode: string;
+  permissionMode: string;
+  effectivePermission: string;
+  durationMs: number;
+  status: string | null;
+  reply: string | null;
+  summary: string;
+  error: string | null;
+}
+
+export interface CompatMatrixProgress {
+  running: boolean;
+  cancelled: boolean;
+  done: number;
+  total: number;
+  passed: number;
+  failed: number;
+  skipped: number;
+  current: Pick<CompatMatrixCase, "provider" | "workMode" | "permissionMode"> | null;
+  latest: CompatMatrixCaseResult | null;
+}
+
+export interface CompatMatrixResult {
+  ok: boolean;
+  cancelled: boolean;
+  durationMs: number;
+  passed: number;
+  failed: number;
+  skipped: number;
+  summary: string;
+  cases: CompatMatrixCaseResult[];
+}
+
 export interface AgentRuntimeStatus {
   ready: boolean;
-  acpxPath: string | null;
-  acpxVersion: string | null;
-  /** acpx is not installed and runs through `npx acpx@latest`. */
-  viaNpx: boolean;
   nodePath: string | null;
   nodeVersion: string | null;
   builtinAgents: string[];
@@ -131,16 +177,7 @@ export interface AgentSession {
   empty?: boolean;
 }
 
-/** The private Paseo install that ce-ade manages. */
-export interface PaseoStatus {
-  version: string;
-  installed: boolean;
-  running: boolean;
-  /** Agents that can run on it. */
-  agents: string[];
-}
-
-/** Local queue-owner health. `running` includes acpx's JSON `alive`. */
+/** Agent process health for a chat. */
 export type AgentProcessState = "running" | "idle" | "dead" | "no-session";
 
 export interface AgentProcessStatus {
@@ -161,7 +198,7 @@ export interface AgentAttachment {
 }
 
 /** How the user answered an agent permission request. */
-export type AgentPermissionDecision = "once" | "deny" | "alwaysProject" | "alwaysAny" | "never";
+export type AgentPermissionDecision = "once" | "deny" | "alwaysProject" | "alwaysAny" | "never" | "allowTurn" | "allowChat";
 
 export interface ChatProject {
   id: string;
@@ -195,6 +232,10 @@ export interface PromptRequest {
   timeoutSecs: number;
   attachments: AgentAttachment[];
   workMode?: string | null;
+  /** Computer use for this chat. Applies on the next turn. */
+  computerUse?: boolean;
+  /** Skip later approval asks for this chat. Hard denials still apply. */
+  allowAll?: boolean;
 }
 
 export type TurnStatus = "done" | "error" | "usage" | "timeout" | "noSession" | "permissionDenied" | "cancelled";
@@ -210,7 +251,7 @@ export interface TurnResult {
   argv: string[];
 }
 
-/** One NDJSON line from `acpx --format json`: an ACP JSON-RPC message. */
+/** One streamed agent event for a turn. */
 export interface AgentEvent {
   turnId: string;
   /** ce-ade's own chat ID. It stays the same when the provider session changes. */
@@ -220,9 +261,9 @@ export interface AgentEvent {
 }
 
 /** What runs a chat. `daemon` is ce-ade's own agent service. */
-export type ChatRuntime = "acpx" | "paseo" | "daemon";
+export type ChatRuntime = "daemon";
 
-/** One agent-log line. `sent` is what ce-ade gave the runtime: a command line, a Paseo turn, or a stdin body. */
+/** One agent-log line. `sent` is what ce-ade gave the runtime: a command line or a stdin body. */
 export interface AgentLog {
   turnId: string;
   runtime: ChatRuntime;

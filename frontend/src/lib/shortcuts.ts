@@ -48,6 +48,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   { id: "save-all", label: "Save all", group: "File", binding: "Mod+K S" },
   { id: "revert", label: "Revert file", group: "File", binding: "" },
   { id: "close-tab", label: "Close tab", group: "File", binding: "Mod+W" },
+  { id: "close-archive-tab", label: "Close and archive tab", group: "File", binding: "Mod+Shift+W" },
   { id: "close-saved", label: "Close saved tabs", group: "File", binding: "Mod+K U" },
   { id: "close-all", label: "Close all tabs", group: "File", binding: "Mod+K W" },
 
@@ -93,6 +94,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
 
   { id: "select-project", label: "Select a project by name", group: "Project", binding: "" },
   { id: "open-standalone", label: "Open File…", group: "File", binding: "Mod+O" },
+  { id: "new-project", label: "New project", group: "Project", binding: "" },
   { id: "add-project", label: "Add project folder", group: "Project", binding: "" },
   { id: "clone-project", label: "Clone repository", group: "Project", binding: "" },
   { id: "clone-gist", label: "Clone gist", group: "Project", binding: "" },

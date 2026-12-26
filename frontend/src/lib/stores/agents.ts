@@ -44,6 +44,13 @@ async function saveTranscript(destination: Promise<string | undefined>, project:
 
 type PendingTranscript = { project: string; agent: string; record: string; model?: string; folder: string };
 const publishing = new Set<string>();
+function hasPendingTranscripts(project: string) {
+  for (const [, value] of stateEntries("pending-transcript:")) {
+    const pending = value as PendingTranscript | null;
+    if (pending?.project === project && pending.record && pending.agent) return true;
+  }
+  return false;
+}
 async function publishTranscript(key: string, pending: PendingTranscript) {
   if (publishing.has(key)) return;
   const { project, agent, record, model, folder } = pending;
@@ -54,10 +61,21 @@ async function publishTranscript(key: string, pending: PendingTranscript) {
     const parent = readState<string | undefined>(sharedParent(project, agent, record), undefined);
     await agentTranscripts(project, [agent], record, model, folder, undefined, undefined, parent);
     if (readState<PendingTranscript | null>(key, null) === pending) writeState(key, null);
+    const current = useAgents.getState();
+    if (current.project === project && current.notice?.startsWith("Transcript sync pending.") && !hasPendingTranscripts(project)) {
+      useAgents.setState({ notice: null });
+    }
   } catch (error) {
     // A new record can precede its first saved message. Leave it queued for retry.
     if (error === "Session messages are not available yet.") return;
-    if (useAgents.getState().project === project) useAgents.setState({ notice: "Transcript sync pending. " + String(error) });
+    const message = String(error);
+    // A transcript conflict is not transient; stop retrying on every focus event.
+    if (message.startsWith("Transcript conflict.")) {
+      if (readState<PendingTranscript | null>(key, null) === pending) writeState(key, null);
+      if (useAgents.getState().project === project) useAgents.setState({ notice: message });
+      return;
+    }
+    if (useAgents.getState().project === project) useAgents.setState({ notice: "Transcript sync pending. " + message });
   } finally {
     publishing.delete(key);
     const newer = readState<PendingTranscript | null>(key, null);
@@ -122,17 +140,19 @@ import {
   newAgentSession,
   renameAgentSession,
   respondAgentPermission,
+  setAgentAllowAllChat,
   respondAgentQuestion,
   saveAgentPlan,
   truncateAgentSession,
   joinAgentTurn,
   runningAgentTurns,
   sendAgentPrompt,
+  setAgentSessionComputerUse,
   setAgentSessionSummary,
   setAgentMode,
   setAgentModel,
 } from "../agent-client";
-import { agentEnabled, antigravityBaseModel, antigravityEffort, composerModels, providerModels, defaultThinking, isThinkingLevel } from "../agent-models";
+import { agentEnabled, antigravityBaseModel, antigravityEffort, composerModels, providerModels, defaultThinking, isThinkingLevel, offeredThinking, clampThinking } from "../agent-models";
 import { pluginContext, pluginMemory } from "../git-client";
 import { compressAttachments, usePlugins } from "./plugins";
 import { pluginEnabled } from "../plugins/configuration";
@@ -148,6 +168,7 @@ import { extractEditedFilesForTurn, runPostTurnValidation } from "../agent/valid
 import { planBuildAction, workModeOf, type WorkModeId } from "../agent-work-modes";
 import { invokedSkillsPrompt, skillsCatalog, skillsCatalogPrompt, skillsForPrompt } from "./skills";
 import { formatChatTranscript } from "../agent-mentions";
+import { isUsageExhausted } from "../agent-continue";
 import { copyForTextBatch, finalReplyIndex, savedFinalReply } from "../agent-transcript-rows";
 import { chatProjects, saveChatProjects, scopeKey } from "../chat-projects";
 import { newId, projectKey, relativeTo, sameProject } from "../paths";
@@ -158,7 +179,8 @@ import { createTitleRequests, requestSummary } from "../agent-summary";
 import { generateChatTitle } from "../git-client";
 import { editedPaths, mergeToolEdits, reviewPath, toolLocations } from "../agent-edits";
 import { useChatStats } from "./chat-stats";
-import { messageOf } from "../tree";
+import { messageOf, normalizePath } from "../tree";
+import { corroborate, turnProjectPath, useTurns } from "../turn-changes";
 import { toastError } from "./toasts";
 import { preferences, snapshot, dispatchSwarm, observeSwarm, reconnectSwarm, settleSwarm } from "./swarm";
 import { activeSwarm, waitForSwarm } from "../git-client";
@@ -193,6 +215,8 @@ export type AgentPermissionRequest = {
   source?: "acp" | "task";
   toolCall: { toolCallId?: string; title?: string; kind?: string; rawInput?: unknown } | null;
   prompt: string;
+  /** Why this call is waiting, such as Always Ask, Custom Rule, or Custom Policy. */
+  reason?: string;
 };
 
 export type TranscriptItem =
@@ -220,7 +244,7 @@ function queueOptions(chat: Pick<SessionState, "agent" | "model" | "thinking" | 
   const remapped = Boolean(model && requested && model !== requested && antigravityBaseModel(requested) === model);
   return {
     model,
-    thinking: cheap ? cheap.thinking : ((model === requested || remapped) ? chat.thinking : null) ?? (remapped ? antigravityEffort(requested) : null) ?? defaultThinking(settings, chat.agent, model),
+    thinking: clampThinking(cheap ? cheap.thinking : ((model === requested || remapped) ? chat.thinking : null) ?? (remapped ? antigravityEffort(requested) : null) ?? defaultThinking(settings, chat.agent, model), offeredThinking(advertised, chat.agent, model)),
     fast: agentFast(settings, chat.agent, model, model === requested || remapped ? chat.fast : null),
     workMode: chat.workMode,
   };
@@ -256,12 +280,22 @@ export type SessionState = {
   /** Thinking level picked in the composer for this chat. `null` uses the model's saved default. */
   thinking: ThinkingMode | null;
   fast: boolean | null;
+  /** Computer use for this chat. Off until the composer toggle turns it on. */
+  computerUse: boolean;
+  /** Skip approval asks for the rest of this chat. Hard denials still apply. */
+  allowAllApprovals: boolean;
   model: string;
   /** Files changed by this chat and awaiting review. */
   changed: Record<string, number>;
   /** Composer mode selected for this chat. Captured onto each queued turn. */
   workMode: WorkModeId;
   plan?: { turnId: string; markdown: string };
+  /** Prior chat text carried in when the provider changes. */
+  continuedContext?: string;
+  /** True until the first send on this chat includes `continuedContext`. */
+  continuationPending?: boolean;
+  /** Providers that already ran out of usage in this continuation chain. */
+  continueTried?: string[];
 };
 
 type ActiveSession = { agent: string; name: string };
@@ -272,7 +306,7 @@ type AgentStore = {
   project: string | null;
   runtime: AgentRuntimeStatus | null;
   runtimeLoading: boolean;
-  /** acpx records for the active agent in this project. */
+  /** Saved chats for the active agent in this project. */
   sessions: AgentSession[];
   sessionsLoading: boolean;
   active: ActiveSession;
@@ -309,13 +343,17 @@ type AgentStore = {
     attachments?: ComposerAttachments) => boolean;
   prepareSession: (agent: string, name: string) => Promise<void>;
   loadOlder: (agent: string, name: string) => Promise<void>;
-  /** Allocates a chat immediately. The acpx session is created in the background. */
+  /** Allocates a chat immediately. The agent session is created in the background. */
   createSession: (agent: string, name?: string, detached?: boolean, simple?: boolean) => string | null;
+  /** Seeds a destination chat with the previous conversation after a provider switch. */
+  carryConversation: (target: { agent: string; session: string }, carry: { continuedContext: string; continueTried: string[]; workMode: WorkModeId; model: string; thinking: ThinkingMode | null }) => void;
   pasteAttachments: (key: string, draft: ComposerTransfer) => void;
   closeSession: (agent: string, name: string) => Promise<void>;
   deleteSession: (target: import("../../../../types/git").DeleteAgentSession) => Promise<void>;
   /** Soft-closes every named chat. Chats that fail to close stay in `error`. */
   closeChats: (project: string, agent: string, names: string[], records?: ReadonlyMap<string, string>) => Promise<{ closed: string[]; error: string | null }>;
+  /** Permanently deletes unused draft chats. Drafts are removed, not archived. */
+  deleteDraftChats: (project: string, agent: string, names: string[], records?: ReadonlyMap<string, string>) => Promise<{ deleted: string[]; error: string | null }>;
   /** Deletes chats that never got a message and returns the deleted names. `unused` is asked again before each one. */
   discardChats: (project: string, agent: string, rows: AgentSession[], unused: (row: AgentSession) => boolean) => Promise<string[]>;
   /** Sets the chat title shown in the projects tree. An empty title clears it. */
@@ -354,8 +392,11 @@ type AgentStore = {
   setModel: (model: string, target?: { agent: string; session: string }) => Promise<void>;
   setMode: (mode: string) => Promise<void>;
   setFast: (fast: boolean, target?: { agent: string; session: string }) => void;
+  setComputerUse: (enabled: boolean, target?: { agent: string; session: string }) => void;
+  setAllowAllApprovals: (enabled: boolean, target?: { agent: string; session: string }) => void;
   setThinking: (level: ThinkingMode | null, target?: { agent: string; session: string }) => void;
   clearChanged: (target?: { agent: string; session: string }, path?: string) => void;
+  noteCapturedChanges: (project: string, agent: string, session: string, turnId: string) => boolean;
   applyEvents: (events: AgentEvent[]) => void;
   applyPermissionRequest: (request: AgentPermissionRequest) => void;
   clearPermissionRequest: (requestId: string) => void;
@@ -471,7 +512,20 @@ function savePlan(project: string, agent: string, name: string, active?: ChatPla
 }
 
 function emptySession(project: string | null, agent: string, name: string, workMode: WorkModeId, model: string, thinking: ThinkingMode | null, fast: boolean | null, changed: Record<string, number>): SessionState {
-  return { key: sessionKey(agent, name), agent, name, plan: project ? savedPlans(project, agent, name).active : undefined, recordId: null, items: [], running: null, queue: [], historyLoaded: false, error: null, mode: null, thinking, fast, model, changed, workMode };
+  const options = project ? savedChatOptions(project, agent, name) : null;
+  return { key: sessionKey(agent, name), agent, name, plan: project ? savedPlans(project, agent, name).active : undefined, recordId: null, items: [], running: null, queue: [], historyLoaded: false, error: null, mode: null, thinking, fast, computerUse: options?.computerUse === true, allowAllApprovals: options?.allowAllApprovals === true, model, changed, workMode };
+}
+
+const allowAllTurns = new Set<string>();
+
+function chatAllowsAll(project: string | null, agent: string, session: string) {
+  if (!project) return false;
+  return useAgents.getState().projectSessions(project)?.[sessionKey(agent, session)]?.allowAllApprovals === true
+    || savedChatOptions(project, agent, session).allowAllApprovals === true;
+}
+
+function syncAllowAllChat(project: string, agent: string, session: string, enabled: boolean) {
+  void setAgentAllowAllChat(project, agent, session, enabled).catch(() => undefined);
 }
 
 function textOf(content: AcpContent | undefined) {
@@ -644,7 +698,7 @@ export function historyItems(raw: unknown): TranscriptItem[] {
   return settleTools(items, "history");
 }
 
-/** Builds the prompt text sent to acpx: skills, then a mode instruction, then attachments, then the user's message. */
+/** Builds the prompt text sent to the agent: skills, then a mode instruction, then attachments, then the user's message. */
 export function composePrompt(text: string, context: AgentContext[], directive = "", skills = "") {
   const body =
     context.length === 0
@@ -676,13 +730,21 @@ function savedChatOptions(project: string, agent: string, name: string) {
   return {
     model: typeof saved.model === "string" ? saved.model : useSettings.getState().agents.models[agent] ?? "",
     fast: typeof saved.fast === "boolean" ? saved.fast : null,
+    computerUse: saved.computerUse === true,
+    allowAllApprovals: saved.allowAllApprovals === true,
     thinking: typeof saved.thinking === "string" && isThinkingLevel(saved.thinking) ? saved.thinking : null,
     changed,
+    continuedContext: typeof saved.continuedContext === "string" ? saved.continuedContext : undefined,
+    continuationPending: saved.continuationPending === true,
+    continueTried: Array.isArray(saved.continueTried) ? saved.continueTried.filter((name): name is string => typeof name === "string" && Boolean(name.trim())) : undefined,
   };
 }
 
 function saveChatOptions(project: string, state: SessionState) {
-  writeState(chatOptionsKey(project, state.agent, state.name), { model: state.model, thinking: state.thinking, fast: state.fast, changed: state.changed });
+  writeState(chatOptionsKey(project, state.agent, state.name), {
+    model: state.model, thinking: state.thinking, fast: state.fast, computerUse: state.computerUse === true, allowAllApprovals: state.allowAllApprovals === true, changed: state.changed,
+    continuedContext: state.continuedContext, continuationPending: state.continuationPending === true, continueTried: state.continueTried,
+  });
 }
 
 function combinedChanged(states: Record<string, SessionState>) {
@@ -729,6 +791,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
   };
   // A native cancellation can race the request event on a different thread.
   const clearedQuestions = new Set<string>();
+  const mergedCaptures = new Set<string>();
   const pendingQueueCancels = new Set<string>();
   // No agent owns the session during preparation or final transcript recovery.
   const localStops = new Map<string, () => void>();
@@ -779,8 +842,14 @@ const agentStore = () => create<AgentStore>((set, get) => {
     const key = sessionKey(agent, name);
     const project = get().project;
     if (!get().states[key]) {
-      const options = project ? savedChatOptions(project, agent, name) : { model: "", thinking: null, fast: null, changed: {} };
-      const states = { ...get().states, [key]: emptySession(project, agent, name, project ? savedWorkMode(project, agent, name) : "agent", options.model, options.thinking, options.fast, options.changed) };
+      const options = project ? savedChatOptions(project, agent, name) : { model: "", thinking: null, fast: null, changed: {}, continuedContext: undefined, continuationPending: false, continueTried: undefined };
+      const session = emptySession(project, agent, name, project ? savedWorkMode(project, agent, name) : "agent", options.model, options.thinking, options.fast, options.changed);
+      if (options.continuedContext) {
+        session.continuedContext = options.continuedContext;
+        session.continuationPending = options.continuationPending === true;
+        session.continueTried = options.continueTried;
+      }
+      const states = { ...get().states, [key]: session };
       if (project) saveChatOptions(project, states[key]);
       set({ states, changed: combinedChanged(states) });
     }
@@ -987,7 +1056,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
     set({ activity: { ...get().activity, [key]: { activity, seen } } });
   };
 
-  /** In-flight acpx creates, so the first prompt can wait for a record id without holding the tab closed. */
+  /** In-flight chat creates, so the first prompt can wait for a record id without holding the tab closed. */
   const pendingSession = new Map<string, Promise<void>>();
   let draftNonce = 0;
   /** Latest request summary already written, keyed by project, agent, and chat. */
@@ -1382,6 +1451,8 @@ const agentStore = () => create<AgentStore>((set, get) => {
         model: turnModel,
         thinking: turnThinking,
         fast: turnFast,
+        computerUse: owner.computerUse === true,
+        allowAll: owner.allowAllApprovals === true,
         timeoutSecs: settings.timeoutSecs,
         attachments: keptMedia,
         workMode: modeForTurn.id,
@@ -1452,7 +1523,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       try {
         saved = historyItems(await agentSessionHistory(project, agent, session, 80, result.recordId ?? current.recordId));
       } catch {
-        // The session file can be temporarily unavailable while acpx writes it.
+        // The session file can be temporarily unavailable while the agent service writes it.
       }
     }
   };
@@ -1468,7 +1539,13 @@ const agentStore = () => create<AgentStore>((set, get) => {
 
     const turnSession = sessionsFor(project)?.[key];
     if (turnSession?.running?.turnId !== result.turnId) return;
-    void import("../turn-changes").then(({ corroborate }) => corroborate(result.turnId,project,turnSession.items));
+    corroborate(result.turnId, project, turnSession.items);
+    if (!get().noteCapturedChanges(project, agent, session, result.turnId)) {
+      const stop = useTurns.subscribe(() => {
+        if (get().noteCapturedChanges(project, agent, session, result.turnId)) stop();
+      });
+      window.setTimeout(stop, 5000);
+    }
     if (turn.workMode !== "simple" && result.status === "done" && !turn.handoff && !turnSession.running.cancelling) {
       const answer = turnSession.items.flatMap(item => item.kind === "message" && item.turnId === result.turnId ? [item.text] : []).join("\n");
       if (answer) void pluginMemory(project, agent, "capture", turn.text + "\n" + answer);
@@ -1612,7 +1689,14 @@ const agentStore = () => create<AgentStore>((set, get) => {
       patchSession(key, () => ({ error: result.message ?? `The agent stopped (${result.status}).` }));
     }
     void get().refreshSessions();
-    runNext(key);
+    const usageText = [result.message, result.stderr, result.stopReason].filter(Boolean).join("\n");
+    const usageFailed = result.status !== "done" && result.status !== "cancelled" && turn.workMode === "agent" &&
+      useSettings.getState().agents.autoContinue === true && isUsageExhausted(usageText);
+    if (usageFailed) {
+      void import("../continue-agent-chat").then(({ autoContinueFailedTurn }) => {
+        if (!autoContinueFailedTurn(project, agent, session, usageText)) runNext(key);
+      }).catch(() => runNext(key));
+    } else runNext(key);
     if (turn.handoff && result.status === "done") {
       const summary = turnSession.items
         .flatMap(item => item.kind === "message" && item.turnId === result.turnId ? [item.text] : [])
@@ -1918,6 +2002,9 @@ const agentStore = () => create<AgentStore>((set, get) => {
         if (chat.recordId && !states[activeKey].recordId) states[activeKey] = { ...states[activeKey], recordId: chat.recordId };
         writeState(`agent:${project}`, active);
       }
+      for (const session of Object.values(states)) {
+        if (session.allowAllApprovals) syncAllowAllChat(project, session.agent, session.name, true);
+      }
       set({
         project,
         active,
@@ -1941,7 +2028,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         set({ runtime: await agentRuntimeStatus() });
       } catch (caught) {
         set({
-          runtime: { ready: false, acpxPath: null, acpxVersion: null, viaNpx: false, nodePath: null, nodeVersion: null, builtinAgents: [], message: messageOf(caught) },
+          runtime: { ready: false, nodePath: null, nodeVersion: null, builtinAgents: [], message: messageOf(caught) },
         });
       } finally {
         set({ runtimeLoading: false });
@@ -1995,8 +2082,13 @@ const agentStore = () => create<AgentStore>((set, get) => {
       if (hasSession || recordId) {
         set({ active: { agent, name }, activity, sessions });
       } else {
-        const options = project ? savedChatOptions(project, agent, name) : { model: "", thinking: null, fast: null, changed: {} };
+        const options = project ? savedChatOptions(project, agent, name) : { model: "", thinking: null, fast: null, changed: {}, continuedContext: undefined, continuationPending: false, continueTried: undefined };
         const session = emptySession(project, agent, name, project ? savedWorkMode(project, agent, name) : "agent", options.model, options.thinking, options.fast, options.changed);
+        if (options.continuedContext) {
+          session.continuedContext = options.continuedContext;
+          session.continuationPending = options.continuationPending === true;
+          session.continueTried = options.continueTried;
+        }
         if (project) saveChatOptions(project, session);
         const states = { ...current.states, [sKey]: session };
         set({ active: { agent, name }, activity, sessions, states, changed: combinedChanged(states) });
@@ -2091,6 +2183,25 @@ const agentStore = () => create<AgentStore>((set, get) => {
       void provisionSession(project, agent, sessionName, requested.length > 0);
       return sessionName;
     },
+    carryConversation: (target, carry) => {
+      const project = get().project;
+      const key = ensureState(target.agent, target.session);
+      patchSession(key, () => ({
+        continuedContext: carry.continuedContext,
+        continuationPending: true,
+        continueTried: carry.continueTried,
+        workMode: carry.workMode,
+        model: carry.model,
+        thinking: carry.thinking,
+        fast: null,
+        historyLoaded: true,
+        error: null,
+      }));
+      if (project) {
+        saveChatOptions(project, get().states[key]);
+        writeState(workModeKey(project, target.agent, target.session), carry.workMode);
+      }
+    },
     pasteAttachments: (key, draft) => {
       if (!get().states[key] || (!draft.context.length && !draft.media.length)) return;
       // Copied references follow the same send-time ignore checks as restored drafts.
@@ -2140,6 +2251,29 @@ const agentStore = () => create<AgentStore>((set, get) => {
       }
       noteClosed(project, agent, closed);
       return { closed, error };
+    },
+    deleteDraftChats: async (project, agent, names, records) => {
+      const deleted: string[] = [];
+      let error: string | null = null;
+      for (const name of names) {
+        try {
+          await pendingSession.get(activityKey(project, agent, name));
+          const state = sessionsFor(project)?.[sessionKey(agent, name)];
+          let record = state?.recordId || records?.get(name) || (get().project === project && get().active.agent === agent ? get().sessions.find(item => item.name === name)?.recordId : null);
+          if (!record) {
+            const listed = await agentSessions(project, agent, true).catch(() => []);
+            record = listed.find(item => item.name === name)?.recordId || null;
+          }
+          if (record) await get().deleteSession({ project, agent, name, recordId: record });
+          else noteClosed(project, agent, [name]);
+          saveChatProjects(scopeKey(project, agent, name), []);
+          writeState(composerDraftKey(project, agent, name), "");
+          deleted.push(name);
+        } catch (caught) {
+          error ??= messageOf(caught);
+        }
+      }
+      return { deleted, error };
     },
     discardChats: async (project, agent, rows, unused) => {
       const gone: string[] = [];
@@ -2270,8 +2404,8 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const workMode = options.cheap ? "cheap" : modeCommand ?? options.workMode ?? chat.workMode;
       const turnId = newId("turn");
       if (profiling) beginTurnTrace(turnId);
-      const queued: Queued = { turnId, worktree, fromComposer: options.fromComposer, ...queueOptions(chat, options.cheap), modeCommand, validationFiles: options.validationFiles, swarm: { ...preferences(JSON.stringify([project, agent, name])), resumeFrom: options.resumeSwarm, repairs: options.repairs }, text: trimmed, context, media, policyOverride: options.policyOverride ?? null, workMode, buildPlan: options.buildPlan, validationAttempt: options.validationAttempt, isAutoFix: options.isAutoFix, handoff: options.handoff };
-      patchSession(key, state => ({ queue: worktree?.failed ? [queued, ...state.queue] : [...state.queue, queued] }));
+      const queued: Queued = { turnId, worktree, fromComposer: options.fromComposer, ...queueOptions(chat, options.cheap), modeCommand, validationFiles: options.validationFiles, swarm: { ...preferences(JSON.stringify([project, agent, name])), resumeFrom: options.resumeSwarm, repairs: options.repairs }, text: trimmed, context, media, policyOverride: options.policyOverride ?? null, workMode, buildPlan: options.buildPlan, validationAttempt: options.validationAttempt, isAutoFix: options.isAutoFix, handoff: options.handoff, previousConversation: chat.continuationPending ? chat.continuedContext : undefined };
+      patchSession(key, state => ({ queue: worktree?.failed ? [queued, ...state.queue] : [...state.queue, queued], continuationPending: false }));
       const patch: Partial<ComposerAttachments> = {};
       if (!options.context) patch.context = [];
       if (!options.media) {
@@ -2517,6 +2651,31 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const project = get().project;
       if (project) saveChatOptions(project, get().states[key]);
     },
+    setComputerUse: (enabled, target) => {
+      const agent = target?.agent ?? get().active.agent;
+      const name = target?.session ?? get().active.name;
+      const key = ensureState(agent, name);
+      patchSession(key, () => ({ computerUse: enabled }));
+      const project = get().project;
+      if (project) {
+        saveChatOptions(project, get().states[key]);
+        void setAgentSessionComputerUse(project, agent, name, enabled).catch((error) => {
+          get().showNotice(`Could not change computer use. ${String(error)}`);
+        });
+      }
+    },
+    setAllowAllApprovals: (enabled, target) => {
+      const agent = target?.agent ?? get().active.agent;
+      const name = target?.session ?? get().active.name;
+      const key = ensureState(agent, name);
+      patchSession(key, () => ({ allowAllApprovals: enabled }));
+      if (!enabled && get().states[key]?.running?.turnId) allowAllTurns.delete(get().states[key].running!.turnId);
+      const project = get().project;
+      if (project) {
+        saveChatOptions(project, get().states[key]);
+        syncAllowAllChat(project, agent, name, enabled);
+      }
+    },
     setThinking: (level, target) => {
       const key = ensureState(target?.agent ?? get().active.agent, target?.session ?? get().active.name);
       patchSession(key, () => ({ thinking: level }));
@@ -2534,6 +2693,39 @@ const agentStore = () => create<AgentStore>((set, get) => {
       } catch (caught) {
         patchSession(key, () => ({ error: messageOf(caught) }));
       }
+    },
+    noteCapturedChanges: (project, agent, session, turnId) => {
+      const id = JSON.stringify([projectKey(project), agent, session, turnId]);
+      if (mergedCaptures.has(id)) return true;
+      const turn = useTurns.getState().turns.find(item =>
+        sameProject(item.project, project) && item.agent === agent && item.session === session && item.revision === turnId);
+      if (!turn) return false;
+      const key = sessionKey(agent, session);
+      const current = sessionsFor(project)?.[key];
+      if (!current) return false;
+      mergedCaptures.add(id);
+      if (mergedCaptures.size > 128) {
+        const oldest = mergedCaptures.values().next().value;
+        if (oldest) mergedCaptures.delete(oldest);
+      }
+      const changed = { ...current.changed };
+      const known = new Set(Object.keys(changed).map(path => normalizePath(path)));
+      let added = false;
+      const now = Date.now();
+      for (const file of turn.files) {
+        const path = turnProjectPath(project, file);
+        if (!path || known.has(normalizePath(path))) continue;
+        changed[path] = now;
+        known.add(normalizePath(path));
+        added = true;
+      }
+      if (!added) return true;
+      patchOwnedSession(project, key, () => ({ changed }));
+      const saved = sessionsFor(project)?.[key];
+      if (saved) saveChatOptions(project, saved);
+      const open = get().project;
+      if (open && sameProject(open, project)) set({ changed: combinedChanged(get().states) });
+      return true;
     },
     clearChanged: (target, path) => {
       const key = sessionKey(target?.agent ?? get().active.agent, target?.session ?? get().active.name);
@@ -2555,6 +2747,10 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const agent = request.agent ?? owner?.agent ?? get().active.agent;
       const session = request.session ?? owner?.session ?? get().active.name;
       const project = request.project ?? owner?.project ?? null;
+      if ((request.turnId && allowAllTurns.has(request.turnId)) || chatAllowsAll(project, agent, session)) {
+        void get().respondPermission(request.turnId, request.requestId, true, "once").catch((caught: unknown) => get().showNotice(messageOf(caught)));
+        return;
+      }
       const enriched: AgentPermissionRequest = request.source === "task"
         ? { ...request, project, agent: request.agent ?? owner?.agent ?? null, session: request.session ?? owner?.session ?? null }
         : request;
@@ -2597,6 +2793,13 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const request = get().pendingPermissions[requestId];
       const choice = decision ?? (allow ? "once" : "deny");
       await respondAgentPermission(turnId, requestId, allow, choice);
+      if (choice === "allowTurn" && (turnId || request?.turnId)) allowAllTurns.add(turnId ?? request!.turnId!);
+      if (choice === "allowChat" && request) {
+        const agent = request.agent ?? get().active.agent;
+        const session = request.session ?? get().active.name;
+        get().setAllowAllApprovals(true, { agent, session });
+        if (request.turnId) allowAllTurns.add(request.turnId);
+      }
       if (request && (choice === "deny" || choice === "never")) {
         const commands = useCommands.getState();
         const matches = Object.values(commands.running).filter(row => matchesCommandApproval(row.tool, request));
@@ -2842,7 +3045,7 @@ export const TURN_LABELS: Record<TurnStatus, string> = {
   cancelled: "Cancelled",
 };
 
-/** Listens to acpx events once and applies them in animation-frame batches. */
+/** Listens to agent events once and applies them in animation-frame batches. */
 export function startAgentEventPump() {
   const retry = setInterval(() => {
     retryTranscripts();

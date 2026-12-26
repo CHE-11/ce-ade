@@ -3,7 +3,7 @@ import Markdown from "react-markdown";
 import { ArrowUp, ArrowDown, Copy } from "lucide-react";
 import { AttentionActions } from "./AttentionActions";
 import { focusComposerOnTap } from "../hooks/useMobileViewport";
-import type { Chat, Request } from "../lib/catalog";
+import type { ApprovalAsk, Chat, Request } from "../lib/catalog";
 
 function CopyText({ text, label }: { text: () => string; label: string }) {
   const [status, set] = useState("");
@@ -40,12 +40,18 @@ export function Timeline({
   send,
   submit,
   load,
+  approvalAsk,
+  review,
+  asking,
 }: {
   chat: Chat;
   decide: boolean;
   send: boolean;
   submit: (r: Request) => void;
   load: (limit: number) => void;
+  approvalAsk?: ApprovalAsk;
+  review?: string;
+  asking?: boolean;
 }) {
   const area = useRef<HTMLDivElement>(null);
   const anchor = useRef<{ height: number; first: string; count: number } | null>(null);
@@ -124,6 +130,9 @@ export function Timeline({
           allowed={decide}
           canSend={send}
           submit={submit}
+          approvalAsk={approvalAsk}
+          review={action.kind === "approval" ? review : undefined}
+          asking={action.kind === "approval" ? asking : undefined}
         />
       ))}
       {!follow && (

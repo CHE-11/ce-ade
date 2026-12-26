@@ -7,8 +7,8 @@ import { cwd, windowsHarness } from "./native-test-harness.mjs";
 import { taskBundle } from "../frontend/tests/task-cleanup.mjs";
 
 if (process.platform !== "win32") throw Error("The desktop task test requires Windows.");
-// --live consumes Codex usage for a fresh chat. Keep the app and acpx
-// profile disposable while allowing the provider to use its normal login.
+// --live consumes Codex usage for a fresh chat. Keep the app profile
+// disposable while allowing the provider to use its normal login.
 const live = process.argv.includes("--live");
 const provider = live ? {
   CE_ADE_TASK_LIVE: "1",

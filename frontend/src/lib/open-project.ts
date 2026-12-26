@@ -8,6 +8,7 @@ import { listDirectory } from "./git-client";
 import { joinPath, sameProject } from "./paths";
 import { foldersPresent } from "./workbench-client";
 import { sessionKey, useAgents, type OpenChat } from "./stores/agents";
+import { chatTabInsertIndex, type ChatRef } from "./chat-tab-order";
 import { dirtyPaths, tabIdentity, useEditor, type Tab } from "./stores/editor";
 import { closeAgentFile } from "./standalone";
 import { ALL_PROJECTS_ID, identityReady, useProjects } from "./stores/projects";
@@ -174,18 +175,29 @@ export async function closeSavedProject() {
   return true;
 }
 
-function focusSavedProjectChat(agent: string, session: string, recordId?: string) {
+function focusSavedProjectChat(agent: string, session: string, recordId?: string, treeChats?: readonly ChatRef[]) {
   useAgents.getState().select(agent, session, recordId);
-  useEditor.getState().openAgent(agent, session);
+  const editor = useEditor.getState();
+  const group = editor.groups.find((item) => item.id === editor.activeGroup) ?? editor.groups[0];
+  const groupTabs = group ? group.tabs.map((id) => editor.tabs[id]).filter((tab): tab is Tab => Boolean(tab)) : [];
+  const index = treeChats ? chatTabInsertIndex(treeChats, { agent, session }, groupTabs) : undefined;
+  editor.openAgent(agent, session, index !== undefined ? { index } : undefined);
 }
 
 /** Opens `project` and that agent chat. With `recordId`, its history loads without searching every saved chat. */
-export async function openSavedProjectChat(project: Project, agent: string, session: string, signal?: AbortSignal, recordId?: string) {
+export async function openSavedProjectChat(
+  project: Project,
+  agent: string,
+  session: string,
+  signal?: AbortSignal,
+  recordId?: string,
+  treeChats?: readonly ChatRef[],
+) {
   if (signal?.aborted) return;
   const chat = { agent, name: session, recordId };
   const fast = openSavedProjectSyncIfClean(project.id, chat);
   if (fast === false || (fast !== true && !(await openSavedProject(project.id, chat)))) return;
-  if (!signal?.aborted) focusSavedProjectChat(agent, session, recordId);
+  if (!signal?.aborted) focusSavedProjectChat(agent, session, recordId, treeChats);
 }
 
 function focusSavedProjectTab(tab: Tab, recordId?: string) {

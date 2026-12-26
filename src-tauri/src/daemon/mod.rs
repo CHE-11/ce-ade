@@ -2,6 +2,7 @@
 //! window does not stop them.
 //!
 //! - `server` accepts windows, runs one thread per turn and ends itself when nothing is left to do.
+//! - `tray` shows that the daemon is running and can stop it when the window cannot.
 //! - `turn` moves events, approvals and questions between a provider and the window.
 //! - `driver` is what a provider has to implement, and what ce-ade supplies in return.
 //! - `client` and `launch` are the window's side.
@@ -16,6 +17,7 @@ pub mod log;
 pub mod process;
 pub mod server;
 pub mod transport;
+pub mod tray;
 pub mod turn;
 
 use serde::{Deserialize, Serialize};

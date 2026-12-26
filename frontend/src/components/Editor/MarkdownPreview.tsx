@@ -8,7 +8,8 @@ import { cn } from "../../lib/cn";
 import { PullRequestMarkdown } from "../Panels/PullRequestsPanel/PullRequestMarkdown";
 import { markdownTarget, findHeading } from "../../lib/markdown-links";
 import { moveFolds } from "../../lib/markdown-sections";
-import { extendSelection, selectionWindow, textOffset, type TextSpan } from "../../lib/markdown-selection";
+import { mapPreviewPoint, mapPreviewRange } from "../../lib/markdown-preview-selection";
+import { extendSelection, selectionWindow, type TextSpan } from "../../lib/markdown-selection";
 import { MarkdownFolds, MarkdownSection } from "./MarkdownSection";
 
 export type MarkdownView = { key: string; live: boolean; heading?: string | number };
@@ -38,6 +39,8 @@ export function MarkdownPreview({ groupId, project, path, workspace, view, setVi
   const input = useRef<HTMLTextAreaElement>(null);
   const suppressClick = useRef(false);
   const draggingField = useRef(false);
+  const fromPreview = useRef(false);
+  const finishSelection = useRef<(event: MouseEvent) => void>(() => {});
   const [source, setSource] = useState(() => model?.getValue(monaco.editor.EndOfLinePreference.LF) ?? "");
   const [block, setBlock] = useState<Block | null>(null);
   const [folded, setFolded] = useState<ReadonlySet<number>>(() => new Set());
@@ -181,26 +184,43 @@ export function MarkdownPreview({ groupId, project, path, workspace, view, setVi
   }
 
   function pointInSource(node: Node, offset: number, edge?: "start" | "end") {
-    const element = node instanceof Element ? node : node.parentElement;
-    const item = element?.closest<HTMLElement>("[data-md-start]");
-    if (!item || !root.current?.contains(item)) return null;
-    const span = extent(item);
-    if (node.nodeType !== Node.TEXT_NODE) return { span, pos: offset ? span.end : span.start };
-    const run = element?.closest<HTMLElement>("[data-md-text]");
-    const prefix = item.closest("[data-offset]") ? active?.end ?? 0 : 0;
-    const hint = run ? prefix + Number(run.dataset.mdText) : undefined;
-    const text = node.textContent ?? "";
-    let pos = textOffset(source, span, text, offset, hint);
-    // A whole rendered block includes its Markdown delimiters.
-    if (edge) {
-      const range = document.createRange();
-      range.selectNodeContents(item);
-      if (edge === "start") range.setEnd(node, offset);
-      else range.setStart(node, offset);
-      if (!range.toString().length) pos = span[edge];
-    }
-    return { span, pos };
+    return root.current ? mapPreviewPoint(root.current, source, node, offset, extent, active?.end ?? 0, edge) : null;
   }
+
+  finishSelection.current = event => {
+    if (!view.live || event.button !== 0) return;
+    const pane = root.current;
+    if (!pane || (!fromPreview.current && !(event.target instanceof Node && pane.contains(event.target)))) return;
+    fromPreview.current = false;
+    const field = input.current;
+    const selection = window.getSelection();
+    if (active && field && draggingField.current) {
+      draggingField.current = false;
+      const rect = field.getBoundingClientRect();
+      if (event.clientY >= rect.top && event.clientY <= rect.bottom) return;
+      const hit = document.caretRangeFromPoint(event.clientX, event.clientY);
+      const end = hit && pointInSource(hit.startContainer, hit.startOffset, event.clientY < rect.top ? "start" : "end");
+      if (!end || end.span.start === active.start) return;
+      const anchor = active.start + (field.selectionDirection === "backward" ? field.selectionEnd : field.selectionStart);
+      select(anchor, end.pos, { start: Math.min(active.start, end.span.start), end: Math.max(active.end, end.span.end) });
+    } else {
+      if (!selection?.rangeCount || selection.isCollapsed) return;
+      if (!pane.contains(selection.anchorNode) && !pane.contains(selection.focusNode)) return;
+      const range = selection.getRangeAt(0);
+      const mapped = mapPreviewRange(pane, source, range, extent, active?.end ?? 0);
+      if (!mapped) return;
+      const backward = selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset;
+      selection.removeAllRanges();
+      select(backward ? mapped.right.pos : mapped.left.pos, backward ? mapped.left.pos : mapped.right.pos, { start: mapped.left.span.start, end: mapped.right.span.end });
+    }
+    suppressClick.current = true;
+  };
+
+  useEffect(() => {
+    const onUp = (event: MouseEvent) => finishSelection.current(event);
+    window.addEventListener("mouseup", onUp);
+    return () => window.removeEventListener("mouseup", onUp);
+  }, []);
 
   function change(text: string, advance = false, join?: "before" | "after") {
     if (!active || !model || model.isDisposed()) return;
@@ -251,32 +271,8 @@ export function MarkdownPreview({ groupId, project, path, workspace, view, setVi
       }}
       onMouseDownCapture={event => {
         suppressClick.current = false;
+        fromPreview.current = true;
         draggingField.current = event.target === input.current;
-      }}
-      onMouseUp={event => {
-        if (!view.live || event.button !== 0) return;
-        const field = input.current;
-        const selection = window.getSelection();
-        if (active && field && draggingField.current) {
-          draggingField.current = false;
-          const rect = field.getBoundingClientRect();
-          if (event.clientY >= rect.top && event.clientY <= rect.bottom) return;
-          const hit = document.caretRangeFromPoint(event.clientX, event.clientY);
-          const end = hit && pointInSource(hit.startContainer, hit.startOffset, event.clientY < rect.top ? "start" : "end");
-          if (!end || end.span.start === active.start) return;
-          const anchor = active.start + (field.selectionDirection === "backward" ? field.selectionEnd : field.selectionStart);
-          select(anchor, end.pos, { start: Math.min(active.start, end.span.start), end: Math.max(active.end, end.span.end) });
-        } else {
-          if (!selection?.rangeCount || selection.isCollapsed) return;
-          const range = selection.getRangeAt(0);
-          const left = pointInSource(range.startContainer, range.startOffset, "start");
-          const right = pointInSource(range.endContainer, range.endOffset, "end");
-          if (!left || !right || right.pos <= left.pos) return;
-          const backward = selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset;
-          selection.removeAllRanges();
-          select(backward ? right.pos : left.pos, backward ? left.pos : right.pos, { start: left.span.start, end: right.span.end });
-        }
-        suppressClick.current = true;
       }}
       onClickCapture={event => {
         if (suppressClick.current && event.detail > 0) {

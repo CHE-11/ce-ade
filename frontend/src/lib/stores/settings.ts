@@ -143,12 +143,13 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   modelThinking: {},
   enabledAgents: null,
   agentOrder: [],
+  autoContinue: false,
   customAgents: [],
   mcpServers: [],
   alerts: DEFAULT_AGENT_ALERTS,
   computerUse: true,
   codeMode: "off",
-  chatRuntime: "paseo",
+  chatRuntime: "daemon",
   permissionAllow: [],
 };
 
@@ -160,6 +161,7 @@ type SettingsStore = {
   keybindings: Record<string, string>;
   singleProjectOpen: boolean;
   iconOnlyTabs: boolean;
+  showIconNamesOnHover: boolean;
   tabStyle: AppSettings["tabStyle"];
   saveTabStyle: (patch: Partial<AppSettings["tabStyle"]>) => Promise<void>;
   linkTarget: LinkTarget;
@@ -173,6 +175,7 @@ type SettingsStore = {
   saveKeybindings: (keybindings: Record<string, string>) => Promise<void>;
   saveSingleProjectOpen: (singleProjectOpen: boolean) => Promise<void>;
   saveIconOnlyTabs: (iconOnlyTabs: boolean) => Promise<void>;
+  saveShowIconNamesOnHover: (showIconNamesOnHover: boolean) => Promise<void>;
   saveLinkTarget: (linkTarget: LinkTarget) => Promise<void>;
   saveChat: (chat: ChatSettings) => Promise<void>;
   saveAiChat: (aiChat: AiChatSettings) => Promise<void>;
@@ -193,6 +196,21 @@ export function saveAgentPermission(permissionMode: AgentSettings["permissionMod
   });
 }
 
+let agentDefaultsSave: Promise<void> | undefined;
+
+/** Apply a defaults patch against the latest saved agents, then persist immediately. */
+export function saveAgentDefaults(update: (agents: AgentSettings) => AgentSettings) {
+  const save = async () => {
+    const { agents, saveAgents } = useSettings.getState();
+    await saveAgents(update(agents));
+  };
+  const pending = (agentDefaultsSave ?? Promise.resolve()).then(save, save);
+  agentDefaultsSave = pending;
+  return pending.finally(() => {
+    if (agentDefaultsSave === pending) agentDefaultsSave = undefined;
+  });
+}
+
 export async function currentAgentPermissions() {
   while (permissionSave) await permissionSave;
   return useSettings.getState().agents;
@@ -209,6 +227,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
   keybindings: {},
   singleProjectOpen: false,
   iconOnlyTabs: false,
+  showIconNamesOnHover: false,
   tabStyle: DEFAULT_TAB_STYLE,
   linkTarget: "internal",
   chat: DEFAULT_CHAT_SETTINGS,
@@ -228,7 +247,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
         ...settings.agents,
         permissionMode: normalizePermissionMode(settings.agents.permissionMode),
         codeMode: settings.agents.codeMode === "full" || settings.agents.codeMode === "readOnly" ? settings.agents.codeMode : "off",
-        chatRuntime: settings.agents.chatRuntime === "daemon" ? "daemon" : "paseo",
+        chatRuntime: "daemon",
         computerUse: settings.agents.computerUse !== false,
         models: settings.agents.models ?? {},
         thinking: settings.agents.thinking ?? {},
@@ -237,6 +256,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
         modelThinking: settings.agents.modelThinking ?? {},
         enabledAgents: Array.isArray(settings.agents.enabledAgents) ? settings.agents.enabledAgents : null,
         agentOrder: Array.isArray(settings.agents.agentOrder) ? settings.agents.agentOrder : [],
+        autoContinue: settings.agents.autoContinue === true,
         customAgents: settings.agents.customAgents ?? [],
         mcpServers: settings.agents.mcpServers ?? [],
         alerts: normalizeAgentAlerts(settings.agents.alerts),
@@ -250,6 +270,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
       keybindings: cleanKeybindings(settings.keybindings),
       singleProjectOpen: settings.singleProjectOpen === true,
       iconOnlyTabs: settings.iconOnlyTabs === true,
+      showIconNamesOnHover: settings.showIconNamesOnHover === true,
       tabStyle: savingTabs ? get().tabStyle : settings.tabStyle ?? DEFAULT_TAB_STYLE,
       linkTarget: normalizeLinkTarget(settings.linkTarget),
       chat: {
@@ -318,6 +339,18 @@ export const useSettings = create<SettingsStore>((set, get) => ({
       await patchAppSettings({ iconOnlyTabs });
     } catch (error) {
       if (get().iconOnlyTabs === iconOnlyTabs) set({ iconOnlyTabs: previous });
+      throw error;
+    }
+    await get().load();
+  },
+  saveShowIconNamesOnHover: async (showIconNamesOnHover) => {
+    const previous = get().showIconNamesOnHover;
+    if (previous === showIconNamesOnHover) return;
+    set({ showIconNamesOnHover });
+    try {
+      await patchAppSettings({ showIconNamesOnHover });
+    } catch (error) {
+      if (get().showIconNamesOnHover === showIconNamesOnHover) set({ showIconNamesOnHover: previous });
       throw error;
     }
     await get().load();

@@ -20,6 +20,11 @@ export function isUnusedChat(row: ProjectChat, state?: Pick<SessionState, "items
     !state?.items.length && !state?.running && !state?.queue.length;
 }
 
+/** Draft chats have never been sent. Removing one deletes it instead of archiving it. */
+export function isDraftChat(row: Pick<ProjectChat, "draft">) {
+  return row.draft === true;
+}
+
 /** Overlay open drafts on the sidebar only. Never put provisional rows into the session cache. */
 export function withDraftChats(groups: Group[], drafts: DraftTab[], project: string): Group[] {
   if (!drafts.length) return groups;

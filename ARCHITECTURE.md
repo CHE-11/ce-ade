@@ -1,19 +1,17 @@
 # ce-ade architecture
 
-ce-ade is a Tauri 2 desktop app. A React UI runs in a webview, and a Rust process does all file, git, process and credential work. Coding agents are separate CLIs that Rust starts and supervises.
+ce-ade is a Tauri 2 desktop app. A React UI runs in a webview, and a Rust window process does file, git, process and credential work. Coding agents run in a second process of the same executable: ce-ade's agent daemon. That daemon starts each provider CLI and streams the session back to the window.
 
 ```mermaid
 flowchart TD
-  UI["React UI"] -->|"invoke()"| Rust["Rust backend"]
+  UI["React UI"] -->|"invoke()"| Rust["Rust window process"]
   Rust -->|"events / channels"| UI
 
-  Rust --> Turn["Agent turn"]
-  Turn --> Paseo["Paseo runtime (default)"]
-  Turn --> ACPX["ACPX runtime"]
-  Paseo --> CLIs["Provider CLIs: Codex, Claude, Copilot, ..."]
-  ACPX --> CLIs
+  Rust -->|"named pipe or socket"| Daemon["Agent daemon"]
+  Daemon --> Drivers["Provider drivers"]
+  Drivers --> CLIs["Codex, Claude, Copilot, OpenCode, Pi, Antigravity, Grok Build, custom ACP agents"]
   CLIs -->|"tool calls"| MCP["MCP servers"]
-  MCP -->|"loopback"| Rust
+  MCP -->|"loopback"| Daemon
 
   Rust --> GW["Vercel AI Gateway: AI Chat, completions"]
   Rust --> OS["git, files, terminals, tasks, language servers"]
@@ -25,9 +23,10 @@ flowchart TD
 | Term | Meaning | Examples |
 | --- | --- | --- |
 | **Provider** (agent) | The CLI that talks to a model and edits code. It has its own login. | Codex, Claude |
-| **Runtime** | The layer ce-ade uses to start a provider and stream its session. | Paseo, ACPX |
+| **Runtime** | The layer ce-ade uses to start a provider and stream its session. | ce-ade daemon |
+| **Driver** | Daemon code that speaks one provider protocol and turns it into chat events. | Codex `app-server`, Claude stream-json, ACP |
 | **Work mode** | How ce-ade instructs or orchestrates a turn. | Agent, Plan, Swarm |
-| **Permission mode** | What a turn may do without asking. | Read only, edit project, full access |
+| **Permission mode** | What a turn may do without asking. | Read only, read and edit, full access |
 
 ## 2. Frontend (`frontend/`)
 
@@ -36,10 +35,11 @@ React 19, TypeScript, Vite 8, Tailwind 4, Zustand (state), Monaco (editor), xter
 | Part | Location | Does |
 | --- | --- | --- |
 | Entry | `src/main.tsx` | Picks what to load from the window label and launch arguments |
-| Main window | `pages/Workbench.page.tsx` | Editor, panels, Agent Chat and Chat Mode |
+| Main window | `pages/Workbench.page.tsx` | Editor, panels, Agent Chat, Chat Mode and Knowledge Mode |
 | Lightweight window | `pages/Dumb.page.tsx` | Files, search and temporary chat, without restoring a project session |
 | Agent Chat | `components/Agent/` | Composer, transcript, approvals, questions, plans, Swarm and Cheap cards |
 | Chat Mode | `components/ChatMode/` | General AI chat with its own projects and files |
+| Knowledge Mode | `components/KnowledgeMode/` | Folder notes and documents, separate from a coding project |
 | Panels | `components/Panels/` | Explorer, search, source control, pull requests, tasks, terminal, usage and others |
 | State | `lib/stores/` | One Zustand store per area. `agents.ts` is the core of Agent Chat. |
 | Backend calls | `lib/git-client.ts`, `agent-client.ts`, `chat-client.ts`, `workbench-client.ts` | Typed wrappers around `invoke` |
@@ -51,14 +51,17 @@ Settings and detached browser tabs open in their own windows. Each window has a 
 - **Request:** component → store → client wrapper → `invoke("command")` → Rust command → result.
 - **Push:** Rust emits events such as `agent-event`, `agent-permission-request`, `fs-changed` and `index-ready`. Turn events go only to the window that started the turn.
 - **Commands** are registered in `src-tauri/src/lib.rs`. **Shared types** live in `types/`.
+- A daemon turn can outlive the window. `agent_join` follows a running turn again from its first event.
 
 ## 4. Backend (`src-tauri/src/`)
 
 | Area | Modules | Does |
 | --- | --- | --- |
-| Startup and windows | `lib.rs`, `windows.rs`, `cli.rs` | Plugins, commands, window ownership, launch arguments, shutdown |
+| Startup and windows | `lib.rs`, `windows.rs`, `cli.rs` | Plugins, commands, window ownership, launch arguments, shutdown, `--daemon` |
 | Agents | `agents.rs`, `agents/` | Sessions, turns, runtimes, Cheap, Swarm |
-| Agent rules and access | `agent_rules.rs`, `agent_ignore.rs`, `agent_permissions.rs` | Project rules, hidden files, remembered approvals |
+| Agent daemon | `daemon/` | Process lifetime, named pipe or socket, one thread per turn |
+| Provider drivers | `agents/drivers/` | Codex, Claude, Pi, and ACP for Copilot, OpenCode, Antigravity and Grok Build |
+| Agent rules and access | `agent_rules.rs`, `agent_ignore.rs`, `agent_permissions.rs`, `agents/access.rs`, `agents/host.rs` | Project rules, hidden files, remembered approvals |
 | AI Chat | `ai_chat.rs`, `chat_mode.rs` | Gateway requests, attachments, chat history |
 | Git | `git/` | Runs the `git` CLI: status, diff, branches, stash, worktrees, pull requests |
 | Files | `files.rs`, `fs_edit.rs`, `watcher.rs` | Read, write, move, watch for changes |
@@ -72,21 +75,41 @@ Settings and detached browser tabs open in their own windows. Each window has a 
 
 ## 5. Agent runtimes
 
-Both runtimes implement one Rust trait, `AgentBackend` (`agents/backend.rs`): `start`, `send`, `cancel`, `set_model`. Both produce the same ACP-style events, so the UI does not depend on the runtime.
+The daemon implements `AgentBackend` (`agents/backend.rs`): `start`, `send`, `cancel`, `set_model`. It produces ACP-style events for the chat UI.
 
-| | **Paseo** (default) | **ACPX** |
+| | **ce-ade daemon** |
+| --- | --- |
+| Code | `daemon/`, `agents/remote.rs`, `agents/host.rs`, `agents/drivers/` |
+| What runs | One private daemon copied from the app executable. It starts the provider CLI itself. |
+| Transport | JSON lines on a named pipe (Windows) or a Unix socket |
+| Install | Ships with the app. The window copies the executable into `state/daemon/bin/`. |
+| Agents | The seven built-in providers and custom ACP agents |
+| Used for | New chats, Cheap, Swarm, commit messages and PR descriptions |
+| Chat files | `state/chats/` (`state-dev/chats/` in a debug build). Record IDs start with `chat-`. |
+
+- New chats start on the daemon. Settings no longer offer a runtime picker. An older runtime setting loads as the daemon.
+- An older chat that still has messages is copied into `state/chats/` the next time it is opened. The first new turn includes that transcript as context.
+- The daemon is the same program with `--daemon` and an absolute `--daemon-home`. `--daemon-launch` starts that process detached so closing the window cannot take it down.
+- Windows talks to the daemon over a named pipe that only this user can open. Other systems use a socket in the daemon folder.
+- **Keep agents running after closing ce-ade** is on by default. Off stops every agent with the window. After the last window leaves and the last turn ends, an idle daemon stops after 60 seconds. An unused provider process stays open for 15 minutes.
+- A rebuilt app replaces an idle daemon from the previous build. A busy daemon from another build stays until it is idle or stopped from **Settings → Agents**.
+- While the daemon is running it shows a tray icon titled **ce-ade daemon**. Right-click **Kill daemon** to stop the daemon and every agent in it, including after the window has crashed.
+- **Native Codex** (`agent_runtime/`, `agents/native.rs`) talks directly to `codex app-server`. It is compiled in but disabled (`CHAT_ENABLED = false`). The daemon's Codex driver already uses `codex app-server`.
+
+### Drivers
+
+| Provider | Driver | Launch |
 | --- | --- | --- |
-| Code | `agents/paseo.rs`, `agents/paseo/bridge.mjs` | `agents.rs` |
-| What runs | One private, shared Paseo daemon behind a Node bridge | An `acpx` CLI process per turn, which reaches the provider through an ACP adapter |
-| Transport | JSON lines over stdin/stdout | JSON events on stdout. Turns that may need approval run in a PTY. |
-| Install | Pinned version, installed from Settings with npm | Found on PATH, with `npx` as a limited fallback (full access only) |
-| Agents | The seven built-in providers | Built-in providers and custom agents |
-| Used for | Normal chats | Normal chats when selected. Always used for Cheap, Swarm, commit messages and PR descriptions. |
-| Chat files | `state/paseo-chats/` in app data | `~/.acpx/sessions/` |
+| Codex | `agents/drivers/codex.rs` | `codex app-server` |
+| Claude | `agents/drivers/claude.rs` | `claude -p` with stream-json in and out |
+| Pi | `agents/drivers/pi.rs`, `pi-gate.mjs` | Node runs `pi-gate.mjs`, which starts `pi --mode rpc` and makes Pi ask before tools |
+| GitHub Copilot | `agents/drivers/acp.rs` | `copilot --acp --stdio` |
+| OpenCode | `agents/drivers/acp.rs` | `opencode acp` |
+| Antigravity | `agents/drivers/acp.rs` | `agy acp` |
+| Grok Build | `agents/drivers/acp.rs`, `agents/drivers/grok.rs` | `grok agent --no-leader --plugin-dir … stdio` |
+| Custom agents | `agents/drivers/acp.rs` | The command saved in **Settings → Agents** |
 
-- The runtime is chosen in Settings → Agents.
-- A chat with messages stays on the runtime it started with. Only an empty chat can move.
-- **Native Codex** (`agent_runtime/`, `agents/native.rs`) talks directly to `codex app-server`. It is compiled in but disabled (`CHAT_ENABLED = false`).
+Each driver turns provider messages into the ACP-style updates the chat already shows, and turns approval requests into the tool calls that access checks.
 
 ## 6. Providers
 
@@ -94,62 +117,68 @@ Both runtimes implement one Rust trait, `AgentBackend` (`agents/backend.rs`): `s
 
 These edit code and use tools. Each uses its own CLI and account.
 
-| Provider | ID | Paseo | ACPX |
-| --- | --- | :---: | :---: |
-| Codex | `codex` | ✓ | ✓ |
-| Claude | `claude` | ✓ | ✓ |
-| GitHub Copilot | `copilot` | ✓ | ✓ |
-| OpenCode | `opencode` | ✓ | ✓ |
-| Pi | `pi` | ✓ | ✓ |
-| Antigravity | `antigravity` | ✓ | ✓ |
-| Grok Build | `grok-build` | ✓ | ✓ |
-| Custom agents | User-defined | – | ✓ |
+| Provider | ID | Daemon |
+| --- | --- | :---: |
+| Codex | `codex` | ✓ |
+| Claude | `claude` | ✓ |
+| GitHub Copilot | `copilot` | ✓ |
+| OpenCode | `opencode` | ✓ |
+| Pi | `pi` | ✓ |
+| Antigravity | `antigravity` | ✓ |
+| Grok Build | `grok-build` | ✓ |
+| Custom agents | User-defined | ✓ |
 
 ### Model gateway
 
 AI Chat, Chat Mode, temporary chat, inline completion and generated worktree names use **Vercel AI Gateway**, not a coding agent. The UI builds requests with the AI SDK, and Rust sends them and streams the response back.
 
-Rust also has key slots for OpenRouter, Cloudflare, Requesty and LiteLLM, but requests currently go only to Vercel.
+Rust also has key slots for OpenRouter, Cloudflare, Requesty and LiteLLM. Those providers are listed as coming soon, and requests currently go only to Vercel.
 
 ## 7. What happens in an agent turn
 
 1. The composer collects the prompt, attachments, model, work mode and permission mode.
 2. `stores/agents.ts` calls `agent_prompt`. Cheap calls `cheap_prompt` and Swarm calls `swarm_prompt`.
 3. Rust checks that this window owns the chat, then waits if another editing turn is using the same checkout.
-4. Rust picks the runtime.
-5. Rust prepares the prompt with project rules, task guidance, ignore rules and security scope. Simple mode skips rules, task guidance and MCP servers.
-6. The runtime starts or resumes the provider session with the turn's MCP servers.
+4. Rust sends the turn to the daemon. An older leftover chat is copied into a daemon chat first.
+5. The window prepares the prompt with project rules, task guidance, ignore rules and security scope. Simple mode skips rules, task guidance and MCP servers.
+6. For a daemon chat, the window sends a turn spec to the daemon. The daemon starts or resumes the provider through its driver, with the turn's MCP servers.
 7. Text, reasoning and tool calls stream back as `agent-event`. The store batches them into the transcript.
-8. Approval requests and questions pause the turn until they are answered.
-9. The turn ends. Rust returns the result and the files changed, and the chat is saved.
+8. Approval requests and questions pause the turn until they are answered. If the window is closed and keep-running is on, the daemon holds the request until a window returns.
+9. The turn ends. The daemon writes the chat file, the window returns the result and the files changed.
+
+Cheap and Swarm use the same daemon as the visible chat. The last visible reply comes from that chat.
+
+Commit messages and pull request descriptions call `agents::ask`, which uses the daemon.
 
 ### Work modes
 
-| Mode | Behavior | Paseo | ACPX |
-| --- | --- | :---: | :---: |
-| Agent | Does the task with the selected permissions | X | X |
-| Plan | Read only. Produces an editable Markdown plan. | X | X |
-| Ask | Read only. Answers questions. | X | X |
-| Debug | Gathers evidence before making a fix | X | X |
-| Simple | Minimal prompt, without rules, skills or MCP servers | X | X |
-| Cheap | A cheaper model does routine work, then the selected model reviews and finishes | – | X |
-| Swarm | A planner splits the work, up to six specialists run in parallel, then the lead integrates and verifies. Can use drafts or git worktrees. | – | X |
+| Mode | Behavior | Daemon |
+| --- | --- | :---: |
+| Agent | Does the task with the selected permissions | ✓ |
+| Plan | Read only. Produces an editable Markdown plan. | ✓ |
+| Ask | Read only. Answers questions. | ✓ |
+| Debug | Gathers evidence before making a fix | ✓ |
+| Simple | Minimal prompt, without rules, skills or MCP servers | ✓ |
+| Cheap | A cheaper model does routine work, then the selected model reviews and finishes | ✓ |
+| Swarm | A planner splits the work, up to six specialists run in parallel, then the lead integrates and verifies. Can use drafts or git worktrees. | ✓ |
 
 ### Permissions
 
-Approval requests from both runtimes go to `agents/access.rs`, which checks in this order:
+The daemon checks each tool call in `agents/host.rs`, using `agents/access.rs` for protection, remembered approvals and permission mode. The strictest result wins. A call that still needs a person pauses the turn.
 
-1. Protected files or a blocked path → **deny**
-2. Remembered "never" → **deny**
-3. Allowed project file access, or a remembered "always" in full access → **allow**
-4. Read-only mode → **deny**
-5. Anything else → **ask the user**
+1. A question tool is allowed.
+2. An always-ask rule asks, or denies the call in Read Only.
+3. Custom Policy can deny a call.
+4. Protection, a remembered deny, or Read Only can deny a call.
+5. A remembered allow in Full Access, or an allowed project file, can allow a call.
+6. Full Access can allow a remaining call unless an always-ask rule still applies.
+7. Anything else asks the user.
 
-This covers only the calls a provider submits for approval. On ACPX, full access without "always ask" rules skips the interactive approval step.
+This covers only the calls a provider submits for approval.
 
 ## 8. Agent tools (MCP)
 
-Rust builds the server list for each session. Built-in servers are small stdio processes that call back into the running app over loopback.
+The window builds the server list for each session. Built-in servers are small stdio processes that call back over loopback. A daemon turn sets `CE_ADE_DAEMON_TOOLS` so those servers call the daemon, and a question can wait even if the window is closed.
 
 | Server | Gives the agent | Available |
 | --- | --- | --- |
@@ -168,15 +197,17 @@ The separate `ce-ade` server (`mcp/dev-server.mjs`) lets an agent inspect a debu
 | --- | --- |
 | Portable settings | `ce-ade.json` in the settings folder |
 | Machine settings | `settings.json`, `openai.json` (Tauri store) |
-| Open tabs and layout | `state/workspace-state.json` in app data |
+| Open tabs and layout | `state/workspace-state.json` in app data (`state-dev` in a debug build) |
 | API keys | OS credential manager |
 | Provider logins | Managed by each provider's CLI |
-| Agent chats | See the runtime table in section 5 |
+| Daemon chats | `state/chats/*.json` (`state-dev/chats/` in a debug build) |
+| Daemon process | `state/daemon/`: copied executable, `daemon.json`, scratch files (`state-dev/daemon/` in a debug build) |
+| Older leftover chats | Copied into `state/chats/` when opened. |
 | AI Chat and Chat Mode | JSON files. Syncing through the settings folder is optional. |
 | Code graph, chat page cache | App cache folder. Can be rebuilt. |
 | Project configuration | `.ce-ade/`: rules, skills, tasks, MCP servers, ignore files |
 
-On Windows, app data is `%LOCALAPPDATA%\ce-ade`. Debug builds use `ce-ade-dev`.
+On Windows, app data is `%LOCALAPPDATA%\ce-ade`. Debug builds use `ce-ade-dev`. Older daemon chat files may still use an earlier name for the `link` field. Load reads that field as `link` and writes `link` on the next save.
 
 ## 10. Companion (`companion/`)
 

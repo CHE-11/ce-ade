@@ -455,7 +455,7 @@ fn execute_scoped(
     } else {
         req.timeout_secs.min(300)
     };
-    if host::supports(&req.agent) {
+    {
         let options = remote::options(&req.agent, req.model.as_deref());
         req.thinking = req.thinking.take().filter(|level| reasoning_option(&options).is_some_and(|option| option.values.contains(level)));
         let (attempt, reply) = remote::worker(app, &req, servers)?;
@@ -469,61 +469,6 @@ fn execute_scoped(
             _ => Err(attempt.error.unwrap_or("Worker failed".into())),
         };
     }
-    let session = session_command(&req.project, &req.agent, "new", &req.session, &mcp)?;
-    let outcome = (|| {
-        if let Some(model) = &req.model {
-            validate_token(model, "model")?;
-            control_with_mcp(
-                &req.project,
-                &req.agent,
-                &req.session,
-                &["set", "model", model],
-                || Ok(mcp.clone()),
-            )?;
-        }
-        let options = advertised_config(&req, Some(&session.record_id)).unwrap_or_default();
-        req.thinking = req
-            .thinking
-            .take()
-            .filter(|s| reasoning_option(&options).is_some_and(|o| o.values.contains(s)));
-        let (attempt, reply) = run_turn_with_mcp(
-            app,
-            &req,
-            Some(&session.record_id),
-            true,
-            || Ok(mcp.clone()),
-        )?;
-        if attempt.cancelled {
-            return Err("Stopped".into());
-        }
-        if attempt.code != Some(0) {
-            return Err(attempt
-                .error
-                .or_else(|| last_error_line(&attempt.stderr))
-                .unwrap_or("Worker failed".into()));
-        }
-        let text = if attempt.last_message.trim().is_empty() {
-            reply
-        } else {
-            attempt.last_message
-        };
-        if text.trim().is_empty() {
-            return Err("Empty response".into());
-        }
-        let reported =
-            advertised_config(&req, Some(&session.record_id)).unwrap_or_default();
-        Ok(Report {
-            branch: None,
-            text,
-            model: reported
-                .iter()
-                .find(|o| o.id == "model")
-                .and_then(|o| o.current.clone()),
-            effort: reasoning_option(&reported).and_then(|o| o.current.clone()),
-        })
-    })();
-    let _ = close_session(&req.project, &req.agent, &req.session);
-    outcome
 }
 
 fn interrupt(id: &str) {

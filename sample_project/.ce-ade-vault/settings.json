@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "defaultView": "live",
+  "newNoteFolder": "",
+  "dailyNotesFolder": "Daily",
+  "attachmentFolder": "attachments",
+  "showBacklinks": true,
+  "readableLineLength": true
+}

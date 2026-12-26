@@ -6,8 +6,21 @@ use crate::daemon::driver::{Decision, Driver, Host, Record, Spec};
 /// The providers supported by ce-ade's agent service. Must match `DAEMON_AGENTS` in `agent-models.ts`.
 pub(super) const AGENTS: &[&str] = &["codex", "claude", "copilot", "opencode", "antigravity", "grok-build", "pi"];
 
+static CUSTOM: Mutex<Vec<crate::app_settings::CustomAgent>> = Mutex::new(Vec::new());
+
+pub(crate) fn remember_custom(agents: &[crate::app_settings::CustomAgent]) {
+    *CUSTOM.lock().unwrap_or_else(|error| error.into_inner()) = agents.to_vec();
+}
+
+pub(crate) fn custom_launch(agent: &str) -> Option<Vec<String>> {
+    CUSTOM.lock().unwrap_or_else(|error| error.into_inner()).iter()
+        .find(|saved| saved.name.eq_ignore_ascii_case(agent))
+        .map(|saved| saved.argv.clone())
+        .filter(|argv| !argv.is_empty())
+}
+
 pub(crate) fn supports(agent: &str) -> bool {
-    AGENTS.contains(&agent)
+    AGENTS.contains(&agent) || custom_launch(agent).is_some()
 }
 
 /// What a tool call is checked against. The window sends it with every turn.
@@ -28,12 +41,18 @@ impl Rules {
     }
 }
 
+/// ce-ade's own question tool, as Codex and Claude name it. The provider sets this name, not the model.
+fn is_question_tool(call: &Value) -> bool {
+    call["kind"] == "other" && matches!(call.pointer("/rawInput/name").and_then(Value::as_str),
+        Some("ce-ade-questions.ask_question" | "mcp__ce-ade-questions__ask_question"))
+}
+
 /// One answer for every provider. The strictest of protection, policy and access mode wins.
-fn decide(rules: &Rules, call: &Value, preview: &str) -> access::Access {
+fn decide_rules(rules: &Rules, call: &Value, preview: &str) -> access::Access {
     use access::Access;
     use policy::Verdict;
     // Asking the user something is safe in every mode.
-    if paseo::is_question_tool(call) {
+    if is_question_tool(call) || crate::agent_permissions::is_readonly_inspect_tool(Some(call)) {
         return Access::Allow;
     }
     let request = &rules.request;
@@ -61,6 +80,14 @@ fn decide(rules: &Rules, call: &Value, preview: &str) -> access::Access {
         _ => false,
     };
     if allowed { Access::Allow } else { Access::Ask(rule) }
+}
+
+/// Later asks in this turn or chat can skip the prompt. Denials still win.
+fn decide(rules: &Rules, call: &Value, preview: &str) -> access::Access {
+    match decide_rules(rules, call, preview) {
+        access::Access::Ask(_) if rules.request.allow_all => access::Access::Allow,
+        decided => decided,
+    }
 }
 
 /// A policy approves work inside the project by itself. Anything further still needs the user.
@@ -129,6 +156,7 @@ impl Host for AppHost {
             "antigravity" | "grok-build" | "copilot" | "opencode" => Box::new(drivers::acp::open(spec, handle, &self.grok)?),
             #[cfg(debug_assertions)]
             "fake" => Box::new(crate::daemon::fake::Fake::open(spec)?),
+            _other if !spec.launch.is_empty() => Box::new(drivers::acp::open(spec, handle, &self.grok)?),
             other => return Err(format!("{other} does not run in ce-ade's agent service yet.")),
         })
     }
@@ -148,12 +176,20 @@ impl Host for AppHost {
         match decide(&rules, call, preview) {
             access::Access::Allow => Decision::Allow,
             access::Access::Deny(notice) => Decision::Deny(notice),
-            access::Access::Ask(rule) => Decision::Ask(json!(rule)),
+            access::Access::Ask(rule) => Decision::Ask {
+                rule: json!(rule),
+                reason: policy::ask_flag(&rules.request, Some(call)),
+            },
         }
     }
 
     fn remember(&self, spec: &mut Spec, rule: &Value, choice: &str) -> Result<(), String> {
         let mut rules = Rules::read(&spec.rules)?;
+        if matches!(choice, "allowTurn" | "allowChat") {
+            rules.request.allow_all = true;
+            spec.rules = json!(rules);
+            return Ok(());
+        }
         let rule = crate::app_settings::PermissionRule::deserialize(rule).map_err(|error| error.to_string())?;
         if choice == "alwaysAny" {
             // The window has saved it in the settings, which belong to it.
@@ -168,7 +204,7 @@ impl Host for AppHost {
         Ok(Box::new(checkout::acquire(&Rules::read(&spec.rules)?.request, waiting, stopped)?))
     }
 
-    fn models(&self, provider: &str) -> Result<Value, String> {
+    fn models(&self, provider: &str, launch: &[String]) -> Result<Value, String> {
         let folder = self.scratch.join("models");
         fs::create_dir_all(&folder).map_err(|error| format!("Could not list the models: {error}"))?;
         if provider == "codex" {
@@ -176,7 +212,8 @@ impl Host for AppHost {
         }
         // An empty folder and no tools. Nothing is asked, so no account usage either.
         self.open(&Spec {
-            provider: provider.into(), cwd: folder.display().to_string(), access: "none".into(), unattended: true, temporary: true, ..Default::default()
+            provider: provider.into(), cwd: folder.display().to_string(), access: "none".into(), unattended: true, temporary: true,
+            launch: launch.to_vec(), ..Default::default()
         }, None)?.models()
     }
 
@@ -246,6 +283,13 @@ mod tests {
         assert_eq!(answer(&full, &run("cd x && npm run deploy")), "ask");
         assert_eq!(answer(&rules("edit-project-ask", "", &["edit"]), &file("edit", "src/lib.rs")), "ask");
         assert_eq!(answer(&rules("read-project-strict", "", &["read"]), &file("read", "src/lib.rs")), "deny");
+        let inspect = |name: &str| json!({"kind": "other", "title": name, "rawInput": {"name": name}});
+        let plan = rules("read-project-strict", "", &[]);
+        for name in ["tasks.list_tasks", "mcp__tasks__task_status", "ce-ade.app_status", "SearchTool", "ce-ade.ui_tree", "tasks.task_log"] {
+            assert_eq!(answer(&plan, &inspect(name)), "allow", "{name}");
+        }
+        assert_eq!(answer(&plan, &inspect("tasks.run_task")), "deny");
+        assert_eq!(answer(&plan, &file("read", "missing-plan-skill/SKILL.md")), "allow");
     }
 
     #[test]
@@ -272,8 +316,27 @@ mod tests {
         let host = AppHost::new(Path::new("."));
         let call = json!({"kind": "execute", "title": "deploy", "rawInput": {"command": "deploy"}});
         let mut spec = Spec { rules: json!(rules("full-access", "", &["deploy"])), ..Default::default() };
-        let Decision::Ask(rule) = host.decide(&spec, &call, "") else { panic!("not asked") };
+        let Decision::Ask { rule, reason } = host.decide(&spec, &call, "") else { panic!("not asked") };
+        assert_eq!(reason, "Custom Rule: deploy");
         host.remember(&mut spec, &rule, "alwaysAny").unwrap();
         assert_eq!(host.decide(&spec, &call, ""), Decision::Allow);
+    }
+
+    #[test]
+    fn allow_all_skips_later_asks_and_keeps_denials() {
+        let host = AppHost::new(Path::new("."));
+        let deploy = json!({"kind": "execute", "title": "deploy", "rawInput": {"command": "deploy"}});
+        let secret = file("read", ".env");
+        let mut spec = Spec { rules: json!(rules("full-access", "", &["deploy"])), ..Default::default() };
+        let Decision::Ask { rule, .. } = host.decide(&spec, &deploy, "") else { panic!("not asked") };
+        host.remember(&mut spec, &rule, "allowTurn").unwrap();
+        assert_eq!(host.decide(&spec, &deploy, ""), Decision::Allow);
+        spec.rules = json!(rules("read-project-strict", "", &[]));
+        assert!(matches!(host.decide(&spec, &secret, ""), Decision::Deny(_)));
+        let mut allowed = rules("read-project-strict", "", &[]);
+        allowed.request.allow_all = true;
+        spec.rules = json!(allowed);
+        assert!(matches!(host.decide(&spec, &secret, ""), Decision::Deny(_)));
+        assert!(matches!(host.decide(&spec, &file("edit", "src/lib.rs"), ""), Decision::Deny(_)));
     }
 }

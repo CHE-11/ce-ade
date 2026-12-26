@@ -163,6 +163,19 @@ test("agent retry stays bound to the intended folder, project and sharing prefer
   assert.equal(calls.length, 2);
   assert.deepEqual(calls[1].slice(0, 5), ["project", ["agent"], "record", "model", "sync"]);
   assert.equal([...entries.values()].filter(Boolean).length, 0);
+  assert.equal(store.notice, null);
+});
+
+test("a transcript conflict clears the retry queue instead of repeating on focus", async () => {
+  const conflict = "Transcript conflict. Both the local session and saved copy have been preserved.";
+  const { api, calls, entries, store } = await sharing(conflict);
+  await api.saveTranscript(Promise.resolve("sync"), "project", "agent", "record");
+  assert.equal(calls.length, 1);
+  assert.equal(store.notice, conflict);
+  assert.equal([...entries.values()].filter(Boolean).length, 0);
+  api.retryTranscripts();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1);
 });
 
 test("a title update queued during transcript export publishes immediately afterward", async () => {

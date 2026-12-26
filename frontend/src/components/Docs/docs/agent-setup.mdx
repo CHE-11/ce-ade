@@ -5,9 +5,15 @@ order: 3
 
 # Agent setup
 
-ce-ade does not talk to model providers itself. It runs [acpx](https://acpx.sh), and acpx starts the agent's own CLI in the project folder. Each agent signs in through that CLI and keeps its own keys and subscription. ce-ade never stores them.
+ce-ade does not talk to model providers itself. Its background agent service starts the agent's own CLI in the project folder. Each agent signs in through that CLI and keeps its own keys and subscription. ce-ade never stores them.
 
-Setting up an agent takes three steps: install acpx once, install and sign in to the agent's CLI, then turn the agent on in **Settings → Agents**.
+Setting up an agent takes two steps: install and sign in to the agent's CLI, then turn the agent on in **Settings → Agents**.
+
+## Agent runtime
+
+Chats run in ce-ade's background agent service. The service ships with the app. **Settings → Agents → Agent runtime** shows whether it is ready, and **Check** refreshes that status. **Keep agents running after closing ce-ade** lets a running turn continue, and approval requests wait until you return. Off stops every agent with the window. After the last window closes and no turn is running, an unused service stops after 60 seconds. While the service is running it shows a tray icon titled **ce-ade daemon**. Right-click **Kill daemon** to stop the service and every agent in it.
+
+Debug builds keep a separate `ce-ade-dev` service. Live chats are stored in `state/chats/`, or `state-dev/chats/` in a debug build. An older chat that still has messages is copied into the service the next time it is opened.
 
 ## AI Usage
 
@@ -48,20 +54,6 @@ ce-ade asks the Claude Code CLI for limits directly, without running a model. Th
 
 Set `CE_ADE_CLAUDE_USAGE_FILE` to its absolute path in the environment that launches ce-ade, then restart the app. ce-ade checks that the email matches the CLI and accepts files updated within 15 minutes and at most 64 KiB in size. Save only those fields. The app leaves your status line configuration unchanged.
 
-## Install acpx
-
-acpx needs Node.js 22.13 or later, with `node`, `npm`, and `npx` on your PATH. [Prerequisites](prerequisites.mdx) lists everything else ce-ade looks up. Install acpx globally:
-
-```powershell
-npm install -g acpx@latest
-```
-
-If acpx is not on your PATH, ce-ade runs `npx -y acpx@latest` instead. That works, but every launch checks npm first, so a global install starts faster.
-
-The **acpx** box at the top of **Settings → Agents** shows what ce-ade found: the acpx version, the Node.js version, and the path it runs. Press **Check again** after you install or update it.
-
-Some agents run through an adapter package, such as `codex-acp` or `claude-agent-acp`. acpx downloads those with `npx` on first use, so the first turn with a new agent can take longer.
-
 ## Turn an agent on
 
 1. Install the agent's CLI and sign in. Each agent's section below lists the commands.
@@ -94,11 +86,11 @@ npm install -g @openai/codex
 codex login
 ```
 
-Sign in with your ChatGPT account or an OpenAI API key. ce-ade checks the result with `codex login status`. acpx starts Codex through the `@agentclientprotocol/codex-acp` adapter. ce-ade points the adapter at your installed Codex CLI and reads that CLI's model list for Settings.
+Sign in with your ChatGPT account or an OpenAI API key. ce-ade checks the result with `codex login status`. The agent service starts Codex with `codex app-server` and reads that CLI's model list for Settings.
 
 Codex reports its models and reasoning levels once a chat starts. A thinking level the current model does not offer is skipped, so the turn still runs.
 
-On Windows, a read-only chat on the ce-ade runtime uses Codex's `mxc` sandbox, which hides everything outside the project. If your computer's Codex policy forbids `mxc`, ce-ade turns off Codex's shell for that chat. Codex then lists, searches and reads project files through ce-ade's own tools, and cannot run commands such as `git log`.
+On Windows, a read-only chat uses Codex's `mxc` sandbox, which hides everything outside the project. If your computer's Codex policy forbids `mxc`, ce-ade turns off Codex's shell for that chat. Codex then lists, searches and reads project files through ce-ade's own tools, and cannot run commands such as `git log`.
 
 ### Claude Code
 
@@ -107,7 +99,7 @@ npm install -g @anthropic-ai/claude-code
 claude auth login
 ```
 
-Sign in with a Claude subscription or an Anthropic Console account. You can also set `ANTHROPIC_API_KEY` in your environment instead. The sign-in box shows the account email and plan when Claude reports them. acpx starts Claude through the `@agentclientprotocol/claude-agent-acp` adapter, and on Windows it finds `claude.exe` on your PATH.
+Sign in with a Claude subscription or an Anthropic Console account. You can also set `ANTHROPIC_API_KEY` in your environment instead. The sign-in box shows the account email and plan when Claude reports them. The agent service starts Claude with stream JSON, and on Windows it finds `claude.exe` on your PATH.
 
 ### GitHub Copilot
 
@@ -116,7 +108,7 @@ npm install -g @github/copilot
 copilot
 ```
 
-Type `/login` in the Copilot prompt and finish the browser sign-in. Your GitHub account needs a Copilot plan. A token in `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, or `GITHUB_TOKEN` also works. acpx starts it with `copilot --acp --stdio`.
+Type `/login` in the Copilot prompt and finish the browser sign-in. Your GitHub account needs a Copilot plan. A token in `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, or `GITHUB_TOKEN` also works. The agent service starts it with `copilot --acp --stdio`.
 
 ### OpenCode
 
@@ -127,9 +119,9 @@ opencode auth login
 
 `opencode auth login` saves a provider sign-in, such as OpenAI, Anthropic, or GitHub Copilot. OpenCode can also use provider API keys from your environment. OpenCode 2 keeps its sign-ins in its own database, so the sign-in box can show **Can't confirm** even though the agent works.
 
-acpx's own `opencode` profile downloads a separate copy with `npx opencode-ai`. That copy can be an older release that does not see the providers you signed in to, so only OpenCode's free `opencode/…` models show up. When `opencode` is on your PATH, ce-ade writes an `opencode` entry into `~/.acpx/config.json` that runs your installed CLI with `opencode acp` instead. Restart ce-ade after you install or move OpenCode.
+The agent service starts the installed `opencode` CLI with `opencode acp`. Restart ce-ade after you install or move OpenCode.
 
-The model picker only lists models a chat has reported. After switching to the installed CLI, start a new OpenCode chat so it reports the full list, then press **Refresh** in **Providers/Models**.
+The model picker only lists models a chat has reported. After installing OpenCode, start a new OpenCode chat so it reports the full list, then press **Refresh** in **Providers/Models**.
 
 ### Pi
 
@@ -140,9 +132,7 @@ pi
 
 Type `/login` in Pi and choose a model provider. Pi can also use provider API keys from your environment. ce-ade checks the result with `pi --list-models`, which lists only the models of providers you are signed in to. Press **Refresh** in **Providers/Models** to load them.
 
-On the ce-ade runtime and on Paseo, ce-ade adds the approvals Pi does not have. Every tool call goes through the chat's access mode first. The project's own Pi extensions, settings and MCP servers in `.pi` are not loaded, because they would run before any approval. Extensions in your user folder still load. Pi's `codemode` tool is off.
-
-On ACPX, Pi runs through the `pi-acp` adapter. See the [Pi guide](https://github.com/openclaw/acpx/blob/main/agents/Pi.md).
+ce-ade adds the approvals Pi does not have. Every tool call goes through the chat's access mode first. The project's own Pi extensions, settings and MCP servers in `.pi` are not loaded, because they would run before any approval. Extensions in your user folder still load. Pi's `codemode` tool is off. Pi also needs Node.js on PATH.
 
 ### Antigravity
 
@@ -154,23 +144,9 @@ agy acp --login
 
 Running `agy` on its own and signing in with Google also works. ce-ade checks sign-in with `agy usage`.
 
-On Windows the installer puts `agy.exe` in `%LOCALAPPDATA%\agy\bin` without adding that folder to PATH. ce-ade still finds it there.
+On Windows the installer puts `agy.exe` in `%LOCALAPPDATA%\agy\bin` without adding that folder to PATH. ce-ade still finds it there. The agent service starts Antigravity with `agy acp`.
 
-acpx's own `antigravity` profile launches a separate Google ACP runtime, `agy_acp_server`. ce-ade uses the CLI you already have instead. On startup, and whenever you save settings, ce-ade writes this entry into `~/.acpx/config.json`:
-
-```json
-{
-  "agents": {
-    "antigravity": {
-      "argv": ["C:\\Users\\you\\AppData\\Local\\agy\\bin\\agy.exe", "acp"]
-    }
-  }
-}
-```
-
-ce-ade leaves that entry alone in two cases: you wrote your own `antigravity` entry, or `agy_acp_server` is on your PATH. Restart ce-ade after you install `agy` so it writes the entry.
-
-Antigravity may ask a question with fixed answers partway through a turn. acpx cancels these questions and reports that an answer is needed, even with **Allow all**. Continue that conversation in `agy` itself.
+Antigravity may ask a question with fixed answers partway through a turn. If a turn stops because an answer is needed, continue that conversation in `agy` itself.
 
 ### Grok Build
 
@@ -182,7 +158,7 @@ grok login
 
 On a machine without a browser, use `grok login --device-auth`. Setting `XAI_API_KEY` in your environment also works. ce-ade checks the result with `grok status`.
 
-The acpx profile is `grok-build`. It starts the installed `grok` CLI with `grok agent stdio`. ce-ade looks for `grok`, including `%USERPROFILE%\.grok\bin`, and writes a `grok-build` entry into `~/.acpx/config.json` that runs that file with `agent stdio`. A `grok-build` command you wrote yourself, with a full path, is left alone.
+The agent service starts the installed `grok` CLI. ce-ade looks for `grok`, including `%USERPROFILE%\.grok\bin`.
 
 Grok Build also installs `agent.exe` next to `grok.exe`. ce-ade uses it only when `grok` itself is missing. The Cursor IDE's `grok-build` command is the editor CLI, not Grok Build.
 
@@ -239,7 +215,7 @@ For a single chat, pick a worktree from the folder menu in the composer instead.
 
 Any program that speaks the Agent Client Protocol over stdio can be added under **Settings → Agents → Custom agents**.
 
-- **Name** is what acpx calls the agent. It uses lowercase letters, numbers, dots, dashes, or underscores, and cannot reuse a built-in name.
+- **Name** is the agent id. It uses lowercase letters, numbers, dots, dashes, or underscores, and cannot reuse a built-in name.
 - **Label** is the text shown in the agent picker.
 - **Command** is the full command line. Quote any part that contains spaces.
 
@@ -247,7 +223,7 @@ Any program that speaks the Agent Client Protocol over stdio can be added under 
 node "C:\agents\my agent\server.js" --acp
 ```
 
-Saving writes each one to `~/.acpx/config.json` as `agents.<name>.argv` and keeps every other acpx setting in that file. You can add up to 20. A custom agent shows up in **Providers/Models** like a built-in one.
+Saving keeps each command in ce-ade's settings. You can add up to 20. A custom agent shows up in **Providers/Models** like a built-in one.
 
 ## Turn timeout and alerts
 
@@ -261,7 +237,6 @@ Saving writes each one to `~/.acpx/config.json` as `agents.<name>.argv` and keep
 - **CLI not found after installing.** ce-ade reads PATH when it starts. Restart ce-ade, then press **Check**.
 - **Not signed in.** Run the command shown in the sign-in box, then press **Check**.
 - **Can't confirm.** Open a chat with the agent and send a short prompt. A reply means the agent works.
-- **A chat fails right away.** Open **Logs** near the bottom of the right activity rail. Select **Paseo** or **ACPX** to see activity and errors for that runtime. Select **Sessions** to open or close sessions from either runtime in this project.
-- **The first turn is slow.** acpx is downloading the agent's adapter with `npx`. Later turns reuse it.
+- **A chat fails right away.** Open **Logs** near the bottom of the right activity rail. Select **ce-ade** to see activity and errors for the agent service. Select **Sessions** to open or close sessions in this project. If the service is not ready, open **Settings → Agents → Agent runtime** and press **Check**.
 - **A model is rejected.** Pick one the agent reported, or choose **Default**.
 - **New MCP servers or settings are not picked up.** Close the agent session and start a new one. See [MCP](mcp.mdx).

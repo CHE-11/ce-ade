@@ -32,7 +32,7 @@ pub(super) fn prepare(req: &mut PromptRequest) -> Result<(), String> {
         }) {
             return Err(invalid.into());
         }
-        // Keep hard denials in ACPX. Route approvals through the host first.
+        // Keep hard denials in the saved policy. Route approvals through the host first.
         if let Some(Value::Array(approved)) = policy.remove("autoApprove") {
             if let Value::Array(ask) = policy.entry("escalate").or_insert(json!([])) {
                 ask.extend(approved);
@@ -90,7 +90,7 @@ fn check_tree(root: &Path, target: &Path, original: Option<&Path>) -> bool {
     if sensitive(target) || !real.starts_with(&root) { return false; }
     let ignored = crate::agent_ignore::matcher(&root);
     let inherited = original.map(crate::agent_ignore::matcher);
-    let mut pending = vec![real];
+    let mut pending = vec![real.clone()];
     let mut remaining = 8192usize;
     while let Some(path) = pending.pop() {
         let Ok(meta) = path.symlink_metadata() else { return false };
@@ -106,6 +106,9 @@ fn check_tree(root: &Path, target: &Path, original: Option<&Path>) -> bool {
         }
         if meta.is_file() { continue; }
         if !meta.is_dir() { return false; }
+        // Generated folders make a normal checkout larger than the walk bound.
+        // Skip them unless the agent asked to search that folder itself.
+        if path != real && generated_dir(&path) { continue; }
         let Ok(entries) = path.read_dir() else { return false };
         for entry in entries {
             let Ok(entry) = entry else { return false };
@@ -117,14 +120,70 @@ fn check_tree(root: &Path, target: &Path, original: Option<&Path>) -> bool {
     true
 }
 
-pub(super) fn destination(path: &Path, write: bool) -> Option<std::path::PathBuf> {
+fn generated_dir(path: &Path) -> bool {
+    path.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
+        matches!(name, ".git" | "node_modules" | "target" | "dist")
+    })
+}
+
+#[test]
+fn generated_folders_do_not_block_a_project_search() {
+    let root = std::env::temp_dir().join(format!(
+        "ce-ade-search-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("node_modules").join("pkg")).unwrap();
+    std::fs::write(root.join("src").join("a.rs"), "fn main() {}").unwrap();
+    std::fs::write(root.join("node_modules").join("pkg").join("index.js"), "secret").unwrap();
+    assert!(readable_tree(&root, &root));
+    std::fs::write(root.join("src").join(".env"), "TOKEN=1").unwrap();
+    assert!(!readable_tree(&root, &root));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn this_checkout_can_be_searched() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    assert!(readable_tree(root, root), "a plan-mode search of this project must stay possible");
+}
+
+pub(super) fn destination(path: &Path, _write: bool) -> Option<std::path::PathBuf> {
     if let Ok(real) = path.canonicalize() {
         return Some(real);
     }
-    if !write || path.symlink_metadata().err().map(|e| e.kind()) != Some(std::io::ErrorKind::NotFound) {
-        return None;
+    match path.symlink_metadata() {
+        Ok(_) => return None,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
     }
-    Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
+    // A missing file is still checkable when a real ancestor exists. Plan-mode
+    // reads of a guessed skill path must return not-found, not "cannot be verified".
+    let mut missing = Vec::new();
+    let mut current = path;
+    loop {
+        let name = current.file_name()?;
+        if name == ".." || name == "." {
+            return None;
+        }
+        missing.push(name.to_os_string());
+        current = current.parent()?;
+        if current.as_os_str().is_empty() {
+            return None;
+        }
+        match current.canonicalize() {
+            Ok(mut real) => {
+                for name in missing.into_iter().rev() {
+                    real.push(name);
+                }
+                return Some(real);
+            }
+            Err(_) if current.symlink_metadata().is_ok() => return None,
+            Err(_) => {}
+        }
+    }
 }
 
 pub(super) fn block(req: &PromptRequest, call: Option<&Value>) -> Option<Value> {
@@ -149,7 +208,10 @@ pub(super) fn block(req: &PromptRequest, call: Option<&Value>) -> Option<Value> 
         }
         return denied("command", "This command cannot be verified. Installs, environment access and credentials require Full Access.");
     }
-    if matches!(kind, "" | "other" | "question") && crate::agent_permissions::is_builtin_question_tool(Some(call), "") {
+    if matches!(kind, "" | "other" | "question") && (
+        crate::agent_permissions::is_builtin_question_tool(Some(call), "")
+            || crate::agent_permissions::is_readonly_inspect_tool(Some(call))
+    ) {
         return None;
     }
     let write = matches!(kind, "write" | "edit");

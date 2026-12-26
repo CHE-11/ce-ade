@@ -190,6 +190,7 @@ pub async fn agent_transcripts(
         let bulk_save = record.is_none() && !export_agents.is_empty();
         let since = app_storage::chat_sync_since(&app)?.unwrap_or(u64::MAX);
         let mut found = false;
+        let mut first_conflict: Option<String> = None;
         for agent in export_agents {
             if !auto_save() { return Ok(Vec::new()); }
             for session in agents::sessions_with_closed(&project, &agent, true)? {
@@ -226,19 +227,28 @@ pub async fn agent_transcripts(
                     if previous == data { continue; }
                     let old: Transcript = serde_json::from_slice(&previous).map_err(|e| e.to_string())?;
                     if transcript.model.is_none() || transcript.parent_id.is_none() {
-                        transcript.model = transcript.model.or(old.model);
-                        transcript.parent_id = transcript.parent_id.or(old.parent_id);
+                        transcript.model = transcript.model.or(old.model.clone());
+                        transcript.parent_id = transcript.parent_id.or(old.parent_id.clone());
                         data=serde_json::to_vec_pretty(&transcript).map_err(|e|e.to_string())?;
                         if data==previous {continue}
                     }
-                    if old.id != transcript.id || old.project_id != id || old.messages.len() > transcript.messages.len()
-                        || old.messages.iter().zip(&transcript.messages).any(|(a,b)| a.role != b.role || a.text != b.text) {
-                        return Err("Transcript conflict. Both the local session and saved copy have been preserved.".into());
+                    if has_transcript_conflict(&old, &transcript) {
+                        let conflict = "Transcript conflict. Both the local session and saved copy have been preserved.".to_string();
+                        if record.is_some() {
+                            return Err(conflict);
+                        }
+                        if first_conflict.is_none() {
+                            first_conflict = Some(conflict);
+                        }
+                        continue;
                     }
                 }
                 if !auto_save() { return Ok(Vec::new()); }
                 crate::fs_edit::atomic_write(&path,&data)?;
             }
+        }
+        if let Some(conflict) = first_conflict {
+            return Err(conflict);
         }
         if record.is_some() {
             if !found { return Err("Session messages are not available yet.".into()); }
@@ -395,6 +405,19 @@ pub(crate) fn remove_session_copy(app: &AppHandle, project: &str, agent: &str, r
     Ok(())
 }
 
+fn has_transcript_conflict(old: &Transcript, next: &Transcript) -> bool {
+    if old.id != next.id || old.project_id != next.project_id {
+        return true;
+    }
+    // A device owns its local session record; rewinds, clipped-request restores,
+    // and provider history updates legitimately rewrite earlier messages on the same machine.
+    if old.source_device.is_some() && old.source_device == next.source_device {
+        return false;
+    }
+    old.messages.len() > next.messages.len()
+        || old.messages.iter().zip(&next.messages).any(|(a, b)| a.role != b.role || a.text != b.text)
+}
+
 fn transcript_key(project: &str, agent: &str, record: &str) -> String {
     format!("{:x}", Sha256::digest(format!("{project}\0{agent}\0{record}")))
 }
@@ -511,4 +534,35 @@ fn saved_chat_labels() {
     assert_eq!(display_title("My chat", &messages), "My chat");
     assert_eq!(display_title("chat-047077f1-64c1-44a8-84cf-6b9e03fb27fd", &messages), "Fix sync");
     assert_ne!(transcript_key("a", "codex", "1"), transcript_key("b", "codex", "1"));
+}
+
+#[test]
+fn same_device_rewrites_do_not_conflict_but_cross_device_divergences_do() {
+    let make = |id: &str, project_id: &str, source_device: Option<&str>, texts: &[&str]| {
+        serde_json::from_value::<Transcript>(serde_json::json!({
+            "version": 1,
+            "id": id,
+            "projectId": project_id,
+            "agent": "codex",
+            "title": "chat",
+            "archived": false,
+            "sourceDevice": source_device,
+            "messages": texts.iter().map(|text| serde_json::json!({"role": "user", "text": text})).collect::<Vec<_>>(),
+        }))
+        .unwrap()
+    };
+    let saved = make("abc", "proj", Some("PC-A (111)"), &["first", "second"]);
+    // Same device rewind or edit is authoritative, not a conflict.
+    assert!(!has_transcript_conflict(&saved, &make("abc", "proj", Some("PC-A (111)"), &["first"])));
+    assert!(!has_transcript_conflict(&saved, &make("abc", "proj", Some("PC-A (111)"), &["edited", "second"])));
+    // Mismatched identity is always a conflict, even on the same device.
+    assert!(has_transcript_conflict(&saved, &make("other", "proj", Some("PC-A (111)"), &["first", "second"])));
+    assert!(has_transcript_conflict(&saved, &make("abc", "other", Some("PC-A (111)"), &["first", "second"])));
+    // Different device pure append is allowed, divergence is a conflict.
+    assert!(!has_transcript_conflict(&saved, &make("abc", "proj", Some("PC-B (222)"), &["first", "second", "third"])));
+    assert!(has_transcript_conflict(&saved, &make("abc", "proj", Some("PC-B (222)"), &["first"])));
+    assert!(has_transcript_conflict(&saved, &make("abc", "proj", Some("PC-B (222)"), &["edited", "second"])));
+    // Legacy transcript without source_device still protects against divergence.
+    let legacy = make("abc", "proj", None, &["first", "second"]);
+    assert!(has_transcript_conflict(&legacy, &make("abc", "proj", Some("PC-A (111)"), &["first"])));
 }

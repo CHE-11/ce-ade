@@ -190,6 +190,14 @@ test("older view preferences retain their values and Focus settings round trip",
   const initial = view.readProjectsTreeView();
   assert.equal("pinnedFirst" in initial, false);
   assert.equal(initial.agentsOnly, true);
+  assert.equal(initial.agents, "flat");
+  assert.equal(initial.tabs, "split");
+  assert.equal(initial.chatSort, "tab");
+  assert.equal(initial.hideTerminals, true);
+  assert.equal(initial.showFocus, true);
+  assert.equal(initial.chatDetails, false);
+  assert.equal(initial.alternatingRows, false);
+  assert.equal(initial.recentFirst, false);
   assert.equal(initial.focusCollapsed, true);
   assert.equal(initial.focusEnabled, true);
   assert.equal(initial.focusHeight, 150);

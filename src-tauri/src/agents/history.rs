@@ -474,6 +474,7 @@ pub fn search(
     agent: String,
     text: String,
     offset: u32,
+    oldest: bool,
 ) -> Result<Value, String> {
     validate_token(&agent, "agent")?;
     if !enabled()
@@ -486,7 +487,7 @@ pub fn search(
     }
     let dir = page_root(app).ok_or("History cache is unavailable.")?;
     let (p, a) = (project.clone(), agent.clone());
-    let hits = cache::query(dir, move |db| index::search(db, &p, &a, &text, offset))
+    let hits = cache::query(dir, move |db| index::search(db, &p, &a, &text, offset, oldest))
         .ok_or("Message search is unavailable. Retry after indexing.")?;
     let more = hits.len() > 50;
     let source = SearchSource::open(source_path(app, &agent)?.as_deref())

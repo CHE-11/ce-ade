@@ -4,7 +4,15 @@ import {connect,type DesktopClient,type MobileClient,type Feed,type Transcript} 
 
 import type {Access,Bridge,SharingScope} from "../lib/catalog";
 export type Source = {identity:string;chat:Transcript;send?:(text:string)=>boolean};
-export type MobileProps={client:MobileClient;feed:Feed;error:string;disconnect:()=>Promise<void>};
+export type MobileProps={
+  client:MobileClient;
+  feed:Feed;
+  error:string;
+  disconnect:(desktopId:string)=>Promise<void>;
+  forget?:(desktopId:string)=>void|Promise<void>;
+  reconnect?:(desktopId:string)=>void|Promise<void>;
+  leave?:()=>void|Promise<void>;
+};
 type Sources=Record<string,()=>Source|undefined>;
 
 export type Grant={label:string;identity:string;thread:string;remote:boolean;access?:Access;scope?:SharingScope};
@@ -38,12 +46,32 @@ export function Hosted({relay,observe,sources,render,bridge,mobile:Mobile,sharin
   const [busy,setBusy]=useState(false);
   const [saveError,setSaveError]=useState("");
   const [connectionVersion,restartConnection]=useState(0);
+  const [dropped,setDropped]=useState<string[]>([]);
+  const [forgotten,setForgotten]=useState<string[]>([]);
   const generation=useRef(0);
   const disconnect=useCallback(async (message="")=>{
     generation.current++;
     runtime.current=undefined;
     setClient(undefined);setFeed(undefined);share(undefined);
+    setDropped([]);
+    setForgotten([]);
     setSaveError("");setError(message);
+  },[]);
+  const leaveDesktop=useCallback(async (desktopId:string)=>{
+    const hidden=new Set(dropped);
+    if(desktopId)hidden.add(desktopId);
+    else for(const peer of feed?.peers??[])if(!forgotten.includes(peer.device))hidden.add(peer.device);
+    setDropped([...hidden]);
+  },[dropped,feed,forgotten]);
+  const forgetDesktop=useCallback((desktopId:string)=>{
+    const gone=new Set(forgotten);
+    if(desktopId)gone.add(desktopId);
+    else for(const peer of feed?.peers??[])gone.add(peer.device);
+    setForgotten([...gone]);
+    setDropped(old=>old.filter(id=>!gone.has(id)));
+  },[feed,forgotten]);
+  const reconnectDesktop=useCallback((desktopId:string)=>{
+    setDropped(old=>desktopId?old.filter(id=>id!==desktopId):[]);
   },[]);
 
   async function updateGrant(next?:Grant) {
@@ -136,7 +164,14 @@ export function Hosted({relay,observe,sources,render,bridge,mobile:Mobile,sharin
     {saveError && <p id="relay-save-error" role="alert">{saveError}</p>}
     {sources && Sharing && <Sharing key={grant?.thread ?? "off"} grant={grant} busy={busy} sources={sources} device="relay" save={updateGrant}/>}
   </section>);
-  if(client?.prepare&&feed&&Mobile)return <Mobile client={client as MobileClient} feed={feed} error={error} disconnect={disconnect}/>;
+  if(client?.prepare&&feed&&Mobile){
+    const shown=dropped.length||forgotten.length?{
+      ...feed,
+      peers:feed.peers.filter(peer=>!forgotten.includes(peer.device)),
+      threads:feed.threads.filter(thread=>!forgotten.includes(thread.device)&&!dropped.includes(thread.device)),
+    }:feed;
+    return <Mobile client={client as MobileClient} feed={shown} error={error} disconnect={leaveDesktop} forget={forgetDesktop} reconnect={reconnectDesktop} leave={()=>disconnect()}/>;
+  }
   const field="w-full rounded border border-zinc-600 bg-transparent p-2";
   const button="rounded border border-zinc-600 px-2 py-1 hover:bg-zinc-500/20 disabled:opacity-50";
   return <section style={{display:"grid",gap:12,padding:12,overflowWrap:"anywhere",minWidth:0}}>

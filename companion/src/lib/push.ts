@@ -11,7 +11,7 @@ export function pushSettings(owner: string) {
   return { enabled: localStorage.getItem(preference(owner)) === "on", connected: links.has(owner) };
 }
 
-export async function showChatNotification(owner: string, event: string, id: string): Promise<NotificationResult> {
+export async function showChatNotification(owner: string, event: string, id: string, chat?: string): Promise<NotificationResult> {
   if (!pushSettings(owner).enabled || Notification.permission !== "granted") return "blocked";
   if (document.visibilityState !== "visible") return "unsupported";
   const reg = await navigator.serviceWorker.getRegistration(scope(owner));
@@ -26,7 +26,7 @@ export async function showChatNotification(owner: string, event: string, id: str
       resolve(ok ? "accepted" : "failed");
     }
     port1.onmessage = reply => finish(reply.data === true);
-    worker.postMessage({ kind: "chat-alert", event, id }, [port2]);
+    worker.postMessage({ kind: "chat-alert", event, id, chat }, [port2]);
   });
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMobileViewport } from "../hooks/useMobileViewport";
-import { Archive, ArrowLeft, ChevronRight, Plus, Check, Monitor, Square, Trash2 } from "lucide-react";
+import { Archive, ArrowLeft, FolderPlus, LogOut, Plus, Monitor, Square, Trash2, X } from "lucide-react";
 import { Combobox } from "./Combobox";
 import { ChatOptions, availableChoice } from "./ChatOptions";
 import { visibleQueue } from "./QueueDrawer";
@@ -131,12 +131,128 @@ export type DesktopPicker = {
   current: string;
   items: { id: string; name: string; status: string }[];
   choose: (id: string) => void;
-  requestForget: (id: string) => void;
 };
+type DesktopRowItem = { id: string; name: string; status: string };
+function liveDesktop(status: string) {
+  return status !== "Connect" && status !== "Disconnected";
+}
+export function DesktopRows({
+  rows, selected, showAll, allStatus, onSelect, onForget, onDisconnect,
+}: {
+  rows: DesktopRowItem[];
+  selected: string;
+  showAll: boolean;
+  allStatus: string;
+  onSelect: (id: string) => void;
+  onForget: (item: DesktopRowItem | null) => void;
+  onDisconnect: (item: DesktopRowItem | null) => void;
+}) {
+  const anyLive = rows.some(row => liveDesktop(row.status));
+  return (
+    <div id="companion-desktops" role="radiogroup" aria-label="Desktops">
+      {showAll && (
+        <div id="companion-desktop-all" className="desktopRow">
+          <button
+            id="companion-desktop-all-row"
+            className="chatRow min-w-0"
+            aria-pressed={selected === ""}
+            onClick={() => onSelect("")}
+          >
+            <Monitor size={18}/><span>All desktops<small>{allStatus}</small></span>
+          </button>
+          <div id="companion-desktop-all-actions" className="desktopActions">
+            <button
+              id="companion-forget-all"
+              className="danger"
+              aria-label="Forget all desktops"
+              title="Forget all"
+              aria-haspopup="dialog"
+              onClick={() => onForget(null)}
+            >
+              <Trash2 size={18}/>
+            </button>
+            <button
+              id="companion-disconnect-all"
+              className="danger"
+              aria-label="Disconnect from all desktops"
+              title="Disconnect from all"
+              aria-haspopup="dialog"
+              disabled={!anyLive}
+              onClick={() => onDisconnect(null)}
+            >
+              <LogOut size={18}/>
+            </button>
+            <label id="companion-select-all-label" className="desktopSelect" title="Select all">
+              <input
+                id="companion-select-all"
+                type="radio"
+                name="companion-desktop"
+                checked={selected === ""}
+                aria-label="Select all desktops"
+                onChange={() => onSelect("")}
+              />
+            </label>
+          </div>
+        </div>
+      )}
+      {rows.map(item => {
+        const active = item.id === selected;
+        return (
+          <div key={item.id} id={"companion-desktop-" + item.id} className="desktopRow">
+            <button
+              id={"companion-desktop-row-" + item.id}
+              className="chatRow min-w-0"
+              aria-pressed={active}
+              title={item.name}
+              onClick={() => onSelect(item.id)}
+            >
+              <Monitor size={18}/><span>{item.name}<small>{item.status}</small></span>
+            </button>
+            <div id={"companion-desktop-actions-" + item.id} className="desktopActions">
+              <button
+                id={"companion-forget-" + item.id}
+                className="danger"
+                aria-label={"Forget " + item.name}
+                title="Forget desktop"
+                aria-haspopup="dialog"
+                onClick={() => onForget(item)}
+              >
+                <Trash2 size={18}/>
+              </button>
+              <button
+                id={"companion-disconnect-" + item.id}
+                className="danger"
+                aria-label={"Disconnect " + item.name}
+                title="Disconnect"
+                aria-haspopup="dialog"
+                disabled={!liveDesktop(item.status)}
+                onClick={() => onDisconnect(item)}
+              >
+                <LogOut size={18}/>
+              </button>
+              <label id={"companion-select-label-" + item.id} className="desktopSelect" title={"Select " + item.name}>
+                <input
+                  id={"companion-select-" + item.id}
+                  type="radio"
+                  name="companion-desktop"
+                  checked={active}
+                  aria-label={"Select " + item.name}
+                  onChange={() => onSelect(item.id)}
+                />
+              </label>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
-export function CompanionShell({ client, feed, error, disconnect, picker: relay, onAddDesktop }: MobileProps & {
+export function CompanionShell({ client, feed, error, disconnect, forget, reconnect, leave, picker: relay, onAddDesktop, openChat, onOpenChat }: MobileProps & {
   picker?: DesktopPicker;
   onAddDesktop?: () => void;
+  openChat?: string;
+  onOpenChat?: () => void;
 }) {
   const [tab, select] = useState(0);
   const viewKey = "companion.views." + feed.me;
@@ -159,19 +275,6 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
     const timer=setInterval(()=>tick(Date.now()),60000);
     return ()=>clearInterval(timer);
   },[]);
-  const pinKey = "companion.pins." + feed.me;
-  const [pins, setPins] = useState<string[]>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(pinKey) ?? "[]");
-      if (Array.isArray(saved)) return saved.filter(id => typeof id === "string");
-    } catch { /* Use session-only favorites when storage is unavailable. */ }
-    return [];
-  });
-  function togglePin(id: string) {
-    const next = pins.includes(id) ? pins.filter(p => p !== id) : [...pins, id];
-    setPins(next);
-    try { localStorage.setItem(pinKey, JSON.stringify(next)); } catch { /* Session only. */ }
-  }
   const { shell, installed, active } = useMobileViewport();
   const confirm = useConfirm();
   const [historyError, warn] = useState("");
@@ -187,6 +290,17 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
     });
   }
   const [pending, track] = useState<Record<string, Pending>>({});
+  const newProjectDialogRef = useRef<HTMLDialogElement>(null);
+  const newProjectInputRef = useRef<HTMLInputElement>(null);
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [newProjectDevice, setNewProjectDevice] = useState("");
+  const [newProjectName, setNewProjectName] = useState("");
+  const [newProjectPending, setNewProjectPending] = useState<{
+    device: string;
+    thread: string;
+    id: string;
+    error?: string;
+  } | null>(null);
   const [choices, configure] = useState<Record<number, { picker: string; agent: string; serial: string; location?: string; branch?: string }>>(
     {},
   );
@@ -202,29 +316,147 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
     configure((old) => ({ ...old, [tab]: { ...old[tab], agent: value } }));
   }
   const locks = useRef(new Set<string>());
-  // Relay storage is already scoped by owner. Keep existing pins and views
+  // Relay storage is already scoped by owner. Keep existing views
   // stable when the desktop's display name changes.
   const hosted = !!relay;
   const all = useMemo(()=>desktops({threads:feed.threads}).map(d =>
     hosted ? { ...d, storageDevice: "Desktop" } : d),[feed.threads,hosted]);
   const hosts = [...new Set([...feed.peers.map(p => p.device), ...all.map(d => d.device)])];
-  const items = relay?.items ?? hosts.map(id => ({ id, name: id, status: feed.online ? "Connected" : "Offline" }));
+  const liveHosts = new Set(all.map(d => d.device));
+  const items = relay?.items ?? hosts.map(id => ({
+    id, name: id,
+    status: !feed.online ? "Offline" : liveHosts.has(id) ? "Connected" : "Disconnected",
+  }));
   const multiple = !relay && !device && hosts.length>1;
   const chosen = relay?.current ?? (device || (hosts.length===1 ? hosts[0] : ""));
-  const desktopItems = !relay && (hosts.length>1 || device && !hosts.includes(device))
-    ? [{id:"",name:"All desktops",status:feed.online ? hosts.length+" connected" : "Offline"},...items] : items;
+  const showAll = !relay && (items.length > 1 || !!device);
+  const liveCount = items.filter(item => item.status === "Connected").length;
+  const desktopItems = showAll
+    ? [{id:"",name:"All desktops",status:feed.online ? liveCount+" connected" : "Offline"},...items] : items;
+  useEffect(() => {
+    if (relay) return;
+    if (device && !hosts.includes(device)) filterDevice("");
+    setViews((old) => {
+      let changed = false;
+      const next = { ...old };
+      for (const n of [0, 1]) {
+        const key = old[n];
+        if (!key || key === "new") continue;
+        try {
+          const [id] = JSON.parse(key) as [string];
+          if (!hosts.includes(id)) {
+            next[n] = "";
+            changed = true;
+          }
+        } catch { /* Keep an unreadable view key. */ }
+      }
+      return changed ? next : old;
+    });
+  }, [relay, device, hosts.join("\0")]);
   const access = multiple || !feed.online ? undefined : all.find(d=>relay || d.device===chosen)?.catalog?.access;
   const projectModel = useMemo(()=>
-    projectList(all,device,projectView.filters,pins,projectView.view.sort,false,now),
-    [all,device,projectView.filters,pins,projectView.view.sort,now]);
+    projectList(all,device,projectView.filters,projectView.view.sort,false,now),
+    [all,device,projectView.filters,projectView.view.sort,now]);
   const attentionModel = useMemo(()=>
-    projectList(all,device,attentionView.filters,pins,attentionView.view.sort,true,now),
-    [all,device,attentionView.filters,pins,attentionView.view.sort,now]);
+    projectList(all,device,attentionView.filters,attentionView.view.sort,true,now),
+    [all,device,attentionView.filters,attentionView.view.sort,now]);
   const { entries, projects, visibleProjects } = projectModel;
+  useEffect(() => {
+    if (!openChat) return;
+    const entry = entries.find((e) => e.chat.id === openChat || e.chat.segment === openChat);
+    if (!entry) return;
+    select(0);
+    setViews((old) => ({ ...old, 0: entry.key }));
+    onOpenChat?.();
+  }, [openChat, entries, onOpenChat]);
   const attention = entries.filter((e) => e.chat.project && needsAttention(e.chat));
   const urgent = attention.filter((e) => e.chat.actions.length);
   const targets: Target[] = projects.filter(({desktop, project}) => canCreate(desktop) && project.agents.length)
           .map(({ desktop, project }) => ({ desktop, project: project.id, agent: project.agents[0] }));
+  const projectCreateDesktops = all.filter(
+    (d) => feed.online && (!device || d.device === device) && canCreate(d) && d.data.canCreateProject,
+  );
+  const selectedNewProjectDesktop =
+    projectCreateDesktops.find((d) => d.device === newProjectDevice) ?? projectCreateDesktops[0];
+  const pendingProjectDesktop = newProjectPending
+    ? all.find((d) => d.device === newProjectPending.device && d.thread === newProjectPending.thread)
+    : undefined;
+  const pendingProjectResult =
+    newProjectPending?.id && pendingProjectDesktop
+      ? pendingProjectDesktop.data.results[newProjectPending.id]
+      : undefined;
+  const pendingProjectStatus = newProjectPending?.id
+    ? feed.commands.find((c) => c.id === newProjectPending.id)?.status
+    : undefined;
+  const pendingProjectError =
+    newProjectPending?.error ||
+    (pendingProjectResult?.startsWith("error:")
+      ? pendingProjectResult.slice(6)
+      : pendingProjectStatus === "rejected"
+        ? "Could not create project. Check desktop settings and permissions."
+        : pendingProjectStatus === "uncertain"
+          ? "Delivery uncertain. Check your desktop before retrying."
+          : "");
+  const creatingProject =
+    !!newProjectPending &&
+    !pendingProjectError &&
+    (!pendingProjectResult || pendingProjectResult.startsWith("error:"));
+
+  useEffect(() => {
+    const dialog = newProjectDialogRef.current;
+    if (!dialog) return;
+    if (newProjectOpen) {
+      if (!dialog.open) dialog.showModal();
+      requestAnimationFrame(() => newProjectInputRef.current?.focus());
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [newProjectOpen]);
+
+  useEffect(() => {
+    if (!newProjectOpen || !newProjectPending || !pendingProjectDesktop) return;
+    if (!pendingProjectResult || pendingProjectResult.startsWith("error:")) return;
+    const ready = targets.find(
+      (t) => t.desktop.device === pendingProjectDesktop.device && t.project === pendingProjectResult,
+    );
+    if (!ready) return;
+    setNewProjectOpen(false);
+    setNewProjectPending(null);
+    setNewProjectName("");
+    create(keyOf(ready.desktop, ready.project));
+  }, [newProjectOpen, newProjectPending, pendingProjectDesktop, pendingProjectResult, targets]);
+
+  function openNewProject() {
+    setNewProjectDevice(projectCreateDesktops[0]?.device ?? "");
+    setNewProjectName("");
+    setNewProjectPending(null);
+    setNewProjectOpen(true);
+  }
+
+  function closeNewProject() {
+    if (creatingProject) return;
+    setNewProjectOpen(false);
+    setNewProjectPending(null);
+  }
+
+  async function submitNewProject() {
+    const targetDesktop = selectedNewProjectDesktop;
+    const trimmed = newProjectName.trim();
+    if (!targetDesktop || !trimmed || creatingProject) return;
+    setNewProjectPending({ device: targetDesktop.device, thread: targetDesktop.thread, id: "" });
+    try {
+      const send = await client.prepare(targetDesktop, { kind: "createProject", name: trimmed });
+      await send();
+      setNewProjectPending({ device: targetDesktop.device, thread: targetDesktop.thread, id: send.id });
+    } catch (e) {
+      setNewProjectPending({
+        device: targetDesktop.device,
+        thread: targetDesktop.thread,
+        id: "",
+        error: String(e),
+      });
+    }
+  }
   const target = targets.find((t) => keyOf(t.desktop, t.project) === picker);
   const selectedProject = projects.find((p) => p.desktop === target?.desktop && p.project.id === target.project)
     ?.project;
@@ -526,6 +758,9 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
                 decide={!blocked && !offline && d.data.access.decide}
                 send={d.data.access.send}
                 submit={(r) => void submit(key, d, r)}
+                approvalAsk={d.data.approvalAsk}
+                review={p?.request.kind === "askApproval" ? d.data.reviews?.[p.id] : undefined}
+                asking={p?.request.kind === "askApproval" && !d.data.reviews?.[p.id] && status !== "rejected"}
                 load={(limit) =>
                   void client
                     .prepare(d, { kind: "read", id: chat.id, limit })
@@ -621,16 +856,86 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
       relay.choose(id);
       return;
     }
+    if (id && items.find(item => item.id === id)?.status === "Disconnected") void reconnect?.(id);
     filterDevice(id);
     projectView.set(blank);
     attentionView.set(blank);
     setViews({});
     if (tab===3) select(0);
   }
+  function requestForget(item: DesktopRowItem | null) {
+    const allRows = !item;
+    void confirm({
+      title: allRows ? "Forget all desktops?" : "Forget " + item.name + "?",
+      description: allRows
+        ? "This removes every desktop from this device. You’ll need to pair again to reconnect. Desktop history stays intact."
+        : "This removes the desktop from this device. You’ll need to pair again to reconnect. Desktop history stays intact.",
+      confirmLabel: allRows ? "Forget all" : "Forget desktop",
+      danger: true,
+    }).then((ok) => {
+      if (ok) void forget?.(item?.id ?? "");
+    });
+  }
+  function requestDisconnect(item?: DesktopRowItem | null) {
+    if (!item) {
+      if (!items.length) {
+        void confirm({
+          title: "Disconnect this device?",
+          description: "Local messages, credentials and drafts will be cleared. Desktop history will remain.",
+          confirmLabel: "Disconnect",
+          danger: true,
+        }).then((ok) => {
+          if (ok) void (leave ? leave() : disconnect(""));
+        });
+        return;
+      }
+      void confirm(
+        feed.me.length === 64
+          ? {
+              title: "Disconnect from all desktops and return to My computers?",
+              description: "This ends live sessions. Pairing stays on this device.",
+              confirmLabel: "Disconnect",
+              danger: true,
+            }
+          : {
+              title: "Disconnect from all desktops?",
+              description: "Projects and chats will leave Companion. Desktops stay listed until you forget them.",
+              confirmLabel: "Disconnect",
+              danger: true,
+            },
+      ).then((ok) => {
+        if (ok) void disconnect("");
+      });
+      return;
+    }
+    const remaining = items.filter((other) => other.id !== item.id && liveDesktop(other.status));
+    const last = remaining.length === 0;
+    void confirm(
+      feed.me.length === 64
+        ? {
+            title: last && item.id === (relay?.current ?? item.id)
+              ? "Disconnect " + item.name + " and return to My computers?"
+              : "Disconnect " + item.name + "?",
+            description: "This ends the live session. Pairing stays on this device.",
+            confirmLabel: "Disconnect",
+            danger: true,
+          }
+        : {
+            title: "Disconnect " + item.name + "?",
+            description: last
+              ? "Projects and chats will leave Companion. The desktop stays listed until you forget it."
+              : "Projects and chats from this desktop will leave Companion. Other desktops stay connected.",
+            confirmLabel: "Disconnect",
+            danger: true,
+          },
+    ).then((ok) => {
+      if (ok) void disconnect(item.id);
+    });
+  }
   if (relay && relay.owner !== relay.current) return null;
   return (
     <div id="companion-shell" className="shell" ref={shell} data-installed={installed} data-mobile={active}>
-      {error && <aside role="alert">{error} {feed.me.length===64 && <button onClick={disconnect}>My computers</button>}</aside>}
+      {error && <aside role="alert">{error} {feed.me.length===64 && <button onClick={() => void (leave ? leave() : disconnect(""))}>My computers</button>}</aside>}
       {tabs.map(({ label, id: n }) => (
         <section key={label} hidden={tab !== n}>
           <div id={`companion-list-${n}`} className="list" hidden={!!views[n]}>
@@ -640,42 +945,59 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
                 {n === 3 && <button id="add-desktop" onClick={onAddDesktop ?? (() => window.open("/", "_blank", "noopener"))}>
                   <Plus size={18}/> Add desktop
                 </button>}
-                {n === 0 && targets.some(t => visibleProjects.has(keyOf(t.desktop, t.project))) && (
-                  <button className="startChat" aria-label="New chat" onClick={() => create()}>
-                    <Plus size={18} /> New chat
-                  </button>
+                {n === 0 && (projectCreateDesktops.length > 0 || targets.some(t => visibleProjects.has(keyOf(t.desktop, t.project)))) && (
+                  <div className="headerActions">
+                    {projectCreateDesktops.length > 0 && (
+                      <button
+                        id="add-projects-button"
+                        className="newProject"
+                        aria-label="Add Projects"
+                        aria-haspopup="dialog"
+                        aria-expanded={newProjectOpen}
+                        aria-controls="add-projects-drawer"
+                        onClick={openNewProject}
+                      >
+                        <FolderPlus size={18} /> Add Projects
+                      </button>
+                    )}
+                    {targets.some(t => visibleProjects.has(keyOf(t.desktop, t.project))) && (
+                      <button className="startChat" aria-label="New chat" onClick={() => create()}>
+                        <Plus size={18} /> New chat
+                      </button>
+                    )}
+                  </div>
                 )}
               </header>
             )}
             {n === 3 && <>
-              {!relay && (items.length > 1 || device) && (
-                <button className="chatRow" aria-pressed={!device} onClick={() => openDesktop("")}>
-                  <Monitor size={18}/><span>All desktops</span>{!device && <Check size={18}/>}
+              {!!items.length && <DesktopRows
+                rows={items}
+                selected={chosen}
+                showAll={showAll}
+                allStatus={feed.online ? liveCount + " connected" : "Offline"}
+                onSelect={openDesktop}
+                onForget={requestForget}
+                onDisconnect={requestDisconnect}
+              />}
+              {!items.length && <>
+                <p>Open ce-ade on a desktop and enable Companion.</p>
+                <button
+                  id="companion-disconnect"
+                  className="danger secondary disconnectDesktop"
+                  onClick={() => requestDisconnect()}
+                >
+                  <LogOut size={17} /> Disconnect
                 </button>
-              )}
-              {items.map(item => {
-                const active = item.id === (relay?.current ?? (device || (items.length === 1 ? items[0].id : "")));
-                return <div key={item.id} className="flex items-center gap-2">
-                  <button className="chatRow min-w-0" aria-pressed={active}
-                    title={item.name} onClick={() => openDesktop(item.id)}>
-                    <Monitor size={18}/><span>{item.name}<small>{item.status}</small></span>
-                    {active ? <Check size={18}/> : <ChevronRight size={16}/>}
-                  </button>
-                  {relay && <button className="danger shrink-0" aria-label={`Forget ${item.name}`}
-                    title="Forget desktop" aria-haspopup="dialog" onClick={() => relay.requestForget(item.id)}>
-                    <Trash2 size={18}/>
-                  </button>}
-                </div>;
-              })}
-              {!items.length && <p>Open ce-ade on a desktop and enable Companion.</p>}
+              </>}
             </>}
             {(n === 0 || n === 1) && <CatalogList
               archiveAction={archiveAction}
               listing={n === 0 ? projectView : attentionView} model={n === 0 ? projectModel : attentionModel}
-              now={now} pins={pins} pin={togglePin} create={create} open={key=>go(n,key)}
+              now={now} create={create} open={key=>go(n,key)}
               empty={!feed.online ? "Offline · Waiting for a connection" :
                 !items.length ? "Connect a desktop to get started." :
-                device && !hosts.includes(device) ? "Desktop disconnected. Choose another desktop." :
+                device && items.some(item => item.id === device && item.status === "Disconnected") ? "Desktop disconnected. Choose another desktop." :
+                !all.length && items.length && items.every(item => item.status === "Disconnected") ? "No connected desktops." :
                 !all.length ? "Waiting for shared projects…" :
                 !projects.length ? "Share projects from the desktop Companion panel to see them here." :
                 n === 1 && !attention.length ? "Nothing needs your attention" : ""}
@@ -683,17 +1005,102 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
                 access={access} multiple={multiple}/>}
             />}
             {n === 2 && (
-              <SettingsView
-                devices={hosts}
-                disconnect={disconnect}
-                error={error}
-                me={feed.me}
-              />
+              <SettingsView me={feed.me} />
             )}
           </div>
           {views[n] && conversation(n)}
         </section>
       ))}
+      <dialog
+        id="add-projects-drawer"
+        ref={newProjectDialogRef}
+        className="projectDrawer"
+        aria-labelledby="add-projects-title"
+        onCancel={(event) => {
+          if (creatingProject) event.preventDefault();
+        }}
+        onClose={() => {
+          if (newProjectOpen) closeNewProject();
+          document.getElementById("add-projects-button")?.focus({ preventScroll: true });
+        }}
+        onClick={(event) => {
+          if (event.target === event.currentTarget) closeNewProject();
+        }}
+      >
+        <form
+          id="add-projects-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submitNewProject();
+          }}
+        >
+          <header id="add-projects-header">
+            <h2 id="add-projects-title">Add project</h2>
+            <button
+              id="add-projects-close"
+              type="button"
+              aria-label="Close add project"
+              disabled={creatingProject}
+              onClick={closeNewProject}
+            >
+              <X id="add-projects-close-icon" size={16} />
+            </button>
+          </header>
+          <p id="add-projects-description">
+            Creates a Git repository with a default .gitignore in your desktop’s default new project folder and starts a chat.
+          </p>
+          <div className="newProjectField" id="add-projects-desktop">
+            Desktop
+            <Combobox
+              label="Desktop"
+              value={selectedNewProjectDesktop?.device ?? ""}
+              disabled={creatingProject}
+              options={projectCreateDesktops.map((d) => ({
+                value: d.device,
+                label: items.find((item) => item.id === d.device)?.name ?? d.device,
+              }))}
+              onChange={setNewProjectDevice}
+            />
+          </div>
+          <label className="newProjectField" htmlFor="add-projects-name">
+            Project name
+            <input
+              id="add-projects-name"
+              ref={newProjectInputRef}
+              type="text"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              maxLength={100}
+              disabled={creatingProject}
+              placeholder="my-project"
+              value={newProjectName}
+              onChange={(event) => {
+                setNewProjectName(event.target.value);
+                if (newProjectPending && !creatingProject) setNewProjectPending(null);
+              }}
+            />
+          </label>
+          {pendingProjectError && (
+            <p id="add-projects-error" role="alert" className="newProjectError">
+              {pendingProjectError}
+            </p>
+          )}
+          <div className="addProjectActions" id="add-projects-actions">
+            <button id="add-projects-cancel" type="button" disabled={creatingProject} onClick={closeNewProject}>
+              Cancel
+            </button>
+            <button
+              id="add-projects-submit"
+              type="submit"
+              className="primary"
+              disabled={creatingProject || !newProjectName.trim() || !selectedNewProjectDesktop}
+            >
+              {creatingProject ? "Creating…" : "Create project"}
+            </button>
+          </div>
+        </form>
+      </dialog>
       <BottomNavigation
         tab={tab}
         count={urgent.length}

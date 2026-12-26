@@ -56,6 +56,13 @@ test("push alerts respect selected projects even for background turns", async ()
   assert.equal(sharesAlert(grant, {...alert, session:"synced-private"}), false);
   assert.equal(sharesAlert(undefined, alert), false);
 });
+test("alert chat ids match the shared catalog conversation", async () => {
+  const { alertChatId, catalog, chat } = await setup();
+  const id = await alertChatId({ project: "two", agent: "Agent", session: "chat", event: "done" }, { access });
+  assert.equal(id, chat.id);
+  assert.equal(catalog.chats.some((row) => row.id === id || row.segment === id), true);
+  assert.equal(await alertChatId({ project: "two", agent: "Agent", session: "chat", event: "done" }, { thread: "legacy" }), "legacy");
+});
 async function setup() {
   const calls = [];
   const projects = [
@@ -69,7 +76,7 @@ async function setup() {
     activity: {},
     projectSessions: () => undefined,
     runtime: { builtinAgents: ["Agent"] },
-    pendingPermissions: { r: { ...target, prompt: "Run", turnId: "turn" } },
+    pendingPermissions: { r: { ...target, prompt: "Run", turnId: "turn", reason: "Custom Rule: deploy" } },
     pendingQuestions: {
       q: {
         ...target,
@@ -83,6 +90,7 @@ async function setup() {
   };
   const plan = { turnId: "plan", markdown: "Review this" };
   const stored = new Map();
+  const settingsObj = { settingsFolder: "folder", defaultProjectsFolder: "" };
   const mocks = {
     "../workspace-state": {readState:(k,fallback)=>stored.get(k)??fallback,writeState:(k,v)=>stored.set(k,v)},
     "../../../../companion/src/lib/catalog": await load("../../../../companion/src/lib/catalog.ts"),
@@ -94,14 +102,31 @@ async function setup() {
       sessionKey: () => "",
       composerDraftKey: (...parts) => parts.join("/"),
     },
-    "../stores/projects": { useProjects: { getState: () => ({ projects }) } },
+    "../stores/projects": {
+      useProjects: {
+        getState: () => ({
+          projects,
+          ensure: async (path) => {
+            const existing = projects.find((p) => p.path === path);
+            if (existing) return existing;
+            const created = { id: "p-" + projects.length, name: path.split("/").pop(), path, localPath: true };
+            projects.push(created);
+            return created;
+          },
+        }),
+      },
+    },
     "../stores/settings": {
       useSettings: {
-        getState: () => ({ agents: { customAgents: [], models:{Agent:"one"}, hiddenModels:{Agent:["hidden"]} }, settings: { settingsFolder: "folder" } }),
+        getState: () => ({ agents: { customAgents: [], models:{Agent:"one"}, hiddenModels:{Agent:["hidden"]}, approvalAskModel: "review-model", approvalAskThinking: "low" }, settings: settingsObj }),
       },
     },
     "../git-client": {
       discoverRepos: async path => ({path}),
+      createProject: async (parent, name) => {
+        calls.push(["createProject", parent, name]);
+        return parent + "/" + name;
+      },
       listWorktrees: async (path, repo) => [{path, main:repo === "."}, {path:path==="two" ? "host/local/fix" : path+"/fix", branch:"fix"}, {path:path+"/gone", missing:true}],
       createWorktree: async (...args) => {
         calls.push(["create", ...args]);
@@ -132,7 +157,21 @@ async function setup() {
       advertised:null, probing:[], modelsLoading:false, ensureModels:async()=>null,
     })}},
     "../paths": { relativeTo:(base,p)=>p.slice(base.length+1), joinPath:(p,f)=>p+"/"+f, fileName:p=>p.split("/").pop(), newId: () => "fresh", projectKey: (p) => p, sameProject: (a, b) => a === b },
-    "../chat-client": { aiChatList: async () => [{ id: "existing", updatedAt: 0, title: "AI" }] },
+    "../chat-client": {
+      aiChatList: async () => [{ id: "existing", updatedAt: 0, title: "AI" }],
+      aiChatStatus: async () => ({ keys: [{ provider: "vercel", configured: true }] }),
+    },
+    "../approval-ask": {
+      approvalCommand: (request) => ({ command: request.prompt, cwd: undefined, full: request.prompt }),
+      collectApprovalScripts: async () => [],
+      approvalAskPrompt: () => "review prompt",
+      APPROVAL_ASK_INSTRUCTIONS: "review",
+    },
+    "../ai-chat-gateway": {
+      listGatewayModels: async () => [{ id: "review-model", name: "Review model" }],
+      generateApprovalReview: async () => "Verdict: Safe",
+      gatewayErrorText: (caught) => String(caught?.message ?? caught),
+    },
     "../stores/chat-mode": { UNFILED: "unfiled" },
     "../stores/ai-chat": {
       createChatSession: () => {
@@ -146,12 +185,12 @@ async function setup() {
       },
     },
   };
-  const { desktopBridge, sharesAlert } = await load("./desktop.ts", mocks);
+  const { desktopBridge, sharesAlert, alertChatId } = await load("./desktop.ts", mocks);
   const bridge = desktopBridge();
   const run = (cmd, permissions = access, active = () => true, scope) => bridge(permissions, active, cmd, "receipt", scope);
   const catalog = await run();
   const chat = catalog.chats.find((c) => c.project === catalog.projects[1].id);
-  return { stored, state, calls, run, catalog, chat, plan, projects, sharesAlert, client:mocks["../agent-client"],desktopBridge };
+  return { stored, state, calls, run, catalog, chat, plan, projects, settingsObj, sharesAlert, alertChatId, client:mocks["../agent-client"],desktopBridge };
 }
 test("a provider change keeps one conversation, history, worktree and routing across reconnects", async()=>{
   const {state,calls,run,catalog,client,desktopBridge}=await setup();
@@ -411,11 +450,34 @@ test("each pending action uses its exact owner and revision", async () => {
     answers: [{ id: "question", selected: ["ok"] }],
   });
   await run({ ...decide, action: chat.actions[2].id, choice: "build" });
+  assert.equal(chat.actions[0].reason, "Custom Rule: deploy");
   assert.deepEqual(calls[0], ["turn", "r", true, "once"]);
   assert.equal(calls[1][0], "q");
   assert.equal(calls[1][1][0].question, "Choose");
   assert.equal(calls[2][6].turnId, "plan");
   assert.equal(calls[2][7], true);
+});
+test("companion allow-all choices reach the desktop permission answer", async () => {
+  const turn = await setup();
+  assert.equal(await turn.run({ kind: "decide", id: turn.chat.id, action: turn.chat.actions[0].id, choice: "allowTurn" }), true);
+  assert.deepEqual(turn.calls[0], ["turn", "r", true, "allowTurn"]);
+  const chat = await setup();
+  assert.equal(await chat.run({ kind: "decide", id: chat.chat.id, action: chat.chat.actions[0].id, choice: "allowChat" }), true);
+  assert.deepEqual(chat.calls[0], ["turn", "r", true, "allowChat"]);
+});
+test("Ask AI reviews a pending approval without deciding it", async () => {
+  const { run, chat } = await setup();
+  assert.equal(chat.actions[0].reason, "Custom Rule: deploy");
+  assert.equal((await run()).approvalAsk?.model, "review-model");
+  assert.equal(await run({ kind: "askApproval", id: chat.id, action: chat.actions[0].id, model: "review-model" }), true);
+  let catalog = await run();
+  for (let i = 0; i < 20 && !catalog.reviews?.receipt; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    catalog = await run();
+  }
+  assert.equal(catalog.reviews?.receipt, "Verdict: Safe");
+  assert.equal(catalog.chats.find((c) => c.id === chat.id)?.actions[0]?.kind, "approval");
+  assert.equal(await run({ kind: "askApproval", id: chat.id, action: chat.actions[0].id }, { ...access, decide: false }), false);
 });
 test("catalog publishes queued messages from the live session", async () => {
   const { state, run, catalog } = await setup();
@@ -480,6 +542,37 @@ test("old AI grants cannot expose or operate on non-project chats", async () => 
 });
 
 
+test("running chats keep catalog order until status changes", async () => {
+  const { state, client, desktopBridge } = await setup();
+  const stamps = { one: "2026-01-01T00:00:00.000Z", two: "2026-01-02T00:00:00.000Z" };
+  client.agentSessions = async (path) => path === "three" ? [] : [{
+    name: "chat", recordId: "rec" + path, cwd: path + "/fix", lastUsedAt: stamps[path],
+  }];
+  const running = (path) => ({ "": { recordId: "rec" + path, running: { turnId: "turn", cancelling: false } } });
+  state.projectSessions = (path) => path === "one" || path === "two" ? running(path) : undefined;
+  const bridge = desktopBridge();
+  const run = () => bridge(access, () => true);
+  const first = await run();
+  const order = first.chats.map((chat) => chat.id);
+  const updated = Object.fromEntries(first.chats.map((chat) => [chat.id, chat.updated]));
+  assert.deepEqual(first.chats.map((chat) => chat.status), ["running", "running"]);
+  assert.equal(first.chats[0].updated, Date.parse(stamps.two));
+  assert.equal(first.chats[1].updated, Date.parse(stamps.one));
+  stamps.one = "2026-01-04T00:00:00.000Z";
+  stamps.two = "2026-01-03T00:00:00.000Z";
+  const second = await run();
+  assert.deepEqual(second.chats.map((chat) => chat.id), order);
+  for (const chat of second.chats) assert.equal(chat.updated, updated[chat.id]);
+  state.projectSessions = (path) => path === "two" ? running(path) : undefined;
+  const third = await run();
+  const finished = third.chats.find((chat) => chat.project === first.projects[0].id);
+  const still = third.chats.find((chat) => chat.project === first.projects[1].id);
+  assert.equal(finished.status, "idle");
+  assert.ok(finished.updated > updated[finished.id]);
+  assert.equal(still.status, "running");
+  assert.equal(still.updated, updated[still.id]);
+  assert.equal(third.chats[0].id, finished.id);
+});
 test("reconnection checks the new grant before acting on a previously shared chat", async () => {
   const {run,chat,calls}=await setup();
   const cmd={kind:"send",id:chat.id,text:"hello"};
@@ -838,4 +931,33 @@ test("local QR has a quiet zone, byte payload and bounded capacity", async () =>
   assert.equal(parseInt(bits.slice(20,24)+bits.slice(32,36),2),104);
   assert.ok(qrPath("a".repeat(230)).includes("M56 "));
   assert.equal(qrPath("a".repeat(231)),null);
+});
+
+test("Companion creates a project in the configured default folder and exposes it in the catalog", async () => {
+  const { run, calls, settingsObj } = await setup();
+  // Without defaultProjectsFolder configured, canCreateProject is omitted and creation is rejected.
+  const before = await run();
+  assert.equal(before.canCreateProject, undefined);
+  assert.equal(await run({ kind: "createProject", name: "mobile-app" }), false);
+
+  // Configure defaultProjectsFolder: now allowed when sharing all projects with create+send.
+  settingsObj.defaultProjectsFolder = "/repos";
+  const ready = await run();
+  assert.equal(ready.canCreateProject, true);
+  // Restricted scope or missing permission rejects creation.
+  assert.equal((await run(undefined, access, () => true, { projects: ["a"] })).canCreateProject, undefined);
+  assert.equal(await run({ kind: "createProject", name: "mobile-app" }, access, () => true, { projects: ["a"] }), false);
+  assert.equal(await run({ kind: "createProject", name: "mobile-app" }, { ...access, create: false }), false);
+  // Invalid name is rejected with an error result.
+  assert.equal(await run({ kind: "createProject", name: "../bad" }), false);
+  const afterBad = await run();
+  assert.match(afterBad.results.receipt, /^error:/);
+
+  // Valid creation succeeds and adds the project to the catalog.
+  assert.equal(await run({ kind: "createProject", name: "mobile-app" }), true);
+  assert.deepEqual(calls.at(-1), ["createProject", "/repos", "mobile-app"]);
+  const after = await run();
+  const created = after.projects.find((p) => p.name === "mobile-app");
+  assert.ok(created);
+  assert.equal(after.results.receipt, created.id);
 });

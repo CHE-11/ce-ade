@@ -1,7 +1,7 @@
 //! Finds MCP servers already configured on this machine and in saved projects.
 //!
 //! The scan reads well-known config files from Cursor, Claude, VS Code, Codex,
-//! Gemini, Windsurf, Zed, Continue, Cline, Copilot, and acpx, plus project
+//! Gemini, Windsurf, Zed, Continue, Cline, and Copilot, plus project
 //! files such as `.cursor/mcp.json` and `.ce-ade/mcp.json`. Missing files are
 //! skipped. A file that exists but cannot be parsed is reported as a note.
 
@@ -198,13 +198,6 @@ fn candidates(projects: &[(String, PathBuf)]) -> Vec<Candidate> {
         );
         push(
             &mut list,
-            "acpx",
-            home.join(".acpx").join("config.json"),
-            FileKind::Json,
-            None,
-        );
-        push(
-            &mut list,
             "Continue",
             home.join(".continue").join("config.json"),
             FileKind::Json,
@@ -298,7 +291,6 @@ fn candidates(projects: &[(String, PathBuf)]) -> Vec<Candidate> {
             (PathBuf::from(".mcp.json"), FileKind::Json),
             (PathBuf::from("mcp.json"), FileKind::Json),
             (PathBuf::from(".gemini").join("settings.json"), FileKind::Json),
-            (PathBuf::from(".acpxrc.json"), FileKind::Json),
             (PathBuf::from(".codex").join("config.toml"), FileKind::Toml),
         ] {
             push(&mut list, &source, root.join(relative), kind, project.clone());

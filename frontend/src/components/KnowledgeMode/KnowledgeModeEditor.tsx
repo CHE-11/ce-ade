@@ -1,0 +1,581 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { confirm } from "@tauri-apps/plugin-dialog";
+import { ClipboardPaste, Columns2, Copy, Eye, FileCode2, FilePenLine, Save, Scissors, Search, X } from "lucide-react";
+import { FileIcon } from "../Editor/FileIcon";
+import { PdfPreview } from "../Editor/PdfPreview";
+import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
+import { cn } from "@/lib/cn";
+import { standaloneDocument, openChange } from "@/lib/git-client";
+import { monaco, setupMonaco } from "@/lib/monaco/setup";
+import { BASE_EDITOR_OPTIONS, editorOptions } from "@/lib/monaco/options";
+import { MONACO_THEME } from "@/lib/monaco/theme";
+import { fileName, isImagePath, isPdfPath, relativeTo } from "@/lib/paths";
+import { readState, writeState } from "@/lib/workspace-state";
+import { readBinaryFile } from "@/lib/workbench-client";
+import { useSettings } from "@/lib/stores/settings";
+import { readZoom, useZoomLevel } from "@/lib/zoom";
+import { startKnowledgeTabGesture, useKnowledgeStripDrop, useKnowledgeTabDragging } from "@/lib/knowledge-tab-drag";
+import type { EditorSettings, StandaloneDocument } from "../../../../types/git";
+import type { KnowledgeView, VaultSettings } from "@/lib/knowledge-vault";
+import type { VaultNote } from "@/lib/knowledge-index";
+import { isVaultNote } from "@/lib/knowledge-wiki";
+import { KnowledgePreview } from "./KnowledgePreview";
+import { KnowledgeProperties } from "./KnowledgeProperties";
+import { parseFrontmatter } from "@/lib/knowledge-wiki";
+import type { VaultNote as HoverNote } from "@/lib/knowledge-index";
+
+export type KnowledgeDocument = StandaloneDocument & {
+  draft: string;
+  error?: string;
+  saving?: boolean;
+};
+
+const action = "rounded px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-40";
+const fileUri = (paneId: string, path: string) => monaco.Uri.from({ scheme: "knowledge", path: "/" + paneId + "/" + path.replaceAll("\\", "/") });
+
+let wikiNotes: { title: string; path: string; aliases: string[]; headings: string[]; tags: string[] }[] = [];
+let wikiProvider: monaco.IDisposable | null = null;
+
+export function setKnowledgeWikiNotes(notes: VaultNote[]) {
+  wikiNotes = notes.map(note => ({ title: note.title, path: note.path, aliases: note.aliases, headings: note.headings.map(heading => heading.text), tags: note.tags }));
+}
+
+function ensureWikiCompletions() {
+  if (wikiProvider) return;
+  wikiProvider = monaco.languages.registerCompletionItemProvider("markdown", {
+    triggerCharacters: ["[", "#"],
+    provideCompletionItems(model, position) {
+      const line = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
+      const wiki = /\[\[([^\]|#]*)(?:#([^\]|]*))?$/.exec(line);
+      if (wiki) {
+        const headingQuery = wiki[2];
+        if (headingQuery != null) {
+          const note = wikiNotes.find(item => item.title.toLowerCase() === wiki[1].trim().toLowerCase() || item.path.toLowerCase().includes(wiki[1].trim().toLowerCase()));
+          const start = position.column - headingQuery.length;
+          return {
+            suggestions: (note?.headings ?? []).map(heading => ({
+              label: heading,
+              kind: monaco.languages.CompletionItemKind.Reference,
+              insertText: heading,
+              range: { startLineNumber: position.lineNumber, endLineNumber: position.lineNumber, startColumn: start, endColumn: position.column },
+            })),
+          };
+        }
+        const start = position.column - wiki[1].length;
+        const needle = wiki[1].toLowerCase();
+        const ranked = wikiNotes
+          .filter(note => !needle || note.title.toLowerCase().includes(needle) || note.path.toLowerCase().includes(needle) || note.aliases.some(alias => alias.toLowerCase().includes(needle)));
+        return {
+          suggestions: ranked.map(note => ({
+            label: note.title,
+            kind: monaco.languages.CompletionItemKind.File,
+            insertText: note.title,
+            detail: note.path,
+            range: { startLineNumber: position.lineNumber, endLineNumber: position.lineNumber, startColumn: start, endColumn: position.column },
+          })),
+        };
+      }
+      const tag = /#([\p{L}\p{N}_/-]*)$/u.exec(line);
+      if (!tag) return { suggestions: [] };
+      const start = position.column - tag[1].length;
+      const tags = [...new Set(wikiNotes.flatMap(note => note.tags))];
+      return {
+        suggestions: tags.map(item => ({
+          label: "#" + item,
+          kind: monaco.languages.CompletionItemKind.Keyword,
+          insertText: item,
+          range: { startLineNumber: position.lineNumber, endLineNumber: position.lineNumber, startColumn: start, endColumn: position.column },
+        })),
+      };
+    },
+  });
+}
+
+function languageOf(path: string) {
+  if (isVaultNote(path)) return "markdown";
+  if (/\.json$/i.test(path)) return "json";
+  if (/\.tsx?$/i.test(path)) return "typescript";
+  if (/\.jsx?$/i.test(path)) return "javascript";
+  if (/\.css$/i.test(path)) return "css";
+  if (/\.html?$/i.test(path)) return "html";
+  return undefined;
+}
+
+export function knowledgeDirty(doc: KnowledgeDocument) {
+  return doc.draft !== doc.file.text;
+}
+
+function knowledgeEditorOptions(settings: VaultSettings): EditorSettings {
+  return {
+    ...useSettings.getState().editor,
+    fontSize: settings.editorFontSize,
+    wordWrap: settings.wordWrap,
+    minimap: settings.minimap,
+    lineNumbers: settings.showLineNumbers ? "on" : "off",
+    tabSize: settings.tabSize,
+    insertSpaces: settings.insertSpaces,
+  };
+}
+
+function TextEditor({ paneId, path, draft, settings, onChange, onSave, onContextMenu }: {
+  paneId: string;
+  path: string;
+  draft: string;
+  settings: VaultSettings;
+  onChange: (text: string) => void;
+  onSave: () => void;
+  onContextMenu: (x: number, y: number) => void;
+}) {
+  const host = useRef<HTMLDivElement>(null);
+  const instance = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const onChangeRef = useRef(onChange);
+  const onSaveRef = useRef(onSave);
+  const onContextMenuRef = useRef(onContextMenu);
+  const settingsRef = useRef(settings);
+  const zoom = useZoomLevel();
+  const appSettings = useSettings(state => state.editor);
+  onChangeRef.current = onChange;
+  onSaveRef.current = onSave;
+  onContextMenuRef.current = onContextMenu;
+  settingsRef.current = settings;
+  useLayoutEffect(() => {
+    setupMonaco();
+    ensureWikiCompletions();
+    const uri = fileUri(paneId, path);
+    const model = monaco.editor.getModel(uri) ?? monaco.editor.createModel(draft, languageOf(path), uri);
+    if (model.getValue() !== draft) model.setValue(draft);
+    const editor = monaco.editor.create(host.current!, {
+      ...BASE_EDITOR_OPTIONS, ...editorOptions(knowledgeEditorOptions(settingsRef.current), readZoom(), path),
+      model, theme: MONACO_THEME, automaticLayout: true, contextmenu: false,
+    });
+    instance.current = editor;
+    const key = "knowledge-view:" + paneId + ":" + path;
+    const view = readState<ReturnType<typeof editor.saveViewState>>(key, null);
+    if (view) editor.restoreViewState(view);
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => onSaveRef.current());
+    const changed = editor.onDidChangeModelContent(() => onChangeRef.current(model.getValue()));
+    const remember = () => writeState(key, editor.saveViewState());
+    const scroll = editor.onDidScrollChange(remember);
+    const cursor = editor.onDidChangeCursorPosition(remember);
+    const menu = editor.onContextMenu(event => {
+      event.event.preventDefault();
+      event.event.stopPropagation();
+      onContextMenuRef.current(event.event.posx, event.event.posy);
+    });
+    editor.focus();
+    return () => {
+      changed.dispose();
+      scroll.dispose();
+      cursor.dispose();
+      menu.dispose();
+      instance.current = null;
+      editor.dispose();
+      model.dispose();
+    };
+  }, [paneId, path]);
+  useEffect(() => {
+    const editor = instance.current;
+    const model = editor?.getModel();
+    if (model && model.getValue() !== draft) model.setValue(draft);
+  }, [draft, path]);
+  useEffect(() => {
+    instance.current?.updateOptions({ ...editorOptions(knowledgeEditorOptions(settings), zoom, path), contextmenu: false });
+  }, [appSettings, settings, zoom, path]);
+  return <div id={"knowledge-text-" + paneId} ref={host} className="min-h-0 flex-1" />;
+}
+
+function Media({ path, mtime }: { path: string; mtime: number }) {
+  const [src, setSrc] = useState("");
+  const [error, setError] = useState("");
+  const name = fileName(path);
+  const parent = path.slice(0, -name.length);
+  useEffect(() => {
+    if (isPdfPath(path)) return;
+    let current = true;
+    void readBinaryFile(parent, name).then(data => {
+      if (current) setSrc("data:" + data.mime + ";base64," + data.base64);
+    }).catch(e => { if (current) setError(String(e)); });
+    return () => { current = false; };
+  }, [parent, name, path, mtime]);
+  if (isPdfPath(path)) return <PdfPreview id="knowledge-pdf" project={parent} path={name} mtimeMs={mtime} onOpenExternal={() => void openChange(parent, name, "default")} />;
+  if (error || !src) return <p id="knowledge-media-status">{error || "Loading…"}</p>;
+  return <img id="knowledge-image" src={src} alt={name} className="min-h-0 flex-1 object-contain" onError={() => setError("No preview available.")} />;
+}
+
+export function KnowledgeModeEditor({ paneId, doc, view, notes, readable, heading, settings, root, onView, onChange, onReload, onSave, onClose, onOpenPath, onCreateNote, onError, onSplit, onFollowLink, onHoverNote, onHoverTag, onPasteFiles, onInsertTemplate, onBack, onForward }: {
+  paneId: string;
+  doc: KnowledgeDocument;
+  view: KnowledgeView;
+  notes: VaultNote[];
+  readable: boolean;
+  heading?: string;
+  settings: VaultSettings;
+  root?: string | null;
+  onView: (view: KnowledgeView) => void;
+  onChange: (text: string) => void;
+  onReload: () => void;
+  onSave: () => void;
+  onClose: () => void;
+  onOpenPath: (path: string, heading?: string) => void;
+  onCreateNote: (name: string) => void;
+  onError: (message: string) => void;
+  onSplit: (direction: "right" | "down") => void;
+  onFollowLink: () => void;
+  onHoverNote?: (note: HoverNote | null, x: number, y: number, open?: boolean) => void;
+  onHoverTag?: (tag: string | null, x: number, y: number, open?: boolean) => void;
+  onPasteFiles?: (files: File[]) => void;
+  onInsertTemplate?: () => void;
+  onBack?: () => void;
+  onForward?: () => void;
+}) {
+  const dirty = knowledgeDirty(doc);
+  const media = isPdfPath(doc.path) || isImagePath(doc.path);
+  const note = isVaultNote(doc.path);
+  const showSource = !note || view === "source" || view === "split";
+  const showPreview = note && (view === "preview" || view === "split" || view === "live");
+  const [menu, setMenu] = useState<{ x: number; y: number; source: boolean } | null>(null);
+  const relative = root ? relativeTo(root, doc.path) : null;
+  function sourceEditor() {
+    return monaco.editor.getEditors().find(item => item.getDomNode()?.closest("#knowledge-text-" + paneId));
+  }
+  function runSource(action: string) {
+    const editor = sourceEditor();
+    editor?.focus();
+    editor?.trigger("ce-ade", action, null);
+  }
+  return (
+    <section
+      id={"knowledge-editor-" + paneId}
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
+      onContextMenu={event => {
+        if (event.target instanceof Element && event.target.closest(".monaco-editor")) return;
+        event.preventDefault();
+        setMenu({ x: event.clientX, y: event.clientY, source: false });
+      }}
+      onPaste={event => {
+        const files = Array.from(event.clipboardData?.files ?? []);
+        if (files.length) {
+          event.preventDefault();
+          onPasteFiles?.(files);
+        }
+      }}
+      onDrop={event => {
+        const files = Array.from(event.dataTransfer?.files ?? []);
+        if (files.length) {
+          event.preventDefault();
+          onPasteFiles?.(files);
+        }
+      }}
+      onDragOver={event => {
+        if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+      }}
+    >
+      <div id={"knowledge-editor-actions-" + paneId} className="flex items-center gap-2 border-b border-zinc-800 px-3 py-1">
+        <FileIcon id={"knowledge-editor-icon-" + paneId} path={doc.path} />
+        {onBack && <button id={"knowledge-nav-back-" + paneId} type="button" title="Back" aria-label="Back" className={action} onClick={onBack}>Back</button>}
+        {onForward && <button id={"knowledge-nav-forward-" + paneId} type="button" title="Forward" aria-label="Forward" className={action} onClick={onForward}>Forward</button>}
+        <span id={"knowledge-editor-name-" + paneId} className="flex-1 truncate">{dirty ? "● " : ""}{fileName(doc.path)}</span>
+        {doc.saving && <span id={"knowledge-editor-saving-" + paneId} className="text-[11px] text-zinc-500">Saving</span>}
+        {note && (
+          <div id={"knowledge-view-toggle-" + paneId} className="flex items-center gap-1">
+            <button id={"knowledge-view-source-" + paneId} type="button" title="Source" aria-label="Source" aria-pressed={view === "source"} className={cn(action, view === "source" && "bg-zinc-800 text-white")} onClick={() => onView("source")}><FileCode2 id={"knowledge-view-source-icon-" + paneId} size={14} /></button>
+            <button id={"knowledge-view-live-" + paneId} type="button" title="Live Preview" aria-label="Live Preview" aria-pressed={view === "live"} className={cn(action, view === "live" && "bg-zinc-800 text-white")} onClick={() => onView("live")}><FilePenLine id={"knowledge-view-live-icon-" + paneId} size={14} /></button>
+            <button id={"knowledge-view-preview-" + paneId} type="button" title="Reading" aria-label="Reading" aria-pressed={view === "preview"} className={cn(action, view === "preview" && "bg-zinc-800 text-white")} onClick={() => onView("preview")}><Eye id={"knowledge-view-preview-icon-" + paneId} size={14} /></button>
+            <button id={"knowledge-view-split-" + paneId} type="button" title="Split source and reading" aria-label="Split source and reading" aria-pressed={view === "split"} className={cn(action, view === "split" && "bg-zinc-800 text-white")} onClick={() => onView("split")}><Columns2 id={"knowledge-view-split-icon-" + paneId} size={14} /></button>
+          </div>
+        )}
+      </div>
+      {doc.error && <p id={"knowledge-editor-error-" + paneId} className="p-3 text-amber-300">{doc.error}</p>}
+      {note && settings.showProperties && view !== "source" && (
+        <KnowledgeProperties id={"knowledge-properties-" + paneId} frontmatter={parseFrontmatter(doc.draft).data} text={doc.draft} onChange={onChange} />
+      )}
+      {media ? <Media key={doc.path} path={doc.path} mtime={doc.file.mtimeMs} /> : doc.file.binary || doc.file.tooLarge ?
+        <p id={"knowledge-unsupported-" + paneId} className="p-4">This binary or oversized file cannot be edited as text.</p> :
+        <div id={"knowledge-editor-body-" + paneId} className="flex min-h-0 flex-1">
+          {showSource && <TextEditor paneId={paneId} path={doc.path} draft={doc.draft} settings={settings} onChange={onChange} onSave={onSave} onContextMenu={(x, y) => setMenu({ x, y, source: true })} />}
+          {showPreview && (
+            <KnowledgePreview
+              id={"knowledge-preview-" + paneId}
+              path={doc.path}
+              text={doc.draft}
+              notes={notes}
+              readable={readable}
+              fontSize={settings.fontSize}
+              live={view === "live"}
+              heading={heading}
+              settings={settings}
+              onChange={onChange}
+              onOpenPath={onOpenPath}
+              onCreateNote={onCreateNote}
+              onError={onError}
+              onHoverNote={onHoverNote}
+              onHoverTag={onHoverTag}
+              onInsertTemplate={onInsertTemplate}
+            />
+          )}
+        </div>}
+      {menu && (
+        <ContextMenu id={"knowledge-editor-menu-" + paneId} label="Note actions" x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
+          {menu.source && <>
+            <ContextMenuItem id={"knowledge-editor-menu-cut-" + paneId} icon={<Scissors />} label="Cut" onClick={() => { setMenu(null); runSource("editor.action.clipboardCutAction"); }} />
+            <ContextMenuItem id={"knowledge-editor-menu-copy-" + paneId} icon={<Copy />} label="Copy" onClick={() => { setMenu(null); runSource("editor.action.clipboardCopyAction"); }} />
+            <ContextMenuItem id={"knowledge-editor-menu-paste-" + paneId} icon={<ClipboardPaste />} label="Paste" onClick={() => { setMenu(null); runSource("editor.action.clipboardPasteAction"); }} />
+            <ContextMenuItem id={"knowledge-editor-menu-select-" + paneId} label="Select all" onClick={() => { setMenu(null); runSource("editor.action.selectAll"); }} />
+            <ContextMenuItem id={"knowledge-editor-menu-find-" + paneId} icon={<Search />} label="Find" onClick={() => { setMenu(null); runSource("actions.find"); }} />
+          </>}
+          {!menu.source && <>
+            <ContextMenuItem id={"knowledge-editor-menu-copy-" + paneId} icon={<Copy />} label="Copy" onClick={() => {
+              const text = window.getSelection()?.toString() || doc.draft;
+              setMenu(null);
+              void navigator.clipboard.writeText(text).catch(error => onError(String(error)));
+            }} />
+            <ContextMenuItem id={"knowledge-editor-menu-select-" + paneId} label="Select all" onClick={() => {
+              setMenu(null);
+              const preview = document.getElementById("knowledge-preview-" + paneId);
+              const selection = window.getSelection();
+              if (!preview || !selection) return;
+              const range = document.createRange();
+              range.selectNodeContents(preview);
+              selection.removeAllRanges();
+              selection.addRange(range);
+            }} />
+          </>}
+          {note && <ContextMenuItem id={"knowledge-editor-menu-follow-" + paneId} label="Follow wiki link" onClick={() => { setMenu(null); onFollowLink(); }} />}
+          <ContextMenuSeparator id={"knowledge-editor-menu-separator-view-" + paneId} />
+          {note && <>
+            <ContextMenuItem id={"knowledge-editor-menu-source-" + paneId} icon={<FileCode2 />} label="Source" onClick={() => { setMenu(null); onView("source"); }} />
+            <ContextMenuItem id={"knowledge-editor-menu-live-" + paneId} icon={<FilePenLine />} label="Live Preview" onClick={() => { setMenu(null); onView("live"); }} />
+            <ContextMenuItem id={"knowledge-editor-menu-reading-" + paneId} icon={<Eye />} label="Reading" onClick={() => { setMenu(null); onView("preview"); }} />
+            <ContextMenuItem id={"knowledge-editor-menu-split-view-" + paneId} icon={<Columns2 />} label="Split source and reading" onClick={() => { setMenu(null); onView("split"); }} />
+          </>}
+          <ContextMenuSeparator id={"knowledge-editor-menu-separator-pane-" + paneId} />
+          <ContextMenuItem id={"knowledge-editor-menu-split-right-" + paneId} icon={<Columns2 />} label="Split right" onClick={() => { setMenu(null); onSplit("right"); }} />
+          <ContextMenuItem id={"knowledge-editor-menu-split-down-" + paneId} label="Split down" onClick={() => { setMenu(null); onSplit("down"); }} />
+          <ContextMenuItem id={"knowledge-editor-menu-save-" + paneId} icon={<Save />} label="Save" onClick={() => { setMenu(null); onSave(); }} />
+          <ContextMenuItem id={"knowledge-editor-menu-reload-" + paneId} label="Reload" onClick={() => { setMenu(null); onReload(); }} />
+          <ContextMenuSeparator id={"knowledge-editor-menu-separator-path-" + paneId} />
+          <ContextMenuItem id={"knowledge-editor-menu-copy-path-" + paneId} icon={<Copy />} label="Copy path" onClick={() => {
+            setMenu(null);
+            void navigator.clipboard.writeText(doc.path).catch(error => onError(String(error)));
+          }} />
+          {relative && <ContextMenuItem id={"knowledge-editor-menu-copy-relative-" + paneId} icon={<Copy />} label="Copy relative path" onClick={() => {
+            setMenu(null);
+            void navigator.clipboard.writeText(relative).catch(error => onError(String(error)));
+          }} />}
+          <ContextMenuItem id={"knowledge-editor-menu-close-" + paneId} icon={<X />} label="Close" onClick={() => { setMenu(null); onClose(); }} />
+        </ContextMenu>
+      )}
+    </section>
+  );
+}
+
+export async function loadKnowledgeDocument(path: string): Promise<KnowledgeDocument> {
+  const result = await standaloneDocument(path);
+  return { ...result, draft: result.file.text };
+}
+
+export async function saveKnowledgeDocument(doc: KnowledgeDocument): Promise<KnowledgeDocument> {
+  const saved = await standaloneDocument(doc.path, { previous: doc.file.text, mtimeMs: doc.file.mtimeMs, text: doc.draft });
+  return { ...saved, draft: doc.draft === doc.file.text ? saved.file.text : doc.draft, error: undefined, saving: false };
+}
+
+export async function confirmKnowledgeClose(doc: KnowledgeDocument) {
+  if (doc.saving) return false;
+  return !knowledgeDirty(doc) || confirm("Discard edits to " + fileName(doc.path) + "?");
+}
+
+export function KnowledgeModeTabs({ paneId, docs, active, root, onSelect, onClose, onCloseMany, onSplit }: {
+  paneId: string;
+  docs: KnowledgeDocument[];
+  active: string;
+  root?: string | null;
+  onSelect: (path: string) => void;
+  onClose: (path: string) => void;
+  onCloseMany: (paths: string[]) => void;
+  onSplit: (paneId: string, direction: "right" | "down") => void;
+}) {
+  const paths = docs.map(doc => doc.path);
+  const [selected, setSelected] = useState<string[]>([]);
+  const anchor = useRef(active);
+  const [menu, setMenu] = useState<{ path: string; x: number; y: number } | null>(null);
+  const dropIndex = useKnowledgeStripDrop(paneId);
+  const selectedSet = new Set(selected.filter(path => paths.includes(path)));
+
+  useEffect(() => {
+    setSelected(current => current.filter(path => paths.includes(path)));
+  }, [paths.join("\0")]);
+
+  useEffect(() => {
+    if (!selected.length) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSelected([]);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selected.length]);
+
+  function choose(path: string, event: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) {
+    if (event.shiftKey) {
+      const from = paths.indexOf(anchor.current || active || path);
+      const to = paths.indexOf(path);
+      if (from >= 0 && to >= 0) {
+        setSelected(paths.slice(Math.min(from, to), Math.max(from, to) + 1));
+        return;
+      }
+    }
+    if (event.ctrlKey || event.metaKey) {
+      anchor.current = path;
+      setSelected(current => {
+        const base = current.length ? current : active ? [active] : [];
+        const next = base.includes(path) ? base.filter(item => item !== path) : [...base, path];
+        return next.length <= 1 && next[0] === active ? [] : next;
+      });
+      return;
+    }
+    anchor.current = path;
+    setSelected([]);
+    onSelect(path);
+  }
+
+  const menuDoc = menu ? docs.find(doc => doc.path === menu.path) : null;
+  const menuIndex = menu ? paths.indexOf(menu.path) : -1;
+  const menuTargets = menu && selectedSet.has(menu.path) && selectedSet.size > 1 ? paths.filter(path => selectedSet.has(path)) : menu ? [menu.path] : [];
+  return (
+    <div id={"knowledge-tabs-" + paneId} data-knowledge-strip={paneId} role="tablist" className="flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-b border-zinc-800 px-1">
+      {docs.map((doc, index) => (
+        <KnowledgeTab
+          key={doc.path}
+          paneId={paneId}
+          index={index}
+          doc={doc}
+          active={active === doc.path}
+          selected={selectedSet.has(doc.path)}
+          dropBefore={dropIndex === index}
+          dropAfter={dropIndex === index + 1 && index === docs.length - 1}
+          onChoose={choose}
+          onClose={onClose}
+          onOpenMenu={(path, x, y) => {
+            setSelected(current => current.includes(path) ? current : []);
+            setMenu({ path, x, y });
+          }}
+        />
+      ))}
+      {menu && menuDoc && (
+        <ContextMenu id={"knowledge-tab-menu-" + paneId} label="Tab actions" x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
+          <ContextMenuItem id={"knowledge-tab-menu-close-" + paneId} icon={<X />} label={menuTargets.length > 1 ? "Close selected" : "Close"} onClick={() => {
+            setMenu(null);
+            if (menuTargets.length > 1) onCloseMany(menuTargets);
+            else onClose(menu.path);
+          }} />
+          <ContextMenuItem id={"knowledge-tab-menu-close-others-" + paneId} label="Close others" disabled={paths.length < 2} onClick={() => {
+            setMenu(null);
+            onCloseMany(paths.filter(path => path !== menu.path));
+          }} />
+          <ContextMenuItem id={"knowledge-tab-menu-close-left-" + paneId} label="Close to the left" disabled={menuIndex <= 0} onClick={() => {
+            setMenu(null);
+            onCloseMany(paths.slice(0, menuIndex));
+          }} />
+          <ContextMenuItem id={"knowledge-tab-menu-close-right-" + paneId} label="Close to the right" disabled={menuIndex < 0 || menuIndex >= paths.length - 1} onClick={() => {
+            setMenu(null);
+            onCloseMany(paths.slice(menuIndex + 1));
+          }} />
+          <ContextMenuItem id={"knowledge-tab-menu-close-all-" + paneId} label="Close all" onClick={() => {
+            setMenu(null);
+            onCloseMany(paths);
+          }} />
+          <ContextMenuSeparator id={"knowledge-tab-menu-separator-" + paneId} />
+          <ContextMenuItem id={"knowledge-tab-menu-split-right-" + paneId} icon={<Columns2 />} label="Split right" onClick={() => {
+            setMenu(null);
+            onSelect(menu.path);
+            onSplit(paneId, "right");
+          }} />
+          <ContextMenuItem id={"knowledge-tab-menu-split-down-" + paneId} label="Split down" onClick={() => {
+            setMenu(null);
+            onSelect(menu.path);
+            onSplit(paneId, "down");
+          }} />
+          <ContextMenuSeparator id={"knowledge-tab-menu-separator-path-" + paneId} />
+          <ContextMenuItem id={"knowledge-tab-menu-copy-path-" + paneId} icon={<Copy />} label="Copy path" onClick={() => {
+            setMenu(null);
+            void navigator.clipboard.writeText(menu.path);
+          }} />
+          {root && relativeTo(root, menu.path) && (
+            <ContextMenuItem id={"knowledge-tab-menu-copy-relative-" + paneId} icon={<Copy />} label="Copy relative path" onClick={() => {
+              setMenu(null);
+              void navigator.clipboard.writeText(relativeTo(root, menu.path) ?? menu.path);
+            }} />
+          )}
+        </ContextMenu>
+      )}
+    </div>
+  );
+}
+
+function KnowledgeTab({ paneId, index, doc, active, selected, dropBefore, dropAfter, onChoose, onClose, onOpenMenu }: {
+  paneId: string;
+  index: number;
+  doc: KnowledgeDocument;
+  active: boolean;
+  selected: boolean;
+  dropBefore: boolean;
+  dropAfter: boolean;
+  onChoose: (path: string, event: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => void;
+  onClose: (path: string) => void;
+  onOpenMenu: (path: string, x: number, y: number) => void;
+}) {
+  const dragging = useKnowledgeTabDragging(paneId, doc.path);
+  return (
+    <div
+      id={`knowledge-tab-${paneId}-${index}`}
+      role="tab"
+      data-knowledge-tab={doc.path}
+      title={doc.path}
+      aria-label={doc.path}
+      aria-selected={active || selected}
+      tabIndex={0}
+      className={cn(
+        "max-w-48 cursor-pointer truncate rounded px-2 py-1 text-xs text-zinc-300 select-none hover:bg-zinc-800",
+        active && "bg-zinc-800 text-zinc-100",
+        selected && "bg-sky-500/15 text-zinc-100 ring-1 ring-inset ring-sky-400/35",
+        dropBefore && "editor-tab-drop-before",
+        dropAfter && "editor-tab-drop-after",
+        dragging && "opacity-40",
+      )}
+      onPointerDown={event => {
+        if (event.button !== 0) return;
+        if (event.target instanceof Element && event.target.closest("[data-knowledge-tab-close]")) return;
+        const multi = event.ctrlKey || event.metaKey || event.shiftKey;
+        onChoose(doc.path, event);
+        if (!multi) startKnowledgeTabGesture(event, doc.path, paneId, fileName(doc.path));
+      }}
+      onMouseDown={event => {
+        if (event.button === 1) {
+          event.preventDefault();
+          onClose(doc.path);
+        }
+      }}
+      onContextMenu={event => {
+        event.preventDefault();
+        onOpenMenu(doc.path, event.clientX, event.clientY);
+      }}
+      onKeyDown={event => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onChoose(doc.path, event);
+        }
+      }}
+    >
+      {knowledgeDirty(doc) ? "● " : ""}{fileName(doc.path)}
+      <span
+        id={`knowledge-tab-close-${paneId}-${index}`}
+        data-knowledge-tab-close=""
+        role="button"
+        tabIndex={0}
+        aria-label={"Close " + fileName(doc.path)}
+        className="ml-1 text-zinc-500 hover:text-zinc-100"
+        onClick={event => { event.stopPropagation(); onClose(doc.path); }}
+        onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); event.stopPropagation(); onClose(doc.path); } }}
+      >×</span>
+    </div>
+  );
+}

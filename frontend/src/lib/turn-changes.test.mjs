@@ -6,7 +6,7 @@ const hooks = registerHooks({resolve(name,context,next) {
   if (["./changes-model","./agent-edits","./paths","./tree"].includes(name)) return next(name+".ts",context);
   return next(name,context);
 }});
-const { corroborate, capturedFiles, reportedFiles, rememberTurn, useTurns, forgetTurns } = await import("./turn-changes.ts");
+const { corroborate, capturedFiles, reportedFiles, rememberTurn, useTurns, forgetTurns, turnProjectPath, capturedFileDiff } = await import("./turn-changes.ts");
 hooks.deregister();
 
 const edit = (oldText,newText) => ({kind:"tool",status:"completed",content:[{type:"diff",path:"a.ts",oldText,newText}]});
@@ -68,4 +68,15 @@ test("turn retention is bounded and deletion is scoped to the owning session",()
   forgetTurns("p","a","s");
   assert.deepEqual(useTurns.getState().turns.map(t=>t.revision),["other-turn"]);
   forgetTurns("other","a","s");
+});
+
+test("capture paths stay project-relative across nested checkouts",()=>{
+  assert.equal(turnProjectPath("/repo",{repo:"/repo",path:"src/a.ts"}),"src/a.ts");
+  assert.equal(turnProjectPath("/repo",{repo:"/repo/companion",path:"src/app.ts"}),"companion/src/app.ts");
+  assert.equal(turnProjectPath("C:\\repo",{repo:"C:\\repo\\companion",path:"src\\app.ts"}),"companion/src/app.ts");
+  assert.equal(turnProjectPath("/repo",{repo:"/other",path:"a.ts"}),null);
+  assert.equal(turnProjectPath("/repo",{repo:"/repo",path:"../secret"}),null);
+  assert.deepEqual(capturedFileDiff({pair:{before:"old",after:"new"}}),{oldText:"old",newText:"new"});
+  assert.deepEqual(capturedFileDiff({pair:{before:"gone",after:null}}),{oldText:"gone",newText:undefined});
+  assert.equal(capturedFileDiff({}),null);
 });

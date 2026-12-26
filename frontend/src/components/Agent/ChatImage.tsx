@@ -35,7 +35,7 @@ export function ChatImage({ src, alt, project, small = false }: { src: string; a
     );
   }
 
-  // Paseo names a screenshot after its hash, which tells the reader nothing.
+  // Some tools name a screenshot after its hash, which tells the reader nothing.
   const label = alt?.trim() || (/^[\da-f]{64}\./.test(file.name) ? "Image" : file.name);
   return (
     <>

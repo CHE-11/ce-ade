@@ -2,6 +2,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { it, expect } from "vitest";
 import { CatalogList, DesktopField, useListing } from "../../src/components/CatalogList";
 import { Timeline } from "../../src/components/ConversationView";
+import { AttentionActions } from "../../src/components/AttentionActions";
+import { ApprovalAskDialog } from "../../src/components/ApprovalAskDialog";
+import { ConfirmProvider } from "../../src/components/ConfirmDialog";
 import { blank, projectList, type Desktop } from "../../src/lib/list-filters";
 import { demo } from "../../src/lib/demo";
 import { initialCatalog } from "../../src/app/demo/DemoShell";
@@ -17,7 +20,7 @@ function Preview({ attention = false, query = "" }) {
     <CatalogList
       listing={{ ...listing, filters }}
       now={now}
-      model={projectList([desktop], "", filters, [], listing.view.sort, attention, now)}
+      model={projectList([desktop], "", filters, listing.view.sort, attention, now)}
       desktop={
         <DesktopField
           items={items}
@@ -27,8 +30,6 @@ function Preview({ attention = false, query = "" }) {
           multiple={false}
         />
       }
-      pins={[]}
-      pin={() => {}}
       open={() => {}}
       archiveAction={() => () => {}}
       create={() => {}}
@@ -53,11 +54,67 @@ it("renders collapsed projects with custom controls and reveals search matches",
     html.indexOf('aria-label="Filter by project"'),
   );
   expect(html).toContain('class="disclose" aria-expanded="false"');
+  expect(html).toContain('class="clusterSignals"');
+  expect(html.indexOf('class="clusterSignals"')).toBeLessThan(html.indexOf('aria-label="New chat in '));
+  expect(html).not.toContain("Starred only");
+  expect(html).not.toContain("Starred");
+  expect(html).not.toMatch(/aria-label="(?:Star|Unstar) /);
   expect(html).not.toContain("Sync session history");
   expect(renderToStaticMarkup(<Preview query="Sync session" />)).toContain("Sync session history");
 });
+it("stacks running, waiting, and failure, and puts worktrees beside the chat count", () => {
+  const catalog = structuredClone(data);
+  catalog.projects[0].worktrees = [{ id: "nav", name: "feature" }];
+  catalog.chats.push(
+    {
+      id: "run",
+      project: "ade",
+      agent: "Codex",
+      title: "Running chat",
+      status: "running",
+      updated: catalog.chats[0].updated,
+      actions: [],
+    },
+    {
+      id: "fail",
+      project: "ade",
+      agent: "Codex",
+      title: "Failed chat",
+      status: "failure",
+      updated: catalog.chats[0].updated,
+      actions: [],
+    },
+  );
+  const office = { device: "office", thread: "demo", data: catalog } as Desktop;
+  function Header() {
+    const listing = useListing("status", false);
+    const now = catalog.chats[0].updated;
+    return (
+      <CatalogList
+        listing={listing}
+        now={now}
+        model={projectList([office], "", blank, listing.view.sort, false, now)}
+        desktop={null}
+        open={() => {}}
+        archiveAction={() => undefined}
+        create={() => {}}
+        empty=""
+      />
+    );
+  }
+  const html = renderToStaticMarkup(<Header />);
+  const ade = html.slice(html.indexOf('title="ce-ade ·'), html.indexOf('title="Companion ·'));
+  expect(ade.indexOf("chats")).toBeLessThan(ade.indexOf("Available worktrees"));
+  expect(ade.indexOf("Available worktrees")).toBeLessThan(ade.indexOf('class="clusterSignals"'));
+  expect(ade.indexOf('aria-label="Running')).toBeLessThan(ade.indexOf('aria-label="Waiting'));
+  expect(ade.indexOf('aria-label="Waiting')).toBeLessThan(ade.indexOf('aria-label="Failed'));
+  expect(ade.slice(ade.indexOf('class="clusterSignals"'))).not.toContain("Available worktrees");
+  expect(html).not.toContain("Available worktrees · 0");
+});
 it("renders requests above activity, with accessible status names", () => {
   const html = renderToStaticMarkup(<Preview attention />);
+  expect(html).not.toContain("Starred only");
+  expect(html).not.toMatch(/aria-label="(?:Star|Unstar) /);
   expect(html).toContain("Waiting for you");
   expect(html.indexOf("Waiting for you")).toBeLessThan(html.indexOf("Sync session history"));
   for (const name of ["Approval required", "Question pending", "Running"])
@@ -80,4 +137,56 @@ it("separates missing, mixed, read-only and optional desktop grants", () => {
   expect(permissions({ create: false, send: false, decide: false })).toContain("Read only");
   expect(permissions({ ...data.access, stop: undefined })).not.toContain("Stop running agents");
   expect(permissions(data.access)).toContain("Stop running agents");
+});
+it("shows approval choices in three rows", () => {
+  const chat = data.chats.find((item) => item.actions[0]?.kind === "approval")!;
+  const html = renderToStaticMarkup(
+    <ConfirmProvider>
+      <AttentionActions
+        action={chat.actions[0]}
+        id={chat.id}
+        submit={() => {}}
+        allowed
+        canSend
+      />
+    </ConfirmProvider>,
+  );
+  expect(html).toContain('class="approvalHeader"');
+  expect(html).toContain("Ask AI");
+  expect(html).toContain('class="approvalChoices"');
+  expect(html).toContain('class="approvalRow approvalRowPair"');
+  expect(html).toContain('class="approvalRow approvalRowTriple"');
+  expect(html).toContain("Never Allow");
+  expect(html).toContain(">Deny<");
+  expect(html).toContain("Allow Once");
+  expect(html).toContain("Allow in this Turn");
+  expect(html).toContain("Allow All in this Chat");
+  expect(html).toContain("Always Allow in Project");
+  expect(html).toContain("Always Allow in All Projects");
+  expect(html.indexOf("Never Allow")).toBeLessThan(html.indexOf(">Deny<"));
+  expect(html.indexOf(">Deny<")).toBeLessThan(html.indexOf("Allow in this Turn"));
+  expect(html.indexOf("Allow in this Turn")).toBeLessThan(html.indexOf("Allow Once"));
+  expect(html.indexOf("Allow Once")).toBeLessThan(html.indexOf("Allow All in this Chat"));
+  expect(html).toContain('class="primary"');
+  expect(html).toContain('class="approvalOnce"');
+  expect(html.indexOf("Allow All in this Chat")).toBeLessThan(html.indexOf("Always Allow in Project"));
+  expect(html.indexOf("Always Allow in Project")).toBeLessThan(html.indexOf("Always Allow in All Projects"));
+  expect(html).not.toContain("Remember decision");
+  expect(html).not.toContain('class="rememberToggle"');
+});
+it("puts Ask AI model and thinking on one row", () => {
+  const html = renderToStaticMarkup(
+    <ApprovalAskDialog
+      open
+      command="pnpm test palette"
+      options={data.approvalAsk}
+      busy={false}
+      onAsk={() => {}}
+      onClose={() => {}}
+    />,
+  );
+  expect(html).toContain('id="approval-ask-fields"');
+  expect(html).toContain('class="approvalAskFields"');
+  expect(html.indexOf('id="approval-ask-model"')).toBeGreaterThan(html.indexOf('id="approval-ask-fields"'));
+  expect(html.indexOf('id="approval-ask-thinking"')).toBeGreaterThan(html.indexOf('id="approval-ask-model"'));
 });

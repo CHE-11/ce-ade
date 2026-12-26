@@ -1,8 +1,6 @@
-import { LogOut, Monitor } from "lucide-react";
 import { useTheme } from "../hooks/useTheme";
 import { useEffect, useState } from "react";
 import { notificationPermission } from "../lib/notifications";
-import { useConfirm } from "./ConfirmDialog";
 
 import { pushSettings, setPush } from "../lib/push";
 
@@ -48,19 +46,8 @@ function NotificationSettings({ owner }: { owner: string }) {
     </details>
   );
 }
-export function SettingsView({
-  devices,
-  disconnect,
-  error,
-  me,
-}: {
-  devices: string[];
-  disconnect: () => void;
-  error: string;
-  me: string;
-}) {
+export function SettingsView({ me }: { me: string }) {
   const [theme, choose] = useTheme();
-  const confirm = useConfirm();
   return (
     <>
       <header>
@@ -76,40 +63,6 @@ export function SettingsView({
             </button>
           ))}
         </div>
-      </details>
-      <details open>
-        <summary>Connection</summary>
-        <p>{me.length===64 ? "Relay · "+location.host : "Hosted sync · " + me}</p>
-        <p>{error ? "Reconnecting…" : "Connected to server"}</p>
-        {devices.map((device) => (
-          <div className="device" key={device}>
-            <Monitor size={16} />
-            {device}
-          </div>
-        ))}
-        <button
-          className="danger secondary"
-          onClick={() => {
-            void confirm(
-              me.length===64
-                ? {
-                    title: "Disconnect and return to My computers?",
-                    confirmLabel: "Disconnect",
-                    danger: true,
-                  }
-                : {
-                    title: "Disconnect this device?",
-                    description: "Local messages, credentials and drafts will be cleared. Desktop history will remain.",
-                    confirmLabel: "Disconnect",
-                    danger: true,
-                  },
-            ).then((ok) => {
-              if (ok) disconnect();
-            });
-          }}
-        >
-          <LogOut size={17} /> Disconnect
-        </button>
       </details>
     </>
   );

@@ -117,7 +117,7 @@ pub fn project_key(path: &str) -> String {
     }
 }
 
-/// Stable file for the MCP document passed to acpx for one project.
+/// Stable file for the MCP document passed to the agent service for one project.
 pub fn mcp_state_path(project: &str) -> PathBuf {
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in project_key(project).bytes() {

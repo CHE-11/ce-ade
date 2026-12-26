@@ -14,7 +14,7 @@ const AUTH_TIMEOUT: Duration = Duration::from_secs(20);
 const CACHE_TTL: Duration = Duration::from_secs(15 * 60);
 const DETAIL_LIMIT: usize = 200;
 
-/// Built-in acpx agents and the CLI a person installs for each one.
+/// Built-in agents and the CLI a person installs for each one.
 const SPECS: &[Spec] = &[
     Spec {
         agent: "codex",
@@ -163,7 +163,7 @@ pub(crate) fn antigravity_program() -> Option<PathBuf> {
     })
 }
 
-/// True when Google's separate Antigravity ACP runtime, which acpx launches by default, is on PATH.
+/// True when Google's separate Antigravity ACP runtime is on PATH.
 pub(crate) fn antigravity_runtime_on_path() -> bool {
     on_path(if cfg!(windows) {
         "agy_acp_server.exe"
@@ -173,8 +173,7 @@ pub(crate) fn antigravity_runtime_on_path() -> bool {
     .is_some()
 }
 
-/// The installed OpenCode CLI. acpx's built-in command is `npx opencode-ai`, a different
-/// package that does not load the providers this CLI is signed in to.
+/// The installed OpenCode CLI.
 pub(crate) fn opencode_program() -> Option<PathBuf> {
     on_path("opencode")
         .or_else(|| {
@@ -207,9 +206,9 @@ pub(crate) fn codex_program() -> Option<PathBuf> {
         .clone()
 }
 
-pub(crate) fn codex_models() -> Result<Vec<(String, String, bool)>, String> {
+pub(crate) fn codex_models() -> Result<Vec<(String, String, bool, Option<Vec<String>>)>, String> {
     let program = codex_program().ok_or_else(|| "The Codex CLI is not installed.".to_string())?;
-    type Catalog = Vec<(String,String,bool)>;
+    type Catalog = Vec<(String,String,bool,Option<Vec<String>>)>;
     type Startups = crate::agent_runtime::provider::Startups<PathBuf,Catalog>;
     static STARTING: std::sync::OnceLock<Startups> = std::sync::OnceLock::new();
     STARTING.get_or_init(Startups::new).run(program.clone(), || load_codex_models(&program))
@@ -293,7 +292,7 @@ fn start_catalog(program: &Path, deadline: Instant) -> Result<CatalogProcess,Str
     Ok(CatalogProcess { client, child })
 }
 
-fn load_codex_models(program: &Path) -> Result<Vec<(String,String,bool)>,String> {
+fn load_codex_models(program: &Path) -> Result<Vec<(String,String,bool,Option<Vec<String>>)>,String> {
     let pool = CATALOG.get_or_init(|| CatalogPool::start(1)).as_ref().map_err(Clone::clone)?;
     pool.configure(Duration::from_secs((*CATALOG_TTL.lock().unwrap_or_else(|e|e.into_inner())).into()));
     let mut lease = pool.acquire(program.to_owned())?;
@@ -318,7 +317,7 @@ fn load_codex_models(program: &Path) -> Result<Vec<(String,String,bool)>,String>
 }
 
 fn list_models(client: &mut crate::agent_runtime::Client<impl std::io::Write>, deadline: Instant)
-    -> Result<Vec<(String,String,bool)>,String> {
+    -> Result<Vec<(String,String,bool,Option<Vec<String>>)>,String> {
         let mut models = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..10 {
@@ -333,7 +332,7 @@ fn list_models(client: &mut crate::agent_runtime::Client<impl std::io::Write>, d
         Ok(models)
 }
 
-fn parse_codex_models(result: &serde_json::Value) -> Vec<(String, String, bool)> {
+fn parse_codex_models(result: &serde_json::Value) -> Vec<(String, String, bool, Option<Vec<String>>)> {
     result.get("data").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(|model| {
         if model.get("hidden").and_then(serde_json::Value::as_bool) == Some(true) {
             return None;
@@ -346,12 +345,17 @@ fn parse_codex_models(result: &serde_json::Value) -> Vec<(String, String, bool)>
         let fast = model.get("serviceTiers").or_else(|| model.get("additionalSpeedTiers"))
             .and_then(|v| v.as_array()).is_some_and(|tiers| tiers.iter().any(|tier|
                 matches!(tier.get("id").unwrap_or(tier).as_str(), Some("fast" | "priority"))));
-        Some((id.to_string(), if name.is_empty() { id } else { name }.to_string(), fast))
+        let efforts = model.get("supportedReasoningEfforts").and_then(serde_json::Value::as_array).map(|rows| {
+            rows.iter().filter_map(|level| {
+                level.get("reasoningEffort").and_then(serde_json::Value::as_str).or_else(|| level.as_str())
+            }).map(str::to_string).collect()
+        });
+        Some((id.to_string(), if name.is_empty() { id } else { name }.to_string(), fast, efforts))
     }).collect()
 }
 
 /// Models of the providers Pi is signed in to, as `provider/model`.
-pub(crate) fn pi_models() -> Result<Vec<(String, String)>, String> {
+pub(crate) fn pi_models() -> Result<Vec<(String, String, bool)>, String> {
     let program = pi_program().ok_or("The Pi CLI is not installed.")?;
     let output = run_cli_output(&program, PI_LIST_MODELS, MODEL_LIST_TIMEOUT).map_err(|error| match error {
         CliRunError::Spawn(error) => format!("Could not run the Pi CLI: {error}"),
@@ -368,15 +372,17 @@ pub(crate) fn pi_models() -> Result<Vec<(String, String)>, String> {
 const PI_LIST_MODELS: &[&str] = &["--no-approve", "--list-models"];
 
 /// Reads the table `pi --list-models` prints: provider, model, context, max-out, thinking, images.
-fn parse_pi_models(text: &str) -> Vec<(String, String)> {
+fn parse_pi_models(text: &str) -> Vec<(String, String, bool)> {
     let plain = strip_ansi(text);
     plain.lines()
         .map(|line| line.split_whitespace().collect::<Vec<_>>())
         .skip_while(|row| !row.starts_with(&["provider", "model"]))
         .skip(1)
         .filter(|row| row.len() == 6)
-        .map(|row| format!("{}/{}", row[0], row[1]))
-        .map(|id| (id.clone(), id))
+        .map(|row| {
+            let id = format!("{}/{}", row[0], row[1]);
+            (id.clone(), id, row[4].eq_ignore_ascii_case("yes"))
+        })
         .collect()
 }
 
@@ -419,8 +425,7 @@ fn strip_ansi(text: &str) -> String {
     out
 }
 
-/// The installed Grok Build CLI. acpx's `grok-build` profile launches
-/// `grok agent stdio`. The located file is Grok Build, not another
+/// The installed Grok Build CLI. The located file is Grok Build, not another
 /// `agent` and not the `grok-build` command the Cursor IDE puts on PATH.
 pub(crate) fn grok_program() -> Option<PathBuf> {
     let spec = SPECS.iter().find(|spec| spec.agent == "grok-build")?;
@@ -1235,7 +1240,7 @@ fn pi_auth(path: &Path) -> (AuthState, String) {
 
 fn pi_status(text: &str) -> (AuthState, String) {
     let mut providers: Vec<String> = parse_pi_models(text).into_iter()
-        .filter_map(|(id, _)| id.split('/').next().map(str::to_owned)).collect();
+        .filter_map(|(id, _, _)| id.split('/').next().map(str::to_owned)).collect();
     providers.dedup();
     if !providers.is_empty() {
         return (AuthState::SignedIn, format!("Ready with {}.", providers.join(", ")));
@@ -1462,7 +1467,7 @@ mod tests {
     fn codex_app_server_models_keep_picker_order_and_visibility() {
         let result = serde_json::json!({
             "data": [
-                {"model": "gpt-6.3-astra", "displayName": "GPT-6.3-Astra", "hidden": false, "serviceTiers": [{"id":"priority"}]},
+                {"model": "gpt-6.3-astra", "displayName": "GPT-6.3-Astra", "hidden": false, "serviceTiers": [{"id":"priority"}], "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}]},
                 {"model": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol", "hidden": false},
                 {"model": "gpt-6.1-terra", "displayName": "GPT-6.1-Terra", "hidden": true}
             ]
@@ -1470,8 +1475,8 @@ mod tests {
         assert_eq!(
             super::parse_codex_models(&result),
             vec![
-                ("gpt-6.3-astra".into(), "GPT-6.3-Astra".into(), true),
-                ("gpt-6.2-sol".into(), "GPT-6.2-Sol".into(), false),
+                ("gpt-6.3-astra".into(), "GPT-6.3-Astra".into(), true, Some(vec!["low".into(), "high".into()])),
+                ("gpt-6.2-sol".into(), "GPT-6.2-Sol".into(), false, None),
             ]
         );
     }
@@ -1586,7 +1591,8 @@ mod tests {
             anthropic  claude-opus-5-6  200K     64K      yes       yes   \n\
             anthropic  claude-haiku-5-5 200K     64K      yes       yes   \n\
             router     openai/gpt-x     128K     16.4K    no        no    \n";
-        let ids: Vec<String> = super::parse_pi_models(table).into_iter().map(|(id, _)| id).collect();
+        let ids: Vec<String> = super::parse_pi_models(table).into_iter().map(|(id, _, _)| id).collect();
+        assert_eq!(super::parse_pi_models(table).into_iter().map(|(_, _, thinking)| thinking).collect::<Vec<_>>(), [true, true, false]);
         assert_eq!(ids, ["anthropic/claude-opus-5-6", "anthropic/claude-haiku-5-5", "router/openai/gpt-x"]);
         assert_eq!(super::pi_status(table), (super::AuthState::SignedIn, "Ready with anthropic, router.".into()));
         let empty = "No models available. Use /login to log into a provider via OAuth or API key. See:\n  docs/providers.md";

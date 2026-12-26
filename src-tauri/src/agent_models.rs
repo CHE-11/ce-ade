@@ -10,7 +10,7 @@ const MODELS_DEV_CATALOG_URL: &str = "https://models.dev/catalog.json";
 const CACHE_TTL: Duration = Duration::from_secs(60 * 60);
 const MAX_MODELS: usize = 80;
 
-/// Catalog group to the models.dev provider that publishes its models. Each group is an acpx
+/// Catalog group to the models.dev provider that publishes its models. Each group is an
 /// agent name, except `gemini`, which prices Gemini models other agents offer.
 const PROVIDERS: &[(&str, &str)] = &[
     ("codex", "openai"),

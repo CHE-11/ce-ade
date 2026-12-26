@@ -1,5 +1,5 @@
 //! AI Chat prompts, file edit proposals, and conversation history.
-//! Keys stay in the OS credential manager. Nothing here starts acpx or writes project files.
+//! Keys stay in the OS credential manager. Nothing here starts a coding agent or writes project files.
 
 pub(crate) mod recovery;
 mod storage;

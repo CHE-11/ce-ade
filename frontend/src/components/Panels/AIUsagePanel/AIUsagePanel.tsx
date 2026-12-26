@@ -18,13 +18,13 @@ export const AIUsagePanel = memo(function AIUsagePanel({ visible, instance, sett
   const id = "ai-usage-" + instance;
   const ready = useSettings(state => state.settings !== null);
   const builtin = useAgents(state => state.runtime?.builtinAgents);
-  const { customAgents, chatRuntime, enabledAgents, agentOrder } = useSettings(state => state.agents);
+  const { customAgents, enabledAgents, agentOrder } = useSettings(state => state.agents);
   const names = useMemo(() => {
     if (!ready) return [];
     const known = builtin?.length ? builtin : BUILTIN_AGENTS;
-    return selectableAgents(runtimeAgents([...known, ...customAgents.map(a => a.name.trim().toLowerCase()).filter(Boolean)], chatRuntime),
+    return selectableAgents(runtimeAgents([...known, ...customAgents.map(a => a.name.trim().toLowerCase()).filter(Boolean)]),
       enabledAgents, agentOrder).filter(name => !unlisted.has(name));
-  }, [ready, builtin, customAgents, chatRuntime, enabledAgents, agentOrder]);
+  }, [ready, builtin, customAgents, enabledAgents, agentOrder]);
   // A new display order should not invalidate the same accounts or restart their probes.
   const membership = JSON.stringify([...names].sort());
   const label = (name: string) => customAgents.find(a => a.name.trim().toLowerCase() === name)?.label || builtinAgentLabel(name);

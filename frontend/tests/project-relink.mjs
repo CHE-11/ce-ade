@@ -19,22 +19,11 @@ const exe = windowsHarness();
 const root = mkdtempSync(join(cwd, "target", "uuid-relink-"));
 const original = join(root, "original"), copy = join(root, "copy"), moved = join(root, "moved");
 const sessions = join(root, ".acpx", "sessions");
-const live = process.argv.includes("--live");
 const env = { ...process.env, USERPROFILE: root, TMP: root, TEMP: root };
-function acpx(folder, ...args) {
-  return run("powershell.exe", ["-NoProfile", "-File", join(process.env.APPDATA, "npm", "acpx.ps1"),
-    "--cwd", folder, "--deny-all", "--ttl", "1", "--format", "quiet", "codex", ...args], true, env);
-}
 mkdirSync(original);
 mkdirSync(join(copy, ".ce-ade"), { recursive: true });
 mkdirSync(sessions, { recursive: true });
-if (live) {
-  acpx(original, "sessions", "new", "--name", "uuid-relink");
-  assert.match(acpx(original, "-s", "uuid-relink", "No tools. Remember sapphire45 and reply only READY."), /READY/);
-  await new Promise(resolve => setTimeout(resolve, 2500));
-} else {
-  writeFileSync(join(sessions, "one.json"), JSON.stringify({ acpx_record_id: "one", cwd: original, name: "main", messages: [{ text: "keep" }] }));
-}
+writeFileSync(join(sessions, "one.json"), JSON.stringify({ acpx_record_id: "one", cwd: original, name: "main", messages: [{ text: "keep" }] }));
 const records = readdirSync(sessions).filter(name => name.endsWith(".json"));
 assert.equal(records.length, 1);
 const record = join(sessions, records[0]);
@@ -60,8 +49,3 @@ assert.deepEqual(session.messages, before.messages);
 assert.equal(session.acpx_record_id, before.acpx_record_id);
 assert.ok(readFileSync(join(moved, ".ce-ade", "ade.json"), "utf8").includes(session.ceAdeProjectId));
 stage("restore");
-if (live) {
-  const reply = acpx(moved, "-s", "uuid-relink", "No tools. Reply only with the word and digits I asked you to remember.");
-  assert.match(reply, /sapphire45/);
-  console.log("Resumed live conversation after moving the checkout.");
-}

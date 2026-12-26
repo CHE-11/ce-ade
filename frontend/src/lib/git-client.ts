@@ -346,10 +346,6 @@ export function setCodeGraph(enabled: boolean) {
   return invoke<void>("set_code_graph", { enabled });
 }
 
-export function setAgentRuntime(runtime: "daemon" | "paseo") {
-  return invoke<void>("set_agent_runtime", { runtime });
-}
-
 export function setCodeMode(mode: "off" | "readOnly" | "full") {
   return invoke<void>("set_code_mode", { mode });
 }
@@ -370,7 +366,9 @@ export function patchAppSettings(patch: AppSettingsPatch & {
   keybindings?: Record<string, string>;
   singleProjectOpen?: boolean;
   iconOnlyTabs?: boolean;
+  showIconNamesOnHover?: boolean;
   backupTimeZone?: string;
+  defaultProjectsFolder?: string;
   linkTarget?: LinkTarget;
   browserZoom?: number;
   devtoolsZoom?: number;
@@ -440,11 +438,6 @@ export function agentCliAuth(agent: string) {
 /** Opens a native terminal to review and optionally run a CLI update. */
 export function updateAgentCli(agent: string) {
   return invoke<void>("update_agent_cli", { agent });
-}
-
-/** Opens `~/.acpx/config.json` in the default editor. Creates the file when it is missing. */
-export function openAcpxConfig() {
-  return invoke<string>("open_acpx_config");
 }
 
 export function discoverRepos(root: string) {
@@ -583,6 +576,10 @@ export function openInTerminal(path: string, command?: "gh auth login") {
 
 export function initRepo(path: string) {
   return invoke<void>("init_repo", { path });
+}
+
+export function createProject(parent: string, name: string) {
+  return invoke<string>("create_project", { parent, name });
 }
 
 export function cloneRepo(url: string, path: string) {

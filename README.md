@@ -1,6 +1,6 @@
 # ce-ade
 
-ce-ade is a desktop editor built around coding agents. You add the folders you work in as projects, open one, and get a quiet editor, a fast file index, terminals, Source Control, and an agent panel in the same window. Agents run through [acpx](https://acpx.sh), so Codex, Claude, Copilot, OpenCode, and any other ACP agent work the same way.
+ce-ade is a desktop editor built around coding agents. You add the folders you work in as projects, open one, and get a quiet editor, a fast file index, terminals, Source Control, and an agent panel in the same window. Built-in agents run in ce-ade's own background service, which starts Codex, Claude, Copilot, OpenCode, Pi, Antigravity, and Grok Build through each agent's CLI.
 
 ## Projects
 
@@ -25,18 +25,34 @@ Font, tab size, word wrap, the minimap, whitespace, auto save, and format on sav
 
 ## Agents
 
-AI Chat is a separate side panel. It sends the conversation, and any files or selection you attach, to a gateway over HTTP and streams the reply. It can read what you attach and it does not change files. The default gateway is Vercel AI Gateway. OpenRouter, Cloudflare AI Gateway, Requesty, and LiteLLM are options in **Settings → AI Chat**. Keys stay in the operating system's credential manager. Conversation history follows App Config. AI Chat does not use acpx.
+AI Chat is a separate side panel. It sends the conversation, and any files or selection you attach, to Vercel AI Gateway over HTTP and streams the reply. It can read what you attach and it does not change files. OpenRouter, Cloudflare AI Gateway, Requesty, and LiteLLM are listed in **Settings → AI Chat** as coming soon. Keys stay in the operating system's credential manager. Conversation history follows App Config. AI Chat does not use a coding agent.
 
-The agent panel sends prompts to an ACP agent through the `acpx` CLI. Each project gets its own named session per agent, so a conversation picks up where you left it. Replies, thinking, plans, and tool calls stream into the transcript as they happen. Files an agent changes are marked in the explorer and open as a diff.
+The agent panel sends prompts to ce-ade's background agent service. That service starts the provider CLI in the project folder. Each project gets its own named session per agent, so a conversation picks up where you left it. Replies, thinking, plans, and tool calls stream into the transcript as they happen. Files an agent changes are marked in the explorer and open as a diff.
 
-Type `@` in the composer to attach a file, or press `Ctrl+L` to add the current selection. The chips under the composer pick the agent, model, and mode, and set how permissions are handled:
+New chats for Codex, Claude, Copilot, OpenCode, Pi, Antigravity, Grok Build, and custom ACP agents use that service. An older chat that still has messages is copied into the service the next time it is opened. Debug builds keep a separate `ce-ade-dev` service.
 
-- **Approve reads** lets the agent read files and asks for anything else.
-- **Approve all** allows every tool call.
-- **Deny all** blocks tool calls.
-- **Policy** uses a JSON permission policy from **Settings → Agents**.
+**Settings → Agents → Agent runtime** shows whether the service is ready. **Keep agents running after closing ce-ade** lets a turn finish after the window closes. Off stops every agent with the window. After the last window closes and no turn is running, an unused service stops after 60 seconds. While the service is running it shows a tray icon titled **ce-ade daemon**. Right-click **Kill daemon** to stop it if the window is gone.
 
-ce-ade needs `acpx` on your PATH, or Node.js so it can run `npx acpx@latest`. Install it with `npm i -g acpx@latest`. Agent sign-in stays with each agent's own CLI.
+Type `@` in the composer to attach a file, or press `Ctrl+L` to add the current selection. The chips under the composer pick the agent, model, work mode, and permission mode.
+
+Work modes:
+
+- **Agent** carries out the request with the selected permissions.
+- **Plan** stays read only and writes an editable Markdown plan.
+- **Ask** stays read only and answers from the code.
+- **Debug** gathers evidence, then makes a targeted fix.
+- **Simple** chats or edits without project rules, skills, task guidance, or MCP servers.
+- **Cheap** uses a cheaper model for routine work, then the selected model reviews and finishes.
+- **Swarm** splits the work across specialists, then the lead integrates and verifies.
+
+Permission modes:
+
+- **Read Only** reads the primary and included projects. It does not edit, install, or open environment access or credentials.
+- **Read and Edit** edits the primary project and included projects marked Edit.
+- **Full Access** allows read, write, command, and computer access across this computer. Always-ask rules in Agent settings still apply.
+- **Custom Policy** uses JSON rules from **Settings → Agents** and still respects project Read toggles.
+
+Install the agent's CLI and sign in through that CLI. ce-ade does not store provider logins. Pi also needs Node.js on PATH. A custom agent is any program that speaks the Agent Client Protocol over stdio. Add its command in **Settings → Agents**.
 
 ## Source Control
 
@@ -85,7 +101,7 @@ ce-ade copies older history and plugin files when safe and leaves originals in p
 
 ## Live Swarm test
 
-On Windows, `node scripts/test-swarm-live.mjs --live` uses the signed-in Codex account through `acpx` and consumes provider usage. It requires the native build dependencies and Node.js with TypeScript stripping. Ordinary test runs skip it.
+On Windows, `node scripts/test-swarm-live.mjs --live` uses the signed-in Codex account through ce-ade's agent service and consumes provider usage. It requires the native build dependencies and Node.js with TypeScript stripping. Ordinary test runs skip it.
 
 The test gives solo and Swarm the same two-file arithmetic request under `src-tauri/target`. It compares a correct solo draft with the full Swarm workflow through independent review, integration and a read-only lead summary. Only the expected fixture edits can receive automatic test approval. The test then reintroduces one error, runs validation, routes the diagnostic to a repair worker and checks the result again.
 

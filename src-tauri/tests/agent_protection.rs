@@ -15,6 +15,7 @@ mod app_settings {
 }
 mod agent_permissions {
     pub fn is_builtin_question_tool(_: Option<&serde_json::Value>, _: &str) -> bool { false }
+    pub fn is_readonly_inspect_tool(_: Option<&serde_json::Value>) -> bool { false }
 }
 struct Project { path: String }
 impl Project {
@@ -30,6 +31,12 @@ struct PromptRequest {
     additional_projects: Vec<Project>,
     agent: String,
     project: String,
+    worktree: Option<String>,
+}
+impl PromptRequest {
+    fn cwd(&self) -> &str {
+        self.worktree.as_deref().unwrap_or(&self.project)
+    }
 }
 fn project_rg(_: &PromptRequest, _: &Value) -> bool { false }
 fn single_file_path(call: &Value) -> Option<&str> { call["rawInput"]["path"].as_str() }
@@ -56,6 +63,7 @@ fn mediated_calls_respect_the_mode_before_execution() {
             assert_eq!(blocked(call), mode != "full-access");
         }
         assert!(!blocked(json!({"kind":"read","rawInput":{"path":"Cargo.toml"}})));
+        assert!(!blocked(json!({"kind":"read","rawInput":{"path":"missing-plan-skill/SKILL.md"}})));
         assert_eq!(blocked(json!({"kind":"write","rawInput":{"path":"new-file"}})), mode == "read-project-strict");
         assert_eq!(blocked(json!({"kind":"write","rawInput":{"path":".env.local"}})), mode != "full-access");
         req.work_mode = Some("plan".into());

@@ -1,10 +1,6 @@
 @import "tailwindcss";
 @import "./themes.css";
 
-html:not([data-mode="light"]) img[src="/paseo.svg"] {
-  filter: invert(1);
-}
-
 /* Custom disclosure rows already supply their own layout and icons. */
 details > summary:not(.list-none, .flex) {
   list-style: none;
@@ -918,6 +914,37 @@ body.resizing-rows .monaco-editor {
   box-shadow: inset -2px 0 0 var(--app-sky-400);
 }
 
+.editor-tab-hover-title {
+  display: inline-block;
+  max-width: 0;
+  margin-inline: 0;
+  opacity: 0;
+  overflow: hidden;
+  transform: translateX(-0.25rem);
+}
+
+.editor-tab-hover-names:hover .editor-tab-hover-title,
+.editor-tab-hover-names:focus-within .editor-tab-hover-title {
+  max-width: 10.5rem;
+  margin-inline-end: 0.9rem;
+  opacity: 1;
+  transform: translateX(0);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .editor-tab-hover-names {
+    transition: gap 180ms ease, justify-content 180ms ease;
+  }
+
+  .editor-tab-hover-title {
+    transition:
+      max-width 200ms ease,
+      margin 200ms ease,
+      opacity 180ms ease,
+      transform 200ms ease;
+  }
+}
+
 .editor-drop-zone {
   border: 1px solid color-mix(in oklch, var(--app-sky-400) 80%, transparent);
   background: color-mix(in oklch, var(--app-sky-400) 16%, transparent);
@@ -1297,5 +1324,14 @@ body.resizing-rows .monaco-editor {
   .agent-pulse,
   .ai-chat-caret {
     animation: none;
+  }
+
+  .editor-tab-hover-names,
+  .editor-tab-hover-title {
+    transition: none;
+  }
+
+  .editor-tab-hover-title {
+    transform: none;
   }
 }

@@ -102,7 +102,7 @@ pub fn shutdown() {
     let _ = std::fs::remove_file(browser.endpoint_path());
 }
 
-/// The stdio MCP server acpx starts so an agent can open editor browser tabs.
+/// The stdio MCP server the agent service starts so an agent can open editor browser tabs.
 pub fn agent_server(project: &str) -> Result<McpServer, String> {
     Ok(McpServer {
         id: SERVER_NAME.to_string(),

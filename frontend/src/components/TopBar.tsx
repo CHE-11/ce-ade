@@ -1,4 +1,4 @@
-import { AppWindow, Bot, Command, FilePenLine, FolderSearch, MessageSquare, PanelBottom, PanelLeft, PanelRight, Search } from "lucide-react";
+import { AppWindow, Bot, Brain, Command, FilePenLine, FolderSearch, MessageSquare, PanelBottom, PanelLeft, PanelRight, Search } from "lucide-react";
 import { WindowControls } from "./WindowControls";
 import type { Project } from "../../../types/git";
 import { cn } from "../lib/cn";
@@ -12,6 +12,7 @@ import { DevModeChip } from "./DevModeChip";
 const modes = [
   { id: "agent", label: "Agent", Icon: Bot },
   { id: "chat", label: "Chat", Icon: MessageSquare },
+  { id: "knowledge", label: "Knowledge", Icon: Brain },
   { id: "dumb", label: "Dumb", Icon: FilePenLine },
 ] as const;
 
@@ -45,25 +46,31 @@ export function TopBar({ onNewWindow, mode, onModeChange, active, onQuickOpen, o
       <div id="top-bar-leading" data-tauri-drag-region className="flex h-full min-w-0 items-center gap-1 pl-2">
         <AppLogo id="top-bar-logo" className="pointer-events-none size-5 shrink-0" />
         <div id="top-bar-mode" role="group" aria-label="Workspace mode"
-          className="mr-2 ml-4 flex shrink-0 gap-0.5 rounded-md border border-zinc-700 bg-zinc-900 p-0.5">
-          {modes.map(({ id, label, Icon }) => (
-            <button
-              id={`top-bar-mode-${id}`}
-              key={id}
-              type="button"
-              title={label}
-              aria-label={label}
-              aria-pressed={mode === id}
-              onClick={() => onModeChange(id)}
-              className={cn(
-                "flex gap-1 h-6 items-center justify-center rounded focus-visible:outline-2 focus-visible:outline-sky-500 px-2",
-                mode === id ? "bg-sky-500/20 text-sky-300" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100",
-              )}
-            >
-              <Icon id={`top-bar-mode-${id}-icon`} size={id === "chat" ? 14 : 16} aria-hidden="true" />
-              <span id={`top-bar-mode-${id}-label`}>{label}</span>
-            </button>
-          ))}
+          className="mr-2 ml-4 flex h-7 shrink-0 overflow-hidden rounded-md border border-zinc-700 bg-zinc-900">
+          {modes.map(({ id, label, Icon }, index) => {
+            const selected = mode === id;
+            const hideDivider = selected || (index > 0 && mode === modes[index - 1].id);
+            return (
+              <button
+                id={`top-bar-mode-${id}`}
+                key={id}
+                type="button"
+                title={label}
+                aria-label={label}
+                aria-pressed={selected}
+                onClick={() => onModeChange(id)}
+                className={cn(
+                  "relative flex h-full items-center justify-center gap-1.5 px-2.5 text-xs whitespace-nowrap focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-sky-500",
+                  index > 0 && "before:absolute before:top-1.5 before:bottom-1.5 before:left-0 before:w-px",
+                  index > 0 && (hideDivider ? "before:bg-transparent" : "before:bg-zinc-700"),
+                  selected ? "bg-sky-500/20 font-medium text-sky-300" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100",
+                )}
+              >
+                <Icon id={`top-bar-mode-${id}-icon`} size={14} strokeWidth={1.75} aria-hidden="true" />
+                <span id={`top-bar-mode-${id}-label`}>{label}</span>
+              </button>
+            );
+          })}
         </div>
 
         {/* {mode === "agent" && <AppMenuBar commands={commands} />} */}
@@ -71,6 +78,27 @@ export function TopBar({ onNewWindow, mode, onModeChange, active, onQuickOpen, o
         {mode !== "dumb" && <DevModeChip id="tab-strip-dev-mode" />}
       </div>
       <div id="top-bar-drag-left" data-tauri-drag-region className="h-full min-w-2 flex-1" />
+      {mode === "knowledge" && <>
+        <div id="top-bar-knowledge-center" className="flex shrink-0 items-center gap-1">
+          <button
+            id="top-bar-knowledge-commands"
+            type="button"
+            title="Knowledge command palette"
+            aria-label="Knowledge command palette"
+            onClick={onCommands}
+            className="flex h-7 items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900 px-2 text-zinc-500 hover:border-zinc-700 hover:text-zinc-300"
+          >
+            <Command id="top-bar-knowledge-commands-icon" size={14} strokeWidth={1.75} className="shrink-0" />
+            <span id="top-bar-knowledge-commands-label" className="text-xs">Commands</span>
+            {commandsLabel ? (
+              <kbd id="top-bar-knowledge-commands-kbd" className="shrink-0 rounded border border-zinc-700 px-1 font-sans text-[10px] text-zinc-500">
+                {commandsLabel}
+              </kbd>
+            ) : null}
+          </button>
+        </div>
+        <div id="top-bar-knowledge-drag-right" data-tauri-drag-region className="h-full min-w-2 flex-1" />
+      </>}
       {mode === "agent" && <><div id="top-bar-center" className="flex shrink-0 items-center gap-1">
         <button
           id="top-bar-quick-open"

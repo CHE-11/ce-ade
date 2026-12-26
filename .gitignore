@@ -30,6 +30,7 @@ dist-ssr
 
 # Tauri
 */target/*
+/target/
 */gen/schemas
 /tmp
 /tmp*/

@@ -10,7 +10,7 @@ import type {
   Request,
 } from "../../../../companion/src/lib/catalog";
 import { permitted } from "../../../../companion/src/lib/catalog";
-import { useAgents, composerDraftKey, historyItems, sessionKey, savedChatOptions, savedWorkMode, type TranscriptItem } from "../stores/agents";
+import { useAgents, composerDraftKey, historyItems, sessionKey, savedChatOptions, savedWorkMode, type AgentPermissionRequest, type TranscriptItem } from "../stores/agents";
 import { useAgentCatalog } from "../stores/agent-catalog";
 import { isOnline } from "../use-online";
 import { readState, writeState } from "../workspace-state";
@@ -23,8 +23,17 @@ import { builtinAgentLabel, composerModels, defaultThinking, isThinkingLevel, pr
 import { contextMentionToken, displayMentions, mentionSpans } from "../agent-mentions";
 import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, AGENT_MOVE_DRAFT_EVENT } from "../agent-context";
 import { chatLabel } from "../agent-summary";
-import { createWorktree, listWorktrees } from "../git-client";
+import { createProject, createWorktree, listWorktrees } from "../git-client";
 import { fileName, projectKey, sameProject, newId } from "../paths";
+import {
+  APPROVAL_ASK_INSTRUCTIONS,
+  approvalAskPrompt,
+  approvalCommand,
+  collectApprovalScripts,
+} from "../approval-ask";
+import { gatewayErrorText, generateApprovalReview, listGatewayModels } from "../ai-chat-gateway";
+import { aiChatStatus } from "../chat-client";
+import type { ApprovalAsk } from "../../../../companion/src/lib/catalog";
 type Target = {
   path: string;
   cwd?: string;
@@ -84,6 +93,19 @@ async function identity(...parts: unknown[]) {
   return Array.from(new Uint8Array(bytes), (v) => v.toString(16).padStart(2, "0")).join("");
 }
 export type CompanionAlert = { project: string; agent: string; session: string; event: string };
+
+export async function alertChatId(
+  { project, agent, session }: CompanionAlert,
+  grant?: import("../../../../companion/src/components/Hosted").Grant,
+) {
+  if (!grant) return;
+  if (!grant.access) return grant.thread;
+  const records = await agentSessions(project, agent).catch(() => []);
+  const recordId = records.find(record => !record.closed && record.name === session)?.recordId
+    ?? state().projectSessions(project)?.[sessionKey(agent, session)]?.recordId;
+  if (!recordId) return;
+  return identity(await identity("project", projectKey(project)), agent, recordId);
+}
 
 export function sharesAlert(grant: import("../../../../companion/src/components/Hosted").Grant | undefined,
   { project, agent, session }: CompanionAlert) {
@@ -237,6 +259,7 @@ async function actions(t: Target, respond?: Decision, active = () => false) {
       body: [r.prompt, r.toolCall?.rawInput ? JSON.stringify(r.toolCall.rawInput, null, 2) : ""]
         .filter(Boolean)
         .join("\n"),
+      ...(r.reason?.trim() ? { reason: r.reason.trim() } : {}),
     });
     if (
       respond?.action === id &&
@@ -246,7 +269,9 @@ async function actions(t: Target, respond?: Decision, active = () => false) {
         respond.choice === "deny" ||
         respond.choice === "never" ||
         respond.choice === "alwaysProject" ||
-        respond.choice === "alwaysAny")
+        respond.choice === "alwaysAny" ||
+        respond.choice === "allowTurn" ||
+        respond.choice === "allowChat")
     ) {
       await state().respondPermission(
         r.turnId,
@@ -334,28 +359,67 @@ export function desktopBridge(): Bridge {
   let processes: Awaited<ReturnType<typeof pollSessionStatuses>> = {};
   const watching = new Map<string, { until: number; limit: number }>();
   const results = new Map<string, string>();
+  const reviews = new Map<string, string>();
+  const reviewing = new Set<string>();
+  // lastUsedAt is rewritten while a turn streams, so catalog order uses the last status change.
+  const statusChanged = new Map<string, { status: string; at: number }>();
+  let gatewayAsk: { at: number; value: ApprovalAsk } | undefined;
+  async function publishedApprovalAsk(): Promise<ApprovalAsk> {
+    const agents = useSettings.getState().agents;
+    const fallback: ApprovalAsk = {
+      model: agents.approvalAskModel ?? "",
+      thinking: agents.approvalAskThinking ?? "",
+      models: gatewayAsk?.value.models ?? [],
+      ready: gatewayAsk?.value.ready ?? false,
+      error: gatewayAsk?.value.error,
+    };
+    if (gatewayAsk && Date.now() - gatewayAsk.at < 60000) return { ...fallback, ...gatewayAsk.value, model: fallback.model, thinking: fallback.thinking };
+    try {
+      const { keys } = await aiChatStatus();
+      if (!keys.some((key) => key.provider === "vercel" && key.configured)) {
+        gatewayAsk = { at: Date.now(), value: { ...fallback, models: [], ready: false, error: "Add a Vercel AI Gateway key in AI Chat settings." } };
+        return gatewayAsk.value;
+      }
+      const models = (await listGatewayModels()).map((row) => ({ id: row.id, label: row.name || row.id }));
+      gatewayAsk = { at: Date.now(), value: { ...fallback, models, ready: true, error: undefined } };
+      return gatewayAsk.value;
+    } catch {
+      gatewayAsk = { at: Date.now(), value: { ...fallback, ready: false, error: "Unable to load approval review models." } };
+      return gatewayAsk.value;
+    }
+  }
+  function rememberReview(receipt: string, text: string) {
+    reviews.set(receipt, text.slice(0, 8000));
+    if (reviews.size > 20) reviews.delete(reviews.keys().next().value!);
+  }
   function watch(id: string, limit = 60) {
     watching.delete(id);
     watching.set(id, { until: Date.now() + 120000, limit });
     if (watching.size > 4) watching.delete(watching.keys().next().value!);
   }
-  function result(receipt: string, id: string) {
+  function result(receipt: string, id: string, shouldWatch = true) {
     results.set(receipt, id);
-    watch(id);
+    if (shouldWatch) watch(id);
     if (results.size > 40) results.delete(results.keys().next().value!);
   }
   const execute: Bridge = async (access: Access, active, cmd, receipt = "", scope = { projects: "all" }) => {
     if (!active() || (cmd && !permitted(access, cmd))) return false;
     if (!state().runtime && !state().runtimeLoading) await state().refreshRuntime();
+    const enabled = agents();
+    const defaultProjectsFolder = useSettings.getState().settings?.defaultProjectsFolder?.trim() ?? "";
+    const canCreateProject = Boolean(
+      access.create && access.send && defaultProjectsFolder && scope.projects === "all" && enabled.length > 0,
+    );
     const catalog: Catalog = {
       version: 2,
+      ...(canCreateProject ? { canCreateProject: true } : {}),
       projects: [],
       chats: [],
       access,
       seen: Math.max(started, Math.floor(Date.now() / 20000) * 20000),
       results: {},
+      reviews: {},
     };
-    const enabled = agents();
     const targets = new Map<string, Target>();
     const paths = new Map<string, string>();
     for (const project of useProjects.getState().projects) {
@@ -454,6 +518,33 @@ export function desktopBridge(): Bridge {
     }
     if (!active()) return false;
     if (cmd) {
+      if (cmd.kind === "createProject") {
+        if (!canCreateProject || typeof cmd.name !== "string") return false;
+        const name = cmd.name.trim();
+        if (
+          !name ||
+          name.length > 100 ||
+          name === "." ||
+          name === ".." ||
+          name.endsWith(".") ||
+          /[\x00-\x1f/\\:*?"<>|]/.test(name)
+        ) {
+          if (receipt) result(receipt, "error:Enter a valid project name.", false);
+          return false;
+        }
+        try {
+          const createdPath = await createProject(defaultProjectsFolder, name);
+          if (!active()) return false;
+          await useProjects.getState().ensure(createdPath);
+          const pid = await identity("project", projectKey(createdPath));
+          if (receipt) result(receipt, pid, false);
+          return true;
+        } catch (caught) {
+          const message = caught instanceof Error ? caught.message : String(caught);
+          if (receipt) result(receipt, "error:" + message, false);
+          return false;
+        }
+      }
       if (cmd.kind === "create" || cmd.kind === "worktree") {
         if (!access.send || (cmd.kind === "create" && !validText(cmd.text))) return false;
         const existing = cmd.kind === "worktree" ? targets.get(cmd.id) : undefined;
@@ -614,8 +705,52 @@ export function desktopBridge(): Bridge {
         if (["revise", "build"].includes(cmd.choice) && !access.send) return false;
         return (await actions(target, cmd, () => active() && available(target))) === true;
       }
+      if (cmd.kind === "askApproval" && target && available(target) && receipt) {
+        const chat = catalog.chats.find((c) => c.id === cmd.id);
+        if (!chat?.actions.some((a) => a.id === cmd.action && a.kind === "approval")) return false;
+        if (reviews.has(receipt) || reviewing.has(receipt)) return true;
+        let request: AgentPermissionRequest | undefined;
+        for (const row of Object.values(state().pendingPermissions)) {
+          if (!matches(target, row)) continue;
+          if ((await identity("approval", row)) === cmd.action) {
+            request = row;
+            break;
+          }
+        }
+        if (!request || !active() || !available(target) || state().pendingPermissions[request.requestId] !== request) return false;
+        reviewing.add(receipt);
+        const settings = useSettings.getState().agents;
+        const model = (cmd.model ?? settings.approvalAskModel ?? "").trim();
+        const thinking = (cmd.thinking ?? settings.approvalAskThinking ?? "").trim();
+        const project = target.path;
+        void (async () => {
+          try {
+            if (!model) throw new Error("Choose a model, or set a default in Agent settings.");
+            const command = approvalCommand(request);
+            const scripts = await collectApprovalScripts(command.command, command.cwd, project, command.full);
+            const prompt = approvalAskPrompt({
+              command: command.command,
+              cwd: command.cwd,
+              full: command.full,
+              question: request.toolCall?.title || request.prompt || "Allow this action?",
+              scripts,
+            });
+            const text = await generateApprovalReview(model, thinking, prompt, APPROVAL_ASK_INSTRUCTIONS, new AbortController().signal);
+            rememberReview(receipt, text);
+          } catch (caught) {
+            rememberReview(receipt, "error:" + gatewayErrorText(caught));
+          } finally {
+            reviewing.delete(receipt);
+          }
+        })();
+        return true;
+      }
       return false;
     }
+    if (access.decide && catalog.projects.length && active()) {
+      catalog.approvalAsk = await publishedApprovalAsk();
+    }
+    if (reviews.size) catalog.reviews = Object.fromEntries(reviews);
     if (access.send && catalog.projects.length && active()) {
       const store = useAgentCatalog.getState();
       void store.ensureModels(isOnline());
@@ -636,7 +771,9 @@ export function desktopBridge(): Bridge {
         }
       }
     }
-    catalog.results = Object.fromEntries([...results].filter(([, id]) => targets.has(id)));
+    catalog.results = Object.fromEntries(
+      [...results].filter(([, id]) => targets.has(id) || paths.has(id) || id.startsWith("error:")),
+    );
     for (const chat of catalog.chats) {
       const target = targets.get(chat.id);
       if (!target) continue;
@@ -644,6 +781,17 @@ export function desktopBridge(): Bridge {
       const queue = publishedQueue(live, target.record);
       if (queue) chat.queue = queue;
       else delete chat.queue;
+    }
+    const liveIds = new Set(catalog.chats.map((chat) => chat.id));
+    for (const id of statusChanged.keys()) if (!liveIds.has(id)) statusChanged.delete(id);
+    for (const chat of catalog.chats) {
+      const previous = statusChanged.get(chat.id);
+      if (previous?.status === chat.status) chat.updated = previous.at;
+      else {
+        const at = previous ? Date.now() : chat.updated;
+        statusChanged.set(chat.id, { status: chat.status, at });
+        chat.updated = at;
+      }
     }
     catalog.chats.sort((a, b) => b.updated - a.updated || a.id.localeCompare(b.id));
     for (const chat of catalog.chats) {

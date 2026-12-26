@@ -14,6 +14,15 @@ export type Action = {
   body: string;
   questions?: Question[];
   build?: boolean;
+  /** Why the desktop asked, such as Always Ask, Custom Rule, or Custom Policy. */
+  reason?: string;
+};
+export type ApprovalAsk = {
+  model: string;
+  thinking: string;
+  models: { id: string; label: string }[];
+  ready: boolean;
+  error?: string;
 };
 export type Message = { role: string; text: string };
 export type QueuedMessage = { id: string; text: string };
@@ -59,13 +68,18 @@ export type Catalog = {
   version: 2;
   providers?: Provider[];
   thinkingLevels?: { id: string; label: string }[];
+  canCreateProject?: boolean;
   access: Access;
   projects: Project[];
   chats: Chat[];
   seen: number;
   results: Record<string, string>;
+  approvalAsk?: ApprovalAsk;
+  /** Ask AI reviews keyed by the companion receipt. */
+  reviews?: Record<string, string>;
 };
 export type Request =
+  | { kind: "createProject"; name: string }
   | { kind: "worktree"; id: string; segment?: string; project: string; worktree: WorktreeChoice | null }
   | { kind: "stop"; id: string; turn: string }
   | { kind: "queue"; id: string; segment?: string; item: string; action: "cancel" | "send" }
@@ -79,10 +93,11 @@ export type Request =
       kind: "decide";
       id: string;
       action: string;
-      choice: "answer" | "once" | "deny" | "never" | "alwaysAny" | "alwaysProject" | "build" | "revise";
+      choice: "answer" | "once" | "deny" | "never" | "alwaysAny" | "alwaysProject" | "allowTurn" | "allowChat" | "build" | "revise";
       text?: string;
       answers?: { id: string; selected: string[]; other?: string }[];
-    };
+    }
+  | { kind: "askApproval"; id: string; action: string; model?: string; thinking?: string };
 export type Bridge = (
   access: Access,
   active: () => boolean,
@@ -97,8 +112,10 @@ export function needsAttention(chat: Chat) {
   return chat.actions.length > 0 || attentionStatus(chat.status);
 }
 export function permitted(access: Access, command: Request) {
-  if (command.kind === "worktree" || command.kind === "switchProvider") return access.create === true && access.send === true;
+  if (command.kind === "worktree" || command.kind === "switchProvider" || command.kind === "createProject")
+    return access.create === true && access.send === true;
   if (command.kind === "queue") return access.send === true && (command.action === "cancel" || command.action === "send");
+  if (command.kind === "askApproval") return access.decide === true;
   return (
     command.kind === "read" ||
     ((["create", "send", "decide", "stop", "archive"] as string[]).includes(command.kind) && access[command.kind] === true)

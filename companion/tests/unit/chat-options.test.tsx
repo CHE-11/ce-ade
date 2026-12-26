@@ -73,6 +73,8 @@ it("places a queued-message icon after Thinking and keeps the queue in a drawer"
   expect(html).toContain('id="queued-messages-drawer"');
   expect(html).toContain("Check the retry path after reconnect.");
   expect(html).toContain("Summarize any remaining event gaps.");
+  expect(html).not.toContain('id="queued-message-label-queued-1"');
+  expect(html).not.toContain(">Queued</small>");
   expect(html).not.toContain("Send now");
   expect(
     renderToStaticMarkup(
@@ -87,4 +89,8 @@ it("places a queued-message icon after Thinking and keeps the queue in a drawer"
   expect(acting).toContain("Cancel");
   expect(acting).toContain("Send now");
   expect(acting).toContain('aria-label="Send now: Check the retry path after reconnect."');
+  expect(acting.indexOf('id="queued-message-actions-queued-1"')).toBeLessThan(
+    acting.indexOf('id="queued-message-text-queued-1"'),
+  );
+  expect(acting).not.toContain('id="queued-message-label-queued-1"');
 });

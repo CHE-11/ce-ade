@@ -15,17 +15,21 @@ type ThinkingComboboxProps = {
   value: string;
   disabled: boolean;
   defaultLabel: string;
+  offered?: readonly string[] | null;
   onChange: (level: string) => void;
 };
 
-export function ThinkingCombobox({ id, label, value, disabled, defaultLabel, onChange }: ThinkingComboboxProps) {
+export function ThinkingCombobox({ id, label, value, disabled, defaultLabel, offered, onChange }: ThinkingComboboxProps) {
   const listId = useId();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [box, setBox] = useState<Anchor>({ left: 8, width: 240, top: 0, bottom: null });
   const buttonRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const options = useMemo(() => [{ id: "" as const, label: defaultLabel }, ...THINKING_LEVELS], [defaultLabel]);
+  const options = useMemo(() => [{ id: "" as const, label: defaultLabel, disabled: false }, ...THINKING_LEVELS.map((level) => ({
+    ...level,
+    disabled: offered != null && !offered.includes(level.id),
+  }))], [defaultLabel, offered]);
   const needle = query.trim().toLowerCase();
   const matches = useMemo(() => {
     if (!needle) return options;
@@ -78,6 +82,7 @@ export function ThinkingCombobox({ id, label, value, disabled, defaultLabel, onC
   }, [open, id]);
 
   const choose = (level: string) => {
+    if (options.find((option) => option.id === level)?.disabled) return;
     onChange(level);
     setOpen(false);
     setQuery("");
@@ -126,7 +131,8 @@ export function ThinkingCombobox({ id, label, value, disabled, defaultLabel, onC
                   onKeyDown={(event) => {
                     if (event.key !== "Enter") return;
                     event.preventDefault();
-                    if (matches[0]) choose(matches[0].id);
+                    const first = matches.find((option) => !option.disabled);
+                    if (first) choose(first.id);
                   }}
                   className="h-8 w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 text-sm text-zinc-100 outline-none focus:border-sky-500"
                 />
@@ -141,8 +147,11 @@ export function ThinkingCombobox({ id, label, value, disabled, defaultLabel, onC
                         type="button"
                         role="option"
                         aria-selected={active}
+                        aria-disabled={option.disabled}
+                        disabled={option.disabled}
+                        title={option.disabled ? `${option.label} is not available for this model.` : undefined}
                         onClick={() => choose(option.id)}
-                        className={cn("flex w-full items-center gap-2 px-2.5 py-1.5 text-left", active ? "bg-zinc-800 text-zinc-50" : "text-zinc-200 hover:bg-zinc-800")}
+                        className={cn("flex w-full items-center gap-2 px-2.5 py-1.5 text-left", option.disabled ? "cursor-not-allowed text-zinc-500" : active ? "bg-zinc-800 text-zinc-50" : "text-zinc-200 hover:bg-zinc-800")}
                       >
                         <ThinkingLevelIcon id={`${id}-option-${index}-icon`} level={option.id || null} />
                         <span id={`${id}-option-${index}-name`} className="min-w-0 flex-1 truncate text-sm">

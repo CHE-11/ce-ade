@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 import { createPortal } from "react-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Bell, ChevronRight, LoaderCircle, Monitor, QrCode, Smartphone, Unplug } from "lucide-react";
-import { sharesAlert, type CompanionAlert } from "@/lib/companion/desktop";
+import { alertChatId, sharesAlert, type CompanionAlert } from "@/lib/companion/desktop";
 import { cn } from "@/lib/cn";
 import { Hosted, type Grant } from "../../../../../companion/src/components/Hosted";
 import { identity, relayClient, type Identity, type Phone } from "../../../../../companion/src/lib/relay";
@@ -169,7 +169,9 @@ export function ConnectRuntime() {
       const detail = (e as CustomEvent<CompanionAlert>).detail;
       if (muted.includes(detail.event === "noSession" ? "error" : detail.event)) return;
       const allowed = () => active && sharesAlert(connection?.grant, detail);
-      if (allowed()) void relay?.push(detail.event, allowed).catch(() => setNotice("Could not send a chat notification."));
+      if (allowed()) void alertChatId(detail, connection?.grant).then(chat => {
+        if (allowed()) return relay?.push(detail.event, allowed, chat);
+      }).catch(() => setNotice("Could not send a chat notification."));
     }
     window.addEventListener("companion-alert", notify);
     return () => { active = false; window.removeEventListener("companion-alert", notify); };

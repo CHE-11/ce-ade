@@ -6,11 +6,11 @@ import { countdown, createUsageStore, meter } from "./provider-usage.ts";
 
 test("only enabled Settings providers are listed in saved order", () => {
   const known = ["codex","pi","grok-build","local","pi"];
-  const selected = (enabled, runtime = "paseo") => selectableAgents(runtimeAgents(known, runtime), enabled, ["local","pi"]);
+  const selected = (enabled) => selectableAgents(runtimeAgents(known), enabled, ["local","pi"]);
   assert.deepEqual(selected(["pi","local","removed"]), ["pi"]);
   assert.deepEqual(selected([]), []);
   assert.deepEqual(selected(null), ["pi","codex","grok-build"]);
-  assert.deepEqual(selected(["pi","grok-build","local"], "daemon"), ["pi","grok-build"]);
+  assert.deepEqual(selected(["pi","grok-build","local"]), ["pi","grok-build"]);
 });
 
 test("quota meters preserve zero, unknown and unlimited with reset boundaries", () => {

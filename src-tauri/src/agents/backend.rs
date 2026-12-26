@@ -25,112 +25,46 @@ pub(crate) trait AgentBackend: Sync {
     fn set_model(&self, app: &AppHandle, chat: &Chat, model: &str) -> Result<Value, String>;
 }
 
-struct Acpx;
-
-impl AgentBackend for Acpx {
-    fn runtime(&self) -> AgentRuntime {
-        AgentRuntime::Acpx
-    }
-
-    fn owns(&self, record_id: Option<&str>) -> bool {
-        record_id.is_none_or(|id| chats::Owner::of(id).is_none())
-    }
-
-    fn start(&self, app: &AppHandle, chat: &Chat, simple: bool) -> Result<AgentSession, String> {
-        if simple {
-            return simple_session(chat.project, chat.agent, chat.session, false);
-        }
-        ensure_session(app, chat.project, chat.agent, chat.session)
-    }
-
-    fn send(&self, app: &AppHandle, request: PromptRequest, profile: bool) -> Result<TurnResult, String> {
-        profile_prompt(app, request, profile)
-    }
-
-    fn cancel(&self, app: &AppHandle, chat: &Chat, turn: Option<&str>, cooperative: bool) -> Result<(), String> {
-        cancel(app, chat.project, chat.agent, chat.session, turn, cooperative)
-    }
-
-    fn set_model(&self, app: &AppHandle, chat: &Chat, model: &str) -> Result<Value, String> {
-        set_model(app, chat.project, chat.agent, chat.session, model)
-    }
-}
-
-/// The runtime that owns a chat now. A saved chat stays on the one it started with.
+/// The runtime that owns a chat now.
 pub(crate) fn of(chat: &Chat) -> &'static dyn AgentBackend {
+    let _ = adopt_leftover(chat);
+    &remote::Remote
+}
+
+/// The runtime for a chat about to be used.
+pub(crate) fn pick(_app: &AppHandle, chat: &Chat) -> Result<&'static dyn AgentBackend, String> {
+    if !host::supports(chat.agent) {
+        return Err(format!("{} is not a configured agent.", chat.agent));
+    }
+    adopt_leftover(chat)?;
+    Ok(&remote::Remote)
+}
+
+pub(crate) fn adopt_leftover(chat: &Chat) -> Result<(), String> {
     if remote::open_chat(chat.project, chat.agent, chat.session).is_some() {
-        return &remote::Remote;
+        return Ok(());
     }
-    if paseo::open_chat(chat.project, chat.agent, chat.session).is_some() { &paseo::Paseo } else { &Acpx }
-}
-
-/// The runtime for a chat about to be used. An empty chat follows the runtime chosen in Settings.
-pub(crate) fn pick(app: &AppHandle, chat: &Chat) -> Result<&'static dyn AgentBackend, String> {
-    let want_daemon = remote::selected(app) && host::supports(chat.agent);
-    let want_paseo = !want_daemon && paseo::supports(chat.agent);
-    let wanted: &'static dyn AgentBackend = if want_daemon {
-        &remote::Remote
-    } else if want_paseo {
-        &paseo::Paseo
-    } else {
-        &Acpx
+    let Some(saved) = sessions_with_closed(chat.project, chat.agent, true)?.into_iter().find(|saved| saved.name == chat.session) else {
+        return Ok(());
     };
-
-    if let Some(open) = remote::open_chat(chat.project, chat.agent, chat.session) {
-        if want_daemon {
-            return Ok(&remote::Remote);
-        }
-        return Ok(if discard_if_empty(chat, &open.record_id)? { wanted } else { &remote::Remote });
+    if chats::Owner::of(&saved.record_id).is_some() {
+        return Ok(());
     }
-    if let Some(open) = paseo::open_chat(chat.project, chat.agent, chat.session) {
-        if want_paseo {
-            return Ok(&paseo::Paseo);
-        }
-        return Ok(if discard_if_empty(chat, &open.record_id)? { wanted } else { &paseo::Paseo });
-    }
-    let Some(saved) = sessions(chat.project, chat.agent)?.into_iter().find(|saved| saved.name == chat.session) else {
-        return Ok(wanted);
-    };
-    if !want_daemon && !want_paseo {
-        return Ok(&Acpx);
-    }
-    Ok(if discard_if_empty(chat, &saved.record_id)? { wanted } else { &Acpx })
-}
-
-fn discard_if_empty(chat: &Chat, record_id: &str) -> Result<bool, String> {
-    let path = session_file(chat.agent, record_id)?;
-    let record = read_session_file(&path)?;
-    // An empty chat can already own a checkout. Switching runtimes would lose it.
-    if record["cwd"].as_str().is_some_and(|cwd| !cwd.is_empty() && !same_dir(cwd, chat.project))
-        || !record["messages"].as_array().is_some_and(Vec::is_empty) {
-        return Ok(false);
-    }
-    remove_session_files(&path)?;
-    Ok(true)
+    let record = read_session_file(&session_file(chat.agent, &saved.record_id)?)?;
+    chats::adopt(chat.project, chat.agent, chat.session, &record)?;
+    Ok(())
 }
 
 /// Starts a fresh chat under a name. An earlier one with that name is closed.
-pub(crate) fn new(app: &AppHandle, chat: &Chat, simple: bool) -> Result<AgentSession, String> {
+pub(crate) fn new(_app: &AppHandle, chat: &Chat, _simple: bool) -> Result<AgentSession, String> {
+    if !host::supports(chat.agent) {
+        return Err(format!("{} is not a configured agent.", chat.agent));
+    }
     remote::close_chat(chat.project, chat.agent, chat.session)?;
-    if remote::selected(app) && host::supports(chat.agent) {
-        if !paseo::close_chat(chat.project, chat.agent, chat.session)?
-            && sessions(chat.project, chat.agent)?.iter().any(|saved| saved.name == chat.session)
-        {
-            close_session(chat.project, chat.agent, chat.session)?;
-        }
-        return remote::create_chat(chat.project, chat.agent, chat.session);
+    if sessions(chat.project, chat.agent)?.iter().any(|saved| saved.name == chat.session) {
+        close_session(chat.project, chat.agent, chat.session)?;
     }
-    if paseo::supports(chat.agent) {
-        if sessions(chat.project, chat.agent)?.iter().any(|saved| saved.name == chat.session) {
-            close_session(chat.project, chat.agent, chat.session)?;
-        }
-        return paseo::create_chat(app, chat.project, chat.agent, chat.session);
-    }
-    paseo::close_chat(chat.project, chat.agent, chat.session)?;
-    if simple {
-        return simple_session(chat.project, chat.agent, chat.session, true);
-    }
-    new_session(app, chat.project, chat.agent, chat.session)
+    remote::create_chat(chat.project, chat.agent, chat.session)
 }
 
 #[derive(Clone, Debug)]
@@ -207,10 +141,7 @@ pub(crate) fn enter(app: &AppHandle, request: &PromptRequest) -> Result<Active, 
 
 /// The last step of Cheap and Swarm: the visible reply, from the runtime that has the chat.
 pub(super) fn finish(app: &AppHandle, request: PromptRequest) -> Result<TurnResult, String> {
-    if remote::open_chat(&request.project, &request.agent, &request.session).is_some() {
-        return remote::Remote.send(app, request, false);
-    }
-    prompt(app, request)
+    remote::Remote.send(app, request, false)
 }
 
 /// For Cheap and Swarm, which register their own stop handling once they start.
@@ -220,17 +151,9 @@ pub(crate) fn guarded(
     run: impl FnOnce(PromptRequest) -> Result<TurnResult, String>,
 ) -> Result<TurnResult, String> {
     let chat = Chat { project: &request.project, agent: &request.agent, session: &request.session };
-    let mut runtime = AgentRuntime::Acpx;
-    if host::supports(chat.agent) && pick(app, &chat)?.runtime() == AgentRuntime::Daemon {
-        runtime = AgentRuntime::Daemon;
-        request.record_id = Some(remote::Remote.start(app, &chat, false)?.record_id);
-    } else if let Some(open) = paseo::open_chat(chat.project, chat.agent, chat.session) {
-        // Without the agent service, both modes drive acpx sessions themselves.
-        if !discard_if_empty(&chat, &open.record_id)? {
-            return Err("Cheap and Swarm cannot continue this chat. Start them in a new one.".into());
-        }
-        request.record_id = None;
-    }
+    let runtime = AgentRuntime::Daemon;
+    pick(app, &chat)?;
+    request.record_id = Some(remote::Remote.start(app, &chat, false)?.record_id);
     let mut _active = None;
     let waited = prompt_stop::Guard::register(&request)?.run(|| {
         let active = enter(app, &request)?;

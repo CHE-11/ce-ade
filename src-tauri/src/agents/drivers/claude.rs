@@ -86,8 +86,27 @@ pub(in crate::agents) fn open(spec: &Spec, handle: Option<&Value>, folder: &Path
         args.extend(["--resume".into(), session.clone()]);
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let command = launch(crate::agent_cli::usage_program("claude"), "Claude Code", &args, &spec.cwd)?;
+    let command = launch_claude(spec, &args)?;
     Claude::connect(Process::spawn(command)?, spec, session, secret)
+}
+
+fn launch_claude(spec: &Spec, args: &[&str]) -> Result<Command, String> {
+    #[cfg(all(test, windows))]
+    if std::env::var_os("CE_ADE_ROUTING_FIXTURE").is_some() {
+        return routing_fixture(spec, args);
+    }
+    launch(crate::agent_cli::usage_program("claude"), "Claude Code", args, &spec.cwd)
+}
+
+/// The ignored routing test starts this stand-in instead of Claude Code.
+#[cfg(all(test, windows))]
+fn routing_fixture(spec: &Spec, args: &[&str]) -> Result<Command, String> {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/fixtures/routing-agent.mjs");
+    let session = spec.rules.pointer("/request/session").and_then(Value::as_str).unwrap_or_default();
+    let mut command = Command::new("node");
+    command.arg(script).arg("--session").arg(session).args(args).current_dir(&spec.cwd);
+    crate::agent_cli::hide_window(&mut command);
+    Ok(command)
 }
 
 fn tokens(usage: &Value) -> u64 {
@@ -117,7 +136,15 @@ fn describe(name: &str, input: &Value, cwd: &str) -> Value {
             let path = if input["path"].is_null() { json!(cwd) } else { input["path"].clone() };
             (format!("{name} {}", text("pattern")), json!({"pattern": input["pattern"], "path": path}))
         }
-        "read" | "edit" => (format!("{name} {}", text("file_path")), input.clone()),
+        "read" => {
+            // `allow_large` only lets Claude open a big file. `access` still checks the path.
+            let mut raw = input.clone();
+            if let Some(object) = raw.as_object_mut() {
+                object.remove("allow_large");
+            }
+            (format!("{name} {}", text("file_path")), raw)
+        }
+        "edit" => (format!("{name} {}", text("file_path")), input.clone()),
         "fetch" => (format!("{name} {}{}", text("url"), text("query")), input.clone()),
         "think" => (if text("description").is_empty() { "Subagent".into() } else { text("description").to_owned() }, input.clone()),
         // The name comes last, so an argument cannot replace it.
@@ -436,6 +463,19 @@ mod tests {
         let count = script.sent.lock().unwrap().len();
         claude.allow("c", true).unwrap();
         assert_eq!(script.sent.lock().unwrap().len(), count);
+    }
+
+    #[test]
+    fn plan_mode_reads_keep_a_verifiable_path() {
+        let read = describe("Read", &json!({"file_path": "src/a.rs", "offset": 1, "limit": 20}), "C:\\repo");
+        assert_eq!(read["kind"], "read");
+        assert_eq!(read["rawInput"], json!({"file_path": "src/a.rs", "offset": 1, "limit": 20}));
+        let large = describe("Read", &json!({"file_path": "src/a.rs", "allow_large": true}), "C:\\repo");
+        assert_eq!(large["rawInput"], json!({"file_path": "src/a.rs"}));
+        let grep = describe("Grep", &json!({"pattern": "plan", "path": "src", "glob": "*.rs"}), "C:\\repo");
+        assert_eq!(grep["rawInput"], json!({"pattern": "plan", "path": "src"}));
+        let inspect = describe("mcp__tasks__task_status", &json!({"name": "Run Dev"}), "C:\\repo");
+        assert_eq!(inspect["rawInput"]["name"], "mcp__tasks__task_status");
     }
 
     #[test]

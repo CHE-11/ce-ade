@@ -124,16 +124,6 @@ export function TerminalPanel({ project, visible, onError }: Props) {
   }, []);
   const paneWidth = Math.max(0, viewsWidth - (panes.length - 1));
 
-  const visibleProject = useRef<string | null>(null);
-  useEffect(() => {
-    // Replacing the last auto-closed task with an empty shell isn't a focus request.
-    if (visible && project && mine.length === 0) {
-      useTerminals.getState().add(project, undefined, { background: visibleProject.current === project });
-    }
-    visibleProject.current = visible ? project : null;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, project, mine.length]);
-
   const resizeAt = (index: number, leftPx: number, commit: boolean) => {
     if (!activeTab || paneWidth <= 0) return;
     const next = [...fractions];
@@ -155,6 +145,26 @@ export function TerminalPanel({ project, visible, onError }: Props) {
           <p id="terminal-empty" className="m-auto text-xs text-zinc-500">
             Open a project to start a terminal.
           </p>
+        ) : mine.length === 0 ? (
+          <div id="terminal-empty" className="m-auto flex flex-col items-center gap-2 px-4 text-center">
+            <p id="terminal-empty-text" className="text-xs text-zinc-500">
+              No open terminals.
+            </p>
+            <TerminalShellControl
+              id="terminal-empty-new"
+              label="New terminal (Ctrl+Shift+`)"
+              icon={
+                <>
+                  <Plus id="terminal-empty-new-icon" size={13} />
+                  <span id="terminal-empty-new-label">New terminal</span>
+                </>
+              }
+              buttonClassName="flex h-7 items-center gap-1.5 rounded-l border border-zinc-700/80 bg-zinc-800/80 px-2.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-400"
+              chevronClassName="flex h-7 w-6 items-center justify-center rounded-r border border-l-0 border-zinc-700/80 bg-zinc-800/80 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-400"
+              onOpen={() => useTerminals.getState().add(project)}
+              onChoose={(option) => useTerminals.getState().add(project, undefined, { shell: option.id, title: option.label })}
+            />
+          </div>
         ) : null}
         {terminals.map((terminal) => {
           const index = panes.findIndex((pane) => pane.key === terminal.key);

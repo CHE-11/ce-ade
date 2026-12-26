@@ -29,11 +29,16 @@ it("keeps creation, sending and approval permissions independent", () => {
   expect(permitted(access, { kind: "create", agent: "a", project: "p", text: "hello" })).toBe(false);
   expect(permitted(access, { kind: "send", id: "x", text: "hello" })).toBe(true);
   expect(permitted(access, { kind: "decide", id: "x", action: "y", choice: "once" })).toBe(false);
+  expect(permitted(access, { kind: "askApproval", id: "x", action: "y" })).toBe(false);
+  expect(permitted({ ...access, decide: true }, { kind: "askApproval", id: "x", action: "y" })).toBe(true);
   expect(permitted(access, {kind:"stop", id:"x", turn:"one"})).toBe(false);
   expect(permitted(access, { kind: "queue", id: "x", item: "q1", action: "cancel" })).toBe(true);
   expect(permitted({ ...access, send: false }, { kind: "queue", id: "x", item: "q1", action: "send" })).toBe(false);
+  expect(permitted(access, { kind: "createProject", name: "notes" })).toBe(false);
+  expect(permitted({ ...access, create: true }, { kind: "createProject", name: "notes" })).toBe(true);
+  expect(permitted({ create: true, send: false, decide: false }, { kind: "createProject", name: "notes" })).toBe(false);
 });
-it("isolates favorites, project filters, and recent chat matches by desktop", () => {
+it("isolates project filters and recent chat matches by desktop", () => {
   const threads = ["office","home"].map((device, index) => ({
     device, thread:"shared", catalog:{
       version:2, seen:1, projects:[{id:"p",name:"Same",agents:["agent"]}],
@@ -47,17 +52,17 @@ it("isolates favorites, project filters, and recent chat matches by desktop", ()
   const devices = desktops({threads} as unknown as Feed);
   expect(devices[0].data.chats.map(chat => chat.id)).toEqual(["first","second"]);
   const key = JSON.stringify(["home","shared","p"]);
-  const pinned = projectList(devices,"",{...blank,star:true},[key],"Updated",false,0);
-  expect([...pinned.visibleProjects]).toEqual([key]);
-  expect(pinned.matching.map(e => e.desktop.device)).toEqual(["home","home"]);
-  const recent = projectList(devices,"",{...blank,query:"task"},[],"Updated",false,0);
+  const selected = projectList(devices,"",{...blank,project:key},"Updated",false,0);
+  expect([...selected.visibleProjects]).toEqual([key]);
+  expect(selected.matching.map(e => e.desktop.device)).toEqual(["home","home"]);
+  const recent = projectList(devices,"",{...blank,query:"task"},"Updated",false,0);
   expect(recent.matching.map(e => e.desktop.device)).toEqual(["home","office"]);
-  expect(projectList(devices,"",{...blank,project:key,query:"other"},[],"Updated",false,0).matching.map(e=>e.desktop.device)).toEqual(["home"]);
-  const office = projectList(devices,"office",{...blank,query:"same"},[],"Updated",false,0);
+  expect(projectList(devices,"",{...blank,project:key,query:"other"},"Updated",false,0).matching.map(e=>e.desktop.device)).toEqual(["home"]);
+  const office = projectList(devices,"office",{...blank,query:"same"},"Updated",false,0);
   expect(office.matching.map(e=>e.desktop.device)).toEqual(["office","office"]);
   expect(office.entries.map(e=>e.desktop.device)).toEqual(["office","office"]);
   expect(office.projects.map(p=>p.desktop.device)).toEqual(["office"]);
-  const offline = projectList(devices,"missing",blank,[],"Updated",false,0);
+  const offline = projectList(devices,"missing",blank,"Updated",false,0);
   expect(offline.projects).toEqual([]);
   expect(offline.entries).toEqual([]);
 });

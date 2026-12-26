@@ -28,13 +28,12 @@ import {
 } from "../../../lib/agent-client";
 import { builtinAgentLabel } from "../../../lib/agent-models";
 import { cn } from "../../../lib/cn";
-import { setAgentRuntime } from "../../../lib/git-client";
 import { useEditor } from "../../../lib/stores/editor";
 import { useLayout } from "../../../lib/stores/layout";
-import { useSettings } from "../../../lib/stores/settings";
 import { domId, messageOf } from "../../../lib/tree";
 import { Button } from "../../Button";
 import { Combobox } from "../../Combobox";
+import { CompatMatrixPanelView } from "./CompatMatrixPanelView";
 
 type RunEntry = DaemonTestResult & { id: string; at: number };
 
@@ -54,7 +53,6 @@ function formatReport(diagnostics: AgentServiceDiagnostics | null, results: read
     lines.push(
       "## Status",
       `- Running: ${diagnostics.status.running}`,
-      `- Selected runtime: ${diagnostics.selectedRuntime}`,
       `- PID: ${diagnostics.status.pid ?? "none"}`,
       `- Version: ${diagnostics.status.version ?? "none"}`,
       `- Outdated: ${diagnostics.status.outdated}`,
@@ -263,12 +261,6 @@ export function DaemonTestPanelView({ scope, project, inEditor = false }: {
     setDiagnostics(await clearAgentServiceError());
   });
 
-  const doSwitchRuntime = (next: "daemon" | "paseo") => runAction("runtime", async () => {
-    await setAgentRuntime(next);
-    useSettings.setState((state) => ({ agents: { ...state.agents, chatRuntime: next } }));
-    setDiagnostics(await agentServiceDiagnostics());
-  });
-
   const doTestModels = (target = provider) => runAction(`models:${target}`, async () => {
     appendResult(await testAgentServiceModels(target));
     setDiagnostics(await agentServiceDiagnostics());
@@ -329,7 +321,6 @@ export function DaemonTestPanelView({ scope, project, inEditor = false }: {
   const statusTone = !diagnostics ? "text-zinc-400" : hasError && !running ? "text-amber-300" : running ? (outdated ? "text-amber-300" : "text-emerald-400") : "text-zinc-400";
   const statusLabel = !diagnostics ? "Checking..." : running ? (outdated ? `Outdated (PID ${status?.pid})` : `Running (PID ${status?.pid})`) : hasError ? "Error" : "Idle";
   const buildMatch = diagnostics?.currentBuild && diagnostics.hello?.build ? diagnostics.currentBuild === diagnostics.hello.build : null;
-  const selectedRuntime = diagnostics?.selectedRuntime ?? useSettings.getState().agents.chatRuntime;
 
   return (
     <div id={prefix} className="@container flex min-h-0 min-w-0 flex-1 flex-col text-xs">
@@ -391,7 +382,7 @@ export function DaemonTestPanelView({ scope, project, inEditor = false }: {
             </div>
           </div>
 
-          <div id={`${prefix}-metrics`} className="grid grid-cols-2 gap-2 @min-[520px]:grid-cols-4">
+          <div id={`${prefix}-metrics`} className="grid grid-cols-1 gap-2 @min-[520px]:grid-cols-3">
             <MetricCard
               id={`${prefix}-metric-status`}
               label="Daemon"
@@ -408,28 +399,12 @@ export function DaemonTestPanelView({ scope, project, inEditor = false }: {
               tone={buildMatch === true ? "text-emerald-400" : buildMatch === false ? "text-amber-300" : "text-zinc-400"}
             />
             <MetricCard
-              id={`${prefix}-metric-runtime`}
-              label="Selected runtime"
-              value={selectedRuntime === "daemon" ? "ce-ade" : "Paseo"}
-              detail={selectedRuntime === "daemon" ? "New chats use ce-ade" : "New chats use Paseo"}
-              tone={selectedRuntime === "daemon" ? "text-sky-300" : "text-zinc-200"}
-            />
-            <MetricCard
               id={`${prefix}-metric-activity`}
               label="Activity"
               value={diagnostics ? `${diagnostics.activeTurns.length} turns · ${diagnostics.openChats.length} idle` : "—"}
               detail={diagnostics?.pingMs != null ? `ping ${diagnostics.pingMs} ms` : "Not connected"}
             />
           </div>
-
-          {selectedRuntime !== "daemon" && (
-            <div id={`${prefix}-runtime-notice`} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-800 bg-zinc-900/50 px-3 py-2 text-zinc-300">
-              <span id={`${prefix}-runtime-notice-text`}>Selected runtime in Settings is currently Paseo. You can still test the ce-ade daemon here, or switch to it.</span>
-              <Button id={`${prefix}-switch-daemon`} size="xs" variant="outline" type="button" disabled={busy !== null} onClick={() => void doSwitchRuntime("daemon")}>
-                Switch to ce-ade
-              </Button>
-            </div>
-          )}
 
           {diagnostics?.errorText ? (
             <div id={`${prefix}-error-banner`} role="alert" className="rounded-md border border-amber-900/70 bg-amber-950/30 px-3 py-2 text-amber-200">
@@ -544,6 +519,8 @@ export function DaemonTestPanelView({ scope, project, inEditor = false }: {
             ) : null}
           </div>
         </section>
+
+        <CompatMatrixPanelView scope={scope} project={project} disabled={busy !== null} />
 
         {/* Section 3: Interactive Test Runner */}
         <section id={`${prefix}-runner`} className="space-y-2.5 border-t border-zinc-800 pt-3">

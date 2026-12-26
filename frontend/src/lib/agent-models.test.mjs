@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { tokenPrice, composerModels, providerModels, sortModels, gatewayMetadata, orderAgents, PASEO_AGENTS, DAEMON_AGENTS, reorderShown, runtimeAgents, BUILTIN_AGENTS, advertisedModelsFor, antigravityEffort } from "./agent-models.ts";
+import { tokenPrice, composerModels, providerModels, sortModels, gatewayMetadata, orderAgents, DAEMON_AGENTS, reorderShown, runtimeAgents, BUILTIN_AGENTS, advertisedModelsFor, antigravityEffort, offeredThinking, clampThinking } from "./agent-models.ts";
 
 const model = id => ({ id, name: id });
 
@@ -201,10 +201,49 @@ test("an older Antigravity list that only has suffixed IDs stays unchanged", () 
   assert.equal(composerModels(providerModels("antigravity", "gemini-helium-high", [], advertised)).resolve("gemini-helium-high"), "gemini-helium-high");
 });
 
-test("each runtime offers only the supported providers", () => {
+test("thinking choices follow the levels each provider model advertised", () => {
+  const advertised = [
+    { agent: "codex", session: "ce-ade-models", cwd: "", models: [
+      { id: "gpt-6.3-astra", name: "Astra", efforts: ["low", "high"] },
+      { id: "gpt-6.1-terra", name: "Terra", efforts: [] },
+    ] },
+    { agent: "claude", session: "chat", models: [
+      { id: "opus", name: "Opus", efforts: ["low", "medium", "high", "max"] },
+      { id: "haiku", name: "Haiku" },
+    ] },
+    { agent: "pi", session: "ce-ade-models", cwd: "", models: [
+      { id: "openai/gpt", name: "GPT", efforts: ["off", "x-high"] },
+    ] },
+  ];
+  assert.deepEqual(offeredThinking(advertised, "codex", "gpt-6.3-astra"), ["low", "high"]);
+  assert.deepEqual(offeredThinking(advertised, "codex", "gpt-6.1-terra"), []);
+  assert.equal(offeredThinking(advertised, "codex", "missing"), null);
+  assert.equal(offeredThinking(null, "codex", "gpt-6.3-astra"), null);
+  assert.deepEqual(offeredThinking(advertised, "claude", "opus"), ["low", "medium", "high", "max"]);
+  assert.equal(offeredThinking(advertised, "claude", "haiku"), null);
+  assert.equal(offeredThinking(advertised, "claude", ""), null);
+  assert.deepEqual(offeredThinking(advertised, "pi", "openai/gpt"), ["none", "xhigh"]);
+  assert.equal(clampThinking("max", ["low", "high"]), null);
+  assert.equal(clampThinking("high", ["low", "high"]), "high");
+  assert.equal(clampThinking("max", null), "max");
+});
+
+test("a later catalog can supply thinking levels an earlier chat omitted", () => {
+  const advertised = [
+    { agent: "grok-build", session: "chat", models: [{ id: "grok-4.6", name: "Grok 4.6" }] },
+    { agent: "grok-build", session: "ce-ade-models", cwd: "", models: [
+      { id: "grok-4.6", name: "Grok 4.6", efforts: ["low", "medium", "high", "xhigh"] },
+      { id: "composer-2.5", name: "Composer 2.5", efforts: [] },
+    ] },
+  ];
+  assert.deepEqual(offeredThinking(advertised, "grok-build", "grok-4.6"), ["low", "medium", "high", "xhigh"]);
+  assert.deepEqual(offeredThinking(advertised, "grok-build", "composer-2.5"), []);
+  assert.equal(clampThinking("max", offeredThinking(advertised, "grok-build", "grok-4.6")), null);
+});
+
+test("the runtime offers every known provider, including a custom agent", () => {
   const known = ["codex", "claude", "my-agent", "grok-build"];
-  assert.deepEqual(runtimeAgents(known, "daemon"), ["codex", "claude", "grok-build"]);
-  assert.deepEqual(runtimeAgents(known, "paseo"), ["codex", "claude", "grok-build"]);
+  assert.deepEqual(runtimeAgents(known), known);
 });
 
 test("Gemini CLI, Cursor and OpenClaw are not built in", () => {
@@ -221,13 +260,6 @@ test("the built-in list matches the one Rust uses", async () => {
 test("reordering the shown providers leaves the hidden ones in place", () => {
   const all = orderAgents(["codex", "copilot", "claude", "pi"], []);
   assert.deepEqual(reorderShown(all, ["claude", "codex"]), ["claude", "copilot", "codex", "pi"]);
-});
-
-test("the Paseo list matches the one Rust uses", async () => {
-  const { readFile } = await import("node:fs/promises");
-  const rust = await readFile(new URL("../../../src-tauri/src/agents/paseo.rs", import.meta.url), "utf8");
-  const [, list] = rust.match(/const AGENTS: &\[&str\] = &\[([^\]]+)\]/);
-  assert.deepEqual([...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]), [...PASEO_AGENTS]);
 });
 
 test("the ce-ade daemon list matches the one Rust uses", async () => {

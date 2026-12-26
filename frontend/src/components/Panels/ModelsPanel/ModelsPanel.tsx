@@ -357,8 +357,8 @@ function ModelsPanelBody({ instance, visible }: { instance?: string; visible: bo
   const listed = useMemo(() => {
     const known = builtin?.length ? builtin : BUILTIN_AGENTS;
     const custom = agents.customAgents.map((agent) => agent.name.trim().toLowerCase()).filter(Boolean);
-    return selectableAgents(runtimeAgents([...known, ...custom], agents.chatRuntime), agents.enabledAgents, agents.agentOrder);
-  }, [builtin, agents.customAgents, agents.chatRuntime, agents.enabledAgents, agents.agentOrder]);
+    return selectableAgents(runtimeAgents([...known, ...custom]), agents.enabledAgents, agents.agentOrder);
+  }, [builtin, agents.customAgents, agents.enabledAgents, agents.agentOrder]);
 
   const refresh = useCallback(async (force = false) => {
     setLoading(true);

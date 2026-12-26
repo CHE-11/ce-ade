@@ -17,6 +17,9 @@ pub(super) fn decide(memory: &Memory, request: &PromptRequest, call: Option<&Val
     if let Some(notice) = protection::block(request, call) {
         return Access::Deny(Some(notice));
     }
+    if call.is_some_and(crate::agent_permissions::is_readonly_inspect_tool_call) {
+        return Access::Allow;
+    }
     let remembered = decide_from(memory, &request.project, call, preview);
     if remembered == AutoDecision::Deny {
         return Access::Deny(None);
@@ -105,6 +108,14 @@ mod tests {
         assert_eq!(answer(&dir.request("read-project-strict"), &write), "deny");
         assert_eq!(answer(&dir.request("edit-project-ask"), &write), "allow");
         assert_eq!(answer(&dir.request("policy"), &write), "ask");
+        let skill = dir.0.join("library-skills/plan-mode/SKILL.md");
+        fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        fs::write(&skill, "plan").unwrap();
+        let mut request = dir.request("read-project-strict");
+        request.skill_roots = vec![dir.0.join("library-skills").to_string_lossy().into_owned()];
+        assert_eq!(answer(&request, &file("read", &skill)), "allow");
+        assert_eq!(answer(&request, &file("edit", &skill)), "deny");
+        assert_eq!(answer(&dir.request("read-project-strict"), &file("read", &skill)), "deny");
     }
 
     #[test]
@@ -194,9 +205,31 @@ mod tests {
                 request.work_mode = Some(work.into());
                 protection::prepare(&mut request).unwrap();
                 assert_eq!(answer(&request, &file("edit", "src/a.rs")), "deny");
+                assert_eq!(answer(&request, &file("read", "src/a.rs")), "allow");
+                assert_eq!(answer(&request, &file("read", "missing-plan-skill/SKILL.md")), "allow");
                 assert_eq!(answer(&request, &json!({"kind": "execute", "rawInput": {"command": "git push"}})), "deny");
             }
         }
+    }
+
+    #[test]
+    fn each_provider_can_read_in_plan_mode() {
+        let dir = Fixture::new();
+        let mut request = dir.request("edit-project-ask");
+        request.work_mode = Some("plan".into());
+        protection::prepare(&mut request).unwrap();
+        let allow = |call: Value| assert_eq!(answer(&request, &call), "allow", "{call}");
+        let deny = |call: Value| assert_eq!(answer(&request, &call), "deny", "{call}");
+        allow(json!({"kind": "read", "rawInput": {"file_path": "src/a.rs", "offset": 1, "limit": 20}}));
+        allow(json!({"kind": "read", "rawInput": {"path": "src/a.rs", "offset": 1, "limit": 20}}));
+        allow(json!({"kind": "search", "rawInput": {"pattern": "plan", "path": "src"}}));
+        allow(json!({"kind": "other", "rawInput": {"name": "mcp__tasks__task_status", "name_arg": "Run Dev"}}));
+        allow(json!({"kind": "other", "rawInput": {"name": "tasks.list_tasks"}}));
+        allow(json!({"kind": "other", "rawInput": {"name": "ce-ade.app_status"}}));
+        deny(json!({"kind": "read", "rawInput": {"path": "src/a.rs", "StartLine": 1, "EndLine": 20}}));
+        deny(json!({"kind": "edit", "rawInput": {"file_path": "src/a.rs", "old_string": "a", "new_string": "b"}}));
+        deny(json!({"kind": "execute", "rawInput": {"command": "Get-Content src/a.rs"}}));
+        deny(json!({"kind": "other", "rawInput": {"name": "tasks.run_task"}}));
     }
 
     // The agent can write files in the project, so saved approvals there prove nothing.

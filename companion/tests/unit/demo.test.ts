@@ -41,6 +41,16 @@ test("demo decisions and stops change only the local catalog", () => {
   expect(approval.actions).toHaveLength(1);
   expect(running.status).toBe("running");
 });
+test("demo Ask AI stores a review without clearing the approval", () => {
+  const original = initialCatalog(demo());
+  const approval = original.chats.find(c => c.actions[0]?.kind === "approval")!;
+  expect(approval.actions[0].reason).toBe("Always Ask: sudo");
+  const asked = simulate(original, {
+    kind: "askApproval", id: approval.id, action: approval.actions[0].id, model: "demo-review",
+  }, "review", 1);
+  expect(asked.reviews?.review).toContain("Verdict");
+  expect(asked.chats.find(c => c.id === approval.id)?.actions).toHaveLength(1);
+});
 
 test("demo queue cancel and send now change only that queued item", () => {
   const original = initialCatalog(demo());
@@ -62,6 +72,17 @@ test("demo queue cancel and send now change only that queued item", () => {
     { role: chat.agent, text: "Demo reply · Your message stayed on this page." },
   ]);
   expect(original.chats.find(c => c.id === "2")?.queue).toHaveLength(2);
+});
+
+test("demo createProject adds a named project and records the receipt", () => {
+  const original = initialCatalog(demo());
+  expect(original.canCreateProject).toBe(true);
+  expect(simulate(original, { kind: "createProject", name: "   " }, "blank", 1)).toBe(original);
+  const created = simulate(original, { kind: "createProject", name: "notes" }, "project", 2);
+  expect(created.results.project).toBe("demo-project-project");
+  expect(created.projects[0]).toMatchObject({ id: "demo-project-project", name: "notes" });
+  expect(created.projects[0].agents).toEqual(original.providers?.map((provider) => provider.id));
+  expect(original.projects.some((project) => project.id === "demo-project-project")).toBe(false);
 });
 
 test("new chat receipts open a conversation that accepts follow-ups", () => {

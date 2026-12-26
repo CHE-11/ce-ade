@@ -6,19 +6,18 @@ import type { PickSource } from "../../lib/selection-capture";
 import { useAgentCatalog } from "../../lib/stores/agent-catalog";
 import { agentFast, supportsFast } from "../../lib/fast-mode";
 import { SwarmControls } from "./SwarmControls";
-import { ArrowUp, Bot, Bug, Check, CheckSquare, Coins, FileText, Library, List, ListOrdered, ListPlus, ListTree, MessageCircle, Paperclip, Shield, Square, Users } from "lucide-react";
-import { memo, useEffect, useCallback, useState, type ReactNode, type RefObject } from "react";
+import { Bot, Bug, Check, CheckSquare, Coins, FileText, List, ListOrdered, ListTree, MessageCircle, Paperclip, Shield, Star, Users } from "lucide-react";
+import { memo, useCallback, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
 import type { AgentPermissionMode, ThinkingMode } from "../../../../types/git";
-import { antigravityBaseModel, antigravityEffort, chatRuntimeOf, defaultThinking, RUNTIME_LABELS, THINKING_LEVELS } from "../../lib/agent-models";
+import { agentSettingsWithDefaultModel, agentSettingsWithModelThinking, agentSettingsWithProviderThinking, defaultChoiceMenuLabel, defaultThinkingMenuLabel } from "../../lib/agent-defaults";
+import { antigravityBaseModel, antigravityEffort, clampThinking, defaultThinking, offeredThinking, THINKING_LEVELS } from "../../lib/agent-models";
 import { AGENT_PERMISSIONS } from "../../lib/agent-security";
 import { WORK_MODES, type WorkModeId } from "../../lib/agent-work-modes";
 import { cn } from "../../lib/cn";
 import { useAgents, type SessionState } from "../../lib/stores/agents";
-import { useLayout } from "../../lib/stores/layout";
-import { saveAgentPermission, useSettings } from "../../lib/stores/settings";
-import { useSentSkillCount } from "../../lib/stores/skills";
+import { saveAgentDefaults, saveAgentPermission, useSettings } from "../../lib/stores/settings";
 import { ContextMenu, ContextMenuItem } from "../ContextMenu";
-import { ThinkingLevelIcon } from "../ThinkingLevelIcon";
+import { ThinkingLevelIcon, thinkingLevelColor } from "../ThinkingLevelIcon";
 import { ModelCombobox } from "../Settings/ModelCombobox";
 import type { ComposerInputHandle } from "./ComposerInput";
 import { useAgentComposerModels } from "./useAgentComposerModels";
@@ -36,29 +35,30 @@ const WORK_MODE_COLORS: Record<WorkModeId, string> = {
 const MemoModelCombobox = memo(ModelCombobox);
 
 export function AgentComposerToolbar({
-  sid, project, multiProject, session, target, inputRef, agent, workMode, visible, running, providerPicker, onSummarize, sendDisabled, submitHint, send, pickMedia, pickComponent, picking, toggleList,
+  sid, project, multiProject, session, target, inputRef, agent, workMode, providerPicker, onSummarize, pickMedia, pickComponent, picking, toggleList,
 }: {
   sid: (id: string) => string;
   project: string | null;
   multiProject: boolean;
-  session: Pick<SessionState, "name" | "recordId" | "model" | "thinking" | "fast"> | null;
+  session: Pick<SessionState, "name" | "recordId" | "model" | "thinking" | "fast" | "computerUse"> | null;
   target?: { agent: string; session: string };
   inputRef: RefObject<ComposerInputHandle | null>;
   agent: string;
   workMode: WorkModeId;
   visible: boolean;
-  running: boolean;
   providerPicker?: React.ReactNode;
   onSummarize?: () => void;
-  sendDisabled: boolean;
-  submitHint: string;
-  send: () => void;
   pickMedia: () => void;
   pickComponent?: (source: PickSource, full?: boolean) => void;
   picking: boolean;
   toggleList: (kind: "bullet" | "number" | "checklist") => void;
 }) {
   const [menu, setMenu] = useState<{ kind: "permission" | "work" | "thinking" | "list" | "pick"; x: number; y: number; right: number } | null>(null);
+  const [defaultMenu, setDefaultMenu] = useState<
+    | { kind: "model"; model: string; x: number; y: number }
+    | { kind: "thinking"; level: ThinkingMode | null; x: number; y: number }
+    | null
+  >(null);
   const windows = navigator.platform.startsWith("Win");
   const dev = import.meta.env.DEV || /(?:^|[\\/])ce-ade[\\/]?$/i.test(project ?? "");
   const choosePick = (source: PickSource, full = false) => {
@@ -73,33 +73,39 @@ export function AgentComposerToolbar({
     inputRef.current?.focusAtLastCaret();
   }, [target, inputRef]);
   const agentSettings = useSettings((state) => state.agents);
-  // A chat without a record starts on the runtime chosen in Settings.
-  const runtime = chatRuntimeOf(session?.recordId, agent, agentSettings.chatRuntime);
   const permission = AGENT_PERMISSIONS.find((item) => item.mode === agentSettings.permissionMode) ?? AGENT_PERMISSIONS.find(item => item.mode === "read-project-strict")!;
   const { accessible, catalog, modelsLoading, modelsError, resolve } = useAgentComposerModels(agent);
   const requested = session?.model ?? agentSettings.models[agent] ?? "";
   const model = resolve(requested);
   const modelUnavailable = Boolean(model && accessible && !accessible.some(item => item.id === model));
-  const canFast = useAgentCatalog(state => supportsFast(state.advertised, agent, model));
-  useEffect(() => {
-    if (!visible || agent !== "codex") return;
-    const store = useAgentCatalog.getState();
-    if (!store.probing.includes(agent) && !store.advertised?.some(row => row.agent === agent && row.session === "ce-ade-models")) {
-      store.probeProvider(agent, false);
-    }
-  }, [agent, visible]);
+  const advertised = useAgentCatalog(state => state.advertised);
+  const canFast = supportsFast(advertised, agent, model);
+  const offered = offeredThinking(advertised, agent, model);
   const remapped = Boolean(model && requested && model !== requested && antigravityBaseModel(requested) === model);
   const savedThinking = defaultThinking(agentSettings, agent, model);
-  const savedThinkingLevel = savedThinking ? THINKING_LEVELS.find((level) => level.id === savedThinking) : undefined;
   const thinkingOverride = model === requested || remapped ? session?.thinking ?? null : null;
-  const thinkingValue = thinkingOverride ?? (remapped ? antigravityEffort(requested) : null) ?? savedThinking;
+  const thinkingValue = clampThinking(thinkingOverride ?? (remapped ? antigravityEffort(requested) : null) ?? savedThinking, offered);
   const thinking = thinkingValue ? THINKING_LEVELS.find((level) => level.id === thinkingValue) : undefined;
-  const sentSkills = useSentSkillCount();
+  const savedThinkingShown = clampThinking(savedThinking, offered);
+  const savedThinkingLevel = savedThinkingShown ? THINKING_LEVELS.find((level) => level.id === savedThinkingShown) : undefined;
   const work = WORK_MODES.find((item) => item.id === workMode) ?? WORK_MODES[1];
 
   const closeMenu = () => {
     setMenu(null);
+    setDefaultMenu(null);
     inputRef.current?.focusAtLastCaret();
+  };
+  const openDefaultMenu = (event: MouseEvent<HTMLElement>, next: NonNullable<typeof defaultMenu>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (next.kind !== "thinking" || menu?.kind !== "thinking") setMenu(null);
+    setDefaultMenu(next);
+  };
+  const persistDefaults = (update: Parameters<typeof saveAgentDefaults>[0], fail: string) => {
+    closeMenu();
+    void saveAgentDefaults(update).catch((error) => {
+      useAgents.getState().showNotice(`${fail} ${String(error)}`);
+    });
   };
   const menuDismiss = {
     onClose: () => setMenu(null),
@@ -117,6 +123,7 @@ export function AgentComposerToolbar({
   };
 
   const setThinking = (level: ThinkingMode | null) => {
+    if (level && offered && !offered.includes(level)) return;
     useAgents.getState().setThinking(level, target);
     closeMenu();
   };
@@ -145,6 +152,7 @@ export function AgentComposerToolbar({
             allowCustom={false}
             title={modelsError ?? (modelUnavailable ? `${model} is not available for ${agent}` : accessible ? "Models this agent can use" : "Model for this agent")}
             onChange={setModel}
+            onDefaultMenu={(event, next) => openDefaultMenu(event, { kind: "model", model: next, x: event.clientX, y: event.clientY })}
           />
         <div id={sid("agent-toolbar-mode-thinking")} className="inline-flex shrink-0 items-center gap-0.5">
           <button
@@ -178,45 +186,23 @@ export function AgentComposerToolbar({
               }
               onClick={(event) => {
                 const rect = event.currentTarget.getBoundingClientRect();
+                setDefaultMenu(null);
                 setMenu({ kind: "thinking", x: rect.left, y: rect.top, right: rect.right });
               }}
-              className="inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 focus-visible:ring-2 focus-visible:ring-sky-400"
+              onContextMenu={(event) => openDefaultMenu(event, { kind: "thinking", level: thinkingValue, x: event.clientX, y: event.clientY })}
+              className={cn("inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-sky-400", thinkingLevelColor(thinking?.id))}
             >
               <ThinkingLevelIcon id={sid("agent-thinking-icon")} level={thinking?.id} size={14} />
               <span id={sid("agent-thinking-label")}>{thinking?.label ?? "Default"}</span>
             </button>
         </div>
-        {workMode !== "simple" && <>
-        {canFast && !modelUnavailable && (
+        {workMode !== "simple" && canFast && !modelUnavailable && (
           <FastToggle id={sid("agent-fast")} active={agentFast(agentSettings, agent, model, model === requested ? session?.fast : null)}
             onChange={fast => {
               useAgents.getState().setFast(fast, target);
               inputRef.current?.focusAtLastCaret();
             }} />
         )}
-        <button
-          id={sid("agent-permission")}
-          type="button"
-          title={`${workMode === "ask" || workMode === "plan" ? "This work mode uses Read Only. Saved protection: " : ""}${permission.label}. ${permission.hint} Changes apply on the next turn.`}
-          aria-label={permission.label}
-          onClick={(event) => {
-            const rect = event.currentTarget.getBoundingClientRect();
-            setMenu({ kind: "permission", x: rect.left, y: rect.top, right: rect.right });
-          }}
-          className={cn("flex size-6 items-center justify-center rounded hover:bg-zinc-800", permission.color)}
-        >
-          <Shield id={sid("agent-permission-icon")} size={13} />
-        </button>
-        </>}
-        <span
-          id={sid("agent-runtime")}
-          title={runtime === "daemon"
-            ? "This chat runs in ce-ade's agent service and keeps working when the window closes."
-            : `This chat runs on ${RUNTIME_LABELS[runtime]}. A chat with messages stays on the runtime it started with. Settings > AI Agent picks the runtime for new chats.`}
-          className="shrink-0 cursor-default rounded border border-zinc-700 px-1 text-[10px] leading-4 text-zinc-400"
-        >
-          {RUNTIME_LABELS[runtime]}
-        </span>
         <div id={sid("agent-toolbar-spacer")} className="flex-1" />
         <button
           id={sid("agent-summarize")}
@@ -233,38 +219,30 @@ export function AgentComposerToolbar({
           <FileText id={sid("agent-summarize-icon")} size={13} />
         </button>
         <button
-          id={sid("agent-skills")}
+          id={sid("agent-computer-use")}
           type="button"
-          title={sentSkills > 0 ? `${sentSkills} ${sentSkills === 1 ? "skill is" : "skills are"} sent with each message` : "Skills and information for the agent"}
-          aria-label="Skills"
+          aria-label="Computer use"
+          aria-pressed={session?.computerUse === true}
+          disabled={!session || agentSettings.computerUse === false}
+          title={agentSettings.computerUse === false
+            ? "Computer use is turned off in Agent settings."
+            : session?.computerUse
+              ? "Computer use is on for this chat. Applies on the next turn."
+              : "Computer use is off for this chat. Applies on the next turn."}
           onClick={() => {
+            if (!session) return;
+            useAgents.getState().setComputerUse(session.computerUse !== true, target);
             inputRef.current?.focusAtLastCaret();
-            useLayout.getState().showTool("skills");
           }}
-          className="flex h-6 items-center gap-1 rounded px-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+          className={cn(
+            "flex size-6 items-center justify-center rounded focus-visible:ring-2 focus-visible:ring-sky-400 disabled:text-zinc-700",
+            session?.computerUse
+              ? "bg-sky-400/15 text-sky-300 hover:bg-sky-400/25"
+              : "text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200",
+          )}
         >
-          <Library id={sid("agent-skills-icon")} size={13} />
-          {sentSkills > 0 ? (
-            <span id={sid("agent-skills-count")} className="tabular-nums">
-              {sentSkills}
-            </span>
-          ) : null}
+          <Monitor id={sid("agent-computer-use-icon")} size={13} />
         </button>
-        {running ? (
-          <button
-            id={sid("agent-stop")}
-            type="button"
-            title="Stop (Esc)"
-            aria-label="Stop the agent"
-            onClick={() => {
-              void useAgents.getState().cancel(target);
-              inputRef.current?.focusAtLastCaret();
-            }}
-            className="flex size-7 items-center justify-center rounded-md bg-zinc-700 text-zinc-100 hover:bg-zinc-600"
-          >
-            <Square id={sid("agent-stop-icon")} size={11} fill="currentColor" />
-          </button>
-        ) : null}
         {pickComponent && (dev || windows) && (
           <button id={sid("agent-pick-component")} type="button" disabled={picking}
             title={picking ? "Click a control, drag to crop, or press Esc to cancel" : "Select a UI element"}
@@ -296,17 +274,21 @@ export function AgentComposerToolbar({
         }}>
           <Paperclip size={13} />
         </ToolbarButton>
-        <button
-          id={sid("agent-send")}
-          type="button"
-          title={running ? `Queue (${submitHint})` : `Send (${submitHint})`}
-          aria-label="Send"
-          disabled={sendDisabled}
-          onClick={send}
-          className="flex size-7 items-center justify-center rounded-md bg-sky-600 text-white hover:bg-sky-500 disabled:bg-zinc-800 disabled:text-zinc-600"
-        >
-          {running ? <ListPlus id={sid("agent-send-icon")} size={14} /> : <ArrowUp id={sid("agent-send-icon")} size={14} />}
-        </button>
+        {workMode !== "simple" && (
+          <button
+            id={sid("agent-permission")}
+            type="button"
+            title={`${workMode === "ask" || workMode === "plan" ? "This work mode uses Read Only. Saved protection: " : ""}${permission.label}. ${permission.hint} Changes apply on the next turn.`}
+            aria-label={permission.label}
+            onClick={(event) => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              setMenu({ kind: "permission", x: rect.left, y: rect.top, right: rect.right });
+            }}
+            className={cn("flex size-6 items-center justify-center rounded hover:bg-zinc-800", permission.color)}
+          >
+            <Shield id={sid("agent-permission-icon")} size={13} />
+          </button>
+        )}
       </div>
         {menu?.kind === "permission" ? (
           <ContextMenu id={sid("agent-permission-menu")} label="Permission mode" x={menu.x} y={menu.y} anchorRight={menu.right} above className="max-w-md" {...menuDismiss}>
@@ -330,25 +312,66 @@ export function AgentComposerToolbar({
           </ContextMenu>
         ) : null}
         {menu?.kind === "thinking" ? (
-          <ContextMenu id={sid("agent-thinking-menu")} label="Thinking" x={menu.x} y={menu.y} anchorRight={menu.right} above {...menuDismiss}>
+          <ContextMenu id={sid("agent-thinking-menu")} label="Thinking" x={menu.x} y={menu.y} anchorRight={menu.right} above retainOnNested {...menuDismiss}>
             <ContextMenuItem
               id={sid("agent-thinking-default")}
               icon={<ThinkingLevelIcon id={sid("agent-thinking-default-glyph")} level={savedThinkingLevel?.id} />}
+              labelClassName={thinkingLevelColor(savedThinkingLevel?.id)}
               trailing={!thinkingOverride ? <Check id={sid("agent-thinking-default-check")} className="text-zinc-300" /> : null}
               label={savedThinkingLevel ? `Default (${savedThinkingLevel.label})` : "Default"}
               title={savedThinkingLevel ? `Use ${savedThinkingLevel.label}, the saved default for this model.` : "Leave the thinking level to the agent."}
               onClick={() => setThinking(null)}
+              onContextMenu={(event) => openDefaultMenu(event, { kind: "thinking", level: savedThinkingShown, x: event.clientX, y: event.clientY })}
             />
-            {THINKING_LEVELS.map((level) => (
+            {THINKING_LEVELS.map((level) => {
+              const unavailable = offered != null && !offered.includes(level.id);
+              return (
               <ContextMenuItem
                 id={sid(`agent-thinking-${level.id}`)}
                 key={level.id}
                 icon={<ThinkingLevelIcon id={sid(`agent-thinking-${level.id}-glyph`)} level={level.id} />}
-                trailing={level.id === thinkingOverride ? <Check id={sid(`agent-thinking-${level.id}-check`)} className="text-zinc-300" /> : null}
+                labelClassName={thinkingLevelColor(level.id)}
+                trailing={level.id === thinkingOverride && !unavailable ? <Check id={sid(`agent-thinking-${level.id}-check`)} className="text-zinc-300" /> : null}
                 label={level.label}
+                disabled={unavailable}
+                title={unavailable ? `${level.label} is not available for this model.` : undefined}
                 onClick={() => setThinking(level.id)}
+                onContextMenu={unavailable ? undefined : (event) => openDefaultMenu(event, { kind: "thinking", level: level.id, x: event.clientX, y: event.clientY })}
               />
-            ))}
+              );
+            })}
+          </ContextMenu>
+        ) : null}
+        {defaultMenu?.kind === "model" ? (
+          <ContextMenu id={sid("agent-model-default-menu")} label="Model default" x={defaultMenu.x} y={defaultMenu.y} nested className="z-[60] max-w-96" onClose={() => setDefaultMenu(null)} onEscape={() => { closeMenu(); return true; }}>
+            <ContextMenuItem
+              id={sid("agent-model-set-default")}
+              icon={<Star id={sid("agent-model-set-default-icon")} size={14} />}
+              label={defaultChoiceMenuLabel(defaultMenu.model ? (catalog.find((item) => item.id === defaultMenu.model)?.name ?? defaultMenu.model) : "Default")}
+              title={defaultMenu.model ? `Use ${catalog.find((item) => item.id === defaultMenu.model)?.name ?? defaultMenu.model} as the default model for ${agent}.` : `Let ${agent} choose the default model.`}
+              disabled={(agentSettings.models[agent] ?? "") === defaultMenu.model}
+              onClick={() => persistDefaults((agents) => agentSettingsWithDefaultModel(agents, agent, defaultMenu.model), "Could not save the default model.")}
+            />
+          </ContextMenu>
+        ) : null}
+        {defaultMenu?.kind === "thinking" ? (
+          <ContextMenu id={sid("agent-thinking-default-menu")} label="Thinking default" x={defaultMenu.x} y={defaultMenu.y} nested className="z-[60] max-w-96" onClose={() => setDefaultMenu(null)} onEscape={() => { closeMenu(); return true; }}>
+            <ContextMenuItem
+              id={sid("agent-thinking-set-default-provider")}
+              icon={<Star id={sid("agent-thinking-set-default-provider-icon")} size={14} />}
+              label={defaultThinkingMenuLabel(defaultMenu.level ? (THINKING_LEVELS.find((level) => level.id === defaultMenu.level)?.label ?? defaultMenu.level) : "Default", "Provider")}
+              title={defaultMenu.level ? `Use ${THINKING_LEVELS.find((level) => level.id === defaultMenu.level)?.label ?? defaultMenu.level} thinking as the default for ${agent}.` : `Leave thinking to ${agent} by default.`}
+              disabled={(agentSettings.thinking[agent] ?? null) === defaultMenu.level}
+              onClick={() => persistDefaults((agents) => agentSettingsWithProviderThinking(agents, agent, defaultMenu.level), "Could not save the default thinking level.")}
+            />
+            <ContextMenuItem
+              id={sid("agent-thinking-set-default-model")}
+              icon={<Star id={sid("agent-thinking-set-default-model-icon")} size={14} />}
+              label={defaultThinkingMenuLabel(defaultMenu.level ? (THINKING_LEVELS.find((level) => level.id === defaultMenu.level)?.label ?? defaultMenu.level) : "Default", "Model")}
+              title={!model ? "Choose a model before saving a model thinking default." : defaultMenu.level ? `Use ${THINKING_LEVELS.find((level) => level.id === defaultMenu.level)?.label ?? defaultMenu.level} thinking as the default for this model.` : "Clear the saved thinking default for this model."}
+              disabled={!model || (agentSettings.modelThinking[agent]?.[model] ?? null) === defaultMenu.level}
+              onClick={() => persistDefaults((agents) => agentSettingsWithModelThinking(agents, agent, model, defaultMenu.level), "Could not save the default thinking level.")}
+            />
           </ContextMenu>
         ) : null}
         {menu?.kind === "list" ? (

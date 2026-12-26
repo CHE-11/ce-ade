@@ -3,7 +3,7 @@ mod task_desktop;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -13,24 +13,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use portable_pty::Child as PtyChild;
 use tauri::{AppHandle, Emitter};
 
-use crate::app_settings::{AgentRuntime, CustomAgent, McpPair, McpServer, normalize_always_ask};
+use crate::app_settings::{AgentRuntime, McpPair, McpServer};
 
-const STDERR_LIMIT: usize = 64 * 1024;
 pub(crate) mod prompt_stop;
 const CANCEL_GRACE: Duration = Duration::from_millis(1500);
-const QUERY_TIMEOUT: Duration = Duration::from_secs(180);
-/// acpx image blocks carry the bytes. Larger images are refused.
+/// Image attachments carry the bytes. Larger images are refused.
 const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 /// Pasted media is copied into a temp file before the prompt is built.
 const MAX_PASTED_BYTES: usize = 32 * 1024 * 1024;
 static MEDIA_SEQ: AtomicU64 = AtomicU64::new(1);
-static LOG_SEQ: AtomicU64 = AtomicU64::new(1);
 static EMITTER: OnceLock<AppHandle> = OnceLock::new();
-/// Command lines and stdin in the agent log stop here so a pasted image does not fill the panel.
-const SENT_LIMIT: usize = 16 * 1024;
 
 pub const BUILTIN_AGENTS: &[&str] = &[
     "codex",
@@ -46,10 +41,6 @@ pub const BUILTIN_AGENTS: &[&str] = &[
 #[serde(rename_all = "camelCase")]
 pub struct AgentRuntimeStatus {
     pub ready: bool,
-    /// The acpx executable, or npx when acpx runs through `npx acpx@latest`.
-    pub acpx_path: Option<String>,
-    pub acpx_version: Option<String>,
-    pub via_npx: bool,
     pub node_path: Option<String>,
     pub node_version: Option<String>,
     pub builtin_agents: Vec<String>,
@@ -73,7 +64,7 @@ pub struct AgentSession {
     pub empty: bool,
 }
 
-/// Local queue-owner health from `acpx status`. `running` includes acpx's JSON `alive`.
+/// Whether a chat's agent process is running in the daemon.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum AgentProcessState {
@@ -129,8 +120,7 @@ pub struct PromptRequest {
     pub policy_override: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
-    /// Reasoning effort applied with `acpx <agent> set reasoning_effort` before the prompt.
-    /// `prompt` does not accept `--config-option`; that flag is only valid on `exec`.
+    /// Reasoning effort sent with the prompt.
     #[serde(default)]
     pub thinking: Option<String>,
     pub fast: Option<bool>,
@@ -142,6 +132,15 @@ pub struct PromptRequest {
     /// Composer work mode (`agent`, `cheap`, `plan`, `ask`, `debug`, `swarm`).
     #[serde(default)]
     pub work_mode: Option<String>,
+    /// Per-chat computer use. Missing keeps the last saved choice for this chat.
+    #[serde(default)]
+    pub computer_use: Option<bool>,
+    /// Skip later approval asks for this chat. Hard denials still apply.
+    #[serde(default)]
+    pub allow_all: bool,
+    /// Skill folders this chat may read. Filled by the window, never trusted from the client.
+    #[serde(default)]
+    pub(crate) skill_roots: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -398,9 +397,9 @@ pub(crate) fn resolve_task_turn(project: &str) -> Option<(String, String, String
 #[derive(Clone)]
 enum RunningChild {
     Process(Arc<Mutex<Child>>),
-    Terminal(Arc<Mutex<Box<dyn portable_pty::Child + Send + Sync>>>),
-    /// Runs in the shared Paseo daemon. Its own loop watches `prompt_stop`.
-    Paseo,
+    Terminal(Arc<Mutex<Box<dyn PtyChild + Send + Sync>>>),
+    /// Runs in the ce-ade agent daemon. Its own loop watches `prompt_stop`.
+    Daemon,
 }
 
 struct PendingPermission {
@@ -422,6 +421,101 @@ fn pending_permissions() -> &'static Mutex<HashMap<String, PendingPermission>> {
     PENDING.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn allow_all_turns() -> &'static Mutex<HashSet<String>> {
+    static TURNS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    TURNS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn allow_all_chats() -> &'static Mutex<HashSet<String>> {
+    static CHATS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    CHATS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn chat_allow_key(project: &str, agent: &str, session: &str) -> String {
+    format!("{}\0{agent}\0{session}", crate::project_ade::project_key(project))
+}
+
+pub(crate) fn note_allow_all_turn(turn_id: &str) {
+    if !turn_id.is_empty() {
+        allow_all_turns().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(turn_id.to_owned());
+    }
+}
+
+pub(crate) fn note_allow_all_chat(project: &str, agent: &str, session: &str) {
+    if project.is_empty() || agent.is_empty() || session.is_empty() {
+        return;
+    }
+    allow_all_chats()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(chat_allow_key(project, agent, session));
+}
+
+pub(crate) fn clear_allow_all_turn(turn_id: &str) {
+    allow_all_turns().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(turn_id);
+}
+
+pub fn set_allow_all_chat(project: &str, agent: &str, session: &str, enabled: bool) -> Result<(), String> {
+    validate_token(agent, "agent")?;
+    validate_token(session, "session name")?;
+    let key = chat_allow_key(project, agent, session);
+    let mut chats = allow_all_chats().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if enabled {
+        chats.insert(key);
+    } else {
+        chats.remove(&key);
+    }
+    Ok(())
+}
+
+pub(crate) fn allow_all_active(turn_id: Option<&str>, project: &str, agent: Option<&str>, session: Option<&str>) -> bool {
+    if turn_id.is_some_and(|id| allow_all_turns().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(id)) {
+        return true;
+    }
+    let (agent, session) = match (agent, session) {
+        (Some(agent), Some(session)) if !agent.is_empty() && !session.is_empty() => (agent, session),
+        _ => {
+            let Some(turn_id) = turn_id else { return false };
+            let runs = running_lock();
+            let Some(run) = runs.get(turn_id) else { return false };
+            return allow_all_chats()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .contains(&chat_allow_key(&run.project, &run.agent, &run.session));
+        }
+    };
+    allow_all_chats()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains(&chat_allow_key(project, agent, session))
+}
+
+fn remember_allow_all(turn_id: Option<&str>, project: &str, decision: &str) {
+    match decision {
+        "allowTurn" => {
+            if let Some(turn_id) = turn_id {
+                note_allow_all_turn(turn_id);
+            }
+        }
+        "allowChat" => {
+            if let Some(turn_id) = turn_id {
+                note_allow_all_turn(turn_id);
+                let run = running_lock().get(turn_id).map(|run| (run.project.clone(), run.agent.clone(), run.session.clone()));
+                if let Some((project, agent, session)) = run {
+                    note_allow_all_chat(&project, &agent, &session);
+                    return;
+                }
+            }
+            note_allow_all_chat(project, "", "");
+        }
+        _ => {}
+    }
+}
+
+fn allowed_permission_decision(decision: &str) -> bool {
+    matches!(decision, "once" | "alwaysProject" | "alwaysAny" | "deny" | "never" | "allowTurn" | "allowChat")
+}
+
 pub fn respond_permission(turn_id: Option<&str>, request_id: &str, allow: bool, decision: Option<String>) -> Result<(), String> {
     if crate::tasks::has_pending_approval(request_id) || request_id.starts_with("task-perm-") {
         if !allow && let Some(id) = turn_id { cheap::deny(id); }
@@ -429,25 +523,27 @@ pub fn respond_permission(turn_id: Option<&str>, request_id: &str, allow: bool, 
     }
     let turn_id = turn_id.ok_or("That permission request is no longer active.")?;
     let decision = decision.unwrap_or_else(|| if allow { "once".into() } else { "deny".into() });
-    let allow = matches!(decision.as_str(), "once" | "alwaysProject" | "alwaysAny") || (decision != "deny" && decision != "never" && allow);
+    let allow = matches!(decision.as_str(), "once" | "alwaysProject" | "alwaysAny" | "allowTurn" | "allowChat") || (decision != "deny" && decision != "never" && allow);
     let mut pending = pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let request = pending.get(turn_id).ok_or("That permission request is no longer active.")?;
     if request.request_id != request_id {
         return Err("That permission request is no longer active.".into());
     }
     if matches!(&request.reply, PermissionReply::Native(_) | PermissionReply::Daemon(_))
-        && !matches!(decision.as_str(), "once" | "alwaysProject" | "alwaysAny" | "deny" | "never")
+        && !allowed_permission_decision(&decision)
     {
         return Err("Unknown native permission decision.".into());
     }
     if let PermissionReply::Daemon(source) = &request.reply {
         let source = source.clone();
+        let project = request.project.clone();
         // Only the settings belong to the window. The daemon saves the project's rules.
         if decision == "alwaysAny" {
             crate::agent_permissions::remember(emitter(), &request.project, &request.rule, &decision)?;
         }
         // The daemon's answer clears it. Until then the user can try again.
         drop(pending);
+        remember_allow_all(Some(turn_id), &project, &decision);
         remote::permission(&source, request_id, &decision)?;
         if !allow { cheap::deny(turn_id); }
         return Ok(());
@@ -455,7 +551,9 @@ pub fn respond_permission(turn_id: Option<&str>, request_id: &str, allow: bool, 
     if matches!(decision.as_str(), "alwaysProject" | "alwaysAny" | "never") {
         crate::agent_permissions::remember(emitter(), &request.project, &request.rule, &decision)?;
     }
+    let project = request.project.clone();
     let request = pending.remove(turn_id).expect("checked pending request");
+    remember_allow_all(Some(turn_id), &project, &decision);
     if !allow { cheap::deny(turn_id); }
     let writer = match request.reply {
         PermissionReply::Native(tx) => return tx.send(allow)
@@ -480,30 +578,6 @@ fn running_lock() -> std::sync::MutexGuard<'static, HashMap<String, Running>> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-#[derive(Debug, Clone)]
-struct Acpx {
-    program: PathBuf,
-    prefix: Vec<String>,
-    via_npx: bool,
-}
-
-fn acpx() -> Result<Acpx, String> {
-    if let Ok(program) = crate::editor::resolve_program("acpx") {
-        return Ok(Acpx {
-            program,
-            prefix: Vec::new(),
-            via_npx: false,
-        });
-    }
-    if let Ok(program) = crate::editor::resolve_program("npx") {
-        return Ok(Acpx {
-            program,
-            prefix: vec!["-y".into(), "acpx@latest".into()],
-            via_npx: true,
-        });
-    }
-    Err("acpx was not found. Install it with `npm i -g acpx@latest`, or install Node.js so ce-ade can run it with npx.".into())
-}
 
 fn hide_window(command: &mut Command) {
     #[cfg(windows)]
@@ -515,7 +589,7 @@ fn hide_window(command: &mut Command) {
     let _ = command;
 }
 
-/// Stops the whole tree, because acpx runs through cmd/npx and spawns the agent adapter.
+/// Stops the whole process tree for a leftover local child.
 fn stop_tree(child: &mut Child) {
     if !matches!(child.try_wait(), Ok(None)) {
         return;
@@ -534,7 +608,7 @@ fn stop_tree(child: &mut Child) {
     let _ = child.kill();
 }
 
-fn stop_interactive(child: &mut dyn portable_pty::Child) {
+fn stop_interactive(child: &mut dyn PtyChild) {
     if !matches!(child.try_wait(), Ok(None)) {
         return;
     }
@@ -559,7 +633,7 @@ fn validate_token(value: &str, what: &str) -> Result<(), String> {
     }
 }
 
-/// Keeps a handle so every acpx launch can write to the agent log, including commands that have no turn.
+/// Keeps a handle so agent turns can write to the agent log.
 pub fn install_emitter(app: AppHandle) {
     let _ = EMITTER.set(app);
 }
@@ -568,9 +642,6 @@ fn emitter() -> Option<&'static AppHandle> {
     EMITTER.get()
 }
 
-fn emit_acpx_log(turn_id: &str, stream: &str, line: String) {
-    emit_log(AgentRuntime::Acpx, turn_id, stream, line);
-}
 
 fn emit_log(runtime: AgentRuntime, turn_id: &str, stream: &str, line: String) {
     let Some(app) = emitter() else {
@@ -587,9 +658,6 @@ fn emit_log(runtime: AgentRuntime, turn_id: &str, stream: &str, line: String) {
     );
 }
 
-fn next_log_id() -> String {
-    format!("acpx-{}", LOG_SEQ.fetch_add(1, Ordering::Relaxed))
-}
 
 fn shell_arg(arg: &str) -> String {
     if arg.is_empty() || arg.contains([' ', '\t', '"']) {
@@ -599,96 +667,7 @@ fn shell_arg(arg: &str) -> String {
     }
 }
 
-fn format_command(program: &Path, prefix: &[String], args: &[String]) -> String {
-    let mut parts = Vec::with_capacity(1 + prefix.len() + args.len());
-    parts.push(shell_arg(&program.display().to_string()));
-    parts.extend(prefix.iter().map(|arg| shell_arg(arg)));
-    parts.extend(args.iter().map(|arg| shell_arg(arg)));
-    format!("→ {}", parts.join(" "))
-}
 
-/// Shortens a payload and replaces inline image bytes so the log stays readable.
-fn clip_payload(text: &str) -> String {
-    let redacted = redact_inline_data(text);
-    let mut chars = redacted.chars();
-    let clipped: String = chars.by_ref().take(SENT_LIMIT).collect();
-    let rest = chars.count();
-    if rest == 0 {
-        clipped
-    } else {
-        format!("{clipped}… ({rest} more characters)")
-    }
-}
-
-fn redact_inline_data(text: &str) -> String {
-    const NEEDLE: &str = "\"data\":\"";
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(index) = rest.find(NEEDLE) {
-        out.push_str(&rest[..index]);
-        out.push_str("\"data\":\"");
-        rest = &rest[index + NEEDLE.len()..];
-        let end = rest.find('"').unwrap_or(rest.len());
-        let data = &rest[..end];
-        if data.len() > 120 {
-            out.push_str(&format!("<{len} base64 chars>", len = data.len()));
-        } else {
-            out.push_str(data);
-        }
-        if end < rest.len() {
-            out.push('"');
-            rest = &rest[end + 1..];
-        } else {
-            rest = "";
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-fn emit_stream(turn_id: &str, stream: &str, text: &str) {
-    let mut kept = 0usize;
-    let mut omitted = 0usize;
-    for line in text.lines() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        if kept >= 80 {
-            omitted += 1;
-            continue;
-        }
-        emit_acpx_log(turn_id, stream, clip_payload(line));
-        kept += 1;
-    }
-    if omitted > 0 {
-        emit_acpx_log(
-            turn_id,
-            "ce-ade",
-            format!("… {omitted} more {stream} lines"),
-        );
-    }
-}
-
-fn user_review_config(existing: Option<&str>) -> Result<String, String> {
-    let mut config = serde_json::from_str::<Map<String, Value>>(existing.unwrap_or("{}"))
-        .map_err(|_| "CODEX_CONFIG must be a JSON object to configure command approvals.")?;
-    config.insert("approvals_reviewer".into(), json!("user"));
-    Ok(Value::Object(config).to_string())
-}
-
-// acpx can start the persistent adapter during session creation, before the PTY prompt.
-// Route reviews to ACP at every entry point without changing the sandbox or approval policy.
-fn codex_env(args: &[String]) -> Result<Vec<(&'static str, std::ffi::OsString)>, String> {
-    if !args.iter().any(|arg| arg == "codex") {
-        return Ok(Vec::new());
-    }
-    let existing = std::env::var("CODEX_CONFIG").ok();
-    let mut env = vec![("CODEX_CONFIG", user_review_config(existing.as_deref())?.into())];
-    if let Some(path) = crate::agent_cli::codex_program() {
-        env.push(("CODEX_PATH", path.into_os_string()));
-    }
-    Ok(env)
-}
 
 static CODEX_IDLE_SECS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(30);
 static CACHE_CHAT_PAGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -700,165 +679,9 @@ pub(crate) fn configure_performance(settings: &crate::app_settings::AgentSetting
         settings.codex_idle_secs.clamp(10, 600)
     } else { 0 });
     CACHE_CHAT_PAGES.store(settings.cache_chat_pages, Ordering::Relaxed);
+    host::remember_custom(&settings.custom_agents);
 }
 
-// ACPX waits for the next queued task after a turn. Expiring that wait lets
-// the owner shut down its adapter and MCP children without cancelling work.
-fn session_args(project: &str, agent: &str) -> Vec<String> {
-    let mut args = base_args(project, true);
-    if agent == "codex" {
-        args.extend(["--ttl".into(), CODEX_IDLE_SECS.load(Ordering::Relaxed).to_string()]);
-    }
-    args
-}
-
-fn base_args(project: &str, json: bool) -> Vec<String> {
-    let mut args = vec!["--cwd".to_string(), project.to_string()];
-    if json {
-        args.push("--format".into());
-        args.push("json".into());
-        args.push("--json-strict".into());
-    }
-    args
-}
-
-struct Output {
-    code: Option<i32>,
-    stdout: String,
-    stderr: String,
-}
-
-fn run(project: &str, agent: &str, args: &[String]) -> Result<Output, String> {
-    invoke_acpx(project, agent, args, true, None)
-}
-
-/// Health probes. `acpx status` runs on a timer, so it stays out of the agent log.
-fn run_quiet(project: &str, agent: &str, args: &[String]) -> Result<Output, String> {
-    invoke_acpx(project, agent, args, false, None)
-}
-
-fn runner_for(_project: &str, _agent: &str, _args: &mut [String]) -> Result<Acpx, String> {
-    #[cfg(all(test, windows))]
-    if std::env::var_os("CE_ADE_ROUTING_FIXTURE").is_some() {
-        return Ok(Acpx {
-            program: PathBuf::from("node"),
-            prefix: vec![format!("{}/../scripts/fixtures/routing-agent.mjs", env!("CARGO_MANIFEST_DIR"))],
-            via_npx: false,
-        });
-    }
-    acpx()
-}
-
-fn invoke_acpx(project: &str, agent: &str, args: &[String], log: bool, input: Option<String>) -> Result<Output, String> {
-    prompt_stop::check()?;
-    let mut argv = args.to_vec();
-    let runner = runner_for(project, agent, &mut argv)?;
-    let args = argv.as_slice();
-    if !Path::new(project).is_dir() {
-        return Err(format!("Project folder does not exist: {project}"));
-    }
-    let turn = next_log_id();
-    if log {
-        emit_acpx_log(
-            &turn,
-            "sent",
-            format_command(&runner.program, &runner.prefix, args),
-        );
-    }
-    let mut command = Command::new(&runner.program);
-    command
-        .args(&runner.prefix)
-        .args(args)
-        .current_dir(project)
-        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    command.envs(codex_env(args)?);
-    hide_window(&mut command);
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            let message = format!("Could not run acpx: {error}");
-            if log {
-                emit_acpx_log(&turn, "ce-ade", message.clone());
-            }
-            return Err(message);
-        }
-    };
-    if let (Some(mut stdin), Some(text)) = (child.stdin.take(), input) {
-        std::thread::spawn(move || {
-            let _ = stdin.write_all(text.as_bytes());
-        });
-    }
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let out_thread = std::thread::spawn(move || read_all(stdout));
-    let err_thread = std::thread::spawn(move || read_all(stderr));
-    let started = std::time::Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if prompt_stop::stopped() => {
-                stop_tree(&mut child);
-                let _ = child.wait();
-                return Err("Turn cancelled.".into());
-            }
-            Ok(None) if started.elapsed() > QUERY_TIMEOUT => {
-                stop_tree(&mut child);
-                let _ = child.wait();
-                if log {
-                    emit_acpx_log(&turn, "ce-ade", "acpx did not answer in time.".into());
-                }
-                return Err("acpx did not answer in time.".into());
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
-            Err(error) => {
-                let message = format!("acpx failed: {error}");
-                if log {
-                    emit_acpx_log(&turn, "ce-ade", message.clone());
-                }
-                return Err(message);
-            }
-        }
-    };
-    let output = Output {
-        code: status.code(),
-        stdout: out_thread.join().unwrap_or_default(),
-        stderr: err_thread.join().unwrap_or_default(),
-    };
-    if log {
-        emit_acpx_log(
-            &turn,
-            "ce-ade",
-            match output.code {
-                Some(code) => format!("← exit {code}"),
-                None => "← stopped".into(),
-            },
-        );
-        emit_stream(&turn, "stdout", &output.stdout);
-        emit_stream(&turn, "stderr", &output.stderr);
-    }
-    Ok(output)
-}
-
-fn read_all<R: Read>(reader: Option<R>) -> String {
-    let mut text = String::new();
-    if let Some(mut reader) = reader {
-        let mut bytes = Vec::new();
-        let _ = reader.read_to_end(&mut bytes);
-        text = String::from_utf8_lossy(&bytes).into_owned();
-    }
-    text
-}
-
-fn failure(output: &Output) -> String {
-    let detail = last_error_line(&output.stderr).or_else(|| last_error_line(&output.stdout));
-    match (detail, output.code) {
-        (Some(detail), _) => detail,
-        (None, Some(code)) => format!("acpx exited with code {code}."),
-        (None, None) => "acpx was stopped.".into(),
-    }
-}
 
 fn last_error_line(text: &str) -> Option<String> {
     for line in text.lines().rev() {
@@ -877,7 +700,7 @@ fn last_error_line(text: &str) -> Option<String> {
     None
 }
 
-/// Prefers the adapter's `data.details` or `data.message`, as acpx's text output does.
+/// Prefers the adapter's `data.details` or `data.message`.
 pub(crate) fn error_message(value: &Value) -> Option<String> {
     let error = value.get("error")?;
     let data = error.get("data");
@@ -915,7 +738,7 @@ fn version_of(program: &Path, prefix: &[String]) -> Option<String> {
     text.lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
-        .map(|line| line.trim_start_matches("acpx").trim().to_string())
+        .map(|line| line.trim().to_string())
 }
 
 pub fn runtime_status() -> AgentRuntimeStatus {
@@ -923,9 +746,6 @@ pub fn runtime_status() -> AgentRuntimeStatus {
     let node_version = node.as_deref().and_then(|path| version_of(path, &[]));
     AgentRuntimeStatus {
         ready: true,
-        acpx_path: None,
-        acpx_version: None,
-        via_npx: false,
         node_path: node.map(|path| path.display().to_string()),
         node_version,
         builtin_agents: BUILTIN_AGENTS.iter().map(|name| name.to_string()).collect(),
@@ -943,11 +763,11 @@ fn string_field(value: &Value, keys: &[&str]) -> Option<String> {
     })
 }
 
-/// Finds `acpxRecordId` at any depth, since `sessions ensure` nests it differently by version.
+/// Finds a leftover record id at any depth. Older files used `acpxRecordId`.
 pub(crate) fn find_record_id(value: &Value) -> Option<String> {
     match value {
         Value::Object(map) => {
-            for key in ["acpxRecordId", "recordId"] {
+            for key in ["record_id", "recordId", "acpx_record_id", "acpxRecordId"] {
                 if let Some(Value::String(id)) = map.get(key) {
                     if !id.is_empty() {
                         return Some(id.clone());
@@ -974,38 +794,6 @@ fn same_dir(left: &str, right: &str) -> bool {
     clean(left) == clean(right)
 }
 
-pub(crate) fn session_from(value: &Value) -> Option<AgentSession> {
-    let record_id = find_record_id(value).or_else(|| string_field(value, &["id"]))?;
-    Some(AgentSession {
-        record_id,
-        name: string_field(value, &["name", "sessionName"]).unwrap_or_default(),
-        cwd: string_field(value, &["cwd", "absoluteCwd"]).unwrap_or_default(),
-        closed: value
-            .get("closed")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        created_at: string_field(value, &["createdAt", "created_at"]),
-        last_used_at: string_field(
-            value,
-            &["lastUsedAt", "updatedAt", "lastPromptAt", "createdAt"],
-        ),
-        title: string_field(value, &["title", "summary"]),
-        request_summary: string_field(value, &["requestSummary", "request_summary"]),
-        empty: false,
-    })
-}
-
-fn parse_json_document(text: &str) -> Option<Value> {
-    let trimmed = text.trim();
-    if let Ok(value) = serde_json::from_str(trimmed) {
-        return Some(value);
-    }
-    trimmed
-        .lines()
-        .rev()
-        .find_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
-}
-
 /// Saved-record fields the chat list needs. `messages` holds the transcript, so the reader stops there.
 #[derive(Clone)]
 struct SessionHeader {
@@ -1023,8 +811,7 @@ struct SessionHeader {
     empty: bool,
 }
 
-/// Chat list for one agent. Reads `~/.acpx/sessions/*.json` headers instead of `sessions list --local`,
-/// whose JSON output is the full record.
+/// Chat list for one agent. Reads leftover `~/.acpx/sessions/*.json` headers and daemon chats.
 pub fn sessions(project: &str, agent: &str) -> Result<Vec<AgentSession>, String> {
     sessions_with_closed(project, agent, false)
 }
@@ -1041,9 +828,13 @@ pub fn sessions_with_closed(project: &str, agent: &str, include_closed: bool) ->
     Ok(newest_by_name(sessions))
 }
 
-/// One row per chat name. An open chat wins over a closed one, then the newest.
+/// One row per chat name. An open chat wins over a closed one, then a daemon chat, then the newest.
 fn newest_by_name(mut sessions: Vec<AgentSession>) -> Vec<AgentSession> {
-    sessions.sort_by(|left, right| left.closed.cmp(&right.closed).then_with(|| right.last_used_at.cmp(&left.last_used_at)));
+    sessions.sort_by(|left, right| {
+        left.closed.cmp(&right.closed)
+            .then_with(|| right.record_id.starts_with("chat-").cmp(&left.record_id.starts_with("chat-")))
+            .then_with(|| right.last_used_at.cmp(&left.last_used_at))
+    });
     let mut names = HashSet::new();
     sessions.retain(|session| names.insert(session.name.clone()));
     sessions.sort_by(|left, right| right.last_used_at.cmp(&left.last_used_at));
@@ -1183,7 +974,7 @@ fn local_sessions_with_closed(
         if !matches_owner(&header, project, agent, configured) {
             continue;
         }
-        // A live acpx owner can rewrite the JSON. Check local closes outside the header cache.
+        // A leftover record can be rewritten. Check local closes outside the header cache.
         let closed = header.closed || path.with_extension("ce-ade-closed").exists();
         if closed && !include_closed {
             continue;
@@ -1297,40 +1088,9 @@ impl<'de> Deserialize<'de> for HeaderField {
 }
 
 fn configured_agent_command(agent: &str) -> Option<String> {
-    let path = acpx_home().ok()?.join(".acpx").join("config.json");
-    let text = std::fs::read_to_string(path).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
-    let entry = value.get("agents")?.get(agent)?;
-    if let Some(parts) = string_list(entry.get("argv")) {
-        return Some(parts.iter().map(|arg| shell_arg(arg)).collect::<Vec<_>>().join(" "));
-    }
-    let mut parts = Vec::new();
-    if let Some(command) = entry.get("command").and_then(Value::as_str) {
-        if !command.is_empty() {
-            parts.push(shell_arg(command));
-        }
-    }
-    if let Some(args) = string_list(entry.get("args")) {
-        parts.extend(args.iter().map(|arg| shell_arg(arg)));
-    }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join(" "))
-    }
+    host::custom_launch(agent).map(|argv| argv.iter().map(|arg| shell_arg(arg)).collect::<Vec<_>>().join(" "))
 }
 
-fn string_list(value: Option<&Value>) -> Option<Vec<String>> {
-    let items = value?.as_array()?;
-    let parts: Vec<String> = items
-        .iter()
-        .filter_map(Value::as_str)
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .map(str::to_string)
-        .collect();
-    if parts.is_empty() { None } else { Some(parts) }
-}
 
 /// A saved record belongs to an agent when its `agent_command` names that agent, or when it contains the configured launcher.
 pub(crate) fn owns_session(agent: &str, command: &str, configured: Option<&str>) -> bool {
@@ -1387,18 +1147,7 @@ fn launcher_identity(command: &str) -> Option<String> {
     None
 }
 
-/// False when a configured launcher exists and the record was started by a different one.
-/// Such a record lists the models of a server acpx no longer starts for that agent.
-fn started_by_launcher(command: &str, configured: Option<&str>) -> bool {
-    let Some(configured) = configured.map(str::trim).filter(|text| !text.is_empty()) else {
-        return true;
-    };
-    let parts = distinctive_parts(configured);
-    let command = command.to_ascii_lowercase();
-    parts.is_empty() || parts.iter().any(|part| command.contains(part))
-}
-
-/// acpx starts Grok Build as `grok agent stdio`, which does not contain the profile name `grok-build`.
+/// Older leftover records start Grok Build as `grok agent stdio`, which does not contain the profile name `grok-build`.
 fn grok_stdio_command(command: &str) -> bool {
     let lower = command.to_ascii_lowercase();
     if !command_has_token(&lower, "stdio") {
@@ -1456,31 +1205,6 @@ fn command_names_agent(command: &str, agent: &str) -> bool {
         start = at + needle.len();
     }
     false
-}
-
-fn distinctive_parts(command: &str) -> Vec<String> {
-    const LAUNCHERS: &[&str] = &[
-        "npx", "npx.cmd", "npm", "npm.cmd", "node", "node.exe", "bun", "pnpm", "uv", "uvx",
-        "python", "python3", "cmd", "acpx", "acpx.cmd", "acp",
-    ];
-    command
-        .split_whitespace()
-        .filter_map(|part| {
-            let part = part.trim_matches(['"', '\'']);
-            if part.is_empty() || part.starts_with('-') {
-                return None;
-            }
-            let name = Path::new(part)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or(part);
-            let lower = name.to_ascii_lowercase();
-            if lower.len() < 3 || LAUNCHERS.contains(&lower.as_str()) {
-                return None;
-            }
-            Some(lower)
-        })
-        .collect()
 }
 
 enum Scalar {
@@ -1582,31 +1306,6 @@ impl<'a> JsonCursor<'a> {
         true
     }
 
-    fn consume_colon(&mut self) -> bool {
-        self.skip_ws();
-        if self.bump() != Some(':') {
-            return false;
-        }
-        self.skip_ws();
-        true
-    }
-
-    fn skip_value(&mut self) -> bool {
-        self.skip_ws();
-        match self.peek() {
-            Some('{' | '[') => self.skip_container(),
-            Some(_) => self.parse_scalar().is_some(),
-            None => false,
-        }
-    }
-
-    fn parse_text(&mut self) -> Option<String> {
-        match self.parse_scalar()? {
-            Scalar::Text(text) => Some(text),
-            _ => None,
-        }
-    }
-
     fn parse_scalar(&mut self) -> Option<Scalar> {
         match self.peek()? {
             '"' => Some(Scalar::Text(self.parse_string()?)),
@@ -1689,7 +1388,7 @@ fn header_from_prefix(text: &str) -> Option<SessionHeader> {
         };
         let Some(text) = text else { continue };
         match key.as_str() {
-            "acpx_record_id" | "acpxRecordId" => header.record_id = text,
+            "record_id" | "recordId" | "acpx_record_id" | "acpxRecordId" => header.record_id = text,
             "name" | "sessionName" | "session_name" => header.name = text,
             "cwd" | "absoluteCwd" | "absolute_cwd" => header.cwd = text,
             "last_used_at" | "lastUsedAt" => header.last_used_at = Some(text),
@@ -1894,7 +1593,7 @@ pub(crate) fn task_caller(project: &str, session: &str) -> Option<std::sync::Wea
 /// Writes a separate MCP configuration for each agent session.
 /// Servers in the project's `.ce-ade/mcp.json` replace global servers with the same name.
 /// A project with tasks also gets the generated `tasks` server, and the browser server is always added
-/// so the agent can open editor tabs. Passing the file replaces acpx's own mcpServers for that launch.
+/// so the agent can open editor tabs. The daemon reads this file for the turn.
 /// A loopback HTTP or SSE server is included only while its port accepts connections.
 fn mcp_args(app: &AppHandle, project: &str, agent: &str, session: &str) -> Result<Vec<String>, String> {
     let settings = crate::app_settings::app_settings(app)?;
@@ -1933,7 +1632,7 @@ fn mcp_args(app: &AppHandle, project: &str, agent: &str, session: &str) -> Resul
         });
         servers.push(questions);
     }
-    if settings.agents.computer_use {
+    if settings.agents.computer_use && crate::computer::session_computer_use(project, agent, session) {
         if let Ok(computer) = crate::computer::agent_server() {
             servers.retain(|server| {
                 !server
@@ -1954,6 +1653,14 @@ fn mcp_args(app: &AppHandle, project: &str, agent: &str, session: &str) -> Resul
     let owner = crate::project_identity::owner(project);
     let path = crate::project_ade::mcp_state_path(&format!("{owner}\0{project}\0{agent}\0{session_key}"));
     write_mcp_config(&path, &servers)
+}
+
+struct TurnFile(PathBuf);
+
+impl Drop for TurnFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 fn write_mcp_config(path: &Path, servers: &[McpServer]) -> Result<Vec<String>, String> {
@@ -2034,67 +1741,32 @@ fn session_command(
     agent: &str,
     verb: &str,
     name: &str,
-    mcp: &[String],
+    _mcp: &[String],
 ) -> Result<AgentSession, String> {
     validate_token(agent, "agent")?;
     validate_token(name, "session name")?;
-    let cwd = if verb == "ensure" { session_directory(project, agent, name)? } else { project.to_owned() };
-    let mut args = session_args(&cwd, agent);
-    args.extend(mcp.iter().cloned());
-    args.extend([
-        agent.to_string(),
-        "sessions".into(),
-        verb.into(),
-        "--name".into(),
-        name.to_string(),
-    ]);
-    let output = run(project, agent, &args)?;
-    if output.code != Some(0) {
-        return Err(failure(&output));
+    if !host::supports(agent) {
+        return Err(format!("{agent} is not a configured agent."));
     }
-    let value = parse_json_document(&output.stdout)
-        .ok_or_else(|| "acpx did not return the session.".to_string())?;
-    let mut session =
-        session_from(&value).ok_or_else(|| "acpx did not return a session id.".to_string())?;
-    if session.name.is_empty() {
-        session.name = name.to_string();
+    if verb == "new" {
+        let _ = remote::close_chat(project, agent, name)?;
+        close_leftover_records(project, agent, name)?;
+        return remote::create_chat(project, agent, name);
     }
-    if session.cwd.is_empty() {
-        session.cwd = record_project(project, agent)?;
+    backend::adopt_leftover(&backend::Chat { project, agent, session: name })?;
+    if let Some(saved) = remote::open_chat(project, agent, name) {
+        return Ok(saved);
     }
-    crate::project_identity::remember_chat(project, &session.record_id)?;
-    if let Ok(path) = session_file(agent, &session.record_id) {
-        if let Some(dir) = path.parent() {
-            session.request_summary = read_session_summary(dir, &session.record_id).or(session.request_summary);
-        }
-        session.title = session_title(&path, session.title, session.request_summary.is_some());
-    }
-    Ok(session)
-}
-
-pub fn simple_session(project: &str, agent: &str, name: &str, new: bool) -> Result<AgentSession, String> {
-    if new { return session_command(project,agent,"new",name,&[]); }
-    // Only share an idempotent Simple session ensure. Full sessions carry
-    // mutable per-launch integration and permission configuration.
-    type Startups = crate::agent_runtime::provider::Startups<(String,String,String),AgentSession>;
-    static STARTING: OnceLock<Startups> = OnceLock::new();
-    STARTING.get_or_init(Startups::new).run((project.into(),agent.into(),name.into()),
-        || session_command(project,agent,"ensure",name,&[]))
-}
-
-pub fn ensure_session(
-    app: &AppHandle,
-    project: &str,
-    agent: &str,
-    name: &str,
-) -> Result<AgentSession, String> {
-    let mcp = mcp_args(app, project, agent, name)?;
-    session_command(project, agent, "ensure", name, &mcp)
+    remote::create_chat(project, agent, name)
 }
 
 impl PromptRequest {
     pub(crate) fn resolve_checkout(&mut self) -> Result<(), String> {
         let saved = match self.record_id.as_deref().filter(|id| !id.is_empty()) {
+            // Cheap and Swarm steps use unsaved daemon chats. Those IDs have no record file.
+            Some(id) if remote::temporary(id) => {
+                session_directory(&self.project, &self.agent, &self.session)?
+            }
             Some(id) => {
                 let path = selected_record_path(&self.project, &self.agent, &self.session, id)?;
                 read_session_header(&path).ok_or("Could not read the chat directory.")?.cwd
@@ -2151,7 +1823,7 @@ pub fn set_session_worktree(project: &str, agent: &str, name: &str, id: &str, pa
 // Called while the chat is idle, after validating project ownership and Git membership.
 fn write_chat_directory(file: &Path, name: &str, id: &str, cwd: &str) -> Result<(), String> {
     let mut record = read_session_file(file)?;
-    let saved_id = string_field(&record, &["acpx_record_id", "acpxRecordId", "recordId"]);
+    let saved_id = string_field(&record, &["record_id", "recordId", "acpx_record_id", "acpxRecordId"]);
     if record["closed"] == true || saved_id.as_deref() != Some(id) || record_name(&record) != name {
         return Err("This chat changed. Reopen it and try again.".into());
     }
@@ -2201,53 +1873,64 @@ fn clear_local_close(path: &Path) -> Result<(), String> {
 }
 
 pub fn new_session(
-    app: &AppHandle,
+    _app: &AppHandle,
     project: &str,
     agent: &str,
     name: &str,
 ) -> Result<AgentSession, String> {
-    let mcp = mcp_args(app, project, agent, name)?;
-    session_command(project, agent, "new", name, &mcp)
+    session_command(project, agent, "new", name, &[])
 }
 
 /// Close never starts an agent, so it skips the MCP config and its port probes.
 pub fn close_session(project: &str, agent: &str, name: &str) -> Result<(), String> {
     validate_token(agent, "agent")?;
     validate_token(name, "session name")?;
-    if remote::close_chat(project, agent, name)? || paseo::close_chat(project, agent, name)? {
+    if remote::close_chat(project, agent, name)? {
         return Ok(());
     }
-    let mut args = base_args(&session_directory(project, agent, name).unwrap_or_else(|_| project.into()), true);
-    args.extend([
-        agent.to_string(),
-        "sessions".into(),
-        "close".into(),
-        name.to_string(),
-    ]);
-    let output = run(project, agent, &args)?;
-    close_local_session_records(&record_dir(agent)?, &record_project(project, agent)?, agent, name, configured_agent_command(agent).as_deref(), &output)
+    close_leftover_records(project, agent, name)
+}
+
+fn close_leftover_records(project: &str, agent: &str, name: &str) -> Result<(), String> {
+    let dir = record_dir(agent)?;
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let project = record_project(project, agent)?;
+    let configured = configured_agent_command(agent);
+    for entry in std::fs::read_dir(&dir).map_err(|error| format!("Could not read saved chats: {error}"))? {
+        let entry = entry.map_err(|error| format!("Could not read saved chats: {error}"))?;
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else { continue };
+        if !valid_record_id(stem) {
+            continue;
+        }
+        let Some(header) = read_session_header(&path) else { continue };
+        if header.record_id != stem || header.name != name || !matches_owner(&header, &project, agent, configured.as_deref()) {
+            continue;
+        }
+        if header.closed {
+            continue;
+        }
+        let mut value = read_session_file(&path)?;
+        let Some(record) = value.as_object_mut() else { continue };
+        record.insert("closed".into(), Value::Bool(true));
+        let mut bytes = serde_json::to_vec_pretty(&value).map_err(|error| format!("Could not close the chat: {error}"))?;
+        bytes.push(b'\n');
+        crate::fs_edit::atomic_write(&path, &bytes)?;
+    }
+    Ok(())
 }
 
 fn close_local_session_records(
-    dir: &Path, project: &str, agent: &str, name: &str, configured: Option<&str>, output: &Output,
+    dir: &Path, project: &str, agent: &str, name: &str, configured: Option<&str>,
 ) -> Result<(), String> {
-    let retained = if output.code == Some(0) {
-        None
-    } else {
-        let error = failure(output);
-        let message = error.to_ascii_lowercase();
-        if message.contains("cannot safely retire queue owner pid") && message.contains("lease was retained") {
-            Some(error)
-        } else if message.contains("no named session") {
-            None
-        } else {
-            return Err(error);
-        }
-    };
     if !dir.is_dir() {
-        return retained.map_or(Ok(()), Err);
+        return Ok(());
     }
-    let mut matched = false;
     for entry in std::fs::read_dir(dir).map_err(|error| format!("Could not read saved chats: {error}"))? {
         let entry = entry.map_err(|error| format!("Could not read saved chats: {error}"))?;
         let path = entry.path();
@@ -2262,12 +1945,6 @@ fn close_local_session_records(
         if header.record_id != stem || header.name != name || !matches_owner(&header, project, agent, configured) {
             continue;
         }
-        matched = true;
-        if retained.is_some() {
-            // Leave the lease and the owner's transcript untouched, even if it flushes again.
-            crate::fs_edit::atomic_write(&path.with_extension("ce-ade-closed"), b"true")?;
-            continue;
-        }
         if header.closed {
             continue;
         }
@@ -2277,9 +1954,6 @@ fn close_local_session_records(
         let mut bytes = serde_json::to_vec_pretty(&value).map_err(|error| format!("Could not close the chat: {error}"))?;
         bytes.push(b'\n');
         crate::fs_edit::atomic_write(&path, &bytes)?;
-    }
-    if !matched && let Some(error) = retained {
-        return Err(error);
     }
     Ok(())
 }
@@ -2292,11 +1966,8 @@ pub fn delete_session(app: &AppHandle, project: &str, agent: &str, name: &str, r
     let path = selected_record_path(project, agent, name, record_id)?;
     if path.is_symlink() { return Err("Unexpected chat link".into()); }
     crate::agent_transcripts::remove_session_copy(app, project, agent, record_id)?;
-    let link = (chats::Owner::of(record_id) == Some(chats::Owner::Paseo)).then(|| chats::link(&path));
     remove_session_files(&path)?;
-    if let Some(link) = link {
-        paseo::release(record_id, &link);
-    } else if chats::Owner::of(record_id) == Some(chats::Owner::Daemon) {
+    if chats::Owner::of(record_id) == Some(chats::Owner::Daemon) {
         remote::release(record_id);
     }
     if let Some(root) = page_root(app) {
@@ -2373,51 +2044,10 @@ fn workspace_uses(state: &Value, agent: &str, name: &str) -> bool {
 }
 
 /// Record IDs of the chats whose agent process is running now. A saved chat has none.
-pub fn live_sessions(agents: &[String]) -> Result<Vec<String>, String> {
-    let mut dirs: Vec<PathBuf> = agents.iter().filter_map(|agent| record_dir(agent).ok()).collect();
-    dirs.sort();
-    dirs.dedup();
-    let now = jiff::Timestamp::now().as_millisecond();
-    let mut live: Vec<String> = dirs.iter().filter_map(|dir| dir.parent())
-        .flat_map(|home| queue_owners(&home.join("queues"), now)).collect();
-    live.extend(paseo::live_chats()?);
-    live.extend(remote::live_chats());
-    Ok(live)
+pub fn live_sessions(_agents: &[String]) -> Result<Vec<String>, String> {
+    Ok(remote::live_chats())
 }
 
-/// acpx writes a lease for each running agent and refreshes it every 5 seconds. A crash leaves
-/// the file behind, so an old one means nothing. acpx uses the same limit.
-fn queue_owners(dir: &Path, now: i64) -> Vec<String> {
-    const STALE_MS: u64 = 15_000;
-    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
-    entries.flatten().map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "lock"))
-        .filter_map(|path| {
-            let lease: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-            let beat: jiff::Timestamp = lease["heartbeatAt"].as_str()?.parse().ok()?;
-            (beat.as_millisecond().abs_diff(now) <= STALE_MS).then(|| lease["sessionId"].as_str().map(str::to_owned))?
-        })
-        .collect()
-}
-
-#[test]
-fn only_a_fresh_lease_counts_as_a_running_agent() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(uuid::Uuid::new_v4().to_string());
-    assert!(queue_owners(&dir, 0).is_empty());
-    fs::create_dir_all(&dir).unwrap();
-    let now: jiff::Timestamp = "2026-01-01T00:01:00Z".parse().unwrap();
-    for (file, text) in [
-        ("a.lock", json!({"sessionId": "running", "heartbeatAt": "2026-01-01T00:00:55.000Z"}).to_string()),
-        ("b.lock", json!({"sessionId": "crashed", "heartbeatAt": "2026-01-01T00:00:40.000Z"}).to_string()),
-        ("c.lock", json!({"sessionId": "undated"}).to_string()),
-        ("d.lock", "{".into()),
-        ("e.json", json!({"sessionId": "other", "heartbeatAt": "2026-01-01T00:00:55.000Z"}).to_string()),
-    ] {
-        fs::write(dir.join(file), text).unwrap();
-    }
-    assert_eq!(queue_owners(&dir, now.as_millisecond()), ["running"]);
-    fs::remove_dir_all(dir).unwrap();
-}
 
 #[test]
 fn an_empty_chat_is_kept_while_a_workspace_or_checkout_uses_it() {
@@ -2440,45 +2070,20 @@ fn an_empty_chat_is_kept_while_a_workspace_or_checkout_uses_it() {
     }
 }
 
-fn acpx_home() -> Result<PathBuf, String> {
+fn home_dir() -> Result<PathBuf, String> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
         .ok_or_else(|| "Could not find the home folder.".to_string())
 }
 
-fn acpx_config_path() -> Result<PathBuf, String> {
-    Ok(acpx_home()?.join(".acpx").join("config.json"))
-}
-
-/// Opens `~/.acpx/config.json` in the default editor. Creates the file when it is missing.
-pub fn open_acpx_config() -> Result<String, String> {
-    let path = acpx_config_path()?;
-    if !path.is_file() {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
-        }
-        crate::fs_edit::atomic_write(&path, b"{\n}\n")?;
-    }
-    if crate::editor::open_file_in_editor(&path, "default", None).is_err() {
-        crate::files::open_with_default(&path)?;
-    }
-    Ok(path.display().to_string())
-}
-
 fn record_dir(_agent: &str) -> Result<PathBuf, String> {
     sessions_dir()
 }
 
-/// Every folder that can hold this agent's chats. acpx's folder comes first.
+/// Every folder that can hold this agent's chats. Leftover records come first.
 fn record_dirs(agent: &str) -> Result<Vec<PathBuf>, String> {
-    let mut dirs = vec![record_dir(agent)?];
-    if paseo::supports(agent) {
-        dirs.push(chats::Owner::Paseo.dir());
-    }
-    dirs.push(chats::Owner::Daemon.dir());
-    Ok(dirs)
+    Ok(vec![record_dir(agent)?, chats::Owner::Daemon.dir()])
 }
 
 fn record_project(project: &str, _agent: &str) -> Result<String, String> {
@@ -2492,9 +2097,7 @@ pub(crate) fn relocate_chats(previous: &str, project: &str, id: &str, registry: 
         return Err("Finish active chats before switching checkouts.".into());
     }
     link_session_dir(&sessions_dir()?, previous, project, id, registry)?;
-    for owner in [chats::Owner::Daemon, chats::Owner::Paseo] {
-        link_session_dir(&owner.dir(), previous, project, id, registry)?;
-    }
+    link_session_dir(&chats::Owner::Daemon.dir(), previous, project, id, registry)?;
     if moving {
         chat_ids::relocate(previous, project)?;
     }
@@ -2538,7 +2141,7 @@ fn link_session_dir(
 }
 
 fn sessions_dir() -> Result<PathBuf, String> {
-    Ok(acpx_home()?.join(".acpx").join("sessions"))
+    Ok(home_dir()?.join(".acpx").join("sessions"))
 }
 
 fn valid_record_id(value: &str) -> bool {
@@ -2593,12 +2196,12 @@ fn record_matches(value: &Value, project: &str, name: &str) -> bool {
     record_name(value) == name && crate::project_identity::session_owner(&find_record_id(value).unwrap_or_default(), &cwd, project)
 }
 
-// acpx can replace its record during a turn. Read the user's override outside the
+// A leftover record can be replaced during a turn. Read the user's override outside the
 // header cache. An empty override clears even a legacy title stored in the record.
 fn session_title(path: &Path, fallback: Option<String>, has_summary: bool) -> Option<String> {
     match std::fs::read_to_string(path.with_extension("ce-ade-title")) {
         Ok(title) => (!title.is_empty()).then_some(title),
-        // acpx often copies the start of the wrapped prompt into its title.
+        // Older leftover records often copy the start of the wrapped prompt into the title.
         Err(_) => fallback.filter(|text| !has_summary && !text.trim_start().starts_with("<!-- ce-ade-")),
     }
 }
@@ -2615,9 +2218,9 @@ fn completed((attempt, reply): (Attempt, String)) -> Result<String, String> {
     let status = status_for(attempt.code, attempt.cancelled);
     if status != TurnStatus::Done {
         return Err(match status {
-            TurnStatus::Usage => "acpx rejected the command line. This is a ce-ade bug.".into(),
+            TurnStatus::Usage => "The agent rejected the command line. This is a ce-ade bug.".into(),
             TurnStatus::Timeout => "The agent did not finish before the timeout.".into(),
-            TurnStatus::NoSession => "acpx could not find or create the session.".into(),
+            TurnStatus::NoSession => "The agent could not find or create the session.".into(),
             TurnStatus::PermissionDenied => "The agent was not allowed to continue.".into(),
             TurnStatus::Cancelled => "The agent was stopped.".into(),
             _ => attempt.error.or_else(|| last_error_line(&attempt.stderr)).unwrap_or_else(|| "The agent stopped with an error.".into()),
@@ -2644,17 +2247,8 @@ pub(crate) fn restricted_completion(
         };
         return completed(remote::complete(None, &request, "none")?);
     }
-    let mut args = base_args(project, false);
-    args.extend(["--format", "quiet", "--deny-all", "--timeout", timeout].map(String::from));
-    if let Some(model) = model.filter(|value| !value.trim().is_empty()) {
-        args.extend(["--model".into(), model]);
-    }
-    args.extend([agent, "exec", "--file", "-"].map(String::from));
-    let output = invoke_acpx(project, agent, &args, false, Some(prompt))?;
-    if output.code != Some(0) {
-        return Err(failure(&output));
-    }
-    Ok(output.stdout)
+    let _ = (project, model, prompt, timeout);
+    Err(format!("{agent} is not a configured agent."))
 }
 
 pub fn generate_chat_title(
@@ -2696,7 +2290,7 @@ fn clip_summary(text: &str) -> Option<String> {
     Some(format!("{}…", clipped.trim_end()))
 }
 
-/// acpx rewrites its record from memory while a turn runs, which drops keys it does not know.
+/// A leftover record can be rewritten while a turn runs, which drops keys the writer does not know.
 /// The summary lives in a file ce-ade owns next to the record instead. Not `.json`, so chat scans skip it.
 fn summary_file(dir: &Path, record_id: &str) -> PathBuf {
     dir.join(format!("{record_id}.ce-ade-summary"))
@@ -2951,21 +2545,7 @@ pub fn session_history(
     if let Some(shown) = shown {
         return Ok(shown);
     }
-    let mut args = base_args(project, true);
-    args.extend([
-        agent.to_string(),
-        "sessions".into(),
-        "history".into(),
-        name.to_string(),
-        "--limit".into(),
-        limit.clamp(1, 500).to_string(),
-    ]);
-    let output = run(project, agent, &args)?;
-    if output.code != Some(0) {
-        return Err(failure(&output));
-    }
-    let value = parse_json_document(&output.stdout).unwrap_or(Value::Null);
-    Ok(normalize_cli_history(value, project))
+    Ok(json!({ "entries": [] }))
 }
 
 /// Length and time of a record and of its restored requests.
@@ -3128,7 +2708,7 @@ fn remember_clipped_request(path: &Path, sent: &str) -> Result<(), String> {
     crate::fs_edit::atomic_write(&path.with_extension("ce-ade-requests"), &bytes)
 }
 
-/// Turns a saved acpx record into the same parts a live transcript shows.
+/// Turns a saved leftover record into the same parts a live transcript shows.
 /// Read all visible messages from a verified local record without starting a provider.
 pub(crate) fn portable_record(project:&str,agent:&str,name:&str,id:&str)->Result<Value,String>{
     let record=read_display_record(&selected_record_path(project,agent,name,id)?)?;
@@ -3432,10 +3012,10 @@ fn unwrap_security_scope(text: &str) -> &str {
 }
 
 fn wrap_security_scope(mode: &str, project: &str, prompt: &str) -> String {
-    wrap_project_policy(mode, project, prompt, &[])
+    wrap_project_policy(mode, project, prompt, &[], &[])
 }
 
-fn wrap_project_policy(mode: &str, project: &str, prompt: &str, extra: &[chat_projects::ChatProject]) -> String {
+fn wrap_project_policy(mode: &str, project: &str, prompt: &str, extra: &[chat_projects::ChatProject], skills: &[String]) -> String {
     let mut roots = crate::all_projects::workspace_roots(project);
     if !extra.is_empty() {
         roots.push(PathBuf::from(project));
@@ -3443,6 +3023,13 @@ fn wrap_project_policy(mode: &str, project: &str, prompt: &str, extra: &[chat_pr
     }
     if mode == "full-access" { return prompt.to_owned(); }
     if roots.is_empty() { roots.push(project.into()); }
+    // Plan and Ask tell the agent to read advertised SKILL.md files. Library skills sit outside the project.
+    for skill in skills {
+        let path = PathBuf::from(skill);
+        if !roots.iter().any(|root| root == &path) {
+            roots.push(path);
+        }
+    }
     let scope = roots.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ");
     let instruction = match mode {
         "edit-project-ask" => format!("Security mode: Read and Edit. Read only within {scope}. Edit only the primary project {project} and included projects explicitly marked Edit."),
@@ -3659,49 +3246,6 @@ fn normalize_cli_history(value: Value, _project: &str) -> Value {
     json!({ "entries": mapped })
 }
 
-fn control(
-    app: &AppHandle,
-    project: &str,
-    agent: &str,
-    session: &str,
-    tail: &[&str],
-) -> Result<Value, String> {
-    control_with_mcp(project, agent, session, tail, || mcp_args(app, project, agent, session))
-}
-
-fn control_with_mcp(
-    project: &str,
-    agent: &str,
-    session: &str,
-    tail: &[&str],
-    mcp: impl FnOnce() -> Result<Vec<String>, String>,
-) -> Result<Value, String> {
-    validate_token(agent, "agent")?;
-    validate_token(session, "session name")?;
-    let mut args = session_args(&session_directory(project, agent, session)?, agent);
-    args.extend(mcp()?);
-    args.push(agent.to_string());
-    args.extend(tail.iter().map(|part| part.to_string()));
-    args.push("-s".into());
-    args.push(session.to_string());
-    let output = run(project, agent, &args)?;
-    if output.code != Some(0) {
-        return Err(failure(&output));
-    }
-    Ok(parse_json_document(&output.stdout)
-        .unwrap_or_else(|| Value::String(output.stdout.trim().to_string())))
-}
-
-pub fn set_model(
-    app: &AppHandle,
-    project: &str,
-    agent: &str,
-    session: &str,
-    model: &str,
-) -> Result<Value, String> {
-    validate_token(model, "model")?;
-    control(app, project, agent, session, &["set", "model", model])
-}
 
 pub fn set_mode(
     app: &AppHandle,
@@ -3712,17 +3256,12 @@ pub fn set_mode(
     simple: bool,
 ) -> Result<Value, String> {
     validate_token(mode, "mode")?;
-    if remote::open_chat(project, agent, session).or_else(|| paseo::open_chat(project, agent, session)).is_some() {
-        // ce-ade's access mode decides, and every prompt carries it.
-        return Ok(Value::Null);
-    }
-    if simple {
-        return control_with_mcp(project, agent, session, &["set-mode", mode], || Ok(Vec::new()));
-    }
-    control(app, project, agent, session, &["set-mode", mode])
+    let _ = (app, project, agent, session, simple);
+    // ce-ade's access mode decides, and every prompt carries it.
+    Ok(Value::Null)
 }
 
-fn paseo_status(busy: bool) -> AgentProcessStatus {
+fn daemon_status(busy: bool) -> AgentProcessStatus {
     AgentProcessStatus {
         state: if busy { AgentProcessState::Running } else { AgentProcessState::Idle },
         summary: None, exit_code: None, signal: None, uptime: None,
@@ -3738,109 +3277,8 @@ pub fn status(
 ) -> Result<AgentProcessStatus, String> {
     validate_token(agent, "agent")?;
     validate_token(session, "session name")?;
-    if remote::open_chat(project, agent, session).or_else(|| paseo::open_chat(project, agent, session)).is_some() {
-        let busy = running_lock().values().any(|run| run.project == project && run.agent == agent && run.session == session);
-        return Ok(paseo_status(busy));
-    }
-    let mut args = base_args(project, true);
-    args.push(agent.to_string());
-    args.push("status".into());
-    args.push("-s".into());
-    args.push(session.to_string());
-    let output = run_quiet(project, agent, &args)?;
-    let value =
-        parse_json_document(&output.stdout).unwrap_or_else(|| Value::String(output.stdout.clone()));
-    if let Some(status) = process_status_from(&value) {
-        return Ok(status);
-    }
-    if output.code != Some(0) {
-        return Err(failure(&output));
-    }
-    Err("acpx did not report a session status.".into())
-}
-
-pub(crate) fn process_status_from(value: &Value) -> Option<AgentProcessStatus> {
-    match value {
-        Value::Object(_) => status_from_object(value),
-        Value::String(text) => {
-            let trimmed = text.trim();
-            if let Some(parsed) = parse_json_document(trimmed) {
-                if !parsed.is_string() {
-                    return process_status_from(&parsed);
-                }
-            }
-            status_from_text(trimmed)
-        }
-        _ => None,
-    }
-}
-
-fn status_from_object(value: &Value) -> Option<AgentProcessStatus> {
-    let state = normalize_state(&string_field(value, &["status", "state"])?)?;
-    Some(AgentProcessStatus {
-        state,
-        summary: string_field(value, &["summary"]),
-        exit_code: int_field(value, &["exitCode", "exit_code"]),
-        signal: string_field(value, &["signal"]),
-        uptime: string_field(value, &["uptime"]),
-    })
-}
-
-fn status_from_text(text: &str) -> Option<AgentProcessStatus> {
-    let mut state = None;
-    let mut summary = None;
-    let mut exit_code = None;
-    let mut signal = None;
-    let mut uptime = None;
-    let mut saw_field = false;
-    for line in text.lines() {
-        let Some((key, raw)) = line.split_once(':') else {
-            continue;
-        };
-        let value = raw.trim();
-        if value.is_empty() {
-            continue;
-        }
-        saw_field = true;
-        match key.trim().to_ascii_lowercase().as_str() {
-            "status" | "state" => state = normalize_state(value),
-            "summary" => summary = Some(value.to_string()),
-            "exit" | "exitcode" | "exit_code" => exit_code = value.parse().ok(),
-            "signal" => signal = Some(value.to_string()),
-            "uptime" => uptime = Some(value.to_string()),
-            _ => {}
-        }
-    }
-    if !saw_field {
-        state = normalize_state(text.trim());
-    }
-    state.map(|state| AgentProcessStatus {
-        state,
-        summary,
-        exit_code,
-        signal,
-        uptime,
-    })
-}
-
-fn normalize_state(raw: &str) -> Option<AgentProcessState> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "alive" | "running" => Some(AgentProcessState::Running),
-        "idle" => Some(AgentProcessState::Idle),
-        "dead" => Some(AgentProcessState::Dead),
-        "no-session" | "no_session" | "nosession" => Some(AgentProcessState::NoSession),
-        _ => None,
-    }
-}
-
-fn int_field(value: &Value, keys: &[&str]) -> Option<i32> {
-    keys.iter().find_map(|key| {
-        value.get(*key).and_then(|field| match field {
-            Value::Number(number) => number.as_i64().and_then(|item| i32::try_from(item).ok()),
-            Value::String(text) => text.trim().parse().ok(),
-            _ => None,
-        })
-    })
+    let busy = running_lock().values().any(|run| run.project == project && run.agent == agent && run.session == session);
+    Ok(daemon_status(busy || remote::open_chat(project, agent, session).is_some()))
 }
 
 /// Sends a cooperative cancel and optionally force-stops a stalled local process.
@@ -3884,14 +3322,14 @@ pub fn cancel(
                         RunningChild::Terminal(child) => {
                             stop_interactive(child.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut());
                         }
-                        RunningChild::Paseo => {}
+                        RunningChild::Daemon => {}
                     }
                 }
             });
         }
     }
-    // Cancellation only addresses the existing owner. Never provision servers to stop it.
-    control_with_mcp(project, agent, session, &["cancel"], || Ok(Vec::new())).map(|_| ())
+    let _ = (project, agent, session, cooperative_only);
+    Ok(())
 }
 
 pub fn status_for(code: Option<i32>, cancelled: bool) -> TurnStatus {
@@ -3948,156 +3386,6 @@ fn merge_always_ask(base: Option<&str>, patterns: &[String], action: &str) -> Re
         .map_err(|error| format!("Could not write the permission policy: {error}"))
 }
 
-fn mode_base_policy(mode: &str) -> Option<&'static str> {
-    match mode {
-        "read-project-strict" | "deny-all" => Some(
-            r#"{"autoApprove":["ask_question","ce-ade-questions"],"escalate":["read","search","execute","bash","shell"],"autoDeny":["ce-ade-computer","launch_program","mouse_click","mouse_drag","mouse_move","mouse_scroll","keyboard_type","keyboard_press","focus_window"],"defaultAction":"deny"}"#,
-        ),
-        "edit-project-ask" | "read-project-ask" | "approve-reads" => Some(r#"{"defaultAction":"escalate"}"#),
-        "read-anywhere-edit-project" => {
-            Some(r#"{"autoApprove":["read","search","edit","write","ask_question","ce-ade-questions"],"defaultAction":"escalate"}"#)
-        }
-        _ => None,
-    }
-}
-
-fn permission_args(request: &PromptRequest) -> Result<(Vec<String>, Option<PathBuf>), String> {
-    let overridden = request
-        .policy_override
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-    let base = if overridden.is_some() {
-        overridden.clone()
-    } else if request.permission_mode == "policy" {
-        let trimmed = request.policy_json.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_string())
-    } else {
-        mode_base_policy(&request.permission_mode).map(str::to_string)
-    };
-    let base = if request.permission_mode == "read-anywhere-edit-project" && !request.additional_projects.is_empty() {
-        Some(r#"{"autoApprove":["read","search","ask_question","ce-ade-questions"],"defaultAction":"escalate"}"#.to_string())
-    } else {
-        base
-    };
-    let patterns = if overridden.is_some() {
-        Vec::new()
-    } else {
-        normalize_always_ask(request.always_ask.clone())
-    };
-    let policy = if patterns.is_empty() {
-        base
-    } else {
-        let action = if matches!(request.permission_mode.as_str(), "read-project-strict" | "deny-all") { "autoDeny" } else { "escalate" };
-        Some(merge_always_ask(base.as_deref(), &patterns, action)?)
-    };
-    let policy = match policy {
-        Some(policy) if overridden.is_none() => Some(inspect_strict_commands(&request.permission_mode, policy)?),
-        other => other,
-    };
-    if let Some(policy) = policy {
-        serde_json::from_str::<Map<String, Value>>(&policy)
-            .map_err(|error| format!("The permission policy is not a JSON object: {error}"))?;
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        let path =
-            std::env::temp_dir().join(format!("ce-ade-policy-{}-{nanos}.json", std::process::id()));
-        std::fs::write(&path, &policy)
-            .map_err(|error| format!("Could not write the permission policy: {error}"))?;
-        let mut args = vec![
-            "--permission-policy".to_string(),
-            path.display().to_string(),
-        ];
-        let needs_flag = !matches!(
-            request.permission_mode.as_str(),
-            "policy" | "edit-project-ask" | "read-project-ask" | "approve-reads" | "read-anywhere-edit-project"
-        );
-        if needs_flag && (overridden.is_some() || !patterns.is_empty() || mode_base_policy(&request.permission_mode).is_some()) {
-            args.push(mode_flag(&request.permission_mode).to_string());
-        }
-        return Ok((args, Some(path)));
-    }
-    Ok((vec![mode_flag(&request.permission_mode).to_string()], None))
-}
-
-/// Lets strict mode inspect shell commands so read-only git can be approved without asking.
-fn inspect_strict_commands(mode: &str, policy: String) -> Result<String, String> {
-    if !matches!(mode, "read-project-strict" | "deny-all") {
-        return Ok(policy);
-    }
-    let mut value: Map<String, Value> = serde_json::from_str(&policy)
-        .map_err(|error| format!("The permission policy is not a JSON object: {error}"))?;
-    let mut escalate = match value.remove("escalate") {
-        Some(Value::Array(items)) => items,
-        Some(other) => {
-            value.insert("escalate".into(), other);
-            return Err("The permission policy escalate list is not an array.".into());
-        }
-        None => Vec::new(),
-    };
-    let mut seen: HashSet<String> = escalate
-        .iter()
-        .filter_map(|item| item.as_str().map(|text| text.trim().to_ascii_lowercase()))
-        .collect();
-    for token in ["execute", "bash", "shell"] {
-        if seen.insert(token.to_string()) {
-            escalate.push(Value::String(token.to_string()));
-        }
-    }
-    if let Some(Value::Array(items)) = value.get_mut("autoDeny") {
-        items.retain(|item| match item.as_str() {
-            Some(text) => !matches!(text.trim().to_ascii_lowercase().as_str(), "execute" | "bash" | "shell"),
-            None => true,
-        });
-    }
-    value.insert("escalate".into(), Value::Array(escalate));
-    serde_json::to_string(&value).map_err(|error| format!("Could not write the permission policy: {error}"))
-}
-
-fn mode_flag(mode: &str) -> &'static str {
-    match mode {
-        "full-access" | "approve-all" => "--approve-all",
-        "deny-all" => "--deny-all",
-        _ => "--approve-reads",
-    }
-}
-
-pub(crate) fn prompt_args(
-    request: &PromptRequest,
-    record_id: Option<&str>,
-    permission: &[String],
-    mcp: &[String],
-) -> Vec<String> {
-    let mut args = session_args(request.cwd(), &request.agent);
-    args.extend(mcp.iter().cloned());
-    args.extend(permission.iter().cloned());
-    if let Some(model) = request
-        .model
-        .as_deref()
-        .filter(|model| !model.trim().is_empty())
-    {
-        args.push("--model".into());
-        args.push(model.trim().to_string());
-    }
-    if request.timeout_secs > 0 {
-        args.push("--timeout".into());
-        args.push(request.timeout_secs.to_string());
-    }
-    args.push(request.agent.clone());
-    args.push("prompt".into());
-    args.push("-s".into());
-    args.push(request.session.clone());
-    if let Some(record_id) = record_id.filter(|id| !id.is_empty()) {
-        args.push("--expect-record".into());
-        args.push(record_id.to_string());
-    }
-    args.push("--file".into());
-    args.push("-".into());
-    args
-}
 
 struct Attempt {
     code: Option<i32>,
@@ -4336,244 +3624,9 @@ struct AdvertisedConfig {
     values: Vec<String>,
 }
 
-enum ObjectStep {
-    End,
-    Key(String),
-}
-
-/// Saved `acpx.config_options` for this chat, when the record publishes a catalog.
-/// `None` means there is no matching record yet, or the catalog has not been written.
-fn advertised_config(request: &PromptRequest, record_id: Option<&str>) -> Option<Vec<AdvertisedConfig>> {
-    let (project,agent,name) = (request.project.as_str(),request.agent.as_str(),request.session.as_str());
-    // The selected record is normally known. Avoid scanning every provider's
-    // directory for each speed/effort check, and never take a sibling's settings.
-    if let Some(id) = record_id {
-        let path = selected_record_path(project,agent,name,id).ok()?;
-        return config_options_from_record(&fs::read_to_string(path).ok()?);
-    }
-    find_session_config(project,agent,name)
-}
-
-fn find_session_config(project: &str, agent: &str, name: &str) -> Option<Vec<AdvertisedConfig>> {
-    let dir = sessions_dir().ok()?;
-    if !dir.is_dir() {
-        return None;
-    }
-    let configured = configured_agent_command(agent);
-    let entries = std::fs::read_dir(dir).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-            continue;
-        };
-        if !valid_record_id(stem) {
-            continue;
-        }
-        let Some(header) = listed_session_header(&entry, &path) else {
-            continue;
-        };
-        if header.record_id != stem || header.closed || header.name != name {
-            continue;
-        }
-        if !crate::project_identity::session_owner(&header.record_id, &header.cwd, project) {
-            continue;
-        }
-        if !owns_session(agent, &header.agent_command, configured.as_deref()) {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        return config_options_from_record(&text);
-    }
-    None
-}
-
-fn config_options_from_record(text: &str) -> Option<Vec<AdvertisedConfig>> {
-    let mut cursor = JsonCursor { text, index: 0 };
-    cursor.skip_ws();
-    if cursor.bump() != Some('{') {
-        return None;
-    }
-    loop {
-        match next_object_key(&mut cursor)? {
-            ObjectStep::End => return None,
-            ObjectStep::Key(key) => {
-                if !cursor.consume_colon() {
-                    return None;
-                }
-                if key == "acpx" {
-                    return config_options_in_acpx(&mut cursor);
-                }
-                if !cursor.skip_value() {
-                    return None;
-                }
-            }
-        }
-    }
-}
-
-fn config_options_in_acpx(cursor: &mut JsonCursor<'_>) -> Option<Vec<AdvertisedConfig>> {
-    cursor.skip_ws();
-    if cursor.bump() != Some('{') {
-        return None;
-    }
-    loop {
-        match next_object_key(cursor)? {
-            ObjectStep::End => return None,
-            ObjectStep::Key(key) => {
-                if !cursor.consume_colon() {
-                    return None;
-                }
-                if key == "config_options" || key == "configOptions" {
-                    return parse_config_options(cursor);
-                }
-                if !cursor.skip_value() {
-                    return None;
-                }
-            }
-        }
-    }
-}
-
-fn parse_config_options(cursor: &mut JsonCursor<'_>) -> Option<Vec<AdvertisedConfig>> {
-    cursor.skip_ws();
-    if cursor.bump() != Some('[') {
-        return None;
-    }
-    let mut options = Vec::new();
-    loop {
-        cursor.skip_ws();
-        match cursor.peek() {
-            Some(']') => {
-                cursor.bump();
-                return Some(options);
-            }
-            Some(',') => {
-                cursor.bump();
-            }
-            Some('{') => options.push(parse_config_option(cursor)?),
-            _ => return None,
-        }
-    }
-}
-
-fn parse_config_option(cursor: &mut JsonCursor<'_>) -> Option<AdvertisedConfig> {
-    cursor.skip_ws();
-    if cursor.bump() != Some('{') {
-        return None;
-    }
-    let mut option = AdvertisedConfig {
-        id: String::new(),
-        current: None,
-        values: Vec::new(),
-    };
-    loop {
-        match next_object_key(cursor)? {
-            ObjectStep::End => return Some(option),
-            ObjectStep::Key(key) => {
-                if !cursor.consume_colon() {
-                    return None;
-                }
-                match key.as_str() {
-                    "id" => option.id = cursor.parse_text()?,
-                    "currentValue" | "current_value" => {
-                        option.current = cursor.parse_text();
-                    }
-                    "options" => option.values = parse_choice_values(cursor)?,
-                    _ => {
-                        if !cursor.skip_value() {
-                            return None;
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn parse_choice_values(cursor: &mut JsonCursor<'_>) -> Option<Vec<String>> {
-    cursor.skip_ws();
-    if cursor.bump() != Some('[') {
-        return None;
-    }
-    let mut values = Vec::new();
-    loop {
-        cursor.skip_ws();
-        match cursor.peek() {
-            Some(']') => {
-                cursor.bump();
-                return Some(values);
-            }
-            Some(',') => {
-                cursor.bump();
-            }
-            Some('{') => {
-                if let Some(value) = parse_choice_value(cursor)? {
-                    values.push(value);
-                }
-            }
-            _ => return None,
-        }
-    }
-}
-
-fn parse_choice_value(cursor: &mut JsonCursor<'_>) -> Option<Option<String>> {
-    cursor.skip_ws();
-    if cursor.bump() != Some('{') {
-        return None;
-    }
-    let mut value = None;
-    loop {
-        match next_object_key(cursor)? {
-            ObjectStep::End => return Some(value),
-            ObjectStep::Key(key) => {
-                if !cursor.consume_colon() {
-                    return None;
-                }
-                if key == "value" {
-                    value = cursor.parse_text();
-                } else if !cursor.skip_value() {
-                    return None;
-                }
-            }
-        }
-    }
-}
-
-fn next_object_key(cursor: &mut JsonCursor<'_>) -> Option<ObjectStep> {
-    loop {
-        cursor.skip_ws();
-        match cursor.peek() {
-            Some('}') => {
-                cursor.bump();
-                return Some(ObjectStep::End);
-            }
-            None => return None,
-            Some(',') => {
-                cursor.bump();
-            }
-            Some('"') => return Some(ObjectStep::Key(cursor.parse_string()?)),
-            _ => return None,
-        }
-    }
-}
-
 /// Codex only accepts `session/set_config_option` for ids it advertised. gpt-6.1-terra
 /// publishes mode, collaboration mode, and model, and rejects `reasoning_effort` with
 /// JSON-RPC -32602. Sending that call fails the turn before the prompt.
-fn reasoning_change_needed(level: &str, options: &[AdvertisedConfig]) -> bool {
-    let Some(option) = reasoning_option(options) else {
-        return false;
-    };
-    if option.current.as_deref() == Some(level) {
-        return false;
-    }
-    option.values.is_empty() || option.values.iter().any(|value| value == level)
-}
 
 /// Codex and Claude advertise `reasoning_effort`. The Antigravity CLI advertises `thought_level`.
 fn reasoning_option(options: &[AdvertisedConfig]) -> Option<&AdvertisedConfig> {
@@ -4589,6 +3642,40 @@ pub struct AdvertisedModel {
     pub fast: bool,
     pub id: String,
     pub name: String,
+    /// Thinking levels this model offers. Missing means the provider has not said.
+    /// An empty list means the model has no thinking control.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efforts: Option<Vec<String>>,
+}
+
+/// Map a provider effort name onto ce-ade's thinking ids.
+pub(super) fn normalize_effort(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().replace(['_', ' '], "-").as_str() {
+        "off" | "none" => Some("none"),
+        "minimal" => Some("minimal"),
+        "low" => Some("low"),
+        "medium" => Some("medium"),
+        "high" => Some("high"),
+        "xhigh" | "x-high" | "extra-high" => Some("xhigh"),
+        "max" => Some("max"),
+        _ => None,
+    }
+}
+
+/// Keep known thinking ids. Unknown names are dropped. An empty input stays empty.
+pub(super) fn advertised_efforts(values: &[String]) -> Option<Vec<String>> {
+    if values.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut next = Vec::new();
+    for value in values {
+        if let Some(level) = normalize_effort(value) {
+            if !next.iter().any(|item| item == level) {
+                next.push(level.to_string());
+            }
+        }
+    }
+    (!next.is_empty()).then_some(next)
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -4625,6 +3712,7 @@ fn read_cli_models_cache(path: &Path) -> Option<Vec<AdvertisedModel>> {
                 } else {
                     name.to_string()
                 },
+                efforts: model.efforts.as_ref().and_then(|values| advertised_efforts(values)),
                 id,
             })
         })
@@ -4641,158 +3729,34 @@ fn write_cli_models_cache(path: &Path, models: &[AdvertisedModel]) {
     }
 }
 
-// Validate the entire suffix so a nested "acpx" in a tool result cannot
-// masquerade as a top-level catalog. A missing catalog is cacheable too.
-fn catalog_from_tail(bytes: &[u8]) -> Option<Option<Vec<AdvertisedModel>>> {
-    let key = br#""acpx""#;
-    let start = bytes.windows(key.len()).rposition(|part| part == key.as_slice())?;
-    let suffix = format!("{{{}", std::str::from_utf8(&bytes[start..]).ok()?);
-    serde_json::from_str::<serde::de::IgnoredAny>(&suffix).ok()?;
-    Some(advertised_models_from_record(&suffix))
-}
-
-fn listed_models(entry: &fs::DirEntry, path: &Path) -> Option<Vec<AdvertisedModel>> {
-    type Cache = HashMap<PathBuf, (SystemTime, u64, Option<Vec<AdvertisedModel>>)>;
-    static MODELS: OnceLock<Mutex<Cache>> = OnceLock::new();
-    let cache = MODELS.get_or_init(Default::default);
-    let stamp = entry.metadata().ok().and_then(|m| Some((m.modified().ok()?, m.len())));
-    if let (Some(stamp), Ok(records)) = (stamp, cache.lock()) {
-        if let Some((time, size, models)) = records.get(path) {
-            if (*time, *size) == stamp {
-                return models.clone();
-            }
-        }
-    }
-
-    const TAIL: u64 = 64 * 1024;
-    let mut file = fs::File::open(path).ok()?;
-    let mut parsed = None;
-    if stamp.is_some_and(|(_, size)| size > TAIL) {
-        file.seek(SeekFrom::End(-(TAIL as i64))).ok()?;
-        let mut tail = Vec::with_capacity(TAIL as usize);
-        file.read_to_end(&mut tail).ok()?;
-        parsed = catalog_from_tail(&tail);
-        if parsed.is_none() {
-            file.rewind().ok()?;
-        }
-    }
-    let models = match parsed {
-        Some(models) => models,
-        None => {
-            let mut text = String::new();
-            file.read_to_string(&mut text).ok()?;
-            advertised_models_from_record(&text)
-        }
-    };
-    if let (Some((time, size)), Ok(mut records)) = (stamp, cache.lock()) {
-        if records.len() < 8192 || records.contains_key(path) {
-            records.insert(path.to_owned(), (time, size, models.clone()));
-        }
-    }
-    models
-}
-
-/// Models each saved chat's agent advertised. Newest sessions come first.
-/// A chat whose record has no `available_models` is omitted.
-pub fn advertised_session_models(agents: &[String]) -> Vec<SessionModelCatalog> {
-    let cached: Vec<(&str, Vec<AdvertisedModel>)> = CLI_MODEL_AGENTS.iter().chain(host::AGENTS.iter().filter(|name| !CLI_MODEL_AGENTS.contains(name))).copied()
-        .filter(|name| agents.iter().any(|agent| agent.eq_ignore_ascii_case(name)))
-        .filter_map(|name| Some((name, read_cli_models_cache(&cli_models_cache_path(name))?)))
-        .collect();
-    let mut found = Vec::new();
-    if let Ok(dir) = sessions_dir() {
-        if dir.is_dir() {
-            let configured: Vec<Option<String>> = agents
-                .iter()
-                .map(|agent| configured_agent_command(agent))
-                .collect();
-            if let Ok(entries) = std::fs::read_dir(dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-                        continue;
-                    }
-                    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-                        continue;
-                    };
-                    if !valid_record_id(stem) {
-                        continue;
-                    }
-                    let Some(header) = listed_session_header(&entry, &path) else {
-                        continue;
-                    };
-                    let probe = header.name == MODEL_PROBE_SESSION;
-                    if header.record_id != stem
-                        || (header.closed && !probe)
-                        || header.name.is_empty()
-                    {
-                        continue;
-                    }
-                    let Some(index) = matching_agent(&header.agent_command, agents, &configured)
-                    else {
-                        continue;
-                    };
-                    if cached.iter().any(|(name, _)| agents[index].eq_ignore_ascii_case(name)) {
-                        continue;
-                    }
-                    let launcher = configured.get(index).and_then(|item| item.as_deref());
-                    if !started_by_launcher(&header.agent_command, launcher) {
-                        continue;
-                    }
-                    let Some(models) = listed_models(&entry, &path) else {
-                        continue;
-                    };
-                    let stamp = header
-                        .last_used_at
-                        .or(header.updated_at)
-                        .or(header.created_at)
-                        .unwrap_or_default();
-                    found.push((
-                        stamp,
-                        SessionModelCatalog {
-                            agent: agents[index].clone(),
-                            session: header.name,
-                            cwd: header.cwd,
-                            models,
-                        },
-                    ));
-                }
-            }
-        }
-    }
-    found.sort_by(|left, right| {
-        right
-            .0
-            .cmp(&left.0)
-            .then_with(|| left.1.session.cmp(&right.1.session))
-    });
-    let mut catalogs: Vec<SessionModelCatalog> =
-        found.into_iter().map(|(_, catalog)| catalog).collect();
-    for (agent, models) in cached {
-        catalogs.insert(
-            0,
-            SessionModelCatalog {
-                agent: agent.into(),
-                session: MODEL_PROBE_SESSION.into(),
-                cwd: String::new(),
-                models,
-            },
-        );
-    }
-    catalogs
-}
-
-/// Name of the closed session ce-ade opens in a temp folder to read an agent's model list.
+/// Name of the catalog row that holds an agent's probed model list.
 const MODEL_PROBE_SESSION: &str = "ce-ade-models";
 
-/// Starts `agent` in an empty temp folder, reads the models it advertises, and closes the session.
-/// The closed record stays so later loads reuse the list. Older probe records for the agent are removed.
+/// Models each agent advertised from the daemon CLI cache.
+pub fn advertised_session_models(agents: &[String]) -> Vec<SessionModelCatalog> {
+    CLI_MODEL_AGENTS.iter().chain(host::AGENTS.iter().filter(|name| !CLI_MODEL_AGENTS.contains(name))).copied()
+        .filter(|name| agents.iter().any(|agent| agent.eq_ignore_ascii_case(name)))
+        .filter_map(|name| Some(SessionModelCatalog {
+            agent: name.into(),
+            session: MODEL_PROBE_SESSION.into(),
+            cwd: String::new(),
+            models: read_cli_models_cache(&cli_models_cache_path(name))?,
+        }))
+        .collect()
+}
+
+/// Asks the provider which models the account can use.
 pub fn probe_agent_models(agent: &str) -> Result<SessionModelCatalog, String> {
     validate_token(agent, "agent")?;
     if agent == "codex" {
         let models = crate::agent_cli::codex_models()?
             .into_iter()
-            .map(|(id, name, fast)| AdvertisedModel { id, name, fast })
+            .map(|(id, name, fast, efforts)| AdvertisedModel {
+                id,
+                name,
+                fast,
+                efforts: efforts.and_then(|values| advertised_efforts(&values)),
+            })
             .collect();
         return Ok(SessionModelCatalog {
             agent: "codex".into(),
@@ -4802,22 +3766,26 @@ pub fn probe_agent_models(agent: &str) -> Result<SessionModelCatalog, String> {
         });
     }
     if CLI_MODEL_AGENTS.contains(&agent) {
-        let models = crate::agent_cli::pi_models()?
-            .into_iter()
-            .map(|(id, name)| AdvertisedModel { id, name, fast: false })
-            .collect::<Vec<_>>();
+        // The daemon list includes each model's thinking levels. The CLI table only says yes or no.
+        let models = remote::models(agent).ok().filter(|rows| !rows.is_empty()).map(|rows| {
+            rows.into_iter().map(|model| AdvertisedModel {
+                id: model.id,
+                name: model.name,
+                fast: model.fast,
+                efforts: advertised_efforts(&model.efforts),
+            }).collect::<Vec<_>>()
+        }).or_else(|| crate::agent_cli::pi_models().ok().map(|rows| {
+            rows.into_iter().map(|(id, name, thinking)| AdvertisedModel {
+                id,
+                name,
+                fast: false,
+                efforts: if thinking { None } else { Some(Vec::new()) },
+            }).collect()
+        })).ok_or_else(|| format!("{agent} did not report a model list."))?;
         if models.is_empty() {
             return Err(format!("{agent} did not report a model list."));
         }
         write_cli_models_cache(&cli_models_cache_path(agent), &models);
-        if let Ok(dir) = sessions_dir() {
-            let project = std::env::temp_dir()
-                .join("ce-ade-models")
-                .join(agent)
-                .display()
-                .to_string();
-            remove_probe_records(&dir, &project, "");
-        }
         return Ok(SessionModelCatalog {
             agent: agent.into(),
             session: MODEL_PROBE_SESSION.into(),
@@ -4827,804 +3795,15 @@ pub fn probe_agent_models(agent: &str) -> Result<SessionModelCatalog, String> {
     }
     if host::supports(agent) {
         let models = remote::models(agent)?.into_iter()
-            .map(|model| AdvertisedModel { id: model.id, name: model.name, fast: model.fast }).collect();
+            .map(|model| AdvertisedModel {
+                id: model.id,
+                name: model.name,
+                fast: model.fast,
+                efforts: advertised_efforts(&model.efforts),
+            }).collect();
         return Ok(SessionModelCatalog { agent: agent.into(), session: MODEL_PROBE_SESSION.into(), cwd: String::new(), models });
     }
-    let folder = std::env::temp_dir().join("ce-ade-models").join(agent);
-    std::fs::create_dir_all(&folder)
-        .map_err(|error| format!("Could not create {}: {error}", folder.display()))?;
-    let project = folder.display().to_string();
-    let session = session_command(&project, agent, "new", MODEL_PROBE_SESSION, &[])?;
-    let mut close = base_args(&project, true);
-    close.extend([
-        agent.to_string(),
-        "sessions".into(),
-        "close".into(),
-        MODEL_PROBE_SESSION.into(),
-    ]);
-    let _ = run_quiet(&project, agent, &close);
-
-    let dir = record_dir(agent)?;
-    let record = dir.join(format!("{}.json", session.record_id));
-    let models = std::fs::read_to_string(&record)
-        .ok()
-        .and_then(|text| advertised_models_from_record(&text))
-        .unwrap_or_default();
-    remove_probe_records(&dir, &project, &session.record_id);
-    if models.is_empty() {
-        let _ = std::fs::remove_file(&record);
-        return Err(format!("{agent} did not report a model list."));
-    }
-    Ok(SessionModelCatalog {
-        agent: agent.to_string(),
-        session: MODEL_PROBE_SESSION.into(),
-        cwd: project,
-        models,
-    })
-}
-
-fn remove_probe_records(dir: &Path, project: &str, keep: &str) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-            continue;
-        };
-        if stem == keep || !valid_record_id(stem) {
-            continue;
-        }
-        let Some(header) = read_session_header(&path) else {
-            continue;
-        };
-        if header.record_id == stem
-            && header.name == MODEL_PROBE_SESSION
-            && header.closed
-            && same_dir(&header.cwd, project)
-        {
-            let _ = std::fs::remove_file(&path);
-        }
-    }
-}
-
-fn matching_agent(
-    command: &str,
-    agents: &[String],
-    configured: &[Option<String>],
-) -> Option<usize> {
-    let mut best = None;
-    for (index, agent) in agents.iter().enumerate() {
-        let configured = configured.get(index).and_then(|item| item.as_deref());
-        if !owns_session(agent, command, configured) {
-            continue;
-        }
-        let replace = best
-            .map(|current: usize| agent.len() > agents[current].len())
-            .unwrap_or(true);
-        if replace {
-            best = Some(index);
-        }
-    }
-    best
-}
-
-fn advertised_models_from_record(text: &str) -> Option<Vec<AdvertisedModel>> {
-    let mut cursor = JsonCursor { text, index: 0 };
-    cursor.skip_ws();
-    if cursor.bump() != Some('{') {
-        return None;
-    }
-    loop {
-        match next_object_key(&mut cursor)? {
-            ObjectStep::End => return None,
-            ObjectStep::Key(key) => {
-                if !cursor.consume_colon() {
-                    return None;
-                }
-                if key == "acpx" {
-                    return advertised_models_in_acpx(&mut cursor);
-                }
-                if !cursor.skip_value() {
-                    return None;
-                }
-            }
-        }
-    }
-}
-
-fn advertised_models_in_acpx(cursor: &mut JsonCursor<'_>) -> Option<Vec<AdvertisedModel>> {
-    cursor.skip_ws();
-    if cursor.bump() != Some('{') {
-        return None;
-    }
-    let mut ids = None;
-    let mut names = Vec::new();
-    loop {
-        match next_object_key(cursor)? {
-            ObjectStep::End => break,
-            ObjectStep::Key(key) => {
-                if !cursor.consume_colon() {
-                    return None;
-                }
-                match key.as_str() {
-                    "available_models" | "availableModels" => {
-                        ids = Some(parse_string_array(cursor)?)
-                    }
-                    "available_model_names" | "availableModelNames" => {
-                        names = parse_string_map(cursor)?;
-                    }
-                    _ => {
-                        if !cursor.skip_value() {
-                            return None;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let ids = ids?;
-    Some(
-        ids.into_iter()
-            .filter(|id| !id.is_empty())
-            .map(|id| {
-                let name = names
-                    .iter()
-                    .find(|(key, _)| key == &id)
-                    .map(|(_, name)| name.clone())
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or_else(|| id.clone());
-                AdvertisedModel { id, name, fast: false }
-            })
-            .collect(),
-    )
-}
-
-fn parse_string_array(cursor: &mut JsonCursor<'_>) -> Option<Vec<String>> {
-    cursor.skip_ws();
-    if cursor.bump() != Some('[') {
-        return None;
-    }
-    let mut values = Vec::new();
-    loop {
-        cursor.skip_ws();
-        match cursor.peek() {
-            Some(']') => {
-                cursor.bump();
-                return Some(values);
-            }
-            Some(',') => {
-                cursor.bump();
-            }
-            Some('"') => values.push(cursor.parse_string()?),
-            _ => return None,
-        }
-    }
-}
-
-fn parse_string_map(cursor: &mut JsonCursor<'_>) -> Option<Vec<(String, String)>> {
-    cursor.skip_ws();
-    if cursor.bump() != Some('{') {
-        return None;
-    }
-    let mut pairs = Vec::new();
-    loop {
-        match next_object_key(cursor)? {
-            ObjectStep::End => return Some(pairs),
-            ObjectStep::Key(key) => {
-                if !cursor.consume_colon() {
-                    return None;
-                }
-                if let Some(value) = cursor.parse_text() {
-                    pairs.push((key, value));
-                } else if !cursor.skip_value() {
-                    return None;
-                }
-            }
-        }
-    }
-}
-
-fn rejected_config_option(output: &Output) -> bool {
-    let text = format!("{}\n{}", output.stdout, output.stderr);
-    text.contains("Invalid params") || text.contains("-32602")
-}
-
-/// `acpx prompt` rejects `--config-option` (exit 2). Persistent sessions take reasoning
-/// through `set reasoning_effort`. A missing session is exit 4; the prompt reports that
-/// and the caller creates the session before retrying.
-fn thinking_args(request: &PromptRequest, mcp: &[String], option: &str) -> Option<Vec<String>> {
-    let level = request
-        .thinking
-        .as_deref()
-        .map(str::trim)
-        .filter(|level| !level.is_empty())?;
-    let mut args = session_args(request.cwd(), &request.agent);
-    args.extend(mcp.iter().cloned());
-    args.extend([
-        request.agent.clone(),
-        "set".into(),
-        option.to_string(),
-        level.to_string(),
-        "-s".into(),
-        request.session.clone(),
-    ]);
-    Some(args)
-}
-
-fn apply_thinking(request: &PromptRequest, record_id: Option<&str>, snapshot: Option<Vec<AdvertisedConfig>>,
-    mcp: impl FnOnce() -> Result<Vec<String>, String>) -> Result<(), String> {
-    let Some(level) = request
-        .thinking
-        .as_deref()
-        .map(str::trim)
-        .filter(|level| !level.is_empty())
-    else {
-        return Ok(());
-    };
-    validate_token(level, "thinking level")?;
-    let strict = request.work_mode.as_deref() == Some("cheap");
-    let mut option = "reasoning_effort".to_string();
-    if let Some(options) = snapshot.or_else(|| advertised_config(request, record_id)) {
-        if !reasoning_change_needed(level, &options) {
-            if strict && reasoning_option(&options).and_then(|v| v.current.as_deref()) != Some(level) {
-                return Err(format!("The model cannot confirm the selected thinking limit ({level})."));
-            }
-            return Ok(());
-        }
-        if let Some(advertised) = reasoning_option(&options) {
-            option = advertised.id.clone();
-        }
-    }
-    let Some(args) = thinking_args(request, &mcp()?, &option) else {
-        return Ok(());
-    };
-    let output = run(&request.project, &request.agent, &args)?;
-    if strict && (output.code != Some(0) || rejected_config_option(&output)) {
-        return Err(format!("The provider rejected the thinking limit ({level})."));
-    }
-    if strict {
-        let options = advertised_config(request, record_id).unwrap_or_default();
-        if reasoning_option(&options).and_then(|option| option.current.as_deref()) != Some(level) {
-            return Err(format!("The provider did not confirm the thinking limit ({level})."));
-        }
-    }
-    if matches!(output.code, Some(0) | Some(4)) || rejected_config_option(&output) {
-        return Ok(());
-    }
-    Err(failure(&output))
-}
-
-// Codex ACP advertises a select. Older adapters with only a boolean
-// toggle cannot safely use these values.
-fn speed_change(options: &[AdvertisedConfig], fast: bool) -> Result<Option<&'static str>, String> {
-    let speed = options.iter().find(|o| o.id == "fast-mode");
-    let desired = if fast { "fast" } else { "off" };
-    if let Some(option) = speed {
-        if option.current.as_deref() == Some(desired) {
-            return Ok(None);
-        }
-        if option.values.iter().any(|v| v == desired)
-            && option.values.iter().any(|v| v == "off") {
-            return Ok(Some(desired));
-        }
-    }
-    if fast || speed.is_some_and(|o| o.current.as_deref() == Some("fast")) {
-        return Err("Codex ACP does not advertise the requested speed for this model. Check the adapter version and account access.".into());
-    }
-    Ok(None)
-}
-
-fn apply_speed(app: &AppHandle, request: &PromptRequest, record_id: Option<&str>) -> Result<Option<Vec<AdvertisedConfig>>, String> {
-    let Some(fast) = request.fast else { return Ok(None) };
-    if request.agent != "codex" { return Ok(None) }
-    let (project, agent, session) = (&request.project, &request.agent, &request.session);
-    let read = || advertised_config(request, record_id).unwrap_or_default();
-    let mut options = read();
-    if fast {
-        let model = request.model.as_deref().ok_or("Fast requires a selected model.")?;
-        if options.is_empty() {
-            ensure_session(app, project, agent, session)?;
-            options = read();
-        }
-        let active = |opts: &[AdvertisedConfig]| opts.iter().any(|o|
-            o.id == "model" && o.current.as_deref() == Some(model));
-        if !active(&options) {
-            set_model(app, project, agent, session, model)?;
-            options = read();
-            if !active(&options) {
-                return Err("Codex did not confirm the selected model for Fast mode.".into());
-            }
-        }
-    }
-    if let Some(value) = speed_change(&options, fast)? {
-        control(app, project, agent, session, &["set", "fast-mode", value])
-            .map_err(|e| format!("Codex rejected the requested speed ({value}): {e}"))?;
-        options = read();
-        if !options.iter().any(|o| o.id == "fast-mode" && o.current.as_deref() == Some(value)) {
-            return Err(format!("Codex did not confirm the requested speed ({value})."));
-        }
-    }
-    Ok((!options.is_empty()).then_some(options))
-}
-
-/// Only for files created for one invocation. Also cleans up early returns.
-struct TurnFile(PathBuf);
-
-impl Drop for TurnFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
-fn run_turn(
-    app: &AppHandle,
-    request: &PromptRequest,
-    record_id: Option<&str>,
-    quiet: bool,
-) -> Result<(Attempt, String), String> {
-    if request.agent == "codex" {
-        crate::agent_runtime::bindings::check_acpx(
-            &native::binding_path(app)?, record_id, &request.project, &request.session,
-        )?;
-    }
-    if request.work_mode.as_deref() == Some("simple") {
-        return run_turn_with_mcp(app, request, record_id, quiet, || Ok(Vec::new()));
-    }
-    let _scope = crate::codemode::enter(app, request, quiet);
-    run_turn_with_mcp(app, request, record_id, quiet, || {
-        mcp_args(app, &request.project, &request.agent, &request.session)
-    })
-}
-
-fn run_turn_with_mcp(
-    app: &AppHandle,
-    request: &PromptRequest,
-    record_id: Option<&str>,
-    quiet: bool,
-    mcp: impl Fn() -> Result<Vec<String>, String>,
-) -> Result<(Attempt, String), String> {
-    if request.work_mode.as_deref() == Some("cheap") {
-        cheap::check(&request.turn_id)?;
-    }
-    let snapshot = if request.work_mode.as_deref() != Some("simple") {
-        apply_speed(app, request, record_id)?
-    } else { None };
-    apply_thinking(request, record_id, snapshot, &mcp)?;
-    timing_stage("configurationMs");
-    let (permission, policy_file) = if quiet && request.permission_mode == "read-project-ask"
-        && request.policy_override.is_none() && request.always_ask.is_empty()
-    {
-        (vec!["--approve-reads".to_string()], None)
-    } else {
-        permission_args(request)?
-    };
-    let _policy_file = policy_file.map(TurnFile);
-    if !quiet && request.work_mode.as_deref() != Some("simple") {
-        prepare_dev_servers(app, request, AgentRuntime::Acpx)?;
-        prompt_stop::check()?;
-    }
-    let mut args = prompt_args(request, record_id, &permission, &mcp()?);
-    timing_stage("mcpMs");
-    let runner = runner_for(&request.project, &request.agent, &mut args)?;
-    if runner.via_npx && request.permission_mode != "full-access" {
-        return Err("Blocked automatic ACPX installation. Use a locally installed ACPX runtime.".into());
-    }
-    let runner = if request.worktree.is_some() || !quiet && crate::codemode::sessions::direct(
-        &request.project, &task_session(&request.agent, &request.session),
-    ) {
-        direct_session_runner(runner)
-    } else {
-        runner
-    };
-    let mut argv = vec![runner.program.display().to_string()];
-    argv.extend(runner.prefix.iter().cloned());
-    argv.extend(args.iter().cloned());
-    let log_payload = request.permission_mode == "full-access";
-    if log_payload {
-        emit_acpx_log(&request.turn_id, "sent", format_command(&runner.program, &runner.prefix, &args));
-    } else {
-        argv.truncate(1);
-    }
-    if log_payload && !request.prompt.is_empty() {
-        emit_acpx_log(
-            &request.turn_id,
-            "sent",
-            format!("stdin\n{}", clip_payload(&request.prompt)),
-        );
-    }
-
-    if request.work_mode.as_deref() == Some("cheap") { cheap::check(&request.turn_id)?; }
-    prompt_stop::check()?;
-    let interactive = !quiet
-        && (matches!(
-            request.permission_mode.as_str(),
-            "read-project-ask" | "approve-reads" | "edit-project-ask" | "read-anywhere-edit-project" | "policy" | "read-project-strict" | "deny-all"
-        ) || !request.always_ask.is_empty());
-    if interactive {
-        return run_interactive_turn(app, request, runner, args, argv);
-    }
-
-    let mut command = Command::new(&runner.program);
-    command
-        .args(&runner.prefix)
-        .args(&args)
-        .current_dir(request.cwd())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    command.envs(codex_env(&args)?);
-    hide_window(&mut command);
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            let message = format!("Could not run acpx: {error}");
-            emit_acpx_log(&request.turn_id, "ce-ade", message.clone());
-            return Err(message);
-        }
-    };
-    report_launch(app, request);
-    let mut stdin = child.stdin.take();
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let child = Arc::new(Mutex::new(child));
-    running_lock().insert(
-        request.turn_id.clone(),
-        Running {
-            #[cfg(windows)]
-            pid: Some(child.lock().unwrap_or_else(|e| e.into_inner()).id()),
-            child: RunningChild::Process(child.clone()),
-            cancelled: false,
-            project: request.project.clone(),
-            agent: request.agent.clone(),
-            session: request.session.clone(),
-            task_tool_seen_at: None,
-            task_usage: Arc::new(()),
-        },
-    );
-
-    // Stop may have arrived between the last check and registration.
-    if prompt_stop::stopped() {
-        running_lock().remove(&request.turn_id);
-        let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
-        stop_tree(&mut child);
-        let _ = child.wait();
-        return Err("Turn cancelled.".into());
-    }
-    if let Some(mut input) = stdin.take() {
-        let prompt = request.prompt.clone();
-        std::thread::spawn(move || {
-            let _ = input.write_all(prompt.as_bytes());
-            let _ = input.flush();
-        });
-    }
-
-    let err_turn = request.turn_id.clone();
-    let err_thread = std::thread::spawn(move || {
-        let mut collected = String::new();
-        if let Some(stderr) = stderr {
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                if log_payload { emit_acpx_log(&err_turn, "stderr", line.clone()); }
-                if collected.len() < STDERR_LIMIT {
-                    collected.push_str(&line);
-                    collected.push('\n');
-                }
-            }
-        }
-        collected
-    });
-
-    let mut tracker = AttemptTracker::default();
-    if let Some(stdout) = stdout {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            match serde_json::from_str::<Value>(trimmed) {
-                Ok(mut message) => {
-                    tracker.observe(&message);
-                    if !quiet || request.turn_id.starts_with("swarm-") {
-                        note_tool_events(&request.turn_id, &message);
-                        if !cheap::forward(request, &mut message) { continue; }
-                        let _ = crate::windows::emit_turn(&app, &request.turn_id,
-                            "agent-event",
-                            AgentEvent {
-                                turn_id: &request.turn_id,
-                                message,
-                            },
-                        );
-                    }
-                }
-                Err(_) if log_payload => emit_acpx_log(&request.turn_id, "stdout", line.clone()),
-                Err(_) => (),
-            }
-        }
-    }
-
-    // Cancellation must be able to lock the child even after stdout closes.
-    let status = loop {
-        let poll = child.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).try_wait();
-        match poll {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(error) => break Err(error),
-        }
-    };
-    let stderr = err_thread.join().unwrap_or_default();
-    let cancelled = running_lock()
-        .remove(&request.turn_id)
-        .map(|entry| entry.cancelled)
-        .unwrap_or(false);
-    crate::agent_questions::cancel_for_turn(&request.turn_id);
-    crate::tasks::cancel_approvals_for_turn(&request.turn_id);
-    let status = status.map_err(|error| {
-        let message = format!("acpx failed: {error}");
-        emit_acpx_log(&request.turn_id, "ce-ade", message.clone());
-        message
-    })?;
-    if log_payload && quiet {
-        let text = tracker.reply.trim();
-        if !text.is_empty() {
-            emit_acpx_log(
-                &request.turn_id,
-                "ce-ade",
-                format!("← {}", clip_payload(text)),
-            );
-        }
-    }
-    emit_acpx_log(
-        &request.turn_id,
-        "ce-ade",
-        match status.code() {
-            Some(code) => format!("← exit {code}"),
-            None => "← stopped".into(),
-        },
-    );
-    Ok(tracker.finish(status.code(), stderr, argv, cancelled))
-}
-
-/// Wide enough that ordinary ACP lines stay on one row. The parser still rebuilds wrapped JSON.
-const AGENT_PTY_COLS: u16 = 400;
-const AGENT_PTY_EXIT_GRACE: Duration = Duration::from_millis(500);
-
-/// ConPTY and console hosts pause until the terminal answers these queries.
-fn terminal_query_replies(input: &str) -> Vec<u8> {
-    let mut reply = Vec::new();
-    let mut rest = input;
-    while let Some(index) = rest.find('\u{1b}') {
-        rest = &rest[index..];
-        if rest.starts_with("\u{1b}[6n") {
-            reply.extend_from_slice(b"\x1b[1;1R");
-            rest = &rest[4..];
-            continue;
-        }
-        if rest.starts_with("\u{1b}[5n") {
-            reply.extend_from_slice(b"\x1b[0n");
-            rest = &rest[4..];
-            continue;
-        }
-        if rest.starts_with("\u{1b}[0c") {
-            reply.extend_from_slice(b"\x1b[?62;1;2c");
-            rest = &rest[4..];
-            continue;
-        }
-        if rest.starts_with("\u{1b}[c") {
-            reply.extend_from_slice(b"\x1b[?62;1;2c");
-            rest = &rest[3..];
-            continue;
-        }
-        rest = &rest[1.min(rest.len())..];
-    }
-    reply
-}
-
-fn strip_terminal_noise(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\u{1b}' {
-            match chars.peek().copied() {
-                Some('[') => {
-                    chars.next();
-                    for next in chars.by_ref() {
-                        if ('@'..='~').contains(&next) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    chars.next();
-                    while let Some(next) = chars.next() {
-                        if next == '\u{7}' {
-                            break;
-                        }
-                        if next == '\u{1b}' && chars.peek() == Some(&'\\') {
-                            chars.next();
-                            break;
-                        }
-                    }
-                }
-                Some(_) => {
-                    chars.next();
-                }
-                None => {}
-            }
-            continue;
-        }
-        if ch != '\r' {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-fn incomplete_escape_at(input: &str) -> Option<usize> {
-    let index = input.rfind('\u{1b}')?;
-    let tail = &input[index..];
-    let mut chars = tail.chars();
-    chars.next();
-    match chars.next() {
-        None => Some(index),
-        Some('[') => {
-            if chars.any(|next| ('@'..='~').contains(&next)) {
-                None
-            } else {
-                Some(index)
-            }
-        }
-        Some(']') => {
-            let mut previous_escape = false;
-            for next in chars {
-                if next == '\u{7}' || (previous_escape && next == '\\') {
-                    return None;
-                }
-                previous_escape = next == '\u{1b}';
-            }
-            Some(index)
-        }
-        Some(_) => None,
-    }
-}
-
-fn json_object_end(input: &str) -> Option<usize> {
-    let mut depth = 0i32;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut started = false;
-    for (index, ch) in input.char_indices() {
-        if ch == '\n' {
-            continue;
-        }
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            '{' => {
-                started = true;
-                depth += 1;
-            }
-            '}' => {
-                depth -= 1;
-                if started && depth == 0 {
-                    return Some(index + ch.len_utf8());
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn json_without_wraps(input: &str) -> String {
-    input.chars().filter(|ch| *ch != '\n').collect()
-}
-
-#[derive(Debug, PartialEq)]
-enum PtyPiece {
-    Message(Value),
-    Text(String),
-    PermissionPrompt,
-}
-
-/// Pull complete ACP records out of terminal output. Raw line breaks are wrap artifacts or record separators.
-fn take_pty_pieces(buffer: &mut String, finished: bool) -> Vec<PtyPiece> {
-    let mut pieces = Vec::new();
-    loop {
-        let start = buffer.find(|ch: char| !ch.is_whitespace());
-        let Some(start) = start else {
-            buffer.clear();
-            break;
-        };
-        if start > 0 {
-            buffer.drain(..start);
-        }
-        if buffer.starts_with('{') {
-            if let Some(end) = json_object_end(buffer) {
-                let raw = buffer[..end].to_string();
-                buffer.drain(..end);
-                let candidate = json_without_wraps(&raw);
-                match serde_json::from_str::<Value>(&candidate) {
-                    Ok(message) => pieces.push(PtyPiece::Message(message)),
-                    Err(_) => pieces.push(PtyPiece::Text(candidate)),
-                }
-                continue;
-            }
-            if !finished {
-                break;
-            }
-            pieces.push(PtyPiece::Text(buffer.clone()));
-            buffer.clear();
-            break;
-        }
-        if let Some(prompt_at) = buffer.find("(y/N)") {
-            let brace = buffer.find('{').unwrap_or(buffer.len());
-            if prompt_at < brace {
-                let end = prompt_at + "(y/N)".len();
-                let text = buffer[..end].trim().to_string();
-                buffer.drain(..end);
-                if !text.is_empty() {
-                    pieces.push(PtyPiece::Text(text));
-                }
-                pieces.push(PtyPiece::PermissionPrompt);
-                continue;
-            }
-        }
-        let next_break = buffer.find(['\n', '{']).unwrap_or(buffer.len());
-        if next_break == buffer.len() && !finished && !buffer.contains("(y/N)") {
-            break;
-        }
-        let take = if buffer.as_bytes().get(next_break) == Some(&b'\n') {
-            next_break + 1
-        } else {
-            next_break
-        };
-        if take == 0 {
-            break;
-        }
-        let text = buffer[..take].trim().to_string();
-        buffer.drain(..take.min(buffer.len()));
-        if !text.is_empty() {
-            pieces.push(PtyPiece::Text(text));
-        }
-    }
-    pieces
-}
-
-fn push_utf8(pending: &mut Vec<u8>, chunk: &[u8], finished: bool) -> String {
-    pending.extend_from_slice(chunk);
-    match std::str::from_utf8(pending) {
-        Ok(text) => {
-            let owned = text.to_string();
-            pending.clear();
-            owned
-        }
-        Err(error) => {
-            let valid = error.valid_up_to();
-            let mut owned = String::from_utf8_lossy(&pending[..valid]).into_owned();
-            if let Some(invalid) = error.error_len() {
-                owned.push('\u{fffd}');
-                pending.drain(..valid + invalid);
-                owned.push_str(&push_utf8(pending, &[], finished));
-                owned
-            } else if finished {
-                owned.push_str(&String::from_utf8_lossy(&pending[valid..]));
-                pending.clear();
-                owned
-            } else {
-                pending.drain(..valid);
-                owned
-            }
-        }
-    }
+    Err(format!("{agent} is not a configured agent."))
 }
 
 // Accept only a single direct search. Never infer permission from display text.
@@ -5705,7 +3884,20 @@ fn single_file_path(call: &Value) -> Option<&str> {
     Some(path)
 }
 
+fn in_skill_roots(request: &PromptRequest, target: &Path) -> bool {
+    let Some(real) = protection::destination(target, false) else { return false };
+    if protection::sensitive(target) || protection::sensitive(&real) {
+        return false;
+    }
+    request.skill_roots.iter().any(|root| {
+        Path::new(root).canonicalize().ok().is_some_and(|root| real.starts_with(&root))
+    })
+}
+
 fn in_project(request: &PromptRequest, target: &Path, write: bool) -> bool {
+    if !write && in_skill_roots(request, target) {
+        return true;
+    }
     if request.additional_projects.iter().any(|row| row.allows(target, write)) {
         return true;
     }
@@ -5717,289 +3909,6 @@ fn in_project(request: &PromptRequest, target: &Path, write: bool) -> bool {
         }),
         _ => false,
     })
-}
-
-fn needs_direct_permissions(agent: &str) -> bool {
-    // A detached ACPX queue owner cannot relay the PTY's permission prompts.
-    matches!(agent, "antigravity" | "claude")
-}
-
-fn interactive_runner(agent: &str, runner: Acpx) -> Acpx {
-    if !needs_direct_permissions(agent) { return runner; }
-    direct_session_runner(runner)
-}
-
-fn direct_session_runner(runner: Acpx) -> Acpx {
-    if runner.via_npx || !runner.prefix.is_empty() {
-        return runner;
-    }
-    // Resolve relative to the installed launcher, never the chat's working directory.
-    let Some(dir) = runner.program.parent().filter(|dir| dir.is_absolute()) else {
-        return runner;
-    };
-    let cli = dir.join("node_modules/acpx/dist/cli.js");
-    if !cli.is_file() {
-        return runner;
-    }
-    let Ok(node) = crate::editor::resolve_program("node") else { return runner };
-    Acpx {
-        program: node,
-        prefix: vec![
-            "-e".into(),
-            include_str!("agents/interactive-acpx.cjs").into(),
-            "--".into(),
-            cli.display().to_string(),
-        ],
-        via_npx: false,
-    }
-}
-
-fn run_interactive_turn(
-    app: &AppHandle,
-    request: &PromptRequest,
-    runner: Acpx,
-    mut args: Vec<String>,
-    _argv: Vec<String>,
-) -> Result<(Attempt, String), String> {
-    let runner = interactive_runner(&request.agent, runner);
-    let prompt_file = std::env::temp_dir().join(format!("ce-ade-prompt-{}-{}.txt", std::process::id(), MEDIA_SEQ.fetch_add(1, Ordering::Relaxed)));
-    let _prompt_cleanup = TurnFile(prompt_file.clone());
-    fs::write(&prompt_file, &request.prompt).map_err(|error| format!("Could not prepare the agent prompt: {error}"))?;
-    if let Some(last) = args.last_mut() {
-        *last = prompt_file.display().to_string();
-    }
-    args.retain(|arg| arg != "--json-strict");
-    let mut argv = vec![runner.program.display().to_string()];
-    argv.extend(runner.prefix.iter().cloned());
-    argv.extend(args.iter().cloned());
-    let log_payload = request.permission_mode == "full-access";
-    if !log_payload { argv.truncate(1); }
-    let result = (|| {
-        let pair = native_pty_system().openpty(PtySize { rows: 40, cols: AGENT_PTY_COLS, pixel_width: 0, pixel_height: 0 })
-            .map_err(|error| format!("Could not open agent permissions: {error}"))?;
-        let mut reader = pair.master.try_clone_reader()
-            .map_err(|error| format!("Could not read agent permissions: {error}"))?;
-        let writer = Arc::new(Mutex::new(pair.master.take_writer()
-            .map_err(|error| format!("Could not answer agent permissions: {error}"))?));
-        let is_batch = cfg!(windows) && runner.program.extension().is_some_and(|extension| extension.to_string_lossy().eq_ignore_ascii_case("cmd"));
-        let mut command = if is_batch { CommandBuilder::new("cmd.exe") } else { CommandBuilder::new(runner.program.as_os_str()) };
-        if is_batch {
-            command.arg("/C");
-            command.arg(runner.program.as_os_str());
-        }
-        for arg in runner.prefix.iter().chain(args.iter()) {
-            command.arg(arg);
-        }
-        command.cwd(request.cwd());
-        command.env("NO_COLOR", "1");
-        for (key, value) in codex_env(&args)? {
-            command.env(key, value);
-        }
-        let child = Arc::new(Mutex::new(pair.slave.spawn_command(command)
-            .map_err(|error| format!("Could not run acpx: {error}"))?));
-        drop(pair.slave);
-        report_launch(app, request);
-        running_lock().insert(
-            request.turn_id.clone(),
-            Running {
-                #[cfg(windows)]
-                pid: child.lock().unwrap_or_else(|e| e.into_inner()).process_id(),
-                child: RunningChild::Terminal(child.clone()),
-                cancelled: false,
-                project: request.project.clone(),
-                agent: request.agent.clone(),
-                session: request.session.clone(),
-                task_tool_seen_at: None,
-                task_usage: Arc::new(()),
-            },
-        );
-
-        prompt_stop::check()?;
-        let (tx, rx) = std::sync::mpsc::channel::<Result<Vec<u8>, String>>();
-        std::thread::spawn(move || {
-            let mut bytes = [0u8; 8192];
-            loop {
-                match reader.read(&mut bytes) {
-                    Ok(0) => break,
-                    Ok(count) => {
-                        if tx.send(Ok(bytes[..count].to_vec())).is_err() {
-                            break;
-                        }
-                    }
-                    Err(error) => {
-                        let _ = tx.send(Err(format!("Could not read acpx output: {error}")));
-                        break;
-                    }
-                }
-            }
-        });
-
-        let mut output = String::new();
-        let mut pending_escape = String::new();
-        let mut pending_bytes = Vec::new();
-        let mut last_permission: Option<Value> = None;
-        let mut permission_preview = String::new();
-        let mut tracker = AttemptTracker::default();
-        let mut exited_at: Option<Instant> = None;
-
-        let apply_pieces = |pieces: Vec<PtyPiece>,
-                            last_permission: &mut Option<Value>,
-                            permission_preview: &mut String,
-                            tracker: &mut AttemptTracker| {
-            for piece in pieces {
-                match piece {
-                    PtyPiece::Message(mut message) => {
-                        tracker.observe(&message);
-                        if message.get("method").and_then(Value::as_str) == Some("session/request_permission") {
-                            *last_permission = Some(message.clone());
-                            permission_preview.clear();
-                            if protection::block(request, message.pointer("/params/toolCall")).is_some() { continue; }
-                        }
-                        note_tool_events(&request.turn_id, &message);
-                        if !cheap::forward(request, &mut message) { continue; }
-                        let _ = crate::windows::emit_turn(&app, &request.turn_id,"agent-event", AgentEvent { turn_id: &request.turn_id, message });
-                    }
-                    PtyPiece::Text(text) => {
-                        if permission_preview.len() < STDERR_LIMIT {
-                            permission_preview.push_str(&text);
-                            permission_preview.push('\n');
-                        }
-                        if request.permission_mode == "full-access" { emit_acpx_log(&request.turn_id, "stderr", text); }
-                    }
-                    PtyPiece::PermissionPrompt => {
-                        let request_id = format!("permission-{}", MEDIA_SEQ.fetch_add(1, Ordering::Relaxed));
-                        let tool_call = last_permission.as_ref().and_then(|message| message.pointer("/params/toolCall")).cloned();
-                        let preview = permission_preview.trim().to_string();
-                        let answer = |allow: bool| {
-                            if !allow { cheap::deny(&request.turn_id); }
-                            let mut sink = writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                            let _ = sink.write_all(if allow { b"y\r" } else { b"n\r" });
-                            let _ = sink.flush();
-                        };
-                        match access::decide(&crate::agent_permissions::Memory::of(Some(app)), request, tool_call.as_ref(), &preview) {
-                            access::Access::Allow => answer(true),
-                            access::Access::Deny(notice) => {
-                                if let Some(update) = notice {
-                                    let _ = crate::windows::emit_turn(&app, &request.turn_id, "agent-event", AgentEvent {
-                                        turn_id: &request.turn_id,
-                                        message: json!({"method":"session/update","params":{"update":update}}),
-                                    });
-                                }
-                                answer(false);
-                            }
-                            access::Access::Ask(rule) => {
-                                pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(
-                                    request.turn_id.clone(),
-                                    PendingPermission {
-                                        request_id: request_id.clone(),
-                                        reply: PermissionReply::Terminal(writer.clone()),
-                                        project: request.project.clone(),
-                                        rule,
-                                    },
-                                );
-                                let _ = crate::windows::emit_turn(&app, &request.turn_id, "agent-permission-request", json!({
-                                    "turnId": request.turn_id,
-                                    "requestId": request_id,
-                                    "toolCall": tool_call,
-                                    "prompt": preview,
-                                }));
-                            }
-                        }
-                        permission_preview.clear();
-                        *last_permission = None;
-                    }
-                }
-            }
-        };
-
-        let ingest = |chunk: &[u8],
-                      finished: bool,
-                      pending_bytes: &mut Vec<u8>,
-                      pending_escape: &mut String,
-                      output: &mut String| {
-            let decoded = push_utf8(pending_bytes, chunk, finished);
-            pending_escape.push_str(&decoded);
-            let ready = if !finished {
-                if let Some(index) = incomplete_escape_at(pending_escape) {
-                    let ready = pending_escape[..index].to_string();
-                    *pending_escape = pending_escape[index..].to_string();
-                    ready
-                } else {
-                    let ready = pending_escape.clone();
-                    pending_escape.clear();
-                    ready
-                }
-            } else {
-                let ready = pending_escape.clone();
-                pending_escape.clear();
-                ready
-            };
-            let replies = terminal_query_replies(&ready);
-            if !replies.is_empty() {
-                let mut sink = writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                let _ = sink.write_all(&replies);
-                let _ = sink.flush();
-            }
-            output.push_str(&strip_terminal_noise(&ready));
-        };
-
-        loop {
-            match rx.recv_timeout(Duration::from_millis(150)) {
-                Ok(Ok(chunk)) => {
-                    ingest(&chunk, false, &mut pending_bytes, &mut pending_escape, &mut output);
-                    let pieces = take_pty_pieces(&mut output, false);
-                    apply_pieces(pieces, &mut last_permission, &mut permission_preview, &mut tracker);
-                    if output.len() > STDERR_LIMIT * 4 {
-                        if log_payload { emit_acpx_log(&request.turn_id, "stderr", output.clone()); }
-                        output.clear();
-                    }
-                    exited_at = None;
-                }
-                Ok(Err(message)) => return Err(message),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    let exited = matches!(
-                        child.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).try_wait(),
-                        Ok(Some(_))
-                    );
-                    if exited {
-                        let started = exited_at.get_or_insert_with(Instant::now);
-                        if started.elapsed() >= AGENT_PTY_EXIT_GRACE {
-                            break;
-                        }
-                    }
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-        }
-        ingest(&[], true, &mut pending_bytes, &mut pending_escape, &mut output);
-        let pieces = take_pty_pieces(&mut output, true);
-        apply_pieces(pieces, &mut last_permission, &mut permission_preview, &mut tracker);
-        if log_payload && !output.trim().is_empty() { emit_acpx_log(&request.turn_id, "stderr", output.trim().to_string()); }
-        pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&request.turn_id);
-        crate::agent_questions::cancel_for_turn(&request.turn_id);
-        crate::tasks::cancel_approvals_for_turn(&request.turn_id);
-        let status = loop {
-            let poll = child.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).try_wait()
-                .map_err(|error| format!("acpx failed: {error}"))?;
-            if let Some(status) = poll { break status; }
-            std::thread::sleep(Duration::from_millis(50));
-        };
-        let cancelled = running_lock().remove(&request.turn_id).map(|entry| entry.cancelled).unwrap_or(false);
-        let code = Some(status.exit_code() as i32);
-        emit_acpx_log(&request.turn_id, "ce-ade", format!("← exit {}", status.exit_code()));
-        Ok(tracker.finish(code, String::new(), argv, cancelled))
-    })();
-    pending_permissions().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&request.turn_id);
-    crate::tasks::cancel_approvals_for_turn(&request.turn_id);
-    if result.is_err() {
-        if let Some(entry) = running_lock().remove(&request.turn_id) {
-            if let RunningChild::Terminal(child) = entry.child {
-                stop_interactive(child.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut());
-            }
-        }
-    }
-    crate::agent_questions::cancel_for_turn(&request.turn_id);
-    result
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -6034,7 +3943,7 @@ pub fn save_media(name: &str, mime: &str, data_base64: &str) -> Result<AgentAtta
     })
 }
 
-/// Plain text when nothing is attached. Otherwise an ACP content-block array acpx reads from stdin.
+/// Plain text when nothing is attached. Otherwise an ACP content-block array for the prompt.
 fn prompt_payload(text: &str, attachments: &[AgentAttachment]) -> Result<String, String> {
     if attachments.is_empty() {
         return Ok(text.to_string());
@@ -6312,224 +4221,6 @@ fn base64_value(byte: u8) -> Result<u8, String> {
     }
 }
 
-const MAX_AUTO_CONTINUATIONS: usize = 2;
-
-fn is_deferred_action_reply(text: &str, require_mutation_intent: bool) -> bool {
-    let normalized = text.trim().replace(['\u{2019}', '\u{2018}'], "'").to_ascii_lowercase();
-    let flat = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.is_empty() || flat.len() > 800 || flat.contains('?') || flat.contains("```") {
-        return false;
-    }
-    const NON_DEFERRED: &[&str] = &[
-        "i inspected",
-        "i checked",
-        "i read ",
-        "i looked",
-        "i found",
-        "i updated",
-        "i edited",
-        "i changed",
-        "i fixed",
-        "i made ",
-        "i added",
-        "i removed",
-        "i've updated",
-        "i've edited",
-        "i've changed",
-        "i've fixed",
-        "i have updated",
-        "i have edited",
-        "i have changed",
-        "no changes needed",
-        "already looks like",
-        "already styled",
-        "blocked by",
-        "cannot ",
-        "can't ",
-        "unable to ",
-        "permission denied",
-        "permission was denied",
-        "not permitted",
-        "let me know",
-    ];
-    if NON_DEFERRED.iter().any(|phrase| flat.contains(phrase)) {
-        return false;
-    }
-    const LEADS: &[&str] = &[
-        "i'll ",
-        "i will ",
-        "i'm going to ",
-        "i am going to ",
-        "let me ",
-        "first, i'll ",
-        "first i'll ",
-        "first, i will ",
-        "next, i'll ",
-        "next i'll ",
-        "now i'll ",
-        "now i will ",
-    ];
-    const INSPECT_VERBS: &[&str] = &[
-        "inspect",
-        "check",
-        "read",
-        "look",
-        "examine",
-        "review",
-        "search",
-        "find",
-        "locate",
-        "open",
-        "explore",
-        "trace",
-        "investigate",
-        "analyze",
-        "see",
-        "verify",
-        "test",
-        "run",
-        "start by",
-        "begin by",
-    ];
-    const EDIT_VERBS: &[&str] = &[
-        "update",
-        "edit",
-        "modify",
-        "change",
-        "fix",
-        "make",
-        "apply",
-        "implement",
-        "refactor",
-        "style",
-        "convert",
-        "replace",
-        "add",
-        "remove",
-        "write",
-        "patch",
-    ];
-    let has_verb_after = |lead: &str, verbs: &[&str]| {
-        let mut rest = flat.as_str();
-        while let Some(pos) = rest.find(lead) {
-            let after = &rest[pos + lead.len()..];
-            if verbs.iter().any(|verb| {
-                after.starts_with(verb)
-                    && after
-                        .as_bytes()
-                        .get(verb.len())
-                        .is_none_or(|b| !b.is_ascii_alphanumeric())
-            }) {
-                return true;
-            }
-            rest = after;
-        }
-        false
-    };
-    if require_mutation_intent {
-        return LEADS.iter().any(|lead| has_verb_after(lead, EDIT_VERBS))
-            || EDIT_VERBS.iter().any(|verb| flat.contains(&format!("then {verb} ")));
-    }
-    LEADS
-        .iter()
-        .any(|lead| has_verb_after(lead, INSPECT_VERBS) || has_verb_after(lead, EDIT_VERBS))
-}
-
-fn should_auto_continue(request: &PromptRequest, attempt: &Attempt) -> bool {
-    if attempt.code != Some(0) || attempt.cancelled || attempt.error.is_some() {
-        return false;
-    }
-    if attempt
-        .stop_reason
-        .as_deref()
-        .is_some_and(|reason| reason != "end_turn")
-    {
-        return false;
-    }
-    if attempt.asked_question || attempt.mutating_tool_calls > 0 {
-        return false;
-    }
-    if matches!(request.work_mode.as_deref(), Some("ask" | "plan" | "simple")) {
-        return false;
-    }
-    if matches!(
-        request.permission_mode.as_str(),
-        "read-project-strict" | "deny-all"
-    ) {
-        return false;
-    }
-    is_deferred_action_reply(&attempt.last_message, attempt.tool_calls > 0)
-}
-
-fn continue_prompt(no_tools: bool) -> String {
-    let body = if no_tools {
-        "You stopped after announcing what you plan to do without calling any tools or making any edits. Do NOT reply with another plan or status update. Call the necessary tools right now to inspect the target files, make the requested changes within your granted permissions, run any required checks, and only end the turn once the work is complete or you hit a concrete blocker."
-    } else {
-        "You stopped after announcing upcoming changes without applying any edits. Do NOT stop with a status announcement. Apply the requested changes now within your granted permissions, run any required checks, and only end the turn once the changes are complete or you hit a concrete blocker."
-    };
-    format!("{CONTINUE_LEAD}{body}{CONTINUE_END}")
-}
-
-struct AcpxProvider<'a> {
-    app: &'a AppHandle,
-    request: &'a PromptRequest,
-}
-
-impl crate::agent_runtime::provider::Provider for AcpxProvider<'_> {
-    type Output = Attempt;
-
-    fn submit(&self, record: Option<&str>) -> Result<Attempt, String> {
-        prompt_stop::check()?;
-        run_turn(self.app, self.request, record, false).map(|(attempt, _)| attempt)
-    }
-
-    fn missing(&self, result: &Attempt) -> bool {
-        result.code == Some(4) && !result.cancelled
-    }
-
-    fn start(&self) -> Result<String, String> {
-        prompt_stop::check()?;
-        let (app, request) = (self.app, self.request);
-        if request.agent == "codex" {
-            crate::agent_runtime::bindings::check_acpx(
-                &native::binding_path(app)?, None, &request.project, &request.session,
-            )?;
-        }
-        let _ = crate::windows::emit_turn(&app, &request.turn_id,
-            "agent-log",
-            AgentLog {
-                turn_id: &request.turn_id,
-                runtime: AgentRuntime::Acpx,
-                stream: "ce-ade",
-                line: format!(
-                    "No session {} was found. Creating it and retrying.",
-                    request.session
-                ),
-            },
-        );
-        let session = if request.work_mode.as_deref() == Some("simple") {
-            simple_session(&request.project, &request.agent, &request.session, false)?
-        } else {
-            ensure_session(app, &request.project, &request.agent, &request.session)?
-        };
-        Ok(session.record_id)
-    }
-
-    fn resume(&self) -> Result<(), String> {
-        prompt_stop::check()?;
-        cheap::retry_session(self.app, self.request)
-    }
-}
-
-fn run_turn_with_session(
-    app: &AppHandle,
-    request: &PromptRequest,
-    record_id: &mut Option<String>,
-) -> Result<Attempt, String> {
-    use crate::agent_runtime::provider::Provider;
-    AcpxProvider { app, request }.dispatch(record_id)
-}
-
 pub mod swarm;
 pub(crate) mod native;
 pub mod cheap;
@@ -6546,10 +4237,39 @@ mod drivers;
 pub(crate) mod host;
 pub(crate) use drivers::grok::{HOOK_FLAG as GROK_HOOK_FLAG, hook as grok_hook};
 pub(crate) mod remote;
+pub(crate) mod compat;
 mod policy;
-pub(crate) mod paseo;
+
+pub(crate) fn fill_skill_roots(app: &AppHandle, request: &mut PromptRequest) {
+    request.skill_roots.clear();
+    if let Ok(folder) = crate::app_settings::settings_folder(app) {
+        request.skill_roots.push(
+            crate::files::display_path(&crate::skills::shared_root(Path::new(&folder)))
+                .display()
+                .to_string(),
+        );
+    }
+    let mut projects = vec![request.project.clone()];
+    projects.extend(request.additional_projects.iter().map(|project| project.path.clone()));
+    for project in projects {
+        request.skill_roots.push(
+            crate::files::display_path(&crate::skills::project_root(Path::new(&project)))
+                .display()
+                .to_string(),
+        );
+        if request.session == "knowledge-vault" {
+            let vault_skills = Path::new(&project).join(".ce-ade-vault").join("skills");
+            if vault_skills.is_dir() {
+                request.skill_roots.push(
+                    crate::files::display_path(&vault_skills).display().to_string(),
+                );
+            }
+        }
+    }
+}
 
 fn prepare_prompt(app: &AppHandle, request: &mut PromptRequest) -> Result<Vec<String>, String> {
+    fill_skill_roots(app, request);
     protection::prepare(request)?;
     validate_token(&request.agent, "agent")?;
     validate_token(&request.session, "session name")?;
@@ -6568,6 +4288,8 @@ fn prepare_prompt(app: &AppHandle, request: &mut PromptRequest) -> Result<Vec<St
 
     let (guided, rules) = if request.work_mode.as_deref() == Some("simple") {
         (simple::input(request)?, Vec::new())
+    } else if request.session == "knowledge-vault" {
+        crate::agent_rules::prepend_vault(root, &request.prompt, &request.rule_paths)
     } else {
         let guided = crate::project_ade::wrap_task_guidance(&request.project, &request.prompt);
         crate::agent_rules::prepend(root, &guided, &request.rule_paths)
@@ -6575,9 +4297,9 @@ fn prepare_prompt(app: &AppHandle, request: &mut PromptRequest) -> Result<Vec<St
     let extra = chat_projects::instructions(app, request)?;
     let guided = crate::agent_ignore::wrap_prompt(root, &guided);
     let text = if extra.is_empty() {
-        wrap_security_scope(&request.permission_mode, &cwd, &guided)
+        wrap_project_policy(&request.permission_mode, &cwd, &guided, &[], &request.skill_roots)
     } else {
-        wrap_project_policy(&request.permission_mode, &cwd, &guided, &request.additional_projects)
+        wrap_project_policy(&request.permission_mode, &cwd, &guided, &request.additional_projects, &request.skill_roots)
     };
     let text = if extra.is_empty() {
         text
@@ -6595,16 +4317,6 @@ fn prepare_prompt(app: &AppHandle, request: &mut PromptRequest) -> Result<Vec<St
 // Keep the trace on that worker and restore it on errors and unwinding.
 thread_local! {
     static TIMING: std::cell::RefCell<Option<(Instant, Value)>> = const { std::cell::RefCell::new(None) };
-}
-
-pub fn profile_prompt(app: &AppHandle, request: PromptRequest, enabled: bool) -> Result<TurnResult, String> {
-    if !enabled { return prompt(app, request); }
-    struct Reset(Option<(Instant, Value)>);
-    impl Drop for Reset {
-        fn drop(&mut self) { TIMING.replace(self.0.take()); }
-    }
-    let _reset = Reset(TIMING.replace(Some((Instant::now(), json!({"sessionUpdate":"ce_ade_timing"})))));
-    prompt(app, request)
 }
 
 fn timing_stage(stage: &str) {
@@ -6626,117 +4338,6 @@ fn report_launch(app: &AppHandle, request: &PromptRequest) {
             message: json!({"method":"session/update","params":{"update":data}}),
         });
     }
-}
-
-pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult, String> {
-    let native_input = native::select(&request, native::CHAT_ENABLED)
-        .then(|| display_user_text(&request.project, &request.prompt));
-    let rules = prepare_prompt(app, &mut request)?;
-    timing_stage("prepareMs");
-    let _ = crate::windows::emit_turn(app, &request.turn_id, "agent-event", AgentEvent {
-        turn_id: &request.turn_id,
-        message: json!({"method":"session/update","params":{"update":{
-            "sessionUpdate":"ce_ade_rules", "rules":rules
-        }}}),
-    });
-    if let Some(input) = native_input && request.worktree.is_none() && native::eligible_record(&request)? {
-        // Once native dispatch starts, even a transport failure is terminal.
-        return native::run(app, &request, &input);
-    }
-    let mut record_id = request.record_id.clone();
-    let mut attempt = run_turn_with_session(app, &request, &mut record_id)?;
-    if attempt.code == Some(0) && request.prompt.len() > 4096
-        && let Some(id) = record_id.as_deref()
-        && let Ok(path) = selected_record_path(&request.project, &request.agent, &request.session, id)
-    {
-        let blocks = (!request.attachments.is_empty()).then(|| serde_json::from_str::<Value>(&request.prompt).ok()).flatten();
-        let sent = blocks.as_ref().and_then(|v| v[0]["text"].as_str()).unwrap_or(&request.prompt);
-        if let Err(error) = remember_clipped_request(&path, sent) {
-            eprintln!("Could not preserve the chat request: {error}");
-        }
-    }
-    for _ in 0..MAX_AUTO_CONTINUATIONS {
-        if !should_auto_continue(&request, &attempt) {
-            break;
-        }
-        emit_acpx_log(
-            &request.turn_id,
-            "ce-ade",
-            "Agent ended after announcing next steps without acting; continuing automatically."
-                .into(),
-        );
-        let _ = crate::windows::emit_turn(&app, &request.turn_id,
-            "agent-event",
-            AgentEvent {
-                turn_id: &request.turn_id,
-                message: json!({
-                    "method": "session/update",
-                    "params": {
-                        "update": {
-                            "sessionUpdate": "agent_thought_chunk",
-                            "content": {
-                                "type": "text",
-                                "text": "Agent ended after announcing next steps without acting; continuing automatically.\n"
-                            }
-                        }
-                    }
-                }),
-            },
-        );
-        let follow_up = PromptRequest {
-            turn_id: request.turn_id.clone(),
-            project: request.project.clone(),
-            agent: request.agent.clone(),
-            session: request.session.clone(),
-            record_id: record_id.clone(),
-            prompt: continue_prompt(attempt.tool_calls == 0),
-            worktree: request.worktree.clone(),
-            expected_worktree: request.expected_worktree.clone(),
-            share_checkout: request.share_checkout,
-            additional_projects: request.additional_projects.clone(),
-            rule_paths: Vec::new(),
-            permission_mode: request.permission_mode.clone(),
-            policy_json: request.policy_json.clone(),
-            always_ask: request.always_ask.clone(),
-            policy_override: request.policy_override.clone(),
-            model: request.model.clone(),
-            thinking: request.thinking.clone(),
-            fast: request.fast,
-            timeout_secs: request.timeout_secs,
-            attachments: Vec::new(),
-            work_mode: request.work_mode.clone(),
-        };
-        cheap::continuation(app, &follow_up)?;
-        attempt = run_turn_with_session(app, &follow_up, &mut record_id)?;
-    }
-    let status = status_for(attempt.code, attempt.cancelled);
-    let message = match status {
-        TurnStatus::Done | TurnStatus::Cancelled => None,
-        TurnStatus::Usage => Some("acpx rejected the command line. This is a ce-ade bug.".into()),
-        TurnStatus::Timeout => Some("The agent did not finish before the timeout.".into()),
-        TurnStatus::NoSession => Some("acpx could not find or create the session.".into()),
-        TurnStatus::PermissionDenied => {
-            Some("Every permission request in this turn was denied.".into())
-        }
-        TurnStatus::Error => attempt
-            .error
-            .clone()
-            .or_else(|| last_error_line(&attempt.stderr))
-            .or_else(|| Some("The agent stopped with an error.".into())),
-    };
-    let message = message.map(|error| {
-        error
-    });
-    Ok(TurnResult {
-        turn_id: request.turn_id,
-        status,
-        code: attempt.code,
-        stop_reason: attempt.stop_reason,
-        record_id,
-        message,
-        stderr: attempt.stderr,
-        argv: attempt.argv,
-    })
 }
 
 /// One reply from an agent, kept out of the chat transcript. Reads are allowed. Edits are not.
@@ -6775,6 +4376,9 @@ pub fn ask(
         timeout_secs,
         attachments: Vec::new(),
         work_mode: Some("ask".into()),
+        computer_use: None,
+        allow_all: false,
+        skill_roots: Vec::new(),
     };
     validate_token(&request.agent, "agent")?;
     if !Path::new(project).is_dir() {
@@ -6783,18 +4387,11 @@ pub fn ask(
     if request.prompt.trim().is_empty() {
         return Err("Nothing to send to the agent.".into());
     }
-    if remote::selected(app) && host::supports(agent) {
-        let _registered = paseo::Registered::new(&request);
+    if host::supports(agent) {
+        let _registered = remote::Registered::new(&request);
         return completed(remote::complete(Some(app), &request, "read")?);
     }
-    let (mut attempt, mut reply) = run_turn(app, &request, None, true)?;
-    if attempt.code == Some(4) && !attempt.cancelled {
-        let session = ensure_session(app, project, &request.agent, &request.session)?;
-        let (retry, retry_reply) = run_turn(app, &request, Some(&session.record_id), true)?;
-        attempt = retry;
-        reply = retry_reply;
-    }
-    completed((attempt, reply))
+    Err(format!("{agent} is not a configured agent."))
 }
 
 #[cfg(windows)]
@@ -6836,178 +4433,17 @@ pub fn stop_matching(project: Option<&str>) {
             RunningChild::Terminal(child) => {
                 stop_interactive(child.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut());
             }
-            RunningChild::Paseo => {}
+            RunningChild::Daemon => {}
         }
     }
-}
-
-/// Writes custom agents into `~/.acpx/config.json` under `agents`, keeping every other key.
-/// acpx needs structured `argv` entries on Windows, so custom agents cannot be passed on the command line.
-pub fn sync_custom_agents(custom: &[CustomAgent]) -> Result<(), String> {
-    // A fresh debug profile must never remove launchers from the shared ACPX config.
-    if cfg!(debug_assertions) {
-        return Ok(());
-    }
-    let path = acpx_config_path()?;
-    sync_config_file(&path, custom, &builtin_launchers())
-}
-
-/// Launchers that point built-in agents at the CLI the user installed and signed in to.
-/// acpx starts OpenCode with `npx opencode-ai`, which can be a different release than the
-/// installed CLI and miss the providers it signed in to.
-/// acpx starts Antigravity with Google's separate ACP runtime. Without it, `agy acp` serves
-/// ACP from the Antigravity CLI and uses that CLI's own Google sign-in and subscription.
-/// acpx starts Grok Build with `grok agent stdio`. The profile name is `grok-build`.
-fn builtin_launchers() -> Vec<CustomAgent> {
-    let mut launchers = Vec::new();
-    if let Some(grok) = crate::agent_cli::grok_program() {
-        launchers.push(CustomAgent {
-            name: "grok-build".into(),
-            label: "Grok Build".into(),
-            argv: vec![
-                grok.display().to_string(),
-                "agent".into(),
-                "stdio".into(),
-            ],
-        });
-    }
-    if let Some(opencode) = crate::agent_cli::opencode_program() {
-        launchers.push(CustomAgent {
-            name: "opencode".into(),
-            label: "OpenCode".into(),
-            argv: vec![opencode.display().to_string(), "acp".into()],
-        });
-    }
-    if !crate::agent_cli::antigravity_runtime_on_path() {
-        if let Some(agy) = crate::agent_cli::antigravity_program() {
-            launchers.push(CustomAgent {
-                name: "antigravity".into(),
-                label: "Antigravity".into(),
-                argv: vec![agy.display().to_string(), "acp".into()],
-            });
-        }
-    }
-    launchers
-}
-
-/// `custom` replaces any entry with the same name. `launchers` never replace an entry the user wrote.
-pub(crate) fn sync_config_file(
-    path: &Path,
-    custom: &[CustomAgent],
-    launchers: &[CustomAgent],
-) -> Result<(), String> {
-    let mut root: Map<String, Value> = match std::fs::read_to_string(path) {
-        Ok(text) if !text.trim().is_empty() => serde_json::from_str(&text)
-            .map_err(|error| format!("{} is not valid JSON: {error}", path.display()))?,
-        _ => Map::new(),
-    };
-    let managed_key = "_ceAdeManagedAgents";
-    let previously: Vec<String> = root
-        .get(managed_key)
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut agents = root
-        .remove("agents")
-        .and_then(|value| match value {
-            Value::Object(map) => Some(map),
-            _ => None,
-        })
-        .unwrap_or_default();
-    for name in &previously {
-        agents.remove(name);
-    }
-    let mut managed = Vec::new();
-    for agent in custom {
-        if agent.name.is_empty() || agent.argv.is_empty() {
-            continue;
-        }
-        agents.insert(
-            agent.name.clone(),
-            serde_json::json!({ "argv": agent.argv }),
-        );
-        managed.push(Value::String(agent.name.clone()));
-    }
-    if launchers.iter().any(|launcher| launcher.name == "grok-build")
-        && agents
-            .get("grok-build")
-            .is_some_and(grok_entry_is_generic)
-    {
-        agents.remove("grok-build");
-    }
-    for launcher in launchers {
-        if launcher.name.is_empty()
-            || launcher.argv.is_empty()
-            || agents.contains_key(&launcher.name)
-        {
-            continue;
-        }
-        agents.insert(
-            launcher.name.clone(),
-            serde_json::json!({ "argv": launcher.argv }),
-        );
-        managed.push(Value::String(launcher.name.clone()));
-    }
-    if previously.is_empty() && managed.is_empty() {
-        return Ok(());
-    }
-    root.insert("agents".into(), Value::Object(agents));
-    if managed.is_empty() {
-        root.remove(managed_key);
-    } else {
-        root.insert(managed_key.into(), Value::Array(managed));
-    }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
-    }
-    let text =
-        serde_json::to_string_pretty(&Value::Object(root)).map_err(|error| error.to_string())?;
-    crate::fs_edit::atomic_write(path, format!("{text}\n").as_bytes())
-}
-
-/// Bare `grok agent stdio` is ACPX's built-in Grok Build command. A path the
-/// user wrote is left alone. The Cursor IDE's `grok-build` command is a different program.
-fn grok_entry_is_generic(entry: &Value) -> bool {
-    let Some(first) = entry
-        .get("argv")
-        .and_then(Value::as_array)
-        .and_then(|items| items.first())
-        .and_then(Value::as_str)
-        .or_else(|| entry.get("command").and_then(Value::as_str))
-    else {
-        return false;
-    };
-    let first = first.trim().trim_matches(['"', '\'']);
-    let command = first.split_whitespace().next().unwrap_or(first);
-    if command.contains('/') || command.contains('\\') {
-        return false;
-    }
-    let name = command
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(command)
-        .trim_end_matches(".exe")
-        .trim_end_matches(".cmd")
-        .trim_end_matches(".bat")
-        .to_ascii_lowercase();
-    name == "grok"
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn agent_logs_identify_the_runtime_even_for_plain_output() {
-        for (runtime, expected) in [(super::AgentRuntime::Paseo, "paseo"), (super::AgentRuntime::Acpx, "acpx")] {
-            let log = super::AgentLog { turn_id: "turn", runtime, stream: "stderr", line: "error".into() };
-            assert_eq!(json!(log), json!({"turnId":"turn", "runtime":expected, "stream":"stderr", "line":"error"}));
-        }
+        let log = super::AgentLog { turn_id: "turn", runtime: super::AgentRuntime::Daemon, stream: "stderr", line: "error".into() };
+        assert_eq!(json!(log), json!({"turnId":"turn", "runtime":"daemon", "stream":"stderr", "line":"error"}));
     }
 
     #[test]
@@ -7058,13 +4494,11 @@ mod tests {
     }
 
     use super::{
-        AgentProcessState, PromptRequest, PtyPiece, TurnStatus, advertised_models_from_record,
-        config_options_from_record, error_message, find_record_id, header_from_prefix,
-        close_local_session_records, local_sessions, local_sessions_with_closed, owns_session, permission_args, prompt_args, reasoning_change_needed,
-        session_from, status_for, strip_terminal_noise, sync_config_file, take_pty_pieces,
-        terminal_query_replies, thinking_args, write_session_summary, write_session_title,
+        PromptRequest, TurnStatus, error_message, find_record_id, header_from_prefix,
+        close_local_session_records, local_sessions, local_sessions_with_closed, owns_session,
+        status_for, write_session_summary, write_session_title,
     };
-    use crate::app_settings::{CustomAgent, McpPair, McpServer};
+    use crate::app_settings::{McpPair, McpServer};
     use serde_json::{Value, json};
 
     #[test]
@@ -7162,27 +4596,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn sent_commands_are_quoted_and_image_bytes_are_redacted() {
-        let line = super::format_command(
-            std::path::Path::new("C:/Program Files/acpx.exe"),
-            &["-y".into(), "acpx@latest".into()],
-            &[
-                "--cwd".into(),
-                "C:/My Repo".into(),
-                "codex".into(),
-                "prompt".into(),
-            ],
-        );
-        assert_eq!(
-            line,
-            "→ \"C:/Program Files/acpx.exe\" -y acpx@latest --cwd \"C:/My Repo\" codex prompt"
-        );
-        let payload = format!("{{\"type\":\"image\",\"data\":\"{}\"}}", "a".repeat(200));
-        let clipped = super::clip_payload(&payload);
-        assert!(clipped.contains("<200 base64 chars>"));
-        assert!(!clipped.contains(&"a".repeat(200)));
-    }
 
     fn request() -> PromptRequest {
         PromptRequest {
@@ -7207,6 +4620,9 @@ mod tests {
             timeout_secs: 90,
             attachments: Vec::new(),
             work_mode: Some("agent".into()),
+            computer_use: None,
+            allow_all: false,
+            skill_roots: Vec::new(),
         }
     }
 
@@ -7238,228 +4654,19 @@ mod tests {
     }
 
     #[test]
-    fn status_snapshots_map_onto_process_states() {
-        let running = super::process_status_from(
-            &json!({"action":"status_snapshot","status":"alive","uptime":"00:00:03"}),
-        )
-        .unwrap();
-        assert_eq!(running.state, AgentProcessState::Running);
-        assert_eq!(running.uptime.as_deref(), Some("00:00:03"));
-
-        let dead = super::process_status_from(
-            &json!({"status":"dead","exitCode":1,"summary":"queue owner unavailable"}),
-        )
-        .unwrap();
-        assert_eq!(dead.state, AgentProcessState::Dead);
-        assert_eq!(dead.exit_code, Some(1));
-        assert_eq!(dead.summary.as_deref(), Some("queue owner unavailable"));
-
-        let text =
-            super::process_status_from(&Value::String("status: idle\nuptime: 00:01:00\n".into()))
-                .unwrap();
-        assert_eq!(text.state, AgentProcessState::Idle);
-        assert_eq!(
-            super::process_status_from(&Value::String("no-session".into()))
-                .unwrap()
-                .state,
-            AgentProcessState::NoSession
-        );
-        assert!(super::process_status_from(&json!({"action":"status_snapshot"})).is_none());
-    }
-
-    #[test]
-    fn fast_mode_requires_advertised_values() {
-        let options = config_options_from_record(r#"{"acpx":{"config_options":[
-            {"id":"fast-mode","currentValue":"off","options":[{"value":"off"},{"value":"fast"}]}
-        ]}}"#).unwrap();
-        assert_eq!(super::speed_change(&options, true).unwrap(), Some("fast"));
-        assert_eq!(super::speed_change(&options, false).unwrap(), None);
-        let mut active = options;
-        active[0].current = Some("fast".into());
-        assert_eq!(super::speed_change(&active, false).unwrap(), Some("off"));
-        assert!(super::speed_change(&[], true).is_err());
-        assert_eq!(super::speed_change(&[], false).unwrap(), None);
-    }
-
-    #[test]
-    fn reasoning_effort_is_not_a_prompt_flag() {
-        let mut request = request();
-        request.thinking = Some("medium".into());
-        let (permission, file) = permission_args(&request).unwrap();
-        let _cleanup = file.map(super::TurnFile);
-        let args = prompt_args(&request, request.record_id.as_deref(), &permission, &[]);
-        assert!(
-            !args
-                .iter()
-                .any(|arg| arg == "--config-option" || arg.contains("reasoning_effort"))
-        );
-        assert_eq!(
-            thinking_args(
-                &request,
-                &["--mcp-config".into(), "C:/mcp.json".into()],
-                "reasoning_effort"
-            )
-            .unwrap(),
-            [
-                "--cwd",
-                "/repo",
-                "--format",
-                "json",
-                "--json-strict",
-                "--ttl",
-                "30",
-                "--mcp-config",
-                "C:/mcp.json",
-                "codex",
-                "set",
-                "reasoning_effort",
-                "medium",
-                "-s",
-                "main",
-            ]
-        );
-    }
-
-    #[test]
-    fn reasoning_is_set_only_when_the_session_advertises_that_value() {
-        let record = r#"{
-            "name": "chat",
-            "messages": [{"text": "ignored"}],
-            "acpx": {
-                "current_model_id": "gpt-6.1-terra",
-                "config_options": [
-                    {"id": "mode", "currentValue": "agent", "options": [{"value": "agent"}]},
-                    {"id": "model", "currentValue": "gpt-6.1-terra", "options": [{"value": "gpt-6.1-terra"}]}
-                ]
-            }
-        }"#;
-        let terra = config_options_from_record(record).unwrap();
-        assert!(!reasoning_change_needed("medium", &terra));
-
-        let astra = r#"{
-            "messages": [],
-            "acpx": {
-                "configOptions": [
-                    {
-                        "id": "reasoning_effort",
-                        "currentValue": "medium",
-                        "options": [
-                            {"value": "low", "name": "Low"},
-                            {"value": "medium", "name": "Medium"},
-                            {"value": "high", "name": "High"}
-                        ]
-                    }
-                ]
-            }
-        }"#;
-        let offered = config_options_from_record(astra).unwrap();
-        assert!(!reasoning_change_needed("medium", &offered));
-        assert!(reasoning_change_needed("high", &offered));
-        assert!(!reasoning_change_needed("none", &offered));
-        assert!(config_options_from_record(r#"{"messages":[]}"#).is_none());
-    }
-
-    #[test]
-    fn advertised_models_tail_requires_a_complete_top_level_field() {
-        let suffix = br#"partial text"}],"acpx":{"availableModels":["test"]},"other":true}"#;
-        assert_eq!(super::catalog_from_tail(suffix).unwrap().unwrap()[0].id, "test");
-        assert_eq!(super::catalog_from_tail(br#""acpx":{}}"#), Some(None));
-        assert_eq!(super::catalog_from_tail(br#"{"tool":{"acpx":{}}}"#), None);
-        assert_eq!(super::catalog_from_tail(br#""acpx":{"availableModels":["#), None);
-        assert_eq!(super::catalog_from_tail(br#"messages":[]}"#), None);
-    }
-
-    #[test]
-    fn advertised_models_come_from_the_session_catalog() {
-        let record = r#"{
-            "messages": [{"text": "ignored"}],
-            "acpx": {
-                "current_model_id": "gpt-6.1-terra",
-                "available_models": ["gpt-6.1-terra", "gpt-6-astra"],
-                "available_model_names": {"gpt-6.1-terra": "6.1 Terra", "gpt-6-astra": "6 Astra"}
-            }
-        }"#;
-        let models = advertised_models_from_record(record).unwrap();
-        assert_eq!(super::catalog_from_tail(record.as_bytes()), Some(Some(models.clone())));
-        assert_eq!(models.len(), 2);
-        assert_eq!(models[0].id, "gpt-6.1-terra");
-        assert_eq!(models[0].name, "6.1 Terra");
-        assert_eq!(models[1].name, "6 Astra");
-        assert!(
-            advertised_models_from_record(
-                r#"{"messages":[],"acpx":{"current_model_id":"gpt-6.1-terra"}}"#
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn other_agents_keep_their_own_idle_policy() {
-        assert_eq!(super::session_args("/repo", "claude"), super::base_args("/repo", true));
-    }
-
-    #[test]
     fn chat_worktree_keeps_the_record_and_project() {
         let mut req = request();
         req.worktree = Some("/repo/topic".into());
-        let args = super::prompt_args(&req, req.record_id.as_deref(), &[], &[]);
-        assert_eq!(&args[..2], ["--cwd", "/repo/topic"]);
         req.expected_worktree = req.worktree.clone();
         assert!(req.check_checkout(Some("/repo/topic")).is_ok());
         assert!(req.check_checkout(None).is_err());
         assert!(req.check_checkout(Some("/repo/other")).is_err());
-        assert!(args.windows(2).any(|pair| pair == ["--expect-record", "rec-1"]));
         assert_eq!(req.project, "/repo");
     }
 
-    #[test]
-    fn the_prompt_command_reads_stdin_and_pins_the_record() {
-        let mut request = request();
-        request.permission_mode = "full-access".into();
-        let (permission, file) = permission_args(&request).unwrap();
-        assert!(file.is_none());
-        let args = prompt_args(&request, request.record_id.as_deref(), &permission, &[]);
-        assert_eq!(
-            args,
-            [
-                "--cwd",
-                "/repo",
-                "--format",
-                "json",
-                "--json-strict",
-                "--ttl",
-                "30",
-                "--approve-all",
-                "--model",
-                "gpt-5",
-                "--timeout",
-                "90",
-                "codex",
-                "prompt",
-                "-s",
-                "main",
-                "--expect-record",
-                "rec-1",
-                "--file",
-                "-",
-            ]
-        );
-    }
 
     #[test]
-    fn mcp_config_is_placed_before_the_agent_and_keeps_stdio_and_http_shapes() {
-        let request = request();
-        let (permission, file) = permission_args(&request).unwrap();
-        let mcp = ["--mcp-config".to_string(), "C:/mcp.json".to_string()];
-        let args = prompt_args(&request, request.record_id.as_deref(), &permission, &mcp);
-        let strict = args.iter().position(|arg| arg == "--json-strict").unwrap();
-        let flag = args.iter().position(|arg| arg == "--mcp-config").unwrap();
-        let agent = args.iter().position(|arg| arg == "codex").unwrap();
-        assert!(strict < flag && flag < agent);
-        assert_eq!(args[flag + 1], "C:/mcp.json");
-        let _cleanup = file.map(super::TurnFile);
-        assert!(permission.iter().any(|arg| arg == "--permission-policy"));
-
+    fn mcp_config_keeps_stdio_and_http_shapes() {
         let servers = vec![
             McpServer {
                 name: "local".into(),
@@ -7560,126 +4767,20 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_policy_override_is_written_to_a_file() {
-        let mut request = request();
-        request.policy_override = Some(r#"{"autoApprove":["edit"]}"#.into());
-        let (permission, file) = permission_args(&request).unwrap();
-        let file = file.unwrap();
-        assert_eq!(permission[0], "--permission-policy");
-        assert_eq!(
-            std::fs::read_to_string(&file).unwrap(),
-            r#"{"autoApprove":["edit"]}"#
-        );
-        let _ = std::fs::remove_file(file);
-        request.policy_override = Some("[1]".into());
-        assert!(permission_args(&request).is_err());
-    }
+
 
     #[test]
-    fn always_ask_escalates_without_replacing_the_mode() {
-        let mut request = request();
-        request.permission_mode = "approve-all".into();
-        request.always_ask = vec![
-            "doppler".into(),
-            "Doppler".into(),
-            "sudo".into(),
-            "bad token".into(),
-        ];
-        let (permission, file) = permission_args(&request).unwrap();
-        let file = file.unwrap();
-        let policy: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(policy["escalate"], json!(["doppler", "sudo"]));
-        assert_eq!(permission[0], "--permission-policy");
-        assert!(permission.iter().any(|arg| arg == "--approve-all"));
-        let _ = std::fs::remove_file(&file);
-
-        request.permission_mode = "policy".into();
-        request.policy_json = r#"{"autoApprove":["execute","doppler"],"autoDeny":["delete"],"defaultAction":"approve"}"#.into();
-        request.always_ask = vec!["doppler".into(), "sudo".into()];
-        let (permission, file) = permission_args(&request).unwrap();
-        let file = file.unwrap();
-        let policy: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(policy["autoApprove"], json!(["execute"]));
-        assert_eq!(policy["autoDeny"], json!(["delete"]));
-        assert_eq!(policy["escalate"], json!(["doppler", "sudo"]));
-        assert_eq!(policy["defaultAction"], "approve");
-        assert!(!permission.iter().any(|arg| {
-            arg == "--approve-all" || arg == "--approve-reads" || arg == "--deny-all"
-        }));
-        let _ = std::fs::remove_file(&file);
-
-        request.policy_override = Some(r#"{"defaultAction":"approve"}"#.into());
-        request.always_ask = vec!["doppler".into()];
-        let (_permission, file) = permission_args(&request).unwrap();
-        let file = file.unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&file).unwrap(),
-            r#"{"defaultAction":"approve"}"#
-        );
-        let _ = std::fs::remove_file(file);
-    }
-
-    #[test]
-    fn security_modes_build_expected_policies_and_strip_prompt_scope() {
-        let mut req = request();
-        req.permission_mode = "read-project-strict".into();
-        let (perm, file) = permission_args(&req).unwrap();
-        let file = file.unwrap();
-        let policy: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(policy["defaultAction"], "deny");
-        assert_eq!(policy["escalate"], json!(["read", "search", "execute", "bash", "shell"]));
-        assert!(perm.iter().any(|arg| arg == "--approve-reads"));
-        let _ = std::fs::remove_file(file);
-
-        req.permission_mode = "edit-project-ask".into();
-        let (perm, file) = permission_args(&req).unwrap();
-        let file = file.unwrap();
-        let policy: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(policy["defaultAction"], "escalate");
-        assert!(policy.get("autoApprove").is_none());
-        assert!(!perm.iter().any(|arg| arg == "--approve-all" || arg == "--approve-reads"));
-        let _ = std::fs::remove_file(file);
-
-        req.permission_mode = "read-anywhere-edit-project".into();
-        let (_perm, file) = permission_args(&req).unwrap();
-        let file = file.unwrap();
-        let policy: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(policy["defaultAction"], "escalate");
-        let _ = std::fs::remove_file(file);
-
-        req.permission_mode = "full-access".into();
-        let (perm, file) = permission_args(&req).unwrap();
-        assert!(file.is_none());
-        assert_eq!(perm, vec!["--approve-all"]);
-
+    fn security_modes_strip_prompt_scope() {
         let wrapped = super::wrap_security_scope("edit-project-ask", "C:/repo", "Fix the bug");
         assert!(wrapped.contains("Security mode:"));
         assert!(wrapped.contains("Read and Edit"));
         assert_eq!(super::display_user_text("C:/missing-project", &wrapped), "Fix the bug");
+        let skills = super::wrap_project_policy("read-project-strict", "C:/repo", "plan", &[], &["C:/skills".into()]);
+        assert!(skills.contains("C:/skills"), "{skills}");
+        assert!(skills.contains("Only read and search within"));
     }
 
-    #[test]
-    fn terminal_cursor_queries_get_a_reply() {
-        assert_eq!(terminal_query_replies("\u{1b}[6n"), b"\x1b[1;1R");
-        assert_eq!(terminal_query_replies("hello\u{1b}[6nworld\u{1b}[5n"), b"\x1b[1;1R\x1b[0n");
-    }
 
-    #[test]
-    fn wrapped_terminal_json_still_yields_agent_updates() {
-        let line = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"019c","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello from the provider after a long wait"}}}}"#;
-        let wrapped = format!("{}\n{}\r\n", &line[..40], &line[40..]);
-        let mut buffer = strip_terminal_noise(&format!("\u{1b}[32m{wrapped}\u{1b}[0m"));
-        let pieces = take_pty_pieces(&mut buffer, false);
-        assert_eq!(pieces.len(), 1);
-        match &pieces[0] {
-            PtyPiece::Message(message) => {
-                assert_eq!(message["params"]["update"]["content"]["text"], "Hello from the provider after a long wait");
-            }
-            other => panic!("expected a message, got {other:?}"),
-        }
-        assert!(buffer.trim().is_empty());
-    }
 
     #[test]
     fn plan_instructions_do_not_appear_in_chat_history() {
@@ -7687,20 +4788,6 @@ mod tests {
         assert_eq!(super::strip_standing(prompt), "Build plan: Test");
     }
 
-    #[test]
-    fn codex_routes_reviews_to_the_user_and_preserves_session_settings() {
-        for input in [None, Some(r#"{"approvals_reviewer":"auto_review"}"#)] {
-            let config = super::user_review_config(input).unwrap();
-            assert_eq!(config, r#"{"approvals_reviewer":"user"}"#);
-        }
-        let input = r#"{"approval_policy":"on-request","features":{"example":true}}"#;
-        let config = super::user_review_config(Some(input)).unwrap();
-        let value: Value = serde_json::from_str(&config).unwrap();
-        assert_eq!(value["approval_policy"], "on-request");
-        assert_eq!(value["features"]["example"], true);
-        assert!(super::user_review_config(Some("[]")).is_err());
-        assert!(super::codex_env(&["claude".into(), "prompt".into()]).unwrap().is_empty());
-    }
 
     #[test]
     fn project_search_uses_tool_approval_only_when_needed() {
@@ -7766,6 +4853,8 @@ mod tests {
                 assert_eq!(blocked(json!({"kind":"execute","rawInput":{"command":cmd}})), mode != "full-access");
             }
             assert_eq!(blocked(json!({"kind":"read","rawInput":{"path":"Cargo.toml"}})), false);
+            assert_eq!(blocked(json!({"kind":"read","rawInput":{"path":"missing-plan-skill/SKILL.md"}})), false);
+            assert_eq!(blocked(json!({"kind":"read","rawInput":{"path":".ce-ade/skills/ce-ade-plan-mode/SKILL.md"}})), false);
             assert_eq!(blocked(json!({"kind":"write","rawInput":{"path":"new-test-file.rs"}})), mode == "read-project-strict");
             assert_eq!(blocked(json!({"kind":"write","rawInput":{"path":".env.local"}})), mode != "full-access");
         }
@@ -7795,9 +4884,6 @@ mod tests {
 
     #[test]
     fn claude_interactive_permissions() {
-        assert!(super::needs_direct_permissions("claude"));
-        assert!(super::needs_direct_permissions("antigravity"));
-        assert!(!super::needs_direct_permissions("codex"));
         let mut req = request();
         req.agent = "claude".into();
         req.project = env!("CARGO_MANIFEST_DIR").into();
@@ -7811,12 +4897,6 @@ mod tests {
         assert!(super::protection::block(&req, Some(&write)).is_some());
     }
 
-    #[test]
-    fn permission_prompt_is_reported_without_waiting_for_a_newline() {
-        let mut buffer = "Allow shell? (y/N)".to_string();
-        let pieces = take_pty_pieces(&mut buffer, false);
-        assert!(pieces.iter().any(|piece| matches!(piece, PtyPiece::PermissionPrompt)));
-    }
 
     #[test]
     fn ndjson_lines_parse_into_updates_and_results() {
@@ -8028,7 +5108,7 @@ mod tests {
         save("second", "grok agent stdio");
         assert_eq!(grok()[0].record_id, "second");
         assert_eq!(local_sessions(&dir, "C:/work", "codex", None).unwrap()[0].record_id, "first");
-        close_local_session_records(&dir, "C:/work", "grok-build", "chat", configured, &super::Output { code: Some(0), stdout: String::new(), stderr: String::new() }).unwrap();
+        close_local_session_records(&dir, "C:/work", "grok-build", "chat", configured).unwrap();
         assert!(grok().is_empty());
         assert_eq!(std::fs::read(dir.join("first.json")).unwrap(), original);
         std::fs::remove_dir_all(dir).unwrap();
@@ -8087,39 +5167,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[test]
-    fn retained_queue_owner_keeps_chat_closed_across_refresh() {
-        use super::SessionPresence::*;
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(uuid::Uuid::new_v4().to_string());
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("saved.json");
-        let mut record = json!({
-            "acpx_record_id": "saved", "agent_command": "codex-acp", "cwd": "C:/work",
-            "name": "chat", "closed": false, "messages": []
-        });
-        std::fs::write(&path, record.to_string()).unwrap();
-        let open = || local_sessions(&dir, "C:/work", "codex", None).unwrap();
-        let close = |stderr: &str| close_local_session_records(
-            &dir, "C:/work", "codex", "chat", None,
-            &super::Output { code: Some(1), stdout: String::new(), stderr: stderr.into() },
-        );
-        assert_eq!(open().len(), 1);
-        assert!(close("Permission denied").is_err());
-        assert_eq!(open().len(), 1);
-        close("Cannot safely retire queue owner pid 7124: its process birth identity is unverified. Its lease was retained.").unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), record.to_string());
-        assert!(open().is_empty());
-        record["messages"] = json!(["late update"]);
-        std::fs::write(&path, record.to_string()).unwrap();
-        assert!(open().is_empty());
-        assert!(local_sessions_with_closed(&dir, "C:/work", "codex", None, true).unwrap()[0].closed);
-        let mut states = std::collections::HashMap::from([("chat".to_string(), Inconclusive)]);
-        super::check_records(&dir, "C:/work", "codex", None, &mut states);
-        assert_eq!(states["chat"], Closed);
-        super::clear_local_close(&path).unwrap();
-        assert_eq!(open().len(), 1);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
 
     #[test]
     fn closing_a_chat_retires_all_matching_records() {
@@ -8143,7 +5190,7 @@ mod tests {
             ).unwrap();
         }
         assert_eq!(local_sessions(&dir, "C:/work/ce-ade", "codex", None).unwrap().len(), 1);
-        close_local_session_records(&dir, "C:/work/ce-ade", "codex", "chat", None, &super::Output { code: Some(0), stdout: String::new(), stderr: String::new() }).unwrap();
+        close_local_session_records(&dir, "C:/work/ce-ade", "codex", "chat", None).unwrap();
         assert!(local_sessions(&dir, "C:/work/ce-ade", "codex", None).unwrap().is_empty());
         let closed = local_sessions_with_closed(&dir, "C:/work/ce-ade", "codex", None, true).unwrap();
         assert_eq!(closed.len(), 1);
@@ -8160,153 +5207,13 @@ mod tests {
         let nested =
             json!({"action":"ensured","session":{"acpxRecordId":"abc","name":"main","cwd":"C:/p"}});
         assert_eq!(find_record_id(&nested).as_deref(), Some("abc"));
-        let session = session_from(&json!({"acpxRecordId":"r1","name":"docs","cwd":"/p","closed":true,"lastUsedAt":"2026-01-01"})).unwrap();
-        assert_eq!(session.record_id, "r1");
-        assert!(session.closed);
-        assert!(session_from(&json!({"name":"x"})).is_none());
-    }
-
-    #[test]
-    fn custom_agents_merge_into_the_acpx_config() {
-        let dir = std::env::temp_dir().join(format!(
-            "ce-ade-acpx-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("config.json");
-        std::fs::write(
-            &path,
-            r#"{"defaultAgent":"claude","agents":{"mine":{"argv":["x"]}}}"#,
-        )
-        .unwrap();
-        let custom = vec![CustomAgent {
-            name: "dev".into(),
-            label: "Dev".into(),
-            argv: vec!["node".into(), "srv.js".into()],
-        }];
-        sync_config_file(&path, &custom, &[]).unwrap();
-        let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(value["defaultAgent"], "claude");
-        assert_eq!(value["agents"]["mine"]["argv"][0], "x");
-        assert_eq!(value["agents"]["dev"]["argv"][1], "srv.js");
-        sync_config_file(&path, &[], &[]).unwrap();
-        let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert!(value["agents"].get("dev").is_none());
-        assert_eq!(value["agents"]["mine"]["argv"][0], "x");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn records_from_a_replaced_launcher_are_stale() {
         let npx = "npx -y --package=opencode-ai -- opencode acp";
-        let installed = r#""C:\Users\me\AppData\Local\pnpm\opencode.CMD" acp"#;
         let configured = r"C:\Users\me\AppData\Local\pnpm\opencode.CMD acp";
-        assert!(super::started_by_launcher(npx, None));
-        assert!(!super::started_by_launcher(npx, Some(configured)));
-        assert!(super::started_by_launcher(installed, Some(configured)));
         assert!(owns_session("opencode", npx, Some(configured)));
-    }
-
-    #[test]
-    fn builtin_launchers_fill_in_without_replacing_user_entries() {
-        let dir = std::env::temp_dir().join(format!(
-            "ce-ade-acpx-launch-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("config.json");
-        let agy = CustomAgent {
-            name: "antigravity".into(),
-            label: "Antigravity".into(),
-            argv: vec!["C:/agy/bin/agy.exe".into(), "acp".into()],
-        };
-        sync_config_file(&path, &[], std::slice::from_ref(&agy)).unwrap();
-        let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(value["agents"]["antigravity"]["argv"][1], "acp");
-        assert_eq!(value["_ceAdeManagedAgents"][0], "antigravity");
-        sync_config_file(&path, &[], &[]).unwrap();
-        let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert!(value["agents"].get("antigravity").is_none());
-
-        std::fs::write(
-            &path,
-            r#"{"agents":{"antigravity":{"argv":["agy_acp_server.exe"]}}}"#,
-        )
-        .unwrap();
-        sync_config_file(&path, &[], std::slice::from_ref(&agy)).unwrap();
-        let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(
-            value["agents"]["antigravity"]["argv"][0],
-            "agy_acp_server.exe"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn entries_written_for_a_removed_agent_are_cleaned_up() {
-        let dir = std::env::temp_dir().join(format!("ce-ade-acpx-retired-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("config.json");
-        std::fs::write(
-            &path,
-            r#"{"agents":{"cursor":{"argv":["agent","acp"]},"ce-ade-cursor":{"argv":["agent","acp","--trust"]},"gemini":{"argv":["mine"]}},"_ceAdeManagedAgents":["cursor","ce-ade-cursor"]}"#,
-        )
-        .unwrap();
-        sync_config_file(&path, &[], &[]).unwrap();
-        let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(value["agents"], json!({"gemini":{"argv":["mine"]}}));
-    }
-
-    #[test]
-    fn grok_launcher_replaces_only_a_generic_entry() {
-        let dir = std::env::temp_dir().join(format!(
-            "ce-ade-acpx-grok-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("config.json");
-        let grok = CustomAgent {
-            name: "grok-build".into(),
-            label: "Grok Build".into(),
-            argv: vec![
-                "C:/Users/me/.grok/bin/grok.exe".into(),
-                "agent".into(),
-                "stdio".into(),
-            ],
-        };
-        std::fs::write(
-            &path,
-            r#"{"agents":{"grok-build":{"argv":["grok","agent","stdio"]}}}"#,
-        )
-        .unwrap();
-        sync_config_file(&path, &[], std::slice::from_ref(&grok)).unwrap();
-        let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(
-            value["agents"]["grok-build"]["argv"][0],
-            "C:/Users/me/.grok/bin/grok.exe"
-        );
-        assert_eq!(value["agents"]["grok-build"]["argv"][1], "agent");
-        assert_eq!(value["agents"]["grok-build"]["argv"][2], "stdio");
-
-        std::fs::write(
-            &path,
-            r#"{"agents":{"grok-build":{"argv":["C:/custom/grok.exe","agent","stdio"]}}}"#,
-        )
-        .unwrap();
-        sync_config_file(&path, &[], std::slice::from_ref(&grok)).unwrap();
-        let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(value["agents"]["grok-build"]["argv"][0], "C:/custom/grok.exe");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -8344,7 +5251,7 @@ mod tests {
         for (record, empty) in [
             (format!(r#"{{{head},"name":"main","messages":[]}}"#), true),
             (format!("{{{head},\"name\":\"main\",\"messages\": [\n  ]}}"), true),
-            // acpx can write the name after the messages.
+            // Older records can write the name after the messages.
             (format!(r#"{{{head},"messages":[],"name":"main"}}"#), true),
             (format!(r#"{{{head},"name":"main","messages":[{{"User":{{}}}}]}}"#), false),
             (format!(r#"{{{head},"messages":[{{"User":{{}}}}],"name":"main"}}"#), false),
@@ -8434,6 +5341,21 @@ mod tests {
         }))
         .unwrap();
         assert!(parsed.attachments.is_empty());
+    }
+
+    #[test]
+    fn a_temporary_chat_does_not_need_a_saved_record() {
+        let mut parsed: PromptRequest = serde_json::from_value(json!({
+            "turnId": "t",
+            "project": env!("CARGO_MANIFEST_DIR"),
+            "agent": "claude",
+            "session": "ce-ade-cheap-turn-1-0",
+            "recordId": "once-abc",
+            "prompt": "hi"
+        }))
+        .unwrap();
+        parsed.resolve_checkout().unwrap();
+        assert!(parsed.worktree.is_none());
     }
 
     #[test]
@@ -8545,16 +5467,19 @@ mod tests {
                 fast: false,
                 id: "auto".into(),
                 name: "Auto".into(),
+                efforts: None,
             },
             super::AdvertisedModel {
                 fast: false,
                 id: "  ".into(),
                 name: "Blank".into(),
+                efforts: None,
             },
             super::AdvertisedModel {
                 fast: false,
                 id: "gemini-4-neon-high".into(),
                 name: " ".into(),
+                efforts: Some(vec!["high".into(), "xhigh".into()]),
             },
         ];
         super::write_cli_models_cache(&path, &models);
@@ -8566,11 +5491,13 @@ mod tests {
                     fast: false,
                     id: "auto".into(),
                     name: "Auto".into(),
+                    efforts: None,
                 },
                 super::AdvertisedModel {
                     fast: false,
                     id: "gemini-4-neon-high".into(),
                     name: "gemini-4-neon-high".into(),
+                    efforts: Some(vec!["high".into(), "xhigh".into()]),
                 },
             ]
         );
@@ -8583,55 +5510,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn deferred_action_replies_trigger_auto_continue_only_in_action_modes() {
-        let mut req = request();
-        let mut attempt = super::Attempt {
-            code: Some(0),
-            stop_reason: Some("end_turn".into()),
-            error: None,
-            stderr: String::new(),
-            argv: Vec::new(),
-            cancelled: false,
-            tool_calls: 0,
-            mutating_tool_calls: 0,
-            asked_question: false,
-            last_message: "I’ll inspect the mobile header and its button styles, then update these two controls to use the project’s actual button styling.".into(),
-        };
-        assert!(super::should_auto_continue(&req, &attempt));
-
-        attempt.tool_calls = 1;
-        assert!(super::should_auto_continue(&req, &attempt));
-
-        attempt.mutating_tool_calls = 1;
-        assert!(!super::should_auto_continue(&req, &attempt));
-
-        attempt.mutating_tool_calls = 0;
-        attempt.tool_calls = 0;
-        attempt.asked_question = true;
-        assert!(!super::should_auto_continue(&req, &attempt));
-
-        attempt.asked_question = false;
-        req.work_mode = Some("ask".into());
-        assert!(!super::should_auto_continue(&req, &attempt));
-        req.work_mode = Some("plan".into());
-        assert!(!super::should_auto_continue(&req, &attempt));
-
-        req.work_mode = Some("agent".into());
-        req.permission_mode = "read-project-strict".into();
-        assert!(!super::should_auto_continue(&req, &attempt));
-
-        req.permission_mode = "read-project-ask".into();
-        for reply in [
-            "I updated MobileHeader.tsx so both controls use Button.",
-            "Should these use primary or secondary styling?",
-            "I inspected MobileHeader.tsx and found no changes needed.",
-            "Here is how MobileHeader works. Let me know if you want changes.",
-        ] {
-            attempt.last_message = reply.into();
-            assert!(!super::should_auto_continue(&req, &attempt), "{reply}");
-        }
-    }
 
     #[test]
     fn missing_session_retry_requires_no_turn_activity() {
@@ -8666,11 +5544,6 @@ mod tests {
         assert_eq!(reply, "I’ll inspect MobileHeader.tsx.Updated both buttons.");
     }
 
-    #[test]
-    fn continue_prompt_is_hidden_from_display_user_text() {
-        let prompt = super::continue_prompt(true);
-        assert_eq!(super::display_user_text("C:/missing-project", &prompt), "");
-    }
 }
 
 #[test]

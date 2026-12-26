@@ -11,10 +11,12 @@ import { memo, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "../../../lib/cn";
 import { useFileErrors } from "../../../lib/monaco/errors";
 import { observeResize } from "../../../lib/observe-resize";
+import { projectKey } from "../../../lib/paths";
 import { useRailBottomDropIndex, useRailToolDragging } from "../../../lib/rail-drag";
 import { usePanelDrag } from "../../ActivityRail";
 import { TOOL_ICONS } from "../../tool-icons";
 import { useLayout, TOOL_LABELS, isToolId, type ToolId } from "../../../lib/stores/layout";
+import { useTerminals } from "../../../lib/stores/terminals";
 import { ContextMenu, ContextMenuItem } from "../../ContextMenu";
 
 type Props = {
@@ -80,6 +82,10 @@ export const BottomPanel = memo(function BottomPanel({ children, project, visibl
   const collapsed = useLayout((state) => state.bottomCollapsed);
   const files = Object.values(useFileErrors()).filter((file) => file.project === project);
   const count = files.reduce((sum, file) => sum + file.errors.length, 0);
+  const owner = project ? projectKey(project) : null;
+  const terminalCount = useTerminals((state) =>
+    owner ? state.terminals.filter((terminal) => terminal.project === owner).length : 0,
+  );
   const tabsRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
 
@@ -101,7 +107,7 @@ export const BottomPanel = memo(function BottomPanel({ children, project, visibl
       stopTabs();
       stopMeasure();
     };
-  }, [visible, count]);
+  }, [visible, count, terminalCount]);
 
   return (
     <section id="bottom-panel" className={cn("relative min-h-0 min-w-0 flex-1 flex-col bg-chrome", visible ? "flex" : "hidden")}>
@@ -132,7 +138,9 @@ export const BottomPanel = memo(function BottomPanel({ children, project, visibl
             const tabTitle =
               item.tab === "errors" && count > 0
                 ? `${item.label} (${count})`
-                : item.label;
+                : item.tab === "terminal" && terminalCount > 0
+                  ? `${item.label} (${terminalCount})`
+                  : item.label;
             return (
               <button
                 id={`bottom-tab-${item.tab}`}
@@ -162,6 +170,11 @@ export const BottomPanel = memo(function BottomPanel({ children, project, visibl
                 {item.tab === "errors" && count > 0 && (
                   <span id="bottom-tab-error-count" className="rounded-full bg-red-500/20 px-1.5 text-[10px] text-red-400">
                     {count}
+                  </span>
+                )}
+                {item.tab === "terminal" && terminalCount > 0 && (
+                  <span id="bottom-tab-terminal-count" className="rounded-full bg-zinc-800 px-1.5 text-[10px] tabular-nums text-zinc-300">
+                    {terminalCount}
                   </span>
                 )}
               </button>
@@ -204,6 +217,11 @@ export const BottomPanel = memo(function BottomPanel({ children, project, visibl
               {item.tab === "errors" && count > 0 ? (
                 <span id="bottom-tab-measure-error-count" className="rounded-full bg-red-500/20 px-1.5 text-[10px] text-red-400">
                   {count}
+                </span>
+              ) : null}
+              {item.tab === "terminal" && terminalCount > 0 ? (
+                <span id="bottom-tab-measure-terminal-count" className="rounded-full bg-zinc-800 px-1.5 text-[10px] tabular-nums text-zinc-300">
+                  {terminalCount}
                 </span>
               ) : null}
             </span>

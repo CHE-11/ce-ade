@@ -64,7 +64,16 @@ fn profile_config(spec: &Spec, profile: &str, guarded: bool) -> Vec<(String, Val
         }
         READ => {
             project.insert(".".into(), json!(if spec.access == "none" { "deny" } else { "read" }));
-            json!({"filesystem": {":minimal": "read", "glob_scan_max_depth": 12, ":workspace_roots": project}, "network": {"enabled": false}})
+            let mut filesystem = json!({":minimal": "read", "glob_scan_max_depth": 12, ":workspace_roots": project});
+            // Codex reads inside its sandbox without asking. Skill folders sit outside the project.
+            if spec.access != "none" {
+                if let Some(files) = filesystem.as_object_mut() {
+                    for root in spec.rules["request"]["skillRoots"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                        files.insert(root.to_owned(), json!("read"));
+                    }
+                }
+            }
+            json!({"filesystem": filesystem, "network": {"enabled": false}})
         }
         EDIT => json!({"extends": ":workspace", "workspace_roots": roots,
             "filesystem": {"glob_scan_max_depth": 12, ":workspace_roots": project}, "network": {"enabled": false}}),
@@ -81,7 +90,9 @@ fn profile_config(spec: &Spec, profile: &str, guarded: bool) -> Vec<(String, Val
 
 /// ce-ade's own reader. Codex has to ask before each call, so `access` sees every file.
 fn reader_config(spec: &Spec) -> Result<Value, String> {
-    let (command, args, env) = crate::project_reader::command(&spec.cwd, spec.rules["request"]["project"].as_str())?;
+    let skills = spec.rules["request"]["skillRoots"].as_array().into_iter().flatten()
+        .filter_map(|value| value.as_str().map(str::to_owned)).collect::<Vec<_>>();
+    let (command, args, env) = crate::project_reader::command(&spec.cwd, spec.rules["request"]["project"].as_str(), &skills)?;
     Ok(json!({"command": command, "args": args, "env": env, "required": true, "default_tools_approval_mode": "prompt"}))
 }
 
@@ -581,6 +592,9 @@ mod tests {
         assert!(files.get(":root").is_none(), "{files}");
         assert_eq!(files[":workspace_roots"]["."], "read");
         assert_eq!(files[":workspace_roots"]["**/.env"], "deny");
+        let skilled = profile_config(&Spec { rules: json!({"request": {"skillRoots": ["C:/skills"]}}), ..spec("read") }, READ, false);
+        assert_eq!(skilled[1].1["filesystem"]["C:/skills"], "read");
+        assert!(profile_config(&Spec { rules: json!({"request": {"skillRoots": ["C:/skills"]}}), ..spec("none") }, READ, false)[1].1["filesystem"].get("C:/skills").is_none());
         let none = profile_config(&spec("none"), READ, false);
         assert_eq!(none[1].1["filesystem"][":workspace_roots"]["."], "deny");
         let edit = profile_config(&Spec { writable: vec!["C:/other".into()], ..spec("edit") }, EDIT, false);

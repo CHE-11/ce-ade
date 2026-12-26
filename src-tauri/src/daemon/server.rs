@@ -117,10 +117,19 @@ pub fn serve(home: PathBuf, build: String, host: Arc<dyn Host>, limits: Limits) 
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
     });
+    let tray = super::tray::attach();
+    let mut ticked = Instant::now();
     while !daemon.quit.load(Ordering::SeqCst) {
-        std::thread::sleep(Duration::from_millis(250));
-        daemon.tick();
+        if tray.as_ref().is_some_and(super::tray::Tray::kill_requested) {
+            daemon.force_stop();
+        }
+        if ticked.elapsed() >= Duration::from_millis(250) {
+            daemon.tick();
+            ticked = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
+    drop(tray);
     super::remove_state(&home, &daemon.hello);
     // Give the last replies time to leave.
     std::thread::sleep(Duration::from_millis(100));
@@ -172,6 +181,29 @@ impl Daemon {
         drop((quiet_since, chats));
         // Ending a process can take a moment. Do it without holding up the chats.
         drop(ended);
+    }
+
+    /// Ends every turn and then the daemon. The tray uses this when the window cannot.
+    fn force_stop(self: &Arc<Self>) {
+        let mut chats = self.chats();
+        if chats.closing {
+            return;
+        }
+        chats.closing = true;
+        let running: Vec<Sender<Control>> = chats.active.values().map(|active| active.control.clone()).collect();
+        drop(chats);
+        for control in &running {
+            let _ = control.send(Control::Stop);
+        }
+        let daemon = self.clone();
+        std::thread::spawn(move || {
+            // Each turn saves its chat as it ends.
+            let end = Instant::now() + Duration::from_secs(20);
+            while !daemon.chats().active.is_empty() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            daemon.quit.store(true, Ordering::SeqCst);
+        });
     }
 
     fn connection(self: Arc<Self>, stream: Stream) {
@@ -273,7 +305,10 @@ impl Daemon {
                 drop(chats);
                 Ok(json!({"closed": idle.is_some()}))
             }
-            "models" => self.host.models(&text(&message, "provider")?),
+            "models" => {
+                let launch = message["launch"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
+                self.host.models(&text(&message, "provider")?, &launch)
+            }
             "shutdown" => {
                 let mut chats = self.chats();
                 if !chats.active.is_empty() && message["force"] != true {

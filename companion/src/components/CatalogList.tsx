@@ -2,7 +2,6 @@ import { useRef, useState, type ReactNode } from "react";
 import { archiveGesture } from "../lib/archive-swipe";
 import {
   ArrowDownWideNarrow,
-  Check,
   ChevronRight,
   Circle,
   CircleAlert,
@@ -26,7 +25,6 @@ import {
   ShieldQuestion,
   Square,
   Archive,
-  Star,
   X,
   ChevronsUpDown,
   ChevronsDownUp,
@@ -262,8 +260,6 @@ export function CatalogList({
   listing,
   model,
   desktop,
-  pins,
-  pin,
   create,
   open,
   archiveAction,
@@ -273,8 +269,6 @@ export function CatalogList({
   listing: ReturnType<typeof useListing>;
   model: Model;
   desktop: ReactNode;
-  pins: string[];
-  pin: (id: string) => void;
   create: (id: string) => void;
   open: (id: string) => void;
   archiveAction: (entry: Entry) => (() => void) | undefined;
@@ -311,7 +305,7 @@ export function CatalogList({
     ["action", "Request", options(["approval", "question", "plan"])],
   ] as const;
   const active = fields.filter(([key]) => f[key]);
-  const count = active.length + Number(f.star);
+  const count = active.length;
   const row = (e: Entry) => (
     <ChatRow key={e.key} entry={e} open={() => open(e.key)} now={now} archive={archiveAction(e)} />
   );
@@ -417,10 +411,6 @@ export function CatalogList({
         }}
       >
         <div className="panelBody">
-          <button aria-pressed={f.star} onClick={() => set({ ...f, star: !f.star })}>
-            <Star size={16} />
-            Starred only{f.star && <Check size={16} />}
-          </button>
           {fields.map(([key, label, items]) => (
             <Combobox
               key={key}
@@ -440,12 +430,6 @@ export function CatalogList({
       </dialog>
       {!!count && (
         <div className="chips">
-          {f.star && (
-            <button onClick={() => set({ ...f, star: false })}>
-              Starred
-              <X size={13} />
-            </button>
-          )}
           {active.map(([key, , items]) => (
             <button key={key} onClick={() => set({ ...f, [key]: "" })}>
               {items.find((o) => o.value === f[key])?.label ?? f[key]}
@@ -481,7 +465,6 @@ export function CatalogList({
         })
       ) : (
         groups.map(({ key, desktop: d, project: p, rows, waiting, failures, running }) => {
-          const starred = pins.includes(key);
           return (
             <div className="cluster" key={key}>
               <div className="clusterHead">
@@ -495,22 +478,20 @@ export function CatalogList({
                   <span>
                     {p.name}
                     <small>
-                      {multiple && d.device + " · "}
-                      {rows.length} {rows.length === 1 ? "chat" : "chats"}
+                      <span className="clusterMeta">
+                        {multiple && d.device + " · "}
+                        {rows.length} {rows.length === 1 ? "chat" : "chats"}
+                      </span>
+                      {!!p.worktrees?.length && <Signal kind="tree" count={p.worktrees.length} />}
                     </small>
                   </span>
-                  {!!waiting && <Signal kind="attention" count={waiting} />}
-                  {!!failures && <Signal kind="failure" count={failures} />}
-                  {!!running && <Signal kind="running" count={running} />}
-                  {!!p.worktrees?.length && <Signal kind="tree" count={p.worktrees.length} />}
-                </button>
-                <button
-                  title={starred ? "Unstar" : "Star"}
-                  aria-label={(starred ? "Unstar " : "Star ") + p.name}
-                  aria-pressed={starred}
-                  onClick={() => pin(key)}
-                >
-                  <Star size={16} fill={starred ? "currentColor" : "none"} />
+                  {(!!running || !!waiting || !!failures) && (
+                    <span className="clusterSignals">
+                      {!!running && <Signal kind="running" count={running} />}
+                      {!!waiting && <Signal kind="attention" count={waiting} />}
+                      {!!failures && <Signal kind="failure" count={failures} />}
+                    </span>
+                  )}
                 </button>
                 {d.data.access.create && d.data.access.send && !!p.agents.length && (
                   <button

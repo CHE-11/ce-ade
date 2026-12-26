@@ -11,8 +11,8 @@ import { FocusLogPanelView } from "./FocusLogPanelView";
 import { SessionsPanelView } from "./SessionsPanelView";
 import { WorktreeLogPanelView } from "./WorktreeLogPanelView";
 
-const tabs = ["completion", "focus", "worktree", "daemon", "daemonTest", "paseo", "sessions", "usage", "processes"] as const;
-const labels: Record<LogsTab, string> = { completion: "Completion", focus: "Focus", worktree: "Tree Name Logs", daemon: "ce-ade", daemonTest: "ce-ade Test", paseo: "Paseo", sessions: "Sessions", usage: "Usage", processes: "Processes" };
+const tabs = ["completion", "focus", "worktree", "daemon", "daemonTest", "sessions", "usage", "processes"] as const;
+const labels: Record<LogsTab, string> = { completion: "Completion", focus: "Focus", worktree: "Tree Name Logs", daemon: "ce-ade", daemonTest: "ce-ade Test", sessions: "Sessions", usage: "Usage", processes: "Processes" };
 
 type Props = { project: string | null; instance?: string; visible?: boolean };
 

@@ -39,13 +39,13 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
   const imports = {
     zustand: { create: createStore },
     "../paths": paths,
-    "../monaco/view-state": { dropViewState() {} },
+    "../monaco/view-state": { dropViewState() {}, moveViewState() {} },
     "../runtime/resource-subscriptions": { resourceSubscriptions() {} },
     "../workspace-state": workspace,
     "../interaction-metrics": { beginInteraction() {} },
   };
   const editor = await loadHelper("stores/editor", imports, globals);
-  const useSettings = createStore(() => ({ agents: { models: {} } }));
+  const useSettings = createStore(() => ({ agents: { models: {}, thinking: {}, modelThinking: {}, customAgents: [], enabledAgents: null, agentOrder: [] } }));
   let provisions = 0;
   const errors = [];
   const agents = await loadHelper("stores/agents", {
@@ -53,6 +53,11 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
     "../performance/history-retention": await loadHelper("performance/history-retention"),
     "../agent-summary": await loadHelper("agent-summary"),
     "./settings": { useSettings },
+    "../agent-continue": await loadHelper("agent-continue", {
+      "./agent-mentions": { formatChatTranscript: items => items.filter(item => item.kind === "user" || item.kind === "message").map(item => `${item.kind === "user" ? "User" : "Assistant"}:\n${item.text ?? ""}`).join("\n\n") },
+      "./agent-models": await import("./agent-models.ts"),
+    }),
+    "../agent-models": await import("./agent-models.ts"),
     "../agent-work-modes": { workModeOf: () => ({ id: "agent" }) },
     "../agent-activity": { activityKey: (...parts) => parts.join("/") },
     "../tree": { messageOf: error => error.message },
@@ -64,10 +69,22 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
   }, globals);
   editor.useEditor.setState({ project: "p" });
   agents.useAgents.setState({ project: "p" });
+  const agentContinue = await loadHelper("agent-continue", {
+    "./agent-mentions": { formatChatTranscript: items => items.filter(item => item.kind === "user" || item.kind === "message").map(item => `${item.kind === "user" ? "User" : "Assistant"}:\n${item.text ?? ""}`).join("\n\n") },
+    "./agent-models": await import("./agent-models.ts"),
+  });
+  const continueChat = await loadHelper("continue-agent-chat", {
+    "./agent-models": await import("./agent-models.ts"),
+    "./agent-continue": agentContinue,
+    "./paths": paths,
+    "./stores/agents": agents, "./stores/editor": editor, "./stores/settings": { useSettings },
+  }, globals);
   const { openNewAgentChat, switchAgentProvider } = await loadHelper("reuse-editor-tab", {
     "./agent-summary": await loadHelper("agent-summary"),
     "./chat-projects": { chatProjects: () => [], scopeKey: (...parts) => parts.join("/") },
     "./agent-models": await import("./agent-models.ts"),
+    "./agent-continue": agentContinue,
+    "./continue-agent-chat": continueChat,
     "./stores/settings": { useSettings }, "./stores/editor": editor, "./stores/agents": agents, "./agent-context": context,
     "./paths": paths, "./workspace-state": workspace,
   }, globals);
@@ -122,18 +139,21 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
 
   live = "";
   agents.useAgents.getState().states[to].items.push({ kind: "user", text: "earlier" });
-  assert.equal(switchAgentProvider("p", next, "codex"), second);
-  assert.ok(group().tabs.includes(moved));
-  assert.equal(values.get(nextKey), "");
-  const reused = editor.useEditor.getState().tabs[second];
-  assert.equal(values.get(agents.composerDraftKey("p", "codex", reused.session)), "last keystroke ");
+  const continued = switchAgentProvider("p", next, "codex");
+  const continuedTab = editor.useEditor.getState().tabs[continued];
+  assert.equal(continuedTab.agent, "codex");
+  assert.notEqual(continuedTab.session, editor.useEditor.getState().tabs[second]?.session);
+  assert.ok(!group().tabs.includes(moved));
+  assert.match(agents.useAgents.getState().states[agents.sessionKey("codex", continuedTab.session)].continuedContext, /earlier/);
+  assert.equal(agents.useAgents.getState().states[agents.sessionKey("codex", continuedTab.session)].continuationPending, true);
+  const reused = continuedTab;
   assert.equal(agents.useAgents.getState().attachments[agents.sessionKey("codex", reused.session)], files);
 
   values.set(agents.composerDraftKey("p", "codex", reused.session), "");
-  const attachmentsOnly = switchAgentProvider("p", reused, "other");
-  assert.notEqual(attachmentsOnly, moved);
-  assert.ok(!group().tabs.includes(second));
+  const attachmentsOnly = switchAgentProvider("p", { agent: "codex", session: reused.session }, "other");
   const last = editor.useEditor.getState().tabs[attachmentsOnly];
+  assert.equal(last.agent, "other");
+  assert.match(agents.useAgents.getState().states[agents.sessionKey("other", last.session)].continuedContext, /earlier/);
   assert.equal(agents.useAgents.getState().attachments[agents.sessionKey("other", last.session)], files);
 });
 
@@ -1181,6 +1201,7 @@ import { startupState, initialMode } from "./window-state.ts";
 
 test("new windows inherit the mode but never the primary tabs or drafts", () => {
   assert.equal(initialMode("workspace-chat-42"), "chat");
+  assert.equal(initialMode("workspace-knowledge-7"), "knowledge");
   assert.equal(initialMode("workspace-agent-13"), "agent");
   assert.equal(initialMode("main"), "agent");
   const primary = restoreTabs([]);

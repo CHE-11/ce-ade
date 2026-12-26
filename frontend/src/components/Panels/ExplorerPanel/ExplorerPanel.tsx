@@ -93,6 +93,7 @@ type Props = {
     attach?: (path: string, folder: boolean) => void;
     checkClosed: (path: string) => void;
     move: (from: string, to: string, replace: boolean) => Promise<void>;
+    remove?: (path: string) => Promise<void>;
   };
   /** Path to expand to and select, with a nonce so the same path can be revealed twice. */
   reveal: { path: string; nonce: number; expand?: boolean } | null;
@@ -777,7 +778,8 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     const loc = resolveLocation(target.path);
     if (!loc.rootProject || !loc.relativePath) return;
     chatFiles?.checkClosed(loc.relativePath);
-    await deleteProjectPath(loc.rootProject, loc.relativePath);
+    if (chatFiles?.remove) await chatFiles.remove(loc.relativePath);
+    else await deleteProjectPath(loc.rootProject, loc.relativePath);
     if (chatFiles) return;
     if (prevProjectKeyRef.current !== currentProjectKey) return;
     const state = useEditor.getState();

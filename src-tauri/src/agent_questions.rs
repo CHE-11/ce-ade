@@ -1,6 +1,6 @@
 //! Clarifying questions bridge for agent sessions.
 //!
-//! acpx launches this executable with `--ce-ade-question-mcp`, which calls back
+//! The agent service launches this executable with `--ce-ade-question-mcp`, which calls back
 //! here over loopback HTTP when an agent calls `ask_question`. The app emits an
 //! event for the matching chat, waits for the user's answer (or skip), and
 //! returns the structured response to the waiting tool call.
@@ -158,7 +158,7 @@ pub fn shutdown() {
     let _ = std::fs::remove_file(bridge.endpoint_path());
 }
 
-/// The stdio MCP server acpx starts so an agent can ask the user clarifying questions.
+/// The stdio MCP server the agent service starts so an agent can ask the user clarifying questions.
 pub fn agent_server(project: &str, session_key: &str) -> Result<McpServer, String> {
     Ok(McpServer {
         id: SERVER_NAME.to_string(),

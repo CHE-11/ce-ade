@@ -81,8 +81,44 @@ pub use browser_mcp::serve as serve_browser_mcp;
 pub use computer::MCP_FLAG as COMPUTER_MCP_FLAG;
 pub use computer_mcp::serve as serve_computer_mcp;
 
+/// Runs this process as the daemon or one of its MCP helpers. False for a normal start.
+pub fn headless() -> bool {
+    if code_mode_headless() {
+        return true;
+    }
+    if daemon_headless() {
+        return true;
+    }
+    let has = |flag: &str| std::env::args().any(|arg| arg == flag);
+    if has(SWARM_READER_FLAG) {
+        serve_swarm_reader();
+        return true;
+    }
+    if has(PROJECT_READER_FLAG) {
+        serve_project_reader();
+        return true;
+    }
+    if has(TASKS_MCP_FLAG) {
+        serve_tasks_mcp();
+        return true;
+    }
+    if has(BROWSER_MCP_FLAG) {
+        serve_browser_mcp();
+        return true;
+    }
+    if has(COMPUTER_MCP_FLAG) {
+        serve_computer_mcp();
+        return true;
+    }
+    if has(QUESTION_MCP_FLAG) {
+        serve_question_mcp();
+        return true;
+    }
+    false
+}
+
 /// Runs this process as the agents' daemon, or as one of its helpers. False for a normal start.
-pub fn daemon_headless() -> bool {
+fn daemon_headless() -> bool {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let has = |flag: &str| args.iter().any(|arg| arg == flag);
     #[cfg(debug_assertions)]
@@ -122,6 +158,21 @@ fn run_daemon(home: PathBuf) -> Result<(), String> {
     let limits = daemon::server::Limits { idle_agent: Duration::from_secs(15 * 60), idle_daemon: Duration::from_secs(60) };
     let host = Arc::new(agents::host::AppHost::new(&home));
     daemon::server::serve(home, build, host, limits)
+}
+
+/// Library tests copy this harness to host `--daemon` and the rewritten MCP helpers.
+/// The harness has no `main`, so those flags are handled before tests start.
+#[cfg(all(test, windows))]
+mod test_daemon_boot {
+    #[used]
+    #[unsafe(link_section = ".CRT$XCU")]
+    static BOOT: unsafe extern "C" fn() = boot;
+
+    unsafe extern "C" fn boot() {
+        if crate::headless() {
+            std::process::exit(0);
+        }
+    }
 }
 
 use batch::CommitRequest;
@@ -288,15 +339,7 @@ fn patch_app_settings(
     app: tauri::AppHandle,
     patch: app_settings::AppSettingsPatch,
 ) -> Result<(), String> {
-    let custom_agents = patch
-        .agents
-        .as_ref()
-        .filter(|agents| patch.agent_baseline.as_ref().is_none_or(|base| base.custom_agents != agents.custom_agents))
-        .map(|agents| agents.custom_agents.clone());
     app_settings::patch_app_settings(&app, patch)?;
-    if let Some(custom) = custom_agents {
-        agents::sync_custom_agents(&custom)?;
-    }
     Ok(())
 }
 
@@ -404,13 +447,6 @@ async fn agent_cli_auth(agent: String) -> Result<agent_cli::AgentCliAuth, String
 #[tauri::command]
 async fn update_agent_cli(agent: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || agent_cli::update_agent_cli(agent))
-        .await
-        .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-async fn open_acpx_config() -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(agents::open_acpx_config)
         .await
         .map_err(|error| error.to_string())?
 }
@@ -726,6 +762,16 @@ async fn publish_gist(
 #[tauri::command]
 fn init_repo(path: String) -> Result<(), String> {
     git::init_repo(Path::new(&path))
+}
+
+#[tauri::command]
+async fn create_project(parent: String, name: String) -> Result<String, String> {
+    let created = tauri::async_runtime::spawn_blocking(move || {
+        git::create_project(Path::new(&parent), &name)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    Ok(created.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -1964,16 +2010,6 @@ async fn agent_session_reopen(project: String, agent: String, name: String, reco
 }
 
 #[tauri::command]
-async fn paseo_status(app: tauri::AppHandle) -> Result<agents::paseo::PaseoStatus, String> {
-    blocking(move || agents::paseo::status(&app)).await
-}
-
-#[tauri::command]
-async fn paseo_install(app: tauri::AppHandle) -> Result<agents::paseo::PaseoStatus, String> {
-    blocking(move || agents::paseo::install(&app)).await
-}
-
-#[tauri::command]
 async fn agent_session_new(
     window: tauri::Webview,
     app: tauri::AppHandle,
@@ -2092,9 +2128,9 @@ async fn agent_history_detail(app: tauri::AppHandle, project: String, agent: Str
 }
 
 #[tauri::command]
-async fn agent_history_search(app: tauri::AppHandle, project: String, agent: String, text: String, offset: u32)
+async fn agent_history_search(app: tauri::AppHandle, project: String, agent: String, text: String, offset: u32, oldest: Option<bool>)
     -> Result<serde_json::Value,String> {
-    blocking(move || agents::history::search(&app,project,agent,text,offset)).await
+    blocking(move || agents::history::search(&app,project,agent,text,offset,oldest.unwrap_or(false))).await
 }
 
 #[tauri::command]
@@ -2310,7 +2346,7 @@ async fn agent_prompt(
         let chat = agents::backend::Chat { project: &project, agent: &agent, session: &name };
         let backend = agents::backend::pick(&app, &chat)?;
         if !backend.owns(request.record_id.as_deref()) {
-            // The empty chat this turn was meant for has just moved to the other runtime.
+            // The empty chat this turn was meant for was replaced before the prompt started.
             request.record_id = Some(backend.start(&app, &chat, request.work_mode.as_deref() == Some("simple"))?.record_id);
         }
         active.report_tag_error(&request.turn_id, backend.runtime());
@@ -2360,6 +2396,11 @@ async fn agent_permission_respond(window: tauri::Webview, turn_id: Option<String
     if let Some(id) = &turn_id { windows::verify_turn(window.label(), id)?; }
     // The daemon confirms each answer, so this must not hold the window's thread.
     blocking(move || agents::respond_permission(turn_id.as_deref(), &request_id, allow, decision)).await
+}
+
+#[tauri::command]
+async fn agent_allow_all_chat(project: String, agent: String, session: String, enabled: bool) -> Result<(), String> {
+    blocking(move || agents::set_allow_all_chat(&project, &agent, &session, enabled)).await
 }
 
 /// Turns that ce-ade's agents kept running while this window was closed.
@@ -2452,6 +2493,31 @@ async fn agent_service_test_prompt(
         ))
     })
     .await
+}
+
+#[tauri::command]
+async fn agent_service_test_matrix(
+    app: tauri::AppHandle,
+    cwd: Option<String>,
+    timeout_secs: Option<u64>,
+    cases: Vec<agents::compat::CompatMatrixCase>,
+) -> Result<agents::compat::CompatMatrixResult, String> {
+    blocking(move || agents::compat::run(&app, cwd, timeout_secs, cases)).await
+}
+
+#[tauri::command]
+fn agent_service_test_matrix_cancel() {
+    agents::compat::cancel();
+}
+
+#[tauri::command]
+async fn agent_session_computer_use(
+    project: String,
+    agent: String,
+    session: String,
+    enabled: bool,
+) -> Result<(), String> {
+    blocking(move || computer::set_session_computer_use(&project, &agent, &session, enabled)).await
 }
 
 #[tauri::command]
@@ -2778,14 +2844,7 @@ pub fn run() {
             std::thread::spawn(move || {
                 agent_plans::cleanup(&plans_app);
             });
-            let custom_agents = app_settings::app_settings(app.handle())
-                .map(|settings| settings.agents.custom_agents)
-                .unwrap_or_default();
-            std::thread::spawn(move || {
-                if let Err(error) = agents::sync_custom_agents(&custom_agents) {
-                    eprintln!("ce-ade could not update the acpx agent config: {error}");
-                }
-            });
+            let _ = app_settings::app_settings(app.handle());
             if let Some(window) = app.get_webview_window("main") {
                 windows::configure(&window)?;
             }
@@ -2849,9 +2908,6 @@ pub fn run() {
             theme_css,
             patch_app_settings,
             app_settings::set_code_mode,
-            app_settings::set_agent_runtime,
-            paseo_status,
-            paseo_install,
             app_settings::set_code_graph,
             code_graph_status,
             code_graph_panel,
@@ -2926,6 +2982,7 @@ pub fn run() {
             open_in_terminal,
             reveal_in_explorer,
             init_repo,
+            create_project,
             clone_repo,
             list_github_repos,
             list_github_gists,
@@ -3055,7 +3112,6 @@ pub fn run() {
             validation_run,
             validation_cancel,
             agent_runtime_status,
-            open_acpx_config,
             agent_sessions,
             agent_session_presence,
             agent_session_ensure,
@@ -3091,6 +3147,7 @@ pub fn run() {
             cheap_prompt,
             cheap_active,
             agent_permission_respond,
+            agent_allow_all_chat,
             agent_running_turns,
             agent_join,
             agent_service_status,
@@ -3101,12 +3158,15 @@ pub fn run() {
             agent_service_clear_error,
             agent_service_test_models,
             agent_service_test_prompt,
+            agent_service_test_matrix,
+            agent_service_test_matrix_cancel,
             agent_plans::agent_plans_list,
             agent_plans::agent_plan_save,
             agent_plans::agent_plan_delete,
             agent_question_respond,
             agent_cancel,
             agent_set_model,
+            agent_session_computer_use,
             agent_set_mode,
             agent_status,
             dev_feedback_probe,
@@ -3142,7 +3202,6 @@ pub fn run() {
                 agent_cli::shutdown_catalog();
                 agents::native::shutdown();
                 agents::remote::shutdown(app_settings::keep_agents_running(_app));
-                agents::paseo::shutdown();
                 _app.state::<code_graph::Service>().stop();
                 browser::shutdown();
                 agent_questions::shutdown();

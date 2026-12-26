@@ -4,9 +4,11 @@ import { isAskQuestionTool } from "./agent-questions-match.mjs";
 export const TRANSCRIPT_VIRTUAL_THRESHOLD = 40;
 export const TRANSCRIPT_OVERSCAN = 6;
 
+export type TranscriptActivityItem = Extract<TranscriptItem, { kind: "tool" | "thought" }>;
+
 export type TranscriptGroup =
   | { kind: "item"; key: string; item: TranscriptItem; index: number; showCompletionNote: boolean }
-  | { kind: "activity"; key: string; items: Extract<TranscriptItem, { kind: "tool" }>[] }
+  | { kind: "activity"; key: string; items: TranscriptActivityItem[] }
   | {
       kind: "run";
       key: string;
@@ -61,16 +63,46 @@ export function startupWarning(item: TranscriptItem) {
   return server ? `MCP server "${server}" failed to start. Its tools are unavailable.` : null;
 }
 
+/** Thoughts and ordinary tools fold together. Questions and startup warnings stay visible. */
+export function collapsibleActivity(item: TranscriptItem): item is TranscriptActivityItem {
+  if (item.kind === "thought") return true;
+  if (item.kind !== "tool" || startupWarning(item) || isAskQuestionTool(item)) return false;
+  return true;
+}
+
+export function activitySummary(items: readonly TranscriptActivityItem[]) {
+  const tools = items.filter((item) => item.kind === "tool");
+  const thoughts = items.length - tools.length;
+  const parts: string[] = [];
+  if (thoughts) parts.push(`${thoughts} thought${thoughts === 1 ? "" : "s"}`);
+  if (tools.length) parts.push(`${tools.length} tool call${tools.length === 1 ? "" : "s"}`);
+  return parts.join(" · ");
+}
+
+function activityContinues(group: Extract<TranscriptGroup, { kind: "activity" }>, item: TranscriptItem): item is TranscriptActivityItem {
+  return collapsibleActivity(item) && item.turnId === group.items[0]?.turnId;
+}
+
 export function groupTranscript(items: readonly TranscriptItem[], start = 0, end = items.length): TranscriptGroup[] {
   const rows: TranscriptGroup[] = [];
   for (let index = start; index < end; index += 1) {
     const item = items[index];
-    if (item.kind === "tool" && !startupWarning(item)) {
-      const activity = [item];
-      while (index + 1 < end && items[index + 1]?.kind === "tool" && items[index + 1].turnId === item.turnId && !startupWarning(items[index + 1])) {
-        activity.push(items[++index] as typeof item);
+    if (collapsibleActivity(item)) {
+      const activity: TranscriptActivityItem[] = [item];
+      while (index + 1 < end) {
+        const next = items[index + 1];
+        if (!collapsibleActivity(next) || next.turnId !== item.turnId) break;
+        activity.push(next);
+        index += 1;
       }
-      rows.push({ kind: "activity", key: `activity-${item.turnId}-${item.id}`, items: activity });
+      if (!activity.some((entry) => entry.kind === "tool")) {
+        for (let offset = 0; offset < activity.length; offset += 1) {
+          const thought = activity[offset];
+          rows.push({ kind: "item", key: thought.id, item: thought, index: index - activity.length + 1 + offset, showCompletionNote: true });
+        }
+        continue;
+      }
+      rows.push({ kind: "activity", key: `activity-${item.turnId}-${activity[0].id}`, items: activity });
       continue;
     }
     if (item.kind !== "user") {
@@ -128,18 +160,39 @@ export function indexTranscript(items: readonly TranscriptItem[], previous?: {
 }) {
   if (previous) {
     const last = previous.rows.at(-1);
+    if (textParents.get(items)?.deref() === previous.items && last?.kind === "activity" && last.items[0]?.turnId !== "history") {
+      const previousLast = previous.items.at(-1);
+      const nextLast = items.at(-1);
+      if (items.length === previous.items.length && previousLast && nextLast && previousLast !== nextLast &&
+          last.items.at(-1) === previousLast && collapsibleActivity(nextLast) && nextLast.id === previousLast.id) {
+        const grouped = last.items.slice();
+        grouped[grouped.length - 1] = nextLast;
+        const rows = previous.rows.slice();
+        rows[rows.length - 1] = { ...last, items: grouped };
+        return { items, reused: rows.length - 1, rows };
+      }
+      if (items.length === previous.items.length + 1 && nextLast && activityContinues(last, nextLast)) {
+        const rows = previous.rows.slice();
+        rows[rows.length - 1] = { ...last, items: last.items.concat(nextLast) };
+        return { items, reused: rows.length - 1, rows };
+      }
+    }
     if (last?.kind === "item" && last.index === previous.items.length - 1 &&
         last.item.turnId !== "history" && textParents.get(items)?.deref() === previous.items) {
       // Live text never changes grouping before the last item. A new
       // message after a user row can also leave that row intact.
-      const unchanged = items[last.index] === last.item;
-      const reused = previous.rows.length - (unchanged ? 0 : 1);
-      const rows = previous.rows.slice();
-      for (let i = last.index + (unchanged ? 1 : 0), row = reused; i < items.length; i++, row++) {
-        const item = items[i];
-        rows[row] = { kind: "item", key: item.id, item, index: i, showCompletionNote: true };
+      const appended = items[last.index + 1];
+      if (!(appended && collapsibleActivity(last.item) && collapsibleActivity(appended) && appended.turnId === last.item.turnId &&
+          (last.item.kind === "tool" || appended.kind === "tool"))) {
+        const unchanged = items[last.index] === last.item;
+        const reused = previous.rows.length - (unchanged ? 0 : 1);
+        const rows = previous.rows.slice();
+        for (let i = last.index + (unchanged ? 1 : 0), row = reused; i < items.length; i++, row++) {
+          const item = items[i];
+          rows[row] = { kind: "item", key: item.id, item, index: i, showCompletionNote: true };
+        }
+        return { items, reused, rows };
       }
-      return { items, reused, rows };
     }
     let same = 0;
     const limit = Math.min(items.length, previous.items.length);
@@ -155,7 +208,7 @@ export function indexTranscript(items: readonly TranscriptItem[], previous?: {
 
 export function estimateTranscriptHeight(row: TranscriptGroup, expanded: boolean) {
   if (row.kind === "run") return expanded ? 96 + Math.max(0, row.detailCount) * 56 : 96;
-  if (row.kind === "activity") return row.items.length === 1 ? 44 : 30;
+  if (row.kind === "activity") return row.items.length === 1 && row.items[0]?.kind === "tool" ? 44 : 30;
   switch (row.item.kind) {
     case "user":
       return 72;

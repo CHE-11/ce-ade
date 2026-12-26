@@ -1,5 +1,7 @@
 export function initialMode(label: string) {
-  return label.startsWith("workspace-chat-") ? "chat" : "agent";
+  if (label.startsWith("workspace-chat-")) return "chat";
+  if (label.startsWith("workspace-knowledge-")) return "knowledge";
+  return "agent";
 }
 
 export function startupState<T>(secondary: boolean, saved: T) {

@@ -32,9 +32,9 @@ export type ProjectsTreeView = {
 
 const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
   tabs: "split",
-  agents: "provider",
-  agentsOnly: false,
-  hideTerminals: false,
+  agents: "flat",
+  agentsOnly: true,
+  hideTerminals: true,
   showFocus: true,
   focusEnabled: true,
   focusCollapsed: true,
@@ -43,9 +43,9 @@ const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
   focusAttentionOnly: false,
   focusIgnoredUntil: {},
   chatDetails: false,
-  alternatingRows: true,
+  alternatingRows: false,
   recentFirst: false,
-  chatSort: "recent",
+  chatSort: "tab",
   runningFirst: false,
   editedProjectsOnly: false,
   needsAttentionOnly: false,
@@ -59,9 +59,12 @@ export function projectsTreeSnapshot() {
 export function readProjectsTreeView(saved = projectsTreeSnapshot()): ProjectsTreeView {
   return {
     tabs: saved.tabs === "flat" ? "flat" : DEFAULT_PROJECTS_TREE_VIEW.tabs,
-    agents: saved.agents === "flat" ? "flat" : DEFAULT_PROJECTS_TREE_VIEW.agents,
-    agentsOnly: saved.agentsOnly === true,
-    hideTerminals: saved.hideTerminals ?? saved.agentsOnly === true,
+    agents: saved.agents === "provider" || saved.agents === "flat"
+      ? saved.agents : DEFAULT_PROJECTS_TREE_VIEW.agents,
+    agentsOnly: saved.agentsOnly !== false,
+    hideTerminals: typeof saved.hideTerminals === "boolean"
+      ? saved.hideTerminals
+      : saved.agentsOnly === true ? true : DEFAULT_PROJECTS_TREE_VIEW.hideTerminals,
     showFocus: saved.showFocus !== false,
     focusEnabled: saved.focusEnabled !== false,
     focusCollapsed: saved.focusCollapsed !== false,
@@ -72,9 +75,9 @@ export function readProjectsTreeView(saved = projectsTreeSnapshot()): ProjectsTr
     focusHeight: typeof saved.focusHeight === "number" && Number.isFinite(saved.focusHeight)
       ? Math.max(72, saved.focusHeight) : DEFAULT_PROJECTS_TREE_VIEW.focusHeight,
     chatDetails: saved.chatDetails === true,
-    alternatingRows: saved.alternatingRows !== false,
+    alternatingRows: saved.alternatingRows === true,
     recentFirst: saved.recentFirst === true,
-    chatSort: saved.chatSort === "tab" || saved.chatSort === "creation" || saved.chatSort === "name" || saved.chatSort === "nameDesc"
+    chatSort: saved.chatSort === "recent" || saved.chatSort === "tab" || saved.chatSort === "creation" || saved.chatSort === "name" || saved.chatSort === "nameDesc"
       ? saved.chatSort : DEFAULT_PROJECTS_TREE_VIEW.chatSort,
     runningFirst: saved.runningFirst === true,
     editedProjectsOnly: saved.editedProjectsOnly === true,

@@ -268,6 +268,43 @@ pub(crate) fn is_builtin_question_tool(tool_call: Option<&Value>, prompt: &str) 
     matches_name(prompt)
 }
 
+/// Read-only tools a plan or ask turn needs in order to inspect the project.
+pub(crate) fn is_readonly_inspect_tool_call(tool_call: &Value) -> bool {
+    is_readonly_inspect_tool(Some(tool_call))
+}
+
+pub(crate) fn is_readonly_inspect_tool(tool_call: Option<&Value>) -> bool {
+    let Some(call) = tool_call else { return false };
+    if !matches!(call["kind"].as_str(), None | Some("" | "other" | "question")) {
+        return false;
+    }
+    let Some(raw) = [
+        call.pointer("/rawInput/name").and_then(Value::as_str),
+        call.get("name").and_then(Value::as_str),
+        call.get("title").and_then(Value::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    .next() else {
+        return false;
+    };
+    let name = raw.trim().to_ascii_lowercase().replace("__", ".");
+    let name = name.strip_prefix("mcp.").unwrap_or(&name);
+    matches!(
+        name,
+        "searchtool"
+            | "tasks.list_tasks"
+            | "tasks.tasks_schema"
+            | "tasks.task_status"
+            | "tasks.task_log"
+            | "ce-ade.app_status"
+            | "ce-ade.workspace"
+            | "ce-ade.ui_tree"
+            | "ce-ade.screenshot"
+            | "ce-ade.console"
+    )
+}
+
 fn command_cwd(tool_call: Option<&Value>, project: &str) -> String {
     let Some(input) = tool_call.and_then(|call| call.get("rawInput")) else {
         return project.to_string();

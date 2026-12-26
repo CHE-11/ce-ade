@@ -96,6 +96,68 @@ pub(super) fn verdict(request: &PromptRequest, call: &Value) -> Verdict {
     }
 }
 
+fn matched_rule<'a>(rules: &'a [String], names: &[String]) -> Option<&'a str> {
+    rules.iter().map(|rule| rule.trim()).filter(|rule| !rule.is_empty()).find(|rule| {
+        names.iter().any(|name| {
+            name.eq_ignore_ascii_case(rule)
+                || rule.contains(' ') && name.len() > rule.len() && name.is_char_boundary(rule.len())
+                    && name[..rule.len()].eq_ignore_ascii_case(rule) && name[rule.len()..].starts_with(' ')
+        })
+    })
+}
+
+fn builtin_ask(token: &str) -> bool {
+    matches!(
+        token.to_ascii_lowercase().as_str(),
+        "doppler" | "op" | "vault" | "sops" | "sudo" | "ssh" | "scp" | "sftp" | "aws" | "gcloud" | "az"
+            | "kubectl" | "docker" | "gh" | "execute" | "bash" | "shell" | "ce-ade-computer"
+            | "launch_program" | "mouse_click" | "mouse_drag" | "keyboard_type" | "keyboard_press"
+    )
+}
+
+fn mode_flag(mode: &str) -> String {
+    match mode {
+        "full-access" => "Full Access".into(),
+        "edit-project-ask" | "read-anywhere-edit-project" => "Read and Edit".into(),
+        "policy" => "Custom Policy".into(),
+        "read-project-strict" | "deny-all" | "approve-reads" => "Read Only".into(),
+        _ => "Provider request".into(),
+    }
+}
+
+/// Why this call is waiting for the user. Built-in always-ask tokens stay distinct from custom ones.
+pub(super) fn ask_flag(request: &PromptRequest, call: Option<&Value>) -> String {
+    let Some(call) = call else {
+        return "Provider request".into();
+    };
+    let names = names(call);
+    let retry = request.policy_override.as_deref().map(str::trim).filter(|text| !text.is_empty());
+    if retry.is_none() {
+        if let Some(token) = matched_rule(&request.always_ask, &names) {
+            let kind = if builtin_ask(token) { "Always Ask" } else { "Custom Rule" };
+            return format!("{kind}: {token}");
+        }
+    }
+    let text = match retry {
+        Some(text) => text,
+        None if request.permission_mode == "policy" => request.policy_json.trim(),
+        None => return mode_flag(&request.permission_mode),
+    };
+    let Ok(policy) = serde_json::from_str::<Policy>(text) else {
+        return "Custom Policy: invalid rules".into();
+    };
+    if let Some(token) = matched_rule(&policy.escalate, &names) {
+        return format!("Custom Policy: {token}");
+    }
+    if listed(&policy.auto_approve, &names) && compound(call) {
+        return "Custom Policy: compound command".into();
+    }
+    if retry.is_some() {
+        return "Allow and retry".into();
+    }
+    "Custom Policy".into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,5 +212,17 @@ mod tests {
         retry.policy_override = Some(r#"{"autoApprove":["execute"],"defaultAction":"escalate"}"#.into());
         assert_eq!(verdict(&retry, &run("deploy")), Verdict::Allow);
         assert_eq!(verdict(&retry, &tool("mail.send")), Verdict::Ask);
+    }
+
+    #[test]
+    fn ask_flag_names_the_rule_that_stopped_the_call() {
+        let full = request("full-access", "", &["doppler", "deploy"]);
+        assert_eq!(ask_flag(&full, Some(&run("doppler secrets"))), "Always Ask: doppler");
+        assert_eq!(ask_flag(&full, Some(&run("npm run deploy"))), "Custom Rule: deploy");
+        let policy_request = request("policy", r#"{"escalate":["git push"],"defaultAction":"escalate"}"#, &[]);
+        assert_eq!(ask_flag(&policy_request, Some(&run("git push origin"))), "Custom Policy: git push");
+        assert_eq!(ask_flag(&policy_request, Some(&run("cargo test"))), "Custom Policy");
+        assert_eq!(ask_flag(&request("edit-project-ask", "", &[]), Some(&run("cargo test"))), "Read and Edit");
+        assert_eq!(ask_flag(&full, None), "Provider request");
     }
 }

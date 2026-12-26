@@ -206,7 +206,7 @@ impl Host for FakeHost {
     fn decide(&self, spec: &Spec, call: &Value, _preview: &str) -> Decision {
         let command = &call["rawInput"]["command"];
         let allowed = spec.rules["allow"].as_array().is_some_and(|rules| rules.contains(command));
-        if allowed { Decision::Allow } else { Decision::Ask(command.clone()) }
+        if allowed { Decision::Allow } else { Decision::Ask { rule: command.clone(), reason: "Provider request".into() } }
     }
 
     fn remember(&self, spec: &mut Spec, rule: &Value, choice: &str) -> Result<(), String> {
@@ -223,7 +223,7 @@ impl Host for FakeHost {
         Ok(Box::new(()))
     }
 
-    fn models(&self, _provider: &str) -> Result<Value, String> {
+    fn models(&self, _provider: &str, _launch: &[String]) -> Result<Value, String> {
         Ok(json!(["fake"]))
     }
 }

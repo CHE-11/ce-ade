@@ -110,7 +110,7 @@ export function allowsSwarmDrafts(settings: { permissionMode: string; alwaysAsk:
 const TOKEN_PATTERN = /^[a-z0-9][a-z0-9._+\-]{0,63}$/;
 const MAX_ALWAYS_ASK = 40;
 
-/** A command or tool name acpx can match: letters, numbers, and . _ + -. */
+/** A command or tool name the permission policy can match: letters, numbers, and . _ + -. */
 export function isSecurityToken(value: string) {
   return TOKEN_PATTERN.test(value);
 }

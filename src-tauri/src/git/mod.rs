@@ -27,6 +27,41 @@ pub use branch::{
 pub use changes::{discard_change, discard_changes, ignore_change, restore_commit};
 pub use command::git_available;
 
+pub const DEFAULT_PROJECT_GITIGNORE: &str = "\
+# OS
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Dependencies & build output
+node_modules/
+dist/
+build/
+out/
+target/
+.next/
+
+# Logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Editors & local state
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.swp
+*.swo
+";
+
 pub fn init_repo(path: &std::path::Path) -> Result<(), String> {
     if !path.is_dir() {
         return Err(format!("Folder does not exist: {}", path.display()));
@@ -36,6 +71,54 @@ pub fn init_repo(path: &std::path::Path) -> Result<(), String> {
     }
     command::git(path, &["init", "-b", "main"])?;
     Ok(())
+}
+
+pub fn create_project(parent: &std::path::Path, name: &str) -> Result<std::path::PathBuf, String> {
+    if parent.as_os_str().is_empty() {
+        return Err("Choose a parent folder.".to_string());
+    }
+    if !parent.is_dir() {
+        return Err(format!("Folder does not exist: {}", parent.display()));
+    }
+
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Enter a project name.".to_string());
+    }
+    if name.len() > 100 {
+        return Err("Project name must be 100 characters or fewer.".to_string());
+    }
+    if name == "."
+        || name == ".."
+        || name.ends_with('.')
+        || name.chars().any(|ch| ch.is_control())
+        || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+    {
+        return Err("Project name contains invalid characters.".to_string());
+    }
+
+    let destination = parent.join(name);
+    if destination.exists() {
+        return Err(format!(
+            "A folder named {name} already exists in that location."
+        ));
+    }
+
+    std::fs::create_dir(&destination)
+        .map_err(|error| format!("Could not create project folder: {error}"))?;
+
+    if let Err(error) = command::git(&destination, &["init", "-b", "main"]) {
+        let _ = std::fs::remove_dir_all(&destination);
+        return Err(error);
+    }
+
+    let gitignore_path = destination.join(".gitignore");
+    if let Err(error) = std::fs::write(&gitignore_path, DEFAULT_PROJECT_GITIGNORE) {
+        let _ = std::fs::remove_dir_all(&destination);
+        return Err(format!("Could not create .gitignore: {error}"));
+    }
+
+    Ok(destination)
 }
 
 pub fn clone_repo(url: &str, destination: &std::path::Path) -> Result<(), String> {
@@ -1007,6 +1090,31 @@ mod tests {
         );
         assert!(missing[0].error.is_none(), "{:?}", missing[0].error);
         assert!(missing[0].matches.is_empty());
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn create_project_initializes_git_and_gitignore() {
+        let root = scratch("create-project");
+        let created = super::create_project(&root, "my-new-app").expect("create project");
+        assert_eq!(created, root.join("my-new-app"));
+        assert!(created.join(".git").exists());
+        let gitignore = fs::read_to_string(created.join(".gitignore")).expect("read .gitignore");
+        assert!(gitignore.contains("node_modules/"));
+        assert!(gitignore.contains(".env"));
+
+        let dup = super::create_project(&root, "my-new-app");
+        assert!(dup.is_err());
+
+        let bad_name = super::create_project(&root, "../escape");
+        assert!(bad_name.is_err());
+
+        let empty_name = super::create_project(&root, "   ");
+        assert!(empty_name.is_err());
+
+        let missing_parent = super::create_project(&root.join("does-not-exist"), "ok");
+        assert!(missing_parent.is_err());
 
         let _ = fs::remove_dir_all(root);
     }

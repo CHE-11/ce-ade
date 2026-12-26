@@ -45,7 +45,7 @@ type Config={origin:string;self:Identity;name:string;computer?:Computer;code?:st
   pushError?:()=>void;
   onPushKey?:(owner:string,key:string,save:(subscription:Subscription|null)=>Promise<void>)=>void;
   notify?:(desktop:string)=>Promise<NotificationResult>;
-  notifyChat?:(owner:string,event:string,id:string)=>Promise<NotificationResult>;
+  notifyChat?:(owner:string,event:string,id:string,chat?:string)=>Promise<NotificationResult>;
   update:()=>void;remember?:(computer:Computer)=>void;save?:(phones:Phone[])=>void};
 export function relayClient(config:Config){
   const {origin,self,phones}=config;
@@ -55,7 +55,7 @@ export function relayClient(config:Config){
   let sid="",attempt=0,stopped=false,offer:Offer|undefined,pending:Peer|undefined;
   const peers=new Map<string,Peer>();
   const notices=new Map<string,{peer:Peer;kind:string;finish:(status:TestResult)=>void}>();
-  function notifyPeer(p:Peer,id:string,event?:string):Promise<TestResult>{
+  function notifyPeer(p:Peer,id:string,event?:string,chat?:string):Promise<TestResult>{
     const kind=event?"chat-alert":"notification-test";
     return new Promise(resolve=>{
       const timer=setTimeout(()=>finish("no reply"),event?2000:8000);
@@ -65,7 +65,7 @@ export function relayClient(config:Config){
         resolve(status);
       }
       notices.set(id,{peer:p,kind,finish});
-      void seal(p,"update",{kind,id,event}).catch(()=>finish("failed"));
+      void seal(p,"update",chat?{kind,id,event,chat}:{kind,id,event}).catch(()=>finish("failed"));
     });
   }
   // Keep receipts across socket reconnects so a repeated prompt runs only once.
@@ -205,7 +205,7 @@ export function relayClient(config:Config){
       if(data.id!==f.id)return;
       if(!desktop&&f.type==="update"){
         void Promise.resolve().then(()=>(data.kind==="chat-alert"
-          ? config.notifyChat?.(p.owner,data.event,f.id)
+          ? config.notifyChat?.(p.owner,data.event,f.id,typeof data.chat==="string"?data.chat:undefined)
           : config.notify?.(config.computer?.name || "Desktop")) ?? "unsupported")
           .catch(()=>"failed").then(status=>{
             if(active(p))return seal(p,"command",{kind:data.kind,id:f.id,status});
@@ -316,7 +316,7 @@ export function relayClient(config:Config){
       stop();
       state.status="Relay stopped";
     },
-    async push(event:string,allowed:()=>boolean){
+    async push(event:string,allowed:()=>boolean,chat?:string){
       if(!config.sender || !state.ready)return;
       const sender=await config.sender;
       await Promise.all(phones?.map(async phone=>{
@@ -325,9 +325,9 @@ export function relayClient(config:Config){
         if(!sub || !current())return;
         const id=crypto.randomUUID();
         const peer=[...peers.values()].find(p=>p.key===phone.key&&active(p));
-        if(peer && await notifyPeer(peer,id,event)==="accepted")return;
+        if(peer && await notifyPeer(peer,id,event,chat)==="accepted")return;
         if(!current())return;
-        const request=await pushRequest(sender,sub,event,origin,id);
+        const request=await pushRequest(sender,sub,event,origin,id,chat);
         if(current())
           send({type:"push",...request});
       }) ?? []);

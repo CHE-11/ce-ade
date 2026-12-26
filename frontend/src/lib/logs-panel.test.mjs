@@ -8,19 +8,16 @@ import ts from "typescript";
 import { filterRuntimeLogs } from "./agent/runtime-logs.ts";
 import { chatRuntimeOf, RUNTIME_LABELS } from "./agent-models.ts";
 
-const paseo = { turnId: "turn", runtime: "paseo", stream: "sent", line: "stdin\nExplain acpx" };
-const acpx = { turnId: "turn", runtime: "acpx", stream: "stderr", line: "Paseo unavailable" };
-const command = { turnId: "acpx-1", runtime: "acpx", stream: "ce-ade", line: "exit 1" };
+const daemon = { turnId: "turn", runtime: "daemon", stream: "sent", line: "stdin\nExplain the change" };
+const stderr = { turnId: "turn", runtime: "daemon", stream: "stderr", line: "Daemon unavailable" };
+const command = { turnId: "turn-2", runtime: "daemon", stream: "ce-ade", line: "exit 1" };
 
 test("runtime filtering and Clear use the emitter, including for mixed turns and unlabelled errors", () => {
-  const logs = { turn: [paseo, acpx], "acpx-1": [command] };
-  assert.deepEqual(filterRuntimeLogs(logs, "paseo", "show"), { turn: [paseo] });
-  const kept = filterRuntimeLogs(logs, "paseo", "clear");
-  assert.deepEqual(kept, { turn: [acpx], "acpx-1": [command] });
-  assert.equal(kept["acpx-1"], logs["acpx-1"]);
-  assert.deepEqual(filterRuntimeLogs(logs, "acpx", "clear"), { turn: [paseo] });
-  assert.deepEqual(filterRuntimeLogs(kept, "acpx", "clear"), {});
-  assert.deepEqual(logs.turn, [paseo, acpx]);
+  const logs = { turn: [daemon, stderr], "turn-2": [command] };
+  assert.deepEqual(filterRuntimeLogs(logs, "daemon", "show"), logs);
+  const kept = filterRuntimeLogs(logs, "daemon", "clear");
+  assert.deepEqual(kept, {});
+  assert.deepEqual(logs.turn, [daemon, stderr]);
 });
 
 async function load(name, imports) {
@@ -35,24 +32,21 @@ async function load(name, imports) {
 }
 
 test("a chat names what runs it", () => {
-  assert.equal(chatRuntimeOf("chat-1", "claude", "paseo"), "daemon");
-  assert.equal(chatRuntimeOf("paseo-1", "claude", "paseo"), "paseo");
-  assert.equal(chatRuntimeOf("0199", "claude", "paseo"), "acpx");
-  assert.equal(chatRuntimeOf(null, "claude", "daemon"), "daemon");
-  assert.equal(chatRuntimeOf(null, "claude", "paseo"), "paseo");
-  assert.equal(chatRuntimeOf(null, "codex", "paseo"), "paseo");
-  assert.equal(chatRuntimeOf(null, "codex", "daemon"), "daemon");
-  assert.equal(chatRuntimeOf(null, "copilot", "daemon"), "daemon");
-  assert.equal(chatRuntimeOf(null, "opencode", "daemon"), "daemon");
-  assert.equal(chatRuntimeOf(null, "pi", "daemon"), "daemon");
-  assert.equal(chatRuntimeOf(null, "gemini", "paseo"), "acpx");
+  assert.equal(chatRuntimeOf("chat-1", "claude"), "daemon");
+  assert.equal(chatRuntimeOf("0199", "claude"), "daemon");
+  assert.equal(chatRuntimeOf(null, "claude"), "daemon");
+  assert.equal(chatRuntimeOf(null, "codex"), "daemon");
+  assert.equal(chatRuntimeOf(null, "copilot"), "daemon");
+  assert.equal(chatRuntimeOf(null, "opencode"), "daemon");
+  assert.equal(chatRuntimeOf(null, "pi"), "daemon");
+  assert.equal(chatRuntimeOf(null, "gemini"), "daemon");
 });
 
-test("Logs has nine accessible tabs with keyboard navigation and scoped runtime actions", async () => {
+test("Logs has eight accessible tabs with keyboard navigation and scoped runtime actions", async () => {
   const buttons = new Map();
   let focused;
   const layout = { logsTab: "completion", update: patch => Object.assign(layout, patch) };
-  const agents = { logs: { turn: [paseo, acpx] }, clearLogs(runtime) {
+  const agents = { logs: { turn: [daemon, stderr] }, clearLogs(runtime) {
     this.logs = filterRuntimeLogs(this.logs, runtime, "clear");
   } };
   const store = state => Object.assign(selector => selector(state), { getState: () => state });
@@ -86,7 +80,7 @@ test("Logs has nine accessible tabs with keyboard navigation and scoped runtime 
   const first = render();
   assert.match(first, /Suggestions for repo/);
   assert.deepEqual([...buttons.values()].filter(b => b.role === "tab").map(b => b.children),
-    ["Completion", "Focus", "Tree Name Logs", "ce-ade", "ce-ade Test", "Paseo", "Sessions", "Usage", "Processes"]);
+    ["Completion", "Focus", "Tree Name Logs", "ce-ade", "ce-ade Test", "Sessions", "Usage", "Processes"]);
   assert.equal((first.match(/aria-selected="true"/g) ?? []).length, 1);
   buttons.get("logs-tab-focus").onClick();
   assert.match(render(), /Focus requests/);
@@ -98,13 +92,12 @@ test("Logs has nine accessible tabs with keyboard navigation and scoped runtime 
     return html;
   }
   assert.match(key("ArrowRight", "worktree"), /Name requests/);
-  assert.match(key("ArrowRight", "daemon"), /ce-ade activity and errors/);
+  const fromDaemon = key("ArrowRight", "daemon");
+  assert.match(fromDaemon, /Explain the change/);
+  assert.match(fromDaemon, /Daemon unavailable/);
+  buttons.get("daemon-log-clear").onClick();
+  assert.match(render(), /ce-ade activity and errors/);
   assert.match(key("ArrowRight", "daemonTest"), /Daemon tester for repo/);
-  const fromPaseo = key("ArrowRight", "paseo");
-  assert.match(fromPaseo, /Explain acpx/);
-  assert.doesNotMatch(fromPaseo, /Paseo unavailable/);
-  buttons.get("paseo-log-clear").onClick();
-  assert.match(render(), /Paseo activity and errors/);
   assert.match(key("ArrowRight", "sessions"), /Sessions for repo/);
   assert.match(key("ArrowRight", "usage"), /CPU history/);
   assert.match(key("End", "processes"), /Process list/);

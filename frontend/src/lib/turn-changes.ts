@@ -2,7 +2,7 @@ import { create } from "zustand";
 import type { TurnCapture } from "../../../types/git";
 import type { TranscriptItem } from "./stores/agents";
 import { editedPaths, reviewPath } from "./agent-edits";
-import { relativeTo } from "./paths";
+import { joinPath, relativeTo, sameProject } from "./paths";
 import { observed, ordered, type ChangeFile, type ChangeSet } from "./changes-model";
 
 type Turn = ChangeSet & { agent: string; session: string; record?: string | null; label: string; size: number };
@@ -106,6 +106,21 @@ export function capturedFiles(capture: TurnCapture) {
     f.pair = { before: source.pair!.before, after: f.pair.after };
   }
   return files.filter(f => !merged.has(f));
+}
+
+/** Project-relative path for a captured file, or null when it sits outside the project. */
+export function turnProjectPath(project: string, file: Pick<ChangeFile, "repo" | "path">) {
+  const path = reviewPath(file.path);
+  if (!path) return null;
+  if (sameProject(file.repo, project)) return path;
+  const relative = relativeTo(project, joinPath(file.repo, path));
+  return relative ? reviewPath(relative) : null;
+}
+
+/** Full before/after text from a turn capture. A missing after-image stays unset so the card can read disk. */
+export function capturedFileDiff(file: Pick<ChangeFile, "pair">) {
+  if (!file.pair) return null;
+  return { oldText: file.pair.before, newText: file.pair.after ?? undefined };
 }
 
 export function reportedFiles(project: string, items: TranscriptItem[]) {

@@ -16,11 +16,19 @@ import { beginComposerDrag } from "../../../lib/composer-drag";
 import { PROJECT_DROP_EVENT, type ProjectDrop } from "../../../lib/agent-context";
 import { openNewAgentChat } from "../../../lib/reuse-editor-tab";
 import { PanelRows, usePanelScroll } from "../../PanelRows";
-import { ChevronDown, ChevronRight, CircleX, List, ListTree, Loader2, MessageSquare, MessageSquarePlus, Pencil, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, ChevronDown, ChevronRight, CircleX, FileSearch, List, ListTree, Loader2, MessageSquare, MessageSquarePlus, Pencil, RefreshCw, Search, Sparkles, Trash2, Type, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentSession } from "../../../../../types/agents";
 import { agentRecentSessions, agentSessions, reopenAgentSession } from "../../../lib/agent-client";
 import { chatLabel } from "../../../lib/agent-summary";
+import {
+  compareHistoryStamp,
+  historyChatScore,
+  readHistoryNamesOnly,
+  readHistoryOldestFirst,
+  storeHistoryNamesOnly,
+  storeHistoryOldestFirst,
+} from "../../../lib/agent-history-search";
 import { BUILTIN_AGENTS, chatRuntimeOf, RUNTIME_LABELS, selectableAgents } from "../../../lib/agent-models";
 import { AgentBrandIcon, hasAgentBrand } from "../../Agent/AgentBrandIcon";
 import { cn } from "../../../lib/cn";
@@ -201,7 +209,7 @@ function ChatRow({
   const cancel = useRef<(() => void) | null>(null);
   const dragged = useRef(false);
   useEffect(() => () => cancel.current?.(), [project, agent, session.name]);
-  const runtime = useSettings((state) => chatRuntimeOf(session.recordId, agent, state.agents.chatRuntime));
+  const runtime = chatRuntimeOf(session.recordId, agent);
   const tip = [provider, `Runs on ${RUNTIME_LABELS[runtime]}`, label, session.closed ? "Closed — select to reopen" : "", session.lastUsedAt ? absoluteTime(session.lastUsedAt) : ""].filter(Boolean).join(" · ");
   return (
     <div
@@ -338,7 +346,7 @@ function ChatRow({
           ) : null}
           <img
             id={`${chatId}-runtime`}
-            src={runtime === "paseo" ? "/paseo.svg" : "/icon.png"}
+            src="/icon.png"
             alt={RUNTIME_LABELS[runtime]}
             draggable={false}
             className="size-4 shrink-0"
@@ -378,7 +386,11 @@ export function AgentHistoryPanel({ project, active }: Props) {
   const [collapsedTimes, setCollapsedTimes] = useState<Partial<Record<TimeGroup, boolean>>>({});
   const [grouped, setGrouped] = useState(readGroupedByProvider);
   const [query, setQuery] = useState("");
+  const [namesOnly, setNamesOnly] = useState(readHistoryNamesOnly);
+  const [oldestFirst, setOldestFirst] = useState(readHistoryOldestFirst);
   const indexed = useSettings(state => state.agents.cacheChatPages === true);
+  const searching = Boolean(query.trim());
+  const searchMessages = Boolean(indexed && searching && !namesOnly);
   const [menu, setMenu] = useState<{ agent: string; session: ChatListItem; x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState<{ key: string; value: string } | null>(null);
   const renamingRef = useRef<{ key: string; value: string } | null>(null);
@@ -498,17 +510,28 @@ export function AgentHistoryPanel({ project, active }: Props) {
   }, [displayed, saved.items, runningStamp]);
   const labelOf = (name: string) => customAgents.find((agent) => agent.name === name)?.label || name;
   const filteredGroups = useMemo(() => {
-    const needle = query.trim().toLocaleLowerCase();
+    const needle = query.trim();
     if (!needle) return groups;
     return groups.map(agent => {
       const provider = labelOf(agent.name);
-      const sessions = agent.sessions.filter(session =>
-        [provider, chatLabel(session), session.name, session.requestSummary, session.transcript?.sourceDevice].join(" ").toLocaleLowerCase().includes(needle));
+      const sessions = agent.sessions
+        .map(session => ({ session, score: historyChatScore(session, provider, needle) }))
+        .filter(row => row.score > 0)
+        .sort((left, right) => compareHistoryStamp(left.session.lastUsedAt, right.session.lastUsedAt, oldestFirst) || right.score - left.score)
+        .map(row => row.session);
       return { ...agent, sessions };
     }).filter(agent => agent.sessions.length > 0);
-  }, [groups, query, customAgents]);
+  }, [groups, query, customAgents, oldestFirst]);
+  const searchRows = useMemo(() => {
+    if (!searching || grouped) return [];
+    return filteredGroups
+      .flatMap((agent) => agent.sessions.map((session) => ({ agent: agent.name, session })))
+      .sort((left, right) => compareHistoryStamp(left.session.lastUsedAt, right.session.lastUsedAt, oldestFirst)
+        || left.agent.localeCompare(right.agent)
+        || chatLabel(left.session).localeCompare(chatLabel(right.session)));
+  }, [filteredGroups, grouped, oldestFirst, searching]);
   const timeBuckets = useMemo(() => {
-    if (grouped) return [];
+    if (grouped || searching) return [];
     const running = new Set(runningStamp ? runningStamp.split("|").filter(Boolean) : []);
     const filteredFlat = filteredGroups
       .flatMap((agent) => agent.sessions.map((session) => ({ agent: agent.name, session })))
@@ -524,7 +547,7 @@ export function AgentHistoryPanel({ project, active }: Props) {
     for (const label of TIME_GROUPS) buckets.set(label, []);
     for (const row of filteredFlat) buckets.get(timeGroup(row.session.lastUsedAt))?.push(row);
     return TIME_GROUPS.map((label) => ({ label, rows: buckets.get(label) ?? [] })).filter((bucket) => bucket.rows.length > 0);
-  }, [filteredGroups, grouped, runningStamp]);
+  }, [filteredGroups, grouped, runningStamp, searching]);
   const failed = displayed.filter((agent) => agent.error && agent.sessions.length === 0);
   const allFailed = displayed.length > 0 && groups.length === 0 && failed.length === displayed.length;
   const canStart = Boolean(project && agentNames.length > 0);
@@ -722,19 +745,62 @@ export function AgentHistoryPanel({ project, active }: Props) {
         </HeaderButton>
       </div>
 
-      <div className="shrink-0 px-2 pb-2">
-        <label className="flex h-7 items-center gap-2 rounded border border-zinc-800 bg-zinc-950/40 px-2 text-zinc-500">
+      <div id="agent-history-search-row" className="flex shrink-0 items-center gap-1 px-2 pb-2">
+        <label id="agent-history-search-label" className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded border border-zinc-800 bg-zinc-950/40 px-2 text-zinc-500">
           <Search id="agent-history-search-icon" size={13} className="shrink-0" />
           <input
             id="agent-history-search"
             type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder={indexed ? "Search chats and messages" : "Search chats"}
-            aria-label={indexed ? "Search chats and messages" : "Search chats"}
-            className="min-w-0 flex-1 bg-transparent text-xs text-zinc-200 outline-none placeholder:text-zinc-600"
+            placeholder={namesOnly || !indexed ? "Search chat names" : "Search chats and messages"}
+            aria-label={namesOnly || !indexed ? "Search chat names" : "Search chats and messages"}
+            className="min-w-0 flex-1 bg-transparent text-xs text-zinc-200 outline-none placeholder:text-zinc-600 [&::-webkit-search-cancel-button]:hidden"
           />
+          {query ? (
+            <button
+              id="agent-history-search-clear"
+              type="button"
+              title="Clear search"
+              aria-label="Clear search"
+              onClick={() => setQuery("")}
+              className="flex size-5 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+            >
+              <X id="agent-history-search-clear-icon" size={12} />
+            </button>
+          ) : null}
         </label>
+        <HeaderButton
+          id="agent-history-search-names"
+          label={namesOnly ? "Search chats and messages" : "Search chat names only"}
+          pressed={namesOnly}
+          disabled={!indexed}
+          onClick={() =>
+            setNamesOnly((current) => {
+              const next = !current;
+              storeHistoryNamesOnly(next);
+              return next;
+            })
+          }
+        >
+          {namesOnly ? <Type id="agent-history-search-names-icon" size={13} /> : <FileSearch id="agent-history-search-names-icon" size={13} />}
+        </HeaderButton>
+        {searching ? (
+          <HeaderButton
+            id="agent-history-search-sort"
+            label={oldestFirst ? "Sort newest first" : "Sort oldest first"}
+            pressed={oldestFirst}
+            onClick={() =>
+              setOldestFirst((current) => {
+                const next = !current;
+                storeHistoryOldestFirst(next);
+                return next;
+              })
+            }
+          >
+            {oldestFirst ? <ArrowUpNarrowWide id="agent-history-search-sort-icon" size={13} /> : <ArrowDownWideNarrow id="agent-history-search-sort-icon" size={13} />}
+          </HeaderButton>
+        ) : null}
       </div>
 
       {!project ? (
@@ -787,9 +853,14 @@ export function AgentHistoryPanel({ project, active }: Props) {
 
       <div id="agent-history-list" ref={scrollRef} data-panel-scroll="" className="min-h-0 flex-1 overflow-y-auto pb-2 text-base">
         {conversation.dialog}
-        {indexed && project && query.trim() && <MessageMatches key={JSON.stringify([project,query.trim()])}
-          project={project} groups={groups} query={query.trim()} onOpen={openChat} />}
+        {searchMessages && project && <MessageMatches key={JSON.stringify([project,query.trim(),oldestFirst])}
+          project={project} groups={groups} query={query.trim()} oldest={oldestFirst} hasNameMatches={filteredGroups.length > 0} onOpen={openChat} />}
         {saved.error && <p id="saved-transcript-error" role="alert" className="px-3 text-xs text-red-300">{saved.error}</p>}
+        {searching && filteredGroups.length === 0 && !searchMessages ? (
+          <p id="agent-history-search-empty" className="px-3 py-2 text-xs leading-5 text-zinc-500">
+            No chats match that search.
+          </p>
+        ) : null}
         {grouped
           ? filteredGroups.map((agent) => {
               const open = !collapsed[agent.name];
@@ -832,6 +903,16 @@ export function AgentHistoryPanel({ project, active }: Props) {
                 </section>
               );
             })
+          : searching
+          ? (
+            <div id="agent-history-search-results">
+              <PanelRows
+                items={searchRows}
+                height="22px"
+                pinned={renaming ? searchRows.findIndex((row) => renaming.key === `${row.agent}:${row.session.name}`) : -1}
+              >{row => renderChatRow(row.agent, row.session, labelOf(row.agent), false)}</PanelRows>
+            </div>
+          )
           : timeBuckets.map((bucket) => {
               const open = !collapsedTimes[bucket.label];
               const sectionId = domId("agent-history-time", bucket.label);

@@ -44,7 +44,7 @@ test("named and icon-only tabs keep provider before status", async () => {
     [kind, { id: kind, kind, path: "test.ts", agent: "codex", session: "chat", cwd: "repo" }]));
   const group = { id: "g", active: "agent", tabs: Object.keys(tabs) };
   const nodes = new Map();
-  const settings = { iconOnlyTabs: false, tabStyle: { showTitle: true, width: 0, padding: 12, verticalPadding: 0, textSize: 12 } };
+  const settings = { iconOnlyTabs: false, showIconNamesOnHover: false, tabStyle: { showTitle: true, width: 0, padding: 12, verticalPadding: 0, textSize: 12 } };
   function jsx(type, props) {
     if (typeof type === "function") return type(props);
     if (props.id) nodes.set(props.id, { type, ...props });
@@ -59,7 +59,7 @@ test("named and icon-only tabs keep provider before status", async () => {
     usePlanChats: () => ["chat"], useQuestionChats: () => [], useTaskApprovalChats: () => [], useTabDraggingId() {}, useTabStripDropIndex() {},
     useRailStripDropIndex() {}, useTerminalStripDropIndex() {}, useFileErrors() {}, useDocumentSlice() {},
     sameProject: () => true, activityKey: () => "chat", sessionKey: () => "chat", chatLabel: () => "Chat title",
-    chatStatus: () => ({ kind: "running", label: "Running" }), hasAgentBrand: () => true,
+    chatStatus: () => ({ kind: "running", label: "Running" }), hasAgentBrand: () => true, computerUseInAction: () => false,
     tabTitle: tab => tab.kind, domId: (prefix, id) => prefix + "-" + id, cn: () => "", jsx, jsxs: jsx,
   };
   const exports = {};
@@ -73,11 +73,22 @@ test("named and icon-only tabs keep provider before status", async () => {
     }
     assert.equal(nodes.get("editor-tab-status-agent").type, "Loader2");
     assert.equal(nodes.get("editor-tab-icon-agent").type, "AgentBrandIcon");
-    const children = nodes.get("editor-tab-agent").children.filter(Boolean);
-    assert.equal(children[0].id, "editor-tab-icon-agent");
-    assert.equal(children[1].id, "editor-tab-status-agent");
+    assert.equal(nodes.get("editor-tab-archive-agent").type, "button");
+    const ids = [];
+    const walk = (node) => {
+      if (!node) return;
+      if (Array.isArray(node)) {
+        node.forEach(walk);
+        return;
+      }
+      if (node.id) ids.push(node.id);
+      walk(node.children);
+    };
+    walk(nodes.get("editor-tab-agent"));
+    assert.ok(ids.indexOf("editor-tab-icon-agent") < ids.indexOf("editor-tab-status-agent"));
+    assert.match(source, /editor-tab-archive[\s\S]*absolute inset-0[\s\S]*opacity-0[\s\S]*group-hover:opacity-100/);
     if (enabled) {
-      assert.equal(nodes.get("editor-tab-agent").title, "Chat title");
+      assert.equal(nodes.get("editor-tab-agent").title, "Chat title - chat");
       assert.equal(nodes.get("editor-tab-settings")["aria-label"], "settings");
     }
   }
@@ -91,6 +102,17 @@ test("named and icon-only tabs keep provider before status", async () => {
     assert.equal(nodes.has("editor-tab-icon-agent"), true);
   }
   imports.usePlanChats = () => [];
+  settings.iconOnlyTabs = true;
+  settings.showIconNamesOnHover = true;
+  nodes.clear();
+  exports.EditorTabs({ group, project: "repo" });
+  for (const kind of group.tabs) {
+    assert.equal(nodes.has("editor-tab-title-" + kind), true);
+  }
+  assert.match(source, /editor-tab-hover-names/);
+  assert.match(source, /editor-tab-menu-hover-names/);
+  assert.match(source, /disabled=\{!namesHidden\}/);
+  settings.showIconNamesOnHover = false;
   settings.tabStyle = { showTitle: false, width: 144, padding: 6, verticalPadding: 8, textSize: 16 };
   nodes.clear();
   exports.EditorTabs({ group, project: "repo" });

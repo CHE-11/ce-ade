@@ -6,27 +6,26 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Owner {
     Daemon,
-    Paseo,
 }
 
 impl Owner {
     pub(crate) fn of(record_id: &str) -> Option<Self> {
-        [Self::Daemon, Self::Paseo].into_iter().find(|owner| record_id.starts_with(owner.prefix()))
+        record_id.starts_with(Self::Daemon.prefix()).then_some(Self::Daemon)
     }
 
     fn prefix(self) -> &'static str {
-        match self { Self::Daemon => "chat-", Self::Paseo => "paseo-" }
+        match self { Self::Daemon => "chat-" }
     }
 
     pub(crate) fn dir(self) -> PathBuf {
-        crate::app_settings::state_folder().join(match self { Self::Daemon => "chats", Self::Paseo => "paseo-chats" })
+        crate::app_settings::state_folder().join(match self { Self::Daemon => "chats" })
     }
 }
 
 /// The least time between two saves while a reply streams.
 const SAVE_EVERY: Duration = Duration::from_secs(2);
 
-/// The provider's own conversation. Paseo also names the agent that last had it open.
+/// The provider's own conversation handle.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(in crate::agents) struct Link {
@@ -37,7 +36,8 @@ pub(in crate::agents) struct Link {
 // Field order matters. The chat list reads only the start of the file, up to `messages`.
 #[derive(Serialize, Deserialize)]
 struct Record {
-    acpx_record_id: String,
+    #[serde(alias = "acpx_record_id", alias = "acpxRecordId", alias = "recordId")]
+    record_id: String,
     /// The turn being written. Still set after a crash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     running: Option<String>,
@@ -48,6 +48,7 @@ struct Record {
     closed: bool,
     created_at: String,
     last_used_at: String,
+    /// Older daemon chats stored the provider handle under `paseo`.
     #[serde(default, alias = "paseo")]
     link: Link,
     #[serde(flatten)]
@@ -66,8 +67,8 @@ pub(super) fn create(owner: Owner, dir: &Path, project: &str, agent: &str, name:
     let id = format!("{}{}", owner.prefix(), uuid::Uuid::new_v4());
     let now = jiff::Timestamp::now().to_string();
     let record = Record {
-        acpx_record_id: id.clone(), running: None, name: name.into(), cwd: project.into(),
-        agent_command: format!("{} {agent}", if owner == Owner::Paseo { "paseo" } else { "ce-ade" }),
+        record_id: id.clone(), running: None, name: name.into(), cwd: project.into(),
+        agent_command: format!("ce-ade {agent}"),
         closed: false, created_at: now.clone(), last_used_at: now.clone(),
         link: Link::default(), extra: Map::new(), messages: Vec::new(),
     };
@@ -83,6 +84,65 @@ pub(super) fn find(dir: &Path, project: &str, agent: &str, name: &str) -> Option
     local_sessions(dir, project, agent, None).ok()?.into_iter().find(|chat| chat.name == name)
 }
 
+/// Copies a leftover chat into the daemon folder so the transcript stays visible.
+pub(super) fn adopt(project: &str, agent: &str, name: &str, leftover: &Value) -> Result<AgentSession, String> {
+    if let Some(saved) = find(&Owner::Daemon.dir(), project, agent, name) {
+        return Ok(saved);
+    }
+    let chat = create(Owner::Daemon, &Owner::Daemon.dir(), project, agent, name)?;
+    let path = Owner::Daemon.dir().join(format!("{}.json", chat.record_id));
+    let mut record: Record = serde_json::from_value(read_session_file(&path)?)
+        .map_err(|error| format!("Chat record is not valid: {error}"))?;
+    if let Some(messages) = leftover["messages"].as_array() {
+        record.messages = messages.clone();
+    }
+    if let Some(cwd) = leftover["cwd"].as_str().filter(|cwd| !cwd.is_empty()) {
+        record.cwd = cwd.to_owned();
+    }
+    write(&path, &record)?;
+    Ok(AgentSession {
+        record_id: chat.record_id,
+        name: chat.name,
+        cwd: record.cwd,
+        closed: false,
+        last_used_at: chat.last_used_at,
+        created_at: chat.created_at,
+        title: leftover["title"].as_str().map(str::to_owned),
+        request_summary: leftover["requestSummary"].as_str().or_else(|| leftover["request_summary"].as_str()).map(str::to_owned),
+        empty: record.messages.is_empty(),
+    })
+}
+
+/// Prior turns for a chat that has no provider handle yet.
+pub(super) fn prior_context(record_id: &str) -> Option<String> {
+    let path = Owner::Daemon.dir().join(format!("{record_id}.json"));
+    let record = read_session_file(&path).ok()?;
+    if record.pointer("/link/handle").is_some_and(|handle| !handle.is_null())
+        || record.pointer("/paseo/handle").is_some_and(|handle| !handle.is_null())
+    {
+        return None;
+    }
+    let messages = record["messages"].as_array()?;
+    let mut lines = Vec::new();
+    for message in messages {
+        if let Some(parts) = message.pointer("/User/content").and_then(Value::as_array) {
+            let text = parts.iter().filter_map(|part| part["Text"].as_str()).collect::<Vec<_>>().join("\n");
+            if !text.trim().is_empty() {
+                lines.push(format!("User:\n{text}"));
+            }
+        }
+        if let Some(parts) = message.pointer("/Agent/content").and_then(Value::as_array) {
+            let text = parts.iter().filter_map(|part| part["Text"].as_str()).collect::<Vec<_>>().join("\n");
+            if !text.trim().is_empty() {
+                lines.push(format!("Assistant:\n{text}"));
+            }
+        }
+    }
+    let text = lines.join("\n\n");
+    (!text.trim().is_empty()).then_some(text)
+}
+
+#[cfg(test)]
 pub(in crate::agents) fn link(path: &Path) -> Link {
     let Ok(mut record) = read_session_file(path) else { return Link::default() };
     let key = if record["link"].is_object() { "link" } else { "paseo" };
@@ -225,13 +285,13 @@ mod tests {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
     }
     fn temp() -> Temp {
-        Temp(Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(format!("paseo-records-{}", uuid::Uuid::new_v4())))
+        Temp(Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(format!("chat-records-{}", uuid::Uuid::new_v4())))
     }
 
     #[test]
     fn a_turn_reads_back_as_the_chat_showed_it() {
         let dir = temp();
-        let chat = create(Owner::Paseo, &dir.0, "/repo", "codex", "main").unwrap();
+        let chat = create(Owner::Daemon, &dir.0, "/repo", "codex", "main").unwrap();
         let path = dir.0.join(format!("{}.json", chat.record_id));
         let mut turn = Turn::begin(path.clone(), "Fix the bug", "turn-fix").unwrap();
         // The message is on disk before the agent answers.
@@ -262,9 +322,9 @@ mod tests {
     }
 
     #[test]
-    fn worktree_switch_retains_paseo_handle_and_history_on_reopen() {
+    fn worktree_switch_retains_handle_and_history_on_reopen() {
         let dir = temp();
-        let chat = create(Owner::Paseo, &dir.0, "/primary", "codex", "main").unwrap();
+        let chat = create(Owner::Daemon, &dir.0, "/primary", "codex", "main").unwrap();
         let file = dir.0.join(format!("{}.json", chat.record_id));
         let link = Link { agent_id: Some("agent".into()), handle: Some(json!({"sessionId":"existing"})) };
         let mut first = Turn::begin(file.clone(), "First prompt", "turn-first").unwrap();
@@ -312,13 +372,59 @@ mod tests {
     fn chats_are_found_by_project_agent_and_name_until_closed() {
         let dir = temp();
         assert!(find(&dir.0, "/repo", "codex", "main").is_none());
-        let chat = create(Owner::Paseo, &dir.0, "/repo", "codex", "main").unwrap();
-        assert_eq!(Owner::of(&chat.record_id), Some(Owner::Paseo));
+        let chat = create(Owner::Daemon, &dir.0, "/repo", "codex", "main").unwrap();
+        assert_eq!(Owner::of(&chat.record_id), Some(Owner::Daemon));
         assert_eq!(find(&dir.0, "/repo", "codex", "main").unwrap().record_id, chat.record_id);
         for (project, agent, name) in [("/other", "codex", "main"), ("/repo", "claude", "main"), ("/repo", "codex", "side")] {
             assert!(find(&dir.0, project, agent, name).is_none());
         }
         fs::write(dir.0.join(format!("{}.ce-ade-closed", chat.record_id)), "true").unwrap();
         assert!(find(&dir.0, "/repo", "codex", "main").is_none());
+    }
+
+    #[test]
+    fn an_older_chat_file_still_loads_and_saves_the_current_record_id() {
+        let dir = temp();
+        fs::create_dir_all(&dir.0).unwrap();
+        let id = "chat-old";
+        let path = dir.0.join(format!("{id}.json"));
+        fs::write(&path, json!({
+            "acpx_record_id": id, "name": "main", "cwd": "/repo", "agent_command": "ce-ade codex",
+            "closed": false, "created_at": "2026-01-01T00:00:00Z", "last_used_at": "2026-01-01T00:00:00Z",
+            "messages": []
+        }).to_string()).unwrap();
+        assert_eq!(read_session_header(&path).unwrap().record_id, id);
+        assert_eq!(find(&dir.0, "/repo", "codex", "main").unwrap().record_id, id);
+        let turn = Turn::begin(path.clone(), "Hi", "turn").unwrap();
+        turn.finish(None).unwrap();
+        let saved = read_session_file(&path).unwrap();
+        assert_eq!(saved["record_id"], id);
+        assert!(saved.get("acpx_record_id").is_none());
+        let chat = create(Owner::Daemon, &dir.0, "/repo", "codex", "fresh").unwrap();
+        let written = read_session_file(&dir.0.join(format!("{}.json", chat.record_id))).unwrap();
+        assert_eq!(written["record_id"], chat.record_id);
+        assert!(written.get("acpx_record_id").is_none());
+    }
+
+    #[test]
+    fn an_older_chat_file_keeps_its_paseo_handle() {
+        let dir = temp();
+        fs::create_dir_all(&dir.0).unwrap();
+        let id = "chat-old-link";
+        let path = dir.0.join(format!("{id}.json"));
+        let handle = json!({"sessionId": "existing"});
+        fs::write(&path, json!({
+            "record_id": id, "name": "main", "cwd": "/repo", "agent_command": "ce-ade codex",
+            "closed": false, "created_at": "2026-01-01T00:00:00Z", "last_used_at": "2026-01-01T00:00:00Z",
+            "paseo": {"agentId": "agent", "handle": handle},
+            "messages": []
+        }).to_string()).unwrap();
+        let turn = Turn::begin(path.clone(), "Hi", "turn").unwrap();
+        assert_eq!(turn.link().handle.as_ref(), Some(&handle));
+        turn.finish(None).unwrap();
+        let saved = read_session_file(&path).unwrap();
+        assert_eq!(saved["link"]["handle"], handle);
+        assert!(saved.get("paseo").is_none());
+        assert_eq!(super::link(&path).handle.as_ref(), Some(&handle));
     }
 }

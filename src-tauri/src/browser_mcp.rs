@@ -1,6 +1,6 @@
 //! Stdio MCP server for the editor browser.
 //!
-//! acpx launches this executable with `--ce-ade-browser-mcp`. The server talks
+//! The agent service launches this executable with `--ce-ade-browser-mcp`. The server talks
 //! to the running app over the loopback bridge and does not open a window.
 
 use std::fs;

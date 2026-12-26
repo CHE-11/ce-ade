@@ -52,7 +52,7 @@ export type ConversationKey =
   | { kind: "chat"; folder: string | null; id: string };
 export type WriterAction = "open" | "take" | "release";
 export type SettingsWindowLabel = `settings-${string}`;
-export type WindowMode = "agent" | "chat" | "dumb";
+export type WindowMode = "agent" | "chat" | "knowledge" | "dumb";
 export type TreeNodeKind = "folder" | "repo";
 
 export interface TreeNode {
@@ -418,6 +418,11 @@ export interface AdvertisedModel {
   fast?: boolean;
   id: string;
   name: string;
+  /**
+   * Thinking levels this model offers. Missing means the provider has not said.
+   * An empty list means the model has no thinking control.
+   */
+  efforts?: ThinkingMode[];
 }
 
 /** Models one saved chat reported. Newest chats are first. */
@@ -925,7 +930,6 @@ export type AgentPermissionMode =
   | "full-access"
   | "policy";
 
-/** An ACP agent started with a custom command line through `acpx --agent`. */
 export interface PluginServiceStatus {
   owned: boolean;
   reachable: boolean;
@@ -999,7 +1003,7 @@ export interface McpPair {
   value: string;
 }
 
-/** An MCP server the agent can call. Saved in ce-ade.json and passed to acpx. */
+/** An MCP server the agent can call. Saved in ce-ade.json and passed to the agent service. */
 export interface McpServer {
   id: string;
   name: string;
@@ -1129,14 +1133,16 @@ export interface AgentSettings {
    * Agent names in menu order. Empty means the built-in order, which is what a settings file saved before this list means.
    */
   agentOrder: string[];
+  /** When a provider runs out of usage, continue the chat on the next enabled provider. Missing means off. */
+  autoContinue?: boolean;
   customAgents: CustomAgent[];
   /** MCP servers sent to the agent. */
   mcpServers: McpServer[];
   /** Expose the built-in computer use MCP server (`ce-ade-computer`) to agents. */
   computerUse: boolean;
   codeMode: "off" | "readOnly" | "full";
-  /** What runs new chats. A saved chat stays on the runtime it started with. */
-  chatRuntime: "daemon" | "paseo";
+  /** What runs new chats. */
+  chatRuntime: "daemon";
   codeGraph?: boolean;
   /** Commands and tools the user allowed for every project. Missing from an older settings file. */
   permissionAllow: AgentPermissionRule[];
@@ -1405,6 +1411,7 @@ export interface TabStyle {
 
 export interface AppSettingsPatch {
   tabStyle?: TabStyle;
+  defaultProjectsFolder?: string;
 }
 
 export interface CodeGraphStatus {
@@ -1506,8 +1513,12 @@ export interface AppSettings {
   /** Expanding a project in the Projects tree collapses every other project. */
   singleProjectOpen: boolean;
   iconOnlyTabs: boolean;
+  /** Reveal hidden tab titles while the pointer or keyboard focus is on the tab. */
+  showIconNamesOnHover: boolean;
   tabStyle: TabStyle;
   backupTimeZone: string;
+  /** Default parent folder where new projects are created. */
+  defaultProjectsFolder: string;
   /** Height of a row in the projects tree, in pixels. */
   projectsRowHeight: number;
   /** Horizontal inset of a row in the projects tree, in pixels. */

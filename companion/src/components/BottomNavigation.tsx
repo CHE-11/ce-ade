@@ -18,6 +18,7 @@ export function BottomNavigation({
   return (
     <nav id="companion-navigation" aria-label="Main">
       {tabs.map(({ label, id: i, Icon }) => {
+        const showCount = i === 1 && count > 0;
         return (
           <button
             id={`companion-tab-${i}`}
@@ -25,9 +26,12 @@ export function BottomNavigation({
             aria-current={i === tab ? "page" : undefined}
             onClick={() => onTab(i)}
           >
-            <Icon size={21} strokeWidth={1.8} />
+            {showCount ? (
+              <b id="companion-attention-count">{count}</b>
+            ) : (
+              <Icon size={21} strokeWidth={1.8} />
+            )}
             <span>{label}</span>
-            {i === 1 && count > 0 && <b>{count}</b>}
           </button>
         );
       })}

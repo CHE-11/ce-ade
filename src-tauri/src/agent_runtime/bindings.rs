@@ -1,5 +1,5 @@
 //! A binding is authoritative. Never recreate a damaged store or infer thread
-//! IDs from ACPX record names. Only confirmed terminal replies clear pending.
+//! IDs from leftover record names. Only confirmed terminal replies clear pending.
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 
@@ -86,8 +86,8 @@ impl SearchSource {
     }
 }
 
-// Keep the ordinary ACPX path free of schema creation and write locks.
-pub(crate) fn check_acpx(
+// Keep the ordinary chat path free of schema creation and write locks.
+pub(crate) fn check_binding(
     path: &Path,
     record: Option<&str>,
     project: &str,
@@ -109,8 +109,7 @@ pub(crate) fn check_acpx(
         )
         .map_err(|_| unavailable)?
     } else {
-        // ACPX omits --expect-record for both None and Some(""). Resolve
-        // ownership by the saved project identity, including relinked roots.
+        // Resolve ownership by the saved project identity, including relinked roots.
         let mut query = db
             .prepare(
                 "SELECT record, json_extract(owner,'$[0]') FROM codex_threads
@@ -543,18 +542,18 @@ fn native_search_tracks_only_committed_visible_text() {
     assert_eq!(rows.len(), 2);
     index::replace(&mut db, &key, &rows).unwrap();
     assert_eq!(
-        index::search(&db, "fixture", "codex", "visible", 0)
+        index::search(&db, "fixture", "codex", "visible", 0, false)
             .unwrap()
             .len(),
         1
     );
     assert!(
-        index::search(&db, "fixture", "codex", "private", 0)
+        index::search(&db, "fixture", "codex", "private", 0, false)
             .unwrap()
             .is_empty()
     );
     assert!(
-        index::search(&db, "other", "codex", "visible", 0)
+        index::search(&db, "other", "codex", "visible", 0, false)
             .unwrap()
             .is_empty()
     );
@@ -576,9 +575,9 @@ fn unpinned_requests_check_the_session_before_creation_or_retry() {
         serde_json::json!(["fixture", "codex", "main", "read-project-ask", 1, "ask"]).to_string();
     db.claim("r", &owner, "thread", "t", true).unwrap();
     for record in [None, Some("")] {
-        assert!(check_acpx(&path, record, "fixture", "main").is_err());
-        check_acpx(&path, record, "other", "main").unwrap();
-        check_acpx(&path, record, "fixture", "different").unwrap();
+        assert!(check_binding(&path, record, "fixture", "main").is_err());
+        check_binding(&path, record, "other", "main").unwrap();
+        check_binding(&path, record, "fixture", "different").unwrap();
     }
     db.complete("r", "t", "question", "answer").unwrap();
     drop(db);
@@ -587,20 +586,20 @@ fn unpinned_requests_check_the_session_before_creation_or_retry() {
         .unwrap();
     assert_eq!(page["entries"][1]["text"], "answer");
     assert!(history(&path, "r", "other", "main", None, None).is_err());
-    assert!(check_acpx(&path, None, "fixture", "main").is_err());
+    assert!(check_binding(&path, None, "fixture", "main").is_err());
 }
 
 #[test]
 fn restart_preserves_uncertain_turn_and_rejects_replays() {
     let dir = tempfile::tempdir_in(".").unwrap();
     let path = dir.path().join("bindings.sqlite");
-    check_acpx(&path, Some("r"), "fixture", "main").unwrap();
+    check_binding(&path, Some("r"), "fixture", "main").unwrap();
     assert!(!path.exists());
     let mut db = Bindings::open(&path).unwrap();
     assert_eq!(db.lookup("r", "a").unwrap(), None);
     db.claim("r", "a", "thread", "t", true).unwrap();
-    assert!(check_acpx(&path, Some("r"), "fixture", "main").is_err());
-    check_acpx(&path, Some("other"), "fixture", "main").unwrap();
+    assert!(check_binding(&path, Some("r"), "fixture", "main").is_err());
+    check_binding(&path, Some("other"), "fixture", "main").unwrap();
     let mut peer = Bindings::open(&path).unwrap();
     assert!(peer.claim("r", "a", "thread", "t2", false).is_err());
     drop(db);
@@ -609,7 +608,7 @@ fn restart_preserves_uncertain_turn_and_rejects_replays() {
     assert!(db.lookup("r", "a").is_err());
     assert!(db.complete("r", "t2", "", "").is_err());
     db.complete("r", "t", "question", "answer").unwrap();
-    assert!(check_acpx(&path, Some("r"), "fixture", "main").is_err());
+    assert!(check_binding(&path, Some("r"), "fixture", "main").is_err());
     assert_eq!(db.lookup("r", "a").unwrap().as_deref(), Some("thread"));
     assert!(db.lookup("r", "b").is_err());
     assert!(db.claim("r", "a", "thread", "t", false).is_err());

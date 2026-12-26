@@ -5,7 +5,7 @@ order: 2
 
 # ce-ade
 
-ce-ade is a desktop editor built around coding agents. Add the folders you work in as projects, open one, and you get an editor, a file index, terminals, Source Control, and an agent panel in the same window. Agents run through [acpx](https://acpx.sh), so Codex, Claude, Copilot, OpenCode, and any other ACP agent work the same way.
+ce-ade is a desktop editor built around coding agents. Add the folders you work in as projects, open one, and you get an editor, a file index, terminals, Source Control, and an agent panel in the same window. Agents run in ce-ade's background agent service, so Codex, Claude, Copilot, OpenCode, Pi, Antigravity, Grok Build, and any other ACP agent work the same way.
 
 ## Open one file
 
@@ -18,6 +18,8 @@ For edits, ask for the complete replacement in one code block. **Review diff** c
 ## Projects
 
 A project is a folder on disk. **Open project** adds it to the list, and the project switcher in the top bar moves between them. Each project remembers its open tabs, layout, and agent sessions. Pin the ones you use most so they stay at the top.
+
+**Knowledge** in the top bar opens notes and documents for that folder. It stays separate from Agent Chat and Chat Mode.
 
 ## Editor
 
@@ -40,22 +42,36 @@ The bottom panel holds terminals. A task from the Tasks panel opens its own term
 
 ## AI Chat
 
-Switch to Chat Mode to ask questions. The chat sends the conversation to a gateway over HTTP and streams the reply. Attach a file with `@`, or press `Ctrl+L` to add the current selection. The chat can read what you attach. It does not change files, run commands, or use acpx.
+Switch to Chat Mode to ask questions. The chat sends the conversation to a gateway over HTTP and streams the reply. Attach a file with `@`, or press `Ctrl+L` to add the current selection. The chat can read what you attach. It does not change files, run commands, or use a coding agent.
 
 The default gateway is Vercel AI Gateway. OpenRouter, Cloudflare AI Gateway, Requesty, and LiteLLM can be chosen in **Settings → AI Chat**. Keys stay in the operating system's credential manager. Conversation history follows App Config.
 
 ## Agents
 
-The agent panel sends prompts to an ACP agent through the `acpx` CLI. Each project keeps its own named session per agent, so a conversation picks up where you left it. Replies, thinking, plans, and tool calls stream into the transcript. Files an agent changes are marked in the explorer and open as a diff.
+The agent panel sends prompts to ce-ade's background agent service, which starts the selected agent's CLI. Each project keeps its own named session per agent, so a conversation picks up where you left it. Replies, thinking, plans, and tool calls stream into the transcript. Files an agent changes are marked in the explorer and open as a diff. An older chat that still has messages is copied into the service the next time it is opened.
 
-Type `@` in the composer to attach a file, or press `Ctrl+L` to add the current selection. The chips under the composer pick the agent, model, and mode, and set how permissions are handled:
+**Settings → Agents → Agent runtime** shows whether the service is ready. **Keep agents running after closing ce-ade** lets a turn finish after the window closes. Off stops every agent with the window. After the last window closes and no turn is running, an unused service stops after 60 seconds. While the service is running it shows a tray icon titled **ce-ade daemon**. Right-click **Kill daemon** to stop it if the window is gone.
 
-- **Approve reads** lets the agent read files and asks for anything else.
-- **Approve all** allows every tool call.
-- **Deny all** blocks tool calls.
-- **Policy** uses a JSON permission policy from **Settings → Agents**.
+Type `@` in the composer to attach a file, or press `Ctrl+L` to add the current selection. The chips under the composer pick the agent, model, work mode, and permission mode.
 
-ce-ade needs `acpx` on your PATH, or Node.js 22.13 or later so it can run `npx acpx@latest`. [Prerequisites](prerequisites.mdx) lists the programs that must be on PATH. Install acpx with `npm i -g acpx@latest`. Each agent still signs in through its own CLI. [Agent setup](agent-setup.mdx) covers installing and signing in to each one.
+Work modes:
+
+- **Agent** carries out the request with the selected permissions.
+- **Plan** stays read only and writes an editable Markdown plan.
+- **Ask** stays read only and answers from the code.
+- **Debug** gathers evidence, then makes a targeted fix.
+- **Simple** chats or edits without project rules, skills, task guidance, or MCP servers.
+- **Cheap** uses a cheaper model for routine work, then the selected model reviews and finishes.
+- **Swarm** splits the work across specialists, then the lead integrates and verifies.
+
+Permission modes:
+
+- **Read Only** reads the primary and included projects. It does not edit, install, or open environment access or credentials.
+- **Read and Edit** edits the primary project and included projects marked Edit.
+- **Full Access** allows read, write, command, and computer access across this computer. Always-ask rules in Agent settings still apply.
+- **Custom Policy** uses JSON rules from **Settings → Agents** and still respects project Read toggles.
+
+[Prerequisites](prerequisites.mdx) lists the programs that must be on PATH. Each agent signs in through its own CLI. [Agent setup](agent-setup.mdx) covers installing and signing in to each one. Pi also needs Node.js.
 
 The Skills panel holds extra instructions that can be sent with agent messages. A skill can belong to the open project or to every project. Rules in `.ce-ade/rules/*.mdc` can apply to every message or to matching files. Expand the rule count below a message to see what was included. Ignore files in `.ce-ade/ignore/` control what the agent, index, and inline suggestions skip. See [Skills](skills.mdx) and [Rules](rules.mdx).
 
@@ -81,7 +97,7 @@ Choose **Show AI Usage** for [provider quotas, resets and local token costs](age
 
 ## Resource usage in Logs
 
-Open **View → Show Logs** and select **Usage** for the resource timeline or **Processes** for individual processes. These tabs follow Completion, Focus, Paseo, ACPX and Sessions. Both work without a project. You can also choose **Show resource usage in Logs**.
+Open **View → Show Logs** and select **Usage** for the resource timeline or **Processes** for individual processes. These tabs follow Completion, Focus, ce-ade, ce-ade Test and Sessions. Both work without a project. You can also choose **Show resource usage in Logs**.
 
 On Windows, it shows CPU and resident memory for this app and its current child processes, plus system CPU and memory. GPU readings show the busiest engine when Windows exposes usable counters. A missing reading means unavailable or warming up, not zero. Detached processes may be absent, and summing resident memory can count shared pages more than once.
 
@@ -105,7 +121,7 @@ In **Settings → App**, choose **Browse** and select a private folder. An empty
 | `ai/receipts/` | Device acknowledgments for synced agent transcript revisions |
 | `ai/chats/` | Chat Mode projects, files, conversations and local workspace chats |
 
-On Windows the default is `%LOCALAPPDATA%\ce-ade\config`. Workspace state, temporary plans and local profiles use sibling folders `state`, `temp` and `local`. Debug builds use a separate `%LOCALAPPDATA%\ce-ade-dev` folder with their own `config` and `state-dev` folders. Credentials and plugin execution approvals stay on each machine.
+On Windows the default is `%LOCALAPPDATA%\ce-ade\config`. Workspace state, temporary plans and local profiles use sibling folders `state`, `temp` and `local`. Live agent chats stay in `state/chats/`. Debug builds use a separate `%LOCALAPPDATA%\ce-ade-dev` folder with their own `config` and `state-dev` folders, including `state-dev/chats/`. Credentials and plugin execution approvals stay on each machine. Synced copies of saved transcripts go in `ai/agents/`.
 
 To share settings with MEGA, select an empty synced folder on the first computer. Wait for it to finish syncing before selecting that same folder on the second computer. Keep access private. Conversations can include source code and sensitive messages. Review plugins before enabling them on another computer. Use **Locate folder** to link local project paths.
 

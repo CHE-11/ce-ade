@@ -35,7 +35,7 @@ pub(super) fn eligible_record(req: &PromptRequest) -> Result<bool, String> {
     let id = req.record_id.as_deref().ok_or("Missing conversation.")?;
     let path = selected_record_path(&req.project, &req.agent, &req.session, id)?;
     let record = read_session_file(&path)?;
-    // Never migrate an existing ACPX transcript into a blank native thread.
+    // Never migrate an existing leftover transcript into a blank native thread.
     if record["closed"] == true || !record["messages"].as_array().is_some_and(Vec::is_empty) {
         return Ok(false);
     }
@@ -207,7 +207,7 @@ fn review(app: &AppHandle, req: &PromptRequest, operation: Review<'_>, deadline:
         app,
         &req.turn_id,
         "agent-permission-request",
-        json!({"turnId":req.turn_id,"requestId":id,"toolCall":call,"prompt":command}),
+        json!({"turnId":req.turn_id,"requestId":id,"toolCall":call,"prompt":command,"reason": super::policy::ask_flag(req, Some(&call))}),
     )
     .is_ok();
     while sent && !prompt_stop::stopped() && Instant::now() < deadline {
@@ -239,7 +239,7 @@ pub(super) fn binding_path(app: &AppHandle) -> Result<PathBuf, String> {
     }))
 }
 
-// Kept out of the ACPX retry loop. A native dispatch error is always terminal.
+// A native dispatch error is always terminal.
 pub(super) fn dispatch<W: Write + Send + 'static>(
     app: &AppHandle,
     req: &PromptRequest,

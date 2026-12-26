@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { hasNewChatDraft, isUnusedChat, withDraftChats } from "./project-chat-drafts.ts";
+import { hasNewChatDraft, isDraftChat, isUnusedChat, withDraftChats } from "./project-chat-drafts.ts";
 
 const tab = { agent: "codex", session: "chat-1" };
 const empty = { items: [], running: null, queue: [] };
@@ -38,6 +38,12 @@ test("same-name drafts stay with their agent and disappear when their tab closes
   assert.deepEqual(groups[0], other);
   assert.equal(groups[1].sessions.length, 1);
   assert.deepEqual(withDraftChats([other], [], "project"), [other]);
+});
+
+test("only a listed draft is deleted instead of archived", () => {
+  assert.equal(isDraftChat({ draft: true }), true);
+  assert.equal(isDraftChat({}), false);
+  assert.equal(isDraftChat({ draft: false }), false);
 });
 
 test("only a saved chat with nothing sent and no name is unused", () => {

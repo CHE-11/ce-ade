@@ -17,6 +17,62 @@ export function isThinkingLevel(value: string): value is ThinkingMode {
   return THINKING_IDS.has(value);
 }
 
+/** Map a provider effort name onto ce-ade's thinking ids. */
+export function normalizeThinkingEffort(value: string): ThinkingMode | null {
+  const key = value.trim().toLowerCase().replace(/[_ ]+/g, "-");
+  if (key === "off" || key === "none") return "none";
+  if (key === "xhigh" || key === "x-high" || key === "extra-high") return "xhigh";
+  return isThinkingLevel(key) ? key : null;
+}
+
+function knownEfforts(values: readonly string[] | undefined): ThinkingMode[] | undefined {
+  if (!values) return undefined;
+  const next: ThinkingMode[] = [];
+  for (const value of values) {
+    const level = normalizeThinkingEffort(value);
+    if (level && !next.includes(level)) next.push(level);
+  }
+  return values.length > 0 && next.length === 0 ? undefined : next;
+}
+
+function mergeEfforts(rows: readonly AdvertisedModel[]): ThinkingMode[] | undefined {
+  if (!rows.length || rows.some((row) => row.efforts == null || (row.efforts.length > 0 && !knownEfforts(row.efforts)?.length))) {
+    return undefined;
+  }
+  const next: ThinkingMode[] = [];
+  for (const row of rows) {
+    for (const level of knownEfforts(row.efforts) ?? []) {
+      if (!next.includes(level)) next.push(level);
+    }
+  }
+  return next;
+}
+
+/**
+ * Thinking levels the current provider and model offer.
+ * `null` means the catalog has not said, so every level stays available.
+ */
+export function offeredThinking(rows: readonly SessionModelCatalog[] | null, agent: string, model: string): ThinkingMode[] | null {
+  const advertised = rows && advertisedModelsFor(rows, agent);
+  if (!advertised) return null;
+  const id = model.trim();
+  if (!id) {
+    const union = mergeEfforts(advertised);
+    return union ?? null;
+  }
+  const match = advertised.find((row) => row.id === id) ?? advertised.find((row) => antigravityBaseModel(row.id) === id);
+  if (!match) return null;
+  return knownEfforts(match.efforts) ?? null;
+}
+
+export function thinkingAllowed(offered: readonly ThinkingMode[] | null, level: ThinkingMode | null) {
+  return level == null || offered == null || offered.includes(level);
+}
+
+export function clampThinking(level: ThinkingMode | null, offered: readonly ThinkingMode[] | null): ThinkingMode | null {
+  return thinkingAllowed(offered, level) ? level : null;
+}
+
 /** The model's saved level, then the agent's. `null` leaves thinking to the agent. */
 export function defaultThinking(settings: Pick<AgentSettings, "thinking" | "modelThinking">, agent: string, model: string): ThinkingMode | null {
   const id = model.trim();
@@ -26,27 +82,22 @@ export function defaultThinking(settings: Pick<AgentSettings, "thinking" | "mode
   return forAgent && isThinkingLevel(forAgent) ? forAgent : null;
 }
 
-/** Built-in acpx agents. Used when the runtime list has not arrived yet. */
+/** Built-in agents. Used when the runtime list has not arrived yet. */
 export const BUILTIN_AGENTS = ["codex", "claude", "copilot", "opencode", "pi", "antigravity", "grok-build"];
-
-/** Agents that can run on Paseo. Must match `AGENTS` in src-tauri/src/agents/paseo.rs. */
-export const PASEO_AGENTS: readonly string[] = ["codex", "claude", "copilot", "opencode", "grok-build", "antigravity", "pi"];
 
 /** Agents that run in ce-ade's own agent service. Must match `AGENTS` in src-tauri/src/agents/host.rs. */
 export const DAEMON_AGENTS: readonly string[] = ["codex", "claude", "copilot", "opencode", "antigravity", "grok-build", "pi"];
 
-export const RUNTIME_LABELS: Record<ChatRuntime, string> = { daemon: "ce-ade", paseo: "Paseo", acpx: "ACPX" };
+export const RUNTIME_LABELS: Record<ChatRuntime, string> = { daemon: "ce-ade" };
 
-/** What runs a chat. Its record says so, and a chat without one starts where new chats do. */
-export function chatRuntimeOf(recordId: string | null | undefined, agent: string, setting: AgentSettings["chatRuntime"]): ChatRuntime {
-  if (recordId) return recordId.startsWith("chat-") ? "daemon" : recordId.startsWith("paseo-") ? "paseo" : "acpx";
-  if (setting === "daemon" && DAEMON_AGENTS.includes(agent)) return "daemon";
-  return PASEO_AGENTS.includes(agent) ? "paseo" : "acpx";
+/** What runs a chat. Every chat uses ce-ade's agent service. */
+export function chatRuntimeOf(_recordId: string | null | undefined, _agent: string): ChatRuntime {
+  return "daemon";
 }
 
-/** The agents among `known` that ce-ade or Paseo can run. */
-export function runtimeAgents(known: readonly string[], _runtime: AgentSettings["chatRuntime"]) {
-  return known.filter((name) => PASEO_AGENTS.includes(name) || DAEMON_AGENTS.includes(name));
+/** The agents among `known` that the ce-ade runtime can run. */
+export function runtimeAgents(known: readonly string[]) {
+  return [...known];
 }
 
 const BUILTIN_AGENT_LABELS: Record<string, string> = {
@@ -131,7 +182,10 @@ function collapseAntigravityModels(models: AdvertisedModel[]) {
     if (!id || seen.has(id)) continue;
     seen.add(id);
     const named = models.find((row) => row.id === id);
-    next.push(named ?? { id, name: model.name.replace(/\s*\((?:Minimal|Low|Medium|High|XHigh|Extra(?: high)?)\)$/i, "").trim() || id });
+    const variants = models.filter((row) => antigravityBaseModel(row.id) === id);
+    const efforts = mergeEfforts(variants);
+    const base = named ?? { id, name: model.name.replace(/\s*\((?:Minimal|Low|Medium|High|XHigh|Extra(?: high)?)\)$/i, "").trim() || id };
+    next.push(efforts ? { ...base, efforts } : base);
   }
   return next;
 }
@@ -151,17 +205,24 @@ export function advertisedModelsFor(rows: readonly SessionModelCatalog[], agent:
   const mine = rows.filter((row) => row.agent.toLowerCase() === agent.trim().toLowerCase());
   if (agent.trim().toLowerCase() === "codex") {
     const probe = mine.find((row) => row.session === "ce-ade-models" && !row.cwd);
-    return probe?.models ?? null;
+    return probe?.models.map((model) => ({ ...model, efforts: knownEfforts(model.efforts) })) ?? null;
   }
   if (mine.length === 0) return null;
-  const seen = new Set<string>();
   const models: AdvertisedModel[] = [];
+  const index = new Map<string, number>();
   for (const row of mine) {
     for (const model of row.models) {
       const id = model.id.trim();
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      models.push({ id, name: model.name.trim() || id });
+      if (!id) continue;
+      const efforts = knownEfforts(model.efforts);
+      const existing = index.get(id);
+      if (existing != null) {
+        // Session snapshots can list a model before the probe reports its thinking levels.
+        if (models[existing].efforts == null && efforts) models[existing] = { ...models[existing], efforts };
+        continue;
+      }
+      index.set(id, models.length);
+      models.push({ id, name: model.name.trim() || id, fast: model.fast, efforts });
     }
   }
   return agent.trim().toLowerCase() === "antigravity" ? collapseAntigravityModels(models) : models;

@@ -84,17 +84,19 @@ type ThinkingSelectProps = {
   value: string;
   disabled: boolean;
   defaultLabel: string;
+  offered?: readonly string[] | null;
+  className?: string;
   onChange: (level: string) => void;
 };
 
-export function ThinkingSelect({ id, label, value, disabled, defaultLabel, onChange }: ThinkingSelectProps) {
+export function ThinkingSelect({ id, label, value, disabled, defaultLabel, offered, className, onChange }: ThinkingSelectProps) {
   return (
-    <Combobox id={id} aria-label={label} value={value} disabled={disabled} onValueChange={onChange}>
+    <Combobox id={id} aria-label={label} value={value} disabled={disabled} className={className} onValueChange={onChange}>
       <option id={`${id}-default`} value="">
         {defaultLabel}
       </option>
       {THINKING_LEVELS.map((level) => (
-        <option id={`${id}-${level.id}`} key={level.id} value={level.id}>
+        <option id={`${id}-${level.id}`} key={level.id} value={level.id} disabled={offered != null && !offered.includes(level.id)}>
           {level.label}
         </option>
       ))}

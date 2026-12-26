@@ -3,8 +3,10 @@
 //! Provides screen and window capture, window management, program launching,
 //! and synthetic mouse/keyboard input on Windows.
 
+use std::collections::HashSet;
 use std::io::Cursor;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -19,8 +21,64 @@ pub const SERVER_NAME: &str = "ce-ade-computer";
 const DEFAULT_MAX_WIDTH: u32 = 1440;
 const MIN_MAX_WIDTH: u32 = 320;
 const MAX_MAX_WIDTH: u32 = 3840;
+const PROTECTED_CLOSE: &str = "Computer use leaves applications that were already open when it started.";
 
-/// The stdio MCP server acpx starts when computer use is enabled.
+#[derive(Default)]
+struct ProtectedDesktop {
+    hwnds: HashSet<isize>,
+    pids: HashSet<u32>,
+}
+
+static OPEN_AT_START: OnceLock<Mutex<ProtectedDesktop>> = OnceLock::new();
+
+fn protected_desktop() -> &'static Mutex<ProtectedDesktop> {
+    OPEN_AT_START.get_or_init(|| Mutex::new(ProtectedDesktop::default()))
+}
+
+/// Records the windows and processes that were already open when computer use started.
+pub fn protect_open_windows() {
+    #[cfg(windows)]
+    win::protect_open_windows();
+}
+
+pub(crate) fn session_computer_use(project: &str, agent: &str, session: &str) -> bool {
+    let path = session_pref_path(project, agent, session);
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|value| value.get("enabled").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+pub(crate) fn set_session_computer_use(project: &str, agent: &str, session: &str, enabled: bool) -> Result<(), String> {
+    let path = session_pref_path(project, agent, session);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("Could not save computer use for this chat: {error}"))?;
+    }
+    let body = json!({ "enabled": enabled }).to_string();
+    crate::fs_edit::atomic_write(&path, body.as_bytes())
+}
+
+pub(crate) fn apply_prompt_computer_use(project: &str, agent: &str, session: &str, enabled: Option<bool>) {
+    if let Some(enabled) = enabled {
+        let _ = set_session_computer_use(project, agent, session, enabled);
+    }
+}
+
+fn session_pref_path(project: &str, agent: &str, session: &str) -> PathBuf {
+    let mut path = crate::project_ade::mcp_state_path(&format!("computer-use\0{project}\0{agent}\0{session}"));
+    path.set_extension("computer-use.json");
+    path
+}
+
+pub(crate) fn closes_foreground_window(keys: &str) -> bool {
+    let Ok(chord) = parse_key_chord(keys) else {
+        return false;
+    };
+    chord.modifiers.contains(&0x12) && chord.key == KeyStroke::Vk(0x73)
+}
+
+/// The stdio MCP server the agent service starts when computer use is enabled.
 pub fn agent_server() -> Result<McpServer, String> {
     Ok(McpServer {
         id: SERVER_NAME.to_string(),
@@ -239,6 +297,9 @@ pub fn mouse_click(args: &Value) -> Result<Value, String> {
         .unwrap_or_default();
     #[cfg(windows)]
     {
+        if button == "left" && win::click_closes_protected(x, y) {
+            return Err(PROTECTED_CLOSE.into());
+        }
         win::mouse_click(x, y, &button, clicks, &modifiers)
     }
     #[cfg(not(windows))]
@@ -329,6 +390,9 @@ pub fn keyboard_press(args: &Value) -> Result<Value, String> {
         .ok_or_else(|| "Pass keys such as Enter, Ctrl+C, Alt+F4, or Win+R.".to_string())?;
     #[cfg(windows)]
     {
+        if closes_foreground_window(keys) && win::foreground_is_protected() {
+            return Err(PROTECTED_CLOSE.into());
+        }
         win::keyboard_press(keys)
     }
     #[cfg(not(windows))]
@@ -614,6 +678,9 @@ mod win {
     const SWP_NOZORDER: u32 = 0x0004;
     const SWP_NOACTIVATE: u32 = 0x0010;
     const WM_CLOSE: u32 = 0x0010;
+    const WM_NCHITTEST: u32 = 0x0084;
+    const HTCLOSE: isize = 20;
+    const GA_ROOT: u32 = 2;
 
     const INPUT_MOUSE: u32 = 0;
     const INPUT_KEYBOARD: u32 = 1;
@@ -636,6 +703,7 @@ mod win {
 
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
@@ -775,6 +843,9 @@ mod win {
         fn GetWindowTextLengthW(hwnd: Hwnd) -> i32;
         fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> Bool;
         fn GetForegroundWindow() -> Hwnd;
+        fn WindowFromPoint(point: Point) -> Hwnd;
+        fn GetAncestor(hwnd: Hwnd, flags: u32) -> Hwnd;
+        fn SendMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize;
         fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
         fn ShowWindow(hwnd: Hwnd, cmd_show: i32) -> Bool;
         fn SetForegroundWindow(hwnd: Hwnd) -> Bool;
@@ -836,6 +907,7 @@ mod win {
             size: *mut u32,
         ) -> Bool;
         fn CloseHandle(handle: Handle) -> Bool;
+        fn GetCurrentProcessId() -> u32;
     }
 
     #[link(name = "shell32")]
@@ -1152,7 +1224,7 @@ mod win {
             .to_string()
     }
 
-    fn process_name(pid: u32) -> String {
+    fn process_path(pid: u32) -> String {
         if pid == 0 {
             return String::new();
         }
@@ -1167,7 +1239,14 @@ mod win {
         if ok == 0 || size == 0 {
             return String::new();
         }
-        let full = String::from_utf16_lossy(&buf[..size as usize]);
+        String::from_utf16_lossy(&buf[..size as usize])
+    }
+
+    fn process_name(pid: u32) -> String {
+        let full = process_path(pid);
+        if full.is_empty() {
+            return String::new();
+        }
         std::path::Path::new(&full)
             .file_name()
             .and_then(|s| s.to_str())
@@ -1175,14 +1254,124 @@ mod win {
             .to_string()
     }
 
-    fn enumerate_windows() -> Vec<WindowInfo> {
+    pub fn protect_open_windows() {
+        let mut desktop = super::protected_desktop()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        desktop.hwnds.clear();
+        desktop.pids.clear();
+        desktop.pids.insert(unsafe { GetCurrentProcessId() });
+        for win in enumerate_windows(false) {
+            desktop.hwnds.insert(win.hwnd);
+            if win.pid != 0 {
+                desktop.pids.insert(win.pid);
+            }
+        }
+    }
+
+    fn is_protected(win: &WindowInfo) -> bool {
+        let desktop = super::protected_desktop()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        desktop.hwnds.contains(&win.hwnd) || (win.pid != 0 && desktop.pids.contains(&win.pid))
+    }
+
+    pub fn foreground_is_protected() -> bool {
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd == 0 {
+            return false;
+        }
+        enumerate_windows(false)
+            .into_iter()
+            .find(|win| win.hwnd == hwnd)
+            .is_some_and(|win| is_protected(&win))
+    }
+
+    fn pack_screen_point(x: i32, y: i32) -> isize {
+        let packed_x = x as i16 as u16 as u32;
+        let packed_y = y as i16 as u16 as u32;
+        ((packed_y << 16) | packed_x) as isize
+    }
+
+    pub fn click_closes_protected(x: i32, y: i32) -> bool {
+        let hwnd = unsafe { WindowFromPoint(Point { x, y }) };
+        if hwnd == 0 {
+            return false;
+        }
+        let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+        let target = if root != 0 { root } else { hwnd };
+        if unsafe { SendMessageW(target, WM_NCHITTEST, 0, pack_screen_point(x, y)) } != HTCLOSE {
+            return false;
+        }
+        enumerate_windows(false)
+            .into_iter()
+            .find(|win| win.hwnd == target || win.hwnd == hwnd)
+            .is_some_and(|win| is_protected(&win))
+    }
+
+    fn same_program(program: &str, win: &WindowInfo) -> bool {
+        if program.contains("://") {
+            return false;
+        }
+        let resolved = crate::editor::resolve_program(program).ok();
+        let process = process_path(win.pid);
+        if let (Some(want), false) = (resolved.as_ref(), process.is_empty()) {
+            if want.to_string_lossy().eq_ignore_ascii_case(&process) {
+                return true;
+            }
+        }
+        let want_name = resolved
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str())
+            .unwrap_or(program);
+        let want = want_name.trim().trim_end_matches(".exe").trim_end_matches(".EXE");
+        let have = win.process.trim().trim_end_matches(".exe").trim_end_matches(".EXE");
+        !want.is_empty() && want.eq_ignore_ascii_case(have)
+    }
+
+    fn ce_ade_program(program: &str) -> bool {
+        let name = std::path::Path::new(program)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(program)
+            .trim()
+            .trim_end_matches(".exe")
+            .trim_end_matches(".EXE");
+        name.eq_ignore_ascii_case("ce-ade")
+            || crate::editor::resolve_program(program)
+                .ok()
+                .zip(std::env::current_exe().ok())
+                .is_some_and(|(want, current)| want == current)
+    }
+
+    fn running_window(program: &str) -> Option<WindowInfo> {
+        enumerate_windows(false).into_iter().find(|win| {
+            same_program(program, win) && (ce_ade_program(program) || is_protected(win))
+        })
+    }
+
+    fn focus_existing(win: &WindowInfo) -> Result<Value, String> {
+        focus_window(&json!({ "hwnd": win.hwnd.to_string(), "action": "focus" }))?;
+        Ok(json!({
+            "launched": false,
+            "alreadyRunning": true,
+            "program": win.process,
+            "pid": win.pid,
+            "hwnd": win.hwnd.to_string(),
+            "title": win.title
+        }))
+    }
+
+    fn enumerate_windows(visible_only: bool) -> Vec<WindowInfo> {
         struct Collect {
             foreground: Hwnd,
+            visible_only: bool,
             windows: Vec<WindowInfo>,
         }
         unsafe extern "system" fn callback(hwnd: Hwnd, lparam: isize) -> Bool {
             let state = unsafe { &mut *(lparam as *mut Collect) };
-            if unsafe { IsWindowVisible(hwnd) } == 0 {
+            if state.visible_only && unsafe { IsWindowVisible(hwnd) } == 0 {
                 return 1;
             }
             let title = window_title(hwnd);
@@ -1218,6 +1407,7 @@ mod win {
         }
         let mut state = Collect {
             foreground: unsafe { GetForegroundWindow() },
+            visible_only,
             windows: Vec::new(),
         };
         unsafe {
@@ -1228,7 +1418,7 @@ mod win {
 
     pub fn list_windows(query: Option<&str>) -> Result<Value, String> {
         let needle = query.map(|s| s.to_ascii_lowercase());
-        let windows: Vec<Value> = enumerate_windows()
+        let windows: Vec<Value> = enumerate_windows(true)
             .into_iter()
             .filter(|win| match needle.as_deref() {
                 Some(q) => {
@@ -1256,7 +1446,7 @@ mod win {
     }
 
     fn resolve_window(args: &Value) -> Result<WindowInfo, String> {
-        let windows = enumerate_windows();
+        let windows = enumerate_windows(true);
         if let Some(hwnd_val) = args.get("hwnd") {
             let parsed = match hwnd_val {
                 Value::String(s) => {
@@ -1408,6 +1598,9 @@ mod win {
                 unsafe { ShowWindow(win.hwnd, SW_RESTORE) };
             }
             "close" => {
+                if is_protected(&win) {
+                    return Err(super::PROTECTED_CLOSE.into());
+                }
                 unsafe { PostMessageW(win.hwnd, WM_CLOSE, 0, 0) };
             }
             "move" => {
@@ -1434,23 +1627,32 @@ mod win {
         args: &[String],
         working_dir: Option<&str>,
     ) -> Result<Value, String> {
+        if let Some(win) = running_window(program) {
+            return focus_existing(&win);
+        }
         let mut command = Command::new(program);
         command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+            .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
         if let Some(dir) = working_dir {
             command.current_dir(dir);
         }
-        match command.spawn() {
+        match command.spawn().or_else(|_| {
+            command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+            command.spawn()
+        }) {
             Ok(child) => Ok(json!({
                 "launched": true,
                 "program": program,
                 "pid": child.id()
             })),
             Err(_) => {
+                if let Some(win) = running_window(program) {
+                    return focus_existing(&win);
+                }
                 let op_w: Vec<u16> = "open\0".encode_utf16().collect();
                 let prog_w: Vec<u16> = program.encode_utf16().chain(std::iter::once(0)).collect();
                 let params_joined = args.join(" ");
@@ -1768,6 +1970,28 @@ mod tests {
         assert_eq!(map_virtual_coord(1919, -1920, 3840), 65535);
         assert_eq!(map_virtual_coord(0, 0, 1920), 0);
         assert_eq!(map_virtual_coord(1919, 0, 1920), 65535);
+    }
+
+    #[test]
+    fn alt_f4_is_treated_as_closing_the_foreground_window() {
+        assert!(closes_foreground_window("Alt+F4"));
+        assert!(closes_foreground_window("alt+f4"));
+        assert!(!closes_foreground_window("Alt+Tab"));
+        assert!(!closes_foreground_window("Ctrl+W"));
+        assert!(!closes_foreground_window("Enter"));
+    }
+
+    #[test]
+    fn session_computer_use_defaults_off_and_round_trips() {
+        let project = "computer-use-pref-test";
+        let agent = "codex";
+        let session = "toggle";
+        assert!(!session_computer_use(project, agent, session));
+        set_session_computer_use(project, agent, session, true).unwrap();
+        assert!(session_computer_use(project, agent, session));
+        set_session_computer_use(project, agent, session, false).unwrap();
+        assert!(!session_computer_use(project, agent, session));
+        let _ = std::fs::remove_file(session_pref_path(project, agent, session));
     }
 
     #[test]
