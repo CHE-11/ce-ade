@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { LoaderCircle, Monitor, QrCode, Smartphone, Unplug } from "lucide-react";
+import { Bell, ChevronRight, LoaderCircle, Monitor, QrCode, Smartphone, Unplug } from "lucide-react";
 import { sharesAlert, type CompanionAlert } from "@/lib/companion/desktop";
 import { cn } from "@/lib/cn";
 import { Hosted, type Grant } from "../../../../../companion/src/components/Hosted";
@@ -249,34 +249,46 @@ export function ConnectRuntime() {
         setOrigin={value => { setRelayUrl(value); setError(""); }} name={label} setName={setLabel}
         desktopId={self?.id} paired={!!phones.length} running={!!relay} start={() => startRelay()} stop={stop} error={error}/>
       <div id="connect-grants" ref={setSharing}/>
-      <label id="connect-alerts-label" className="flex items-start gap-2 border-t border-zinc-800 py-3">
-        <input id="connect-alerts" type="checkbox" checked={alerts} className="mt-0.5" onChange={e => {
-          const enabled = e.currentTarget.checked;
-          localStorage.setItem("relay.alerts", enabled ? "on" : "off");
-          setAlerts(enabled);
-        }}/>
-        <span id="connect-alerts-text">Send chat notifications
-          <span id="connect-alerts-hint" className="mt-1 block text-zinc-400">Shared chats only. Keep this desktop connected to the relay.</span>
-        </span>
-      </label>
-      {alerts && <fieldset id="connect-alert-options" className="mb-3 grid gap-1 pl-5">
-        <legend className="sr-only">Chat notifications</legend>
-        {alertOptions.map(([event, label]) =>
-          <label key={event} className="flex min-h-6 items-center gap-2">
-            <input id={"connect-alert-" + event} type="checkbox" checked={!muted.includes(event)}
-              onChange={e => {
-                const enabled = e.currentTarget.checked;
-                localStorage.setItem("relay.alerts." + event, enabled ? "on" : "off");
-                setMuted(enabled ? muted.filter(item => item !== event) : [...muted, event]);
-              }}/>
-            {label}
-          </label>)}
-        <p id="connect-alert-status" role="status" className="mt-1 text-zinc-400">
-          {!connection?.grant ? "Start sharing to send alerts. " : ""}
-          {phones.length > 0 && `${phones.filter(phone => phone.subscription).length} of ${phones.length} devices subscribed. `}
-          {phones.some(phone => !phone.subscription) && "Enable notifications in Companion settings on each device."}
-        </p>
-      </fieldset>}
+      <details id="connect-notifications" className="group border-t border-zinc-800">
+        <summary id="connect-notifications-label" className="flex cursor-pointer list-none items-center gap-2 rounded py-3 hover:bg-zinc-800/50 focus-visible:outline-sky-500">
+          <Bell size={16} className="shrink-0 text-zinc-400"/>
+          <span id="connect-notifications-text" className="min-w-0 flex-1">
+            <span id="connect-notifications-title" className="block font-medium">Chat Notifications</span>
+            <span id="connect-notifications-summary" role="status" className="block text-zinc-400">
+              {alerts ? `On · ${alertOptions.length - muted.length} of ${alertOptions.length} alerts` : "Off"}
+            </span>
+          </span>
+          <ChevronRight size={14} className="shrink-0 text-zinc-400 group-open:rotate-90"/>
+        </summary>
+        <label id="connect-alerts-label" className="flex items-start gap-2 pb-3">
+          <input id="connect-alerts" type="checkbox" checked={alerts} className="mt-0.5" onChange={e => {
+            const enabled = e.currentTarget.checked;
+            localStorage.setItem("relay.alerts", enabled ? "on" : "off");
+            setAlerts(enabled);
+          }}/>
+          <span id="connect-alerts-text">Send chat notifications
+            <span id="connect-alerts-hint" className="mt-1 block text-zinc-400">Shared chats only. Keep this desktop connected to the relay.</span>
+          </span>
+        </label>
+        {alerts && <fieldset id="connect-alert-options" className="grid gap-1 pb-3 pl-5">
+          <legend className="sr-only">Chat notifications</legend>
+          {alertOptions.map(([event, label]) =>
+            <label key={event} className="flex min-h-6 items-center gap-2">
+              <input id={"connect-alert-" + event} type="checkbox" checked={!muted.includes(event)}
+                onChange={e => {
+                  const enabled = e.currentTarget.checked;
+                  localStorage.setItem("relay.alerts." + event, enabled ? "on" : "off");
+                  setMuted(enabled ? muted.filter(item => item !== event) : [...muted, event]);
+                }}/>
+              {label}
+            </label>)}
+          <p id="connect-alert-status" role="status" className="mt-1 text-zinc-400">
+            {!connection?.grant ? "Start sharing to send alerts. " : ""}
+            {phones.length > 0 && `${phones.filter(phone => phone.subscription).length} of ${phones.length} devices subscribed. `}
+            {phones.some(phone => !phone.subscription) && "Enable notifications in Companion settings on each device."}
+          </p>
+        </fieldset>}
+      </details>
       {pairError && <p id="connect-pair-error" role="alert" className="text-red-400">{pairError}</p>}
       {showPairing && relay && (waiting && !pending ? <p id="connect-generating" role="status">Creating invitation…</p> :
         <PairDevice key={pending || offer?.token} relay={relay} access={sharingSummary(connection?.grant, true)}
