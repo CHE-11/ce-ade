@@ -4,7 +4,7 @@ import { sameProject } from "./paths";
 
 const pending = new Map<string, Promise<boolean>>();
 
-function checkRoot(project: string) {
+export function checkRoot(project: string) {
   const existing = pending.get(project);
   if (existing) return existing;
   const request = listWorktrees(project, ".")

@@ -35,6 +35,17 @@ pub(super) fn decide(memory: &Memory, request: &PromptRequest, call: Option<&Val
     Access::Ask(rule_for(call, preview))
 }
 
+/// A list or search by ce-ade's own project reader, which already skips hidden and protected files.
+pub(super) fn decide_listing(memory: &Memory, request: &PromptRequest, call: &Value, verdict: super::policy::Verdict) -> Access {
+    use super::policy::Verdict;
+    match verdict {
+        _ if decide_from(memory, &request.project, Some(call), "") == AutoDecision::Deny => Access::Deny(None),
+        Verdict::Deny => Access::Deny(None),
+        Verdict::Ask => Access::Ask(rule_for(Some(call), "")),
+        Verdict::Allow | Verdict::None => Access::Allow,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -58,4 +58,6 @@ Enter the public HTTPS origin, desktop token and shared key in Companion or Chat
 
 Open the same HTTPS address on your phone with its own token and the shared key. Mobile enrollment lasts for the session. Use Projects to pin or search, New chat to start work, and Needs Attention to review decisions. Provider keys stay on the desktop. Keep the main ce-ade window running. The panel can close.
 
+Text left unsent in a desktop chat appears in the phone's message input when you open that chat. Sharing must allow sending. Sending it from the phone also sends the desktop attachments and clears the desktop input, unless the draft changed on the desktop in the meantime. Phone edits stay on the phone until sent. Drafts over 32,000 characters are not synced.
+
 Clients reconnect automatically and request fresh state. Offline messages are never queued. Submitted means the desktop accepted an action. Check the transcript for results. If delivery is uncertain, inspect desktop history before manually sending again. No request is replayed automatically.

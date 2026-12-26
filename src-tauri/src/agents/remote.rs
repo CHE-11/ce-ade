@@ -379,7 +379,7 @@ impl View<'_> {
         match event["event"].as_str().unwrap_or_default() {
             "finished" => return Some(serde_json::from_value(data.clone()).unwrap_or_else(|error| crate::daemon::turn::failed(error.to_string()))),
             "update" => self.emit(session_update(data)),
-            "waiting" => self.emit(session_update(&drivers::say("agent_thought_chunk", "Waiting for another chat to finish editing this project.\n"))),
+            "waiting" => self.emit(session_update(&drivers::say("agent_thought_chunk", checkout::WAITING))),
             _ if self.app.is_none() => {}
             "permission" if open => {
                 let app = self.app?;
@@ -777,7 +777,7 @@ pub struct DaemonTestResult {
     pub events: Vec<DaemonTestEvent>,
 }
 
-const KNOWN_DRIVERS: &[&str] = &["codex", "claude", "copilot", "opencode", "antigravity", "grok-build"];
+const KNOWN_DRIVERS: &[&str] = &["codex", "claude", "copilot", "opencode", "antigravity", "grok-build", "pi"];
 const MAX_TEST_EVENTS: usize = 500;
 
 fn is_known_driver(provider: &str) -> bool {
@@ -806,6 +806,7 @@ fn driver_check(provider: &str) -> DriverCheck {
         "opencode" => crate::agent_cli::opencode_program(),
         "antigravity" => crate::agent_cli::antigravity_program(),
         "grok-build" => crate::agent_cli::grok_program(),
+        "pi" => crate::agent_cli::pi_program(),
         #[cfg(debug_assertions)]
         "fake" => std::env::current_exe().ok(),
         _ => None,

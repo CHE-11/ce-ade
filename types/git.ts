@@ -1083,6 +1083,8 @@ export interface CodeProgress {
   };
 }
 
+export type ParallelChats = "share" | "worktree" | "wait";
+
 export interface AgentSettings {
   defaultAgent: string;
   permissionMode: AgentPermissionMode;
@@ -1102,6 +1104,8 @@ export interface AgentSettings {
   /** Leaves running turns to the agent service when ce-ade closes. Missing means true. */
   keepRunning?: boolean;
   worktreeNameModel?: string;
+  /** What a chat does while another one edits the same project. Missing means `share`. */
+  parallelChats?: ParallelChats;
   /** Default Vercel AI Gateway model for Ask AI on an agent approval. */
   approvalAskModel?: string;
   /** Default thinking level for Ask AI. Empty leaves thinking to the model. */
@@ -1425,6 +1429,10 @@ export interface AgentHistoryPage {
   entries: unknown[];
   older?: AgentHistoryCursor | null;
   cacheHit?: boolean;
+  /** Names this exact saved content. */
+  revision?: string | null;
+  /** The caller already holds this page, so it is not sent again. */
+  unchanged?: boolean;
 }
 
 export interface AgentHistoryHit {

@@ -5,7 +5,7 @@ import { CompletionModelSelector } from "./CompletionModelSelector";
 import { SettingsSwitch } from "./SettingsSwitch";
 import { Plus } from "lucide-react";
 import { lazy, memo, Suspense, useState } from "react";
-import type { AgentSettings as AgentSettingsData, McpServer, ThinkingMode } from "../../../../types/git";
+import type { AgentSettings as AgentSettingsData, McpServer, ParallelChats, ThinkingMode } from "../../../../types/git";
 import { normalizeAgentAlerts } from "../../lib/agent-alerts";
 import { isThinkingLevel } from "../../lib/agent-models";
 import { AGENT_PERMISSIONS, SECURITY_RULES, isSecurityToken, normalizeAlwaysAsk, normalizePermissionMode } from "../../lib/agent-security";
@@ -63,6 +63,12 @@ export const POLICY_EXAMPLE = `{
   "autoApprove": ["read", "search"],
   "autoDeny": ["delete"]
 }`;
+
+const PARALLEL_HINTS: Record<ParallelChats, string> = {
+  share: "Chats run at the same time in the project folder and see each other's changes right away. Two chats can still change the same file.",
+  worktree: "When another chat is editing, a new chat starts in its own Git worktree and branch. It starts from the last commit, without uncommitted changes or ignored files such as node_modules. Chats that already have messages stay where they are. Folders that are not a Git repository are shared.",
+  wait: "One chat edits the project at a time. The others start when it finishes.",
+};
 
 function CodeModeSelector() {
   const mode = useSettings(s => s.agents.codeMode);
@@ -180,6 +186,7 @@ export function agentSettingsFromDraft(draft: AgentSettingsDraft, builtins: read
     suggestWorktreeNames: draft.suggestWorktreeNames === true,
     keepRunning: draft.keepRunning !== false,
     worktreeNameModel: draft.worktreeNameModel?.trim() ?? "",
+    parallelChats: draft.parallelChats ?? "share",
     approvalAskModel: draft.approvalAskModel?.trim() ?? "",
     approvalAskThinking: isThinkingLevel(draft.approvalAskThinking ?? "") ? draft.approvalAskThinking : "",
     models, thinking, hiddenModels, modelThinking, modelFast: draft.modelFast, enabledAgents, agentOrder, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts), codeMode: draft.codeMode, chatRuntime: draft.chatRuntime, computerUse: draft.computerUse !== false, permissionAllow: Array.isArray(draft.permissionAllow) ? draft.permissionAllow.filter((rule) => rule && typeof rule.key === "string" && rule.key.trim()) : [] } };
@@ -243,6 +250,25 @@ export const AgentSettings = memo(function AgentSettings({ headerActions, busy, 
       />
 
       <CodeModeSelector />
+
+      <section id="agent-settings-parallel" className={sectionClass}>
+        <div id="agent-settings-parallel-row" className="flex items-center justify-between gap-2 text-sm">
+          <h3 id="agent-settings-parallel-heading" className={headingClass}>
+            <label id="agent-settings-parallel-label" htmlFor="agent-settings-parallel-chats">Parallel chats</label>
+          </h3>
+          <Combobox id="agent-settings-parallel-chats" value={value.parallelChats ?? "share"} disabled={busy}
+            onValueChange={picked => onChange({ parallelChats: picked as ParallelChats })}>
+            <option value="share">Share the project folder</option>
+            <option value="worktree">New worktree for new chats</option>
+            <option value="wait">Wait for the other chat</option>
+          </Combobox>
+        </div>
+        <p id="agent-settings-parallel-hint" className="mt-1 text-xs text-zinc-400">{PARALLEL_HINTS[value.parallelChats ?? "share"]}</p>
+        {value.parallelChats === "worktree" && <p id="agent-settings-parallel-names" className="mt-1 text-xs text-zinc-400">
+          {value.worktreeNameModel ? "The model under Worktree names picks the branch name, so Vercel AI Gateway receives up to 4,000 characters of the prompt. Charges may apply."
+            : "The first words of the prompt become the branch name. Choose a model under Worktree names for better ones."}
+        </p>}
+      </section>
 
       <section id="agent-settings-worktree" className={sectionClass}>
         <h3 id="agent-settings-worktree-heading" className={headingClass}>Worktree names</h3>

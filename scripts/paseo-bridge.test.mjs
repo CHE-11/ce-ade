@@ -364,6 +364,9 @@ test("Pi never trusts the project and always loads the gate", () => {
   assert.ok(!args.includes("--approve") && !args.includes("-a") && args.includes("--no-approve"));
   assert.equal(args[args.indexOf("-e") + 1], "/gate.mjs");
   assert.equal(args[args.indexOf("--exclude-tools") + 1], "codemode");
+  const none = piArgs(["--mode", "rpc", "--ce-ade-no-tools"], "/gate.mjs");
+  assert.ok(!none.includes("--ce-ade-no-tools"));
+  assert.deepEqual(none[none.indexOf("--exclude-tools") + 1].split(",").sort(), ["bash", "codemode", "edit", "find", "grep", "ls", "read", "write"]);
 });
 
 test("the script behind a Windows launcher is found, or Pi does not start", () => {

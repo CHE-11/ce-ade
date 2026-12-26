@@ -226,6 +226,7 @@ test("discarding a Fast draft leaves the saved default intact and saving preserv
   const api = await isolatedModule("../components/Settings/AgentSettings.tsx", {
     react: { lazy: identity, memo: identity },
     "../../lib/agent-alerts": { normalizeAgentAlerts: identity },
+    "../../lib/agent-models": { isThinkingLevel: value => value === "high" },
     "../../lib/agent-security": { normalizePermissionMode: identity, normalizeAlwaysAsk: identity },
   });
   const old = { defaultAgent: "codex", models: {}, customAgents: [], policyJson: "", timeoutSecs: 300 };
@@ -239,6 +240,8 @@ test("discarding a Fast draft leaves the saved default intact and saving preserv
   const settings = api.agentSettingsFromDraft(naming, ["codex"], []).settings;
   assert.equal(settings.suggestWorktreeNames, true);
   assert.equal(settings.worktreeNameModel, "test/model");
+  assert.equal(settings.parallelChats, "share");
+  assert.equal(api.agentSettingsFromDraft(api.agentDraftFrom({ ...old, parallelChats: "wait" }), ["codex"], []).settings.parallelChats, "wait");
   const saved = { ...old, modelFast: { codex: { a: true, b: true } } };
   const draft = api.agentDraftFrom(saved);
   draft.modelFast.codex.a = false;

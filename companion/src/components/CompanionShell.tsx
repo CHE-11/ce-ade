@@ -74,11 +74,15 @@ function SwitchWorktree({ project, chat, blocked, submit }: {
 
 type Row = Feed["threads"][number] & { storageDevice?: string };
 type Target = { desktop: Desktop; project: string; agent: string };
+// `base` is the desktop draft this text was edited from, or "" when it was written on the phone.
+type LocalDraft = { text: string; base: string };
 type Pending = {
   id: string;
   request: Request;
   error?: string;
   draft?: string;
+  /** Desktop draft this message was sent from, until the desktop reports that it changed. */
+  source?: string;
   action?: string;
   creating?: boolean;
 };
@@ -171,7 +175,7 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
   const { shell, installed, active } = useMobileViewport();
   const confirm = useConfirm();
   const [historyError, warn] = useState("");
-  const [drafts, write] = useState<Record<string, string>>({});
+  const [drafts, write] = useState<Record<string, LocalDraft>>({});
   const [selections, setSelections] = useState<Record<string, {
     provider: string; inference?: Inference; segment?: string;
   }>>({});
@@ -252,6 +256,7 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
       creating: request.kind === "create",
       action: request.kind === "decide" ? request.action : undefined,
       draft: request.kind === "send" || request.kind === "switchProvider" || request.kind === "create" ? request.text : undefined,
+      source: request.kind === "send" || request.kind === "switchProvider" ? request.draft : undefined,
     };
     track((old) => ({ ...old, [key]: next }));
     try {
@@ -295,6 +300,25 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
       }
     }
   }, [views, pending, feed.commands, tab]);
+  // Release sent text so the next desktop draft can appear in the same input.
+  useEffect(() => {
+    for (const [key, p] of Object.entries(pending)) {
+      if (p.request.kind !== "send" && p.request.kind !== "switchProvider") continue;
+      const accepted = p.draft !== undefined && feed.commands.some(c => c.id === p.id && c.status === "submitted");
+      const remote = entries.find(e => e.key === key)?.chat.draft;
+      const changed = p.source !== undefined && remote !== undefined && remote !== p.source;
+      if (!accepted && !changed) continue;
+      if (accepted) write(old => {
+        if (old[key]?.text !== p.draft) return old;
+        const next = { ...old };
+        delete next[key];
+        return next;
+      });
+      track(old => old[key] !== p ? old : { ...old, [key]: {
+        ...p, ...(accepted && { draft: undefined }), ...(changed && { source: undefined }),
+      } });
+    }
+  }, [pending, feed.commands, entries]);
   const selected = entries.find((e) => e.key === views[tab]);
   const readDevice = selected?.desktop.device,
     thread = selected?.desktop.thread,
@@ -366,7 +390,14 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
     const chat = entry?.chat ?? created?.chat;
     const owner = d?.data.projects.find(project => project.id === chat?.project);
     const archive = entry && archiveAction(entry);
-    const draft = drafts[key] ?? "";
+    // The desktop clears a sent draft before its next snapshot arrives here.
+    const consumed = status === "submitted" && p?.source !== undefined && p.source === chat?.draft;
+    const remote = consumed ? "" : chat?.draft ?? "";
+    const saved = drafts[key];
+    // Clearing the input hides that desktop draft only until the desktop changes it.
+    const local = saved && (saved.text || chat?.draft === undefined || saved.base === remote) ? saved : undefined;
+    const draft = local?.text ?? remote;
+    const base = local ? local.base : remote;
     const submitted =
       p?.draft === draft &&
       !!p.draft &&
@@ -400,13 +431,15 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
             : chat?.status === "running"
               ? "Waiting for the current response"
               : "";
+    const otherDraft = !blocked && !submitted && !!remote.trim() && remote !== draft && (!draft || base !== remote);
+    const source = base.trim() ? { draft: base } : {};
     const request = (text: string): Request =>
       dest
         ? { kind: "create", project: dest.project, agent: activeAgent, text, ...(inference && {inference}),
             ...(repo ? { worktree: { repo: repo.id, branch } } : checkout ? { worktree: { id: checkout.id } } : {}) }
         : switching
-          ? { kind:"switchProvider", id:chat!.id, segment:chat!.segment!, agent:providerId, text, inference }
-          : { kind: "send", id: chat!.id, segment:chat!.segment, text, ...(inference && {inference}) };
+          ? { kind:"switchProvider", id:chat!.id, segment:chat!.segment!, agent:providerId, text, inference, ...source }
+          : { kind: "send", id: chat!.id, segment:chat!.segment, text, ...(inference && {inference}), ...source };
     return (
       <div className="conversation" hidden={!views[n]}>
         <header>
@@ -544,7 +577,7 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
                 choose={fresh ? id => {
                   if (!dest) return;
                   const nextKey = keyOf(d, ["new", serial, dest.project, id].join("/"));
-                  write(old=>({...old,[nextKey]:draft}));
+                  write(old=>({...old,[nextKey]:{text:draft,base:""}}));
                   choose(id);
                 } : canSwitch ? id => {
                   if (id === chat?.agent) resetSelection(key);
@@ -553,12 +586,25 @@ export function CompanionShell({ client, feed, error, disconnect, picker: relay,
                 change={choice=>setSelections(old=>({...old,[key]:{provider:providerId,inference:choice,segment:chat?.segment}}))}/>
             )}
             {unavailable && <button onClick={()=>resetSelection(key)}>Reset to desktop settings</button>}
+            {otherDraft && <small role="status" className="switchNotice">
+              The desktop has a different draft.
+              <button onClick={() => write(old => {
+                const next = { ...old };
+                delete next[key];
+                return next;
+              })}>Use desktop draft</button>
+            </small>}
+            {!!chat?.draftAttachments && !!draft && !submitted && base === remote && <small className="switchNotice">
+              Includes {chat.draftAttachments} desktop {chat.draftAttachments === 1 ? "attachment" : "attachments"}
+            </small>}
             {!created && (
               <ChatComposer
                 draft={submitted ? "" : draft}
                 write={(v) => {
-                  if (submitted) track((old) => ({ ...old, [key]: { ...old[key], draft: undefined } }));
-                  write((old) => ({ ...old, [key]: v }));
+                  // An edit made while a message is in flight belongs to the next one.
+                  if (p?.draft !== undefined) track((old) => ({ ...old, [key]: { ...old[key], draft: undefined } }));
+                  const shown = submitted ? "" : draft;
+                  write((old) => ({ ...old, [key]: { text: v, base: !v ? remote : !shown ? "" : base } }));
                 }}
                 disabled={disabled}
                 send={() => void submit(key, d, request(draft))}

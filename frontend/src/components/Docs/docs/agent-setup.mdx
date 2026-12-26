@@ -98,6 +98,8 @@ Sign in with your ChatGPT account or an OpenAI API key. ce-ade checks the result
 
 Codex reports its models and reasoning levels once a chat starts. A thinking level the current model does not offer is skipped, so the turn still runs.
 
+On Windows, a read-only chat on the ce-ade runtime uses Codex's `mxc` sandbox, which hides everything outside the project. If your computer's Codex policy forbids `mxc`, ce-ade turns off Codex's shell for that chat. Codex then lists, searches and reads project files through ce-ade's own tools, and cannot run commands such as `git log`.
+
 ### Claude Code
 
 ```powershell
@@ -138,7 +140,7 @@ pi
 
 Type `/login` in Pi and choose a model provider. Pi can also use provider API keys from your environment. ce-ade checks the result with `pi --list-models`, which lists only the models of providers you are signed in to. Press **Refresh** in **Providers/Models** to load them.
 
-On Paseo, ce-ade adds the approvals Pi does not have. Every tool call goes through the chat's access mode first. The project's own Pi extensions, settings and MCP servers in `.pi` are not loaded, because they would run before any approval. Extensions in your user folder still load. Pi's `codemode` tool is off.
+On the ce-ade runtime and on Paseo, ce-ade adds the approvals Pi does not have. Every tool call goes through the chat's access mode first. The project's own Pi extensions, settings and MCP servers in `.pi` are not loaded, because they would run before any approval. Extensions in your user folder still load. Pi's `codemode` tool is off.
 
 On ACPX, Pi runs through the `pi-acp` adapter. See the [Pi guide](https://github.com/openclaw/acpx/blob/main/agents/Pi.md).
 
@@ -222,6 +224,16 @@ Older read modes and unknown values become Read Only. Both project edit modes be
 `autoApprove`, `autoDeny`, and `escalate` list tool kinds or titles. `autoDeny` wins over `autoApprove`. `defaultAction` (`approve`, `deny`, or `escalate`) covers everything else. An escalated request is denied, and the transcript offers **Allow and retry**.
 
 Use the shield in the composer to change protection.
+
+## Parallel chats
+
+**Settings → Agents → Parallel chats** decides what happens when you send a message while another chat is editing the same project. Changes apply on the next turn.
+
+- **Share the project folder** (default) runs the chats at the same time. They see each other's changes right away, and each one is told to leave the others' work alone. Two chats can still change the same file, so give them separate tasks. The review of a turn's changes can include another chat's edits, marked **Attribution uncertain**.
+- **New worktree for new chats** starts a new chat in its own Git worktree and branch while another chat in this window is editing. The worktree starts from the last commit. It does not have uncommitted changes or ignored files such as `node_modules`. A chat that already has messages stays where it is, and a folder that is not a Git repository is shared. Merge the branch when the chat is done.
+- **Wait for the other chat** lets one chat edit at a time.
+
+For a single chat, pick a worktree from the folder menu in the composer instead. Read-only, Plan and Ask turns never wait.
 
 ## Custom agents
 

@@ -1,4 +1,4 @@
-import { prepareWorktree, type WorktreeIntent } from "../agent-worktree";
+import { needsWorktree, prepareWorktree, type WorktreeIntent } from "../agent-worktree";
 import { agentFast, supportsFast } from "../fast-mode";
 import { useAgentCatalog } from "./agent-catalog";
 import { activeCheap, cheapPrompt } from "../git-client";
@@ -102,7 +102,7 @@ import type {
   TurnStatus,
 } from "../../../../types/agents";
 import type { AgentHistoryCursor, AgentHistoryPage, ThinkingMode } from "../../../../types/git";
-import { inactiveHistories, retainTail, type HistoryBoundary } from "../performance/history-retention";
+import { inactiveHistories, retainTail, reuseItems, trimSnapshots, type HistoryBoundary, type ProjectSnapshot } from "../performance/history-retention";
 import { releasePreview, type AgentMedia } from "../agent-media";
 import { formatAgentContext, simpleAttachmentContext, type AgentContext } from "../agent-context";
 import { rulePaths, transcriptPrompt, withAttachments } from "../transcript-prompt";
@@ -265,6 +265,8 @@ export type SessionState = {
 };
 
 type ActiveSession = { agent: string; name: string };
+/** A chat to show. `recordId` is its saved record, when a chat list already knows it. */
+export type OpenChat = ActiveSession & { recordId?: string };
 
 type AgentStore = {
   project: string | null;
@@ -294,7 +296,8 @@ type AgentStore = {
   logs: Record<string, AgentLog[]>;
   pendingPermissions: Record<string, AgentPermissionRequest>;
   pendingQuestions: Record<string, AgentQuestionRequest>;
-  setProject: (project: string | null) => void;
+  /** `chat` replaces the chat that was open last, so only one history is read. */
+  setProject: (project: string | null, chat?: OpenChat) => void;
   refreshRuntime: () => Promise<void>;
   refreshSessions: () => Promise<void>;
   select: (agent: string, name: string, recordId?: string) => void;
@@ -302,7 +305,8 @@ type AgentStore = {
   projectSessions: (project: string) => Record<string, SessionState> | undefined;
   remotePrompt: (project: string, agent: string, name: string, recordId: string, text: string, items: TranscriptItem[], plan?: ChatPlan, build?: boolean,
     inference?: { model: string; thinking: string | null },
-    continuation?: { agent: string; name: string; context: string }) => boolean;
+    continuation?: { agent: string; name: string; context: string },
+    attachments?: ComposerAttachments) => boolean;
   prepareSession: (agent: string, name: string) => Promise<void>;
   loadOlder: (agent: string, name: string) => Promise<void>;
   /** Allocates a chat immediately. The acpx session is created in the background. */
@@ -367,6 +371,8 @@ const DEFAULT_SESSION = "main";
 const LOG_LIMIT = 400;
 const LOG_TURN_LIMIT = 32;
 const BACKGROUND_HISTORY_TTL = 30_000;
+/** The saved page that a list of items was read from. Any change to a chat makes a new list. */
+const historyPages = new WeakMap<TranscriptItem[], { revision: string; older?: AgentHistoryPage["older"] }>();
 const ITEM_LIMIT = 2000;
 
 export function composerDraftKey(project: string, agent: string, name: string) {
@@ -697,7 +703,7 @@ function migrateProjectWorkMode(project: string, agent: string, name: string) {
 }
 
 const agentStore = () => create<AgentStore>((set, get) => {
-  const projectSnapshots = new Map<string, { at: number; states: Record<string, SessionState>; sessions: AgentSession[]; agent: string }>();
+  const projectSnapshots = new Map<string, ProjectSnapshot>();
   const backgroundRunning = new Map<string, Record<string, SessionState>>();
   // Keep recent results for a quick switch back. Only persisted, idle chats
   // can be reloaded safely. A queued prompt or editable plan must survive.
@@ -835,7 +841,17 @@ const agentStore = () => create<AgentStore>((set, get) => {
   };
 
   const readHistory = async (project: string, agent: string, name: string, key: string, generation: number, recordId: SessionState["recordId"]) => {
-    const restoredCount = restoredHistory.has(key) ? get().states[key].items.length : 0;
+    let restored = restoredHistory.has(key) ? get().states[key].items : [];
+    const current = () => get().project === project && generation === projectGeneration && get().states[key]?.recordId === recordId;
+    const itemsOf = (raw: unknown) => (raw as AgentHistoryPage | null)?.unchanged ? restored : historyItems(raw);
+    const olderOf = (raw: unknown) => (raw as AgentHistoryPage | null)?.unchanged ? historyPages.get(restored)?.older : (raw as AgentHistoryPage | null)?.older;
+    const show = (history: TranscriptItem[], older: AgentHistoryPage["older"], revision?: string | null) => patchSession(key, state => {
+      const saved = reuseItems(restored, history);
+      const added = state.items.slice(restored.length);
+      if (revision) historyPages.set(saved, { revision, older });
+      restored = saved;
+      return { older, items: added.length ? [...saved, ...added] : saved };
+    });
     patchSession(key, () => ({ historyLoaded: true, readingHistory: true, older: null, pageBoundary: undefined, readingOlder: false, olderError: undefined }));
     try {
       // A tab can be restored before its first local reply has created a record.
@@ -854,24 +870,32 @@ const agentStore = () => create<AgentStore>((set, get) => {
       }
       const paged = recordId && useSettings.getState().agents.cacheChatPages;
       // Read before the history. A turn that ends in between can still be joined, and nothing is shown twice.
-      const alive = (await runningAgentTurns().catch(() => []))
+      const running = runningAgentTurns().catch(() => []);
+      const read = () => paged && recordId ? agentHistoryPage(project, agent, name, recordId, undefined, historyPages.get(restored)?.revision)
+        : agentSessionHistory(project, agent, name, 40, recordId, historyPages.get(restored)?.revision);
+      if (recordId && !restored.length) {
+        // The agent service can take seconds to answer while it starts. Show the saved chat now.
+        // The read after its answer only checks that nothing was added in between.
+        const early = await read().catch(() => null);
+        if (!current()) return;
+        const history = itemsOf(early);
+        if (history.length > 0 && !get().states[key].running) show(history, olderOf(early), (early as AgentHistoryPage).revision);
+      }
+      const alive = (await running)
         .find(row => row.agent === agent && row.session === name && sameProject(row.project, project) && (!recordId || row.recordId === recordId));
       const [raw, active, cheap] = await Promise.all([
-        paged && recordId ? agentHistoryPage(project, agent, name, recordId)
-          : agentSessionHistory(project, agent, name, 40, recordId),
+        read(),
         activeSwarm(project, agent, name).catch(() => null),
         activeCheap(project, agent, name).catch(() => null),
       ]);
-      if (get().project !== project || generation !== projectGeneration) return;
-      if (get().states[key]?.recordId !== recordId) return;
+      if (!current()) return;
       restoredHistory.delete(key);
       const joined = alive && !get().states[key]?.running && !turnOwners.has(alive.turnId) ? alive : undefined;
-      const history = joined ? beforeTurn(historyItems(raw), joined) : historyItems(raw);
+      const history = joined ? beforeTurn(itemsOf(raw), joined) : itemsOf(raw);
       const page = paged ? raw as AgentHistoryPage : undefined;
+      const older = olderOf(raw);
       if (profiling && page) sample(page.cacheHit ? "agent.history.hit" : "agent.history.miss", performance.now(), 0);
-      if (history.length > 0 || page?.older) patchSession(key, (state) => ({
-        older: page?.older, items: [...history, ...state.items.slice(restoredCount)],
-      }));
+      if (history.length > 0 || older) show(history, older, joined ? null : (raw as AgentHistoryPage | null)?.revision);
       if (joined) {
         join(project, key, joined);
         return;
@@ -1137,7 +1161,14 @@ const agentStore = () => create<AgentStore>((set, get) => {
       turnId: next.turnId, status: "cancelled", code: null, stopReason: null, recordId: null, message: null, stderr: "", argv: [],
     }, next, startedAt);
     let dispatched = false;
-    const preparation = next.worktree ? new AbortController() : null;
+    const share = settings.parallelChats !== "wait";
+    const edits = (mode: WorkModeId) => workModeOf(mode).permission === null;
+    // An earlier turn of this chat can have uncommitted work in the project, so only a new chat moves out.
+    const fresh = !state.synced && !state.items.some(item => item.kind === "user") && (!state.recordId || state.historyLoaded);
+    const editing = settings.parallelChats === "worktree" && !next.worktree && !next.handoff && next.text.trim() && fresh && edits(next.workMode)
+      ? Object.values(sessionsFor(project) ?? {}).filter(chat => chat.key !== key && chat.running && edits(chat.running.workMode)) : [];
+    let intent = next.worktree;
+    const preparation = intent || editing.length ? new AbortController() : null;
     let preparingWorktree = !!preparation;
     let boundRecord: string | undefined;
     let expectedWorktree: string | undefined;
@@ -1153,14 +1184,19 @@ const agentStore = () => create<AgentStore>((set, get) => {
       stopLocal();
     });
     void (async () => {
-      if (next.worktree && preparation) {
+      if (preparation) {
         await pendingSession.get(activityKey(project, agentName, sessionName));
+        if (!intent && (await currentAgentPermissions()).permissionMode !== "read-project-strict" &&
+            await needsWorktree(project, { agent: agentName, name: sessionName }, editing)) intent = { recordId: null, auto: true };
         preparation.signal.throwIfAborted();
-        const recordId = next.worktree.recordId ?? sessionsFor(project)?.[key]?.recordId ?? null;
+      }
+      if (!intent) preparingWorktree = false;
+      else if (preparation) {
+        const recordId = intent.recordId ?? sessionsFor(project)?.[key]?.recordId ?? null;
         const bound = await prepareWorktree({
           project, agent: agentName, session: sessionName, simple,
           model: settings.worktreeNameModel ?? "", prompt: next.text,
-          intent: { ...next.worktree, recordId }, signal: preparation.signal,
+          intent: { ...intent, recordId }, signal: preparation.signal,
           current: id => {
             const chat = sessionsFor(project)?.[key];
             return active() && (!chat?.recordId || chat.recordId === id);
@@ -1278,7 +1314,9 @@ const agentStore = () => create<AgentStore>((set, get) => {
           ? modeForTurn.directive
           : planDirective(modeForTurn.directive, modeForTurn.id, state.plan?.markdown, next.buildPlan);
         // History strips this block by its markers so directive wording can evolve independently.
-        const instruction = "<!-- ce-ade-mode -->\n" + directive + "\n<!-- /ce-ade-mode -->";
+        const shared = share && !boundRecord && edits(modeForTurn.id)
+          ? " Other chats may be editing these files at the same time. Read a file again right before you change it. Leave changes you did not make alone. Do not stash, reset or discard them." : "";
+        const instruction = "<!-- ce-ade-mode -->\n" + directive + shared + "\n<!-- /ce-ade-mode -->";
         const buildPlan = next.buildPlan ? state.plan : undefined;
         let body = next.text;
         if (buildPlan) body += `\n<!-- ce-ade-build:${buildPlan.turnId} -->`;
@@ -1334,6 +1372,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         session: sessionName,
         recordId: owner.recordId,
         expectedWorktree,
+        shareCheckout: share,
         prompt,
         rulePaths: paths,
         permissionMode,
@@ -1355,9 +1394,10 @@ const agentStore = () => create<AgentStore>((set, get) => {
       finish(project, agentName, sessionName, key, result, { ...next, workMode: modeForTurn.id, context: kept, media: keptMedia }, startedAt);
     })().catch((caught) => {
       if (sessionsFor(project)?.[key]?.running?.turnId !== next.turnId) return;
-      if (preparingWorktree && next.worktree) {
+      const failed = preparingWorktree ? intent : undefined;
+      if (failed) {
         patchOwnedSession(project, key, chat => ({
-          worktreeIntent: { ...(chat.worktreeIntent ?? next.worktree!), stage: undefined, failed: true },
+          worktreeIntent: { ...(chat.worktreeIntent ?? failed), stage: undefined, failed: true },
         }));
       }
       // Only restore a local preparation failure. Once submitted, a transport
@@ -1812,7 +1852,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const session = sessionsFor(project)?.[sessionKey(agent, name)];
       return Boolean(session?.running || session?.queue.length || pendingSession.has(activityKey(project, agent, name)));
     },
-    setProject: (project) => {
+    setProject: (project, chat) => {
       if (project === get().project) return;
       const previous = get();
       if (previous.project) {
@@ -1821,13 +1861,16 @@ const agentStore = () => create<AgentStore>((set, get) => {
         const runningEntries = Object.entries(previous.states).filter(([, state]) => state.running || state.queue.length > 0);
         if (runningEntries.length > 0) backgroundRunning.set(prevKey, Object.fromEntries(runningEntries));
         else backgroundRunning.delete(prevKey);
+        const viewed = (key: string) => key === sessionKey(previous.active.agent, previous.active.name) ? Infinity : lastViewed.get(key) ?? 0;
         const states = Object.fromEntries(Object.entries(previous.states)
-          .filter(([, state]) => !state.running && state.queue.length === 0 && state.historyLoaded && state.items.length <= 200)
-          .slice(-4)
+          .filter(([key, state]) => !state.running && state.queue.length === 0 && (state.historyLoaded || restoredHistory.has(key)))
+          .sort(([a], [b]) => viewed(b) - viewed(a))
+          .slice(0, 6)
           .map(([key, state]) => [key, { ...state, historyLoaded: false, readingOlder: false, readingHistory: false }]));
         projectSnapshots.delete(prevKey);
         projectSnapshots.set(prevKey, { at: Date.now(), states, sessions: previous.sessions, agent: previous.active.agent });
-        while (projectSnapshots.size > 2) projectSnapshots.delete(projectSnapshots.keys().next().value!);
+        // Sizing a long transcript takes a while, so it waits until the next project is on screen.
+        window.setTimeout(() => trimSnapshots(projectSnapshots), 1000);
       }
       projectGeneration += 1;
       restoredHistory.clear();
@@ -1838,14 +1881,21 @@ const agentStore = () => create<AgentStore>((set, get) => {
         set({ project: null, sessions: [], states: {}, attachments: {}, notice: null, changed: {}, logs: {}, composerDraft: null, plansHydratedFor: null });
         return;
       }
-      const active = savedActive(project);
+      const active = chat ? { agent: chat.agent, name: chat.name } : savedActive(project);
       migrateProjectWorkMode(project, active.agent, active.name);
       releaseAttachments(get().attachments);
       const nextKey = projectKey(project);
       const cached = projectSnapshots.get(nextKey);
+      // The list is only trusted briefly. A transcript stays on screen while its saved history is read again.
       const validCache = cached && Date.now() - cached.at < 30_000 ? cached : null;
       projectSnapshots.delete(nextKey);
-      const snapshotStates = validCache?.states ?? {};
+      const snapshotStates = Object.fromEntries(Object.entries(cached?.states ?? {}).map(([key, state]) => [key, {
+        ...state,
+        // These can change while another project is open.
+        ...savedChatOptions(project, state.agent, state.name),
+        workMode: savedWorkMode(project, state.agent, state.name),
+        plan: hydratedPlanProjects.has(nextKey) ? savedPlans(project, state.agent, state.name).active : state.plan,
+      }]));
       const bgStates = backgroundRunning.get(nextKey) ?? {};
       backgroundRunning.delete(nextKey);
       for (const key of Object.keys(snapshotStates)) {
@@ -1863,6 +1913,10 @@ const agentStore = () => create<AgentStore>((set, get) => {
         const options = savedChatOptions(project, active.agent, active.name);
         states[activeKey] = emptySession(project, active.agent, active.name, savedWorkMode(project, active.agent, active.name), options.model, options.thinking, options.fast, options.changed);
         saveChatOptions(project, states[activeKey]);
+      }
+      if (chat) {
+        if (chat.recordId && !states[activeKey].recordId) states[activeKey] = { ...states[activeKey], recordId: chat.recordId };
+        writeState(`agent:${project}`, active);
       }
       set({
         project,
@@ -1954,7 +2008,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
 
     },
     projectSessions: sessionsFor,
-    remotePrompt: (project, agent, name, recordId, text, items, plan, build, inference, continuation) => {
+    remotePrompt: (project, agent, name, recordId, text, items, plan, build, inference, continuation, attachments) => {
       const key = sessionKey(agent, name);
       const owner = projectKey(project);
       const previous = sessionsFor(project)?.[key];
@@ -1979,7 +2033,8 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const queued = queueOptions(configured);
       if (inference && queued.model !== inference.model) return false;
       const turn: Queued = {
-        ...queued, turnId: newId("turn"), context: [], media: [], policyOverride: null,
+        ...queued, turnId: newId("turn"), context: attachments?.context ?? [],
+        media: attachments?.media.map(attachmentOf) ?? [], policyOverride: null,
         text: build && plan ? "Build plan: " + planDetails(plan.markdown).name : text,
         previousConversation: continuation?.context,
         buildPlan: build, workMode: build ? action.workMode ?? configured.workMode : configured.workMode,

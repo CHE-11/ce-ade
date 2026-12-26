@@ -133,6 +133,7 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   suggestWorktreeNames: false,
   keepRunning: true,
   worktreeNameModel: "",
+  parallelChats: "share",
   approvalAskModel: "",
   approvalAskThinking: "",
   models: {},

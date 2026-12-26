@@ -63,6 +63,7 @@ pub fn page(
     name: &str,
     id: &str,
     cursor: Option<&Value>,
+    known: Option<&str>,
 ) -> Result<Value, String> {
     validate_token(agent, "agent")?;
     validate_token(name, "session name")?;
@@ -70,6 +71,11 @@ pub fn page(
     let root = page_root(app);
     let revision = || cache::page(&path, project, agent, name, id, 40);
     let key = revision();
+    // Names this exact first page, so a window that still shows it skips the copy.
+    let shown = key.as_ref().filter(|_| cursor.is_none()).map(|key| format!("page:{id}:{}", key.revision));
+    if known.is_some() && shown.as_deref() == known {
+        return Ok(json!({ "unchanged": true }));
+    }
     if enabled()
         && cursor.is_none()
         && let (Some(dir), Some(key)) = (&root, &key)
@@ -78,6 +84,7 @@ pub fn page(
         && revision().as_ref() == Some(key)
     {
         value["cacheHit"] = json!(true);
+        value["revision"] = json!(shown);
         return Ok(value);
     }
     let record = read_display_record(&path)?;
@@ -85,7 +92,7 @@ pub fn page(
         if cursor.is_some() {
             return Err("Older messages are no longer available.".into());
         }
-        return session_history(project, agent, name, 40, Some(id));
+        return session_history(project, agent, name, 40, Some(id), None);
     };
     let mut value = if name.starts_with("synced-") {
         let rows = normalized(&record, project).unwrap_or_default();
@@ -107,6 +114,9 @@ pub fn page(
         && revision().as_ref() == Some(&key)
     {
         cache::enqueue_in(root.unwrap(), key, &value);
+    }
+    if shown.is_some() {
+        value["revision"] = json!(shown);
     }
     Ok(value)
 }

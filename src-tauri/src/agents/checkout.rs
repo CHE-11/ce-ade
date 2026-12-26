@@ -1,7 +1,10 @@
-//! One writer per checkout. Turns that cannot edit never wait.
+//! Which turns are editing which checkout. A turn may share its checkout or wait for the others.
+//! Turns that cannot edit never wait.
 use super::{Path, PathBuf, PromptRequest};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
+
+pub(super) const WAITING: &str = "Waiting for another chat to finish editing this project. To run chats at the same time, change Parallel chats in Settings > AI Agent.\n";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Root {
@@ -73,16 +76,17 @@ impl Drop for Lease {
     }
 }
 
-/// Waits for earlier writers. `waiting` runs once if there is one.
+/// Waits for earlier writers, unless the turn shares its checkout. `waiting` runs once if it has to wait.
+/// A sharing turn is still listed, so one that does not share waits for it.
 pub(super) fn acquire(
     request: &PromptRequest,
     waiting: impl FnOnce(),
     stopped: impl Fn() -> bool,
 ) -> Result<Lease, String> {
-    wait_for(roots(request), waiting, stopped)
+    wait_for(roots(request), request.share_checkout, waiting, stopped)
 }
 
-fn wait_for(roots: Vec<Root>, waiting: impl FnOnce(), stopped: impl Fn() -> bool) -> Result<Lease, String> {
+fn wait_for(roots: Vec<Root>, share: bool, waiting: impl FnOnce(), stopped: impl Fn() -> bool) -> Result<Lease, String> {
     if roots.is_empty() {
         return Ok(Lease(None));
     }
@@ -93,6 +97,9 @@ fn wait_for(roots: Vec<Root>, waiting: impl FnOnce(), stopped: impl Fn() -> bool
     state.entries.push(Entry { id, roots });
     // Created before waiting, so a cancelled turn also leaves the queue.
     let lease = Lease(Some(id));
+    if share {
+        return Ok(lease);
+    }
     loop {
         let position = state.entries.iter().position(|entry| entry.id == id).expect("queued entry");
         let (earlier, rest) = state.entries.split_at(position);
@@ -168,6 +175,23 @@ mod tests {
         now(&request(&dir.repo("b"), "full-access")).unwrap();
         drop(first);
         now(&request(&repo, "edit-project-ask")).unwrap();
+    }
+
+    #[test]
+    fn sharing_writers_run_together_and_others_wait_for_all_of_them() {
+        let dir = Folder::new();
+        let repo = dir.repo("a");
+        let mut shared = request(&repo, "full-access");
+        shared.share_checkout = true;
+        let exclusive = request(&repo, "full-access");
+        let first = now(&shared).unwrap();
+        let second = now(&shared).unwrap();
+        assert!(now(&exclusive).is_err());
+        drop(first);
+        assert!(now(&exclusive).is_err());
+        drop(second);
+        let _alone = now(&exclusive).unwrap();
+        now(&shared).unwrap();
     }
 
     #[test]

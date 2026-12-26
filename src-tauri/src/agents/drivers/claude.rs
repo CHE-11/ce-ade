@@ -10,15 +10,6 @@ const SECRETS: [&str; 22] = [".env", ".env.*", "*.env", "*.pem", "*.key", "*.p12
     "credentials", "credentials.json", "auth.json", "id_rsa", "id_ed25519", "id_ecdsa",
     ".ssh/**", ".aws/**", ".azure/**", ".gnupg/**", ".docker/**", ".kube/**"];
 
-/// Holds MCP settings, which can contain keys, only while the process that reads them runs.
-struct Secret(PathBuf);
-
-impl Drop for Secret {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
 struct Asked {
     input: Value,
     question: bool,
@@ -81,10 +72,7 @@ pub(in crate::agents) fn open(spec: &Spec, handle: Option<&Value>, folder: &Path
     }
     let mut secret = None;
     if !spec.servers.is_empty() {
-        let failed = |error: std::io::Error| format!("Could not prepare the agent's tools: {error}");
-        std::fs::create_dir_all(folder).map_err(failed)?;
-        let file = Secret(folder.join(format!("claude-{}.json", uuid::Uuid::new_v4())));
-        std::fs::write(&file.0, server_config(&spec.servers).to_string()).map_err(failed)?;
+        let file = Secret::write(folder, "claude", "json", &server_config(&spec.servers).to_string())?;
         args.extend(["--mcp-config".into(), file.0.display().to_string()]);
         secret = Some(file);
     }

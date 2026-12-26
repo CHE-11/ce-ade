@@ -37,12 +37,6 @@ export function agentHistoryDetail(project: string, agent: string, name: string,
   return invoke<AgentHistoryPage>("agent_history_detail", { project, agent, name, cursor });
 }
 
-export function agentHistoryPage(project: string, agent: string, name: string, recordId: string, cursor?: AgentHistoryCursor) {
-  return timedAgentRead("history", () => invoke<AgentHistoryPage>("agent_session_history", {
-    project, agent, name, recordId, cursor, limit: 40, paged: true,
-  }));
-}
-
 export function agentHistorySearch(project: string, agent: string, text: string, offset: number) {
   return invoke<{ hits: AgentHistoryHit[]; more: boolean }>("agent_history_search", { project, agent, text, offset });
 }
@@ -89,8 +83,16 @@ export function setAgentSessionSummary(project: string, agent: string, name: str
   return invoke<void>("agent_session_summary", { project, agent, name, recordId, summary });
 }
 
-export function agentSessionHistory(project: string, agent: string, name: string, limit = 50, recordId: string | null = null) {
-  return timedAgentRead("history", () => invoke<unknown>("agent_session_history", { project, agent, name, limit, recordId }));
+/** With `known`, as in `agentSessionHistory`. */
+export function agentHistoryPage(project: string, agent: string, name: string, recordId: string, cursor?: AgentHistoryCursor, known?: string) {
+  return timedAgentRead("history", () => invoke<AgentHistoryPage>("agent_session_history", {
+    project, agent, name, recordId, cursor, limit: 40, paged: true, known,
+  }));
+}
+
+/** With `known`, the revision of a transcript that is still held, an unchanged chat answers `{ unchanged: true }` without its entries. */
+export function agentSessionHistory(project: string, agent: string, name: string, limit = 50, recordId: string | null = null, known?: string) {
+  return timedAgentRead("history", () => invoke<unknown>("agent_session_history", { project, agent, name, limit, recordId, known }));
 }
 
 /** Drops saved turns after one user message. `dropLastReply` also drops that message's answer. */

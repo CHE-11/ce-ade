@@ -103,7 +103,7 @@ test("routes encrypted requests to the selected desktop and preserves drafts", a
     const response=Buffer.concat([iv,ack.update(JSON.stringify("submitted")),ack.final(),ack.getAuthTag()]);
     socket.send(JSON.stringify({type:"ack",from:to,to:phone,thread,id,body:response.toString("base64")}));
   }));
-  await page.goto("http://127.0.0.1:3000");
+  await page.goto("http://127.0.0.1:3000/#legacy");
   await page.getByLabel("Device token").fill("1".repeat(64));
   await page.getByLabel("Shared encryption key").fill("2".repeat(64));
   await page.getByText("Connect for this session").tap();

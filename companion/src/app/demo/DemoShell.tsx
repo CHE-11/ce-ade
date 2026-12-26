@@ -112,6 +112,10 @@ export function simulate(previous: Catalog, request: Request, id: string, update
       delete chat.inference;
     }
     chat.segment ??= chat.id;
+    if (request.kind !== "create" && request.draft && request.draft === chat.draft) {
+      chat.draft = "";
+      delete chat.draftAttachments;
+    }
     if (request.inference) chat.inference = {...request.inference};
     messages.push({ role: "You", text: request.text },
       { role: chat.agent, text: "Demo reply · Your message stayed on this page." });
@@ -163,6 +167,7 @@ export function DemoShell({ snapshot }: { snapshot: Snapshot }) {
         error:status==="failure"?"Build exited with an error":undefined,messages:[]});
     }
     for (const chat of studio.chats) chat.segment = chat.id;
+    studio.chats.find(chat => chat.id === "history-1")!.draft = "Add the rollback steps to the deployment guide.";
     return { ["Demo · " + snapshot.name]: studio, "Demo · Laptop": laptop };
   });
   const duplicate = Object.hasOwn(catalogs, desktop);

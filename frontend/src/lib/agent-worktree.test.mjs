@@ -30,6 +30,8 @@ function fixture() {
       assert.deepEqual([project, repo, folder, base], ["/repo", ".", "worktree-" + branch, "HEAD"]);
       return "/" + folder;
     },
+    sameProject: (a, b) => a === b,
+    checkRoot: async () => true,
     setSessionWorktree: async (...args) => {
       calls.push("bind");
       assert.deepEqual(args, ["/repo", "codex", "a", "id-a", "/worktree-fix-chat-focus"]);
@@ -42,7 +44,7 @@ function fixture() {
     calls.push("dispatch");
     return result;
   };
-  return { calls, controller, job, mocks, run, latest: () => intent };
+  return { api, calls, controller, job, mocks, run, latest: () => intent };
 }
 
 test("the composer captures one intent, protects duplicates and leaves other sends alone", async () => {
@@ -155,4 +157,40 @@ test("invalid input and a replaced owner cannot proceed", async () => {
   mocks.generateWorktreeNames = async () => { current = false; return { branch: "test-case", folder: "worktree-test-case" }; };
   await assert.rejects(run({ current: () => current }), /chat changed/);
   assert.deepEqual(calls, ["ensure"]);
+});
+
+test("an automatic worktree is named without a model or when the model fails", async () => {
+  for (const names of [async () => null, async () => { throw Error("offline"); }]) {
+    const { run, mocks, latest } = fixture();
+    mocks.generateWorktreeNames = names;
+    assert.equal((await run({ model: "", intent: { recordId: null, auto: true } })).path, "/worktree-fix-chat-focus");
+    assert.equal(latest().auto, true);
+  }
+  const { api } = fixture();
+  assert.equal(api.namesFromPrompt("Fix").branch, "chat-fix");
+  assert.equal(api.namesFromPrompt("\u4fee\u6b63").branch, "chat-work");
+  assert.ok(api.namesFromPrompt("internationalization ".repeat(9)).branch.length <= 60);
+});
+
+test("stopping while an automatic worktree is named does not fall back to other names", async () => {
+  const { run, mocks, controller, calls } = fixture();
+  mocks.generateWorktreeNames = async () => { controller.abort(); throw Error("aborted"); };
+  await assert.rejects(run({ intent: { recordId: null, auto: true } }), { name: "AbortError" });
+  assert.deepEqual(calls, ["ensure"]);
+});
+
+test("a new chat leaves the project only while another chat edits that folder", async () => {
+  const { api, mocks } = fixture();
+  const cwds = { own: undefined, main: "/repo", linked: "/worktree-a" };
+  mocks.agentSessions = async () => Object.entries(cwds).map(([name, cwd]) => ({ name, cwd }));
+  const chat = name => ({ agent: "codex", name });
+  const needs = (own, ...editing) => api.needsWorktree("/repo", chat(own), editing.map(chat));
+  assert.equal(await needs("own"), false);
+  assert.equal(await needs("own", "main"), true);
+  assert.equal(await needs("own", "unsaved"), true);
+  assert.equal(await needs("own", "linked"), false);
+  assert.equal(await needs("own", "linked", "main"), true);
+  assert.equal(await needs("linked", "main"), false);
+  mocks.checkRoot = async () => false;
+  assert.equal(await needs("own", "main"), false);
 });

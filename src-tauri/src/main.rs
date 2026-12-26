@@ -8,6 +8,10 @@ fn main() {
         ce_ade_lib::serve_swarm_reader();
         return;
     }
+    if std::env::args().any(|arg| arg == ce_ade_lib::PROJECT_READER_FLAG) {
+        ce_ade_lib::serve_project_reader();
+        return;
+    }
     if std::env::args().any(|arg| arg == ce_ade_lib::TASKS_MCP_FLAG) {
         ce_ade_lib::serve_tasks_mcp();
         return;

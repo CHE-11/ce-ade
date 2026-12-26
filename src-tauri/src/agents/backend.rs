@@ -188,7 +188,7 @@ impl Active {
     }
 }
 
-/// Call before a turn does anything. Waits while another chat edits the same checkout.
+/// Call before a turn does anything. Unless the turn shares its checkout, waits while another chat edits it.
 pub(crate) fn enter(app: &AppHandle, request: &PromptRequest) -> Result<Active, String> {
     let tag = chat_ids::id(&request.project, &request.agent, &request.session)
         .map(|chat| Tagged::new(Tag { chat, agent: request.agent.clone(), turn: request.turn_id.clone() }));
@@ -197,7 +197,7 @@ pub(crate) fn enter(app: &AppHandle, request: &PromptRequest) -> Result<Active, 
             turn_id: &request.turn_id,
             message: json!({"method":"session/update","params":{"update":{
                 "sessionUpdate":"agent_thought_chunk",
-                "content":{"type":"text","text":"Waiting for another chat to finish editing this project.\n"}
+                "content":{"type":"text","text":checkout::WAITING}
             }}}),
         });
     };

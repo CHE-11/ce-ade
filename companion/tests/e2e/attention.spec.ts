@@ -126,3 +126,23 @@ test("desktop scope, attention filters and project preferences", async ({ page }
   await page.keyboard.press("Escape");
   await expect(desktop).toBeFocused();
 });
+
+test("a desktop draft fills the input, survives phone edits and clears once sent", async ({ page }) => {
+  await page.goto("http://127.0.0.1:3000/demo");
+  await page.getByRole("button", { name: "Compact list" }).click();
+  await page.getByRole("button", { name: /Document deployment · 1/ }).first().click();
+  const input = page.getByRole("textbox", { name: "Message", exact: true });
+  const desktop = "Add the rollback steps to the deployment guide.";
+  await expect(input).toHaveValue(desktop);
+  await input.fill("");
+  await expect(input).toHaveValue("");
+  await page.getByRole("button", { name: "Use desktop draft" }).click();
+  await expect(input).toHaveValue(desktop);
+  await input.fill(desktop + " Keep it short.");
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(page.getByText(desktop + " Keep it short.", { exact: true })).toBeVisible();
+  await expect(input).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Use desktop draft" })).toHaveCount(0);
+  await input.fill("Next");
+  await expect(input).toHaveValue("Next");
+});

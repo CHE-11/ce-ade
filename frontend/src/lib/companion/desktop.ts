@@ -10,7 +10,7 @@ import type {
   Request,
 } from "../../../../companion/src/lib/catalog";
 import { permitted } from "../../../../companion/src/lib/catalog";
-import { useAgents, historyItems, sessionKey, savedChatOptions, savedWorkMode, type TranscriptItem } from "../stores/agents";
+import { useAgents, composerDraftKey, historyItems, sessionKey, savedChatOptions, savedWorkMode, type TranscriptItem } from "../stores/agents";
 import { useAgentCatalog } from "../stores/agent-catalog";
 import { isOnline } from "../use-online";
 import { readState, writeState } from "../workspace-state";
@@ -20,7 +20,8 @@ import { agentSessions, agentSessionHistory, listAgentPlans, newAgentSession, se
 import { activityKey, chatStatus, pollSessionStatuses } from "../agent-activity";
 import { planBuildAction } from "../agent-work-modes";
 import { builtinAgentLabel, composerModels, defaultThinking, isThinkingLevel, providerModels, selectableAgents, THINKING_LEVELS } from "../agent-models";
-import { displayMentions } from "../agent-mentions";
+import { contextMentionToken, displayMentions, mentionSpans } from "../agent-mentions";
+import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, AGENT_MOVE_DRAFT_EVENT } from "../agent-context";
 import { chatLabel } from "../agent-summary";
 import { createWorktree, listWorktrees } from "../git-client";
 import { fileName, projectKey, sameProject, newId } from "../paths";
@@ -150,7 +151,54 @@ async function history(t: Target, limit: number) {
     return live.items;
   return historyItems(await agentSessionHistory(t.path, t.agent, t.name, limit, t.record));
 }
-async function send(t: Target, text: string, active: () => boolean, build = false, inference?: Inference) {
+
+function draftText(t: Target) {
+  const text = readState<unknown>(composerDraftKey(t.path, t.agent, t.name), "");
+  return typeof text === "string" ? text : "";
+}
+// Attachments exist only for chats in the open project.
+function draftAttachments(t: Target) {
+  const { project, attachments } = state();
+  return project && sameProject(project, t.path) ? attachments[sessionKey(t.agent, t.name)] : undefined;
+}
+function publishedDraft(t: Target): { draft?: string; draftAttachments?: number } {
+  const draft = draftText(t);
+  // Never publish part of a draft. Sending it would lose the rest.
+  if (draft.length > 32000) return {};
+  if (!draft.trim()) return { draft: "" };
+  const files = draftAttachments(t);
+  const count = (files?.context.filter(item => contextMentionToken(item) == null).length ?? 0) +
+    (files?.media.filter(item => !item.mentionToken).length ?? 0);
+  return { draft, ...(count && { draftAttachments: count }) };
+}
+/** Claims the desktop draft a phone message came from, unless it was edited since. */
+function claimDraft(t: Target, base: unknown, text: string) {
+  if (typeof base !== "string" || !base.trim()) return;
+  window.dispatchEvent(new Event(AGENT_FLUSH_DRAFT_EVENT));
+  if (draftText(t) !== base) return;
+  const files = draftAttachments(t);
+  const tokens = new Set(mentionSpans(text).map(span => span.token));
+  const kept = (token?: string | null) => token == null || tokens.has(token);
+  return {
+    attachments: files && {
+      context: files.context.filter(item => kept(contextMentionToken(item))),
+      media: files.media.filter(item => kept(item.mentionToken)),
+    },
+    clear() {
+      const key = composerDraftKey(t.path, t.agent, t.name);
+      writeState(key, "");
+      window.dispatchEvent(new CustomEvent(AGENT_MOVE_DRAFT_EVENT, { detail: [key] }));
+      window.dispatchEvent(new Event(AGENT_DRAFT_PRESENCE_EVENT));
+      const { project } = state();
+      if (!project || !sameProject(project, t.path)) return;
+      const target = { agent: t.agent, session: t.name };
+      state().clearRewind(sessionKey(t.agent, t.name));
+      state().clearContext(target);
+      for (const item of files?.media ?? []) state().removeMedia(item.id, target);
+    },
+  };
+}
+async function send(t: Target, text: string, active: () => boolean, build = false, inference?: Inference, base?: string) {
   if (!validText(text) || !available(t) || !active()) return false;
   const items = await history(t, 100);
   const records = await agentSessions(t.path, t.agent);
@@ -169,7 +217,11 @@ async function send(t: Target, text: string, active: () => boolean, build = fals
       return false;
   }
   if (!available(t) || !validInference(t.agent, inference)) return false;
-  return state().remotePrompt(t.path, t.agent, t.name, t.record, text, items, t.plan, build, inference);
+  const draft = claimDraft(t, base, text);
+  const started = state().remotePrompt(t.path, t.agent, t.name, t.record, text, items, t.plan, build, inference,
+    undefined, draft?.attachments);
+  if (started) draft?.clear();
+  return started;
 }
 type Decision = Extract<Request, { kind: "decide" }>;
 async function actions(t: Target, respond?: Decision, active = () => false) {
@@ -514,7 +566,7 @@ export function desktopBridge(): Bridge {
         const previous = chain(cmd.id);
         const valid = () => active() && available(target) && (chain(cmd.id).at(-1) ?? cmd.id) === current.segment;
         if (!valid()) return false;
-          if (cmd.kind === "send") return await send(target, cmd.text, valid, false, cmd.inference);
+          if (cmd.kind === "send") return await send(target, cmd.text, valid, false, cmd.inference, cmd.draft);
           const agent = cmd.agent;
           if (!validText(cmd.text) || !enabled.includes(agent) || agent === target.agent ||
               !validInference(agent,cmd.inference) || current.status === "running" || current.actions.length) return false;
@@ -542,9 +594,12 @@ export function desktopBridge(): Bridge {
           if (!idle()) return false;
           if (worktree) await setSessionWorktree(target.path,agent,name,record.recordId,worktree);
           if (!idle() || !validInference(agent,cmd.inference)) return false;
+          const draft = claimDraft(target, cmd.draft, cmd.text);
           const started = state().remotePrompt(target.path,agent,name,record.recordId,cmd.text,[],undefined,false,
-            cmd.inference,{agent:target.agent,name:target.name,context:conversationContext(lines)});
+            cmd.inference,{agent:target.agent,name:target.name,context:conversationContext(lines)},
+            draft?.attachments);
           if (started) {
+            draft?.clear();
             writeState(chainKey(cmd.id), [...previous,segment]);
             watch(cmd.id);
           }
@@ -597,6 +652,7 @@ export function desktopBridge(): Bridge {
       const { limit } = watchInfo;
       const target = targets.get(chat.id);
       if (!target) continue;
+      if (access.send) Object.assign(chat, publishedDraft(target));
       try {
         const lines = await conversationLines(parts.get(chat.id) ?? [target], limit + 1);
         // Leave room for other open conversations and metadata under the server's ciphertext limit.

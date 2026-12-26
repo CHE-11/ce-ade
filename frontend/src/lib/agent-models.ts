@@ -7,7 +7,7 @@ export const THINKING_LEVELS: { id: ThinkingMode; label: string }[] = [
   { id: "low", label: "Low" },
   { id: "medium", label: "Medium" },
   { id: "high", label: "High" },
-  { id: "xhigh", label: "Extra high" },
+  { id: "xhigh", label: "X-High" },
   { id: "max", label: "Max" },
 ];
 
@@ -33,7 +33,7 @@ export const BUILTIN_AGENTS = ["codex", "claude", "copilot", "opencode", "pi", "
 export const PASEO_AGENTS: readonly string[] = ["codex", "claude", "copilot", "opencode", "grok-build", "antigravity", "pi"];
 
 /** Agents that run in ce-ade's own agent service. Must match `AGENTS` in src-tauri/src/agents/host.rs. */
-export const DAEMON_AGENTS: readonly string[] = ["codex", "claude", "copilot", "opencode", "antigravity", "grok-build"];
+export const DAEMON_AGENTS: readonly string[] = ["codex", "claude", "copilot", "opencode", "antigravity", "grok-build", "pi"];
 
 export const RUNTIME_LABELS: Record<ChatRuntime, string> = { daemon: "ce-ade", paseo: "Paseo", acpx: "ACPX" };
 

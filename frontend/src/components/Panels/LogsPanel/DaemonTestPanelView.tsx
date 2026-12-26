@@ -570,6 +570,7 @@ export function DaemonTestPanelView({ scope, project, inEditor = false }: {
                   { provider: "opencode" },
                   { provider: "antigravity" },
                   { provider: "grok-build" },
+                  { provider: "pi" },
                 ]).map((d) => (
                   <option id={`${prefix}-option-provider-${d.provider}`} key={d.provider} value={d.provider}>
                     {builtinAgentLabel(d.provider)}

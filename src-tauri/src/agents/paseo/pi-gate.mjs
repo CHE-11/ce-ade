@@ -27,7 +27,16 @@ export function piPath(path, cwd, windows = process.platform === "win32") {
   return isAbsolute(given) ? resolve(given) : resolve(cwd, given);
 }
 
+/** The chat's MCP servers, from a file because they can contain keys. Paseo passes its own another way. */
+function addServers(pi, file = process.env.CE_ADE_PI_SERVERS) {
+  if (!file) return;
+  for (const [name, config] of Object.entries(JSON.parse(readFileSync(file, "utf8")))) {
+    pi.registerMcpServer(name.replace(/[^A-Za-z0-9_-]/g, "_"), config);
+  }
+}
+
 export default function gate(pi) {
+  addServers(pi);
   pi.on("tool_call", async (event, ctx) => {
     // This only looks up which tools exist. The tools it finds ask for themselves.
     if (event.toolName === "tool_search") return;
@@ -41,14 +50,17 @@ export default function gate(pi) {
   });
 }
 
-/** Paseo's arguments, without its trust in the project's own Pi extensions and MCP servers. They run before any approval. */
+/** Marks a chat that may use only its MCP servers. */
+export const NO_TOOLS = "--ce-ade-no-tools";
+
+/** The given arguments, without trust in the project's own Pi extensions and MCP servers. They run before any approval. */
 export function piArgs(args, self) {
   return [
-    ...args.filter((arg) => arg !== "--approve" && arg !== "-a"), "--no-approve",
+    ...args.filter((arg) => !["--approve", "-a", NO_TOOLS].includes(arg)), "--no-approve",
     "-e", self, "-e", "builtin:mcp", "-e", "builtin:tool-search",
     "--tools", "+grep,+find,+ls,+tool_search",
     // Its scripts can also call other models.
-    "--exclude-tools", "codemode",
+    "--exclude-tools", ["codemode", ...(args.includes(NO_TOOLS) ? ["bash", ...PATH_TOOLS] : [])].join(","),
   ];
 }
 

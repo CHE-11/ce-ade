@@ -14,6 +14,7 @@ pub(super) mod acp;
 pub(super) mod claude;
 pub(super) mod codex;
 pub(crate) mod grok;
+pub(super) mod pi;
 
 /// Tool output beyond this is not shown or saved.
 const OUTPUT_LIMIT: usize = 64 * 1024;
@@ -35,6 +36,25 @@ impl Wire for Process {
     }
     fn alive(&mut self) -> bool {
         Process::alive(self)
+    }
+}
+
+/// A file that exists only while the process that reads it runs. MCP settings can contain keys.
+pub(super) struct Secret(pub PathBuf);
+
+impl Secret {
+    fn write(folder: &Path, name: &str, extension: &str, text: &str) -> Result<Self, String> {
+        let failed = |error: std::io::Error| format!("Could not prepare the agent's tools: {error}");
+        std::fs::create_dir_all(folder).map_err(failed)?;
+        let file = Self(folder.join(format!("{name}-{}.{extension}", uuid::Uuid::new_v4())));
+        std::fs::write(&file.0, text).map_err(failed)?;
+        Ok(file)
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -265,7 +285,7 @@ pub(super) mod script {
     }
 
     impl Script {
-        /// `replies` are results for the driver's own requests, in order.
+        /// `replies` are results for the driver's own requests, in order. `{"rpcError": ...}` is a refusal.
         pub fn new(replies: impl IntoIterator<Item = Value>) -> Self {
             Self { replies: Arc::new(Mutex::new(replies.into_iter().collect())), ..Default::default() }
         }
@@ -283,7 +303,9 @@ pub(super) mod script {
             if message.get("method").is_some() && message.get("id").is_some()
                 && let Some(result) = self.replies.lock().unwrap().pop_front()
             {
-                self.push([json!({"id": message["id"], "result": result})]);
+                let key = if result["rpcError"].is_object() { "error" } else { "result" };
+                let body = if key == "error" { result["rpcError"].clone() } else { result };
+                self.push([json!({"id": message["id"], key: body})]);
             }
             Ok(())
         }

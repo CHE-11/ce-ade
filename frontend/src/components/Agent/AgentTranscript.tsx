@@ -6,7 +6,6 @@ import { markTurn } from "../../lib/performance/agent-timing";
 import { ArrowDown, Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Film, Loader2, MessageCircle, RotateCcw, ShieldAlert, TriangleAlert } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction, type ReactNode } from "react";
 import {
-  TRANSCRIPT_VIRTUAL_THRESHOLD,
   estimateTranscriptHeight,
   createTranscriptSearch,
   indexTranscript,
@@ -183,6 +182,8 @@ function Plan({ id, entries }: { id: string; entries: AcpPlanEntry[] }) {
 }
 
 const RUN_IMAGES = 6;
+/** Each row can hold a long Markdown reply, so a chat that opens at its end only builds the rows near it. */
+const VIRTUAL_ROWS = 10;
 
 /** A finished run folds its steps away. The screenshots it took stay in sight. */
 function RunImages({ id, sources, project }: { id: string; sources: string[]; project: string | null }) {
@@ -294,7 +295,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
     }
     void useAgents.getState().loadOlder(session.agent, session.name);
   };
-  const virtual = rows.length > TRANSCRIPT_VIRTUAL_THRESHOLD;
+  const virtual = rows.length > VIRTUAL_ROWS;
   const dirty = useRef(new Set<number>());
   const cachedLayout = useRef<{ layout: TranscriptLayout; runs: typeof expandedRuns; rows: TranscriptGroup[] } | undefined>(undefined);
   const layout = useMemo(() => {

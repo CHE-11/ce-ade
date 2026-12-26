@@ -44,7 +44,7 @@ test("a chat names what runs it", () => {
   assert.equal(chatRuntimeOf(null, "codex", "daemon"), "daemon");
   assert.equal(chatRuntimeOf(null, "copilot", "daemon"), "daemon");
   assert.equal(chatRuntimeOf(null, "opencode", "daemon"), "daemon");
-  assert.equal(chatRuntimeOf(null, "pi", "daemon"), "paseo");
+  assert.equal(chatRuntimeOf(null, "pi", "daemon"), "daemon");
   assert.equal(chatRuntimeOf(null, "gemini", "paseo"), "acpx");
 });
 

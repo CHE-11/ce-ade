@@ -7,7 +7,7 @@ import { cachedDocsForProject, documentsChangedOnDisk, switchDocumentsProject } 
 import { listDirectory } from "./git-client";
 import { joinPath, sameProject } from "./paths";
 import { foldersPresent } from "./workbench-client";
-import { useAgents } from "./stores/agents";
+import { sessionKey, useAgents, type OpenChat } from "./stores/agents";
 import { dirtyPaths, tabIdentity, useEditor, type Tab } from "./stores/editor";
 import { closeAgentFile } from "./standalone";
 import { ALL_PROJECTS_ID, identityReady, useProjects } from "./stores/projects";
@@ -16,11 +16,14 @@ type FileTarget = { preview?: boolean; group?: string; line?: number; column?: n
 
 let switchSequence = 0;
 
-/** Points the editor and agent stores at `path`, immediately hydrating cached ready documents and revalidating them when idle. */
-export function bindProjectState(path: string | null) {
+/**
+ * Points the editor and agent stores at `path`, immediately hydrating cached ready documents and revalidating them when idle.
+ * `chat` is the one about to be shown, so the chat that was open last is not loaded first.
+ */
+export function bindProjectState(path: string | null, chat?: OpenChat) {
   switchDocumentsProject(path);
   const cachedDocs = path ? cachedDocsForProject(path) : {};
-  useAgents.getState().setProject(path);
+  useAgents.getState().setProject(path, chat);
   useEditor.getState().setProject(path, cachedDocs);
   const paths = path ? Object.keys(cachedDocs) : [];
   if (path && paths.length > 0) {
@@ -46,16 +49,16 @@ function resolveProjectTarget(id: string): { path: string; mode: "all" | "group"
   return { path: project.path, mode: "project" };
 }
 
-function commitProjectSwitch(id: string, target: { path: string; mode: "all" | "group" | "project" }) {
+function commitProjectSwitch(id: string, target: { path: string; mode: "all" | "group" | "project" }, chat?: OpenChat) {
   closeAgentFile();
   beginInteraction("project");
   if (target.mode === "all") useProjects.getState().openAll();
   else useProjects.getState().open(id);
-  bindProjectState(target.path);
+  bindProjectState(target.path, chat);
 }
 
 /** Opens a saved project synchronously when there are no unsaved edits; returns `null` if user confirmation is needed. */
-export function openSavedProjectSyncIfClean(id: string): boolean | null {
+export function openSavedProjectSyncIfClean(id: string, chat?: OpenChat): boolean | null {
   const target = resolveProjectTarget(id);
   if (!target) return false;
   if (target.mode === "project" && !identityReady(id, target.path)) return null;
@@ -64,13 +67,13 @@ export function openSavedProjectSyncIfClean(id: string): boolean | null {
     switchSequence += 1;
     if (useEditor.getState().project !== target.path || useAgents.getState().project !== target.path) {
       beginInteraction("project");
-      bindProjectState(target.path);
+      bindProjectState(target.path, chat);
     }
     return true;
   }
   if (dirtyPaths(useEditor.getState().docs).length > 0) return null;
   switchSequence += 1;
-  commitProjectSwitch(id, target);
+  commitProjectSwitch(id, target, chat);
   return true;
 }
 
@@ -131,8 +134,8 @@ async function openCommandFoldersNow(folders: string[]) {
 }
 
 /** Opens a saved project. Returns false when unsaved work keeps the current one open. */
-export async function openSavedProject(id: string) {
-  const fast = openSavedProjectSyncIfClean(id);
+export async function openSavedProject(id: string, chat?: OpenChat) {
+  const fast = openSavedProjectSyncIfClean(id, chat);
   if (fast !== null) return fast;
   const seq = ++switchSequence;
   if (!(await confirmLeaveProject())) return false;
@@ -153,11 +156,11 @@ export async function openSavedProject(id: string) {
     closeAgentFile();
     if (useEditor.getState().project !== target.path || useAgents.getState().project !== target.path) {
       beginInteraction("project");
-      bindProjectState(target.path);
+      bindProjectState(target.path, chat);
     }
     return true;
   }
-  commitProjectSwitch(id, target);
+  commitProjectSwitch(id, target, chat);
   return true;
 }
 
@@ -171,20 +174,21 @@ export async function closeSavedProject() {
   return true;
 }
 
-function focusSavedProjectChat(agent: string, session: string) {
-  useAgents.getState().select(agent, session);
+function focusSavedProjectChat(agent: string, session: string, recordId?: string) {
+  useAgents.getState().select(agent, session, recordId);
   useEditor.getState().openAgent(agent, session);
 }
 
-/** Opens `project` and that agent chat. */
-export async function openSavedProjectChat(project: Project, agent: string, session: string, signal?: AbortSignal) {
+/** Opens `project` and that agent chat. With `recordId`, its history loads without searching every saved chat. */
+export async function openSavedProjectChat(project: Project, agent: string, session: string, signal?: AbortSignal, recordId?: string) {
   if (signal?.aborted) return;
-  const fast = openSavedProjectSyncIfClean(project.id);
-  if (fast === false || (fast !== true && !(await openSavedProject(project.id)))) return;
-  if (!signal?.aborted) focusSavedProjectChat(agent, session);
+  const chat = { agent, name: session, recordId };
+  const fast = openSavedProjectSyncIfClean(project.id, chat);
+  if (fast === false || (fast !== true && !(await openSavedProject(project.id, chat)))) return;
+  if (!signal?.aborted) focusSavedProjectChat(agent, session, recordId);
 }
 
-function focusSavedProjectTab(tab: Tab) {
+function focusSavedProjectTab(tab: Tab, recordId?: string) {
   const state = useEditor.getState();
   const identity = tabIdentity(tab);
   const match = state.tabs[tab.id] ?? Object.values(state.tabs).find((item) => tabIdentity(item) === identity);
@@ -192,19 +196,23 @@ function focusSavedProjectTab(tab: Tab) {
   const group = state.groups.find((item) => item.tabs.includes(match.id));
   state.activate(match.id, group?.id);
   if (match.kind === "agent" && state.project && sameProject(useAgents.getState().project ?? "", state.project)) {
-    useAgents.getState().select(match.agent, match.session);
+    const agents = useAgents.getState();
+    // The listed record is only a hint. A loaded chat already knows its own.
+    const known = agents.states[sessionKey(match.agent, match.session)]?.recordId;
+    agents.select(match.agent, match.session, known ? undefined : recordId);
   }
 }
 
-/** Opens `project` and focuses one of its editor tabs. */
-export async function openSavedProjectTab(project: Project, tab: Tab) {
-  const fast = openSavedProjectSyncIfClean(project.id);
+/** Opens `project` and focuses one of its editor tabs. `recordId` is the saved record of an agent tab, when it is listed. */
+export async function openSavedProjectTab(project: Project, tab: Tab, recordId?: string) {
+  const chat = tab.kind === "agent" ? { agent: tab.agent, name: tab.session, recordId } : undefined;
+  const fast = openSavedProjectSyncIfClean(project.id, chat);
   if (fast === true) {
-    focusSavedProjectTab(tab);
+    focusSavedProjectTab(tab, recordId);
     return;
   }
-  if (fast === false || !(await openSavedProject(project.id))) return;
-  focusSavedProjectTab(tab);
+  if (fast === false || !(await openSavedProject(project.id, chat))) return;
+  focusSavedProjectTab(tab, recordId);
 }
 
 /** Opens a file that belongs to a saved project, switching to that project first. */

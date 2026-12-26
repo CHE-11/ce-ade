@@ -4,7 +4,7 @@ use crate::agent_permissions::Memory;
 use crate::daemon::driver::{Decision, Driver, Host, Record, Spec};
 
 /// The providers supported by ce-ade's agent service. Must match `DAEMON_AGENTS` in `agent-models.ts`.
-pub(super) const AGENTS: &[&str] = &["codex", "claude", "copilot", "opencode", "antigravity", "grok-build"];
+pub(super) const AGENTS: &[&str] = &["codex", "claude", "copilot", "opencode", "antigravity", "grok-build", "pi"];
 
 pub(crate) fn supports(agent: &str) -> bool {
     AGENTS.contains(&agent)
@@ -44,6 +44,11 @@ fn decide(rules: &Rules, call: &Value, preview: &str) -> access::Access {
     // `access` cannot see which files an MCP tool touches. The worker's own server can.
     if verdict == Verdict::Allow && is_worker_tool(call) {
         return Access::Allow;
+    }
+    // Only the Codex driver sets this, outside what a model can write. The reader leaves out every file
+    // that the chat may not open, which `access` cannot know when it looks at the folder.
+    if call[drivers::codex::LISTING] == true {
+        return access::decide_listing(&rules.memory, request, call, verdict);
     }
     let rule = match access::decide(&rules.memory, request, Some(call), preview) {
         Access::Ask(rule) => rule,
@@ -120,6 +125,7 @@ impl Host for AppHost {
         Ok(match spec.provider.as_str() {
             "codex" => Box::new(drivers::codex::open(spec, handle)?),
             "claude" => Box::new(drivers::claude::open(spec, handle, &self.scratch)?),
+            "pi" => Box::new(drivers::pi::open(spec, handle, &self.scratch)?),
             "antigravity" | "grok-build" | "copilot" | "opencode" => Box::new(drivers::acp::open(spec, handle, &self.grok)?),
             #[cfg(debug_assertions)]
             "fake" => Box::new(crate::daemon::fake::Fake::open(spec)?),

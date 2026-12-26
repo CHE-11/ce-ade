@@ -26,10 +26,17 @@ pub(in crate::agents) struct Codex<W> {
     messages: HashMap<String, String>,
     usage: Value,
     models: Option<Vec<Value>>,
+    /// Reads through ce-ade's reader. See `profile_config`.
+    guarded: bool,
 }
 
 const READ: &str = "ce-ade-read";
 const EDIT: &str = "ce-ade-edit";
+/// Marks a list or search by ce-ade's own reader. It sits beside `rawInput`, where no model can write.
+pub(in crate::agents) const LISTING: &str = "projectListing";
+/// The features with which Codex opens files by itself. Without `shell_tool` there is no `exec_command` either,
+/// although `unified_exec` still reports that it is on. Subagents and Codex's scripts get the same tools.
+const READERS: [&str; 2] = ["shell_tool", "view_image"];
 
 /// The permission profile for this chat, and the sandbox that Codex must report for it.
 fn sandbox(spec: &Spec) -> (&'static str, &'static str) {
@@ -43,10 +50,18 @@ fn sandbox(spec: &Spec) -> (&'static str, &'static str) {
 }
 
 /// Codex runs reads inside its sandbox without asking, so the sandbox itself has to refuse secrets.
-fn profile_config(spec: &Spec, profile: &str) -> Vec<(String, Value)> {
+///
+/// Only the `mxc` sandbox on Windows can also hide everything outside the project, and a computer's policy can
+/// forbid it. A `guarded` chat then uses the sandbox that is allowed, which lets commands read the whole disk.
+/// So it gets no commands, and reads through ce-ade's own tools, which `access` checks one by one.
+fn profile_config(spec: &Spec, profile: &str, guarded: bool) -> Vec<(String, Value)> {
     let mut project: Map<String, Value> = crate::agents::protection::SECRET_GLOBS.iter().map(|glob| ((*glob).to_owned(), json!("deny"))).collect();
     let roots: Map<String, Value> = spec.writable.iter().map(|root| (root.clone(), json!(true))).collect();
     let body = match profile {
+        READ if guarded => {
+            project.insert(".".into(), json!("read"));
+            json!({"filesystem": {":root": "read", "glob_scan_max_depth": 12, ":workspace_roots": project}, "network": {"enabled": false}})
+        }
         READ => {
             project.insert(".".into(), json!(if spec.access == "none" { "deny" } else { "read" }));
             json!({"filesystem": {":minimal": "read", "glob_scan_max_depth": 12, ":workspace_roots": project}, "network": {"enabled": false}})
@@ -56,11 +71,40 @@ fn profile_config(spec: &Spec, profile: &str) -> Vec<(String, Value)> {
         _ => return Vec::new(),
     };
     let mut config = vec![("default_permissions".to_owned(), json!(profile)), (format!("permissions.{profile}"), body)];
-    // The only Windows sandbox that can hide everything outside the project.
-    if cfg!(windows) && profile == READ {
+    if guarded {
+        config.extend(READERS.map(|name| (format!("features.{name}"), json!(false))));
+    } else if cfg!(windows) && profile == READ {
         config.push(("windows.sandbox".into(), json!("mxc")));
     }
     config
+}
+
+/// ce-ade's own reader. Codex has to ask before each call, so `access` sees every file.
+fn reader_config(spec: &Spec) -> Result<Value, String> {
+    let (command, args, env) = crate::project_reader::command(&spec.cwd, spec.rules["request"]["project"].as_str())?;
+    Ok(json!({"command": command, "args": args, "env": env, "required": true, "default_tools_approval_mode": "prompt"}))
+}
+
+/// A call of ce-ade's reader, as the chat shows it and as `access` checks it.
+fn reader_call(tool: &str, input: &Value, cwd: &str) -> Value {
+    let given = input["path"].as_str().unwrap_or_default();
+    let path = Path::new(cwd).join(given).display().to_string();
+    match tool {
+        "read_file" => json!({"kind": "read", "title": format!("Read {given}"), "rawInput": {"path": path}, "locations": [{"path": path}]}),
+        "list_files" => json!({"kind": "search", "title": format!("List {}", if given.is_empty() { "." } else { given }), "rawInput": {"path": path}, LISTING: true}),
+        "search_files" => json!({"kind": "search", "title": format!("Search {}", input["text"].as_str().unwrap_or_default()), "rawInput": {"pattern": input["text"], "path": cwd}, LISTING: true}),
+        _ => json!({"kind": "other", "title": tool, "rawInput": {"name": tool}}),
+    }
+}
+
+/// A managed setting can turn a feature back on without an error.
+fn confirm_guard<W: Wire>(rpc: &mut Rpc<W>, thread: &Value) -> Result<(), String> {
+    let found = rpc.call("experimentalFeature/list", json!({"threadId": thread, "limit": 1000}))?;
+    let off = |name: &str| found["data"].as_array().into_iter().flatten().any(|row| row["name"] == name && row["enabled"] == false);
+    match READERS.into_iter().find(|name| !off(name)) {
+        Some(name) => Err(format!("Codex did not turn off {name}, so it could read files outside the project. This read-only chat did not start. Pick another access mode.")),
+        None => Ok(()),
+    }
 }
 
 fn server_config(servers: &[Value]) -> Vec<(String, Value)> {
@@ -116,10 +160,16 @@ impl<W: Wire> Codex<W> {
         }))?;
         rpc.notify("initialized", json!({}))?;
         let (profile, effective) = sandbox(spec);
-        let mut config: Map<String, Value> = server_config(&spec.servers).into_iter().collect();
-        config.extend(profile_config(spec, profile));
+        let config = |guarded: bool| -> Result<Map<String, Value>, String> {
+            let mut config: Map<String, Value> = server_config(&spec.servers).into_iter().collect();
+            config.extend(profile_config(spec, profile, guarded));
+            if guarded && spec.access != "none" {
+                config.insert(format!("mcp_servers.{}", crate::project_reader::NAME), reader_config(spec)?);
+            }
+            Ok(config)
+        };
         // A named profile wins over the user's own sandbox settings, which could be wider.
-        let mut params = json!({"cwd": spec.cwd, "approvalPolicy": "on-request", "approvalsReviewer": "user", "permissions": profile, "config": config});
+        let mut params = json!({"cwd": spec.cwd, "approvalPolicy": "on-request", "approvalsReviewer": "user", "permissions": profile, "config": config(false)?});
         if let Some(model) = &spec.model {
             params["model"] = json!(model);
         }
@@ -135,11 +185,15 @@ impl<W: Wire> Codex<W> {
             }
             None => "thread/start",
         };
-        let opened = rpc.call(method, params).map_err(|error| if profile == READ && (error.contains("windows.sandbox") || error.contains("read access")) {
-            format!("This computer's Codex sandbox cannot limit reading to the project, so this read-only chat did not start. Allow Codex's \"mxc\" sandbox, or pick another access mode.\n{error}")
-        } else {
-            error
-        })?;
+        let mut guarded = false;
+        let opened = match rpc.call(method, params.clone()) {
+            Err(error) if profile == READ && (error.contains("windows.sandbox") || error.contains("read access")) => {
+                guarded = true;
+                params["config"] = json!(config(true)?);
+                rpc.call(method, params).map_err(|second| format!("Codex could not start a read-only chat on this computer.\n{error}\n{second}"))?
+            }
+            opened => opened?,
+        };
         // A managed or project setting can override the request. Never run with more than was asked for.
         let policy = &opened["sandbox"];
         if opened["approvalPolicy"] != "on-request" || opened["approvalsReviewer"] != "user" || policy["type"] != effective
@@ -152,9 +206,12 @@ impl<W: Wire> Codex<W> {
         if known.is_some_and(|known| known != thread) {
             return Err("Codex opened a different conversation.".into());
         }
+        if guarded {
+            confirm_guard(&mut rpc, &opened["thread"]["id"])?;
+        }
         Ok(Self {
             rpc, thread, opened: spec.clone(), turn: String::new(), events: VecDeque::new(), asked: HashMap::new(),
-            patches: HashMap::new(), messages: HashMap::new(), usage: Value::Null, models: None,
+            patches: HashMap::new(), messages: HashMap::new(), usage: Value::Null, models: None, guarded,
         })
     }
 
@@ -219,6 +276,10 @@ impl<W: Wire> Codex<W> {
                 let input = json!({"name": "request_permissions", "permissions": params["permissions"]});
                 (Asked::Permissions(params["permissions"].clone()), json!({"kind": "other", "title": "More permissions", "rawInput": input}))
             }
+            "mcpServer/elicitation/request" if self.guarded && params["serverName"] == crate::project_reader::NAME && params["_meta"]["codex_approval_kind"] == "mcp_tool_call" => {
+                let meta = &params["_meta"];
+                (Asked::Tool, reader_call(meta["tool_name"].as_str().unwrap_or("?"), &meta["tool_params"], &self.opened.cwd))
+            }
             "mcpServer/elicitation/request" if params["_meta"]["codex_approval_kind"] == "mcp_tool_call" => {
                 let name = format!("{}.{}", params["serverName"].as_str().unwrap_or("?"), params["_meta"]["tool_name"].as_str().unwrap_or("?"));
                 let input = with(&params["_meta"]["tool_params"], json!({"name": name}));
@@ -272,7 +333,12 @@ impl<W: Wire> Codex<W> {
                 let name = owner.map_or_else(|| tool.to_owned(), |owner| format!("{owner}.{tool}"));
                 let output = item["error"]["message"].as_str().map(str::to_owned)
                     .unwrap_or_else(|| plain(if item["result"].is_null() { &item["contentItems"] } else { &item["result"] }));
-                json!({"kind": "other", "title": name, "rawInput": with(&item["arguments"], json!({"name": name})), "content": content(Vec::new(), &output)})
+                let call = if self.guarded && owner == Some(crate::project_reader::NAME) {
+                    reader_call(tool, &item["arguments"], &self.opened.cwd)
+                } else {
+                    json!({"kind": "other", "title": name, "rawInput": with(&item["arguments"], json!({"name": name}))})
+                };
+                with(&call, json!({"content": content(Vec::new(), &output)}))
             }
             "webSearch" => json!({"kind": "fetch", "title": format!("Search {}", item["query"].as_str().unwrap_or("the web")), "rawInput": {"query": item["query"]}}),
             "imageView" => json!({"kind": "read", "title": format!("Read {}", item["path"].as_str().unwrap_or("image")), "rawInput": {"path": item["path"]}}),
@@ -510,17 +576,60 @@ mod tests {
 
     #[test]
     fn the_sandbox_itself_hides_secrets_and_other_folders() {
-        let read = profile_config(&spec("read"), READ);
+        let read = profile_config(&spec("read"), READ, false);
         let files = &read[1].1["filesystem"];
         assert!(files.get(":root").is_none(), "{files}");
         assert_eq!(files[":workspace_roots"]["."], "read");
         assert_eq!(files[":workspace_roots"]["**/.env"], "deny");
-        let none = profile_config(&spec("none"), READ);
+        let none = profile_config(&spec("none"), READ, false);
         assert_eq!(none[1].1["filesystem"][":workspace_roots"]["."], "deny");
-        let edit = profile_config(&Spec { writable: vec!["C:/other".into()], ..spec("edit") }, EDIT);
+        let edit = profile_config(&Spec { writable: vec!["C:/other".into()], ..spec("edit") }, EDIT, false);
         assert_eq!(edit[1].1["workspace_roots"]["C:/other"], true);
         assert_eq!(edit[1].1["filesystem"][":workspace_roots"]["**/*.pem"], "deny");
-        assert!(profile_config(&spec("full"), ":danger-full-access").is_empty());
+        assert!(profile_config(&spec("full"), ":danger-full-access", false).is_empty());
+    }
+
+    fn refused() -> Value {
+        json!({"rpcError": {"message": "failed to load configuration: invalid value for `windows.sandbox`: `Some(Mxc)` is not in the allowed set"}})
+    }
+    fn features(on: &str) -> Value {
+        json!({"data": READERS.map(|name| json!({"name": name, "enabled": name == on}))})
+    }
+
+    #[test]
+    fn a_forbidden_sandbox_takes_away_the_shell_instead_of_the_limits() {
+        let only_read = json!({"type": "readOnly", "networkAccess": false});
+        let connect = |access: &str, on: &str| {
+            let script = Script::new([json!({}), refused(), thread(only_read.clone()), features(on)]);
+            (Codex::connect(script.clone(), &spec(access), None), script)
+        };
+        let (codex, script) = connect("read", "");
+        let mut codex = codex.unwrap();
+        let sent = script.sent.lock().unwrap().clone();
+        let starts: Vec<&Value> = sent.iter().filter(|message| message["method"] == "thread/start").map(|message| &message["params"]["config"]).collect();
+        assert_eq!(starts.len(), 2);
+        assert!(starts[1].get("windows.sandbox").is_none(), "the computer's own choice stays");
+        for name in READERS {
+            assert_eq!(starts[1][format!("features.{name}")], false, "{name}");
+        }
+        assert_eq!(starts[1]["mcp_servers.ce-ade-reader"]["default_tools_approval_mode"], "prompt");
+        let ask = |id: i64, server: &str, tool: &str, input: Value| json!({"id": id, "method": "mcpServer/elicitation/request",
+            "params": {"threadId": "one", "serverName": server, "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": tool, "tool_params": input}}});
+        script.push([ask(1, "ce-ade-reader", "read_file", json!({"path": "../x", LISTING: true})), ask(2, "ce-ade-reader", "search_files", json!({"text": "a"})),
+            ask(3, "mail", "search_files", json!({"text": "a", LISTING: true}))]);
+        let calls: Vec<Value> = drain(&mut codex, &script).into_iter().filter_map(|event| if let Event::Permission { call, .. } = event { Some(call) } else { None }).collect();
+        assert_eq!((&calls[0]["kind"], &calls[0]["rawInput"]["path"]), (&json!("read"), &json!(Path::new(CWD).join("../x"))));
+        assert!(calls[0].get(LISTING).is_none() && calls[1][LISTING] == true && calls[2].get(LISTING).is_none());
+
+        // A setting that keeps one of them on must not go unnoticed.
+        for name in READERS {
+            assert!(connect("read", name).0.is_err(), "{name}");
+        }
+        let (codex, script) = connect("none", "");
+        assert!(codex.is_ok());
+        assert!(script.sent.lock().unwrap().iter().all(|message| message["params"]["config"].get("mcp_servers.ce-ade-reader").is_none()));
+        // Only a read-only chat has this way out.
+        assert!(Codex::connect(Script::new([json!({}), refused(), thread(only_read)]), &spec("edit"), None).is_err());
     }
 
     #[test]

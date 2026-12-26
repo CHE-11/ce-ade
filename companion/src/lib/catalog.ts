@@ -41,6 +41,10 @@ export type Chat = {
   actions: Action[];
   messages?: Message[];
   queue?: QueuedMessage[];
+  /** Unsent desktop composer text. Absent until the open chat has synced, empty when there is none. */
+  draft?: string;
+  /** Desktop attachments that go with the draft but are not mentioned in its text. */
+  draftAttachments?: number;
   more?: boolean;
   error?: string;
 };
@@ -67,8 +71,9 @@ export type Request =
   | { kind: "queue"; id: string; segment?: string; item: string; action: "cancel" | "send" }
   | { kind: "archive"; id: string; segment: string }
   | { kind: "read"; id: string; limit: number }
-  | { kind: "send"; id: string; text: string; inference?: Inference; segment?: string }
-  | { kind: "switchProvider"; id: string; segment: string; agent: string; text: string; inference?: Inference }
+  // `draft` is the desktop draft the text came from. The desktop clears it only if it is unchanged.
+  | { kind: "send"; id: string; text: string; inference?: Inference; segment?: string; draft?: string }
+  | { kind: "switchProvider"; id: string; segment: string; agent: string; text: string; inference?: Inference; draft?: string }
   | { kind: "create"; project: string; agent: string; text: string; worktree?: WorktreeChoice; inference?: Inference }
   | {
       kind: "decide";

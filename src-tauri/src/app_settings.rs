@@ -612,6 +612,9 @@ pub struct AgentSettings {
     pub cache_chat_pages: bool,
     pub suggest_worktree_names: bool,
     pub worktree_name_model: String,
+    /// What a chat does while another one edits the same project.
+    #[serde(deserialize_with = "read_parallel_chats")]
+    pub parallel_chats: ParallelChats,
     /// Default gateway model for Ask AI on an agent approval. Empty until the user picks one.
     #[serde(default)]
     pub approval_ask_model: String,
@@ -672,6 +675,33 @@ fn read_runtime<'de, D: serde::Deserializer<'de>>(input: D) -> Result<AgentRunti
     Ok(if runtime == AgentRuntime::Acpx { AgentRuntime::default() } else { runtime })
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ParallelChats {
+    /// Edit the project folder together.
+    #[default]
+    Share,
+    /// A new chat gets its own worktree.
+    Worktree,
+    /// One chat edits at a time.
+    Wait,
+}
+
+fn read_parallel_chats<'de, D: serde::Deserializer<'de>>(input: D) -> Result<ParallelChats, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(input)?).unwrap_or_default())
+}
+
+#[test]
+fn parallel_chats_share_the_project_unless_changed() {
+    for raw in ["{}", r#"{"parallelChats":"next"}"#, r#"{"parallelChats":null}"#] {
+        assert_eq!(serde_json::from_str::<AgentSettings>(raw).unwrap().parallel_chats, ParallelChats::Share);
+    }
+    for value in ["share", "worktree", "wait"] {
+        let saved: AgentSettings = serde_json::from_value(serde_json::json!({"parallelChats": value})).unwrap();
+        assert_eq!(serde_json::to_value(saved).unwrap()["parallelChats"], value);
+    }
+}
+
 /// One remembered agent permission. `key` is the match used on later requests.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -693,6 +723,7 @@ impl Default for AgentSettings {
             cache_chat_pages: false,
             suggest_worktree_names: false,
             worktree_name_model: String::new(),
+            parallel_chats: ParallelChats::Share,
             approval_ask_model: String::new(),
             approval_ask_thinking: String::new(),
             models: BTreeMap::new(),

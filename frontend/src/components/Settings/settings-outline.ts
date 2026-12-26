@@ -367,6 +367,11 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
         ],
       },
       {
+        id: "agent-settings-parallel",
+        label: "Parallel chats",
+        keywords: "concurrent multiple agents same time share folder worktree wait queue",
+      },
+      {
         id: "agent-settings-worktree",
         label: "Worktree names",
         keywords: "git branch folder draft generate suggest model gateway",

@@ -87,7 +87,6 @@ export function ChatWorktree({ draft, id, project, agent, session, recordId: pin
   const key = sessionKey(agent, session);
   const intent = useAgents(s => s.project === project ? s.states[key]?.worktreeIntent : undefined);
   const queued = useAgents(s => s.project === project && s.states[key]?.queue.some(turn => turn.worktree));
-  const model = useSettings(s => s.agents.worktreeNameModel);
   const locked = running || !!queued;
   const label = intent?.stage ?? (intent ? (intent.path ? "Reconnect on send" : "AI worktree on send")
     : selected ? fileName(selected) : "Project directory");
@@ -248,8 +247,7 @@ export function ChatWorktree({ draft, id, project, agent, session, recordId: pin
               {intent ? "Cancel AI worktree" : "Create Worktree (AI Generated Name)"}
             </button>
             <p id={id + "-ai-help"} className="px-2 pb-1 pl-7 text-[11px] leading-4 text-zinc-300">
-              {intent?.path ? "Send again to reconnect to " + fileName(intent.path) + "."
-                : model && "Choose a worktree naming model in AI Agent settings."}
+              {intent?.path && "Send again to reconnect to " + fileName(intent.path)}
             </p>
           </div>
         </>}

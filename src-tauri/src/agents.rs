@@ -102,6 +102,9 @@ pub struct PromptRequest {
     // The client may require a checkout, but only the owned record can select it.
     #[serde(default)]
     expected_worktree: Option<String>,
+    /// Edits beside other chats in the same checkout. Off waits for them.
+    #[serde(default)]
+    share_checkout: bool,
     #[serde(default)]
     pub additional_projects: Vec<chat_projects::ChatProject>,
     pub turn_id: String,
@@ -1114,7 +1117,8 @@ fn check_records(
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()).filter(|s| valid_record_id(s)) else {
             continue;
         };
-        let Some(header) = read_session_header(&path) else {
+        // Opening a chat waits for this scan, so reuse headers of unchanged records.
+        let Some(header) = listed_session_header(&entry, &path) else {
             complete = false;
             continue;
         };
@@ -1205,11 +1209,15 @@ fn local_sessions_with_closed(
 }
 
 // Project/provider lists enumerate the same directory concurrently. Share parsed
-// headers only for listings. Mutations and history reads still read the file directly.
+// headers only for listings and lookups by chat name. Mutations and transcripts still read the file directly.
 fn listed_session_header(entry: &fs::DirEntry, path: &Path) -> Option<SessionHeader> {
+    cached_session_header(path, entry.metadata())
+}
+
+fn cached_session_header(path: &Path, metadata: std::io::Result<fs::Metadata>) -> Option<SessionHeader> {
     type Cache = HashMap<PathBuf, (SystemTime, u64, SessionHeader)>;
     static HEADERS: OnceLock<Mutex<Cache>> = OnceLock::new();
-    let stamp = entry.metadata().ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+    let stamp = metadata.ok().and_then(|m| Some((m.modified().ok()?, m.len())));
     let Some((modified, size)) = stamp else { return read_session_header(path) };
     let Ok(mut cache) = HEADERS.get_or_init(Default::default).lock() else {
         return read_session_header(path);
@@ -1246,11 +1254,46 @@ fn read_session_header(path: &Path) -> Option<SessionHeader> {
         return Some(header);
     }
     // Rewritten records can place the session name after a long messages array.
-    let mut record = read_session_file(path).ok()?;
-    let fields = record.as_object_mut()?;
-    let empty = fields.get("messages").and_then(Value::as_array).is_some_and(Vec::is_empty);
-    fields.retain(|_, value| !value.is_array() && !value.is_object());
-    header_from_prefix(&record.to_string()).map(|header| SessionHeader { empty, ..header })
+    let fields: std::collections::BTreeMap<String, HeaderField> = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    let empty = matches!(fields.get("messages"), Some(HeaderField::List { empty: true }));
+    let record: serde_json::Map<String, Value> = fields.into_iter()
+        .filter_map(|(key, field)| match field { HeaderField::Scalar(value) => Some((key, value)), _ => None })
+        .collect();
+    header_from_prefix(&Value::Object(record).to_string()).map(|header| SessionHeader { empty, ..header })
+}
+
+/// One top-level record field. Lists and objects are skipped without building them, since they hold the transcript.
+enum HeaderField {
+    Scalar(Value),
+    List { empty: bool },
+    Object,
+}
+
+impl<'de> Deserialize<'de> for HeaderField {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
+        struct Fields;
+        impl<'de> Visitor<'de> for Fields {
+            type Value = HeaderField;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("a record field") }
+            fn visit_bool<E>(self, value: bool) -> Result<HeaderField, E> { Ok(HeaderField::Scalar(value.into())) }
+            fn visit_i64<E>(self, value: i64) -> Result<HeaderField, E> { Ok(HeaderField::Scalar(value.into())) }
+            fn visit_u64<E>(self, value: u64) -> Result<HeaderField, E> { Ok(HeaderField::Scalar(value.into())) }
+            fn visit_f64<E>(self, value: f64) -> Result<HeaderField, E> { Ok(HeaderField::Scalar(value.into())) }
+            fn visit_str<E>(self, value: &str) -> Result<HeaderField, E> { Ok(HeaderField::Scalar(value.into())) }
+            fn visit_unit<E>(self) -> Result<HeaderField, E> { Ok(HeaderField::Scalar(Value::Null)) }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<HeaderField, A::Error> {
+                let mut empty = true;
+                while items.next_element::<IgnoredAny>()?.is_some() { empty = false; }
+                Ok(HeaderField::List { empty })
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<HeaderField, A::Error> {
+                while entries.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(HeaderField::Object)
+            }
+        }
+        deserializer.deserialize_any(Fields)
+    }
 }
 
 fn configured_agent_command(agent: &str) -> Option<String> {
@@ -2130,7 +2173,7 @@ fn session_directory(project: &str, agent: &str, name: &str) -> Result<String, S
 
 fn selected_record_path(project: &str, agent: &str, name: &str, record_id: &str) -> Result<PathBuf, String> {
     let path = session_file(agent, record_id)?;
-    let header = read_session_header(&path).ok_or("Could not read the saved chat.")?;
+    let header = cached_session_header(&path, fs::metadata(&path)).ok_or("Could not read the saved chat.")?;
     if header.record_id != record_id || header.name != name
         || !matches_owner(&header, &record_project(project, agent)?, agent, configured_agent_command(agent).as_deref())
     {
@@ -2888,17 +2931,25 @@ pub fn session_history(
     name: &str,
     limit: u32,
     record_id: Option<&str>,
+    known: Option<&str>,
 ) -> Result<Value, String> {
     validate_token(agent, "agent")?;
     validate_token(name, "session name")?;
-    let record = match record_id {
-        Some(id) => Some(read_display_record(&selected_record_path(project, agent, name, id)?)?),
-        None => saved_record(project, agent, name),
+    let path = match record_id {
+        Some(id) => Some(selected_record_path(project, agent, name, id)?),
+        None => saved_record_path(project, agent, name),
     };
-    if let Some(record) = record {
-        if record.get("messages").and_then(Value::as_array).is_some() {
-            return Ok(transcript_from_record(&record, project, limit));
-        }
+    if let (Some(path), Some(known)) = (&path, known)
+        && transcript_revision(path, limit, &transcript_stamp(path)).as_deref() == Some(known)
+    {
+        return Ok(json!({ "unchanged": true }));
+    }
+    let shown = match path.map(|path| saved_transcript(&path, project, limit)) {
+        Some(Err(error)) if record_id.is_some() => return Err(error),
+        shown => shown.and_then(Result::ok).flatten(),
+    };
+    if let Some(shown) = shown {
+        return Ok(shown);
     }
     let mut args = base_args(project, true);
     args.extend([
@@ -2917,8 +2968,67 @@ pub fn session_history(
     Ok(normalize_cli_history(value, project))
 }
 
+/// Length and time of a record and of its restored requests.
+type TranscriptStamp = [Option<(u64, SystemTime)>; 2];
+
+fn transcript_stamp(path: &Path) -> TranscriptStamp {
+    [path.to_owned(), path.with_extension("ce-ade-requests")]
+        .map(|path| fs::metadata(path).ok().and_then(|meta| Some((meta.len(), meta.modified().ok()?))))
+}
+
+/// Names the exact saved content behind a shown transcript, so a window that still has it skips the copy.
+fn transcript_revision(path: &Path, limit: u32, stamp: &TranscriptStamp) -> Option<String> {
+    let part = |stamp: &Option<(u64, SystemTime)>| match stamp {
+        Some((size, time)) => Some(format!("{size}.{}", time.duration_since(UNIX_EPOCH).ok()?.as_nanos())),
+        None => Some(String::new()),
+    };
+    stamp[0]?;
+    Some(format!("{}:{limit}:{}:{}", path.file_stem()?.to_str()?, part(&stamp[0])?, part(&stamp[1])?))
+}
+
+/// The end of a saved chat, or `None` when its record holds no messages.
+/// Records grow to many megabytes, so the last few that were shown are kept until their files change.
+fn saved_transcript(path: &Path, project: &str, limit: u32) -> Result<Option<Value>, String> {
+    const KEPT: usize = 32;
+    type Shown = (PathBuf, String, u32, TranscriptStamp, Arc<Value>);
+    static SHOWN: Mutex<Vec<Shown>> = Mutex::new(Vec::new());
+    let shown = || SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    // Taken before the read. A write in between makes the kept copy stale instead of wrong.
+    let stamp = transcript_stamp(path);
+    let known = {
+        let mut shown = shown();
+        shown.iter().position(|(file, owner, count, at, _)| file == path && owner == project && *count == limit && *at == stamp)
+            .map(|index| {
+                let row = shown.remove(index);
+                let value = row.4.clone();
+                shown.push(row);
+                value
+            })
+    };
+    if let Some(value) = known {
+        return Ok(Some((*value).clone()));
+    }
+    let record = read_display_record(path)?;
+    if !record["messages"].is_array() {
+        return Ok(None);
+    }
+    let mut value = transcript_from_record(&record, project, limit);
+    if let Some(revision) = transcript_revision(path, limit, &stamp) {
+        value["revision"] = Value::String(revision);
+    }
+    if stamp[0].is_some() {
+        let mut shown = shown();
+        shown.retain(|(file, owner, count, ..)| file != path || owner != project || *count != limit);
+        shown.push((path.to_owned(), project.to_owned(), limit, stamp, Arc::new(value.clone())));
+        if shown.len() > KEPT {
+            shown.remove(0);
+        }
+    }
+    Ok(Some(value))
+}
+
 /// The newest saved record for this project, agent, and chat name.
-fn saved_record(project: &str, agent: &str, name: &str) -> Option<Value> {
+fn saved_record_path(project: &str, agent: &str, name: &str) -> Option<PathBuf> {
     let project = record_project(project, agent).ok()?;
     let project = project.as_str();
     let configured = configured_agent_command(agent);
@@ -2935,7 +3045,7 @@ fn saved_record(project: &str, agent: &str, name: &str) -> Option<Value> {
         if !valid_record_id(stem) {
             continue;
         }
-        let Some(header) = read_session_header(&path) else {
+        let Some(header) = listed_session_header(&entry, &path) else {
             continue;
         };
         if header.record_id != stem || header.name != name {
@@ -2964,8 +3074,7 @@ fn saved_record(project: &str, agent: &str, name: &str) -> Option<Value> {
             best = Some((open, stamp, path));
         }
     }
-    let (_, _, path) = best?;
-    read_display_record(&path).ok()
+    best.map(|(_, _, path)| path)
 }
 
 fn read_display_record(path: &Path) -> Result<Value, String> {
@@ -4263,7 +4372,7 @@ fn find_session_config(project: &str, agent: &str, name: &str) -> Option<Vec<Adv
         if !valid_record_id(stem) {
             continue;
         }
-        let Some(header) = read_session_header(&path) else {
+        let Some(header) = listed_session_header(&entry, &path) else {
             continue;
         };
         if header.record_id != stem || header.closed || header.name != name {
@@ -4586,7 +4695,7 @@ fn listed_models(entry: &fs::DirEntry, path: &Path) -> Option<Vec<AdvertisedMode
 /// Models each saved chat's agent advertised. Newest sessions come first.
 /// A chat whose record has no `available_models` is omitted.
 pub fn advertised_session_models(agents: &[String]) -> Vec<SessionModelCatalog> {
-    let cached: Vec<(&str, Vec<AdvertisedModel>)> = CLI_MODEL_AGENTS.iter().chain(host::AGENTS).copied()
+    let cached: Vec<(&str, Vec<AdvertisedModel>)> = CLI_MODEL_AGENTS.iter().chain(host::AGENTS.iter().filter(|name| !CLI_MODEL_AGENTS.contains(name))).copied()
         .filter(|name| agents.iter().any(|agent| agent.eq_ignore_ascii_case(name)))
         .filter_map(|name| Some((name, read_cli_models_cache(&cli_models_cache_path(name))?)))
         .collect();
@@ -4692,11 +4801,6 @@ pub fn probe_agent_models(agent: &str) -> Result<SessionModelCatalog, String> {
             models,
         });
     }
-    if host::supports(agent) {
-        let models = remote::models(agent)?.into_iter()
-            .map(|model| AdvertisedModel { id: model.id, name: model.name, fast: model.fast }).collect();
-        return Ok(SessionModelCatalog { agent: agent.into(), session: MODEL_PROBE_SESSION.into(), cwd: String::new(), models });
-    }
     if CLI_MODEL_AGENTS.contains(&agent) {
         let models = crate::agent_cli::pi_models()?
             .into_iter()
@@ -4720,6 +4824,11 @@ pub fn probe_agent_models(agent: &str) -> Result<SessionModelCatalog, String> {
             cwd: String::new(),
             models,
         });
+    }
+    if host::supports(agent) {
+        let models = remote::models(agent)?.into_iter()
+            .map(|model| AdvertisedModel { id: model.id, name: model.name, fast: model.fast }).collect();
+        return Ok(SessionModelCatalog { agent: agent.into(), session: MODEL_PROBE_SESSION.into(), cwd: String::new(), models });
     }
     let folder = std::env::temp_dir().join("ce-ade-models").join(agent);
     std::fs::create_dir_all(&folder)
@@ -6583,6 +6692,7 @@ pub fn prompt(app: &AppHandle, mut request: PromptRequest) -> Result<TurnResult,
             prompt: continue_prompt(attempt.tool_calls == 0),
             worktree: request.worktree.clone(),
             expected_worktree: request.expected_worktree.clone(),
+            share_checkout: request.share_checkout,
             additional_projects: request.additional_projects.clone(),
             rule_paths: Vec::new(),
             permission_mode: request.permission_mode.clone(),
@@ -6652,6 +6762,7 @@ pub fn ask(
         prompt: prompt.to_string(),
         worktree: None,
         expected_worktree: None,
+        share_checkout: false,
         additional_projects: Vec::new(),
         rule_paths: Vec::new(),
         permission_mode: "read-project-strict".into(),
@@ -7083,6 +7194,7 @@ mod tests {
             prompt: "hi".into(),
             worktree: None,
             expected_worktree: None,
+            share_checkout: false,
             additional_projects: Vec::new(),
             rule_paths: Vec::new(),
             permission_mode: "read-project-ask".into(),
@@ -7923,6 +8035,25 @@ mod tests {
     }
 
     #[test]
+    fn header_after_a_long_transcript_keeps_its_fields() {
+        let path = std::env::temp_dir().join(format!("ce-ade-header-{}.json", uuid::Uuid::new_v4()));
+        let text = "x".repeat(32_000);
+        let read = |body: String| {
+            std::fs::write(&path, body).unwrap();
+            super::read_session_header(&path)
+        };
+        let header = read(format!(
+            r#"{{"messages":[{{"name":"inner","closed":false,"text":"{text}"}}],"acpx":{{"title":"inner"}},"title":"First","name":"chat","acpx_record_id":"r","cwd":"C:/work","agent_command":"codex-acp","closed":true,"last_used_at":null}}"#
+        )).unwrap();
+        assert_eq!((header.record_id.as_str(), header.name.as_str(), header.cwd.as_str()), ("r", "chat", "C:/work"));
+        assert_eq!((header.title.as_deref(), header.closed, header.empty), (Some("First"), true, false));
+        let empty = read(format!(r#"{{"acpx":{{"log":"{text}"}},"messages":[],"name":"chat","acpx_record_id":"r"}}"#)).unwrap();
+        assert!(empty.empty);
+        assert!(read(format!(r#"{{"messages":["{text}"],"name":"chat""#)).is_none());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn session_presence_checks_owner_and_incomplete_scans() {
         use super::SessionPresence::*;
         let dir = std::env::temp_dir().join(format!("ce-ade-presence-{}", std::process::id()));
@@ -7946,6 +8077,13 @@ mod tests {
         assert_eq!(lookup(), Inconclusive);
         save("new", "C:/work", "codex-acp", false);
         assert_eq!(lookup(), Present);
+        // Rewritten and deleted records must not be answered from the header cache.
+        std::fs::remove_file(dir.join("broken.json")).unwrap();
+        save("new", "C:/work", "codex-acp", true);
+        assert_eq!(lookup(), Closed);
+        std::fs::remove_file(dir.join("new.json")).unwrap();
+        std::fs::remove_file(dir.join("old.json")).unwrap();
+        assert_eq!(lookup(), Missing);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -8550,4 +8688,40 @@ fn synced_chat_round_trip() {
     assert_eq!(history["entries"][0]["text"], "@src/main.rs @review\nnext");
     assert_eq!(history["entries"][1]["kind"], "message");
     assert_eq!(history["entries"][2]["text"], "Continue");
+}
+
+#[cfg(test)]
+#[test]
+fn a_kept_transcript_is_replaced_when_its_record_or_requests_change() {
+    let dir = std::env::temp_dir().join(format!("ce-ade-transcript-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.json");
+    let prompt = "p".repeat(80);
+    let write = |reply: &str| fs::write(&path, json!({ "name": "chat", "messages": [
+        { "User": { "id": "one", "content": [{ "Text": prompt }] } },
+        { "Agent": { "content": [{ "Text": reply }] } },
+    ] }).to_string()).unwrap();
+    let read = |limit| saved_transcript(&path, "project", limit).unwrap().unwrap()["entries"].clone();
+    let revision = |limit| transcript_revision(&path, limit, &transcript_stamp(&path));
+    write("first");
+    let first = revision(40);
+    assert_eq!(saved_transcript(&path, "project", 40).unwrap().unwrap()["revision"].as_str(), first.as_deref());
+    assert_ne!(first, revision(1));
+    assert_eq!(read(40)[1]["text"], "first");
+    assert_eq!(read(40), read(40));
+    assert_eq!(read(1).as_array().unwrap().len(), 1);
+    write("a longer second reply");
+    assert_eq!(read(40)[1]["text"], "a longer second reply");
+    let second = revision(40);
+    assert_ne!(first, second);
+    let sent = format!("{}\nThe rest of a clipped request.", prompt);
+    let record = read_session_file(&path).unwrap();
+    let requests = json!({ request_key(0, &record["messages"][0]): sent });
+    fs::write(path.with_extension("ce-ade-requests"), requests.to_string()).unwrap();
+    assert_eq!(read(40)[0]["text"], sent);
+    assert_ne!(second, revision(40));
+    fs::write(&path, r#"{"name":"chat"}"#).unwrap();
+    assert!(saved_transcript(&path, "project", 40).unwrap().is_none());
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(saved_transcript(&path, "project", 40).is_err());
 }

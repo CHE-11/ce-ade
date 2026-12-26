@@ -1025,15 +1025,24 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
     return orderProjectChats(visible, view, rank, tabs);
   };
 
+  /** Lets a chat load its own record. Without it, every saved chat is searched by name. */
+  const listedRecord = (project: Project, agent: string, name: string) => chatsRef.current[projectKey(project.path)]?.agents
+    .find(item => item.name === agent)?.sessions.find(row => row.name === name)?.recordId || undefined;
+
+  const openTab = (project: Project, tab: Tab) =>
+    openSavedProjectTab(project, tab, tab.kind === "agent" ? listedRecord(project, tab.agent, tab.session) : undefined);
+
   const openChat = async (project: Project, agent: string, name: string) => {
     const closingId = closingKey(project.path, agent, name);
     if (closing.current.has(closingId)) return;
-    const draft = agentTabsByProject.get(project.id)?.find(tab => tab.agent === agent && tab.session === name);
-    if (draft && isDraft(project.path, agent, name)) {
-      await openSavedProjectTab(project, draft);
+    // The newest click wins. A slower lookup must not take focus back.
+    for (const pending of pendingOpens.current.values()) pending.abort();
+    // An open tab needs no record lookup, the same as clicking it in the tab strip.
+    const shown = agentTabsByProject.get(project.id)?.find(tab => tab.agent === agent && tab.session === name);
+    if (shown) {
+      await openTab(project, shown);
       return;
     }
-    pendingOpens.current.get(closingId)?.abort();
     const request = new AbortController();
     pendingOpens.current.set(closingId, request);
     try {
@@ -1050,7 +1059,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
         notice("Could not verify this saved chat. Try again later.");
         return;
       }
-      await openSavedProjectChat(project, agent, name, request.signal);
+      await openSavedProjectChat(project, agent, name, request.signal, listedRecord(project, agent, name));
     } catch (caught) {
       if (!request.signal.aborted) notice(messageOf(caught));
     } finally {
@@ -1918,7 +1927,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
               label="Open"
               onClick={() => {
                 close();
-                void openSavedProjectTab(project, tab);
+                void openTab(project, tab);
               }}
             />
             <ContextMenuItem
@@ -2467,10 +2476,10 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                     title={tab.kind === "terminal" ? tab.cwd : tabTitle(tab)}
                     onPointerDown={(event) => beginPointerDrag(event, "tab", tabKey, tabTitle(tab),
                       () => projectTabDrop(tab, tabLocations(project.path, tab).reveal, tabTitle(tab)))}
-                    onClick={() => void openSavedProjectTab(project, tab)}
+                    onClick={() => void openTab(project, tab)}
                     onContextMenu={(event) => showMenu(event, { kind: "tab", project, tab, x: event.clientX, y: event.clientY })}
                     onKeyDown={(event) => {
-                      if (event.key === "Enter" && event.target === event.currentTarget) void openSavedProjectTab(project, tab);
+                      if (event.key === "Enter" && event.target === event.currentTarget) void openTab(project, tab);
                     }}
                     className={cn(
                       "group flex w-full cursor-pointer items-center gap-1 text-left hover:bg-zinc-800/60",
@@ -2503,7 +2512,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                         onRestart={() => {
                           const editor = useEditor.getState();
                           if (editor.project && sameProject(editor.project, project.path)) editor.restartTerminal(tab.id);
-                          else void openSavedProjectTab(project, tab);
+                          else void openTab(project, tab);
                         }}
                         onKill={() => void closeProjectTabs(project.path, [tab])}
                       />

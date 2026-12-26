@@ -171,6 +171,8 @@ export interface ChatProject {
 
 export interface PromptRequest {
   expectedWorktree?: string;
+  /** Edits beside other chats in the same checkout. Off waits for them. */
+  shareCheckout?: boolean;
   additionalProjects?: ChatProject[];
   turnId: string;
   project: string;

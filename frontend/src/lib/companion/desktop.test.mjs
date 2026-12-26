@@ -92,6 +92,7 @@ async function setup() {
       useAgents: { getState: () => state },
       historyItems: (x) => x,
       sessionKey: () => "",
+      composerDraftKey: (...parts) => parts.join("/"),
     },
     "../stores/projects": { useProjects: { getState: () => ({ projects }) } },
     "../stores/settings": {
@@ -117,7 +118,12 @@ async function setup() {
     },
     "../agent-activity": { chatStatus: () => null, activityKey: () => "" },
     "../agent-work-modes": { planBuildAction: () => ({ disabled: false }) },
-    "../agent-mentions": { displayMentions: (text) => text },
+    "../agent-mentions": {
+      displayMentions: (text) => text,
+      contextMentionToken: (item) => item.token ?? null,
+      mentionSpans: (text) => [...text.matchAll(/@(\S+)/g)].map(([, token]) => ({ token })),
+    },
+    "../agent-context": { AGENT_FLUSH_DRAFT_EVENT: "flush", AGENT_MOVE_DRAFT_EVENT: "move", AGENT_DRAFT_PRESENCE_EVENT: "presence" },
     "../agent-summary": { chatLabel: (r) => r.name },
     "../agent-models": await load("../agent-models.ts"),
     "../use-online": { isOnline: () => true },
@@ -145,7 +151,7 @@ async function setup() {
   const run = (cmd, permissions = access, active = () => true, scope) => bridge(permissions, active, cmd, "receipt", scope);
   const catalog = await run();
   const chat = catalog.chats.find((c) => c.project === catalog.projects[1].id);
-  return { state, calls, run, catalog, chat, plan, projects, sharesAlert, client:mocks["../agent-client"],desktopBridge };
+  return { stored, state, calls, run, catalog, chat, plan, projects, sharesAlert, client:mocks["../agent-client"],desktopBridge };
 }
 test("a provider change keeps one conversation, history, worktree and routing across reconnects", async()=>{
   const {state,calls,run,catalog,client,desktopBridge}=await setup();
@@ -191,6 +197,54 @@ test("a provider change keeps one conversation, history, worktree and routing ac
   assert.deepEqual(calls.at(-1), ["bind","one","Other","fresh","new",null]);
   assert.equal(await request({kind:"send",id:first.id,segment:chat.segment,text:"next"}),true);
   assert.equal(calls.at(-1)[1],"Other");
+});
+test("desktop drafts reach an open chat and are consumed only by a matching phone send", async (t) => {
+  const { stored, state, calls, run, chat } = await setup();
+  const events = [];
+  const previous = globalThis.window;
+  globalThis.window = new EventTarget();
+  t.after(() => { globalThis.window = previous; });
+  for (const name of ["flush", "move", "presence"]) window.addEventListener(name, (e) => events.push([name, e.detail]));
+  const key = "two/Agent/chat";
+  const draft = "check @file and @gone";
+  stored.set(key, draft);
+  const read = async (permissions) => (await run(undefined, permissions)).chats.find((c) => c.id === chat.id);
+  assert.equal("draft" in await read(), false);
+  await run({ kind: "read", id: chat.id, limit: 60 });
+  assert.equal((await read()).draft, draft);
+  assert.equal("draft" in await read({ ...access, send: false }), false);
+  stored.set(key, "x".repeat(32001));
+  assert.equal("draft" in await read(), false);
+  stored.set(key, draft);
+
+  state.project = "two";
+  state.attachments = { "": { context: [{ id: "a", token: "file" }, { id: "b", token: "gone" }, { id: "c" }], media: [{ id: "m" }] } };
+  const removed = [];
+  state.clearRewind = () => {};
+  state.clearContext = () => removed.push("context");
+  state.removeMedia = (id) => removed.push(id);
+  assert.equal((await read()).draftAttachments, 2);
+
+  const send = (text, base) => run({ kind: "send", id: chat.id, text, draft: base });
+  assert.equal(await send("unrelated"), true);
+  assert.equal(await send("from an old copy", "older draft"), true);
+  assert.equal(stored.get(key), draft);
+  assert.deepEqual(removed, []);
+  assert.equal(calls.at(-1)[10], undefined);
+
+  const prompt = state.remotePrompt;
+  state.remotePrompt = () => false;
+  assert.equal(await send(draft, draft), false);
+  assert.equal(stored.get(key), draft);
+  state.remotePrompt = prompt;
+
+  events.length = 0;
+  assert.equal(await send("check @file now", draft), true);
+  assert.deepEqual(calls.at(-1)[10], { context: [{ id: "a", token: "file" }, { id: "c" }], media: [{ id: "m" }] });
+  assert.equal(stored.get(key), "");
+  assert.deepEqual(removed, ["context", "m"]);
+  assert.deepEqual(events, [["flush", undefined], ["move", [key]], ["presence", undefined]]);
+  assert.equal((await read()).draft, "");
 });
 test("Companion lists only visible models and validates selections against the target provider", async () => {
   const {run,catalog,calls,chat}=await setup();

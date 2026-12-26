@@ -180,9 +180,10 @@ export function AgentComposerToolbar({
                 const rect = event.currentTarget.getBoundingClientRect();
                 setMenu({ kind: "thinking", x: rect.left, y: rect.top, right: rect.right });
               }}
-              className="inline-flex size-6 shrink-0 items-center justify-center rounded hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-sky-400"
+              className="inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 focus-visible:ring-2 focus-visible:ring-sky-400"
             >
               <ThinkingLevelIcon id={sid("agent-thinking-icon")} level={thinking?.id} size={14} />
+              <span id={sid("agent-thinking-label")}>{thinking?.label ?? "Default"}</span>
             </button>
         </div>
         {workMode !== "simple" && <>

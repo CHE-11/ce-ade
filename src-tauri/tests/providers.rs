@@ -26,6 +26,7 @@ fn models(provider: &str) -> Models {
         "opencode" => Models { first: "opencode/big-pickle", other: "opencode/nemotron-3.5-super-vl-free" },
         "antigravity" => Models { first: "gemini-helium-low", other: "gemini-4-carbon-low" },
         "grok-build" => Models { first: "composer-2.5", other: "grok-4.7" },
+        "pi" => Models { first: "openai-codex/gpt-6-luna", other: "openai-codex/gpt-5.6-luna" },
         other => panic!("no models for {other}"),
     }
 }

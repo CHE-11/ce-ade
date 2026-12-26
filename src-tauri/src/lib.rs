@@ -45,6 +45,7 @@ mod lsp_client;
 mod mcp_discover;
 mod mcp_stdio;
 mod swarm_reader;
+mod project_reader;
 mod project_ade;
 mod project_identity;
 #[cfg(all(test, windows))]
@@ -72,6 +73,7 @@ use dev_feedback::{dev_feedback_probe, dev_feedback_push};
 
 pub use agent_questions::MCP_FLAG as QUESTION_MCP_FLAG;
 pub use agent_questions_mcp::serve as serve_question_mcp;
+pub use project_reader::{MCP_FLAG as PROJECT_READER_FLAG, serve as serve_project_reader};
 pub use swarm_reader::{MCP_FLAG as SWARM_READER_FLAG, serve as serve_swarm_reader};
 pub use tasks_mcp::{MCP_FLAG as TASKS_MCP_FLAG, serve as serve_tasks_mcp};
 pub use browser::MCP_FLAG as BROWSER_MCP_FLAG;
@@ -2069,6 +2071,7 @@ async fn agent_session_history(
     record_id: Option<String>,
     paged: Option<bool>,
     cursor: Option<serde_json::Value>,
+    known: Option<String>,
 ) -> Result<serde_json::Value, String> {
     blocking(move || {
         if agent == "codex" && let Some(id) = record_id.as_deref().filter(|v|!v.is_empty())
@@ -2076,9 +2079,9 @@ async fn agent_session_history(
             return Ok(page);
         }
         if paged == Some(true) && let Some(id) = record_id.as_deref() {
-            return agents::history::page(&app,&project,&agent,&name,id,cursor.as_ref());
+            return agents::history::page(&app,&project,&agent,&name,id,cursor.as_ref(),known.as_deref());
         }
-        agents::session_history(&project,&agent,&name,limit,record_id.as_deref())
+        agents::session_history(&project,&agent,&name,limit,record_id.as_deref(),known.as_deref())
     }).await
 }
 
