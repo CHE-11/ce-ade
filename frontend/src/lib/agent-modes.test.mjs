@@ -7,8 +7,8 @@ const hooks = registerHooks({
     return next(name.startsWith("./") && !name.endsWith(".ts") ? name + ".ts" : name, context);
   },
 });
-const { BUILTIN_MODES, blankTurnMode, cloneAsCustom, engineOf, mergeCatalog, modeOf, modeSpecOf, previewPrompt, sequenceMode, visibleModes } = await import("./agent-modes.ts");
-const { addNode, layoutModeGraph, removeNode } = await import("./mode-graph.ts");
+const { BUILTIN_MODES, blankTurnMode, cloneAsCustom, engineOf, mergeCatalog, modeOf, modeProviders, modeSpecOf, multiProviderMode, previewPrompt, reviewLoopMode, sequenceMode, validateMode, visibleModes } = await import("./agent-modes.ts");
+const { addEdge, addNode, addNodeWithId, canAddEdge, duplicateNode, layoutModeGraph, moveNodeOrder, removeEdge, removeNode, updateEdge } = await import("./mode-graph.ts");
 const { catalogWorkModes, nextWorkMode, planBuildAction, workModeOf } = await import("./agent-work-modes.ts");
 hooks.deregister();
 
@@ -52,4 +52,47 @@ test("flowchart layout and edits stay connected", () => {
   const clone = cloneAsCustom(modeOf("cheap", []), "cheap-copy", "Cheap copy");
   assert.equal(clone.builtin, false);
   assert.equal(engineOf(clone), "pipeline");
+});
+
+test("nodes can be added with distinct providers, duplicated in parallel, and connected safely", () => {
+  const council = multiProviderMode("council", "Council", ["claude", "codex"]);
+  assert.equal(validateMode(council), null);
+  assert.deepEqual(modeProviders(council), ["claude", "codex"]);
+  assert.equal(engineOf(council), "pipeline");
+
+  const reviewed = reviewLoopMode("build-review", "Build & Review", "codex", "claude");
+  assert.equal(validateMode(reviewed), null);
+  assert.deepEqual(modeProviders(reviewed), ["codex", "claude"]);
+
+  const single = blankTurnMode("ask-codex", "Ask Codex");
+  single.graph.nodes[0].provider = "codex";
+  assert.equal(engineOf(single), "pipeline");
+  assert.equal(modeSpecOf(single).graph?.nodes[0].provider, "codex");
+
+  const withParallel = addNodeWithId(single.graph, "review", "Claude check", {
+    provider: "claude",
+    model: "claude-sonnet-4-6",
+    afterId: single.graph.nodes[0].id,
+    placement: "parallel",
+  });
+  assert.equal(withParallel.graph.nodes.find((node) => node.id === withParallel.id)?.provider, "claude");
+  assert.equal(withParallel.graph.edges.some((edge) => edge.from === withParallel.id && edge.to === "finish"), true);
+
+  // Removing and re-adding never collides on node ids
+  const trimmed = removeNode(withParallel.graph, withParallel.id);
+  const readded = addNodeWithId(trimmed, "review", "Second review", { provider: "antigravity" });
+  assert.equal(new Set(readded.graph.nodes.map((node) => node.id)).size, readded.graph.nodes.length);
+
+  // Duplicate and edge editing prevent cycles
+  const dup = duplicateNode(readded.graph, readded.id, "parallel");
+  assert.equal(dup.graph.nodes.length, readded.graph.nodes.length + 1);
+  assert.equal(canAddEdge(dup.graph, "finish", "turn"), false);
+  const connected = addEdge(dup.graph, "turn", dup.id, "on-fix");
+  const updated = updateEdge(connected, "turn", dup.id, "on-escalate");
+  assert.equal(updated.edges.find((edge) => edge.from === "turn" && edge.to === dup.id)?.when, "on-escalate");
+  const disconnected = removeEdge(updated, "turn", dup.id);
+  assert.equal(disconnected.edges.some((edge) => edge.from === "turn" && edge.to === dup.id), false);
+
+  const reordered = moveNodeOrder(dup.graph, dup.id, -1);
+  assert.equal(reordered.nodes.length, dup.graph.nodes.length);
 });

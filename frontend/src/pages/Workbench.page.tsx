@@ -189,6 +189,7 @@ function useBootstrap() {
 export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeof takeCliOpen>> }) {
   const pendingLaunches = useRef(launches);
   const openingDumb = useRef(false);
+  const openingKnowledge = useRef(false);
   const boot = useBootstrap();
   const active = useActiveProject();
   const projects = useProjects((state) => state.projects);
@@ -247,6 +248,8 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   const localFileScopeRef = useRef(localFileScope);
   localFileScopeRef.current = localFileScope;
   const [knowledgeRoot, setKnowledgeRoot] = useState<string | undefined>(() => launches[0]?.mode === "knowledge" ? launches[0].folders[0] : undefined);
+  const knowledgeRootRef = useRef(knowledgeRoot);
+  knowledgeRootRef.current = knowledgeRoot;
   const [knowledgeFiles, setKnowledgeFiles] = useState<string[]>([]);
   const [knowledgeFileNonce, setKnowledgeFileNonce] = useState(0);
   const [knowledgeCommandNonce, setKnowledgeCommandNonce] = useState(0);
@@ -363,7 +366,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
 
   useEffect(() => {
     const local = chatMode ? localRoot ?? localFileScope : knowledgeMode ? knowledgeRoot : undefined;
-    const name = local ? fileName(local) || local : projectName;
+    const name = knowledgeMode ? (knowledgeRoot ? fileName(knowledgeRoot) || knowledgeRoot : "Knowledge") : local ? fileName(local) || local : projectName;
     const base = name ? `ce-ade - ${name}` : "ce-ade";
     document.title = import.meta.env.DEV ? `${base} (DEV MODE)` : base;
   }, [chatMode, knowledgeMode, knowledgeRoot, localRoot, localFileScope, projectName]);
@@ -398,12 +401,25 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
           if (errors.length) workspaceRef.current.reportError(errors.join(" "));
           if (mode === "knowledge") {
             const roots = folders.length ? folders : files[0] ? [files[0].replace(/[\\/][^\\/]+$/, "")] : [];
+            if (!roots.length) {
+              if (forwarded && modeRef.current !== "knowledge") {
+                await newWindow("knowledge", { folders: [], files: [], errors: [], mode: "knowledge", forwarded: false });
+                continue;
+              }
+              modeRef.current = "knowledge";
+              setMode("knowledge");
+              setKnowledgeStarted(true);
+              continue;
+            }
             for (const [index, folder] of roots.entries()) {
-              if (index > 0) {
+              if (index > 0 || (forwarded && (modeRef.current !== "knowledge" || knowledgeRootRef.current))) {
                 await newWindow("knowledge", { folders: folder ? [folder] : [], files: index === 0 ? files : [], errors: [], mode: "knowledge", forwarded: false });
                 continue;
               }
-              if (folder) setKnowledgeRoot(folder);
+              if (folder) {
+                knowledgeRootRef.current = folder;
+                setKnowledgeRoot(folder);
+              }
               modeRef.current = "knowledge";
               setMode("knowledge");
               setKnowledgeStarted(true);
@@ -411,11 +427,6 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
                 setKnowledgeFiles(files);
                 setKnowledgeFileNonce(nonce => nonce + 1);
               }
-            }
-            if (!roots.length) {
-              modeRef.current = "knowledge";
-              setMode("knowledge");
-              setKnowledgeStarted(true);
             }
             continue;
           }
@@ -1187,8 +1198,18 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
               .finally(() => { openingDumb.current = false; });
             return;
           }
+          if (next === "knowledge") {
+            if (modeRef.current === "knowledge" || openingKnowledge.current) return;
+            openingKnowledge.current = true;
+            void newWindow("knowledge").catch(error => workspace.reportError(messageOf(error)))
+              .finally(() => { openingKnowledge.current = false; });
+            return;
+          }
+          if (modeRef.current === "knowledge") {
+            void newWindow(next).catch(error => workspace.reportError(messageOf(error)));
+            return;
+          }
           if (next === "chat") setChatStarted(true);
-          if (next === "knowledge") setKnowledgeStarted(true);
           modeRef.current = next;
           setMode(next);
         }}
@@ -1201,10 +1222,10 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
       {chatStarted && <ChatMode key={settingsFolder} folder={settingsFolder} visible={chatMode} workspace={workspace}
         explorerChat={explorerChat} localRoot={localRoot} localFileScope={localFileScope} localPath={standalone || undefined}
         showStatusBar={!zen} updates={updates} onOpenEditorSettings={() => ui.openSettings("editor")} />}
-      {knowledgeStarted && <KnowledgeMode visible={knowledgeMode} root={knowledgeRoot ?? projectPath} files={knowledgeFiles}
+      {knowledgeStarted && <KnowledgeMode visible={knowledgeMode} root={knowledgeRoot} files={knowledgeFiles}
         fileNonce={knowledgeFileNonce} commandNonce={knowledgeCommandNonce} workspace={workspace} showStatusBar={!zen} updates={updates}
         onOpenEditorSettings={() => ui.openSettings("editor")}
-        onRootChange={folder => { setKnowledgeRoot(folder); setKnowledgeFiles([]); }} />}
+        onRootChange={folder => { knowledgeRootRef.current = folder; setKnowledgeRoot(folder); setKnowledgeFiles([]); }} />}
       <div id="agent-workspace" inert={!agentMode} className={agentMode ? "contents" : "hidden"}>
       {!workspace.gitReady ? (
         <p id="git-missing" className="border-b border-amber-900 bg-amber-950/50 px-3 py-1.5 text-xs text-amber-200">
@@ -1228,7 +1249,6 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
                 allProjects={multiProject}
                 workspace={workspace}
                 ui={ui}
-                onReveal={revealInExplorer}
                 explorerReveal={explorerReveal}
                 searchSeed={searchSeed}
                 onOpenTerminal={openTerminal}
@@ -1376,7 +1396,6 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
                 allProjects={multiProject}
                 workspace={workspace}
                 ui={ui}
-                onReveal={revealInExplorer}
                 explorerReveal={explorerReveal}
                 searchSeed={searchSeed}
                 onOpenTerminal={openTerminal}
@@ -1415,7 +1434,6 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
                 allProjects={multiProject}
                 workspace={workspace}
                 ui={ui}
-                onReveal={revealInExplorer}
                 explorerReveal={explorerReveal}
                 searchSeed={searchSeed}
                 onOpenTerminal={openTerminal}

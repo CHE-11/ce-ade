@@ -86,7 +86,9 @@ test("named and icon-only tabs keep provider before status", async () => {
     };
     walk(nodes.get("editor-tab-agent"));
     assert.ok(ids.indexOf("editor-tab-icon-agent") < ids.indexOf("editor-tab-status-agent"));
-    assert.match(source, /editor-tab-archive[\s\S]*absolute inset-0[\s\S]*opacity-0[\s\S]*group-hover:opacity-100/);
+    assert.match(source, /editor-tab-archive[\s\S]*absolute top-0 left-0[\s\S]*size-3[\s\S]*opacity-0[\s\S]*group-hover:opacity-100/);
+    assert.doesNotMatch(source, /editor-tab-provider-face/);
+    assert.doesNotMatch(source, /group-hover:opacity-0/);
     if (enabled) {
       assert.equal(nodes.get("editor-tab-agent").title, "Chat title - chat");
       assert.equal(nodes.get("editor-tab-settings")["aria-label"], "settings");

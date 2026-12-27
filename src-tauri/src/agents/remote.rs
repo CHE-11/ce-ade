@@ -250,8 +250,20 @@ pub fn stop() -> Result<(), String> {
     Ok(())
 }
 
+static CLOSE_KEEP: Mutex<Option<bool>> = Mutex::new(None);
+
+/// The close prompt chose whether the daemon should stay. Exit uses this once.
+pub fn set_close_keep(keep: bool) {
+    *CLOSE_KEEP.lock().unwrap_or_else(|error| error.into_inner()) = Some(keep);
+}
+
+fn take_close_keep() -> Option<bool> {
+    CLOSE_KEEP.lock().unwrap_or_else(|error| error.into_inner()).take()
+}
+
 /// The window is closing. `keep` leaves the running turns to the daemon.
 pub(crate) fn shutdown(keep: bool) {
+    let keep = take_close_keep().unwrap_or(keep);
     CLOSING.store(true, Ordering::SeqCst);
     if !keep && let Err(error) = stop() {
         eprintln!("{error}");

@@ -472,7 +472,7 @@ export function KnowledgeModeTabs({ paneId, docs, active, root, onSelect, onClos
   const menuIndex = menu ? paths.indexOf(menu.path) : -1;
   const menuTargets = menu && selectedSet.has(menu.path) && selectedSet.size > 1 ? paths.filter(path => selectedSet.has(path)) : menu ? [menu.path] : [];
   return (
-    <div id={"knowledge-tabs-" + paneId} data-knowledge-strip={paneId} role="tablist" className="flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-b border-zinc-800 px-1">
+    <div id={"knowledge-tabs-" + paneId} data-knowledge-strip={paneId} role="tablist" className="knowledge-tabs-scroll flex h-9 shrink-0 items-center gap-1 overflow-x-auto overflow-y-hidden border-b border-zinc-800 px-1">
       {docs.map((doc, index) => (
         <KnowledgeTab
           key={doc.path}

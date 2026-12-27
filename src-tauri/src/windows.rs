@@ -52,12 +52,14 @@ pub async fn open_settings_window(app: AppHandle, window: tauri::Window) -> Resu
 pub async fn new_window(app: AppHandle, window: tauri::Window, mode: String, launch: Option<crate::cli::CliOpen>) -> Result<String, String> {
     // A mode-chip activation has no payload. Explicit CLI launches and New Window
     // must still be able to create independent windows.
-    if mode == "dumb" && launch.is_none() {
-        let main_is_dumb = app.state::<MainMode>().0 == Some(crate::cli::Mode::Dumb);
-        let is_dumb = |label: &str| label.starts_with("workspace-dumb-") || (main_is_dumb && label == "main");
-        if !is_dumb(window.label()) {
+    if (mode == "dumb" || mode == "knowledge") && launch.is_none() {
+        let target_mode = if mode == "dumb" { crate::cli::Mode::Dumb } else { crate::cli::Mode::Knowledge };
+        let prefix = format!("workspace-{mode}-");
+        let main_matches = app.state::<MainMode>().0 == Some(target_mode);
+        let matches = |label: &str| label.starts_with(&prefix) || (main_matches && label == "main");
+        if !matches(window.label()) {
             let windows = app.windows();
-            if let Some(existing) = windows.values().find(|w| is_dumb(w.label())) {
+            if let Some(existing) = windows.values().find(|w| matches(w.label())) {
                 // A second click during startup must not reveal an unpainted webview.
                 if existing.is_visible().map_err(|e| e.to_string())? {
                     crate::reveal_main(existing).map_err(|e| e.to_string())?;

@@ -207,7 +207,13 @@ pub fn engine_of(graph: &ModeGraph) -> &'static str {
         .iter()
         .filter(|node| matches!(node.kind.as_str(), "turn" | "route" | "parallel" | "review" | "verify"))
         .count();
-    if steps > 1 {
+    let delegates = graph.nodes.iter().any(|node| {
+        matches!(node.kind.as_str(), "turn" | "route" | "parallel" | "review" | "verify")
+            && (node.provider.as_deref().is_some_and(|value| !value.trim().is_empty())
+                || node.model.as_deref().is_some_and(|value| !value.trim().is_empty())
+                || node.isolate)
+    });
+    if steps > 1 || delegates {
         "pipeline"
     } else {
         "turn"
@@ -238,6 +244,10 @@ mod tests {
         };
         assert!(validate_graph(&looped).is_err());
         assert_eq!(engine_of(&graph), "turn");
+
+        let mut delegated = graph.clone();
+        delegated.nodes[0].provider = Some("codex".into());
+        assert_eq!(engine_of(&delegated), "pipeline");
     }
 
     #[test]

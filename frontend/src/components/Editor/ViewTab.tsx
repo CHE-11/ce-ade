@@ -32,7 +32,6 @@ type Props = {
   projectName: string;
   workspace: Workspace;
   ui: GitUi;
-  onReveal: (path: string, expand?: boolean) => void;
   explorerReveal: { path: string; nonce: number; expand?: boolean } | null;
   searchSeed: { text: string; nonce: number } | null;
   /** The editor tab is the one on screen. Search and history wait until then. */
@@ -52,7 +51,7 @@ function NeedsProject({ id, label }: { id: string; label: string }) {
 }
 
 /** A second copy of a sidebar tool. The rail icon and the side panel stay as they were. */
-export function ViewTab({ id, tabId, sidekickView, tool, project, projectName, workspace, ui, onReveal, explorerReveal, searchSeed, active, onOpenTerminal, onAddProject }: Props) {
+export function ViewTab({ id, tabId, sidekickView, tool, project, projectName, workspace, ui, explorerReveal, searchSeed, active, onOpenTerminal, onAddProject }: Props) {
   const projects = useProjects((state) => state.projects);
   const groups = useProjects((state) => state.groups);
   const group = useProjects((state) => groups.find((item) => item.id === state.activeId) ?? null);
@@ -132,7 +131,7 @@ export function ViewTab({ id, tabId, sidekickView, tool, project, projectName, w
       body = <PluginsPanel project={allProjects || group ? null : root} instance={id} />;
       break;
     case "skills":
-      body = <SkillsPanel onReveal={onReveal} project={allProjects ? null : root} instance={id} />;
+      body = <SkillsPanel project={allProjects ? null : root} instance={id} />;
       break;
     case "history":
       body = <AgentHistoryPanel project={root} active={active} />;

@@ -337,6 +337,8 @@ type AgentStore = {
   refreshRuntime: () => Promise<void>;
   refreshSessions: () => Promise<void>;
   select: (agent: string, name: string, recordId?: string) => void;
+  /** Marks a finished chat as viewed without changing the chat the dock is showing. */
+  markSeen: (project: string, agent: string, name: string) => void;
   /** Loads a session's transcript without changing the chat the dock is showing. */
   projectSessions: (project: string) => Record<string, SessionState> | undefined;
   remotePrompt: (project: string, agent: string, name: string, recordId: string, text: string, items: TranscriptItem[], plan?: ChatPlan, build?: boolean,
@@ -1441,6 +1443,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       }
       if (profiling) markTurn(next.turnId, "dispatch");
       dispatched = true;
+      const sameModeProvider = !modeDef.provider || modeDef.provider.trim().toLowerCase() === agentName.trim().toLowerCase();
       let result = await dispatch({
         additionalProjects,
         turnId: next.turnId,
@@ -1456,8 +1459,8 @@ const agentStore = () => create<AgentStore>((set, get) => {
         policyJson: permissions.policyJson,
         alwaysAsk: permissions.alwaysAsk,
         policyOverride: modeForTurn.permission ? null : next.policyOverride,
-        model: modeDef.model || turnModel,
-        thinking: modeDef.thinking || turnThinking,
+        model: (sameModeProvider ? modeDef.model : null) || turnModel,
+        thinking: (sameModeProvider ? modeDef.thinking : null) || turnThinking,
         fast: turnFast,
         computerUse: owner.computerUse === true,
         allowAll: owner.allowAllApprovals === true,
@@ -2060,6 +2063,12 @@ const agentStore = () => create<AgentStore>((set, get) => {
       } finally {
         set({ sessionsLoading: false });
       }
+    },
+    markSeen: (project, agent, name) => {
+      const key = activityKey(project, agent, name);
+      const record = get().activity[key];
+      if (!record || record.seen || record.activity.kind !== "done") return;
+      set({ activity: { ...get().activity, [key]: { ...record, seen: true } } });
     },
     select: (agent, name, recordId) => {
       const current = get();

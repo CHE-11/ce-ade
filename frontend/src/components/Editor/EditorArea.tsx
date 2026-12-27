@@ -324,7 +324,6 @@ const EditorGroup = memo(function EditorGroup({
               projectName={projectName}
               workspace={workspace}
               ui={ui}
-              onReveal={onReveal}
               explorerReveal={explorerReveal}
               searchSeed={searchSeed}
               active={tab.id === group.active}

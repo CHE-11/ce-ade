@@ -240,17 +240,63 @@ export function engineOf(mode: ModeDefinition): ModeEngine {
   if (mode.graph.nodes.some((item) => item.kind === "engine" && item.engine === "cheap")) return "cheap";
   if (mode.graph.nodes.some((item) => item.kind === "engine" && item.engine === "swarm")) return "swarm";
   const steps = mode.graph.nodes.filter((item) => ["turn", "route", "parallel", "review", "verify"].includes(item.kind));
-  return steps.length > 1 ? "pipeline" : "turn";
+  const delegates = Boolean(mode.provider?.trim())
+    || steps.some((item) => Boolean(item.provider?.trim() || item.model?.trim() || item.isolate));
+  return steps.length > 1 || delegates ? "pipeline" : "turn";
+}
+
+export function modeProviders(mode: ModeDefinition): string[] {
+  const unique: string[] = [];
+  const add = (value: string | null | undefined) => {
+    const trimmed = value?.trim();
+    if (trimmed && !unique.includes(trimmed)) unique.push(trimmed);
+  };
+  add(mode.provider);
+  for (const item of mode.graph.nodes) {
+    if (item.kind !== "finish") add(item.provider);
+  }
+  return unique;
+}
+
+export function isBuiltinModified(mode: ModeDefinition): boolean {
+  if (!mode.builtin) return false;
+  const baseline = BUILTIN_MODES.find((item) => item.id === mode.id);
+  return baseline ? JSON.stringify(mode) !== JSON.stringify(baseline) : false;
 }
 
 export function modeSpecOf(mode: ModeDefinition): ModeSpec {
+  const engine = engineOf(mode);
+  const resolvedGraph: ModeGraph | undefined = engine === "pipeline"
+    ? {
+        edges: mode.graph.edges.map((item) => ({ ...item })),
+        nodes: mode.graph.nodes.map((item) => {
+          if (item.kind === "finish") {
+            return {
+              ...item,
+              provider: null,
+              thinking: item.thinking ?? mode.thinking,
+              tools: item.tools ?? mode.tools,
+            };
+          }
+          const provider = item.provider?.trim() || mode.provider?.trim() || null;
+          const inheritedProvider = !item.provider?.trim();
+          return {
+            ...item,
+            provider,
+            model: item.model?.trim() || (inheritedProvider ? mode.model?.trim() || null : null),
+            thinking: item.thinking ?? mode.thinking,
+            tools: item.tools ?? mode.tools,
+          };
+        }),
+      }
+    : undefined;
   return {
     id: mode.id,
-    engine: engineOf(mode),
+    engine,
     simple: isSimpleMode(mode),
     permission: modePermission(mode),
     tools: mode.tools,
-    graph: engineOf(mode) === "pipeline" ? mode.graph : undefined,
+    graph: resolvedGraph,
   };
 }
 
@@ -258,6 +304,38 @@ export function previewPrompt(mode: ModeDefinition, user = "Do the requested wor
   const directive = modeDirective(mode) || (isSimpleMode(mode) ? SIMPLE_ATTACHMENT_DIRECTIVE : "");
   const instruction = directive ? `<!-- ce-ade-mode -->\n${directive}\n<!-- /ce-ade-mode -->` : "";
   return [instruction, user].filter(Boolean).join("\n\n");
+}
+
+export function previewNodePrompt(node: ModeNode, user = "Do the requested work.") {
+  const instruction = node.instruction.trim();
+  const block = instruction ? `<!-- ce-ade-mode -->\n${instruction}\n<!-- /ce-ade-mode -->` : "";
+  return [block, user].filter(Boolean).join("\n\n");
+}
+
+export function previewPipelineSummary(mode: ModeDefinition, labelOf: (agent: string) => string = (value) => value): string {
+  const engine = engineOf(mode);
+  if (engine === "cheap") return "Uses the built-in Cheap engine to plan, delegate routine work to cheaper models, verify, review, and finalize.";
+  if (engine === "swarm") return "Uses the built-in Swarm engine to plan, run parallel specialist worktrees, collect results, and finalize.";
+  const lines: string[] = [];
+  for (const item of mode.graph.nodes) {
+    const outgoing = mode.graph.edges.filter((entry) => entry.from === item.id);
+    const provider = item.kind === "finish"
+      ? "Chat session"
+      : item.provider?.trim()
+        ? labelOf(item.provider.trim())
+        : mode.provider?.trim()
+          ? `${labelOf(mode.provider.trim())} (mode default)`
+          : "Chat provider";
+    const model = item.model?.trim() || (!item.provider?.trim() && item.kind !== "finish" ? mode.model?.trim() : "");
+    const route = outgoing.length
+      ? " -> " + outgoing.map((entry) => {
+          const target = mode.graph.nodes.find((candidate) => candidate.id === entry.to)?.title ?? entry.to;
+          return entry.when === "always" ? target : `${target} [${entry.when}]`;
+        }).join(", ")
+      : "";
+    lines.push(`[${item.kind}] ${item.title} (${provider}${model ? ` / ${model}` : ""})${route}`);
+  }
+  return lines.join("\n");
 }
 
 export function modeBadges(mode: ModeDefinition): string[] {
@@ -326,6 +404,60 @@ export function sequenceMode(id: string, label: string): ModeDefinition {
         node({ id: "finish", kind: "finish", title: "Finish", instruction: "Review the work and give one final response." }),
       ],
       edges: [edge("research", "act"), edge("act", "finish")],
+    },
+  });
+}
+
+export function multiProviderMode(id: string, label: string, providers: readonly string[] = []): ModeDefinition {
+  const first = providers[0] ?? null;
+  const second = providers[1] ?? providers[0] ?? null;
+  return normalizeMode({
+    id,
+    label,
+    hint: "Run multiple providers in parallel, then synthesize one final answer.",
+    builtin: false,
+    permission: "inherit",
+    context: FULL_CONTEXT,
+    graph: {
+      nodes: [
+        node({ id: "parallel", kind: "parallel", title: "Parallel split", instruction: "Fan out the request to specialist agents." }),
+        node({ id: "agent-a", kind: "turn", title: first ? `${first} pass` : "Agent A", provider: first, isolate: true, permission: "read-project-strict", instruction: "Analyze the codebase independently and return your concrete proposal and risks." }),
+        node({ id: "agent-b", kind: "review", title: second ? `${second} critique` : "Agent B", provider: second, isolate: true, permission: "read-project-strict", instruction: "Inspect the codebase independently and flag edge cases, alternatives, and potential regressions." }),
+        node({ id: "join", kind: "join", title: "Collect", instruction: "Gather all specialist reports." }),
+        node({ id: "finish", kind: "finish", title: "Synthesize", instruction: "Compare the specialist reports against the real files, carry out any requested edits, and give one unified reply." }),
+      ],
+      edges: [
+        edge("parallel", "agent-a"),
+        edge("parallel", "agent-b"),
+        edge("agent-a", "join"),
+        edge("agent-b", "join"),
+        edge("join", "finish"),
+      ],
+    },
+  });
+}
+
+export function reviewLoopMode(id: string, label: string, workProvider: string | null = null, reviewProvider: string | null = null): ModeDefinition {
+  return normalizeMode({
+    id,
+    label,
+    hint: "Implement with one agent, review read-only with another, and fix before finishing.",
+    builtin: false,
+    permission: "inherit",
+    context: FULL_CONTEXT,
+    graph: {
+      nodes: [
+        node({ id: "implement", kind: "turn", title: "Implement", provider: workProvider, isolate: true, instruction: "Inspect the codebase and implement the requested changes." }),
+        node({ id: "review", kind: "review", title: "Cross-review", provider: reviewProvider, isolate: true, permission: "read-project-strict", instruction: "Review the actual diff for bugs, edge cases, and regressions. Start your reply with FIX if changes are needed." }),
+        node({ id: "fix", kind: "turn", title: "Fix findings", provider: workProvider, isolate: true, instruction: "Address only the reviewed findings and re-verify." }),
+        node({ id: "finish", kind: "finish", title: "Finish", instruction: "Verify the final workspace state and report the actual changes and checks." }),
+      ],
+      edges: [
+        edge("implement", "review"),
+        edge("review", "fix", "on-fix"),
+        edge("review", "finish", "always"),
+        edge("fix", "finish"),
+      ],
     },
   });
 }

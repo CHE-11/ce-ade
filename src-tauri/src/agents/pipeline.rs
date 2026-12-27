@@ -67,23 +67,34 @@ fn ready(graph: &ModeGraph, node: &ModeNode, done: &HashMap<String, String>) -> 
     if edges.is_empty() {
         return true;
     }
-    edges.iter().any(|edge| {
+    let matches = |edge: &&ModeEdge| {
         let Some(output) = done.get(&edge.from) else { return false };
         let when = if edge.when.is_empty() { "always" } else { edge.when.as_str() };
         when == "always" || when == outcome(output)
-    })
+    };
+    if node.kind == "join" {
+        return edges.iter().all(matches);
+    }
+    edges.iter().any(matches)
 }
 
 fn apply_step(root: &PromptRequest, node: &ModeNode, evidence: &str, public: bool) -> PromptRequest {
     let mut call = root.clone();
-    if let Some(provider) = node.provider.as_deref().filter(|value| !value.trim().is_empty()) {
-        call.agent = provider.to_string();
+    if !public {
+        if let Some(provider) = node.provider.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+            if !provider.eq_ignore_ascii_case(&root.agent) {
+                call.agent = provider.to_string();
+                call.model = None;
+                call.thinking = None;
+                call.fast = None;
+            }
+        }
     }
-    if let Some(model) = node.model.as_deref().filter(|value| !value.trim().is_empty()) {
+    if let Some(model) = node.model.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
         call.model = Some(model.to_string());
         call.fast = None;
     }
-    if let Some(thinking) = node.thinking.as_deref().filter(|value| !value.trim().is_empty()) {
+    if let Some(thinking) = node.thinking.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
         call.thinking = Some(thinking.to_string());
     }
     let ceiling = root.permission_mode.clone();
@@ -122,9 +133,17 @@ fn apply_step(root: &PromptRequest, node: &ModeNode, evidence: &str, public: boo
     call
 }
 
+fn step_label(node: &ModeNode) -> String {
+    let title = if node.title.trim().is_empty() { node.id.as_str() } else { node.title.trim() };
+    match node.provider.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        Some(provider) => format!("{title} ({provider})"),
+        None => title.to_string(),
+    }
+}
+
 fn run_private(app: &AppHandle, root: &PromptRequest, node: &ModeNode, evidence: &str) -> Result<String, String> {
     check(&root.turn_id)?;
-    note(app, &root.turn_id, &format!("{}…", node.title));
+    note(app, &root.turn_id, &format!("{}…", step_label(node)));
     let mut call = apply_step(root, node, evidence, false);
     remote::prepare(app, &mut call)?;
     let (attempt, _) = remote::stage(app, &call)?;
@@ -133,7 +152,7 @@ fn run_private(app: &AppHandle, root: &PromptRequest, node: &ModeNode, evidence:
         return Err("Cancelled".into());
     }
     if attempt.code != Some(0) {
-        return Err(attempt.error.unwrap_or_else(|| format!("{} failed.", node.title)));
+        return Err(attempt.error.unwrap_or_else(|| format!("{} failed.", step_label(node))));
     }
     let text = attempt.last_message;
     if let Some(chat) = call.record_id.as_deref() {
@@ -145,7 +164,15 @@ fn run_private(app: &AppHandle, root: &PromptRequest, node: &ModeNode, evidence:
 fn collect_evidence(done: &HashMap<String, String>, graph: &ModeGraph, node: &ModeNode) -> String {
     incoming(graph, &node.id)
         .into_iter()
-        .filter_map(|edge| done.get(&edge.from).map(|text| format!("{}:\n{text}", edge.from)))
+        .filter_map(|edge| {
+            let text = done.get(&edge.from)?.trim();
+            if text.is_empty() {
+                return None;
+            }
+            let source = graph.nodes.iter().find(|item| item.id == edge.from);
+            let label = source.map(step_label).unwrap_or_else(|| edge.from.clone());
+            Some(format!("{label}:\n{text}"))
+        })
         .collect::<Vec<_>>()
         .join("\n\n")
 }
@@ -255,9 +282,17 @@ fn execute(app: &AppHandle, root: &mut PromptRequest, graph: &ModeGraph) -> Resu
         }
     }
     let finish = graph.nodes.iter().find(|node| node.kind == "finish");
-    let evidence = done
+    let evidence = graph
+        .nodes
         .iter()
-        .map(|(id, text)| format!("{id}:\n{text}"))
+        .filter(|node| !matches!(node.kind.as_str(), "parallel" | "join" | "finish"))
+        .filter_map(|node| {
+            let text = done.get(&node.id)?.trim();
+            if text.is_empty() {
+                return None;
+            }
+            Some(format!("{}:\n{text}", step_label(node)))
+        })
         .collect::<Vec<_>>()
         .join("\n\n");
     let finish_node = finish.cloned().unwrap_or(ModeNode {
@@ -282,6 +317,36 @@ mod tests {
     use super::*;
     use crate::agents::modes::{ModeEdge, ModeGraph, ModeNode};
 
+    fn request(agent: &str, model: Option<&str>) -> PromptRequest {
+        PromptRequest {
+            project: ".".into(),
+            worktree: None,
+            expected_worktree: None,
+            share_checkout: false,
+            additional_projects: vec![],
+            turn_id: "turn-1".into(),
+            agent: agent.into(),
+            session: "main".into(),
+            record_id: Some("rec-1".into()),
+            prompt: "Check this".into(),
+            rule_paths: vec![],
+            permission_mode: "edit-project-ask".into(),
+            policy_json: String::new(),
+            always_ask: vec![],
+            policy_override: None,
+            model: model.map(Into::into),
+            thinking: Some("high".into()),
+            fast: Some(true),
+            timeout_secs: 60,
+            attachments: vec![],
+            work_mode: Some("custom".into()),
+            mode_spec: None,
+            computer_use: None,
+            allow_all: false,
+            skill_roots: vec![],
+        }
+    }
+
     #[test]
     fn escalate_and_fix_choose_their_branches() {
         assert_eq!(outcome("ESCALATE needs a decision"), "on-escalate");
@@ -300,5 +365,52 @@ mod tests {
         assert!(ready(&graph, &graph.nodes[1], &done));
         done.insert("work".into(), "all good".into());
         assert!(!ready(&graph, &graph.nodes[1], &done));
+    }
+
+    #[test]
+    fn switching_provider_clears_inherited_model_and_applies_step_override() {
+        let root = request("claude", Some("claude-opus-4-6"));
+        let codex_default = ModeNode {
+            id: "step-1".into(),
+            kind: "turn".into(),
+            title: "Codex pass".into(),
+            provider: Some("codex".into()),
+            ..Default::default()
+        };
+        let call = apply_step(&root, &codex_default, "", false);
+        assert_eq!(call.agent, "codex");
+        assert_eq!(call.model, None);
+        assert_eq!(call.thinking, None);
+        assert_eq!(call.fast, None);
+
+        let codex_explicit = ModeNode {
+            model: Some("gpt-5.4".into()),
+            thinking: Some("medium".into()),
+            ..codex_default
+        };
+        let explicit = apply_step(&root, &codex_explicit, "", false);
+        assert_eq!(explicit.agent, "codex");
+        assert_eq!(explicit.model.as_deref(), Some("gpt-5.4"));
+        assert_eq!(explicit.thinking.as_deref(), Some("medium"));
+    }
+
+    #[test]
+    fn join_waits_for_all_incoming_branches() {
+        let graph = ModeGraph {
+            nodes: vec![
+                ModeNode { id: "a".into(), kind: "turn".into(), ..Default::default() },
+                ModeNode { id: "b".into(), kind: "turn".into(), ..Default::default() },
+                ModeNode { id: "join".into(), kind: "join".into(), ..Default::default() },
+            ],
+            edges: vec![
+                ModeEdge { from: "a".into(), to: "join".into(), when: "always".into() },
+                ModeEdge { from: "b".into(), to: "join".into(), when: "always".into() },
+            ],
+        };
+        let mut done = HashMap::new();
+        done.insert("a".into(), "done A".into());
+        assert!(!ready(&graph, &graph.nodes[2], &done));
+        done.insert("b".into(), "done B".into());
+        assert!(ready(&graph, &graph.nodes[2], &done));
     }
 }

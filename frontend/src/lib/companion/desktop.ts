@@ -463,12 +463,14 @@ export function desktopBridge(): Bridge {
               : plans.find((p) => p.agent === agent && p.session === r.name)?.active;
             const t = { path, agent, name: r.name, record: r.recordId, plan, cwd: r.cwd };
             targets.set(id, t);
-            const activity = state().activity[activityKey(path, agent, r.name)];
+            const key = activityKey(path, agent, r.name);
+            if (watching.has(id)) state().markSeen(path, agent, r.name);
+            const activity = state().activity[key];
             const status = live?.running
               ? "running"
               : live?.error
                 ? "failure"
-                : (chatStatus(activity, processes[activityKey(path, agent, r.name)], false)?.kind ?? "idle");
+                : (chatStatus(activity, processes[key], false)?.kind ?? "idle");
             const pending = await actions(status === "running" ? { ...t, plan: undefined } : t);
             catalog.chats.push({
               id,
@@ -513,6 +515,16 @@ export function desktopBridge(): Bridge {
       Object.assign(root, head, { id:root.id, title:root.title });
     }
     catalog.chats = catalog.chats.filter(c => targets.has(c.id));
+    for (const chat of catalog.chats) {
+      const watched = targets.get(chat.id);
+      if (!watched || !watching.has(chat.id)) continue;
+      state().markSeen(watched.path, watched.agent, watched.name);
+      if (chat.actions.length || chat.status !== "attention") continue;
+      const live = state().projectSessions(watched.path)?.[sessionKey(watched.agent, watched.name)];
+      if (live?.running || live?.error) continue;
+      const key = activityKey(watched.path, watched.agent, watched.name);
+      chat.status = chatStatus(state().activity[key], processes[key], false)?.kind ?? chat.status;
+    }
     if (!cmd && Date.now() - probed > 30000) {
       const check = Array.from(targets.values()).filter(
         (t) => state().activity[activityKey(t.path, t.agent, t.name)]?.activity.kind === "running",
@@ -657,6 +669,7 @@ export function desktopBridge(): Bridge {
       }
       if (cmd.kind === "read" && target && Number.isInteger(cmd.limit)) {
         watch(cmd.id, Math.min(500, Math.max(20, cmd.limit, watching.get(cmd.id)?.limit ?? 0)));
+        state().markSeen(target.path, target.agent, target.name);
         return true;
       }
       if ((cmd.kind === "send" || cmd.kind === "switchProvider") && target) {

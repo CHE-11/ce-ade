@@ -2524,6 +2524,11 @@ async fn agent_service_stop() -> Result<agents::remote::ServiceStatus, String> {
 }
 
 #[tauri::command]
+fn agent_service_close_keep(keep: bool) {
+    agents::remote::set_close_keep(keep);
+}
+
+#[tauri::command]
 async fn agent_service_diagnostics(app: tauri::AppHandle) -> Result<agents::remote::ServiceDiagnostics, String> {
     blocking(move || Ok(agents::remote::diagnostics(&app))).await
 }
@@ -3247,6 +3252,7 @@ pub fn run() {
             agent_join,
             agent_service_status,
             agent_service_stop,
+            agent_service_close_keep,
             agent_service_diagnostics,
             agent_service_start,
             agent_service_ping,

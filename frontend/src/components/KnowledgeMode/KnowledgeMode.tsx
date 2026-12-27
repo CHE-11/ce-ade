@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { BookOpen, CalendarDays, CheckSquare, Database, Files, FolderOpen, FolderSearch, Ghost, Hash, History, Link2Off, MessageSquare, Network, Plus, Search, Settings, Table2, Trash2 } from "lucide-react";
+import { Baseline, BookOpen, CalendarDays, CheckSquare, Database, Files, FolderOpen, FolderSearch, Ghost, Hash, History, Link2Off, MessageSquare, Network, Plus, Search, Settings, Table2, Trash2 } from "lucide-react";
 import { confirm, open as openFolder } from "@tauri-apps/plugin-dialog";
 import { fileName, joinPath, projectKey, relativeTo } from "@/lib/paths";
 import { pickedFolderPath } from "@/lib/tree";
@@ -14,6 +14,7 @@ import { ChatModeStatusBar } from "../StatusBar/WorkbenchStatusBar";
 import { panes, positions, resize, type Layout } from "@/lib/chat-panes";
 import { eventBinding } from "@/lib/commands";
 import { cn } from "@/lib/cn";
+import { useLayout } from "@/lib/stores/layout";
 import { knowledgeEditor, lineAt, onlyOccurrence, type NoteRange } from "@/lib/knowledge-editors";
 import { editingChat } from "@/lib/stores/knowledge-ai";
 import {
@@ -122,6 +123,15 @@ type PromptKind = "rename" | "tag-from" | "tag-to" | "extract" | "merge";
 
 const rail = "rounded-md p-2 text-zinc-400 hover:bg-zinc-800 hover:text-white";
 const railOn = "rounded-md bg-zinc-800 p-2 text-sky-300";
+const railCaption = "line-clamp-2 w-full min-w-0 px-1 py-0.5 text-center text-[8px] leading-[1.15] [overflow-wrap:anywhere]";
+
+function knowledgeRailButtonClass(labels: boolean, active = false) {
+  if (!labels) return active ? railOn : rail;
+  return cn(
+    "flex min-h-11 w-full min-w-0 cursor-pointer flex-col items-center justify-center gap-0.5 py-1 transition-colors",
+    active ? "bg-zinc-800 text-sky-300" : "text-zinc-400 hover:bg-zinc-800 hover:text-white",
+  );
+}
 
 const ZONE_FRAME: Record<TabDropZone, string> = {
   left: "inset-y-2 left-2 w-[46%]",
@@ -188,6 +198,7 @@ function KnowledgeTabDragGhost() {
 }
 
 export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, workspace, showStatusBar, updates, onOpenEditorSettings, onRootChange }: Props) {
+  const labels = useLayout(state => state.railLabels);
   const [sidebar, setSidebar] = useState(DEFAULT_VAULT_WORKSPACE.sidebar);
   const [rightWidth, setRightWidth] = useState(DEFAULT_VAULT_WORKSPACE.rightWidth);
   const [leftOpen, setLeftOpen] = useState(true);
@@ -647,7 +658,10 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
   }
 
   async function createNote(name = "Untitled", newPane = false) {
-    if (!root) return;
+    if (!root) {
+      setError("Open a vault first.");
+      return;
+    }
     try {
       const path = await createVaultNote(root, name, settingsRef.current.newNoteFolder);
       if (newPane) await openInNewPane(path);
@@ -659,7 +673,10 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
   }
 
   async function openDaily() {
-    if (!root) return;
+    if (!root) {
+      setError("Open a vault first.");
+      return;
+    }
     try {
       const path = await createDailyNote(root, settingsRef.current.dailyNotesFolder);
       await open(path);
@@ -1153,9 +1170,10 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
   return (
     <div id="knowledge-mode" className={visible ? "flex min-h-0 flex-1 flex-col" : "hidden"} inert={!visible}>
       <main id="knowledge-workspace" className="relative flex min-h-0 flex-1">
-        <nav id="knowledge-left-rail" aria-label="Knowledge navigation" className="flex w-11 shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-zinc-800 bg-chrome py-1">
+        <nav id="knowledge-left-rail" aria-label="Knowledge navigation" className={cn("flex shrink-0 flex-col items-center overflow-x-hidden overflow-y-auto border-r border-zinc-800 bg-chrome py-1", labels ? "w-14 gap-2" : "w-11 gap-1")}>
           {leftButtons.map(item => {
             const Icon = item.icon;
+            const active = leftOpen && leftView === item.id;
             return (
               <button
                 id={"knowledge-toggle-" + item.id}
@@ -1163,33 +1181,52 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
                 type="button"
                 title={item.label}
                 aria-label={item.label}
-                aria-pressed={leftOpen && leftView === item.id}
+                aria-pressed={active}
                 aria-controls={item.id === "files" ? "knowledge-explorer" : undefined}
-                className={leftOpen && leftView === item.id ? railOn : rail}
+                className={knowledgeRailButtonClass(labels, active)}
                 onClick={() => { setLeftView(item.id); setLeftOpen(open => leftView === item.id ? !open : true); }}
               >
                 <Icon id={"knowledge-" + item.id + "-icon"} size={18} />
+                {labels ? <span id={"knowledge-toggle-" + item.id + "-caption"} className={railCaption}>{item.label}</span> : null}
               </button>
             );
           })}
-          <button id="knowledge-new-note" type="button" title="New note" aria-label="New note" className={rail} onClick={() => void createNote()}>
+          <button id="knowledge-new-note" type="button" title="New note" aria-label="New note" className={knowledgeRailButtonClass(labels)} onClick={() => void createNote()}>
             <Plus id="knowledge-new-note-icon" size={18} />
+            {labels ? <span id="knowledge-new-note-caption" className={railCaption}>New note</span> : null}
           </button>
-          <button id="knowledge-daily-note" type="button" title="Daily note" aria-label="Daily note" className={rail} onClick={() => void openDaily()}>
+          <button id="knowledge-daily-note" type="button" title="Daily note" aria-label="Daily note" className={knowledgeRailButtonClass(labels)} onClick={() => void openDaily()}>
             <CalendarDays id="knowledge-daily-note-icon" size={18} />
+            {labels ? <span id="knowledge-daily-note-caption" className={railCaption}>Daily note</span> : null}
           </button>
-          <button id="knowledge-command-palette" type="button" title="Command palette" aria-label="Command palette" className={rail} onClick={() => setPalette("commands")}>
+          <button id="knowledge-command-palette" type="button" title="Command palette" aria-label="Command palette" className={knowledgeRailButtonClass(labels)} onClick={() => setPalette("commands")}>
             <FolderSearch id="knowledge-command-palette-icon" size={18} />
+            {labels ? <span id="knowledge-command-palette-caption" className={railCaption}>Commands</span> : null}
           </button>
-          <button id="knowledge-toggle-chat" type="button" title="Chat" aria-label="Chat" aria-pressed={chatOpen} className={chatOpen ? railOn : rail} onClick={() => setChatOpen(open => !open)}>
+          <button id="knowledge-toggle-chat" type="button" title="Chat" aria-label="Chat" aria-pressed={chatOpen} className={knowledgeRailButtonClass(labels, chatOpen)} onClick={() => setChatOpen(open => !open)}>
             <MessageSquare id="knowledge-chat-icon" size={18} />
+            {labels ? <span id="knowledge-chat-caption" className={railCaption}>Chat</span> : null}
           </button>
-          {visible && <div id="knowledge-settings-slot" className="mt-auto flex flex-col items-center gap-1">
-            <button id="knowledge-vault-settings-button" type="button" aria-label="Vault settings" title="Vault settings" aria-pressed={settingsOpen} className={settingsOpen ? railOn : rail} onClick={() => openKnowledgeSettings()}>
-              <BookOpen id="knowledge-vault-settings-icon" size={18} />
+          {visible && <div id="knowledge-settings-slot" className={cn("mt-auto flex flex-col items-center", labels ? "w-full gap-2" : "gap-1")}>
+            <button
+              id="knowledge-rail-labels"
+              type="button"
+              aria-label={labels ? "Hide labels" : "Show labels"}
+              aria-pressed={labels}
+              title={labels ? "Hide labels" : "Show labels"}
+              className={knowledgeRailButtonClass(labels, labels)}
+              onClick={() => useLayout.getState().toggleRailLabels()}
+            >
+              <Baseline id="knowledge-rail-labels-icon" size={20} strokeWidth={1.5} />
+              {labels ? <span id="knowledge-rail-labels-caption" className={railCaption}>Labels</span> : null}
             </button>
-            <button id="knowledge-open-settings" type="button" aria-label="Knowledge settings" title="Knowledge settings" aria-pressed={settingsOpen} className={settingsOpen ? railOn : rail} onClick={() => openKnowledgeSettings()}>
+            <button id="knowledge-vault-settings-button" type="button" aria-label="Vault settings" title="Vault settings" aria-pressed={settingsOpen} className={knowledgeRailButtonClass(labels, settingsOpen)} onClick={() => openKnowledgeSettings()}>
+              <BookOpen id="knowledge-vault-settings-icon" size={18} />
+              {labels ? <span id="knowledge-vault-settings-caption" className={railCaption}>Vault</span> : null}
+            </button>
+            <button id="knowledge-open-settings" type="button" aria-label="Knowledge settings" title="Knowledge settings" aria-pressed={settingsOpen} className={knowledgeRailButtonClass(labels, settingsOpen)} onClick={() => openKnowledgeSettings()}>
               <Settings id="knowledge-settings-icon" size={20} strokeWidth={1.5} />
+              {labels ? <span id="knowledge-settings-caption" className={railCaption}>Settings</span> : null}
             </button>
           </div>}
         </nav>
@@ -1246,7 +1283,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
                   onOpenFile={name => void open(joinPath(explorerRoot, name))}
                 />
               ) : (
-                <p id="knowledge-explorer-empty" className="p-3 text-xs text-zinc-400">Open a project or folder to browse files.</p>
+                <p id="knowledge-explorer-empty" className="p-3 text-xs text-zinc-400">Open a vault folder to browse notes.</p>
               ))}
               {leftView === "search" && <KnowledgeSearchView root={explorerRoot} notes={notes} unsaved={unsaved} current={currentNote?.path ?? null} revision={revision} onOpen={(path, heading) => void openLinked(path, focusedRef.current, heading)} onAsk={askVault} onHover={hoverNote} />}
               {leftView === "tags" && <KnowledgeTagsView notes={notes} onOpen={path => void open(path)} onHoverTag={hoverTag} />}
@@ -1355,6 +1392,19 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
                     onBack={() => void goNav(-1)}
                     onForward={() => void goNav(1)}
                   />
+                ) : !root ? (
+                  <div id={"knowledge-vault-empty-" + pane.id} className="m-auto flex flex-col items-center gap-3 px-4 text-center">
+                    <p id={"knowledge-vault-empty-text-" + pane.id} className="text-sm text-zinc-400">Open a vault folder to browse and edit notes.</p>
+                    <button
+                      id={"knowledge-vault-empty-open-" + pane.id}
+                      type="button"
+                      className="flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-sky-500"
+                      onClick={() => void openVault()}
+                    >
+                      <FolderOpen id={"knowledge-vault-empty-open-icon-" + pane.id} size={14} strokeWidth={1.75} />
+                      <span id={"knowledge-vault-empty-open-label-" + pane.id}>Open vault</span>
+                    </button>
+                  </div>
                 ) : (
                   <p id={"knowledge-editor-empty-" + pane.id} className="m-auto text-sm text-zinc-400">Open a note, or press Ctrl+O.</p>
                 )}
@@ -1397,7 +1447,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
             <Splitter id="knowledge-right-resize" orientation="vertical" size={rightWidth} min={180} max={420} invert
               label="Resize knowledge inspector" onResize={setRightWidth} onReset={() => setRightWidth(240)} />
             <aside id="knowledge-inspector" aria-label="Note inspector" style={{ width: rightWidth }} className="flex min-w-0 shrink-0 flex-col overflow-hidden border-l border-zinc-800 bg-chrome">
-              <div id="knowledge-right-tabs" className="flex h-9 items-center gap-1 overflow-x-auto border-b border-zinc-800 px-2">
+              <div id="knowledge-right-tabs" className="knowledge-tabs-scroll flex h-9 items-center gap-1 overflow-x-auto overflow-y-hidden border-b border-zinc-800 px-2">
                 {(["backlinks", "outline", "outgoing", "properties", "history"] as KnowledgeRightView[]).map(view => (
                   <button id={"knowledge-right-" + view} key={view} type="button" className={cn("rounded px-2 py-1 text-xs", rightView === view ? "bg-zinc-800 text-white" : "text-zinc-400 hover:bg-zinc-800")} onClick={() => setRightView(view)}>
                     {view === "backlinks" ? "Backlinks" : view === "outline" ? "Outline" : view === "outgoing" ? "Outgoing" : view === "properties" ? "Properties" : "History"}

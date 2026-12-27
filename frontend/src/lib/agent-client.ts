@@ -152,6 +152,11 @@ export function stopAgentService() {
   return invoke<AgentServiceStatus>("agent_service_stop");
 }
 
+/** Records whether this close should leave the daemon running. */
+export function prepareAgentClose(keep: boolean) {
+  return invoke<void>("agent_service_close_keep", { keep });
+}
+
 /** Reads daemon status, paths, build info, error log, and driver CLI checks without starting it. */
 export function agentServiceDiagnostics() {
   return invoke<AgentServiceDiagnostics>("agent_service_diagnostics");

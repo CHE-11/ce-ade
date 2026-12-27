@@ -816,32 +816,53 @@ body.resizing-rows .monaco-editor {
 
 /* The universal `scrollbar-width` / `scrollbar-color` draw the Windows bar and
    ignore ::-webkit-scrollbar. Reset both so this row can be a real hairline. */
-.editor-tabs-scroll {
+.editor-tabs-scroll,
+.knowledge-tabs-scroll,
+[data-knowledge-strip],
+#knowledge-right-tabs {
   scrollbar-width: auto;
   scrollbar-color: auto;
 }
 
-.editor-tabs-scroll::-webkit-scrollbar {
+.editor-tabs-scroll::-webkit-scrollbar,
+.knowledge-tabs-scroll::-webkit-scrollbar,
+[data-knowledge-strip]::-webkit-scrollbar,
+#knowledge-right-tabs::-webkit-scrollbar {
   height: 2px;
 }
 
 .editor-tabs-scroll::-webkit-scrollbar-track,
-.editor-tabs-scroll::-webkit-scrollbar-corner {
+.editor-tabs-scroll::-webkit-scrollbar-corner,
+.knowledge-tabs-scroll::-webkit-scrollbar-track,
+.knowledge-tabs-scroll::-webkit-scrollbar-corner,
+[data-knowledge-strip]::-webkit-scrollbar-track,
+[data-knowledge-strip]::-webkit-scrollbar-corner,
+#knowledge-right-tabs::-webkit-scrollbar-track,
+#knowledge-right-tabs::-webkit-scrollbar-corner {
   background: transparent;
 }
 
-.editor-tabs-scroll::-webkit-scrollbar-thumb {
+.editor-tabs-scroll::-webkit-scrollbar-thumb,
+.knowledge-tabs-scroll::-webkit-scrollbar-thumb,
+[data-knowledge-strip]::-webkit-scrollbar-thumb,
+#knowledge-right-tabs::-webkit-scrollbar-thumb {
   background-color: color-mix(in oklch, var(--app-zinc-500) 70%, transparent);
   border: none;
   border-radius: 0;
   background-clip: border-box;
 }
 
-.editor-tabs-scroll:hover::-webkit-scrollbar-thumb {
+.editor-tabs-scroll:hover::-webkit-scrollbar-thumb,
+.knowledge-tabs-scroll:hover::-webkit-scrollbar-thumb,
+[data-knowledge-strip]:hover::-webkit-scrollbar-thumb,
+#knowledge-right-tabs:hover::-webkit-scrollbar-thumb {
   background-color: color-mix(in oklch, var(--app-zinc-400) 85%, transparent);
 }
 
-.editor-tabs-scroll::-webkit-scrollbar-button {
+.editor-tabs-scroll::-webkit-scrollbar-button,
+.knowledge-tabs-scroll::-webkit-scrollbar-button,
+[data-knowledge-strip]::-webkit-scrollbar-button,
+#knowledge-right-tabs::-webkit-scrollbar-button {
   display: none;
   width: 0;
   height: 0;

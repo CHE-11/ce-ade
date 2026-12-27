@@ -4,7 +4,7 @@ import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../../Contex
 import { SkillMarketDialog } from "./SkillMarketDialog";
 import { ActionConfirmDialog } from "../../Dialogs/ActionConfirmDialog";
 import { cn } from "../../../lib/cn";
-import { panelSkills, skillCounts, skillDropTarget, skillGroupChecked, skillTree, type SkillNode } from "../../../lib/skill-tree";
+import { panelSkills, skillDropTarget, skillGroupChecked, skillTree, type SkillNode } from "../../../lib/skill-tree";
 import { revealInExplorer } from "../../../lib/git-client";
 import { disposeDocument, renameDocument } from "../../../lib/monaco/documents";
 import { openSavedProject } from "../../../lib/open-project";
@@ -51,7 +51,7 @@ function nameError(value: string) {
   return null;
 }
 
-export const SkillsPanel = memo(function SkillsPanel({ project, instance, onReveal }: { project: string | null; instance?: string; onReveal: (path: string, expand?: boolean) => void }) {
+export const SkillsPanel = memo(function SkillsPanel({ project, instance }: { project: string | null; instance?: string }) {
   const sid = useCallback((id: string) => (instance ? `${instance}-${id}` : id), [instance]);
   const ready = useSkills((state) => state.ready);
   const roots = useSkills((state) => state.roots);
@@ -77,7 +77,6 @@ export const SkillsPanel = memo(function SkillsPanel({ project, instance, onReve
   const [pending, setPending] = useState<Skill | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
-  const [collapsed, setCollapsed] = useState<Partial<Record<SkillScope, boolean>>>({});
   const listRef = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; y: number; active: boolean; source: DragSource } | null>(null);
   const [drop, setDrop] = useState<string | null>(null);
@@ -238,14 +237,12 @@ export const SkillsPanel = memo(function SkillsPanel({ project, instance, onReve
   const reveal = (path: string) => void run(() => revealInExplorer(path));
 
   const startCreate = (scope: SkillScope) => {
-    setCollapsed((current) => ({ ...current, [scope]: false }));
     setDraft({ mode: "skill", scope, value: "" });
   };
 
   const addSkills = (selection: Skill[]) => {
     if (!project) return;
     setProjectSkills(project, selection, true);
-    setCollapsed(current => ({ ...current, project: false }));
     setNotice(null);
   };
 
@@ -287,7 +284,6 @@ export const SkillsPanel = memo(function SkillsPanel({ project, instance, onReve
       apply: () => run(async () => {
         await relocate(scope, source.folder, folder);
         if (project !== useSkills.getState().project) return;
-        setCollapsed(current => ({ ...current, [scope]: false }));
         const group = document.getElementById(sid(`skills-group-${scope}-${encodeURIComponent(parent)}`));
         if (group instanceof HTMLDetailsElement) group.open = true;
       }),
@@ -428,96 +424,22 @@ export const SkillsPanel = memo(function SkillsPanel({ project, instance, onReve
   const renderSection = (scope: SkillScope) => {
     const list = skills.filter((skill) => skill.scope === scope);
     const rootOnly = isRootSkill(scope);
-    const { total, enabled } = skillCounts(list);
-    const expanded = !collapsed[scope];
     const matchingSkills = new Set(list.filter((skill) => {
       if (userCreatedOnly && !skill.userCreated) return false;
       const name = skill.name.trim() || skill.folder;
       return name.toLowerCase().includes(searchTerm) || skill.folder.toLowerCase().includes(searchTerm) || skill.description.toLowerCase().includes(searchTerm);
     }));
     const root = rootOf(scope);
-    const folderMissing = !root || (scope === "project" && !list.some(skill => !skill.linked));
-    const openId = scope === "library" ? "skills-library-open-as-project" : "skills-project-open-in-explorer";
-    const revealTitle = !root ? "Skills are still loading." : folderMissing ? "No repository skills found." : root;
     const creating = draft?.mode === "skill" && draft.scope === scope;
     return (
       <section
         id={sid(`skills-${scope}`)}
         onContextMenu={(event) => openMenu(event, { kind: "section", scope })}
-        data-skill-drop={scope === "library" ? undefined : scope}
-        className={cn("pb-2", drop === sid(`skills-${scope}`) && dropHighlight)}
+        data-skill-drop={scope}
+        data-skill-folder=""
+        className={cn("pb-2", menu?.kind === "section" && menu.scope === scope && "bg-zinc-800/70", drop === sid(`skills-${scope}`) && dropHighlight)}
       >
-        <div
-          id={sid(`skills-${scope}-header`)}
-          data-skill-drop={scope}
-          data-skill-folder=""
-          className={cn("flex h-6 items-center gap-1 px-3", menu?.kind === "section" && menu.scope === scope && "bg-zinc-800/70", drop === sid(`skills-${scope}-header`) && dropHighlight)}
-        >
-          {scope === "library" && !rootOnly && <SkillGroupToggle id={sid("skills-" + scope + "-toggle")} label={SCOPE_TITLE[scope]} skills={list} />}
-          <button
-            id={sid(`skills-${scope}-disclosure`)}
-            type="button"
-            aria-expanded={expanded}
-            aria-controls={sid(`skills-${scope}-content`)}
-            title={root ?? undefined}
-            onClick={() => setCollapsed((current) => ({ ...current, [scope]: !current[scope] }))}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded text-zinc-400 hover:text-zinc-100 focus-visible:outline-sky-500"
-          >
-            <ChevronRight id={sid(`skills-${scope}-arrow`)} size={13} className={cn("shrink-0", expanded && "rotate-90")} />
-            <span id={sid(`skills-${scope}-title`)} className="truncate text-[10px] font-semibold tracking-wide uppercase">
-              {SCOPE_TITLE[scope]}
-            </span>
-            <span id={sid(`skills-${scope}-total`)} title="Total skills" className="shrink-0 rounded-full bg-zinc-800 px-1.5 text-[10px] leading-4 text-zinc-300 tabular-nums">
-              {total}<span id={sid(`skills-${scope}-total-label`)} className="sr-only"> total skills</span>
-            </span>
-            {!rootOnly && (
-              <span id={sid(`skills-${scope}-enabled`)} title="Enabled skills" className="flex shrink-0 items-center gap-0.5 rounded-full bg-sky-950 px-1.5 text-[10px] leading-4 text-sky-300 tabular-nums">
-                <Check id={sid(`skills-${scope}-enabled-icon`)} size={10} />
-                {enabled}<span id={sid(`skills-${scope}-enabled-label`)} className="sr-only"> enabled skills</span>
-              </span>
-            )}
-          </button>
-          <button
-            id={sid(openId)}
-            type="button"
-            title={scope === "project" ? (folderMissing ? revealTitle : "Open project skills folder in Explorer") : "Open the shared skills folder as one project"}
-            aria-label={scope === "project" ? "Open project skills folder in Explorer" : "Open as Project"}
-            disabled={scope === "project" ? folderMissing : !roots || openingProject}
-            onClick={() => {
-              if (scope === "project") onReveal(PROJECT_SKILLS_DIR, true);
-              else void openSkillsProject();
-            }}
-            className={cn(actionClass, "disabled:opacity-40")}
-          >
-            <FolderOpen id={sid(`${openId}-icon`)} size={13} />
-          </button>
-          <button
-            id={sid(`skills-${scope}-reveal`)}
-            type="button"
-            title={revealTitle}
-            aria-label={`Reveal ${SCOPE_TITLE[scope].toLowerCase()} skills folder`}
-            disabled={folderMissing}
-            onClick={(event) => {
-              event.stopPropagation();
-              if (root) reveal(root);
-            }}
-            className={cn(actionClass, "disabled:opacity-40")}
-          >
-            <ExternalLink id={sid(`skills-${scope}-reveal-icon`)} size={12} />
-          </button>
-          {scope === "library" && <button
-            id={sid(`skills-${scope}-new`)}
-            type="button"
-            title={"New skill for " + SCOPE_TITLE[scope]}
-            aria-label={`New skill for ${SCOPE_TITLE[scope].toLowerCase()}`}
-            disabled={!canCreate(scope)}
-            onClick={() => startCreate(scope)}
-            className={cn(actionClass, "disabled:opacity-40")}
-          >
-            <Plus id={sid(`skills-${scope}-new-icon`)} size={13} />
-          </button>}
-        </div>
-        <div id={sid(`skills-${scope}-content`)} hidden={!expanded}>
+        <div id={sid(`skills-${scope}-content`)}>
           {creating ? (
             <div id={sid(`skills-new-skill-${scope}-row`)} className="flex px-3 py-1">
               {nameInput(`skills-new-skill-${scope}`)}
@@ -685,6 +607,17 @@ export const SkillsPanel = memo(function SkillsPanel({ project, instance, onReve
           className={cn(actionClass, "size-6")}
         >
           <Store id={sid("skills-market-icon")} size={14} />
+        </button>
+        <button
+          id={sid("skills-library-open-as-project")}
+          type="button"
+          title="Open the shared skills folder as one project"
+          aria-label="Open skills as a Project"
+          disabled={!roots || openingProject}
+          onClick={() => void openSkillsProject()}
+          className={cn(actionClass, "size-6 disabled:opacity-40")}
+        >
+          <FolderOpen id={sid("skills-library-open-as-project-icon")} size={14} />
         </button>
         <button id={sid("skills-refresh")} type="button" title="Reload skills from disk" aria-label="Reload skills" onClick={() => void refresh()} className={cn(actionClass, "size-6")}>
           <RefreshCw id={sid("skills-refresh-icon")} size={13} className={cn(loading && "animate-spin")} />

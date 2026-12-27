@@ -325,39 +325,24 @@ const EditorTabItem = memo(function EditorTabItem({
       )}
     >
       {canArchive ? (
-        <span
-          id={domId("editor-tab-provider", tab.id)}
-          className="relative inline-flex size-3.5 shrink-0 items-center justify-center"
+        <button
+          id={domId("editor-tab-archive", tab.id)}
+          type="button"
+          title="Close and archive chat (Ctrl+Shift+W)"
+          aria-label={`Close and archive ${title}`}
+          onPointerDown={(event) => event.stopPropagation()}
+          onMouseDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation();
+            onRequestCloseAndArchive(archiveIds);
+          }}
+          className="absolute top-0 left-0 z-10 flex size-3 items-center justify-center rounded-br text-zinc-500 opacity-0 pointer-events-none hover:bg-zinc-700/80 hover:text-zinc-100 group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100"
         >
-          <button
-            id={domId("editor-tab-archive", tab.id)}
-            type="button"
-            title="Close and archive chat (Ctrl+Shift+W)"
-            aria-label={`Close and archive ${title}`}
-            onPointerDown={(event) => event.stopPropagation()}
-            onMouseDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation();
-              onRequestCloseAndArchive(archiveIds);
-            }}
-            className="peer absolute inset-0 z-10 flex items-center justify-center rounded text-zinc-500 opacity-0 hover:bg-zinc-700/80 hover:text-zinc-100 group-hover:opacity-100 focus-visible:opacity-100"
-          >
-            <Archive id={domId("editor-tab-archive-icon", tab.id)} size={iconOnly ? 10 : 12} strokeWidth={2} />
-          </button>
-          <span
-            id={domId("editor-tab-provider-face", tab.id)}
-            className="inline-flex items-center justify-center group-hover:opacity-0 peer-focus-visible:opacity-0"
-          >
-            {brandIcon ?? markIcon}
-          </span>
-        </span>
-      ) : (
-        <>
-          {brandIcon}
-          {markIcon}
-        </>
-      )}
-      {canArchive && showBrand ? markIcon : null}
+          <Archive id={domId("editor-tab-archive-icon", tab.id)} size={8} strokeWidth={2} />
+        </button>
+      ) : null}
+      {brandIcon}
+      {markIcon}
       {computerActive ? (
         <Monitor
           id={domId("editor-tab-computer", tab.id)}

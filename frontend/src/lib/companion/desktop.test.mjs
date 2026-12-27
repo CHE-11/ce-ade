@@ -74,6 +74,12 @@ async function setup() {
   const state = {
     project: "one",
     activity: {},
+    markSeen: (project, agent, session) => {
+      const key = project + "\0" + agent + "\0" + session;
+      const record = state.activity[key];
+      if (!record || record.seen || record.activity.kind !== "done") return;
+      state.activity = { ...state.activity, [key]: { ...record, seen: true } };
+    },
     projectSessions: () => undefined,
     runtime: { builtinAgents: ["Agent"] },
     pendingPermissions: { r: { ...target, prompt: "Run", turnId: "turn", reason: "Custom Rule: deploy" } },
@@ -141,7 +147,15 @@ async function setup() {
       newAgentSession: async () => ({ recordId: "new" }),
       listAgentPlans: async (path) => (path === "two" ? [{ ...target, active: plan }] : []),
     },
-    "../agent-activity": { chatStatus: () => null, activityKey: () => "" },
+    "../agent-activity": {
+      activityKey: (...parts) => parts.join("\0"),
+      chatStatus: (record) => {
+        if (!record) return null;
+        if (record.activity.kind === "done" && !record.seen)
+          return { kind: "attention", label: "Needs Attention", detail: "The agent finished this chat." };
+        return record.activity;
+      },
+    },
     "../agent-work-modes": { planBuildAction: () => ({ disabled: false }) },
     "../agent-mentions": {
       displayMentions: (text) => text,
@@ -643,6 +657,18 @@ test("running chats keep catalog order until status changes", async () => {
   assert.equal(still.status, "running");
   assert.equal(still.updated, updated[still.id]);
   assert.equal(third.chats[0].id, finished.id);
+});
+test("reading a finished unseen chat marks it viewed", async () => {
+  const { state, run, chat } = await setup();
+  const key = "two\0Agent\0chat";
+  state.activity[key] = { activity: { kind: "done", label: "Done", detail: null }, seen: false };
+  assert.equal((await run()).chats.find((row) => row.id === chat.id).status, "attention");
+  assert.equal(await run({ kind: "read", id: chat.id, limit: 60 }), true);
+  assert.equal(state.activity[key].seen, true);
+  assert.equal((await run()).chats.find((row) => row.id === chat.id).status, "done");
+  state.activity[key] = { activity: { kind: "failure", label: "Failure", detail: "Build exited" }, seen: true };
+  assert.equal(await run({ kind: "read", id: chat.id, limit: 60 }), true);
+  assert.equal((await run()).chats.find((row) => row.id === chat.id).status, "failure");
 });
 test("reconnection checks the new grant before acting on a previously shared chat", async () => {
   const {run,chat,calls}=await setup();

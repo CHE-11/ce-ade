@@ -62,7 +62,14 @@ export function initialCatalog(snapshot: Snapshot): Catalog {
 }
 
 export function simulate(previous: Catalog, request: Request, id: string, updated: number) {
-  if (request.kind === "read") return previous;
+  if (request.kind === "read") {
+    const chat = previous.chats.find(c => c.id === request.id);
+    // An unseen finished chat is published as attention with no pending action.
+    if (!chat || chat.status !== "attention" || chat.actions.length) return previous;
+    const catalog = structuredClone(previous);
+    catalog.chats.find(c => c.id === request.id)!.status = "done";
+    return catalog;
+  }
   const catalog = structuredClone(previous);
   if (request.kind === "createProject") {
     const name = request.name.trim();
@@ -191,6 +198,7 @@ export function DemoShell({ snapshot }: { snapshot: Snapshot }) {
     }
     for (const chat of studio.chats) chat.segment = chat.id;
     studio.chats.find(chat => chat.id === "history-1")!.draft = "Add the rollback steps to the deployment guide.";
+    studio.chats.find(chat => chat.id === "history-4")!.status = "attention";
     return { ["Demo · " + snapshot.name]: studio, "Demo · Laptop": laptop };
   });
   const duplicate = Object.hasOwn(catalogs, desktop);
@@ -200,9 +208,10 @@ export function DemoShell({ snapshot }: { snapshot: Snapshot }) {
     async prepare({ device, thread }, request) {
       const id = crypto.randomUUID();
       return Object.assign(async () => {
-        if (typeof request === "string" || request.kind === "read") return;
+        if (typeof request === "string") return;
         const updated = Date.now();
         setCatalogs(old => ({ ...old, [device]: simulate(old[device], request, id, updated) }));
+        if (request.kind === "read") return;
         setCommands(old => [{ device, thread, id, status: "submitted" }, ...old.slice(0, 127)]);
       }, { id });
     },

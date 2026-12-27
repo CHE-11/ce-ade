@@ -16,6 +16,7 @@ import { applyStatusBarMetrics, readStatusBarMetrics } from "./lib/status-bar-me
 import { applyTerminalMetrics, readTerminalMetrics } from "./lib/terminal-metrics";
 import { applyZoom, readBaseFont, readZoom } from "./lib/zoom";
 import { takeCliOpen } from "./lib/git-client";
+import { DaemonCloseHost } from "./components/Dialogs/DaemonCloseDialog";
 import "./index.css";
 
 installDisableInputSuggestions();
@@ -89,6 +90,7 @@ async function startWindow() {
     const { DumbPage } = await import("./pages/Dumb.page");
     app.render(<StrictMode>
       <DumbPage launches={launches} />
+      <DaemonCloseHost />
       {deferredWorkspace && <RevealWindow />}
     </StrictMode>);
     return;
@@ -106,6 +108,7 @@ async function startWindow() {
         {workbench}
       </Profiler>
     ) : workbench}
+    <DaemonCloseHost />
     {deferredWorkspace && <RevealWindow />}
   </StrictMode>);
 }

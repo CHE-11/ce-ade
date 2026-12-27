@@ -1,45 +1,268 @@
-import { Copy, Eye, EyeOff, Plus, RotateCcw, Save, Trash2 } from "lucide-react";
-import { memo, useEffect, useMemo, useState } from "react";
-import type { AgentPermissionMode, ModeDefinition, ModeNode, ModePermission, ThinkingMode } from "../../../../../types/git";
-import { AGENT_PERMISSIONS } from "../../../lib/agent-security";
 import {
-  MODE_TOOLS,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Eye,
+  EyeOff,
+  GitFork,
+  PanelLeft,
+  PanelRight,
+  Plus,
+  RotateCcw,
+  Save,
+  SlidersHorizontal,
+  Trash2,
+  Undo2,
+  Workflow,
+  X,
+} from "lucide-react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type {
+  ModeDefinition,
+  ModeEdgeWhen,
+  ModeNode,
+  ModeNodeKind,
+} from "../../../../../types/git";
+import {
   blankTurnMode,
   cloneAsCustom,
   cloneMode,
   engineOf,
-  modeBadges,
+  isBuiltinModified,
+  modeProviders,
+  previewNodePrompt,
+  previewPipelineSummary,
   previewPrompt,
+  reviewLoopMode,
   sequenceMode,
   slugModeId,
   validateMode,
+  multiProviderMode,
 } from "../../../lib/agent-modes";
-import { addNode, removeNode } from "../../../lib/mode-graph";
-import { currentCatalog, deleteMode, resetMode, saveMode } from "../../../lib/mode-store";
-import { BUILTIN_AGENTS, THINKING_LEVELS, selectableAgents } from "../../../lib/agent-models";
+import {
+  BUILTIN_AGENTS,
+  builtinAgentLabel,
+  composerModels,
+  providerModels,
+  runtimeAgents,
+  selectableAgents,
+} from "../../../lib/agent-models";
 import { cn } from "../../../lib/cn";
+import {
+  addEdge,
+  addNodeWithId,
+  duplicateNode,
+  moveNodeOrder,
+  removeEdge,
+  removeNode,
+  updateEdge,
+} from "../../../lib/mode-graph";
+import { currentCatalog, deleteMode, resetMode, saveMode } from "../../../lib/mode-store";
+import { useAgentCatalog } from "../../../lib/stores/agent-catalog";
+import { useAgents } from "../../../lib/stores/agents";
 import { useSettings } from "../../../lib/stores/settings";
+import { useOnline } from "../../../lib/use-online";
+import { readState, writeState } from "../../../lib/workspace-state";
+import { Combobox } from "../../Combobox";
+import { ActionConfirmDialog } from "../../Dialogs/ActionConfirmDialog";
+import { ModelCombobox } from "../../Settings/ModelCombobox";
+import { Splitter } from "../../Splitter";
+import { ModeGallery } from "./ModeGallery";
+import { ModeInspector, type InspectorTab } from "./ModeInspector";
 import { ModesFlow } from "./ModesFlow";
+import {
+  EDITABLE_NODE_KINDS,
+  ModeGlyph,
+  NODE_KIND_META,
+  ProviderGlyph,
+  engineLabel,
+  executableStepCount,
+} from "./mode-ui";
 
-const field = "w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-100";
-const button = "inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-40";
+type CreateTemplate = "turn" | "sequence" | "council" | "review-loop" | "clone";
+type CompactTab = "modes" | "flow" | "inspect";
+type PreviewTab = "plan" | "prompt";
+type AddPlacement = "sequential" | "parallel" | "before-finish";
+
+type SavedLayout = {
+  galleryWidth: number;
+  inspectorWidth: number;
+  previewHeight: number;
+  galleryOpen: boolean;
+  inspectorOpen: boolean;
+  previewOpen: boolean;
+};
+
+const DEFAULT_LAYOUT: SavedLayout = {
+  galleryWidth: 244,
+  inspectorWidth: 356,
+  previewHeight: 136,
+  galleryOpen: true,
+  inspectorOpen: true,
+  previewOpen: true,
+};
+
+const GALLERY_MIN = 180;
+const GALLERY_MAX = 420;
+const INSPECTOR_MIN = 272;
+const INSPECTOR_MAX = 560;
+const PREVIEW_MIN = 88;
+const PREVIEW_MAX = 340;
+const CENTER_MIN = 260;
+
+const CREATE_TEMPLATES: { id: CreateTemplate; label: string; hint: string }[] = [
+  { id: "turn", label: "Single turn", hint: "One focused turn with custom instructions" },
+  { id: "sequence", label: "Sequence", hint: "Research -> Act -> Finish" },
+  { id: "council", label: "Multi-agent", hint: "Parallel steps with different providers -> Join -> Finish" },
+  { id: "review-loop", label: "Build & review", hint: "Implement -> Second-agent review -> Fix loop" },
+  { id: "clone", label: "Clone current", hint: "Copy this mode into an editable custom pipeline" },
+];
+
+const toolbarButton = "inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-500 disabled:opacity-40";
+const field = "w-full rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-sky-500";
+
+function layoutKey(instance?: string) {
+  return instance ? `modesPanel:layout:${instance}` : "modesPanel:layout";
+}
+
+function readLayout(instance?: string): SavedLayout {
+  const stored = readState<Partial<SavedLayout>>(layoutKey(instance), {});
+  return {
+    galleryWidth: clamp(stored.galleryWidth ?? DEFAULT_LAYOUT.galleryWidth, GALLERY_MIN, GALLERY_MAX),
+    inspectorWidth: clamp(stored.inspectorWidth ?? DEFAULT_LAYOUT.inspectorWidth, INSPECTOR_MIN, INSPECTOR_MAX),
+    previewHeight: clamp(stored.previewHeight ?? DEFAULT_LAYOUT.previewHeight, PREVIEW_MIN, PREVIEW_MAX),
+    galleryOpen: stored.galleryOpen ?? DEFAULT_LAYOUT.galleryOpen,
+    inspectorOpen: stored.inspectorOpen ?? DEFAULT_LAYOUT.inspectorOpen,
+    previewOpen: stored.previewOpen ?? DEFAULT_LAYOUT.previewOpen,
+  };
+}
+
+function clamp(value: number, min: number, max: number) {
+  return Math.round(Math.min(max, Math.max(min, Number.isFinite(value) ? value : min)));
+}
+
+function suggestNodeTitle(kind: ModeNodeKind, provider: string, providerLabel: (agent: string) => string): string {
+  const short = NODE_KIND_META[kind].shortLabel;
+  if (!provider || !NODE_KIND_META[kind].runsAgent) return NODE_KIND_META[kind].label;
+  return `${providerLabel(provider)} ${short.toLowerCase()}`;
+}
 
 export const ModesPanel = memo(function ModesPanel({ instance, visible = true }: { instance?: string; visible?: boolean }) {
-  const sid = (id: string) => (instance ? `${instance}-${id}` : id);
+  const sid = useCallback((id: string) => (instance ? `${instance}-${id}` : id), [instance]);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const createInputRef = useRef<HTMLInputElement>(null);
+  const addNodeTitleRef = useRef<HTMLInputElement>(null);
+
+  const ready = useSettings((state) => state.settings !== null);
   const saved = useSettings((state) => state.agents.workModes);
   const agents = useSettings((state) => state.agents);
+  const runtimeBuiltins = useAgents((state) => state.runtime?.builtinAgents);
+  const modelCatalog = useAgentCatalog((state) => state.catalog);
+  const advertised = useAgentCatalog((state) => state.advertised);
+  const modelsLoading = useAgentCatalog((state) => state.modelsLoading);
+  const ensureLoaded = useAgentCatalog((state) => state.ensureLoaded);
+  const online = useOnline();
+
+  const providers = useMemo(() => {
+    const known = runtimeBuiltins?.length ? runtimeBuiltins : BUILTIN_AGENTS;
+    const custom = agents.customAgents.map((item) => item.name.trim().toLowerCase()).filter(Boolean);
+    return selectableAgents(runtimeAgents([...known, ...custom]), agents.enabledAgents, agents.agentOrder);
+  }, [runtimeBuiltins, agents.customAgents, agents.enabledAgents, agents.agentOrder]);
+
+  const customLabels = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of agents.customAgents) {
+      const key = item.name.trim().toLowerCase();
+      if (key && item.label?.trim()) map.set(key, item.label.trim());
+    }
+    return map;
+  }, [agents.customAgents]);
+
+  const providerLabel = useCallback(
+    (agent: string) => customLabels.get(agent.trim().toLowerCase()) || builtinAgentLabel(agent),
+    [customLabels],
+  );
+
+  const defaultAgent = useMemo(
+    () => (agents.defaultAgent && providers.includes(agents.defaultAgent) ? agents.defaultAgent : providers[0] ?? "claude"),
+    [agents.defaultAgent, providers],
+  );
+
+  const modelsForProvider = useCallback(
+    (agent: string) => {
+      const key = agent.trim();
+      if (!key) return [];
+      const data = providerModels(key, agents.models[key] ?? "", modelCatalog[key] ?? [], advertised, modelCatalog);
+      return composerModels(data, agents.hiddenModels[key]).catalog;
+    },
+    [agents.models, agents.hiddenModels, modelCatalog, advertised],
+  );
+
+  const modelName = useCallback(
+    (agent: string | null, modelId: string | null) => {
+      if (!modelId?.trim()) return null;
+      const key = agent?.trim() || defaultAgent;
+      const match = modelsForProvider(key).find((item) => item.id === modelId);
+      return match?.name ?? modelId;
+    },
+    [defaultAgent, modelsForProvider],
+  );
+
   const catalog = useMemo(() => currentCatalog(), [saved]);
-  const [selectedId, setSelectedId] = useState(catalog[1]?.id ?? "agent");
-  const selected = catalog.find((mode) => mode.id === selectedId) ?? catalog[0];
+  const [selectedId, setSelectedId] = useState(() => catalog[1]?.id ?? catalog[0]?.id ?? "agent");
+  const selected = useMemo(
+    () => catalog.find((mode) => mode.id === selectedId) ?? catalog[0],
+    [catalog, selectedId],
+  );
+
   const [draft, setDraft] = useState<ModeDefinition>(() => cloneMode(selected));
-  const [nodeId, setNodeId] = useState<string | null>(draft.graph.nodes[0]?.id ?? null);
-  const [advanced, setAdvanced] = useState(false);
-  const [creating, setCreating] = useState<"turn" | "sequence" | "clone" | null>(null);
+  const [nodeId, setNodeId] = useState<string | null>(() => selected.graph.nodes[0]?.id ?? null);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("step");
+  const [compactTab, setCompactTab] = useState<CompactTab>("flow");
+  const [previewTab, setPreviewTab] = useState<PreviewTab>("plan");
+
+  const [layout, setLayout] = useState<SavedLayout>(() => readLayout(instance));
+  const [containerWidth, setContainerWidth] = useState(() =>
+    instance === "left" || instance === "right" ? 360 : 1100,
+  );
+
+  const [creating, setCreating] = useState<CreateTemplate | null>(null);
   const [createName, setCreateName] = useState("");
+
+  const [addingNode, setAddingNode] = useState<{
+    afterId: string | null;
+    placement: AddPlacement;
+    kind: ModeNodeKind;
+    provider: string;
+    model: string;
+    title: string;
+    customTitle: boolean;
+  } | null>(null);
+
   const [error, setError] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const providers = selectableAgents(BUILTIN_AGENTS, agents.enabledAgents, agents.agentOrder);
-  const node = draft.graph.nodes.find((item) => item.id === nodeId) ?? draft.graph.nodes[0];
+
+  const [pendingSwitchId, setPendingSwitchId] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<"delete" | "reset" | null>(null);
+
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+
+  useEffect(() => {
+    if (visible && ready && providers.length) ensureLoaded(providers, online);
+  }, [visible, ready, providers, online, ensureLoaded]);
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width > 0) setContainerWidth(entry.contentRect.width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visible]);
 
   useEffect(() => {
     const next = catalog.find((mode) => mode.id === selectedId) ?? catalog[0];
@@ -47,188 +270,998 @@ export const ModesPanel = memo(function ModesPanel({ instance, visible = true }:
     setDraft(cloneMode(next));
     setNodeId(next.graph.nodes[0]?.id ?? null);
     setError(null);
+    setAddingNode(null);
   }, [catalog, selectedId]);
 
-  if (!visible) return <div id={sid("modes-panel")} className="hidden" />;
-  const compact = instance === "left" || instance === "right" || instance === "bottom";
+  useEffect(() => {
+    if (!statusMessage) return;
+    const timer = window.setTimeout(() => setStatusMessage(null), 2200);
+    return () => window.clearTimeout(timer);
+  }, [statusMessage]);
 
-  const patch = (update: Partial<ModeDefinition>) => setDraft((current) => ({ ...current, ...update }));
-  const patchNode = (update: Partial<ModeNode>) => {
-    if (!node) return;
-    setDraft((current) => ({
-      ...current,
-      graph: { ...current.graph, nodes: current.graph.nodes.map((item) => item.id === node.id ? { ...item, ...update } : item) },
-    }));
-  };
+  useEffect(() => {
+    if (creating) createInputRef.current?.focus();
+  }, [creating]);
 
-  const persist = async () => {
+  useEffect(() => {
+    if (addingNode) addNodeTitleRef.current?.focus();
+  }, [addingNode !== null]);
+
+  const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(selected), [draft, selected]);
+  const node = useMemo(
+    () => draft.graph.nodes.find((item) => item.id === nodeId) ?? draft.graph.nodes[0] ?? null,
+    [draft.graph.nodes, nodeId],
+  );
+  const hasEngine = useMemo(() => draft.graph.nodes.some((item) => item.kind === "engine"), [draft.graph.nodes]);
+  const editableGraph = !hasEngine;
+  const builtinModified = useMemo(() => isBuiltinModified(selected), [selected]);
+
+  const persistLayout = useCallback((next: SavedLayout) => {
+    writeState(layoutKey(instance), next);
+  }, [instance]);
+
+  const updateLayout = useCallback((patchValue: Partial<SavedLayout>, commit = true) => {
+    setLayout((current) => {
+      const next = { ...current, ...patchValue };
+      if (commit) persistLayout(next);
+      return next;
+    });
+  }, [persistLayout]);
+
+  const patch = useCallback((update: Partial<ModeDefinition>) => {
+    setDraft((current) => ({ ...current, ...update }));
+    setError(null);
+  }, []);
+
+  const patchNode = useCallback((update: Partial<ModeNode>) => {
+    setDraft((current) => {
+      const targetId = current.graph.nodes.find((item) => item.id === nodeId)?.id ?? current.graph.nodes[0]?.id;
+      if (!targetId) return current;
+      return {
+        ...current,
+        graph: {
+          ...current.graph,
+          nodes: current.graph.nodes.map((item) => (item.id === targetId ? { ...item, ...update } : item)),
+        },
+      };
+    });
+    setError(null);
+  }, [nodeId]);
+
+  const persist = useCallback(async () => {
     const problem = validateMode(draft, catalog.filter((mode) => mode.id !== draft.id).map((mode) => mode.id));
-    if (problem) { setError(problem); return; }
+    if (problem) {
+      setError(problem);
+      return;
+    }
     setSaving(true);
     try {
       await saveMode(draft);
       setSelectedId(draft.id);
       setError(null);
+      setStatusMessage("Saved");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setSaving(false);
     }
-  };
+  }, [catalog, draft]);
+
+  useEffect(() => {
+    if (!visible) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        const panel = rootRef.current;
+        if (!panel || !panel.contains(document.activeElement)) return;
+        event.preventDefault();
+        if (dirty && !saving) void persist();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [visible, dirty, saving, persist]);
+
+  const requestSelectMode = useCallback((nextId: string) => {
+    if (nextId === selectedId) {
+      setCompactTab("flow");
+      return;
+    }
+    if (dirty) {
+      setPendingSwitchId(nextId);
+      return;
+    }
+    setSelectedId(nextId);
+    setCompactTab("flow");
+  }, [dirty, selectedId]);
+
+  const openCreateBar = useCallback((template: CreateTemplate = "council", initialName = "") => {
+    setAddingNode(null);
+    setCreating(template);
+    setCreateName(initialName);
+    setError(null);
+  }, []);
 
   const create = async () => {
     const id = slugModeId(createName);
-    if (!id) { setError("Enter a name."); return; }
-    const source = creating === "clone" ? draft : null;
-    const mode = creating === "sequence" ? sequenceMode(id, createName.trim()) : creating === "clone" && source ? cloneAsCustom(source, id, createName.trim()) : blankTurnMode(id, createName.trim());
+    if (!id) {
+      setError("Enter a name for the new mode.");
+      return;
+    }
+    const label = createName.trim();
+    const firstProvider = providers[0] ?? null;
+    const secondProvider = providers[1] ?? providers[0] ?? null;
+    let mode: ModeDefinition;
+    if (creating === "sequence") {
+      mode = sequenceMode(id, label);
+    } else if (creating === "council") {
+      mode = multiProviderMode(id, label, providers.slice(0, 2));
+    } else if (creating === "review-loop") {
+      mode = reviewLoopMode(id, label, firstProvider, secondProvider);
+    } else if (creating === "clone") {
+      mode = cloneAsCustom(draft, id, label);
+    } else {
+      mode = blankTurnMode(id, label);
+    }
     try {
       await saveMode(mode);
       setSelectedId(mode.id);
       setCreating(null);
       setCreateName("");
+      setError(null);
+      setStatusMessage(`Created "${mode.label}"`);
+      setCompactTab("flow");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     }
   };
 
-  return (
-    <div id={sid("modes-panel")} className={cn("flex min-h-0 min-w-0 flex-1 bg-zinc-950 text-xs text-zinc-300", compact ? "flex-col" : "flex-row")}>
-      <aside id={sid("modes-gallery")} className={cn("flex shrink-0 flex-col border-zinc-800", compact ? "max-h-40 border-b" : "w-56 border-r")}>
-        <div id={sid("modes-gallery-head")} className="flex items-center justify-between border-b border-zinc-800 px-3 py-2">
-          <h2 id={sid("modes-gallery-title")} className="text-[11px] font-semibold uppercase tracking-wide text-zinc-400">Modes</h2>
-          <button id={sid("modes-create")} type="button" className={button} onClick={() => setCreating("turn")} title="Create a mode"><Plus id={sid("modes-create-icon")} size={14} /></button>
+  const openAddNode = useCallback((afterId: string | null = node?.id ?? null, placement: "sequential" | "parallel" = "sequential") => {
+    if (!editableGraph) return;
+    setCreating(null);
+    const anchor = draft.graph.nodes.find((item) => item.id === afterId) ?? node;
+    const anchorProvider = anchor?.provider?.trim() || draft.provider?.trim() || "";
+    const suggestedProvider = placement === "parallel"
+      ? (providers.find((agent) => agent !== anchorProvider) ?? anchorProvider)
+      : "";
+    const kind: ModeNodeKind = placement === "parallel" ? "turn" : "turn";
+    setAddingNode({
+      afterId: anchor && anchor.kind !== "finish" ? anchor.id : null,
+      placement: anchor && anchor.kind !== "finish" ? placement : "before-finish",
+      kind,
+      provider: suggestedProvider,
+      model: "",
+      title: suggestNodeTitle(kind, suggestedProvider, providerLabel),
+      customTitle: false,
+    });
+    setError(null);
+  }, [draft.graph.nodes, draft.provider, editableGraph, node, providerLabel, providers]);
+
+  const confirmAddNode = () => {
+    if (!addingNode) return;
+    const runsAgent = NODE_KIND_META[addingNode.kind].runsAgent;
+    const result = addNodeWithId(draft.graph, addingNode.kind, addingNode.title, {
+      provider: runsAgent ? (addingNode.provider || null) : null,
+      model: runsAgent ? (addingNode.model || null) : null,
+      afterId: addingNode.placement === "before-finish" ? null : addingNode.afterId,
+      placement: addingNode.placement === "parallel" ? "parallel" : "sequential",
+    });
+    setDraft((current) => ({ ...current, graph: result.graph }));
+    setNodeId(result.id);
+    setInspectorTab("step");
+    setAddingNode(null);
+    setError(null);
+  };
+
+  const handleDuplicateNode = useCallback((id: string, placement: "sequential" | "parallel") => {
+    setDraft((current) => {
+      const next = duplicateNode(current.graph, id, placement);
+      setNodeId(next.id);
+      return { ...current, graph: next.graph };
+    });
+    setInspectorTab("step");
+    setError(null);
+  }, []);
+
+  const handleRemoveNode = useCallback((id: string) => {
+    setDraft((current) => {
+      const nextGraph = removeNode(current.graph, id);
+      if (nodeId === id) {
+        setNodeId(nextGraph.nodes[0]?.id ?? null);
+      }
+      return { ...current, graph: nextGraph };
+    });
+    setError(null);
+  }, [nodeId]);
+
+  const handleMoveNode = useCallback((id: string, direction: -1 | 1) => {
+    setDraft((current) => ({ ...current, graph: moveNodeOrder(current.graph, id, direction) }));
+    setError(null);
+  }, []);
+
+  const handleAddEdge = useCallback((from: string, to: string, when: ModeEdgeWhen) => {
+    setDraft((current) => ({ ...current, graph: addEdge(current.graph, from, to, when) }));
+    setError(null);
+  }, []);
+
+  const handleUpdateEdge = useCallback((from: string, to: string, when: ModeEdgeWhen) => {
+    setDraft((current) => ({ ...current, graph: updateEdge(current.graph, from, to, when) }));
+    setError(null);
+  }, []);
+
+  const handleRemoveEdge = useCallback((from: string, to: string) => {
+    setDraft((current) => ({ ...current, graph: removeEdge(current.graph, from, to) }));
+    setError(null);
+  }, []);
+
+  const handleSelectNode = useCallback((id: string) => {
+    setNodeId(id);
+    setInspectorTab("step");
+  }, []);
+
+  const runConfirmedAction = async () => {
+    const action = confirmAction;
+    setConfirmAction(null);
+    if (!action) return;
+    try {
+      if (action === "reset") {
+        await resetMode(draft.id);
+        setStatusMessage("Reset to defaults");
+      } else {
+        await deleteMode(draft.id);
+        setSelectedId("agent");
+        setStatusMessage("Mode deleted");
+      }
+      setError(null);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  };
+
+  const addNodeProviderForModels = addingNode?.provider || draft.provider || defaultAgent;
+  const addNodeModels = useMemo(
+    () => (addingNode ? modelsForProvider(addNodeProviderForModels) : []),
+    [addingNode, addNodeProviderForModels, modelsForProvider],
+  );
+
+  if (!visible) return <div id={sid("modes-panel")} className="hidden" />;
+
+  const compact = containerWidth < 760;
+
+  const maxGallery = Math.max(
+    GALLERY_MIN,
+    Math.min(GALLERY_MAX, containerWidth - CENTER_MIN - (layout.inspectorOpen ? layout.inspectorWidth : 0)),
+  );
+  const maxInspector = Math.max(
+    INSPECTOR_MIN,
+    Math.min(INSPECTOR_MAX, containerWidth - CENTER_MIN - (layout.galleryOpen ? layout.galleryWidth : 0)),
+  );
+  const effectiveGalleryWidth = clamp(layout.galleryWidth, GALLERY_MIN, maxGallery);
+  const effectiveInspectorWidth = clamp(layout.inspectorWidth, INSPECTOR_MIN, maxInspector);
+
+  const providerIconFor = (value: string) =>
+    value ? <ProviderGlyph id={sid(`add-provider-opt-${value}`)} agent={value} label={providerLabel(value)} size="xs" /> : null;
+
+  const activeProviders = modeProviders(draft);
+  const previewText = previewTab === "plan"
+    ? previewPipelineSummary(draft, providerLabel)
+    : node
+      ? previewNodePrompt(node)
+      : previewPrompt(draft);
+
+  const renderCreateBar = () => {
+    if (!creating) return null;
+    const slug = slugModeId(createName);
+    return (
+      <div id={sid("modes-create-bar")} className="shrink-0 space-y-2 border-b border-zinc-800 bg-zinc-900/60 px-3 py-2.5">
+        <div id={sid("modes-create-head")} className="flex items-center justify-between gap-2">
+          <span id={sid("modes-create-heading")} className="text-[11px] font-semibold text-zinc-200">
+            New work mode
+          </span>
+          <button
+            id={sid("modes-create-cancel")}
+            type="button"
+            aria-label="Cancel creating mode"
+            onClick={() => setCreating(null)}
+            className="flex size-5 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+          >
+            <X id={sid("modes-create-cancel-icon")} size={12} />
+          </button>
         </div>
-        <div id={sid("modes-gallery-list")} className="min-h-0 flex-1 overflow-auto p-2">
-          {catalog.map((mode) => (
-            <button
-              id={sid(`modes-card-${mode.id}`)}
-              key={mode.id}
-              type="button"
-              onClick={() => setSelectedId(mode.id)}
-              className={cn("mb-1 w-full rounded-md border px-2 py-2 text-left", mode.id === selectedId ? "border-sky-500/50 bg-sky-500/10" : "border-zinc-800 hover:bg-zinc-900")}
+
+        <div id={sid("modes-create-templates")} className="flex flex-wrap gap-1.5">
+          {CREATE_TEMPLATES.map((tpl) => {
+            const active = creating === tpl.id;
+            return (
+              <button
+                id={sid(`modes-create-${tpl.id}`)}
+                key={tpl.id}
+                type="button"
+                aria-pressed={active}
+                title={tpl.hint}
+                onClick={() => setCreating(tpl.id)}
+                className={cn(
+                  "rounded-md border px-2 py-1 text-left text-[11px] motion-safe:transition-colors",
+                  active
+                    ? "border-sky-500/70 bg-sky-950/60 text-sky-200"
+                    : "border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200",
+                )}
+              >
+                <span id={sid(`modes-create-${tpl.id}-label`)} className="font-medium">{tpl.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div id={sid("modes-create-row")} className="flex flex-wrap items-center gap-2">
+          <input
+            id={sid("modes-create-name")}
+            ref={createInputRef}
+            className={cn(field, "max-w-64")}
+            value={createName}
+            placeholder="Mode name (e.g. Claude + Codex review)"
+            onChange={(event) => setCreateName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                void create();
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                setCreating(null);
+              }
+            }}
+          />
+          {slug ? (
+            <span id={sid("modes-create-slug")} className="font-mono text-[10px] text-zinc-500">
+              id: {slug}
+            </span>
+          ) : null}
+          <span id={sid("modes-create-template-hint")} className="min-w-0 flex-1 truncate text-[11px] text-zinc-500">
+            {CREATE_TEMPLATES.find((item) => item.id === creating)?.hint}
+          </span>
+          <button
+            id={sid("modes-create-confirm")}
+            type="button"
+            disabled={!slug}
+            onClick={() => void create()}
+            className="inline-flex h-7 items-center gap-1 rounded-md bg-sky-600 px-3 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+          >
+            <Plus id={sid("modes-create-confirm-icon")} size={12} />
+            <span id={sid("modes-create-confirm-label")}>Create mode</span>
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderAddNodeBar = () => {
+    if (!addingNode) return null;
+    const runsAgent = NODE_KIND_META[addingNode.kind].runsAgent;
+    const anchorTitle = addingNode.afterId
+      ? draft.graph.nodes.find((item) => item.id === addingNode.afterId)?.title ?? "selected"
+      : null;
+
+    return (
+      <div
+        id={sid("modes-add-node-bar")}
+        className="shrink-0 space-y-2 border-b border-zinc-800 bg-zinc-900/70 px-3 py-2.5"
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            setAddingNode(null);
+          }
+        }}
+      >
+        <div id={sid("modes-add-node-head")} className="flex items-center justify-between gap-2">
+          <div id={sid("modes-add-node-title-wrap")} className="flex items-center gap-1.5">
+            {addingNode.placement === "parallel" ? (
+              <GitFork id={sid("modes-add-node-head-icon")} size={13} className="text-sky-300" />
+            ) : (
+              <Plus id={sid("modes-add-node-head-icon")} size={13} className="text-sky-300" />
+            )}
+            <span id={sid("modes-add-node-heading")} className="text-[11px] font-semibold text-zinc-100">
+              {addingNode.placement === "parallel" ? "Add parallel agent node" : "Add flowchart node"}
+            </span>
+          </div>
+          <button
+            id={sid("modes-add-node-close")}
+            type="button"
+            aria-label="Cancel adding node"
+            onClick={() => setAddingNode(null)}
+            className="flex size-5 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+          >
+            <X id={sid("modes-add-node-close-icon")} size={12} />
+          </button>
+        </div>
+
+        <div id={sid("modes-add-node-grid")} className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          <div id={sid("modes-add-node-kind-field")} className="space-y-1">
+            <span id={sid("modes-add-node-kind-label")} className="block text-[10px] font-medium text-zinc-400">Step role</span>
+            <Combobox
+              id={sid("modes-add-node-kind")}
+              aria-label="New step role"
+              value={addingNode.kind}
+              className="w-full"
+              onValueChange={(value) => {
+                const nextKind = value as ModeNodeKind;
+                setAddingNode((current) => current && ({
+                  ...current,
+                  kind: nextKind,
+                  title: current.customTitle ? current.title : suggestNodeTitle(nextKind, current.provider, providerLabel),
+                }));
+              }}
             >
-              <div id={sid(`modes-card-${mode.id}-label`)} className="font-medium text-zinc-100">{mode.label}</div>
-              <div id={sid(`modes-card-${mode.id}-hint`)} className="mt-0.5 line-clamp-2 text-[11px] text-zinc-500">{mode.hint}</div>
-              <div id={sid(`modes-card-${mode.id}-badges`)} className="mt-1 flex flex-wrap gap-1">
-                {modeBadges(mode).map((badge) => (
-                  <span id={sid(`modes-card-${mode.id}-badge-${badge}`)} key={badge} className="rounded bg-zinc-800 px-1 py-0.5 text-[10px] text-zinc-400">{badge}</span>
+              {EDITABLE_NODE_KINDS.map((kind) => (
+                <option id={sid(`modes-add-node-kind-${kind}`)} key={kind} value={kind}>
+                  {NODE_KIND_META[kind].label}
+                </option>
+              ))}
+            </Combobox>
+          </div>
+
+          {runsAgent ? (
+            <div id={sid("modes-add-node-provider-field")} className="space-y-1">
+              <span id={sid("modes-add-node-provider-label")} className="block text-[10px] font-medium text-zinc-400">Provider / agent</span>
+              <Combobox
+                id={sid("modes-add-node-provider")}
+                aria-label="New node provider or agent"
+                value={addingNode.provider}
+                iconFor={providerIconFor}
+                className="w-full"
+                onValueChange={(value) => {
+                  setAddingNode((current) => current && ({
+                    ...current,
+                    provider: value,
+                    model: current.provider === value ? current.model : "",
+                    title: current.customTitle ? current.title : suggestNodeTitle(current.kind, value, providerLabel),
+                  }));
+                }}
+              >
+                <option id={sid("modes-add-node-provider-inherit")} value="">
+                  {draft.provider ? `Inherit (${providerLabel(draft.provider)})` : "Inherit chat provider"}
+                </option>
+                {providers.map((provider) => (
+                  <option id={sid(`modes-add-node-provider-${provider}`)} key={provider} value={provider}>
+                    {providerLabel(provider)}
+                  </option>
                 ))}
-              </div>
-            </button>
-          ))}
-        </div>
-      </aside>
+              </Combobox>
+            </div>
+          ) : null}
 
-      <section id={sid("modes-main")} className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header id={sid("modes-toolbar")} className="flex flex-wrap items-center gap-1 border-b border-zinc-800 px-3 py-2">
-          <div id={sid("modes-toolbar-title")} className="mr-auto min-w-0">
-            <div id={sid("modes-toolbar-name")} className="truncate text-sm font-medium text-zinc-100">{draft.label}</div>
-            <div id={sid("modes-toolbar-engine")} className="text-[11px] text-zinc-500">{engineOf(draft)} · {draft.graph.nodes.length} steps</div>
-          </div>
-          <button id={sid("modes-add-turn")} type="button" className={button} onClick={() => setDraft((current) => ({ ...current, graph: addNode(current.graph, "turn", "Step") }))}>Add step</button>
-          <button id={sid("modes-add-review")} type="button" className={button} onClick={() => setDraft((current) => ({ ...current, graph: addNode(current.graph, "review", "Review") }))}>Add review</button>
-          <button id={sid("modes-clone")} type="button" className={button} onClick={() => { setCreating("clone"); setCreateName(`${draft.label} copy`); }}><Copy id={sid("modes-clone-icon")} size={12} />Clone</button>
-          <button id={sid("modes-hide")} type="button" className={button} onClick={() => patch({ hidden: !draft.hidden })}>{draft.hidden ? <Eye id={sid("modes-hide-icon")} size={12} /> : <EyeOff id={sid("modes-hide-icon")} size={12} />}{draft.hidden ? "Show" : "Hide"}</button>
-          {draft.builtin ? <button id={sid("modes-reset")} type="button" className={button} onClick={() => void resetMode(draft.id).catch((caught) => setError(String(caught)))}><RotateCcw id={sid("modes-reset-icon")} size={12} />Reset</button> : <button id={sid("modes-delete")} type="button" className={button} onClick={() => void deleteMode(draft.id).then(() => setSelectedId("agent")).catch((caught) => setError(String(caught)))}><Trash2 id={sid("modes-delete-icon")} size={12} />Delete</button>}
-          <button id={sid("modes-save")} type="button" className={cn(button, "bg-sky-500/20 text-sky-200")} disabled={saving} onClick={() => void persist()}><Save id={sid("modes-save-icon")} size={12} />Save</button>
-        </header>
-        {error ? <p id={sid("modes-error")} className="border-b border-red-900/50 bg-red-950/40 px-3 py-1 text-red-300">{error}</p> : null}
-        {creating ? (
-          <div id={sid("modes-create-bar")} className="flex flex-wrap items-center gap-2 border-b border-zinc-800 px-3 py-2">
-            <input id={sid("modes-create-name")} className={cn(field, "max-w-56")} value={createName} placeholder="Mode name" onChange={(event) => setCreateName(event.target.value)} />
-            <button id={sid("modes-create-turn")} type="button" className={button} onClick={() => setCreating("turn")}>Single turn</button>
-            <button id={sid("modes-create-sequence")} type="button" className={button} onClick={() => setCreating("sequence")}>Sequence</button>
-            <button id={sid("modes-create-confirm")} type="button" className={cn(button, "text-sky-200")} onClick={() => void create()}>Create</button>
-            <button id={sid("modes-create-cancel")} type="button" className={button} onClick={() => setCreating(null)}>Cancel</button>
-          </div>
-        ) : null}
-        <div id={sid("modes-flow-wrap")} className="flex min-h-0 flex-1 flex-col">
-          <ModesFlow id={sid("modes-flow")} graph={draft.graph} selected={node?.id ?? null} onSelect={setNodeId} />
-        </div>
-        <div id={sid("modes-preview")} className="border-t border-zinc-800 p-3">
-          <div id={sid("modes-preview-label")} className="mb-1 text-[11px] uppercase tracking-wide text-zinc-500">Turn preview</div>
-          <pre id={sid("modes-preview-text")} className="max-h-28 overflow-auto whitespace-pre-wrap rounded border border-zinc-800 bg-zinc-900 p-2 text-[11px] text-zinc-300">{previewPrompt(draft)}</pre>
-        </div>
-      </section>
+          {runsAgent ? (
+            <div id={sid("modes-add-node-model-field")} className="space-y-1">
+              <span id={sid("modes-add-node-model-label")} className="block text-[10px] font-medium text-zinc-400">
+                {addingNode.provider
+                  ? `Model (${providerLabel(addingNode.provider)})`
+                  : draft.provider
+                    ? `Model (${providerLabel(draft.provider)})`
+                    : "Model (chat provider)"}
+              </span>
+              <ModelCombobox
+                id={sid("modes-add-node-model")}
+                value={addingNode.model}
+                models={addNodeModels}
+                loading={modelsLoading}
+                disabled={false}
+                dense
+                allowCustom
+                emptyLabel="Provider default"
+                onChange={(nextModel) => setAddingNode((current) => current && ({ ...current, model: nextModel }))}
+              />
+            </div>
+          ) : null}
 
-      <aside id={sid("modes-inspector")} className={cn("flex shrink-0 flex-col overflow-auto border-zinc-800 p-3", compact ? "max-h-64 border-t" : "w-80 border-l")}>
-        <div id={sid("modes-inspector-mode")} className="space-y-2">
-          <label id={sid("modes-label-name")} className="block text-[11px] text-zinc-500">Name<input id={sid("modes-name")} className={cn(field, "mt-1")} value={draft.label} onChange={(event) => patch({ label: event.target.value })} /></label>
-          <label id={sid("modes-label-hint")} className="block text-[11px] text-zinc-500">What it does<textarea id={sid("modes-hint")} className={cn(field, "mt-1 h-16")} value={draft.hint} onChange={(event) => patch({ hint: event.target.value })} /></label>
-          <label id={sid("modes-label-permission")} className="block text-[11px] text-zinc-500">Permission
-            <select id={sid("modes-permission")} className={cn(field, "mt-1")} value={draft.permission} onChange={(event) => patch({ permission: event.target.value as ModePermission })}>
-              <option id={sid("modes-permission-inherit")} value="inherit">Use Agent settings</option>
-              {AGENT_PERMISSIONS.map((item) => <option id={sid(`modes-permission-${item.mode}`)} key={item.mode} value={item.mode}>{item.label}</option>)}
-            </select>
+          <label id={sid("modes-add-node-title-field")} className="block space-y-1">
+            <span id={sid("modes-add-node-title-label")} className="block text-[10px] font-medium text-zinc-400">Title</span>
+            <input
+              id={sid("modes-add-node-title")}
+              ref={addNodeTitleRef}
+              className={field}
+              value={addingNode.title}
+              placeholder="Step title"
+              onChange={(event) => setAddingNode((current) => current && ({
+                ...current,
+                title: event.target.value,
+                customTitle: event.target.value.trim().length > 0,
+              }))}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  confirmAddNode();
+                }
+              }}
+            />
           </label>
-          <fieldset id={sid("modes-tools")} className="space-y-1">
-            <legend id={sid("modes-tools-legend")} className="text-[11px] text-zinc-500">Tools</legend>
-            <label id={sid("modes-tools-all")} className="flex items-center gap-2"><input id={sid("modes-tools-all-input")} type="checkbox" checked={draft.tools == null} onChange={(event) => patch({ tools: event.target.checked ? null : MODE_TOOLS.map((item) => item.id) })} />All enabled tools</label>
-            {draft.tools ? MODE_TOOLS.map((tool) => (
-              <label id={sid(`modes-tool-${tool.id}`)} key={tool.id} className="flex items-center gap-2">
-                <input
-                  id={sid(`modes-tool-${tool.id}-input`)}
-                  type="checkbox"
-                  checked={draft.tools?.includes(tool.id) === true}
-                  onChange={(event) => patch({ tools: event.target.checked ? [...(draft.tools ?? []), tool.id] : (draft.tools ?? []).filter((item) => item !== tool.id) })}
-                />
-                {tool.label}
-              </label>
-            )) : null}
-          </fieldset>
-          <button id={sid("modes-advanced")} type="button" className={button} onClick={() => setAdvanced((value) => !value)}>{advanced ? "Hide advanced" : "Show advanced"}</button>
-          {advanced ? (
-            <div id={sid("modes-advanced-fields")} className="space-y-2">
-              <label id={sid("modes-label-slash")} className="block text-[11px] text-zinc-500">Slash command<input id={sid("modes-slash")} className={cn(field, "mt-1")} value={draft.slash ?? ""} placeholder="optional" onChange={(event) => patch({ slash: slugModeId(event.target.value) || undefined })} /></label>
-              <label id={sid("modes-label-provider")} className="block text-[11px] text-zinc-500">Default provider
-                <select id={sid("modes-provider")} className={cn(field, "mt-1")} value={draft.provider ?? ""} onChange={(event) => patch({ provider: event.target.value || null })}>
-                  <option id={sid("modes-provider-chat")} value="">Use the chat provider</option>
-                  {providers.map((provider) => <option id={sid(`modes-provider-${provider}`)} key={provider} value={provider}>{provider}</option>)}
-                </select>
-              </label>
-              <label id={sid("modes-label-model")} className="block text-[11px] text-zinc-500">Default model<input id={sid("modes-model")} className={cn(field, "mt-1")} value={draft.model ?? ""} onChange={(event) => patch({ model: event.target.value || null })} /></label>
-              <label id={sid("modes-rules")} className="flex items-center gap-2"><input id={sid("modes-rules-input")} type="checkbox" checked={draft.context.rules} onChange={(event) => patch({ context: { ...draft.context, rules: event.target.checked } })} />Project rules</label>
-              <label id={sid("modes-skills")} className="flex items-center gap-2"><input id={sid("modes-skills-input")} type="checkbox" checked={draft.context.skills} onChange={(event) => patch({ context: { ...draft.context, skills: event.target.checked } })} />Skills</label>
-              <label id={sid("modes-mcp")} className="flex items-center gap-2"><input id={sid("modes-mcp-input")} type="checkbox" checked={draft.context.mcp} onChange={(event) => patch({ context: { ...draft.context, mcp: event.target.checked, }, tools: event.target.checked ? draft.tools : [] })} />MCP servers</label>
+        </div>
+
+        <div id={sid("modes-add-node-footer")} className="flex flex-wrap items-center gap-2 pt-0.5">
+          <div id={sid("modes-add-node-placement")} className="flex flex-wrap items-center gap-1">
+            <span id={sid("modes-add-node-placement-label")} className="text-[10px] text-zinc-500">Insert:</span>
+            {anchorTitle ? (
+              <>
+                <button
+                  id={sid("modes-add-node-place-seq")}
+                  type="button"
+                  aria-pressed={addingNode.placement === "sequential"}
+                  onClick={() => setAddingNode((current) => current && ({ ...current, placement: "sequential" }))}
+                  className={cn(
+                    "rounded border px-2 py-0.5 text-[11px]",
+                    addingNode.placement === "sequential"
+                      ? "border-sky-500/70 bg-sky-950/60 text-sky-200"
+                      : "border-zinc-800 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200",
+                  )}
+                >
+                  After &ldquo;{anchorTitle}&rdquo;
+                </button>
+                <button
+                  id={sid("modes-add-node-place-par")}
+                  type="button"
+                  aria-pressed={addingNode.placement === "parallel"}
+                  onClick={() => setAddingNode((current) => current && ({ ...current, placement: "parallel" }))}
+                  className={cn(
+                    "rounded border px-2 py-0.5 text-[11px]",
+                    addingNode.placement === "parallel"
+                      ? "border-sky-500/70 bg-sky-950/60 text-sky-200"
+                      : "border-zinc-800 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200",
+                  )}
+                >
+                  In parallel with &ldquo;{anchorTitle}&rdquo;
+                </button>
+              </>
+            ) : null}
+            <button
+              id={sid("modes-add-node-place-end")}
+              type="button"
+              aria-pressed={addingNode.placement === "before-finish"}
+              onClick={() => setAddingNode((current) => current && ({ ...current, placement: "before-finish" }))}
+              className={cn(
+                "rounded border px-2 py-0.5 text-[11px]",
+                addingNode.placement === "before-finish"
+                  ? "border-sky-500/70 bg-sky-950/60 text-sky-200"
+                  : "border-zinc-800 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200",
+              )}
+            >
+              Before Finish
+            </button>
+          </div>
+          <div id={sid("modes-add-node-actions")} className="ml-auto flex items-center gap-1.5">
+            <button
+              id={sid("modes-add-node-cancel")}
+              type="button"
+              onClick={() => setAddingNode(null)}
+              className={toolbarButton}
+            >
+              Cancel
+            </button>
+            <button
+              id={sid("modes-add-node-confirm")}
+              type="button"
+              onClick={confirmAddNode}
+              className="inline-flex h-7 items-center gap-1 rounded-md bg-sky-600 px-3 text-xs font-medium text-white hover:bg-sky-500"
+            >
+              <Plus id={sid("modes-add-node-confirm-icon")} size={12} />
+              <span id={sid("modes-add-node-confirm-label")}>Add step</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderMainPane = () => (
+    <section id={sid("modes-main")} className="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-950">
+      <header id={sid("modes-toolbar")} className="flex min-h-10 shrink-0 flex-wrap items-center gap-1.5 border-b border-zinc-800 px-3 py-1.5">
+        {!compact && !layout.galleryOpen ? (
+          <button
+            id={sid("modes-gallery-open")}
+            type="button"
+            title="Show modes sidebar"
+            aria-label="Show modes sidebar"
+            onClick={() => updateLayout({ galleryOpen: true })}
+            className={toolbarButton}
+          >
+            <PanelLeft id={sid("modes-gallery-open-icon")} size={13} />
+          </button>
+        ) : null}
+
+        <div id={sid("modes-toolbar-title")} className="mr-auto flex min-w-0 items-center gap-2">
+          <ModeGlyph id={sid("modes-toolbar-icon")} mode={draft} size={15} />
+          <div id={sid("modes-toolbar-copy")} className="min-w-0">
+            <div id={sid("modes-toolbar-name-row")} className="flex items-center gap-1.5">
+              <span id={sid("modes-toolbar-name")} className="truncate text-sm font-medium text-zinc-100">
+                {draft.label || "Untitled mode"}
+              </span>
+              {dirty ? (
+                <span id={sid("modes-toolbar-dirty")} className="shrink-0 rounded-full bg-amber-950 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                  Unsaved
+                </span>
+              ) : statusMessage ? (
+                <span id={sid("modes-toolbar-status")} className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-emerald-950 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                  <Check id={sid("modes-toolbar-status-icon")} size={10} />
+                  {statusMessage}
+                </span>
+              ) : null}
+            </div>
+            <div id={sid("modes-toolbar-engine")} className="flex items-center gap-1.5 text-[11px] text-zinc-500">
+              <span id={sid("modes-toolbar-engine-text")}>
+                {engineLabel(engineOf(draft))} · {executableStepCount(draft)} steps
+              </span>
+              {activeProviders.length > 0 ? (
+                <span id={sid("modes-toolbar-providers")} className="inline-flex items-center gap-1 text-zinc-400">
+                  <span id={sid("modes-toolbar-providers-sep")}>·</span>
+                  {activeProviders.map((agent) => (
+                    <span
+                      id={sid(`modes-toolbar-provider-${agent}`)}
+                      key={agent}
+                      title={providerLabel(agent)}
+                      className="inline-flex items-center gap-1 rounded bg-zinc-900 px-1 py-0.5 text-[10px] text-zinc-300"
+                    >
+                      <ProviderGlyph id={sid(`modes-toolbar-provider-${agent}-glyph`)} agent={agent} label={providerLabel(agent)} size="xs" />
+                      <span id={sid(`modes-toolbar-provider-${agent}-label`)} className="hidden xl:inline">{providerLabel(agent)}</span>
+                    </span>
+                  ))}
+                </span>
+              ) : null}
+            </div>
+          </div>
+        </div>
+
+        <div id={sid("modes-toolbar-actions")} className="flex flex-wrap items-center gap-1">
+          <button
+            id={sid("modes-clone")}
+            type="button"
+            className={toolbarButton}
+            title="Clone this mode into a new custom mode"
+            onClick={() => openCreateBar("clone", `${draft.label} copy`)}
+          >
+            <Copy id={sid("modes-clone-icon")} size={12} />
+            <span id={sid("modes-clone-label")}>Clone</span>
+          </button>
+
+          <button
+            id={sid("modes-hide")}
+            type="button"
+            className={toolbarButton}
+            title={draft.hidden ? "Show this mode in the chat mode menu" : "Hide this mode from the chat mode menu"}
+            onClick={() => patch({ hidden: !draft.hidden })}
+          >
+            {draft.hidden ? <Eye id={sid("modes-hide-icon")} size={12} /> : <EyeOff id={sid("modes-hide-icon")} size={12} />}
+            <span id={sid("modes-hide-label")}>{draft.hidden ? "Show" : "Hide"}</span>
+          </button>
+
+          {draft.builtin ? (
+            <button
+              id={sid("modes-reset")}
+              type="button"
+              disabled={!builtinModified && !dirty}
+              className={toolbarButton}
+              title={builtinModified ? "Reset this built-in mode to defaults" : "No saved overrides to reset"}
+              onClick={() => setConfirmAction("reset")}
+            >
+              <RotateCcw id={sid("modes-reset-icon")} size={12} />
+              <span id={sid("modes-reset-label")}>Reset</span>
+            </button>
+          ) : (
+            <button
+              id={sid("modes-delete")}
+              type="button"
+              className={cn(toolbarButton, "hover:text-red-300")}
+              title="Delete this custom mode"
+              onClick={() => setConfirmAction("delete")}
+            >
+              <Trash2 id={sid("modes-delete-icon")} size={12} />
+              <span id={sid("modes-delete-label")}>Delete</span>
+            </button>
+          )}
+
+          {dirty ? (
+            <button
+              id={sid("modes-discard")}
+              type="button"
+              className={toolbarButton}
+              title="Discard unsaved changes"
+              onClick={() => {
+                setDraft(cloneMode(selected));
+                setNodeId(selected.graph.nodes[0]?.id ?? null);
+                setError(null);
+              }}
+            >
+              <Undo2 id={sid("modes-discard-icon")} size={12} />
+              <span id={sid("modes-discard-label")}>Discard</span>
+            </button>
+          ) : null}
+
+          <button
+            id={sid("modes-save")}
+            type="button"
+            disabled={saving || !dirty}
+            title="Save changes (Ctrl+S)"
+            onClick={() => void persist()}
+            className={cn(
+              "inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[11px] font-medium motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-sky-500 disabled:opacity-40",
+              dirty
+                ? "bg-sky-600 text-white hover:bg-sky-500"
+                : "border border-zinc-800 bg-zinc-900 text-zinc-400",
+            )}
+          >
+            <Save id={sid("modes-save-icon")} size={12} />
+            <span id={sid("modes-save-label")}>{saving ? "Saving…" : "Save"}</span>
+          </button>
+
+          {!compact && !layout.inspectorOpen ? (
+            <button
+              id={sid("modes-inspector-open")}
+              type="button"
+              title="Show inspector sidebar"
+              aria-label="Show inspector sidebar"
+              onClick={() => updateLayout({ inspectorOpen: true })}
+              className={toolbarButton}
+            >
+              <PanelRight id={sid("modes-inspector-open-icon")} size={13} />
+            </button>
+          ) : null}
+        </div>
+      </header>
+
+      {error ? (
+        <div id={sid("modes-error")} role="alert" className="flex shrink-0 items-center justify-between gap-2 border-b border-red-900/60 bg-red-950/50 px-3 py-1.5 text-xs text-red-300">
+          <span id={sid("modes-error-text")}>{error}</span>
+          <button
+            id={sid("modes-error-dismiss")}
+            type="button"
+            aria-label="Dismiss error"
+            onClick={() => setError(null)}
+            className="rounded p-0.5 text-red-300 hover:bg-red-900/40"
+          >
+            <X id={sid("modes-error-dismiss-icon")} size={12} />
+          </button>
+        </div>
+      ) : null}
+
+      {renderCreateBar()}
+      {renderAddNodeBar()}
+
+      <div id={sid("modes-flow-wrap")} className="flex min-h-0 flex-1 flex-col">
+        <ModesFlow
+          id={sid("modes-flow")}
+          mode={draft}
+          graph={draft.graph}
+          selected={node?.id ?? null}
+          editable={editableGraph}
+          providerLabel={providerLabel}
+          modelName={modelName}
+          onSelect={(id) => {
+            handleSelectNode(id);
+            if (!compact && !layout.inspectorOpen) updateLayout({ inspectorOpen: true });
+          }}
+          onOpenAddNode={openAddNode}
+          onDuplicateNode={handleDuplicateNode}
+          onRemoveNode={handleRemoveNode}
+          onMoveNode={handleMoveNode}
+          onCloneEditable={() => openCreateBar("clone", `${draft.label} custom`)}
+        />
+      </div>
+
+      {!compact && layout.previewOpen ? (
+        <Splitter
+          id={sid("modes-preview-splitter")}
+          orientation="horizontal"
+          size={layout.previewHeight}
+          min={PREVIEW_MIN}
+          max={PREVIEW_MAX}
+          invert
+          label="Resize preview pane"
+          onResize={(previewHeight) => updateLayout({ previewHeight }, false)}
+          onCommit={(previewHeight) => updateLayout({ previewHeight }, true)}
+          onReset={() => updateLayout({ previewHeight: DEFAULT_LAYOUT.previewHeight }, true)}
+        />
+      ) : null}
+
+      <div
+        id={sid("modes-preview")}
+        style={!compact && layout.previewOpen ? { height: `${layout.previewHeight}px` } : undefined}
+        className={cn("flex shrink-0 flex-col border-t border-zinc-800 bg-chrome", !layout.previewOpen && "border-t")}
+      >
+        <div id={sid("modes-preview-head")} className="flex h-8 shrink-0 items-center gap-1.5 px-3">
+          <button
+            id={sid("modes-preview-toggle")}
+            type="button"
+            aria-expanded={layout.previewOpen}
+            onClick={() => updateLayout({ previewOpen: !layout.previewOpen })}
+            className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-zinc-400 hover:text-zinc-200"
+          >
+            {layout.previewOpen ? <ChevronDown id={sid("modes-preview-toggle-icon")} size={12} /> : <ChevronUp id={sid("modes-preview-toggle-icon")} size={12} />}
+            <span id={sid("modes-preview-label")}>Preview</span>
+          </button>
+          {layout.previewOpen ? (
+            <div id={sid("modes-preview-tabs")} className="ml-2 flex items-center gap-1">
+              <button
+                id={sid("modes-preview-tab-plan")}
+                type="button"
+                aria-pressed={previewTab === "plan"}
+                onClick={() => setPreviewTab("plan")}
+                className={cn(
+                  "rounded px-1.5 py-0.5 text-[10px] font-medium",
+                  previewTab === "plan" ? "bg-zinc-800 text-zinc-100" : "text-zinc-500 hover:text-zinc-300",
+                )}
+              >
+                Execution plan
+              </button>
+              <button
+                id={sid("modes-preview-tab-prompt")}
+                type="button"
+                aria-pressed={previewTab === "prompt"}
+                onClick={() => setPreviewTab("prompt")}
+                className={cn(
+                  "rounded px-1.5 py-0.5 text-[10px] font-medium",
+                  previewTab === "prompt" ? "bg-zinc-800 text-zinc-100" : "text-zinc-500 hover:text-zinc-300",
+                )}
+              >
+                {node ? `${node.title} prompt` : "Turn prompt"}
+              </button>
             </div>
           ) : null}
         </div>
-
-        {node ? (
-          <div id={sid("modes-node")} className="mt-4 space-y-2 border-t border-zinc-800 pt-3">
-            <div id={sid("modes-node-titlebar")} className="flex items-center justify-between">
-              <h3 id={sid("modes-node-heading")} className="text-[11px] font-semibold uppercase tracking-wide text-zinc-400">Selected step</h3>
-              <button id={sid("modes-node-remove")} type="button" className={button} onClick={() => setDraft((current) => ({ ...current, graph: removeNode(current.graph, node.id) }))}>Remove</button>
-            </div>
-            <label id={sid("modes-node-label-title")} className="block text-[11px] text-zinc-500">Title<input id={sid("modes-node-title")} className={cn(field, "mt-1")} value={node.title} onChange={(event) => patchNode({ title: event.target.value })} /></label>
-            <label id={sid("modes-node-label-instruction")} className="block text-[11px] text-zinc-500">Forced instruction<textarea id={sid("modes-node-instruction")} className={cn(field, "mt-1 h-28")} value={node.instruction} onChange={(event) => patchNode({ instruction: event.target.value })} /></label>
-            {advanced ? (
-              <div id={sid("modes-node-advanced")} className="space-y-2">
-                <label id={sid("modes-node-label-provider")} className="block text-[11px] text-zinc-500">Provider
-                  <select id={sid("modes-node-provider")} className={cn(field, "mt-1")} value={node.provider ?? ""} onChange={(event) => patchNode({ provider: event.target.value || null })}>
-                    <option id={sid("modes-node-provider-inherit")} value="">Inherit</option>
-                    {providers.map((provider) => <option id={sid(`modes-node-provider-${provider}`)} key={provider} value={provider}>{provider}</option>)}
-                  </select>
-                </label>
-                <label id={sid("modes-node-label-model")} className="block text-[11px] text-zinc-500">Model<input id={sid("modes-node-model")} className={cn(field, "mt-1")} value={node.model ?? ""} onChange={(event) => patchNode({ model: event.target.value || null })} /></label>
-                <label id={sid("modes-node-label-thinking")} className="block text-[11px] text-zinc-500">Thinking
-                  <select id={sid("modes-node-thinking")} className={cn(field, "mt-1")} value={node.thinking ?? ""} onChange={(event) => patchNode({ thinking: (event.target.value || null) as ThinkingMode | null })}>
-                    <option id={sid("modes-node-thinking-inherit")} value="">Inherit</option>
-                    {THINKING_LEVELS.map((level) => <option id={sid(`modes-node-thinking-${level.id}`)} key={level.id} value={level.id}>{level.label}</option>)}
-                  </select>
-                </label>
-                <label id={sid("modes-node-label-permission")} className="block text-[11px] text-zinc-500">Step permission
-                  <select id={sid("modes-node-permission")} className={cn(field, "mt-1")} value={node.permission} onChange={(event) => patchNode({ permission: event.target.value as ModePermission })}>
-                    <option id={sid("modes-node-permission-inherit")} value="inherit">Inherit</option>
-                    {AGENT_PERMISSIONS.map((item) => <option id={sid(`modes-node-permission-${item.mode}`)} key={item.mode} value={item.mode as AgentPermissionMode}>{item.label}</option>)}
-                  </select>
-                </label>
-                <label id={sid("modes-node-isolate")} className="flex items-center gap-2"><input id={sid("modes-node-isolate-input")} type="checkbox" checked={node.isolate} onChange={(event) => patchNode({ isolate: event.target.checked })} />Run in a private session</label>
-              </div>
-            ) : null}
-          </div>
+        {layout.previewOpen ? (
+          <pre id={sid("modes-preview-text")} className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap border-t border-zinc-800/70 bg-zinc-950/60 px-3 py-2 font-mono text-[11px] leading-5 text-zinc-300">
+            {previewText}
+          </pre>
         ) : null}
-      </aside>
+      </div>
+    </section>
+  );
+
+  const gallery = (
+    <ModeGallery
+      sid={sid}
+      catalog={catalog}
+      selectedId={selectedId}
+      dirtySelected={dirty}
+      providerLabel={providerLabel}
+      onSelect={requestSelectMode}
+      onStartCreate={() => {
+        openCreateBar("council");
+        if (compact) setCompactTab("flow");
+      }}
+      onCollapse={!compact ? () => updateLayout({ galleryOpen: false }) : undefined}
+      width={!compact ? effectiveGalleryWidth : undefined}
+      className={compact ? "min-h-0 flex-1" : undefined}
+    />
+  );
+
+  const inspector = (
+    <ModeInspector
+      sid={sid}
+      draft={draft}
+      node={node}
+      tab={inspectorTab}
+      onTabChange={setInspectorTab}
+      providers={providers}
+      defaultAgent={defaultAgent}
+      providerLabel={providerLabel}
+      modelsForProvider={modelsForProvider}
+      editable={editableGraph}
+      onPatchMode={patch}
+      onPatchNode={patchNode}
+      onSelectNode={handleSelectNode}
+      onDuplicateNode={handleDuplicateNode}
+      onRemoveNode={handleRemoveNode}
+      onMoveNode={handleMoveNode}
+      onAddEdge={handleAddEdge}
+      onUpdateEdge={handleUpdateEdge}
+      onRemoveEdge={handleRemoveEdge}
+      onCloneEditable={() => openCreateBar("clone", `${draft.label} custom`)}
+      onCollapse={!compact ? () => updateLayout({ inspectorOpen: false }) : undefined}
+      width={!compact ? effectiveInspectorWidth : undefined}
+      className={compact ? "min-h-0 flex-1" : undefined}
+    />
+  );
+
+  return (
+    <div
+      id={sid("modes-panel")}
+      ref={rootRef}
+      className={cn("flex min-h-0 min-w-0 flex-1 bg-zinc-950 text-xs text-zinc-300", compact ? "flex-col" : "flex-row")}
+    >
+      {compact ? (
+        <>
+          <nav id={sid("modes-compact-nav")} aria-label="Modes builder sections" className="flex shrink-0 items-center gap-1 border-b border-zinc-800 bg-chrome px-2 py-1.5">
+            {([
+              ["modes", "Modes", PanelLeft],
+              ["flow", "Flowchart", Workflow],
+              ["inspect", "Inspector", SlidersHorizontal],
+            ] as const).map(([key, label, Icon]) => (
+              <button
+                id={sid(`modes-compact-tab-${key}`)}
+                key={key}
+                type="button"
+                aria-pressed={compactTab === key}
+                onClick={() => setCompactTab(key)}
+                className={cn(
+                  "inline-flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium",
+                  compactTab === key ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200",
+                )}
+              >
+                <Icon id={sid(`modes-compact-tab-${key}-icon`)} size={12} />
+                <span id={sid(`modes-compact-tab-${key}-label`)}>{label}</span>
+              </button>
+            ))}
+          </nav>
+          {compactTab === "modes" ? gallery : compactTab === "inspect" ? inspector : renderMainPane()}
+        </>
+      ) : (
+        <>
+          {layout.galleryOpen ? (
+            <>
+              {gallery}
+              <Splitter
+                id={sid("modes-gallery-splitter")}
+                orientation="vertical"
+                size={effectiveGalleryWidth}
+                min={GALLERY_MIN}
+                max={maxGallery}
+                label="Resize modes sidebar"
+                onResize={(galleryWidth) => updateLayout({ galleryWidth }, false)}
+                onCommit={(galleryWidth) => updateLayout({ galleryWidth }, true)}
+                onReset={() => updateLayout({ galleryWidth: DEFAULT_LAYOUT.galleryWidth }, true)}
+              />
+            </>
+          ) : null}
+
+          {renderMainPane()}
+
+          {layout.inspectorOpen ? (
+            <>
+              <Splitter
+                id={sid("modes-inspector-splitter")}
+                orientation="vertical"
+                size={effectiveInspectorWidth}
+                min={INSPECTOR_MIN}
+                max={maxInspector}
+                invert
+                label="Resize inspector sidebar"
+                onResize={(inspectorWidth) => updateLayout({ inspectorWidth }, false)}
+                onCommit={(inspectorWidth) => updateLayout({ inspectorWidth }, true)}
+                onReset={() => updateLayout({ inspectorWidth: DEFAULT_LAYOUT.inspectorWidth }, true)}
+              />
+              {inspector}
+            </>
+          ) : null}
+        </>
+      )}
+
+      <ActionConfirmDialog
+        id={sid("modes-unsaved-dialog")}
+        title="Unsaved changes"
+        copy={`Discard unsaved changes to "${draft.label}" and switch modes?`}
+        confirmLabel="Discard & switch"
+        confirmTone="destructive"
+        open={pendingSwitchId !== null}
+        onClose={() => setPendingSwitchId(null)}
+        onConfirm={() => {
+          const next = pendingSwitchId;
+          setPendingSwitchId(null);
+          if (next) {
+            setSelectedId(next);
+            setCompactTab("flow");
+          }
+        }}
+      />
+
+      <ActionConfirmDialog
+        id={sid("modes-confirm-dialog")}
+        title={confirmAction === "reset" ? "Reset built-in mode" : "Delete custom mode"}
+        copy={
+          confirmAction === "reset"
+            ? `Restore "${draft.label}" to its default steps and settings?`
+            : `Delete "${draft.label}" permanently?`
+        }
+        confirmLabel={confirmAction === "reset" ? "Reset" : "Delete"}
+        confirmTone="destructive"
+        open={confirmAction !== null}
+        onClose={() => setConfirmAction(null)}
+        onConfirm={() => void runConfirmedAction()}
+      />
     </div>
   );
 });

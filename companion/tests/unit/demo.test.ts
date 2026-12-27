@@ -74,6 +74,20 @@ test("demo queue cancel and send now change only that queued item", () => {
   expect(original.chats.find(c => c.id === "2")?.queue).toHaveLength(2);
 });
 
+test("reading a finished chat marks it viewed", () => {
+  const original = initialCatalog(demo());
+  const finished = { ...original.chats[0], id: "finished", status: "attention", actions: [] };
+  original.chats.push(finished);
+  const viewed = simulate(original, { kind: "read", id: "finished", limit: 60 }, "read", 1);
+  expect(viewed.chats.find(c => c.id === "finished")?.status).toBe("done");
+  expect(original.chats.find(c => c.id === "finished")?.status).toBe("attention");
+  const waiting = original.chats.find(c => c.actions.length)!;
+  expect(simulate(original, { kind: "read", id: waiting.id, limit: 60 }, "wait", 2)).toBe(original);
+  const failed = { ...finished, id: "failed", status: "failure" };
+  original.chats.push(failed);
+  expect(simulate(original, { kind: "read", id: "failed", limit: 60 }, "fail", 3)).toBe(original);
+});
+
 test("demo createProject adds a named project and records the receipt", () => {
   const original = initialCatalog(demo());
   expect(original.canCreateProject).toBe(true);
