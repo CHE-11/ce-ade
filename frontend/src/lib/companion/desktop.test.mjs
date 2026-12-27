@@ -190,7 +190,7 @@ async function setup() {
   const run = (cmd, permissions = access, active = () => true, scope) => bridge(permissions, active, cmd, "receipt", scope);
   const catalog = await run();
   const chat = catalog.chats.find((c) => c.project === catalog.projects[1].id);
-  return { stored, state, calls, run, catalog, chat, plan, projects, settingsObj, sharesAlert, alertChatId, client:mocks["../agent-client"],desktopBridge };
+  return { stored, state, calls, run, catalog, chat, plan, projects, settingsObj, sharesAlert, alertChatId, client:mocks["../agent-client"],gateway:mocks["../ai-chat-gateway"],desktopBridge };
 }
 test("a provider change keeps one conversation, history, worktree and routing across reconnects", async()=>{
   const {state,calls,run,catalog,client,desktopBridge}=await setup();
@@ -464,6 +464,77 @@ test("companion allow-all choices reach the desktop permission answer", async ()
   const chat = await setup();
   assert.equal(await chat.run({ kind: "decide", id: chat.chat.id, action: chat.chat.actions[0].id, choice: "allowChat" }), true);
   assert.deepEqual(chat.calls[0], ["turn", "r", true, "allowChat"]);
+});
+test("a provider approval that names only its turn reaches Companion and can be answered", async () => {
+  // The daemon sends no project, agent or session. Run the store's real handler on its payload.
+  const source = await readFile(new URL("../stores/agents.ts", import.meta.url), "utf8");
+  const body = source.slice(source.indexOf("    applyPermissionRequest: (request) => {"), source.indexOf("    clearPermissionRequest: (requestId)"));
+  const js = ts.transpileModule("const store = {" + body + "};", { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const { run, state, calls, chat } = await setup();
+  state.pendingPermissions = {};
+  state.pendingQuestions = {};
+  state.active = { agent: "Other", name: "elsewhere" };
+  const alerts = [];
+  const mocks = {
+    turnOwners: new Map([["turn", { project: "two", agent: "Agent", session: "chat" }]]),
+    get: () => state, set: (patch) => Object.assign(state, patch(state)),
+    allowAllTurns: new Set(), chatAllowsAll: () => false, isCommand: () => false, reconcileCommands: () => {},
+    useCommands: { getState: () => ({ running: {}, history: {} }) }, commandKey: () => "",
+    watchingPermissionTurn: () => false, companionApprovalDetail: (project, agent, session) => ({ project, agent, session }),
+    window: { dispatchEvent: (event) => alerts.push(event.detail) },
+    useSettings: { getState: () => ({ agents: {} }) }, alertAgentApproval: async () => {},
+  };
+  const apply = new Function(...Object.keys(mocks), js + "\nreturn store.applyPermissionRequest;")(...Object.values(mocks));
+  apply({ turnId: "turn", requestId: "p", toolCall: { title: "Deploy", rawInput: { command: "deploy" } }, prompt: "deploy", reason: "Provider request" });
+  const rows = (await run()).chats.filter((c) => c.actions.some((a) => a.kind === "approval"));
+  assert.deepEqual(rows.map((c) => c.id), [chat.id]);
+  assert.deepEqual(alerts, [{ project: "two", agent: "Agent", session: "chat" }]);
+  const action = rows[0].actions.find((a) => a.kind === "approval");
+  assert.equal(action.title, "Deploy");
+  assert.equal(await run({ kind: "decide", id: chat.id, action: action.id, choice: "once" }), true);
+  assert.deepEqual(calls, [["turn", "p", true, "once"]]);
+});
+test("a stalled model list does not hold back a waiting approval", async () => {
+  const { gateway, desktopBridge } = await setup();
+  gateway.listGatewayModels = () => new Promise(() => {});
+  const bridge = desktopBridge();
+  const timeout = new Promise((resolve) => setTimeout(resolve, 2000, "stalled").unref());
+  for (let i = 0; i < 2; i++) {
+    const catalog = await Promise.race([bridge(access, () => true), timeout]);
+    assert.notEqual(catalog, "stalled");
+    assert.ok(catalog.chats.some((c) => c.actions.some((a) => a.kind === "approval")));
+    assert.equal(catalog.approvalAsk.model, "review-model");
+    assert.equal(catalog.approvalAsk.ready, false);
+  }
+});
+test("a huge approval is shortened visibly and still answers the full request", async () => {
+  const { run, state, chat, calls } = await setup();
+  state.pendingPermissions.r.toolCall = { title: "Write", rawInput: { content: "x".repeat(3_000_000) } };
+  const action = (await run()).chats.find((c) => c.id === chat.id).actions[0];
+  assert.ok(action.body.length < 21000);
+  assert.match(action.body, /^\[Shortened: [\d,]+ characters are not shown\. Review the full request on the desktop\.\]/);
+  assert.equal(await run({ kind: "decide", id: chat.id, action: action.id, choice: "deny" }), true);
+  assert.deepEqual(calls, [["turn", "r", false, "deny"]]);
+});
+test("Allow All in this Chat stays with a background project's chat", async () => {
+  const source = await readFile(new URL("../stores/agents.ts", import.meta.url), "utf8");
+  const body = source.slice(source.indexOf("    setAllowAllApprovals: (enabled, target) => {"), source.indexOf("    setThinking: (level, target)"));
+  const js = ts.transpileModule("const store = {" + body + "};", { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const sessions = { open: { chat: {} }, other: { chat: {} } };
+  const saved = [], synced = [];
+  const mocks = {
+    get: () => ({ project: "open", active: { agent: "Agent", name: "chat" }, states: sessions.open }),
+    sameProject: (a, b) => a === b, sessionKey: () => "chat", ensureState: () => "chat", sessionsFor: (p) => sessions[p],
+    patchSession: (key, patch) => Object.assign(sessions.open[key], patch()),
+    patchOwnedSession: (p, key, patch) => Object.assign(sessions[p][key], patch()),
+    saveChatOptions: (p) => saved.push(p), syncAllowAllChat: (p) => synced.push(p), allowAllTurns: new Set(),
+  };
+  const allow = new Function(...Object.keys(mocks), js + "\nreturn store.setAllowAllApprovals;")(...Object.values(mocks));
+  allow(true, { agent: "Agent", session: "chat", project: "other" });
+  assert.deepEqual(sessions, { open: { chat: {} }, other: { chat: { allowAllApprovals: true } } });
+  allow(true, { agent: "Agent", session: "chat", project: "open" });
+  assert.equal(sessions.open.chat.allowAllApprovals, true);
+  assert.deepEqual([saved, synced], [["other", "open"], ["other", "open"]]);
 });
 test("Ask AI reviews a pending approval without deciding it", async () => {
   const { run, chat } = await setup();

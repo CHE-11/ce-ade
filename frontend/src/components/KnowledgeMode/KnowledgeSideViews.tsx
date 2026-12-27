@@ -1,4 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import type { VaultHit } from "../../../../types/git";
+import { vaultSearch } from "@/lib/git-client";
 import { runDataviewQuery } from "@/lib/knowledge-dataview";
 import { forceLayout, localGraphIds } from "@/lib/knowledge-graph-layout";
 import {
@@ -19,17 +21,54 @@ import type { SavedQuery } from "@/lib/knowledge-vault-io";
 type Open = (path: string) => void;
 type HoverNote = (note: VaultNote | null, x: number, y: number, open?: boolean) => void;
 
-export function KnowledgeSearchView({ notes, onOpen, onHover }: { notes: VaultNote[]; onOpen: Open; onHover?: HoverNote }) {
+export function KnowledgeSearchView({ root, notes, unsaved, current, revision, onOpen, onAsk, onHover }: {
+  root: string;
+  notes: VaultNote[];
+  /** Notes with unsaved text. The index holds only what is on disk, so these are searched here. */
+  unsaved: string[];
+  /** Notes linked to this one rank higher. */
+  current: string | null;
+  /** Grows when the index has new content. */
+  revision: number;
+  onOpen: (path: string, heading?: string) => void;
+  onAsk: (question: string) => void;
+  onHover?: HoverNote;
+}) {
   const [query, setQuery] = useState("");
-  const hits = useMemo(() => searchNoteHits(notes, query), [notes, query]);
+  const [found, setFound] = useState<{ hits: VaultHit[]; error: string } | null>(null);
+  const wanted = query.trim();
+  useEffect(() => {
+    if (!wanted || !root) return;
+    let latest = true;
+    const timer = window.setTimeout(() => {
+      void vaultSearch(root, wanted, current)
+        .then(hits => { if (latest) setFound({ hits, error: "" }); })
+        .catch(reason => { if (latest) setFound({ hits: [], error: String(reason) }); });
+    }, 120);
+    return () => { latest = false; window.clearTimeout(timer); };
+  }, [root, wanted, current, revision]);
+  const hits = useMemo(() => {
+    const local = (list: VaultNote[]) => searchNoteHits(list, query).map(hit => ({ note: hit.note, heading: "", snippet: hit.snippet }));
+    if (!wanted || !found || found.error) return local(notes);
+    const byPath = new Map(notes.map(note => [note.path, note]));
+    const ranked = found.hits.flatMap(hit => {
+      const note = byPath.get(hit.path);
+      return note && !unsaved.includes(hit.path) ? [{ note, heading: hit.heading, snippet: hit.snippet }] : [];
+    });
+    return [...local(notes.filter(note => unsaved.includes(note.path))), ...ranked];
+  }, [notes, unsaved, query, wanted, found]);
   return (
     <div id="knowledge-search-view" className="flex min-h-0 flex-1 flex-col">
       <input id="knowledge-search-input" value={query} placeholder="Search notes, tag: path: file: task:" className="m-2 rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 outline-none" onChange={event => setQuery(event.target.value)} />
+      {wanted && (
+        <button id="knowledge-search-ask" type="button" className="mx-2 mb-1 truncate rounded px-2 py-1 text-left text-xs text-zinc-300 hover:bg-zinc-800 focus-visible:outline focus-visible:outline-sky-400" onClick={() => onAsk(wanted)}>Ask vault: {wanted}</button>
+      )}
+      {wanted && found?.error && <p id="knowledge-search-error" className="px-3 pb-1 text-[11px] text-amber-200">Ranked search is unavailable, so these are plain matches. {found.error}</p>}
       <div id="knowledge-search-results" className="min-h-0 flex-1 overflow-auto">
         {hits.map((hit, index) => (
           <button
             id={"knowledge-search-hit-" + index}
-            key={hit.note.path}
+            key={hit.note.path + "#" + hit.heading + index}
             type="button"
             className="block w-full px-3 py-1.5 text-left hover:bg-zinc-800"
             onMouseEnter={event => onHover?.(hit.note, event.clientX, event.clientY, event.ctrlKey || event.metaKey)}
@@ -37,10 +76,13 @@ export function KnowledgeSearchView({ notes, onOpen, onHover }: { notes: VaultNo
             onMouseLeave={() => onHover?.(null, 0, 0)}
             onClick={event => {
               if (event.ctrlKey || event.metaKey) onHover?.(hit.note, event.clientX, event.clientY, true);
-              onOpen(hit.note.absolute);
+              onOpen(hit.note.absolute, hit.heading || undefined);
             }}
           >
-            <span id={"knowledge-search-title-" + index} className="block truncate text-xs text-zinc-100">{hit.note.title}</span>
+            <span id={"knowledge-search-title-" + index} className="block truncate text-xs text-zinc-100">
+              {hit.note.title}
+              {hit.heading && hit.heading !== hit.note.title && <span id={"knowledge-search-heading-" + index} className="text-zinc-500"> › {hit.heading}</span>}
+            </span>
             <span id={"knowledge-search-snippet-" + index} className="block truncate text-[11px] text-zinc-500">{hit.snippet}</span>
           </button>
         ))}

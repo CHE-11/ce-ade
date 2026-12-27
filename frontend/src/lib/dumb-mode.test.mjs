@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
-import { temporaryQuestion } from "./temporary-attachments.ts";
+import { FOLDER_FILE_LIMIT, FOLDER_TEXT_LIMIT, temporaryQuestion } from "./temporary-attachments.ts";
 
 const reader = {
   name: path => path.split("/").at(-1),
@@ -20,7 +20,8 @@ test("temporary questions include selected drafts and image bytes without absolu
   const message = await temporaryQuestion("Explain", items, reader, new AbortController().signal);
   assert.match(message.text, /unsaved/);
   assert.doesNotMatch(message.text, /project/);
-  assert.equal(message.display, "Explain\na.txt\ntest.png");
+  assert.equal(message.question, "Explain");
+  assert.deepEqual(message.names, ["a.txt", "test.png"]);
   assert.deepEqual(message.images, [{ mime: "image/png", data: "YWJj" }]);
 });
 
@@ -33,6 +34,31 @@ test("empty drafts stay empty and binary files or cancellation prevent sending",
   await assert.rejects(prepare(async () => ({ file: { binary: true } })), /binary/);
   controller.abort();
   await assert.rejects(prepare(reader.document), { name: "AbortError" });
+});
+
+const file = label => ({ label, path: "/project/" + label });
+const ask = (mentions, document = reader.document) =>
+  temporaryQuestion("Explain", [], { ...reader, document }, new AbortController().signal, mentions);
+
+test("mentioned files and folders send relative paths and read each file once", async () => {
+  const message = await ask([{ ...file("src"), folder: { files: [file("src/a.ts"), file("src/b.ts"), file("src/c.png")], more: false } }, file("src/a.ts")]);
+  assert.equal(message.text.match(/"name":"src\/a\.ts"/g).length, 1);
+  assert.match(message.text, /"name":"src\/b\.ts"/);
+  assert.match(message.text, /"files":\["src\/a\.ts","src\/b\.ts","src\/c\.png"\]/);
+  assert.doesNotMatch(message.text, /project/);
+  assert.deepEqual(message.notes, ["src/: read 2 of 3 files"]);
+});
+
+test("a large folder is cut off and says so, and unreadable files do not block it", async () => {
+  const files = Array.from({ length: FOLDER_FILE_LIMIT + 5 }, (_, i) => file(`src/${i}.ts`));
+  const folder = [{ ...file("src"), folder: { files, more: true } }];
+  assert.deepEqual((await ask(folder)).notes, [`src/: read ${FOLDER_FILE_LIMIT} of ${files.length}+ files`]);
+  const big = await ask(folder, async path => {
+    if (path.endsWith("/0.ts")) throw Error("locked");
+    return { file: { text: "x".repeat(FOLDER_TEXT_LIMIT / 2) } };
+  });
+  assert.deepEqual(big.notes, [`src/: read 2 of ${files.length}+ files`]);
+  await assert.rejects(ask([file("a.bin")], async () => ({ file: { binary: true } })), /binary/);
 });
 
 test("batch rename checks all local tabs before moving anything and permits a closed-file swap", async () => {

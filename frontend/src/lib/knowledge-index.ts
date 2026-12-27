@@ -10,7 +10,7 @@ import {
   noteAliases,
   noteTitle,
   parseFrontmatter,
-  resolveWikiLink,
+  wikiResolver,
   slashPath,
   type Frontmatter,
   type Heading,
@@ -59,11 +59,10 @@ export function buildNote(path: string, absolute: string, text: string, mtimeMs:
 }
 
 export function linkNotes(notes: VaultNote[]) {
-  const paths = notes.map(note => note.path);
-  const aliases = aliasIndex(notes);
+  const resolve = wikiResolver(notes.map(note => note.path), aliasIndex(notes));
   const byPath = new Map(notes.map(note => [note.path, note]));
   for (const note of notes) {
-    note.resolved = [...new Set(note.links.map(link => resolveWikiLink(note.path, link.target, paths, aliases)).filter((path): path is string => Boolean(path)))];
+    note.resolved = [...new Set(note.links.map(link => resolve(note.path, link.target)).filter((path): path is string => Boolean(path)))];
     note.inlinks = [];
   }
   for (const note of notes) {
@@ -98,7 +97,7 @@ export function unlinkedMentions(notes: readonly VaultNote[], path: string) {
   if (!names.length) return [];
   const pattern = new RegExp("(^|[^\\p{L}\\p{N}_])(" + names.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")([^\\p{L}\\p{N}_]|$)", "iu");
   return notes.filter(note => {
-    if (note.path === path || note.inlinks.includes(path) || current.resolved.includes(note.path)) return false;
+    if (note.path === path || current.inlinks.includes(note.path)) return false;
     return pattern.test(note.text);
   });
 }
@@ -130,12 +129,11 @@ export function graphEdges(notes: readonly VaultNote[]) {
 }
 
 export function brokenLinks(notes: readonly VaultNote[]) {
-  const paths = notes.map(note => note.path);
-  const aliases = aliasIndex(notes);
+  const resolve = wikiResolver(notes.map(note => note.path), aliasIndex(notes));
   const found: { note: VaultNote; target: string }[] = [];
   for (const note of notes) {
     for (const link of note.links) {
-      if (!resolveWikiLink(note.path, link.target, paths, aliases)) found.push({ note, target: link.target });
+      if (!resolve(note.path, link.target)) found.push({ note, target: link.target });
     }
   }
   return found;
@@ -145,8 +143,13 @@ export function orphanNotes(notes: readonly VaultNote[]) {
   return notes.filter(note => !note.inlinks.length && !note.resolved.length);
 }
 
-export function replaceNote(notes: readonly VaultNote[], next: VaultNote) {
-  const copy = notes.filter(note => note.path !== next.path).map(note => ({ ...note, resolved: [...note.resolved], inlinks: [...note.inlinks] }));
-  copy.push(next);
-  return linkNotes(copy);
+/** The same notes with some added, replaced or removed. The given notes are not changed. */
+export function replaceNotes(notes: readonly VaultNote[], next: readonly VaultNote[], removed: (path: string) => boolean = () => false) {
+  const incoming = new Map(next.map(note => [note.path, note]));
+  const kept = notes.filter(note => incoming.has(note.path) || !removed(note.path)).map(note => {
+    const found = incoming.get(note.path);
+    incoming.delete(note.path);
+    return { ...(found ?? note) };
+  });
+  return linkNotes([...kept, ...[...incoming.values()].map(note => ({ ...note }))]);
 }

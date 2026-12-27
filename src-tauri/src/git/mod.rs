@@ -10,6 +10,7 @@ mod diff;
 pub(crate) mod review;
 mod discover;
 mod github;
+mod file_history;
 mod graph;
 mod history;
 mod pull_request;
@@ -173,6 +174,7 @@ pub(crate) use github::{
     clone_url_for_account, fetch_github_gists, fetch_github_repos, forget_cached_auth,
     prepare_github_repos, publish_gist,
 };
+pub use file_history::{FileCommit, file_commit_patch, file_history};
 pub use graph::{RepoGraph, repo_graph};
 pub use history::{
     GoBackPreview, LastCommit, amend_commit, branch_from_commit, cherry_pick, go_back_preview,

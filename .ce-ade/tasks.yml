@@ -70,6 +70,20 @@
     cwd: "src-tauri"
   color: "#16c498"
 
+"Provider Gate":
+  command: "node scripts/provider-gate.mjs"
+  detail: "Checks every installed agent CLI against ce-ade's rules. Uses your sign-ins and small models, about 3 minutes."
+  group: test
+  color: "#b48ef0"
+  showInStatusBar: false
+
+"Provider Gate (changed)":
+  command: "node scripts/provider-gate.mjs --changed"
+  detail: "Only the agents whose CLI version or driver code changed since they last passed."
+  group: test
+  color: "#b48ef0"
+  showInStatusBar: false
+
 "Bump":
   command: |
     node scripts/bump-version.mjs

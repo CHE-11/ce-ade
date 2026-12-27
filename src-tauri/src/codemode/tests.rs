@@ -56,6 +56,10 @@ fn codemode_nested_repository() {
 
 #[test]
 fn codemode_workspace_members_are_explicit_and_scoped() {
+    // The worker is ce-ade's own program. Only `cargo test --test codemode` builds it for this.
+    if option_env!("CARGO_BIN_EXE_ce-ade").is_none() {
+        return;
+    }
     let first = Repo::new();
     let second = Repo::new();
     let roots = [first.0.clone(), second.0.clone()];

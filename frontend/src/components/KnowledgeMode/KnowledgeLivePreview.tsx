@@ -4,6 +4,7 @@ import { findHeading } from "@/lib/markdown-links";
 import { mapPreviewPoint, mapPreviewRange } from "@/lib/markdown-preview-selection";
 import { extendSelection, selectionWindow, type TextSpan } from "@/lib/markdown-selection";
 import type { VaultNote } from "@/lib/knowledge-index";
+import { knowledgeSelectionChanged, registerKnowledgeEditor, type KnowledgeEditorHandle } from "@/lib/knowledge-editors";
 import { SLASH_COMMANDS } from "@/lib/knowledge-templates";
 import { toggleTaskLine } from "@/lib/knowledge-wiki";
 import { KnowledgeMarkdown } from "./KnowledgeMarkdown";
@@ -11,6 +12,7 @@ import { MarkdownFolds } from "../Editor/MarkdownSection";
 
 type Props = {
   id: string;
+  paneId: string;
   path: string;
   text: string;
   notes: VaultNote[];
@@ -56,7 +58,7 @@ function lineEnd(source: string, line: number) {
   return next < 0 ? source.length : next;
 }
 
-export function KnowledgeLivePreview({ id, path, text, notes, readable, fontSize, heading, showFrontmatter, showUnresolvedLinks, foldHeadings, hoverPreview = true, onChange, onOpenUrl, onOpenPath, onCreateNote, onHoverNote, onHoverTag, onInsertTemplate }: Props) {
+export function KnowledgeLivePreview({ id, paneId, path, text, notes, readable, fontSize, heading, showFrontmatter, showUnresolvedLinks, foldHeadings, hoverPreview = true, onChange, onOpenUrl, onOpenPath, onCreateNote, onHoverNote, onHoverTag, onInsertTemplate }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const suppressClick = useRef(false);
@@ -99,6 +101,8 @@ export function KnowledgeLivePreview({ id, path, text, notes, readable, fontSize
     field.focus({ preventScroll: true });
     field.setSelectionRange(active.caret, active.selectionEnd ?? active.caret, active.backward ? "backward" : "forward");
   }, [active]);
+
+  useEffect(knowledgeSelectionChanged, [active]);
 
   function extent(node: HTMLElement | undefined): TextSpan {
     if (!node) return { start: text.lastIndexOf("\n") + 1, end: text.length };
@@ -161,6 +165,29 @@ export function KnowledgeLivePreview({ id, path, text, notes, readable, fontSize
     future.current = [];
     onChange(next);
   }
+
+  const surface = useRef<Omit<KnowledgeEditorHandle, "path">>(null!);
+  surface.current = {
+    focused: () => Boolean(input.current && document.activeElement === input.current),
+    selection: () => {
+      const field = input.current;
+      if (!active || !field || field.selectionStart === field.selectionEnd) return null;
+      return { start: active.start + field.selectionStart, end: active.start + field.selectionEnd };
+    },
+    caret: () => active && input.current ? active.start + input.current.selectionEnd : null,
+    replaceRange: (range, next) => {
+      setSlash(false);
+      setBlock(null);
+      commit(text.slice(0, range.start) + next + text.slice(range.end));
+    },
+  };
+  useEffect(() => registerKnowledgeEditor(paneId, {
+    path,
+    focused: () => surface.current.focused(),
+    selection: () => surface.current.selection(),
+    caret: () => surface.current.caret(),
+    replaceRange: (range, next) => surface.current.replaceRange(range, next),
+  }), [paneId, path]);
 
   function change(nextValue: string, advance = false, join?: "before" | "after") {
     if (!active) return;
@@ -263,6 +290,7 @@ export function KnowledgeLivePreview({ id, path, text, notes, readable, fontSize
             className="my-2 block w-full resize-none border-0 bg-transparent p-0 leading-6 text-zinc-100 outline-none [field-sizing:content]"
             style={fontSize ? { fontSize } : undefined}
             value={value}
+            onSelect={knowledgeSelectionChanged}
             onChange={event => {
               const next = event.currentTarget.value;
               setSlash(/^\/[^\n]*$/.test(next.trim()));

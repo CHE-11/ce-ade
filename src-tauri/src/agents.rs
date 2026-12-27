@@ -1632,6 +1632,12 @@ fn mcp_args(app: &AppHandle, project: &str, agent: &str, session: &str) -> Resul
         });
         servers.push(questions);
     }
+    if crate::vault::is_session(session)
+        && let Ok(vault) = crate::vault::agent_server(app, project)
+    {
+        servers.retain(|server| !server.name.eq_ignore_ascii_case(&vault.name));
+        servers.push(vault);
+    }
     if settings.agents.computer_use && crate::computer::session_computer_use(project, agent, session) {
         if let Ok(computer) = crate::computer::agent_server() {
             servers.retain(|server| {
@@ -2249,6 +2255,34 @@ pub(crate) fn restricted_completion(
     }
     let _ = (project, model, prompt, timeout);
     Err(format!("{agent} is not a configured agent."))
+}
+
+const WRITING_SESSION: &str = "ce-ade-knowledge-inline";
+
+/// One reply for writing in a note. It has no tools and is never saved as a chat.
+pub(crate) fn writing_completion(project: &str, agent: &str, model: Option<String>, turn_id: &str, prompt: String, timeout_secs: u32) -> Result<String, String> {
+    validate_token(agent, "agent")?;
+    validate_token(turn_id, "turn ID")?;
+    if !host::supports(agent) {
+        return Err(format!("{agent} is not a configured agent."));
+    }
+    let request = PromptRequest {
+        turn_id: turn_id.into(), project: project.into(), agent: agent.into(), session: WRITING_SESSION.into(), prompt, model,
+        permission_mode: "policy".into(), policy_json: r#"{"defaultAction":"deny"}"#.into(), timeout_secs: timeout_secs.clamp(10, 600),
+        ..Default::default()
+    };
+    let stop = prompt_stop::Guard::register(&request)?;
+    let mut reply = String::new();
+    let result = stop.run(|| {
+        let _registered = remote::Registered::new(&request);
+        reply = completed(remote::complete(None, &request, "none")?)?;
+        Ok(TurnResult { turn_id: turn_id.into(), status: TurnStatus::Done, code: None, stop_reason: None, record_id: None, message: None, stderr: String::new(), argv: Vec::new() })
+    })?;
+    if result.status == TurnStatus::Done { Ok(reply) } else { Err("The request was stopped.".into()) }
+}
+
+pub(crate) fn cancel_writing(app: &AppHandle, project: &str, agent: &str, turn_id: &str) -> Result<(), String> {
+    cancel(app, project, agent, WRITING_SESSION, Some(turn_id), false)
 }
 
 pub fn generate_chat_title(
@@ -3036,8 +3070,10 @@ fn wrap_project_policy(mode: &str, project: &str, prompt: &str, extra: &[chat_pr
         "policy" => "Security mode: Custom Policy. Follow the configured policy and never edit included projects marked Read.".to_owned(),
         _ => format!("Security mode: Read Only. Only read and search within {scope}. Never edit or run mutating commands."),
     };
+    // A refused command can end the whole turn, as it does in Copilot. Codex may run some in its own sandbox.
+    let files = if matches!(mode, "edit-project-ask" | "policy") { " Create and edit files with your file editing tools, not with shell commands." } else { "" };
     let approval = " Never install software, access environment variables or credentials, or delegate those operations. Attachments do not expand access. Do not request exceptions. Skip blocked calls.";
-    format!("{SECURITY_LEAD}{instruction}{approval}{SECURITY_END}{prompt}")
+    format!("{SECURITY_LEAD}{instruction}{files}{approval}{SECURITY_END}{prompt}")
 }
 
 const CONTINUE_LEAD: &str = "<!-- ce-ade-continue -->\n";
@@ -4236,6 +4272,8 @@ mod checkout;
 mod drivers;
 pub(crate) mod host;
 pub(crate) use drivers::grok::{HOOK_FLAG as GROK_HOOK_FLAG, hook as grok_hook};
+#[cfg(debug_assertions)]
+pub(crate) const PROVIDERS: &[&str] = host::AGENTS;
 pub(crate) mod remote;
 pub(crate) mod compat;
 mod policy;
@@ -4257,7 +4295,7 @@ pub(crate) fn fill_skill_roots(app: &AppHandle, request: &mut PromptRequest) {
                 .display()
                 .to_string(),
         );
-        if request.session == "knowledge-vault" {
+        if crate::vault::is_session(&request.session) {
             let vault_skills = Path::new(&project).join(".ce-ade-vault").join("skills");
             if vault_skills.is_dir() {
                 request.skill_roots.push(
@@ -4288,7 +4326,7 @@ fn prepare_prompt(app: &AppHandle, request: &mut PromptRequest) -> Result<Vec<St
 
     let (guided, rules) = if request.work_mode.as_deref() == Some("simple") {
         (simple::input(request)?, Vec::new())
-    } else if request.session == "knowledge-vault" {
+    } else if crate::vault::is_session(&request.session) {
         crate::agent_rules::prepend_vault(root, &request.prompt, &request.rule_paths)
     } else {
         let guided = crate::project_ade::wrap_task_guidance(&request.project, &request.prompt);
@@ -4774,6 +4812,7 @@ mod tests {
         let wrapped = super::wrap_security_scope("edit-project-ask", "C:/repo", "Fix the bug");
         assert!(wrapped.contains("Security mode:"));
         assert!(wrapped.contains("Read and Edit"));
+        assert!(wrapped.contains("not with shell commands"));
         assert_eq!(super::display_user_text("C:/missing-project", &wrapped), "Fix the bug");
         let skills = super::wrap_project_policy("read-project-strict", "C:/repo", "plan", &[], &["C:/skills".into()]);
         assert!(skills.contains("C:/skills"), "{skills}");

@@ -15,5 +15,9 @@
   },
   "views": {
     "knowledge-pane": "live"
-  }
+  },
+  "chatOpen": true,
+  "chatWidth": 338,
+  "chatAgent": "codex",
+  "chatModel": ""
 }

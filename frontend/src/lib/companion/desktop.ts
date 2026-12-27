@@ -246,6 +246,14 @@ async function send(t: Target, text: string, active: () => boolean, build = fals
   return started;
 }
 type Decision = Extract<Request, { kind: "decide" }>;
+// One huge file write must not push the snapshot over the relay's limit, or the phone stops updating.
+const ACTION_BODY_LIMIT = 20000;
+function actionBody(text: string) {
+  if (text.length <= ACTION_BODY_LIMIT) return text;
+  const hidden = text.length - ACTION_BODY_LIMIT;
+  return `[Shortened: ${hidden.toLocaleString("en-US")} characters are not shown. Review the full request on the desktop.]\n\n` +
+    text.slice(0, ACTION_BODY_LIMIT) + "…";
+}
 async function actions(t: Target, respond?: Decision, active = () => false) {
   const list: Action[] = [];
   const store = state();
@@ -256,9 +264,9 @@ async function actions(t: Target, respond?: Decision, active = () => false) {
       id,
       kind: "approval",
       title: r.toolCall?.title || "Approval required",
-      body: [r.prompt, r.toolCall?.rawInput ? JSON.stringify(r.toolCall.rawInput, null, 2) : ""]
+      body: actionBody([r.prompt, r.toolCall?.rawInput ? JSON.stringify(r.toolCall.rawInput, null, 2) : ""]
         .filter(Boolean)
-        .join("\n"),
+        .join("\n")),
       ...(r.reason?.trim() ? { reason: r.reason.trim() } : {}),
     });
     if (
@@ -363,30 +371,30 @@ export function desktopBridge(): Bridge {
   const reviewing = new Set<string>();
   // lastUsedAt is rewritten while a turn streams, so catalog order uses the last status change.
   const statusChanged = new Map<string, { status: string; at: number }>();
-  let gatewayAsk: { at: number; value: ApprovalAsk } | undefined;
-  async function publishedApprovalAsk(): Promise<ApprovalAsk> {
-    const agents = useSettings.getState().agents;
-    const fallback: ApprovalAsk = {
-      model: agents.approvalAskModel ?? "",
-      thinking: agents.approvalAskThinking ?? "",
-      models: gatewayAsk?.value.models ?? [],
-      ready: gatewayAsk?.value.ready ?? false,
-      error: gatewayAsk?.value.error,
-    };
-    if (gatewayAsk && Date.now() - gatewayAsk.at < 60000) return { ...fallback, ...gatewayAsk.value, model: fallback.model, thinking: fallback.thinking };
+  let gatewayAsk: { at: number; value: Pick<ApprovalAsk, "models" | "ready" | "error"> } | undefined;
+  let loadingAsk = false;
+  async function loadApprovalAsk() {
+    loadingAsk = true;
+    let value: NonNullable<typeof gatewayAsk>["value"];
     try {
       const { keys } = await aiChatStatus();
-      if (!keys.some((key) => key.provider === "vercel" && key.configured)) {
-        gatewayAsk = { at: Date.now(), value: { ...fallback, models: [], ready: false, error: "Add a Vercel AI Gateway key in AI Chat settings." } };
-        return gatewayAsk.value;
-      }
-      const models = (await listGatewayModels()).map((row) => ({ id: row.id, label: row.name || row.id }));
-      gatewayAsk = { at: Date.now(), value: { ...fallback, models, ready: true, error: undefined } };
-      return gatewayAsk.value;
+      value = keys.some((key) => key.provider === "vercel" && key.configured)
+        ? { models: (await listGatewayModels()).map((row) => ({ id: row.id, label: row.name || row.id })), ready: true }
+        : { models: [], ready: false, error: "Add a Vercel AI Gateway key in AI Chat settings." };
     } catch {
-      gatewayAsk = { at: Date.now(), value: { ...fallback, ready: false, error: "Unable to load approval review models." } };
-      return gatewayAsk.value;
+      value = { models: gatewayAsk?.value.models ?? [], ready: false, error: "Unable to load approval review models." };
     }
+    gatewayAsk = { at: Date.now(), value };
+    loadingAsk = false;
+  }
+  // The model list can take minutes to time out. Never hold back a waiting approval for it.
+  function publishedApprovalAsk(): ApprovalAsk {
+    if (!loadingAsk && (!gatewayAsk || Date.now() - gatewayAsk.at >= 60000)) void loadApprovalAsk();
+    const { approvalAskModel, approvalAskThinking } = useSettings.getState().agents;
+    return {
+      models: [], ready: false, ...gatewayAsk?.value,
+      model: approvalAskModel ?? "", thinking: approvalAskThinking ?? "",
+    };
   }
   function rememberReview(receipt: string, text: string) {
     reviews.set(receipt, text.slice(0, 8000));
@@ -748,7 +756,7 @@ export function desktopBridge(): Bridge {
       return false;
     }
     if (access.decide && catalog.projects.length && active()) {
-      catalog.approvalAsk = await publishedApprovalAsk();
+      catalog.approvalAsk = publishedApprovalAsk();
     }
     if (reviews.size) catalog.reviews = Object.fromEntries(reviews);
     if (access.send && catalog.projects.length && active()) {

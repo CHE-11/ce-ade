@@ -150,7 +150,7 @@ fn this_checkout_can_be_searched() {
     assert!(readable_tree(root, root), "a plan-mode search of this project must stay possible");
 }
 
-pub(super) fn destination(path: &Path, _write: bool) -> Option<std::path::PathBuf> {
+pub(super) fn destination(path: &Path, write: bool) -> Option<std::path::PathBuf> {
     if let Ok(real) = path.canonicalize() {
         return Some(real);
     }
@@ -161,6 +161,7 @@ pub(super) fn destination(path: &Path, _write: bool) -> Option<std::path::PathBu
     }
     // A missing file is still checkable when a real ancestor exists. Plan-mode
     // reads of a guessed skill path must return not-found, not "cannot be verified".
+    // A write needs its folder to exist, so nothing can put a link there in between.
     let mut missing = Vec::new();
     let mut current = path;
     loop {
@@ -180,7 +181,7 @@ pub(super) fn destination(path: &Path, _write: bool) -> Option<std::path::PathBu
                 }
                 return Some(real);
             }
-            Err(_) if current.symlink_metadata().is_ok() => return None,
+            Err(_) if write || current.symlink_metadata().is_ok() => return None,
             Err(_) => {}
         }
     }

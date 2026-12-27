@@ -11,6 +11,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 pub(super) mod acp;
+mod antigravity;
 pub(super) mod claude;
 pub(super) mod codex;
 pub(crate) mod grok;

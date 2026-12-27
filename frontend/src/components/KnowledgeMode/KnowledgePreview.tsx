@@ -13,6 +13,7 @@ import { useState } from "react";
 
 type Props = {
   id: string;
+  paneId: string;
   path: string;
   text: string;
   notes: VaultNote[];
@@ -30,7 +31,7 @@ type Props = {
   onInsertTemplate?: () => void;
 };
 
-export function KnowledgePreview({ id, path, text, notes, readable, fontSize, live, heading, settings, onChange, onOpenPath, onCreateNote, onError, onHoverNote, onHoverTag, onInsertTemplate }: Props) {
+export function KnowledgePreview({ id, paneId, path, text, notes, readable, fontSize, live, heading, settings, onChange, onOpenPath, onCreateNote, onError, onHoverNote, onHoverTag, onInsertTemplate }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const [folded, setFolded] = useState<ReadonlySet<number>>(() => new Set());
   const relative = notes.find(note => projectKey(note.absolute) === projectKey(path))?.path ?? slashPath(path);
@@ -91,6 +92,7 @@ export function KnowledgePreview({ id, path, text, notes, readable, fontSize, li
       <div id={id} ref={root} className="flex min-h-0 flex-1 flex-col">
         <KnowledgeLivePreview
           id={id + "-live"}
+          paneId={paneId}
           path={path}
           text={text}
           notes={notes}

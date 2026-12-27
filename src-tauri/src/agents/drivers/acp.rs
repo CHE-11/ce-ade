@@ -147,8 +147,12 @@ pub(in crate::agents) struct Acp<W> {
 pub(in crate::agents) fn open(spec: &Spec, handle: Option<&Value>, folder: &Path) -> Result<Acp<Process>, String> {
     match spec.provider.as_str() {
         "antigravity" => {
-            let command = launch(crate::agent_cli::antigravity_program(), "Antigravity", &["acp"], &spec.cwd)?;
-            Acp::connect(Process::spawn(command)?, spec, handle)
+            let home = crate::agent_cli::home_dir().ok_or("Could not find the home folder.")?;
+            let command = launch(crate::agent_cli::antigravity_program(), "Antigravity", &antigravity::Rules::args(), &spec.cwd)?;
+            let rules = antigravity::Rules::new(&home)?;
+            let opened = Acp::connect(Process::spawn(command)?, spec, handle)?;
+            rules.wait(Duration::from_secs(5))?;
+            Ok(opened)
         }
         COPILOT => {
             let command = launch(crate::agent_cli::copilot_program(), "GitHub Copilot", &["--acp", "--stdio"], &spec.cwd)?;
@@ -774,6 +778,10 @@ impl<W: Wire> Driver for Acp<W> {
         }
         let current = &self.models["currentModelId"];
         let efforts = shared_efforts(self);
+        if self.opened.provider == COPILOT && self.models["availableModels"].as_array().is_none_or(Vec::is_empty) {
+            // Some plans have no list. Copilot refuses every name there except this one.
+            return Ok(json!([{"id": "auto", "name": "Auto", "fast": false, "current": true, "efforts": efforts}]));
+        }
         Ok(self.models["availableModels"].as_array().into_iter().flatten().filter_map(|row| {
             let id = row["modelId"].as_str().or_else(|| row["id"].as_str())?;
             let name = row["name"].as_str().unwrap_or(id);
@@ -1044,6 +1052,16 @@ mod tests {
         let Some(Event::Permission { call, .. }) = acp.next(Duration::ZERO).unwrap() else { panic!("expected permission") };
         assert_eq!(call["kind"], "edit");
         assert_eq!(call["rawInput"]["path"], outside);
+    }
+
+    #[test]
+    fn copilot_without_a_model_list_still_offers_auto() {
+        let init = json!({"agentCapabilities": {}});
+        let new = json!({"sessionId": "cp-2", "configOptions": [{"id": "mode", "category": "mode", "currentValue": ask_mode(COPILOT), "options": [{"value": ask_mode(COPILOT)}]}]});
+        let open = |provider: &str, new: Value| Acp::connect(Script::new([init.clone(), new]), &Spec { provider: provider.into(), ..spec() }, None).unwrap().models().unwrap();
+        assert_eq!(open(COPILOT, new.clone()), json!([{"id": "auto", "name": "Auto", "fast": false, "current": true, "efforts": []}]));
+        let other = json!({"sessionId": "s", "modes": {"currentModeId": "default", "availableModes": [{"id": "default"}]}});
+        assert_eq!(open("antigravity", other), json!([]), "only Copilot has this name");
     }
 
     #[test]

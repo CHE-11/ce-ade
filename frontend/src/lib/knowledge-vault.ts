@@ -6,8 +6,13 @@ export const VAULT_SETTINGS = VAULT_DIR + "/settings.json";
 export const VAULT_WORKSPACE = VAULT_DIR + "/workspace.json";
 export const VAULT_RULES_DIR = VAULT_DIR + "/rules";
 export const VAULT_SKILLS_DIR = VAULT_DIR + "/skills";
-/** Session name reserved for the Knowledge writing chat. Hidden from coding chat lists. */
+/** The first Knowledge chat of each provider. Later chats add an ID to it. All are hidden from coding chat lists. */
 export const KNOWLEDGE_AGENT_SESSION = "knowledge-vault";
+
+/** Whether a chat belongs to the Knowledge workspace. Keep in step with `vault::is_session` in Rust. */
+export function isKnowledgeSession(name: string) {
+  return name === KNOWLEDGE_AGENT_SESSION || name.startsWith(KNOWLEDGE_AGENT_SESSION + "-");
+}
 
 export type KnowledgeView = "source" | "preview" | "live" | "split";
 export type KnowledgeLeftView = "files" | "search" | "tags" | "graph" | "dataview" | "bases" | "tasks" | "broken" | "orphans" | "trash" | "recovery" | "vault";
@@ -43,6 +48,13 @@ export type VaultSettings = {
   hoverPreview: boolean;
   useTrash: boolean;
   recoveryLimit: number;
+  /** Provider for writing in a note. Empty uses the chat's provider and model. */
+  inlineAgent: string;
+  inlineModel: string;
+  /** Suggests text while typing in Source view. */
+  ghostText: boolean;
+  /** Characters of the open note that one request may include. */
+  contextLimit: number;
 };
 
 export type VaultWorkspace = {
@@ -60,6 +72,7 @@ export type VaultWorkspace = {
   chatWidth: number;
   chatAgent: string;
   chatModel: string;
+  chatSession: string;
 };
 
 export const DEFAULT_VAULT_SETTINGS: VaultSettings = {
@@ -91,6 +104,10 @@ export const DEFAULT_VAULT_SETTINGS: VaultSettings = {
   hoverPreview: true,
   useTrash: true,
   recoveryLimit: 20,
+  inlineAgent: "",
+  inlineModel: "",
+  ghostText: false,
+  contextLimit: 12000,
 };
 
 export function emptyPane(id = "knowledge-pane"): Pane {
@@ -112,6 +129,7 @@ export const DEFAULT_VAULT_WORKSPACE: VaultWorkspace = {
   chatWidth: 340,
   chatAgent: "",
   chatModel: "",
+  chatSession: KNOWLEDGE_AGENT_SESSION,
 };
 
 function asRecord(value: unknown) {
@@ -178,6 +196,10 @@ export function parseVaultSettings(raw: unknown): VaultSettings {
     hoverPreview: asBool(data.hoverPreview, DEFAULT_VAULT_SETTINGS.hoverPreview),
     useTrash: asBool(data.useTrash, DEFAULT_VAULT_SETTINGS.useTrash),
     recoveryLimit: asNumber(data.recoveryLimit, DEFAULT_VAULT_SETTINGS.recoveryLimit, 1, 100),
+    inlineAgent: asString(data.inlineAgent, DEFAULT_VAULT_SETTINGS.inlineAgent),
+    inlineModel: asString(data.inlineModel, DEFAULT_VAULT_SETTINGS.inlineModel),
+    ghostText: asBool(data.ghostText, DEFAULT_VAULT_SETTINGS.ghostText),
+    contextLimit: Math.round(asNumber(data.contextLimit, DEFAULT_VAULT_SETTINGS.contextLimit, 1000, 100000)),
   };
 }
 
@@ -225,6 +247,7 @@ export function parseVaultWorkspace(raw: unknown): VaultWorkspace {
     chatWidth: asNumber(data.chatWidth, DEFAULT_VAULT_WORKSPACE.chatWidth, 260, 640),
     chatAgent: asString(data.chatAgent, DEFAULT_VAULT_WORKSPACE.chatAgent),
     chatModel: asString(data.chatModel, DEFAULT_VAULT_WORKSPACE.chatModel),
+    chatSession: typeof data.chatSession === "string" && isKnowledgeSession(data.chatSession) ? data.chatSession : DEFAULT_VAULT_WORKSPACE.chatSession,
   };
 }
 

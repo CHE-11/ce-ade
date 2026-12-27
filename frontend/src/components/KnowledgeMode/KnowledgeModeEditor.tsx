@@ -19,6 +19,7 @@ import type { EditorSettings, StandaloneDocument } from "../../../../types/git";
 import type { KnowledgeView, VaultSettings } from "@/lib/knowledge-vault";
 import type { VaultNote } from "@/lib/knowledge-index";
 import { isVaultNote } from "@/lib/knowledge-wiki";
+import { changedRange, knowledgeSelectionChanged, registerKnowledgeEditor, type NoteRange } from "@/lib/knowledge-editors";
 import { KnowledgePreview } from "./KnowledgePreview";
 import { KnowledgeProperties } from "./KnowledgeProperties";
 import { parseFrontmatter } from "@/lib/knowledge-wiki";
@@ -117,6 +118,15 @@ function knowledgeEditorOptions(settings: VaultSettings): EditorSettings {
   };
 }
 
+/** Replaces text as its own undo step. */
+function replaceInModel(model: monaco.editor.ITextModel, range: NoteRange, text: string) {
+  const start = model.getPositionAt(range.start);
+  const end = model.getPositionAt(range.end);
+  model.pushStackElement();
+  model.pushEditOperations([], [{ range: monaco.Range.fromPositions(start, end), text }], () => null);
+  model.pushStackElement();
+}
+
 function TextEditor({ paneId, path, draft, settings, onChange, onSave, onContextMenu }: {
   paneId: string;
   path: string;
@@ -157,16 +167,32 @@ function TextEditor({ paneId, path, draft, settings, onChange, onSave, onContext
     const remember = () => writeState(key, editor.saveViewState());
     const scroll = editor.onDidScrollChange(remember);
     const cursor = editor.onDidChangeCursorPosition(remember);
+    const selection = editor.onDidChangeCursorSelection(knowledgeSelectionChanged);
     const menu = editor.onContextMenu(event => {
       event.event.preventDefault();
       event.event.stopPropagation();
       onContextMenuRef.current(event.event.posx, event.event.posy);
     });
+    const unregister = registerKnowledgeEditor(paneId, {
+      path,
+      focused: () => editor.hasTextFocus(),
+      selection: () => {
+        const range = editor.getSelection();
+        return range && !range.isEmpty() ? { start: model.getOffsetAt(range.getStartPosition()), end: model.getOffsetAt(range.getEndPosition()) } : null;
+      },
+      caret: () => {
+        const position = editor.getPosition();
+        return position ? model.getOffsetAt(position) : null;
+      },
+      replaceRange: (range, text) => replaceInModel(model, range, text),
+    });
     editor.focus();
     return () => {
+      unregister();
       changed.dispose();
       scroll.dispose();
       cursor.dispose();
+      selection.dispose();
       menu.dispose();
       instance.current = null;
       editor.dispose();
@@ -176,7 +202,11 @@ function TextEditor({ paneId, path, draft, settings, onChange, onSave, onContext
   useEffect(() => {
     const editor = instance.current;
     const model = editor?.getModel();
-    if (model && model.getValue() !== draft) model.setValue(draft);
+    if (!model) return;
+    const before = model.getValue();
+    if (before === draft) return;
+    const change = changedRange(before, draft);
+    replaceInModel(model, change, change.text);
   }, [draft, path]);
   useEffect(() => {
     instance.current?.updateOptions({ ...editorOptions(knowledgeEditorOptions(settings), zoom, path), contextmenu: false });
@@ -296,6 +326,7 @@ export function KnowledgeModeEditor({ paneId, doc, view, notes, readable, headin
           {showPreview && (
             <KnowledgePreview
               id={"knowledge-preview-" + paneId}
+              paneId={paneId}
               path={doc.path}
               text={doc.draft}
               notes={notes}

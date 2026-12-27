@@ -1598,6 +1598,75 @@ export interface AppRelease {
   notes: string;
 }
 
+/** What one AI run did to one note. Paths are relative to the vault, with `/`. */
+export interface VaultRunFile {
+  path: string;
+  kind: "modified" | "created" | "deleted" | "renamed";
+  /** The earlier path of a renamed note. */
+  from: string | null;
+  /** You also saved this note during the run, so undo leaves it alone. */
+  yours: boolean;
+  undone: boolean;
+}
+
+/** One group of AI changes that can be undone together. Kept on this computer, outside the vault. */
+export interface VaultRun {
+  id: string;
+  label: string;
+  /** Record ID of the chat that made the changes. */
+  chat: string | null;
+  startedAt: number;
+  /** Null while the run is still going. */
+  finishedAt: number | null;
+  /** It was recorded after ce-ade restarted, so it can include your own later edits. */
+  late: boolean;
+  /** Some files were too large or too many to record. */
+  partial: boolean;
+  files: VaultRunFile[];
+}
+
+export interface VaultUndoResult {
+  run: VaultRun;
+  /** Notes that were left alone because they changed after the run. */
+  skipped: { path: string; reason: string }[];
+}
+
+/** Null means the note does not exist at that point. */
+export interface VaultRunText {
+  before: string | null;
+  after: string | null;
+  current: string | null;
+}
+
+/** A note to write as part of one undoable batch. */
+export interface VaultChange {
+  path: string;
+  /** The text this change is based on. Null for a new note. Nothing is written when any note differs. */
+  expected: string | null;
+  /** Null moves the note to the trash folder. */
+  text: string | null;
+}
+
+export interface VaultHit {
+  path: string;
+  title: string;
+  heading: string;
+  line: number;
+  endLine: number;
+  snippet: string;
+  score: number;
+}
+
+/** One commit that changed a file. */
+export interface FileCommit {
+  hash: string;
+  subject: string;
+  author: string;
+  date: string;
+  /** The file's path in this commit, from the repository root. It differs before a rename. */
+  path: string;
+}
+
 export interface CommitDiff {
   hash: string;
   message: string;

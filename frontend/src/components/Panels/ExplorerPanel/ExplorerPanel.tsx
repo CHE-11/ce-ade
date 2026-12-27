@@ -1749,14 +1749,14 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
                   onClick={run(() => void workspace.openChange(menuRoot, menuRel, "default"))}
                 />
               ) : null}
-              {(!chatFiles || (chatFiles.attach && (!chatFiles.standalone || !menu.folder))) && <ContextMenuItem
+              {(!chatFiles || chatFiles.attach) && <ContextMenuItem
                 id={sid("explorer-menu-agent")}
                 icon={<Sparkles />}
-                label={chatFiles ? "Attach to chat" : "Add to agent context"}
+                label={chatFiles?.standalone ? "Mention in chat" : chatFiles ? "Attach to chat" : "Add to agent context"}
                 onClick={run(() => {
                   if (chatFiles?.standalone) {
                     for (const item of explorerChatItems(rows, selectedPaths, menu.path)) {
-                      if (!item.folder) chatFiles.attach?.(item.path, false);
+                      chatFiles.attach?.(item.path, item.folder);
                     }
                     return;
                   }

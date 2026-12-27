@@ -22,12 +22,15 @@ mod index {
     pub fn graph_inventory(_: &Path,_:Option<&BTreeSet<String>>)->Option<Vec<String>> {unreachable!()}
 }
 mod app_settings {
+    pub const PROFILE: &str = "ce-ade-codemode-test";
     pub struct Settings {pub agents:Agents}
     pub struct Agents {pub code_graph:bool}
     pub fn app_settings(_: &tauri::AppHandle)->Result<Settings,()>{unreachable!()}
 }
 #[path = "../src/git/command.rs"]
 pub mod command;
+#[path = "../src/git/sync_token.rs"]
+mod sync_token;
 #[path = "../src/files.rs"]
 mod files;
 #[path = "../src/fs_edit.rs"]

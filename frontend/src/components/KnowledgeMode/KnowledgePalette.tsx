@@ -17,9 +17,10 @@ type Props = {
   onClose: () => void;
   queryHint?: string;
   onCreate?: (query: string, newPane?: boolean) => void;
+  onAsk?: (question: string) => void;
 };
 
-export function KnowledgePalette({ open, mode, items, onClose, onCreate }: Props) {
+export function KnowledgePalette({ open, mode, items, onClose, onCreate, onAsk }: Props) {
   const [query, setQuery] = useState(mode === "commands" ? ">" : "");
   const [selected, setSelected] = useState(0);
   const input = useRef<HTMLInputElement>(null);
@@ -45,8 +46,11 @@ export function KnowledgePalette({ open, mode, items, onClose, onCreate }: Props
     if (!commandMode && needle && onCreate && !matched.some(item => item.label.toLowerCase() === needle.toLowerCase())) {
       matched.push({ id: "create:" + needle, label: "Create " + needle, detail: "New note", group: "Notes", run: options => onCreate(needle, options?.newPane) });
     }
+    if (!commandMode && needle && onAsk) {
+      matched.push({ id: "ask:" + needle, label: "Ask vault: " + needle, detail: "Chat", group: "Notes", run: () => onAsk(needle) });
+    }
     return matched;
-  }, [items, commandMode, needle, onCreate]);
+  }, [items, commandMode, needle, onCreate, onAsk]);
 
   useEffect(() => { setSelected(0); }, [query]);
 

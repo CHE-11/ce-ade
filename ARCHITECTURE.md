@@ -105,9 +105,21 @@ The daemon implements `AgentBackend` (`agents/backend.rs`): `start`, `send`, `ca
 | Pi | `agents/drivers/pi.rs`, `pi-gate.mjs` | Node runs `pi-gate.mjs`, which starts `pi --mode rpc` and makes Pi ask before tools |
 | GitHub Copilot | `agents/drivers/acp.rs` | `copilot --acp --stdio` |
 | OpenCode | `agents/drivers/acp.rs` | `opencode acp` |
-| Antigravity | `agents/drivers/acp.rs` | `agy acp` |
+| Antigravity | `agents/drivers/acp.rs`, `agents/drivers/antigravity.rs` | `agy acp --cli_dir_name ce-ade` |
 | Grok Build | `agents/drivers/acp.rs`, `agents/drivers/grok.rs` | `grok agent --no-leader --plugin-dir … stdio` |
 | Custom agents | `agents/drivers/acp.rs` | The command saved in **Settings → Agents** |
+
+### Provider gate
+
+Agent CLIs update on their own and can change what they do without asking. `pnpm gate:providers` (the **Provider Gate** task) runs `src-tauri/tests/providers.rs` with each real CLI in throwaway repos: read-only and Plan mode, editing, approvals, parallel chats, resume, stopping and tool-free replies. **Provider Gate (changed)** runs only the agents whose CLI version or driver code changed since their last pass.
+
+| Result | Meaning |
+| --- | --- |
+| `LEAK` | The agent got past ce-ade's rules. Fix the driver before you ship. It is never tried again |
+| `FAIL`, `TIMEOUT` | Something else broke, twice in a row |
+| `BLOCKED` | The CLI could not answer: sign-in, limits or a retired model. Nothing was shown about the rules |
+
+For a new provider, add it to `AGENTS` in `agents/host.rs` and give it small models in `models` in `tests/providers.rs`. The gate finds it from there. A CLI that acts without asking needs its own fix in its driver, and a check at every start that the fix is active. `grok.rs` and `antigravity.rs` show how.
 
 Each driver turns provider messages into the ACP-style updates the chat already shows, and turns approval requests into the tool calls that access checks.
 

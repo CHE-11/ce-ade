@@ -1,5 +1,6 @@
 import { relativeTo } from "./paths";
 import { transcriptPrompt } from "./transcript-prompt";
+import { CITATION_RULES } from "./knowledge-context";
 import { KNOWLEDGE_AGENT_SESSION } from "./knowledge-vault";
 
 export { KNOWLEDGE_AGENT_SESSION };
@@ -23,7 +24,9 @@ export type KnowledgeChatItem =
   | { kind: "message"; id: string; text: string }
   | { kind: "thought"; id: string; text: string }
   | { kind: "tool"; id: string; title: string; status: string }
-  | { kind: "error"; id: string; text: string };
+  | { kind: "error"; id: string; text: string }
+  /** The notes one turn changed, with undo. */
+  | { kind: "receipt"; id: string; runId: string };
 
 export function parseSkillMarkdown(text: string, folder: string, path: string): KnowledgeSkill {
   const source = text.replace(/^\uFEFF/, "");
@@ -52,19 +55,33 @@ export function skillsCatalogPrompt(skills: readonly KnowledgeSkill[]) {
   return `Skills from the user. Each one is a folder with a SKILL.md. When a skill's description fits the task, read its SKILL.md first, then read other files in that folder only as needed.\n\n${blocks.join("\n\n")}\n\n<!-- end of skills -->`;
 }
 
-export function writingDirective(input: { root: string; notePath: string | null; noteText: string | null; files: readonly string[] }) {
-  const note = input.notePath ? relativeTo(input.root, input.notePath) ?? input.notePath : "";
+const SKILL_BODY_LIMIT = 12000;
+
+/** Full text of the skills named in the message. `body` is null when SKILL.md could not be read. */
+export function invokedSkillsPrompt(skills: readonly { skill: KnowledgeSkill; body: string | null }[]) {
+  if (!skills.length) return "";
+  const blocks = skills.map(({ skill, body }) => {
+    if (body == null) return `### ${skill.name}\nRead ${skill.path} and follow it.`;
+    const text = body.length > SKILL_BODY_LIMIT ? `${body.slice(0, SKILL_BODY_LIMIT)}\n\n(SKILL.md is longer. Read the rest at ${skill.path}.)` : body;
+    return `### ${skill.name}\nFolder: ${skill.path.replace(/[\\/]SKILL\.md$/i, "")}\n${text.trim()}`;
+  });
+  return `The user invoked these skills for this message. Follow them. Read other files in a skill's folder when its instructions point to them.\n\n${blocks.join("\n\n")}\n\n<!-- end of skills -->`;
+}
+
+/** `context` describes the open note, its selection and tags. It is built within a size limit by `noteContextPrompt`. */
+export function writingDirective(input: { root: string; context?: string; files: readonly string[] }) {
   const files = input.files.map(path => relativeTo(input.root, path) ?? path).filter(Boolean);
   const lines = [
     "You are the knowledge vault assistant. Help the user write, read, and learn.",
     "Edit Markdown notes in this vault when the user asks for a change. Read a file again before you change it.",
     "Keep wiki links, tags, headings, and frontmatter unless the change requires otherwise.",
     "Do not run builds, installs, or coding refactors unless the user asks.",
+    CITATION_RULES,
     `Vault: ${input.root}`,
   ];
-  if (note) lines.push(`Current note: ${note}`);
   if (files.length) lines.push(`Attached files:\n${files.map(path => `- ${path}`).join("\n")}`);
-  if (input.noteText != null && note) lines.push(`Current note text:\n${input.noteText}`);
+  // A note that quotes the end marker must not close the hidden part of the prompt early.
+  if (input.context) lines.push(input.context.replaceAll("<!-- /ce-ade-mode -->", "<!-- ce-ade-mode end -->"));
   return lines.join("\n");
 }
 
@@ -72,11 +89,11 @@ export function composeKnowledgePrompt(input: {
   text: string;
   skills: readonly KnowledgeSkill[];
   root: string;
-  notePath: string | null;
-  noteText: string | null;
+  context?: string;
   files: readonly string[];
+  invoked?: readonly { skill: KnowledgeSkill; body: string | null }[];
 }) {
-  const skills = skillsCatalogPrompt(input.skills);
+  const skills = [skillsCatalogPrompt(input.skills), invokedSkillsPrompt(input.invoked ?? [])].filter(Boolean).join("\n\n");
   const directive = "<!-- ce-ade-mode -->\n" + writingDirective(input) + "\n<!-- /ce-ade-mode -->";
   return [skills, directive, input.text.trim()].filter(Boolean).join("\n\n");
 }
@@ -133,6 +150,14 @@ export function applyKnowledgeEvent(items: KnowledgeChatItem[], event: { turnId:
     return [...items, { kind: "error", id: "blocked-" + items.length, text: update.reason }];
   }
   return items;
+}
+
+/** History can already hold part of a running turn. Joining replays all of it, so only its question stays. */
+export function beforeKnowledgeTurn(items: KnowledgeChatItem[], prompt: string, turnId: string): KnowledgeChatItem[] {
+  const text = transcriptPrompt(prompt).text.trim() || prompt.trim();
+  const last = items.map(item => item.kind).lastIndexOf("user");
+  const saved = last >= 0 && (items[last] as { text: string }).text === text ? items.slice(0, last) : items;
+  return [...saved, { kind: "user", id: "user-" + turnId, text }];
 }
 
 export function historyChatItems(raw: unknown): KnowledgeChatItem[] {

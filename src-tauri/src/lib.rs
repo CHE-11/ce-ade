@@ -61,6 +61,7 @@ mod update;
 mod usage;
 mod provider_usage;
 mod validation;
+mod vault;
 mod watcher;
 mod workspace_discovery;
 
@@ -76,6 +77,7 @@ pub use agent_questions_mcp::serve as serve_question_mcp;
 pub use project_reader::{MCP_FLAG as PROJECT_READER_FLAG, serve as serve_project_reader};
 pub use swarm_reader::{MCP_FLAG as SWARM_READER_FLAG, serve as serve_swarm_reader};
 pub use tasks_mcp::{MCP_FLAG as TASKS_MCP_FLAG, serve as serve_tasks_mcp};
+pub use vault::{MCP_FLAG as VAULT_MCP_FLAG, serve as serve_vault_mcp};
 pub use browser::MCP_FLAG as BROWSER_MCP_FLAG;
 pub use browser_mcp::serve as serve_browser_mcp;
 pub use computer::MCP_FLAG as COMPUTER_MCP_FLAG;
@@ -96,6 +98,10 @@ pub fn headless() -> bool {
     }
     if has(PROJECT_READER_FLAG) {
         serve_project_reader();
+        return true;
+    }
+    if has(VAULT_MCP_FLAG) {
+        serve_vault_mcp();
         return true;
     }
     if has(TASKS_MCP_FLAG) {
@@ -124,6 +130,11 @@ fn daemon_headless() -> bool {
     #[cfg(debug_assertions)]
     if has(daemon::fake::FLAG) {
         daemon::fake::provider();
+        return true;
+    }
+    #[cfg(debug_assertions)]
+    if has(agent_cli::VERSIONS_FLAG) {
+        agent_cli::print_versions(agents::PROVIDERS);
         return true;
     }
     if let Some(at) = args.iter().position(|arg| arg == agents::GROK_HOOK_FLAG) {
@@ -623,6 +634,71 @@ async fn file_diff(path: String, file: git::FileChange) -> Result<git::FilePatch
 #[tauri::command]
 async fn repo_graph(path: String, limit: u32) -> Result<git::RepoGraph, String> {
     spawn_git(move || git::repo_graph(Path::new(&path), limit)).await?
+}
+
+#[tauri::command]
+async fn file_history(file: String, limit: u32) -> Result<Vec<git::FileCommit>, String> {
+    spawn_git(move || git::file_history(Path::new(&file), limit)).await?
+}
+
+#[tauri::command]
+async fn file_commit_patch(file: String, hash: String, path: String) -> Result<String, String> {
+    spawn_git(move || git::file_commit_patch(Path::new(&file), &hash, &path)).await?
+}
+
+#[tauri::command]
+async fn vault_index_update(app: tauri::AppHandle, root: String, paths: Option<Vec<String>>) -> Result<usize, String> {
+    blocking(move || vault::update_index(&app, &root, paths)).await
+}
+
+#[tauri::command]
+async fn vault_search(app: tauri::AppHandle, root: String, query: String, current: Option<String>, limit: usize) -> Result<Vec<vault::Hit>, String> {
+    blocking(move || vault::search(&app, &root, &query, current.as_deref(), limit.clamp(1, 500))).await
+}
+
+#[tauri::command]
+async fn vault_run_begin(root: String, id: String, label: String, chat: Option<String>) -> Result<(), String> {
+    blocking(move || vault::begin(&root, &id, &label, chat)).await
+}
+
+#[tauri::command]
+async fn vault_run_finish(root: String, id: String, late: bool) -> Result<Option<vault::Run>, String> {
+    blocking(move || vault::finish(&root, &id, late)).await
+}
+
+#[tauri::command]
+async fn vault_run_mark(root: String, paths: Vec<String>) -> Result<(), String> {
+    blocking(move || vault::mark(&root, &paths)).await
+}
+
+#[tauri::command]
+async fn vault_run_undo(root: String, id: String, paths: Option<Vec<String>>) -> Result<vault::Undone, String> {
+    blocking(move || vault::undo(&root, &id, paths.as_deref())).await
+}
+
+#[tauri::command]
+async fn vault_run_list(root: String) -> Result<Vec<vault::Run>, String> {
+    blocking(move || vault::list(&root)).await
+}
+
+#[tauri::command]
+async fn vault_run_text(root: String, id: String, path: String) -> Result<vault::FileText, String> {
+    blocking(move || vault::text(&root, &id, &path)).await
+}
+
+#[tauri::command]
+async fn vault_run_apply(root: String, id: String, label: String, changes: Vec<vault::Change>) -> Result<vault::Run, String> {
+    blocking(move || vault::apply(&root, &id, &label, changes)).await
+}
+
+#[tauri::command]
+async fn knowledge_complete(root: String, turn_id: String, agent: String, model: Option<String>, prompt: String, timeout_secs: u32) -> Result<String, String> {
+    blocking(move || agents::writing_completion(&root, &agent, model, &turn_id, prompt, timeout_secs)).await
+}
+
+#[tauri::command]
+async fn knowledge_cancel(app: tauri::AppHandle, root: String, agent: String, turn_id: String) -> Result<(), String> {
+    blocking(move || agents::cancel_writing(&app, &root, &agent, &turn_id)).await
 }
 
 #[tauri::command]
@@ -2964,6 +3040,19 @@ pub fn run() {
             file_diff,
             repo_graph,
             commit_diff,
+            file_history,
+            file_commit_patch,
+            vault_index_update,
+            vault_search,
+            vault_run_begin,
+            vault_run_finish,
+            vault_run_mark,
+            vault_run_undo,
+            vault_run_list,
+            vault_run_text,
+            vault_run_apply,
+            knowledge_complete,
+            knowledge_cancel,
             list_branches,
             checkout_branch,
             create_branch,

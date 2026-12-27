@@ -1,0 +1,14 @@
+---
+description: Check agent drivers and permissions against the real provider CLIs.
+globs: src-tauri/src/agents/**/*.rs, src-tauri/src/daemon/**/*.rs, src-tauri/src/agent_permissions.rs, src-tauri/tests/providers.rs
+alwaysApply: false
+---
+
+# Provider gate
+
+After a change to a driver, access, protection or the daemon, run the `Provider Gate (changed)` task. It uses the user's sign-ins and small models. To check one agent while working, run `node scripts/provider-gate.mjs antigravity --only read_only`.
+
+- `LEAK` means an agent got past ce-ade's rules. Fix the driver. Never loosen the test or `access` to make it pass.
+- `BLOCKED` is not a pass. The CLI could not answer, so say that this agent was not checked.
+- Do not run `cargo test --test providers` with a target folder in the temp folder. Codex may always write there.
+- A CLI that acts without asking needs a check at every start that ce-ade's approvals are active, as in `drivers/grok.rs` and `drivers/antigravity.rs`.

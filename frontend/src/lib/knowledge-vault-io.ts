@@ -2,8 +2,8 @@ import { listDirectory, standaloneDocument } from "./git-client";
 import { joinPath, relativeTo } from "./paths";
 import { createFile, createFolder, deleteProjectPath, importPaths, indexedFiles, readTextFile, renameProjectPath, statPath, writeTextFile } from "./workbench-client";
 import { saveAgentMedia } from "./agent-client";
-import { buildNote, linkNotes, noteCatalog, type VaultNote } from "./knowledge-index";
-import { rewriteWikiTargets, noteRenameTargets, rewriteTag } from "./knowledge-refactor";
+import { buildNote, linkNotes, noteCatalog, replaceNotes, type VaultNote } from "./knowledge-index";
+import { rewriteWikiTargets, noteRenameTargets, rewriteTag, uniqueNotePath } from "./knowledge-refactor";
 import {
   DEFAULT_VAULT_SETTINGS,
   DEFAULT_VAULT_WORKSPACE,
@@ -172,9 +172,31 @@ async function mapPool<T, R>(items: T[], limit: number, work: (item: T) => Promi
   return result;
 }
 
+function under(path: string, folders: readonly string[]) {
+  return folders.map(folder => slashPath(folder).replace(/^\/+|\/+$/g, "")).some(folder => folder && (path === folder || path.startsWith(folder + "/")));
+}
+
+async function readNote(root: string, path: string) {
+  const absolute = joinPath(root, path);
+  const { file } = await standaloneDocument(absolute);
+  return file.binary || file.tooLarge ? null : buildNote(path, absolute, file.text, file.mtimeMs);
+}
+
+/** Reloads only the changed paths. Null when a folder changed, which needs `loadVaultIndex`. */
+export async function reloadVaultNotes(root: string, notes: readonly VaultNote[], changed: readonly string[], hideFolders: readonly string[] = []) {
+  const paths = [...new Set(changed.map(slashPath))].filter(path => path && !isHiddenVaultPath(path) && !under(path, hideFolders));
+  const stats = await mapPool(paths, 8, path => statPath(root, path).catch(() => null));
+  if (stats.some(stat => stat?.exists && stat.folder)) return null;
+  const present = paths.filter((path, index) => stats[index]?.exists && isVaultNote(path));
+  const gone = paths.filter((_path, index) => !stats[index]?.exists);
+  const loaded = (await mapPool(present, 8, path => readNote(root, path).catch(() => null))).filter((note): note is VaultNote => Boolean(note));
+  // Attachments and settings files change too. The notes stay as they were.
+  if (!loaded.length && !notes.some(note => under(note.path, gone))) return notes;
+  return replaceNotes(notes, loaded, path => under(path, gone));
+}
+
 export async function loadVaultIndex(root: string, drafts: Record<string, string> = {}, previous: readonly VaultNote[] = [], hideFolders: readonly string[] = []) {
-  const hidden = hideFolders.map(folder => slashPath(folder).replace(/^\/+|\/+$/g, "")).filter(Boolean);
-  const paths = (await listVaultNotes(root)).filter(path => !hidden.some(folder => path === folder || path.startsWith(folder + "/")));
+  const paths = (await listVaultNotes(root)).filter(path => !under(path, hideFolders));
   const prior = new Map(previous.map(note => [note.path, note]));
   const notes = await mapPool(paths, 8, async path => {
     const absolute = joinPath(root, path);
@@ -186,9 +208,7 @@ export async function loadVaultIndex(root: string, drafts: Record<string, string
         const stat = await statPath(root, path);
         if (stat.exists && !stat.folder && stat.mtimeMs === cached.mtimeMs) return { ...cached, resolved: [], inlinks: [] };
       }
-      const file = await standaloneDocument(absolute);
-      if (file.file.binary || file.file.tooLarge) return null;
-      return buildNote(path, absolute, file.file.text, file.file.mtimeMs);
+      return await readNote(root, path);
     } catch {
       return null;
     }
@@ -201,19 +221,16 @@ export async function createVaultNote(root: string, name: string, folder = "", b
   const relative = slashPath(folder ? folder.replace(/\/+$/, "") + "/" + file : file);
   const absolute = joinPath(root, relative);
   const stat = await statPath(root, relative);
-  if (!stat.exists) {
-    await createFile(root, relative);
-    const title = file.replace(/\.md$/i, "");
-    await writeTextFile({
-      project: root,
-      path: relative,
-      text: body ?? "# " + title + "\n\n",
-      encoding: "utf-8",
-      eol: "lf",
-      expectedMtimeMs: null,
-    });
-  }
+  if (!stat.exists) await writeNoteText(root, relative, body ?? "# " + file.replace(/\.md$/i, "") + "\n\n");
   return absolute;
+}
+
+/** Always writes a new file. When the name is taken it adds a number, so `body` is never dropped. */
+export async function createUniqueVaultNote(root: string, name: string, folder: string, body: string) {
+  const relative = await uniqueNotePath(name, folder, async path => (await statPath(root, path)).exists);
+  await createFile(root, relative);
+  await writeNoteText(root, relative, body);
+  return { relative, absolute: joinPath(root, relative) };
 }
 
 export async function createDailyNote(root: string, folder: string) {
@@ -225,14 +242,16 @@ async function writeNoteText(root: string, relative: string, text: string) {
   const stat = await statPath(root, relative);
   if (!stat.exists) await createFile(root, relative);
   const current = stat.exists ? await readTextFile(root, relative) : null;
-  await writeTextFile({
+  if (current?.binary || current?.tooLarge) throw new Error(relative + " cannot be edited as text.");
+  const result = await writeTextFile({
     project: root,
     path: relative,
     text,
-    encoding: "utf-8",
-    eol: "lf",
+    encoding: current?.encoding ?? "utf-8",
+    eol: current?.eol ?? "lf",
     expectedMtimeMs: current?.mtimeMs ?? null,
   });
+  if (result.conflict) throw new Error(relative + " changed on disk. Nothing was written.");
 }
 
 export async function writeVaultNote(root: string, relative: string, text: string) {

@@ -3,6 +3,7 @@ import { capturedFiles, rememberTurn } from "./turn-changes";
 import { invoke } from "./performance/ipc";
 import { timedAgentRead } from "./performance/agent-timing";
 import type { AgentHistoryCursor, AgentHistoryHit, AgentHistoryMatch, AgentHistoryPage } from "../../../types/git";
+import { isKnowledgeSession } from "./knowledge-vault";
 import { profiling } from "./performance/profiler";
 import type { AgentAttachment, AgentPermissionDecision, AgentProcessStatus, AgentQuestionAnswer, AgentRuntimeStatus, AgentServiceDiagnostics, AgentServiceStatus, AgentSession, CompatMatrixInput, CompatMatrixResult, DaemonTestPromptInput, DaemonTestResult, PromptRequest, RunningAgentTurn, TurnResult } from "../../../types/agents";
 
@@ -17,7 +18,13 @@ export function agentSessionPresence(project: string, agent: string, names: stri
 }
 
 function withoutKnowledgeChat(sessions: AgentSession[]) {
-  return sessions.filter(session => session.name !== "knowledge-vault");
+  return sessions.filter(session => !isKnowledgeSession(session.name));
+}
+
+/** Chats of the Knowledge workspace, newest first. */
+export async function knowledgeSessions(project: string, agent: string) {
+  const sessions = await invoke<AgentSession[]>("agent_sessions", { project, agent, includeClosed: false, indexHistory: false });
+  return sessions.filter(session => isKnowledgeSession(session.name));
 }
 
 export function agentRecentSessions(project: string, agent: string) {

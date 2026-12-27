@@ -171,6 +171,7 @@ import { formatChatTranscript } from "../agent-mentions";
 import { isUsageExhausted } from "../agent-continue";
 import { copyForTextBatch, finalReplyIndex, savedFinalReply } from "../agent-transcript-rows";
 import { chatProjects, saveChatProjects, scopeKey } from "../chat-projects";
+import { isKnowledgeSession } from "../knowledge-vault";
 import { newId, projectKey, relativeTo, sameProject } from "../paths";
 import { alertAgentApproval, alertAgentQuestion, alertAgentTurn } from "../agent-alerts";
 import { companionApprovalDetail, watchingPermissionTurn } from "../agent-permissions";
@@ -393,7 +394,7 @@ type AgentStore = {
   setMode: (mode: string) => Promise<void>;
   setFast: (fast: boolean, target?: { agent: string; session: string }) => void;
   setComputerUse: (enabled: boolean, target?: { agent: string; session: string }) => void;
-  setAllowAllApprovals: (enabled: boolean, target?: { agent: string; session: string }) => void;
+  setAllowAllApprovals: (enabled: boolean, target?: { agent: string; session: string; project?: string | null }) => void;
   setThinking: (level: ThinkingMode | null, target?: { agent: string; session: string }) => void;
   clearChanged: (target?: { agent: string; session: string }, path?: string) => void;
   noteCapturedChanges: (project: string, agent: string, session: string, turnId: string) => boolean;
@@ -896,6 +897,8 @@ const agentStore = () => create<AgentStore>((set, get) => {
     const rows = await runningAgentTurns().catch(() => []);
     for (const row of rows) {
       if (get().project !== project || generation !== projectGeneration) return;
+      // The Knowledge workspace joins its own turns.
+      if (isKnowledgeSession(row.session)) continue;
       if (!sameProject(row.project, project) || turnOwners.has(row.turnId)) continue;
       const key = ensureState(row.agent, row.session);
       const state = get().states[key];
@@ -2667,6 +2670,17 @@ const agentStore = () => create<AgentStore>((set, get) => {
     setAllowAllApprovals: (enabled, target) => {
       const agent = target?.agent ?? get().active.agent;
       const name = target?.session ?? get().active.name;
+      const owner = target?.project;
+      const open = get().project;
+      if (owner && !(open && sameProject(open, owner))) {
+        // Companion can answer for a chat whose project is not open here.
+        const key = sessionKey(agent, name);
+        patchOwnedSession(owner, key, () => ({ allowAllApprovals: enabled }));
+        const chat = sessionsFor(owner)?.[key];
+        if (chat) saveChatOptions(owner, chat);
+        syncAllowAllChat(owner, agent, name, enabled);
+        return;
+      }
       const key = ensureState(agent, name);
       patchSession(key, () => ({ allowAllApprovals: enabled }));
       if (!enabled && get().states[key]?.running?.turnId) allowAllTurns.delete(get().states[key].running!.turnId);
@@ -2751,9 +2765,10 @@ const agentStore = () => create<AgentStore>((set, get) => {
         void get().respondPermission(request.turnId, request.requestId, true, "once").catch((caught: unknown) => get().showNotice(messageOf(caught)));
         return;
       }
-      const enriched: AgentPermissionRequest = request.source === "task"
-        ? { ...request, project, agent: request.agent ?? owner?.agent ?? null, session: request.session ?? owner?.session ?? null }
-        : request;
+      // Providers send only the turn. Companion and background chats find a request by its owner.
+      const enriched: AgentPermissionRequest = {
+        ...request, project, agent: request.agent ?? owner?.agent ?? null, session: request.session ?? owner?.session ?? null,
+      };
       set((state) => ({ pendingPermissions: { ...state.pendingPermissions, [request.requestId]: enriched } }));
       const call = request.toolCall;
       if (owner && request.turnId && call?.toolCallId) {
@@ -2797,7 +2812,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       if (choice === "allowChat" && request) {
         const agent = request.agent ?? get().active.agent;
         const session = request.session ?? get().active.name;
-        get().setAllowAllApprovals(true, { agent, session });
+        get().setAllowAllApprovals(true, { agent, session, project: request.project });
         if (request.turnId) allowAllTurns.add(request.turnId);
       }
       if (request && (choice === "deny" || choice === "never")) {

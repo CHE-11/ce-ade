@@ -682,7 +682,7 @@ fn pair_value(value: &Value) -> String {
     }
 }
 
-fn strip_jsonc(input: &str) -> String {
+pub(crate) fn strip_jsonc(input: &str) -> String {
     let chars: Vec<char> = input.chars().collect();
     let mut out = String::with_capacity(input.len());
     let mut index = 0;

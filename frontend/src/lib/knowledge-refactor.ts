@@ -1,4 +1,4 @@
-import { extractHeadings, noteTitle, parseFrontmatter, slashPath } from "./knowledge-wiki";
+import { extractHeadings, noteTitle, parseFrontmatter, safeNoteFileName, slashPath } from "./knowledge-wiki";
 import { writeFrontmatter } from "./knowledge-properties";
 
 export function rewriteWikiTargets(text: string, rename: (target: string) => string | null) {
@@ -23,12 +23,32 @@ export function rewriteTag(text: string, from: string, to: string) {
   return next.replace(pattern, "$1#" + dest);
 }
 
-export function extractSelection(text: string, start: number, end: number, title: string) {
+/** First free path for a new note: "Name.md", then "Name 2.md". */
+export async function uniqueNotePath(name: string, folder: string, taken: (path: string) => Promise<boolean>) {
+  const file = safeNoteFileName(name);
+  const base = file.replace(/\.(md|markdown|mdx)$/i, "");
+  const extension = file.slice(base.length);
+  const parent = slashPath(folder).replace(/^\/+|\/+$/g, "");
+  for (let count = 1; count < 1000; count += 1) {
+    const path = (parent ? parent + "/" : "") + base + (count > 1 ? " " + count : "") + extension;
+    if (!await taken(path)) return path;
+  }
+  throw new Error("Could not find a free name for " + name + ".");
+}
+
+/** Shortest wiki target that names one note. Uses the path when the title is shared. */
+export function wikiTargetFor(path: string, catalog: readonly string[]) {
+  const title = noteTitle(path);
+  const shared = catalog.some(item => slashPath(item) !== slashPath(path) && noteTitle(item).toLowerCase() === title.toLowerCase());
+  return shared ? slashPath(path).replace(/\.(md|markdown|mdx)$/i, "") : title;
+}
+
+export function extractSelection(text: string, start: number, end: number, title: string, target = title) {
   const from = Math.max(0, Math.min(start, end));
   const to = Math.max(start, end);
   const selected = text.slice(from, to).trim();
   const body = selected || title;
-  const link = "[[" + title + "]]";
+  const link = "[[" + target + "]]";
   return {
     note: "# " + title + "\n\n" + body + "\n",
     source: text.slice(0, from) + link + text.slice(to),

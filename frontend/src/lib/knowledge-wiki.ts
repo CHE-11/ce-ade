@@ -257,6 +257,38 @@ export function resolveWikiLink(from: string, target: string, notes: readonly st
   return sameFolder ?? matches.slice().sort((left, right) => left.length - right.length || left.localeCompare(right))[0];
 }
 
+/** `resolveWikiLink` for many links over the same notes. Each lookup takes the same short time in any vault size. */
+export function wikiResolver(notes: readonly string[], aliases: Record<string, string> = {}) {
+  const paths = new Map<string, string>();
+  const titles = new Map<string, string[]>();
+  for (const note of notes) {
+    const path = slashPath(note);
+    const key = path.toLowerCase();
+    if (!paths.has(key)) paths.set(key, path);
+    const title = noteTitle(path).toLowerCase();
+    const same = titles.get(title);
+    if (same) same.push(path);
+    else titles.set(title, [path]);
+  }
+  return (from: string, target: string) => {
+    const wanted = slashPath(target).replace(/^\.\//, "").trim();
+    if (!wanted) return slashPath(from);
+    const fromDir = slashPath(from).split("/").slice(0, -1).join("/");
+    const names = NOTE_EXT.test(wanted) ? [wanted] : [wanted, wanted + ".md", wanted + ".markdown"];
+    for (const candidate of [...(fromDir ? names.map(name => fromDir + "/" + name) : []), ...names]) {
+      const hit = paths.get(candidate.toLowerCase());
+      if (hit) return hit;
+    }
+    const title = noteTitle(wanted).toLowerCase();
+    const alias = aliases[wanted.toLowerCase()] ?? aliases[title];
+    if (alias) return alias;
+    const matches = titles.get(title);
+    if (!matches) return null;
+    return matches.find(path => path.split("/").slice(0, -1).join("/") === fromDir)
+      ?? matches.slice().sort((left, right) => left.length - right.length || left.localeCompare(right))[0];
+  };
+}
+
 export function aliasIndex(notes: readonly { path: string; aliases?: readonly string[] }[]) {
   const aliases: Record<string, string> = {};
   for (const note of notes) {

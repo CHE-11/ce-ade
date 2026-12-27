@@ -4,7 +4,7 @@ import { SearchPanel } from "@/components/Panels/SearchPanel/SearchPanel";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { CliOpen, WindowMode } from "../../../types/git";
 import { LocalFileEditor } from "@/components/ChatMode/LocalFileEditor";
 import { ExplorerPanel } from "@/components/Panels/ExplorerPanel/ExplorerPanel";
@@ -13,6 +13,7 @@ import { TemporaryChat, type TemporaryAttachment } from "@/components/TemporaryC
 import { TopBar } from "@/components/TopBar";
 import { cn } from "@/lib/cn";
 import { useDevFeedback } from "@/lib/dev-feedback";
+import type { KnowledgePath } from "@/lib/knowledge-mentions";
 import { newWindow, openChange, revealChange, revealInExplorer, takeCliOpen } from "@/lib/git-client";
 import { fileName, joinPath, projectKey, relativeTo, sameProject } from "@/lib/paths";
 import { acquireProjectWatch } from "@/lib/project-watch";
@@ -28,6 +29,8 @@ export function DumbPage({ launches }: { launches: CliOpen[] }) {
   const [error, setError] = useState(initial?.errors.join(" ") ?? "");
   const [chat, setChat] = useState(false);
   const [attachments, setAttachments] = useState<TemporaryAttachment[]>([]);
+  const [mentions, setMentions] = useState<KnowledgePath[]>([]);
+  const onMentioned = useCallback(() => setMentions([]), []);
   const [search, setSearch] = useState<{ text: string; nonce: number } | null>(null);
   const [target, setTarget] = useState<SearchHit>();
   const currentRoot = useRef(root);
@@ -68,6 +71,7 @@ export function DumbPage({ launches }: { launches: CliOpen[] }) {
   const rightWidth = Math.min(right, rightMax);
   function closeChat() {
     setAttachments([]);
+    setMentions([]);
     setChat(false);
     document.getElementById("dumb-chat-toggle")?.focus();
   }
@@ -170,10 +174,9 @@ export function DumbPage({ launches }: { launches: CliOpen[] }) {
           }}
           chatFiles={{
             standalone: true,
-            attach: relative => {
+            attach: (path, folder) => {
               setChat(true);
-              const path = joinPath(root, relative);
-              setAttachments(items => items.some(item => item.path && sameProject(item.path, path)) ? items : [...items, { path }]);
+              setMentions(items => [...items, { path, folder }]);
             },
             active: relativeTo(root, active) ?? undefined, checkClosed,
             move: async (from, to, replace) => {
@@ -195,7 +198,9 @@ export function DumbPage({ launches }: { launches: CliOpen[] }) {
               aria-pressed={active === path} className={cn(action, "max-w-48 truncate", active === path && "bg-zinc-800 text-zinc-100")}
               onClick={() => void openFiles([path])}>{dirtyFile(doc) && "● "}{fileName(path)}</button>)}
           </div>
-          <button id="dumb-chat-toggle" aria-expanded={chat} title={chat ? "Clear and close temporary chat" : "Open temporary chat"} className={action} onClick={() => chat ? closeChat() : setChat(true)}>Temporary chat</button>
+          <button id="dumb-chat-toggle" aria-expanded={chat} title={chat ? "Clear and close temporary chat" : "Open temporary chat"}
+            className={cn(action, chat && "bg-zinc-800 text-sky-400")}
+            onClick={() => chat ? closeChat() : setChat(true)}>Temporary chat</button>
         </div>
         {active ? <LocalFileEditor temporary path={active} target={target && sameProject(target.path, active) ? target : undefined} onReveal={() => setTarget(undefined)} close={() => void closeFile().catch(report)} /> :
           <p id="dumb-empty" className="m-auto text-sm text-zinc-400">Open a file to start editing.</p>}
@@ -203,7 +208,8 @@ export function DumbPage({ launches }: { launches: CliOpen[] }) {
       {chat && <div id="dumb-chat-panel" className={cn("flex min-h-0 shrink-0", overlay && "absolute inset-y-0 right-0 z-10")}>
         <Splitter id="dumb-chat-resize" label="Resize chat" orientation="vertical" invert
           min={304} max={rightMax} size={rightWidth} onResize={setRight} onReset={() => setRight(360)} />
-        <TemporaryChat active={active} attachments={attachments} setAttachments={setAttachments} close={closeChat} width={rightWidth} />
+        <TemporaryChat root={root} active={active} attachments={attachments} setAttachments={setAttachments}
+          mentions={mentions} onMentioned={onMentioned} close={closeChat} width={rightWidth} />
       </div>}
     </main>
   </div>;

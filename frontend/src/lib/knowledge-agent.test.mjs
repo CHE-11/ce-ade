@@ -24,8 +24,7 @@ test("writing prompt carries skills, the current note, and the user's words", ()
     text: "Summarize this note",
     skills: [skill],
     root: "C:/vault",
-    notePath: "C:/vault/Daily/today.md",
-    noteText: "# Today\n",
+    context: "Current note: Daily/today.md",
     files: ["C:/vault/Daily/today.md"],
   });
   assert.match(prompt, /Skills from the user/);

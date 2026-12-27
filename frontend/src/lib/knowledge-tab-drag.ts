@@ -11,6 +11,8 @@ export type KnowledgeTabDrag = {
   zone: TabDropZone | null;
   stripPaneId: string | null;
   dropIndex: number | null;
+  /** Chat composer under the pointer. Dropping there mentions the file and leaves the tab in place. */
+  composerId: string | null;
 };
 
 type Gesture = {
@@ -73,6 +75,10 @@ export function useKnowledgeBodyZone(paneId: string) {
   return useSyncExternalStore(subscribe, () => drag?.targetPaneId === paneId ? drag.zone : null);
 }
 
+export function useKnowledgeTabOverComposer(composerId: string) {
+  return useSyncExternalStore(subscribe, () => drag?.composerId === composerId);
+}
+
 function indexInStrip(strip: HTMLElement, x: number) {
   const tabs = strip.querySelectorAll<HTMLElement>("[data-knowledge-tab]");
   let index = 0;
@@ -89,13 +95,15 @@ function tabSelector(path: string) {
   return `[data-knowledge-tab="${escaped}"]`;
 }
 
-function placeAt(x: number, y: number, path: string): Pick<KnowledgeTabDrag, "targetPaneId" | "zone" | "stripPaneId" | "dropIndex"> {
-  const empty = { targetPaneId: null, zone: null, stripPaneId: null, dropIndex: null };
+function placeAt(x: number, y: number, path: string): Pick<KnowledgeTabDrag, "targetPaneId" | "zone" | "stripPaneId" | "dropIndex" | "composerId"> {
+  const empty = { targetPaneId: null, zone: null, stripPaneId: null, dropIndex: null, composerId: null };
   const el = document.elementFromPoint(x, y);
   if (!(el instanceof Element)) return empty;
+  const composer = el.closest<HTMLElement>("[data-agent-composer]");
+  if (composer?.id) return { ...empty, composerId: composer.id };
   const strip = el.closest<HTMLElement>("[data-knowledge-strip]");
   if (strip?.dataset.knowledgeStrip) {
-    return { targetPaneId: null, zone: null, stripPaneId: strip.dataset.knowledgeStrip, dropIndex: indexInStrip(strip, x) };
+    return { ...empty, stripPaneId: strip.dataset.knowledgeStrip, dropIndex: indexInStrip(strip, x) };
   }
   const body = el.closest<HTMLElement>("[data-knowledge-body]");
   if (!body?.dataset.knowledgeBody) return empty;
@@ -103,10 +111,9 @@ function placeAt(x: number, y: number, path: string): Pick<KnowledgeTabDrag, "ta
   const alreadyHere = Boolean(document.querySelector(`[data-knowledge-strip="${paneId}"] ${tabSelector(path)}`));
   const canSplit = document.querySelectorAll("[data-knowledge-body]").length < 4;
   return {
+    ...empty,
     targetPaneId: paneId,
     zone: zoneAt(x, y, body.getBoundingClientRect(), canSplit, alreadyHere),
-    stripPaneId: null,
-    dropIndex: null,
   };
 }
 
@@ -125,7 +132,14 @@ function endGesture(commit: boolean) {
   window.setTimeout(() => {
     swallowClick = false;
   }, 0);
-  if (commit && current) dropHandler?.(current);
+  if (!commit || !current) return;
+  if (current.composerId) {
+    document.getElementById(current.composerId)?.dispatchEvent(
+      new CustomEvent("ce-ade-attach-path", { detail: { path: current.path, folder: false } }),
+    );
+    return;
+  }
+  dropHandler?.(current);
 }
 
 function onMove(event: PointerEvent) {

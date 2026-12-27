@@ -526,6 +526,17 @@ fn fresh_cache() -> Option<Vec<AgentCliStatus>> {
     }
 }
 
+/// For `scripts/provider-gate.mjs`: the version of each agent's CLI, or null without one.
+#[cfg(debug_assertions)]
+pub(crate) const VERSIONS_FLAG: &str = "--ce-ade-provider-versions";
+
+#[cfg(debug_assertions)]
+pub(crate) fn print_versions(agents: &[&str]) {
+    let found = probe_all();
+    let version = |agent: &str| found.iter().find(|item| item.agent == agent).map(|item| item.installed.clone());
+    println!("{}", serde_json::Value::Object(agents.iter().map(|agent| ((*agent).to_owned(), serde_json::json!(version(agent)))).collect()));
+}
+
 fn probe_all() -> Vec<Found> {
     std::thread::scope(|scope| {
         let handles: Vec<_> = SPECS
@@ -1336,7 +1347,7 @@ fn env_set(key: &str) -> bool {
     std::env::var(key).is_ok_and(|value| !value.trim().is_empty())
 }
 
-fn home_dir() -> Option<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     let primary = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(primary)
         .or_else(|| std::env::var_os("HOME"))

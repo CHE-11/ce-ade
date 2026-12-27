@@ -1,22 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
 import { BookOpen, CalendarDays, CheckSquare, Database, Files, FolderOpen, FolderSearch, Ghost, Hash, History, Link2Off, MessageSquare, Network, Plus, Search, Settings, Table2, Trash2 } from "lucide-react";
 import { confirm, open as openFolder } from "@tauri-apps/plugin-dialog";
 import { fileName, joinPath, projectKey, relativeTo } from "@/lib/paths";
 import { pickedFolderPath } from "@/lib/tree";
 import { acquireProjectWatch } from "@/lib/project-watch";
 import { deleteProjectPath, indexProject, renameProjectPath } from "@/lib/workbench-client";
-import { commitDiff, discoverRepos, repoGraph } from "@/lib/git-client";
-import type { TreeNode } from "../../../../types/git";
+import { fileCommitPatch, fileHistory, vaultRunMark } from "@/lib/git-client";
+import type { FileCommit } from "../../../../types/git";
 import type { AppUpdates, Workspace } from "@/lib/use-git-ui";
-import type { FsChanged } from "../../../../types/workbench";
 import { ExplorerPanel } from "../Panels/ExplorerPanel/ExplorerPanel";
 import { Splitter } from "../Splitter";
 import { ChatModeStatusBar } from "../StatusBar/WorkbenchStatusBar";
 import { panes, positions, resize, type Layout } from "@/lib/chat-panes";
 import { eventBinding } from "@/lib/commands";
 import { cn } from "@/lib/cn";
-import { monaco } from "@/lib/monaco/setup";
+import { knowledgeEditor, lineAt, onlyOccurrence, type NoteRange } from "@/lib/knowledge-editors";
+import { editingChat } from "@/lib/stores/knowledge-ai";
 import {
   activateInLayout,
   applyKnowledgeTabDrop,
@@ -39,13 +38,13 @@ import { useFontZoom } from "@/lib/zoom";
 import type { TabDropZone } from "@/lib/tab-drag";
 import {
   createDailyNote,
+  createUniqueVaultNote,
   createVaultNote,
   ensureVault,
   listNoteSnapshots,
   listTemplates,
   listTrash,
   loadSavedQueries,
-  loadVaultIndex,
   moveNoteToTrash,
   readVaultText,
   restoreTrashNote,
@@ -72,7 +71,7 @@ import type { VaultNote } from "@/lib/knowledge-index";
 import { aliasIndex, isVaultNote, linkUnlinkedMention, noteTitle, resolveWikiLink, safeNoteFileName, slashPath, toggleTaskLine, wikiLinkAt } from "@/lib/knowledge-wiki";
 import { emptyNav, moveNav, pushNav, type KnowledgeNav } from "@/lib/knowledge-nav";
 import { applyTemplate, uniqueNoteName } from "@/lib/knowledge-templates";
-import { extractSelection, formatMarkdownTable, mergeNotes, noteRenameTargets, rewriteTag, rewriteWikiTargets, splitNoteByHeadings } from "@/lib/knowledge-refactor";
+import { extractSelection, formatMarkdownTable, mergeNotes, noteRenameTargets, rewriteTag, rewriteWikiTargets, splitNoteByHeadings, wikiTargetFor } from "@/lib/knowledge-refactor";
 import {
   confirmKnowledgeClose,
   KnowledgeModeEditor,
@@ -80,7 +79,6 @@ import {
   knowledgeDirty,
   loadKnowledgeDocument,
   saveKnowledgeDocument,
-  setKnowledgeWikiNotes,
   type KnowledgeDocument,
 } from "./KnowledgeModeEditor";
 import { KnowledgePalette, type PaletteItem } from "./KnowledgePalette";
@@ -89,6 +87,7 @@ import { KnowledgeHoverPreview, noteHover, tagHover, type HoverTarget } from "./
 import { KnowledgeChoiceDialog, KnowledgePromptDialog } from "./KnowledgePromptDialog";
 import { KnowledgeProperties } from "./KnowledgeProperties";
 import { KnowledgeChatPanel } from "./KnowledgeChatPanel";
+import { useVault } from "./useVault";
 import {
   KnowledgeBacklinksView,
   KnowledgeBasesView,
@@ -188,16 +187,6 @@ function KnowledgeTabDragGhost() {
   );
 }
 
-function collectRepos(node: TreeNode, found: string[] = []) {
-  if (node.kind === "repo") found.push(node.path);
-  for (const child of node.children) collectRepos(child, found);
-  return found;
-}
-
-function currentEditor() {
-  return monaco.editor.getEditors().find(item => item.hasTextFocus()) ?? monaco.editor.getEditors()[0];
-}
-
 export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, workspace, showStatusBar, updates, onOpenEditorSettings, onRootChange }: Props) {
   const [sidebar, setSidebar] = useState(DEFAULT_VAULT_WORKSPACE.sidebar);
   const [rightWidth, setRightWidth] = useState(DEFAULT_VAULT_WORKSPACE.rightWidth);
@@ -213,9 +202,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
   const [layout, setLayout] = useState<Layout>(DEFAULT_VAULT_WORKSPACE.layout);
   const [focusedPane, setFocusedPane] = useState(DEFAULT_VAULT_WORKSPACE.focusedPane);
   const [views, setViews] = useState<Record<string, KnowledgeView>>({});
-  const [notes, setNotes] = useState<VaultNote[]>([]);
   const [settings, setSettings] = useState<VaultSettings>(DEFAULT_VAULT_SETTINGS);
-  const [indexing, setIndexing] = useState(false);
   const [error, setError] = useState("");
   const [palette, setPalette] = useState<"files" | "commands" | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -225,7 +212,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
   const [savedQueries, setSavedQueries] = useState<SavedQuery[]>([]);
   const [trashItems, setTrashItems] = useState<{ name: string; path: string }[]>([]);
   const [recoveryItems, setRecoveryItems] = useState<{ name: string; path: string; stamp: number }[]>([]);
-  const [historyItems, setHistoryItems] = useState<{ hash: string; subject: string; date: string }[]>([]);
+  const [historyItems, setHistoryItems] = useState<FileCommit[]>([]);
   const [historyPatch, setHistoryPatch] = useState("");
   const [prompt, setPrompt] = useState<{ kind: PromptKind; title: string; label: string; value: string } | null>(null);
   const [tagFrom, setTagFrom] = useState("");
@@ -235,7 +222,6 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
   const docsRef = useRef(docs);
   const layoutRef = useRef(layout);
   const settingsRef = useRef(settings);
-  const notesRef = useRef(notes);
   const focusedRef = useRef(focusedPane);
   const viewsRef = useRef(views);
   const navRef = useRef(nav);
@@ -247,36 +233,33 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
   const queuedSaves = useRef(new Set<string>());
   const opened = useRef(0);
   const commandsOpened = useRef(0);
-  const indexTicket = useRef(0);
   const skipNav = useRef(false);
+  const extracting = useRef<{ range: NoteRange; draft: string } | null>(null);
   docsRef.current = docs;
   layoutRef.current = layout;
   settingsRef.current = settings;
-  notesRef.current = notes;
   focusedRef.current = focusedPane;
   viewsRef.current = views;
   navRef.current = nav;
+  const { notes, notesRef, indexing, revision, refresh } = useVault({
+    root,
+    visible,
+    docs,
+    hidden: () => [settingsRef.current.trashFolder],
+    onError: setError,
+    onChanged: paths => void refreshOpenFromDisk(paths),
+  });
 
   const currentPane = paneById(layout, focusedPane);
   const currentPath = currentPane?.active ?? "";
   const current = docs.find(doc => doc.path === currentPath);
   const currentNote = notes.find(note => projectKey(note.absolute) === projectKey(currentPath)) ?? null;
   const explorerRoot = root ?? "";
+  const openPaths = useMemo(() => layoutPaths(layout).flatMap(path => relativeTo(explorerRoot, path) || []), [layout, explorerRoot]);
 
-  async function refreshIndex(vault: string) {
-    const ticket = ++indexTicket.current;
-    setIndexing(true);
-    try {
-      const drafts = Object.fromEntries(docsRef.current.map(doc => [doc.path, doc.draft]));
-      const next = await loadVaultIndex(vault, drafts, notesRef.current, [settingsRef.current.trashFolder]);
-      if (ticket !== indexTicket.current) return;
-      setNotes(next);
-      setKnowledgeWikiNotes(next);
-    } catch (caught) {
-      if (ticket === indexTicket.current) setError(String(caught));
-    } finally {
-      if (ticket === indexTicket.current) setIndexing(false);
-    }
+  /** Tells a running AI edit which notes you changed yourself, so undoing it keeps them. */
+  async function markYours(paths: string[]) {
+    if (root && paths.length && editingChat(root)) await vaultRunMark(root, paths);
   }
 
   useEffect(() => {
@@ -323,23 +306,9 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       setError("");
       setNav(emptyNav());
       setSavedQueries(await loadSavedQueries(root));
-      await refreshIndex(root);
+      await refresh();
     }).catch(reason => { if (currentWatch) setError(String(reason)); });
     return () => { currentWatch = false; watch.release(); };
-  }, [root, visible]);
-
-  useEffect(() => {
-    if (!visible || !root) return;
-    let timer = 0;
-    const stop = listen<FsChanged>("fs-changed", ({ payload }) => {
-      if (payload.project && projectKey(payload.project) !== projectKey(root)) return;
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        void refreshIndex(root);
-        void refreshOpenFromDisk();
-      }, 250);
-    });
-    return () => { window.clearTimeout(timer); void stop.then(unlisten => unlisten()); };
   }, [root, visible]);
 
   useEffect(() => {
@@ -380,12 +349,6 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
   }, [visible, root, sidebar, rightWidth, leftOpen, rightOpen, leftView, rightView, focusedPane, layout, views, chatOpen, chatWidth, chatAgent, chatModel]);
 
   useEffect(() => {
-    if (!root) return;
-    const timer = window.setTimeout(() => { void refreshIndex(root); }, 300);
-    return () => window.clearTimeout(timer);
-  }, [docs, root]);
-
-  useEffect(() => {
     if (!root || leftView !== "trash") return;
     void listTrash(root, settings.trashFolder).then(setTrashItems).catch(reason => setError(String(reason)));
   }, [root, leftView, settings.trashFolder, notes]);
@@ -406,28 +369,10 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       return;
     }
     let currentLoad = true;
-    void (async () => {
-      try {
-        const tree = await discoverRepos(root);
-        const repos = collectRepos(tree).sort((left, right) => right.length - left.length);
-        const repo = repos.find(path => projectKey(currentPath).startsWith(projectKey(path))) ?? root;
-        const relative = slashPath(relativeTo(repo, currentPath) ?? relativeTo(root, currentPath) ?? fileName(currentPath));
-        const graph = await repoGraph(repo, 40);
-        const items: { hash: string; subject: string; date: string }[] = [];
-        for (const commit of graph.commits) {
-          const diff = await commitDiff(repo, commit.hash);
-          if (diff.files.some(file => slashPath(file.path) === relative || slashPath(file.previousPath ?? "") === relative)) {
-            items.push({ hash: commit.hash, subject: commit.subject, date: commit.date });
-          }
-        }
-        if (currentLoad) {
-          setHistoryItems(items);
-          setHistoryPatch("");
-        }
-      } catch (caught) {
-        if (currentLoad) setError(String(caught));
-      }
-    })();
+    setHistoryPatch("");
+    void fileHistory(currentPath, 40)
+      .then(items => { if (currentLoad) setHistoryItems(items); })
+      .catch(reason => { if (currentLoad) setError(String(reason)); });
     return () => { currentLoad = false; };
   }, [root, rightView, currentPath]);
 
@@ -544,10 +489,12 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
         const relative = relativeTo(root, path);
         if (relative) await snapshotNote(root, relative, doc.file.text, settingsRef.current.recoveryLimit);
       }
+      const relative = root ? relativeTo(root, path) : null;
+      if (relative) await markYours([slashPath(relative)]);
       const saved = await saveKnowledgeDocument(doc);
       const latest = docsRef.current.find(item => item.path === path);
       update(path, { ...saved, draft: latest?.draft === doc.draft ? saved.file.text : latest?.draft ?? saved.file.text });
-      if (root) void refreshIndex(root);
+      if (relative) void refresh([relative]);
     } catch (caught) {
       update(path, { error: String(caught), saving: false });
     } finally {
@@ -567,9 +514,12 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
     }
   }
 
-  async function refreshOpenFromDisk() {
+  /** `paths` are vault-relative. Null checks every open note. */
+  async function refreshOpenFromDisk(paths: readonly string[] | null = null) {
+    const changed = paths && root ? new Set(paths.map(path => projectKey(joinPath(root, path)))) : null;
     for (const doc of docsRef.current) {
       if (knowledgeDirty(doc) || doc.saving) continue;
+      if (changed && !changed.has(projectKey(doc.path))) continue;
       try {
         const next = await loadKnowledgeDocument(doc.path);
         const latest = docsRef.current.find(item => item.path === doc.path);
@@ -679,13 +629,18 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
     }
   }
 
+  async function refreshAbsolute(path: string) {
+    const relative = root && relativeTo(root, path);
+    await refresh(relative ? [relative] : null);
+  }
+
   async function createNote(name = "Untitled", newPane = false) {
     if (!root) return;
     try {
       const path = await createVaultNote(root, name, settingsRef.current.newNoteFolder);
       if (newPane) await openInNewPane(path);
       else await open(path);
-      await refreshIndex(root);
+      await refreshAbsolute(path);
     } catch (caught) {
       setError(String(caught));
     }
@@ -696,7 +651,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
     try {
       const path = await createDailyNote(root, settingsRef.current.dailyNotesFolder);
       await open(path);
-      await refreshIndex(root);
+      await refreshAbsolute(path);
     } catch (caught) {
       setError(String(caught));
     }
@@ -719,11 +674,8 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
     const pane = paneById(layoutRef.current, focusedRef.current);
     const doc = docsRef.current.find(item => item.path === pane.active);
     if (!doc || !root) return;
-    const editor = currentEditor();
-    const model = editor?.getModel();
-    const position = editor?.getPosition();
-    const offset = model && position ? model.getOffsetAt(position) : 0;
-    const link = wikiLinkAt(doc.draft, offset);
+    const offset = knowledgeEditor(pane.id, doc.path)?.caret() ?? null;
+    const link = offset === null ? null : wikiLinkAt(doc.draft, offset);
     if (!link) {
       setError("Place the cursor on a [[wiki link]] first.");
       return;
@@ -804,30 +756,37 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
     if (!root) return;
     const relative = relativeTo(root, path);
     if (!relative) return;
-    await writeVaultNote(root, relative, text);
-    await refreshIndex(root);
+    try {
+      await markYours([slashPath(relative)]);
+      await writeVaultNote(root, relative, text);
+      await refresh([relative]);
+    } catch (caught) {
+      setError(String(caught));
+    }
   }
 
-  function selectionRange(doc: KnowledgeDocument) {
-    const editor = currentEditor();
-    const model = editor?.getModel();
-    const selection = editor?.getSelection();
-    if (model && selection && !selection.isEmpty()) {
-      return { start: model.getOffsetAt(selection.getStartPosition()), end: model.getOffsetAt(selection.getEndPosition()) };
-    }
-    const selected = window.getSelection()?.toString() ?? "";
-    if (selected) {
-      const start = doc.draft.indexOf(selected);
-      if (start >= 0) return { start, end: start + selected.length };
-    }
-    return null;
+  /** The selection of the focused pane. The Reading view has no editor, so its text must occur only once in the note. */
+  function selectionRange(doc: KnowledgeDocument): NoteRange | null {
+    const paneId = focusedRef.current;
+    const range = knowledgeEditor(paneId, doc.path)?.selection();
+    if (range) return range;
+    const selection = window.getSelection();
+    const body = document.getElementById("knowledge-editor-body-" + paneId);
+    if (!selection || !body?.contains(selection.anchorNode) || !body.contains(selection.focusNode)) return null;
+    return onlyOccurrence(doc.draft, selection.toString());
   }
 
-  function currentLine() {
-    const editor = currentEditor();
-    const position = editor?.getPosition();
-    if (position) return position.lineNumber;
-    return 1;
+  /** Changes the line with the cursor in the focused pane. */
+  function editLine(change: (text: string, line: number) => string) {
+    const pane = paneById(layoutRef.current, focusedRef.current);
+    const doc = docsRef.current.find(item => item.path === pane.active);
+    if (!doc) return;
+    const caret = knowledgeEditor(pane.id, doc.path)?.caret() ?? null;
+    if (caret === null) {
+      setError("Place the cursor in the note first.");
+      return;
+    }
+    update(doc.path, { draft: change(doc.draft, lineAt(doc.draft, caret)) });
   }
 
   async function insertTemplate(path: string) {
@@ -865,7 +824,10 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
         if (next === note.text) continue;
         const openDoc = docsRef.current.find(doc => projectKey(doc.path) === projectKey(note.absolute));
         if (openDoc) update(openDoc.path, { draft: rewriteWikiTargets(openDoc.draft, rename) });
-        else await writeVaultNote(root, note.path, next);
+        else {
+          await markYours([note.path]);
+          await writeVaultNote(root, note.path, next);
+        }
       }
       const nextAbsolute = joinPath(root, nextRelative);
       const nextDocs = docsRef.current.map(doc => projectKey(doc.path) === projectKey(currentNote.absolute) ? { ...doc, path: nextAbsolute } : doc);
@@ -875,7 +837,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       layoutRef.current = nextLayout;
       setLayout(nextLayout);
       await open(nextAbsolute);
-      await refreshIndex(root);
+      await refresh();
     } catch (caught) {
       setError(String(caught));
     }
@@ -890,25 +852,36 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       if (layoutPaths(layoutRef.current).some(item => projectKey(item) === projectKey(currentNote.absolute))) return;
       if (settingsRef.current.useTrash) await moveNoteToTrash(root, path, settingsRef.current.trashFolder);
       else await deleteProjectPath(root, path);
-      await refreshIndex(root);
+      await refresh([path]);
     } catch (caught) {
       setError(String(caught));
     }
   }
 
+  function draftOf(path: string) {
+    return docsRef.current.find(doc => doc.path === path)?.draft;
+  }
+
+  function changedWhileWriting(created: string[]) {
+    return "The note changed, so its text was left as it was. Created " + created.join(", ") + ".";
+  }
+
   async function extractCurrent(title: string) {
     if (!root || !current) return;
-    const range = selectionRange(current);
+    const { path: source, draft } = current;
+    const range = extracting.current?.draft === draft ? extracting.current.range : null;
+    extracting.current = null;
     if (!range) {
-      setError("Select text to extract first.");
+      setError("The note changed. Select the text to extract again.");
       return;
     }
     try {
-      const extracted = extractSelection(current.draft, range.start, range.end, title);
-      const path = await createVaultNote(root, title, settingsRef.current.newNoteFolder, extracted.note);
-      update(current.path, { draft: extracted.source });
-      await open(path);
-      await refreshIndex(root);
+      const note = await createUniqueVaultNote(root, title, settingsRef.current.newNoteFolder, extractSelection(draft, range.start, range.end, title).note);
+      if (draftOf(source) !== draft) throw new Error(changedWhileWriting([note.relative]));
+      const target = wikiTargetFor(note.relative, notesRef.current.map(item => item.path));
+      update(source, { draft: extractSelection(draft, range.start, range.end, title, target).source });
+      await open(note.absolute);
+      await refresh([note.relative]);
     } catch (caught) {
       setError(String(caught));
     }
@@ -929,7 +902,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       if (layoutPaths(layoutRef.current).some(item => projectKey(item) === projectKey(other.absolute))) return;
       if (settingsRef.current.useTrash) await moveNoteToTrash(root, other.path, settingsRef.current.trashFolder);
       else await deleteProjectPath(root, other.path);
-      await refreshIndex(root);
+      await refresh([other.path]);
     } catch (caught) {
       setError(String(caught));
     }
@@ -937,22 +910,36 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
 
   async function splitCurrent() {
     if (!root || !current) return;
-    const parts = splitNoteByHeadings(current.draft);
+    const { path: source, draft } = current;
+    const parts = splitNoteByHeadings(draft);
     if (!parts.length) {
       setError("Need at least two headings to split this note.");
       return;
     }
     try {
-      const links: string[] = [];
-      for (const part of parts) {
-        await createVaultNote(root, part.title, settingsRef.current.newNoteFolder, part.text);
-        links.push("- [[" + part.title + "]]");
-      }
-      update(current.path, { draft: "# " + noteTitle(current.path) + "\n\n" + links.join("\n") + "\n" });
-      await refreshIndex(root);
+      const created: string[] = [];
+      for (const part of parts) created.push((await createUniqueVaultNote(root, part.title, settingsRef.current.newNoteFolder, part.text)).relative);
+      await refresh(created);
+      if (draftOf(source) !== draft) throw new Error(changedWhileWriting(created));
+      const catalog = [...notesRef.current.map(note => note.path), ...created];
+      const links = created.map(path => "- [[" + wikiTargetFor(path, catalog) + "]]");
+      update(source, { draft: "# " + noteTitle(source) + "\n\n" + links.join("\n") + "\n" });
     } catch (caught) {
       setError(String(caught));
     }
+  }
+
+  /** Opening the dialog can clear a selection in the Reading view, so it is read first. */
+  function startExtract() {
+    const path = paneById(layoutRef.current, focusedRef.current).active;
+    const doc = docsRef.current.find(item => item.path === path);
+    const range = doc && selectionRange(doc);
+    if (!range) {
+      setError("Select text to extract first.");
+      return;
+    }
+    extracting.current = { range, draft: doc.draft };
+    setPrompt({ kind: "extract", title: "Extract note", label: "New note title", value: "Untitled" });
   }
 
   async function submitPrompt(value: string) {
@@ -966,9 +953,13 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       setPrompt({ kind: "tag-to", title: "Rename tag", label: "New tag", value });
     } else if (kind === "tag-to" && root) {
       try {
-        await rewriteVaultTag(root, notesRef.current, tagFrom, value);
+        // Open notes change as drafts below. Writing them here too would conflict with unsaved text.
+        const open = new Set(docsRef.current.map(doc => projectKey(doc.path)));
+        const closed = notesRef.current.filter(note => !open.has(projectKey(note.absolute)));
+        await markYours(closed.filter(note => rewriteTag(note.text, tagFrom, value) !== note.text).map(note => note.path));
+        await rewriteVaultTag(root, closed, tagFrom, value);
         for (const doc of docsRef.current) update(doc.path, { draft: rewriteTag(doc.draft, tagFrom, value) });
-        await refreshIndex(root);
+        await refresh();
       } catch (caught) {
         setError(String(caught));
       }
@@ -989,15 +980,9 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       { id: "split-right", label: "Split right", group: "Commands", detail: "Ctrl+\\", run: () => setLayout(splitLayout(layoutRef.current, focusedRef.current, "right")) },
       { id: "split-down", label: "Split down", group: "Commands", run: () => setLayout(splitLayout(layoutRef.current, focusedRef.current, "down")) },
       { id: "follow-link", label: "Follow wiki link under cursor", group: "Commands", run: () => void followLink() },
-      { id: "toggle-task", label: "Toggle task", group: "Commands", run: () => {
-        const doc = docsRef.current.find(item => item.path === paneById(layoutRef.current, focusedRef.current).active);
-        if (doc) update(doc.path, { draft: toggleTaskLine(doc.draft, currentLine()) });
-      } },
-      { id: "format-table", label: "Format table", group: "Commands", run: () => {
-        const doc = docsRef.current.find(item => item.path === paneById(layoutRef.current, focusedRef.current).active);
-        if (doc) update(doc.path, { draft: formatMarkdownTable(doc.draft, currentLine()) });
-      } },
-      { id: "extract-note", label: "Extract selection to note", group: "Commands", run: () => setPrompt({ kind: "extract", title: "Extract note", label: "New note title", value: "Untitled" }) },
+      { id: "toggle-task", label: "Toggle task", group: "Commands", run: () => editLine(toggleTaskLine) },
+      { id: "format-table", label: "Format table", group: "Commands", run: () => editLine(formatMarkdownTable) },
+      { id: "extract-note", label: "Extract selection to note", group: "Commands", run: () => startExtract() },
       { id: "merge-note", label: "Merge note into current", group: "Commands", run: () => setPrompt({ kind: "merge", title: "Merge note", label: "Note to merge", value: "" }) },
       { id: "split-note", label: "Split note by headings", group: "Commands", run: () => void splitCurrent() },
       { id: "rename-note", label: "Rename note", group: "Commands", run: () => setPrompt({ kind: "rename", title: "Rename note", label: "New name", value: currentNote?.title ?? "" }) },
@@ -1208,9 +1193,12 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
                           if (next === note.text) continue;
                           const openDoc = docsRef.current.find(doc => projectKey(doc.path) === projectKey(note.absolute));
                           if (openDoc) update(openDoc.path, { draft: rewriteWikiTargets(openDoc.draft, rename) });
-                          else await writeVaultNote(explorerRoot, note.path, next);
+                          else {
+                            await markYours([note.path]);
+                            await writeVaultNote(explorerRoot, note.path, next);
+                          }
                         }
-                        await refreshIndex(explorerRoot);
+                        await refresh();
                       }
                     },
                     remove: async relative => {
@@ -1246,7 +1234,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
               {leftView === "orphans" && <KnowledgeOrphansView notes={notes} onOpen={path => void open(path)} />}
               {leftView === "trash" && <KnowledgeTrashView items={trashItems} onRestore={path => {
                 if (!root) return;
-                void restoreTrashNote(root, path).then(() => refreshIndex(root)).catch(reason => setError(String(reason)));
+                void restoreTrashNote(root, path).then(restored => refresh([restored])).catch(reason => setError(String(reason)));
               }} />}
               {leftView === "recovery" && <KnowledgeRecoveryView items={recoveryItems} onRestore={path => {
                 if (!root || !current) return;
@@ -1391,18 +1379,8 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
               {rightView === "outgoing" && <KnowledgeOutgoingView notes={notes} path={currentNote?.path ?? ""} onOpen={path => void open(path)} />}
               {rightView === "properties" && current && <KnowledgeProperties id="knowledge-inspector-properties" frontmatter={currentNote?.frontmatter ?? {}} text={current.draft} onChange={text => update(current.path, { draft: text })} />}
               {rightView === "history" && <KnowledgeHistoryView items={historyItems} patch={historyPatch} onOpen={hash => {
-                if (!root || !currentPath) return;
-                void (async () => {
-                  try {
-                    const tree = await discoverRepos(root);
-                    const repos = collectRepos(tree).sort((left, right) => right.length - left.length);
-                    const repo = repos.find(path => projectKey(currentPath).startsWith(projectKey(path))) ?? root;
-                    const diff = await commitDiff(repo, hash);
-                    setHistoryPatch(diff.patch);
-                  } catch (caught) {
-                    setError(String(caught));
-                  }
-                })();
+                const commit = historyItems.find(item => item.hash === hash);
+                if (commit) void fileCommitPatch(currentPath, commit).then(setHistoryPatch).catch(reason => setError(String(reason)));
               }} />}
             </aside>
           </>
@@ -1417,13 +1395,14 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
               visible={visible && vaultOpened}
               notePath={current?.path ?? null}
               noteText={current?.draft ?? null}
+              openPaths={openPaths}
               agent={chatAgent}
               model={chatModel}
               onAgent={setChatAgent}
               onModel={setChatModel}
               onClose={() => setChatOpen(false)}
               onBeforeSend={() => saveDirtyNotesAndWait()}
-              onEdited={() => { void refreshOpenFromDisk(); if (root) void refreshIndex(root); }}
+              onEdited={() => { void refreshOpenFromDisk(); void refresh(); }}
               onOpen={path => void open(path)}
             />
           </>

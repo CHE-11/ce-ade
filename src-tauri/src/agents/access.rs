@@ -127,7 +127,10 @@ mod tests {
         assert_eq!(answer(&req, &file("edit", "b.rs")), "allow");
         assert_eq!(answer(&req, &file("edit", linked.join("b.rs"))), "allow");
         assert_eq!(answer(&req, &file("edit", dir.0.join("project/src/a.rs"))), "deny");
-        assert_eq!(answer(&req, &file("read", "src/a.rs")), "deny");
+        assert_eq!(answer(&req, &file("read", dir.0.join("project/src/a.rs"))), "deny");
+        // Not in the checkout. The read finds nothing, and never the home project's file.
+        assert_eq!(answer(&req, &file("read", "src/a.rs")), "allow");
+        assert_eq!(answer(&req, &file("edit", "src/a.rs")), "deny");
         let search = json!({"kind": "execute", "rawInput": {"command": "rg test b.rs", "cwd": linked}});
         assert_eq!(answer(&req, &search), "allow");
         req.permission_mode = "read-project-strict".into();
