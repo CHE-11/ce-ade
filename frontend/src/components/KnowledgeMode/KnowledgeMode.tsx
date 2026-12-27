@@ -86,7 +86,7 @@ import { KnowledgeSettingsDialog } from "./KnowledgeSettingsDialog";
 import { KnowledgeHoverPreview, noteHover, tagHover, type HoverTarget } from "./KnowledgeHoverPreview";
 import { KnowledgeChoiceDialog, KnowledgePromptDialog } from "./KnowledgePromptDialog";
 import { KnowledgeProperties } from "./KnowledgeProperties";
-import { KnowledgeChatPanel } from "./KnowledgeChatPanel";
+import { KnowledgeChatPanel, type KnowledgeAsk } from "./KnowledgeChatPanel";
 import { useVault } from "./useVault";
 import {
   KnowledgeBacklinksView,
@@ -198,6 +198,9 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
   const [chatWidth, setChatWidth] = useState(DEFAULT_VAULT_WORKSPACE.chatWidth);
   const [chatAgent, setChatAgent] = useState(DEFAULT_VAULT_WORKSPACE.chatAgent);
   const [chatModel, setChatModel] = useState(DEFAULT_VAULT_WORKSPACE.chatModel);
+  const [chatSession, setChatSession] = useState(DEFAULT_VAULT_WORKSPACE.chatSession);
+  const [chatAsk, setChatAsk] = useState<KnowledgeAsk | null>(null);
+  const [pendingAsk, setPendingAsk] = useState<string | null>(null);
   const [docs, setDocs] = useState<KnowledgeDocument[]>([]);
   const [layout, setLayout] = useState<Layout>(DEFAULT_VAULT_WORKSPACE.layout);
   const [focusedPane, setFocusedPane] = useState(DEFAULT_VAULT_WORKSPACE.focusedPane);
@@ -256,6 +259,11 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
   const currentNote = notes.find(note => projectKey(note.absolute) === projectKey(currentPath)) ?? null;
   const explorerRoot = root ?? "";
   const openPaths = useMemo(() => layoutPaths(layout).flatMap(path => relativeTo(explorerRoot, path) || []), [layout, explorerRoot]);
+  const unsaved = useMemo(() => docs.flatMap(doc => {
+    if (!knowledgeDirty(doc)) return [];
+    const relative = relativeTo(explorerRoot, doc.path);
+    return relative ? [slashPath(relative)] : [];
+  }), [docs, explorerRoot]);
 
   /** Tells a running AI edit which notes you changed yourself, so undoing it keeps them. */
   async function markYours(paths: string[]) {
@@ -288,6 +296,9 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       setChatWidth(vault.workspace.chatWidth);
       setChatAgent(vault.workspace.chatAgent);
       setChatModel(vault.workspace.chatModel);
+      setChatSession(vault.workspace.chatSession);
+      setChatAsk(null);
+      setPendingAsk(null);
       setLayout(vault.workspace.layout);
       setFocusedPane(vault.workspace.focusedPane);
       setViews(vault.workspace.views);
@@ -340,13 +351,14 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
         chatWidth,
         chatAgent,
         chatModel,
+        chatSession,
       };
       void saveVaultWorkspace(root, workspaceState, workspaceMtime.current).then(result => {
         workspaceMtime.current = result.mtimeMs;
       }).catch(reason => setError(String(reason)));
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [visible, root, sidebar, rightWidth, leftOpen, rightOpen, leftView, rightView, focusedPane, layout, views, chatOpen, chatWidth, chatAgent, chatModel]);
+  }, [visible, root, sidebar, rightWidth, leftOpen, rightOpen, leftView, rightView, focusedPane, layout, views, chatOpen, chatWidth, chatAgent, chatModel, chatSession]);
 
   useEffect(() => {
     if (!root || leftView !== "trash") return;
@@ -742,6 +754,31 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
         inserts.push(/\.(png|jpe?g|gif|webp|svg|md|markdown|mdx)$/i.test(relative) ? "![[" + relative + "]]" : "[[" + relative + "]]");
       }
       if (inserts.length) update(current.path, { draft: current.draft.replace(/\s*$/, "") + "\n\n" + inserts.join("\n") + "\n" });
+    } catch (caught) {
+      setError(String(caught));
+    }
+  }
+
+  function askVault(question: string) {
+    setPendingAsk(question);
+  }
+
+  useEffect(() => {
+    if (pendingAsk === null) return;
+    if (!chatOpen) {
+      setChatOpen(true);
+      return;
+    }
+    setChatAsk(current => ({ text: pendingAsk, nonce: (current?.nonce ?? 0) + 1 }));
+    setPendingAsk(null);
+  }, [pendingAsk, chatOpen]);
+
+  async function saveChatNote(title: string, text: string) {
+    if (!root) return;
+    try {
+      const note = await createUniqueVaultNote(root, title, settingsRef.current.newNoteFolder, text);
+      await open(note.absolute);
+      await refresh([note.relative]);
     } catch (caught) {
       setError(String(caught));
     }
@@ -1211,7 +1248,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
               ) : (
                 <p id="knowledge-explorer-empty" className="p-3 text-xs text-zinc-400">Open a project or folder to browse files.</p>
               ))}
-              {leftView === "search" && <KnowledgeSearchView notes={notes} onOpen={path => void open(path)} onHover={hoverNote} />}
+              {leftView === "search" && <KnowledgeSearchView root={explorerRoot} notes={notes} unsaved={unsaved} current={currentNote?.path ?? null} revision={revision} onOpen={(path, heading) => void openLinked(path, focusedRef.current, heading)} onAsk={askVault} onHover={hoverNote} />}
               {leftView === "tags" && <KnowledgeTagsView notes={notes} onOpen={path => void open(path)} onHoverTag={hoverTag} />}
               {leftView === "graph" && <KnowledgeGraphView key={graphLocal ? "local" : "vault"} notes={notes} active={currentPath} localDefault={graphLocal} onOpen={path => void open(path)} />}
               {leftView === "dataview" && (
@@ -1393,17 +1430,24 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
               root={root}
               width={chatWidth}
               visible={visible && vaultOpened}
+              paneId={focusedPane}
               notePath={current?.path ?? null}
               noteText={current?.draft ?? null}
+              notes={notes}
               openPaths={openPaths}
               agent={chatAgent}
               model={chatModel}
+              session={chatSession}
+              contextLimit={settings.contextLimit}
+              ask={chatAsk}
               onAgent={setChatAgent}
               onModel={setChatModel}
+              onSession={setChatSession}
               onClose={() => setChatOpen(false)}
               onBeforeSend={() => saveDirtyNotesAndWait()}
-              onEdited={() => { void refreshOpenFromDisk(); void refresh(); }}
-              onOpen={path => void open(path)}
+              onEdited={paths => { void refreshOpenFromDisk(paths); void refresh(paths); }}
+              onOpen={(path, heading) => void openLinked(path, focusedRef.current, heading)}
+              onSaveNote={(title, text) => void saveChatNote(title, text)}
             />
           </>
         )}
@@ -1420,6 +1464,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
         items={paletteItems}
         onClose={() => setPalette(null)}
         onCreate={(query, newPane) => void createNote(query, newPane)}
+        onAsk={askVault}
       />
       <KnowledgeSettingsDialog open={settingsOpen && visible} settings={settings} onChange={persistSettings} onClose={() => setSettingsOpen(false)} />
       <KnowledgePromptDialog
