@@ -6,6 +6,7 @@ import { foldersPresent } from "../workbench-client";
 import { useLayout } from "./layout";
 import { registerProjectState, registerSavedProjects, readState, writeState } from "../workspace-state";
 import { equalSettings } from "../settings-sync";
+import { movedSkillsPath } from "../skills-library";
 
 const ACTIVE_KEY = "activeProject";
 export const ALL_PROJECTS_ID = "all-projects";
@@ -414,6 +415,16 @@ export const useProjects = create<ProjectsStore>((set, get) => ({
     await persistGroups();
   },
 }));
+
+/** Relinks projects saved from the older shared skills folder, with their chats, once that folder has moved. */
+export async function followSkillsLibrary(settingsFolder: string) {
+  for (const project of useProjects.getState().projects) {
+    const next = project.localPath ? movedSkillsPath(settingsFolder, project.path) : null;
+    if (!next) continue;
+    const [before, after] = await foldersPresent([project.path, next]);
+    if (!before && after) await useProjects.getState().locate(project.id, next);
+  }
+}
 
 export function useActiveProject() {
   return useProjects((state) => state.projects.find((project) => project.id === state.activeId) ?? null);

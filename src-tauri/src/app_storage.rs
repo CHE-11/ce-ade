@@ -23,6 +23,71 @@ pub fn config(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(PathBuf::from(app_settings::settings_folder(app)?))
 }
 
+/// The App Config folder that holds `skills` and `plugins`.
+const LIBRARY: &str = "skills-and-plugins";
+
+/// Where `skills` or `plugins` lives. Older builds kept both directly in App Config. That folder stays
+/// in use until `gather` has moved it, so a move that Windows refuses never hides the library.
+pub(crate) fn library(root: &Path, name: &str) -> PathBuf {
+    let current = root.join(LIBRARY).join(name);
+    let earlier = root.join(name);
+    if !current.exists() && earlier.is_dir() {
+        earlier
+    } else {
+        current
+    }
+}
+
+/// Moves `skills` and `plugins` from App Config itself into `skills-and-plugins`. This checks the folders
+/// instead of a marker, because a synced computer on an older build can create the old ones again.
+pub(crate) fn gather(root: &Path, decision: &str, review: &str) -> Result<Option<MigrationStatus>, String> {
+    for name in ["skills", "plugins"] {
+        let from = root.join(name);
+        let to = root.join(LIBRARY).join(name);
+        if from.is_dir() {
+            fs::create_dir_all(root.join(LIBRARY)).map_err(|e| e.to_string())?;
+            // This only succeeds on an empty folder, which must not turn a move into a merge.
+            let _ = fs::remove_dir(&to);
+            if !to.exists() {
+                // A rename keeps Git history and dotfiles, which `merge` skips.
+                fs::rename(&from, &to).map_err(|e| {
+                    format!(
+                        "Could not move {} to {}: {e}. Close anything using that folder, then retry migration.",
+                        from.display(),
+                        to.display()
+                    )
+                })?;
+            }
+        }
+        // Another computer may have moved the synced folder, so this does not depend on the move above.
+        if name == "plugins" && to.is_dir() {
+            crate::local_config::follow(&from.join("registry.json"), &to.join("registry.json"))?;
+        }
+        if from.is_dir() && fs::remove_dir(&from).is_err() {
+            let conflict = if name == "plugins" {
+                crate::plugins::migrate_packages(&from, &to, decision, review)?
+            } else {
+                merge(&from, &to, decision, review)?
+            };
+            if conflict.is_some() {
+                return Ok(conflict);
+            }
+            retire(&from)?;
+        }
+    }
+    Ok(None)
+}
+
+/// Leaving a merged folder behind would bring deleted skills back on the next start.
+fn retire(path: &Path) -> Result<(), String> {
+    let removed = if cfg!(test) {
+        fs::remove_dir_all(path).map_err(|e| e.to_string())
+    } else {
+        trash::delete(path).map_err(|e| e.to_string())
+    };
+    removed.map_err(|e| format!("Could not move {} to the Recycle Bin: {e}", path.display()))
+}
+
 #[tauri::command]
 pub async fn transcript_settings(
     app: AppHandle,
@@ -105,6 +170,9 @@ fn validate(root: &Path) -> Result<(), String> {
         "ai/agents",
         "plugins",
         "skills",
+        LIBRARY,
+        "skills-and-plugins/plugins",
+        "skills-and-plugins/skills",
         "ce-ade.css",
         "ce-ade.json",
     ] {
@@ -116,12 +184,12 @@ fn validate(root: &Path) -> Result<(), String> {
 }
 
 fn layout(root: &Path) -> Result<(), String> {
-    for name in [
-        "ai/agents",
-        "plugins",
-        "skills",
+    for path in [
+        root.join("ai/agents"),
+        library(root, "plugins"),
+        library(root, "skills"),
     ] {
-        fs::create_dir_all(root.join(name)).map_err(|e| e.to_string())?;
+        fs::create_dir_all(path).map_err(|e| e.to_string())?;
     }
     app_settings::ensure_theme_css_file(&root.to_string_lossy())
 }
@@ -158,7 +226,11 @@ pub fn switch(previous: &str, next: &str, existing: bool) -> Result<(), String> 
             return Err("Reconnect the previous App Config before copying.".into());
         }
         if src.join("ai").is_symlink() { return Err("Unexpected linked chat folder".into()); }
-        for name in ["ce-ade.css", "skills", "plugins", "ai/chats", "ai/chat-mode-ai-chats", "ai/agents", "ai/receipts"] {
+    }
+    // An unresolved conflict stays in place. The next load reports it.
+    gather(dst, "", "")?;
+    if !existing {
+        for name in ["ce-ade.css", LIBRARY, "ai/chats", "ai/chat-mode-ai-chats", "ai/agents", "ai/receipts"] {
             let file = src.join(name);
             if file.try_exists().map_err(|e| e.to_string())? {
                 copy_tree(&file, &dst.join(name))?;
@@ -300,6 +372,9 @@ pub(crate) fn merge(
 pub fn migrate(app: &AppHandle, decision: &str, review: &str) -> Result<MigrationStatus, String> {
     let root = config(app)?;
     validate(&root)?;
+    if let Some(conflict) = gather(&root, decision, review)? {
+        return Ok(conflict);
+    }
     let done = marker();
     if done.is_file() {
         return Ok(MigrationStatus::default());
@@ -370,7 +445,7 @@ pub fn migrate(app: &AppHandle, decision: &str, review: &str) -> Result<Migratio
     }
     for source in [old.join("local/plugins"), local().join("plugins")] {
         if let Some(issue) =
-            crate::plugins::migrate_packages(&source, &root.join("plugins"), decision, review)?
+            crate::plugins::migrate_packages(&source, &library(&root, "plugins"), decision, review)?
         {
             return Ok(issue);
         }
@@ -542,8 +617,8 @@ fn safe_config_switch_leaves_git_and_runtime_alone() {
     let dir = std::env::temp_dir().join(format!("config-{}", uuid::Uuid::new_v4()));
     let src = dir.join("a");
     let dst = dir.join("b");
-    fs::create_dir_all(src.join("skills")).unwrap();
-    fs::write(src.join("skills/test.md"), "fixture").unwrap();
+    fs::create_dir_all(src.join("skills-and-plugins/skills")).unwrap();
+    fs::write(src.join("skills-and-plugins/skills/test.md"), "fixture").unwrap();
     fs::create_dir_all(dst.join(".git")).unwrap();
     fs::write(dst.join(".git/config"), "unchanged").unwrap();
     for path in [
@@ -562,10 +637,119 @@ fn safe_config_switch_leaves_git_and_runtime_alone() {
     let denied = switch(src.to_str().unwrap(), dst.to_str().unwrap(), false);
     fs::set_permissions(&dst, original).unwrap();
     assert!(denied.unwrap_err().contains("read-only"));
-    assert!(!dst.join("skills").exists());
+    assert!(!dst.join("skills-and-plugins").exists());
     switch(src.to_str().unwrap(), dst.to_str().unwrap(), false).unwrap();
     assert_eq!(fs::read(dst.join(".git/config")).unwrap(), b"unchanged");
-    assert_eq!(fs::read(dst.join("skills/test.md")).unwrap(), b"fixture");
+    assert_eq!(
+        fs::read(dst.join("skills-and-plugins/skills/test.md")).unwrap(),
+        b"fixture"
+    );
+    assert!(dst.join("skills-and-plugins/plugins").is_dir());
+    assert!(!dst.join("skills").exists() && !dst.join("plugins").exists());
     assert!(!dst.join("state").exists() && !dst.join("temp").exists());
+
+    // Opening a config saved by an older build moves its folders too.
+    let older = dir.join("older");
+    fs::create_dir_all(older.join("skills")).unwrap();
+    fs::write(older.join("skills/old.md"), "kept").unwrap();
+    fs::write(older.join("ce-ade.json"), r#"{"storageVersion":1}"#).unwrap();
+    switch(src.to_str().unwrap(), older.to_str().unwrap(), true).unwrap();
+    assert_eq!(
+        fs::read(older.join("skills-and-plugins/skills/old.md")).unwrap(),
+        b"kept"
+    );
+    assert!(!older.join("skills").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn older_skill_and_plugin_folders_move_whole_and_only_once() {
+    let dir = std::env::temp_dir().join(format!("gather-{}", uuid::Uuid::new_v4()));
+    let skills = dir.join("skills-and-plugins/skills");
+    let plugins = dir.join("skills-and-plugins/plugins");
+    // A missing or offline folder is never created.
+    assert!(gather(&dir, "", "").unwrap().is_none());
+    assert!(!dir.exists());
+
+    fs::create_dir_all(dir.join("skills/.git")).unwrap();
+    fs::create_dir_all(dir.join("skills/tools/demo")).unwrap();
+    fs::create_dir_all(dir.join("plugins")).unwrap();
+    fs::write(dir.join("skills/.git/HEAD"), "ref: refs/heads/main").unwrap();
+    fs::write(dir.join("skills/tools/demo/SKILL.md"), "demo").unwrap();
+    fs::write(dir.join("skills/draft.tmp"), "draft").unwrap();
+    assert_eq!(library(&dir, "skills"), dir.join("skills"));
+    // An empty destination, such as one a sync client made first, does not block the move.
+    fs::create_dir_all(&skills).unwrap();
+
+    for _ in 0..2 {
+        assert!(gather(&dir, "", "").unwrap().is_none());
+        assert_eq!(library(&dir, "skills"), skills);
+        assert_eq!(library(&dir, "plugins"), plugins);
+        assert!(!dir.join("skills").exists() && !dir.join("plugins").exists());
+        assert!(skills.join(".git/HEAD").is_file() && skills.join("draft.tmp").is_file());
+        assert_eq!(fs::read(skills.join("tools/demo/SKILL.md")).unwrap(), b"demo");
+        assert!(plugins.is_dir());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn folders_recreated_by_an_older_build_merge_without_overwriting() {
+    let dir = std::env::temp_dir().join(format!("gather-{}", uuid::Uuid::new_v4()));
+    let skills = dir.join("skills-and-plugins/skills");
+    fs::create_dir_all(skills.join("a")).unwrap();
+    fs::write(skills.join("a/SKILL.md"), "current").unwrap();
+    // An older build starts an empty repository when its folder is missing.
+    fs::create_dir_all(dir.join("skills/.git")).unwrap();
+    assert!(gather(&dir, "", "").unwrap().is_none());
+    assert!(!dir.join("skills").exists() && !skills.join(".git").exists());
+
+    fs::create_dir_all(dir.join("skills/a")).unwrap();
+    fs::create_dir_all(dir.join("skills/b")).unwrap();
+    fs::write(dir.join("skills/a/SKILL.md"), "other computer").unwrap();
+    fs::write(dir.join("skills/b/SKILL.md"), "new").unwrap();
+    let token = gather(&dir, "", "").unwrap().unwrap().token.unwrap();
+    // Until the user chooses, both versions stay and the current library is in use.
+    assert_eq!(library(&dir, "skills"), skills);
+    assert_eq!(fs::read(skills.join("a/SKILL.md")).unwrap(), b"current");
+    assert_eq!(fs::read(dir.join("skills/a/SKILL.md")).unwrap(), b"other computer");
+
+    assert!(gather(&dir, "incoming", &token).unwrap().is_none());
+    assert!(!dir.join("skills").exists());
+    assert_eq!(fs::read(skills.join("a/SKILL.md")).unwrap(), b"other computer");
+    assert_eq!(fs::read(skills.join("b/SKILL.md")).unwrap(), b"new");
+    assert_eq!(fs::read(local().join("backups").join(&token)).unwrap(), b"current");
+
+    // A skill deleted after the merge stays deleted.
+    fs::remove_dir_all(skills.join("b")).unwrap();
+    assert!(gather(&dir, "", "").unwrap().is_none());
+    assert!(!skills.join("b").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_blocked_move_keeps_the_old_folder_in_use() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = std::env::temp_dir().join(format!("gather-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(dir.join("skills/a")).unwrap();
+    fs::write(dir.join("skills/a/SKILL.md"), "open").unwrap();
+    let held = fs::File::options()
+        .read(true)
+        .share_mode(1)
+        .open(dir.join("skills/a/SKILL.md"))
+        .unwrap();
+    assert!(gather(&dir, "", "").is_err());
+    assert_eq!(library(&dir, "skills"), dir.join("skills"));
+    layout(&dir).unwrap();
+    assert!(!dir.join("skills-and-plugins/skills").exists());
+    assert_eq!(fs::read(library(&dir, "skills").join("a/SKILL.md")).unwrap(), b"open");
+    drop(held);
+    assert!(gather(&dir, "", "").unwrap().is_none());
+    assert_eq!(
+        fs::read(dir.join("skills-and-plugins/skills/a/SKILL.md")).unwrap(),
+        b"open"
+    );
+    assert!(!dir.join("skills").exists());
     fs::remove_dir_all(dir).unwrap();
 }

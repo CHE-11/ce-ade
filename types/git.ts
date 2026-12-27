@@ -53,7 +53,7 @@ export type ConversationKey =
 export type WriterAction = "open" | "take" | "release";
 export type SettingsWindowLabel = `settings-${string}`;
 export type ModesWindowLabel = `modes-${string}`;
-export type WindowMode = "agent" | "chat" | "knowledge" | "dumb";
+export type WindowMode = "agent" | "chat" | "dashboard" | "knowledge" | "dumb";
 export type TreeNodeKind = "folder" | "repo";
 
 export interface TreeNode {
@@ -1155,7 +1155,7 @@ export interface AgentSettings {
 }
 
 export type ModeEngine = "turn" | "pipeline" | "cheap" | "swarm";
-export type ModeNodeKind = "turn" | "route" | "parallel" | "join" | "review" | "verify" | "engine" | "finish";
+export type ModeNodeKind = "turn" | "route" | "jev" | "parallel" | "join" | "review" | "verify" | "engine" | "finish";
 export type ModeEdgeWhen = "always" | "on-escalate" | "on-fix" | "on-fail";
 export type ModePermission = "inherit" | AgentPermissionMode;
 export type ModeToolId = "browser" | "questions" | "tasks" | "computer" | "codemode" | string;
@@ -1479,6 +1479,9 @@ export interface TabStyle {
   padding: number;
   verticalPadding: number;
 }
+
+export type DecisionProvider = "jev" | "gemini-decisions";
+export type DecisionKeyRequest = { action: "status" | "remove" } | { action: "save"; key: string };
 
 export interface AppSettingsPatch {
   tabStyle?: TabStyle;

@@ -1,13 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
-import type { RunningAgentTurn } from "../../../../types/agents";
+import { useEffect, useMemo } from "react";
 import type { Project, RepoStatus } from "../../../../types/git";
-import { activityKey, chatStatus, type AgentActivity } from "../../lib/agent-activity";
-import { runningAgentTurns } from "../../lib/agent-client";
+import { activityKey } from "../../lib/agent-activity";
 import { builtinAgentLabel } from "../../lib/agent-models";
 import { chatLabel } from "../../lib/agent-summary";
 import { waitingSince } from "../../lib/agent/waiting-requests";
+import { openSavedProject } from "../../lib/open-project";
 import { fileName, projectKey, sameProject } from "../../lib/paths";
-import { reconcile } from "../../lib/runtime/background-jobs";
 import { savedChatOptions, useAgents } from "../../lib/stores/agents";
 import { ALL_PROJECTS_ID, useProjects } from "../../lib/stores/projects";
 import { useProjectChats } from "../Panels/ProjectsPanel/useProjectChats";
@@ -25,37 +23,10 @@ export type DashboardProject = {
   chats: number;
 };
 
-const RUNNING: AgentActivity = { kind: "running", label: "Running", detail: null };
-const TURNS_POLL_MS = 20_000;
-
-/** Turns the agent service is running, including ones started in another window. Those send no events here. */
-function useRunningTurns() {
-  const [turns, setTurns] = useState<Record<string, RunningAgentTurn>>({});
-  useEffect(() => {
-    let cancelled = false;
-    const load = () => runningAgentTurns().then((rows) => {
-      if (cancelled) return;
-      const next = Object.fromEntries(rows.map((row) => [activityKey(row.project, row.agent, row.session), row]));
-      setTurns((current) => {
-        const keys = Object.keys(next);
-        const same = keys.length === Object.keys(current).length && keys.every((key) => current[key]?.turnId === next[key].turnId);
-        return same ? current : next;
-      });
-    }).catch(() => undefined);
-    void load();
-    const stop = reconcile(() => document.hidden ? undefined : load(), TURNS_POLL_MS);
-    return () => {
-      cancelled = true;
-      stop();
-    };
-  }, []);
-  return turns;
-}
-
 /** Everything the Dashboard shows, from every project. Filters are applied later, so none of them can hide a request here. */
-export function useDashboard() {
+export function useDashboard(onShowAgent: () => void) {
   const {
-    projects, activeId, liveProject, activity, liveRunning, processStatus, questions, approvals, customAgents, chats, chatsRef,
+    projects, activeId, activity, turns, statusFor, questions, approvals, customAgents, chats, chatsRef,
     gitStatuses, ordered, plans, loadProject, displayedChats, openChat,
   } = useProjectChats({ visible: true, treeVisible: true, activityVisible: true });
   const pendingPermissions = useAgents((state) => state.pendingPermissions);
@@ -64,7 +35,6 @@ export function useDashboard() {
   const groupPaths = useProjects((state) => state.groupPaths);
   const allProjectsPath = useProjects((state) => state.allProjectsPath);
   const dismissed = useDashboardState((state) => state.dismissed);
-  const turns = useRunningTurns();
 
   useEffect(() => {
     const refresh = () => {
@@ -137,21 +107,14 @@ export function useDashboard() {
     const problem = cache?.error || cache?.agents.find((agent) => agent.error)?.error;
     if (problem && !error) error = `${project.name || fileName(project.path)}: ${problem}`;
     const projectName = project.name || fileName(project.path);
-    const live = Boolean(liveProject && sameProject(liveProject, project.path));
     const own: DashboardCard[] = [];
     for (const { agentName, session } of displayedChats(project, cache?.saved).flatChats) {
       if (session.transcript) continue;
       const key = activityKey(project.path, agentName, session.name);
       const record = activity[key];
-      const process = processStatus[key];
-      // The service reports every chat it has a record for as running, so only real turns count.
-      const service = turns[key];
-      const working = (live && liveRunning.has(`${agentName}\0${session.name}`))
-        || (!record && service && service.recordId === session.recordId);
-      const status = working ? RUNNING : chatStatus(record, process?.state === "running" ? undefined : process, false);
+      const status = statusFor(project.path, agentName, session);
       const cardKey = encodeURIComponent([project.id, agentName, session.name, session.recordId].join("\0"));
-      const cause = status?.kind !== "failure" ? null
-        : record?.activity.kind === "failure" ? record.activity : `${process?.exitCode}:${process?.signal}:${process?.summary}`;
+      const cause = status?.kind === "failure" ? status : null;
       const failed = cause !== null && dismissed[cardKey] !== cause;
       const saved = savedChatOptions(project.path, agentName, session.name);
       const review = requests.get(key);
@@ -197,17 +160,20 @@ export function useDashboard() {
     });
   }
 
+  const openProject = async (id: string) => {
+    if (await openSavedProject(id)) onShowAgent();
+  };
   /** Opens a chat in its own tab, switching projects when needed. */
-  const openChatAt = (projectId: string | null, agent: string, session: string) => {
+  const openChatAt = async (projectId: string | null, agent: string, session: string) => {
     const place = places.find((item) => item.id === projectId);
-    if (place) void openChat(place, agent, session);
+    if (place && await openChat(place, agent, session)) onShowAgent();
   };
   const reload = (projectId: string) => {
     const project = ordered.find((item) => item.id === projectId);
     if (project) loadProject(project);
   };
 
-  return { cards, reviews, projects: rows, turns, loading, error, openChatAt, reload, liveProject, places, labelOf };
+  return { cards, reviews, projects: rows, turns, loading, error, openProject, openChatAt, reload, places, labelOf };
 }
 
 export type Dashboard = ReturnType<typeof useDashboard>;

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 /// Starts the real daemon and exits. The daemon's parent is then gone, so ending the window's
 /// process tree, as `taskkill /T` does, cannot find it.
 pub const LAUNCH_FLAG: &str = "--daemon-launch";
+pub(super) const WINDOW_EXE: &str = "CE_ADE_WINDOW_EXE";
 const START_WAIT: Duration = Duration::from_secs(20);
 
 /// Names one exact executable. Reading its size and time is instant, unlike hashing a debug build.
@@ -87,7 +88,10 @@ pub fn ensure(home: &Path, exe: &Path, on_event: impl Fn(Option<Value>) + Clone 
     let error_file = home.join("daemon-error.txt");
     let _ = std::fs::remove_file(&error_file);
     let program = install(home, exe, &build_id(exe)?)?;
-    let mut launcher = start(detached(&program, LAUNCH_FLAG, home)).map_err(|error| format!("Could not start ce-ade's agents: {error}"))?;
+    let mut command = detached(&program, LAUNCH_FLAG, home);
+    // The tray must reopen the installed app, not the daemon's versioned copy.
+    command.env(WINDOW_EXE, exe);
+    let mut launcher = start(command).map_err(|error| format!("Could not start ce-ade's agents: {error}"))?;
     let status = launcher.wait().map_err(|error| format!("Could not wait for ce-ade's agent launcher: {error}"))?;
     if !status.success() {
         let logged = std::fs::read_to_string(&error_file).ok().map(|text| text.trim().to_owned()).filter(|text| !text.is_empty());

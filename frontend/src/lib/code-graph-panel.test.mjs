@@ -15,10 +15,32 @@ async function load(file, imports = {}) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   });
   const exports = {};
-  const modules = { react: React, "react/jsx-runtime": runtime, "./code-graph-utils": utils, ...imports };
+  const modules = { react: React, "react/jsx-runtime": runtime, "./code-graph-utils": utils,
+    "@/components/Combobox": { Combobox: ({children}) => React.createElement("select", null, children) },
+    ...imports };
   vm.runInNewContext(outputText, { exports, require: id => modules[id] });
   return exports;
 }
+
+test("agent feedback separates status checks, fresh matches and follow-up reads", async () => {
+  const { GraphUsage } = await load("GraphUsage.tsx");
+  const render = activity => renderToStaticMarkup(React.createElement(GraphUsage, {activity}));
+  const hit = {time:1, agent:"Codex", op:"context", fresh:true, count:2, outcome:"success", baseline:100, bytes:60};
+  const status = {...hit, op:"status", count:0, baseline:null};
+  assert.match(render([]), /No agent calls/);
+  assert.match(render([status]), /No agent lookups/);
+  const html = render([hit, {...hit, reads:20}, status, {...hit, fresh:false}, {...hit, count:0},
+    {...hit, outcome:"unavailable"}, {...hit, outcome:"failed"}, {...hit, outcome:"cancelled"}]);
+  assert.match(html, /2 of 7 lookups returned fresh matches/);
+  assert.match(html, /1 followed by a matching source read/);
+  assert.match(html, /30.0% smaller/);
+  for (const reason of ["empty", "stale", "unavailable", "failed", "cancelled"]) {
+    assert.ok(html.includes("1 " + reason), reason);
+  }
+  assert.match(html, /Codex/);
+  assert.match(render([{...hit, reads:60}]), /20.0% larger/);
+  assert.doesNotMatch(render([{...hit, baseline:null}]), /smaller|larger/);
+});
 
 test("switching projects and panel instances restores only the matching investigation", async () => {
   const { CodeGraphPanel } = await load("CodeGraphPanel.tsx", {
@@ -62,6 +84,10 @@ test("ordinary search stays reachable during graph failure and disappears after 
     "./useNeighborhood": {useNeighborhood: () => ({})},
     "./CodeGraphToolbar": await load("CodeGraphToolbar.tsx"),
     "./CodeGraphIndex": await load("CodeGraphIndex.tsx"),
+    "./CodeGraphActivity": await load("CodeGraphActivity.tsx", {
+      "./GraphUsage": await load("GraphUsage.tsx"),
+      "./GraphWindow": {GraphWindow: () => null},
+    }),
     "@/lib/stores/editor": {useEditor: () => null},
     "@/lib/stores/layout": {useLayout: {getState: () => ({showTool: tool => actions.push(tool)})}},
     "react/jsx-runtime": {...runtime, jsx(type, props, key) {
@@ -80,6 +106,13 @@ test("ordinary search stays reachable during graph failure and disappears after 
       assert.deepEqual(actions, ["search"]);
     }
   }
+  tab = "Agent activity";
+  state = "failed";
+  assert.match(render(), /Loading agent activity/);
+  reply = {unavailable:true};
+  assert.match(render(), /Agent activity unavailable/);
+  reply = {activity:[{time:1, agent:"Codex", op:"context", outcome:"unavailable", bytes:0}]};
+  assert.match(render(), /1 unavailable/);
   tab = "Graph";
   state = "ready";
   reply = {unavailable:true};

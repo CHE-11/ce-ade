@@ -1,4 +1,4 @@
-import type { AgentProcessStatus, TurnStatus } from "../../../types/agents";
+import type { AgentProcessStatus, RunningAgentTurn, TurnStatus } from "../../../types/agents";
 import { agentStatus } from "./agent-client";
 import { projectOwner, sameProject } from "./paths";
 
@@ -91,25 +91,31 @@ export function rollupActivity(items: AgentActivity[]) {
   return { activity: matches[0], count: matches.length };
 }
 
+/** Live events take precedence over the last daemon snapshot, which can predate a completion. */
+export function projectChatStatus(record: TurnRecord | undefined, turn: RunningAgentTurn | undefined, recordId: string | undefined, live: boolean) {
+  if (live) return chatStatus(undefined, undefined, true);
+  return chatStatus(record, undefined, Boolean(recordId && turn?.recordId === recordId));
+}
+
 export function projectChatStatuses(
   projectPath: string,
-  sessions: { agent: string; session: string }[],
+  sessions: { agent: string; session: string; recordId: string }[],
   activity: Record<string, TurnRecord>,
-  process: Record<string, AgentProcessStatus>,
+  turns: Record<string, RunningAgentTurn>,
   liveProject: string | null,
   liveRunning: ReadonlySet<string>,
 ) {
   const seen = new Set<string>();
   const found: AgentActivity[] = [];
-  const consider = (agent: string, session: string) => {
+  const consider = (agent: string, session: string, recordId?: string) => {
     const key = activityKey(projectPath, agent, session);
     if (seen.has(key)) return;
     seen.add(key);
     const live = Boolean(liveProject && sameProject(liveProject, projectPath) && liveRunning.has(`${agent}\0${session}`));
-    const status = chatStatus(activity[key], process[key], live);
+    const status = projectChatStatus(activity[key], turns[key], recordId, live);
     if (status) found.push(status);
   };
-  for (const item of sessions) consider(item.agent, item.session);
+  for (const item of sessions) consider(item.agent, item.session, item.recordId);
   const prefix = `${projectOwner(projectPath)}\0`;
   for (const key of Object.keys(activity)) {
     if (!key.startsWith(prefix)) continue;

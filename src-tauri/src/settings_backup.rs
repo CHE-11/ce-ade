@@ -240,9 +240,9 @@ fn hourly_snapshots_preserve_history_and_only_rotate_our_folders() {
     let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     let backups = dir.join(".backups");
     fs::create_dir_all(backups.join("manual")).unwrap();
-    fs::create_dir_all(dir.join("skills/.git")).unwrap();
-    fs::create_dir_all(dir.join("plugins/.backups")).unwrap();
-    fs::write(dir.join("skills/test"), "skill").unwrap();
+    fs::create_dir_all(dir.join("skills-and-plugins/skills/.git")).unwrap();
+    fs::create_dir_all(dir.join("skills-and-plugins/plugins/.backups")).unwrap();
+    fs::write(dir.join("skills-and-plugins/skills/test"), "skill").unwrap();
     let start = Timestamp::UNIX_EPOCH.to_zoned(TimeZone::UTC);
     assert!(manual_snapshot(&dir, start.clone()).is_err());
     fs::write(dir.join("ce-ade.json"), "first").unwrap();
@@ -263,9 +263,9 @@ fn hourly_snapshots_preserve_history_and_only_rotate_our_folders() {
     assert!(legacy.exists());
     let first = backups.join("19700101_010000");
     assert_eq!(fs::read_to_string(first.join("ce-ade.json")).unwrap(), "1");
-    assert_eq!(fs::read_to_string(first.join("skills/test")).unwrap(), "skill");
-    assert!(!first.join("skills/.git").exists());
-    assert!(!first.join("plugins/.backups").exists());
+    assert_eq!(fs::read_to_string(first.join("skills-and-plugins/skills/test")).unwrap(), "skill");
+    assert!(!first.join("skills-and-plugins/skills/.git").exists());
+    assert!(!first.join("skills-and-plugins/plugins/.backups").exists());
     assert!(!first.join(".backups").exists());
     assert!(backups.join("19700101_000000").is_dir());
     assert!(backups.join("manual").is_dir());

@@ -261,7 +261,7 @@ fn a_batch_that_fails_part_way_puts_everything_back() {
 #[test]
 fn vault_tools_answer_with_links_and_stay_inside_the_vault() {
     let dir = Dir::new();
-    dir.write(".ce-ade/ignore/agent.ignore", "Secret/\n");
+    dir.write(".ce-ade/ignore/.agentignore", "Secret/\n");
     dir.write("Projects/Alpha.md", "---\naliases: [First]\ntags: [work]\n---\n# Alpha\nSee [[Beta]].\n## Budget\nThe budget is 40 euro.\n- [ ] Pay Beta\n");
     dir.write("Projects/Beta.md", "# Beta\n#work\n- [x] Paid\n");
     dir.write("Secret/Diary.md", "# Diary\nbudget euro [[Alpha]]\n- [ ] hidden task\n");

@@ -7,7 +7,7 @@ const hooks = registerHooks({
     return next(name.startsWith("./") && !name.endsWith(".ts") ? name + ".ts" : name, context);
   },
 });
-const { runDataviewQuery } = await import("./knowledge-dataview.ts");
+const { DATAVIEW_COLUMNS, dataviewProperties, runDataviewQuery } = await import("./knowledge-dataview.ts");
 const { buildNote, linkNotes } = await import("./knowledge-index.ts");
 hooks.deregister();
 
@@ -18,6 +18,31 @@ function notes() {
     buildNote("Inbox.md", "/vault/Inbox.md", "# Inbox\n#home\n", 3),
   ]);
 }
+
+test("the columns in query help resolve against each result and the open note", () => {
+  const catalog = notes();
+  const query = "TABLE " + DATAVIEW_COLUMNS.map(column => column.name).join(", ");
+  const result = runDataviewQuery(query, catalog, catalog[2]);
+  assert.deepEqual(result.rows[0].values, {
+    "file.name": "Alpha", "file.title": "Alpha", "file.link": "[[Alpha]]",
+    "file.path": "Projects/Alpha.md", "file.folder": "Projects", "file.mtime": "2",
+    "file.tags": "work", "file.aliases": "", "file.outlinks": "Beta", "file.inlinks": "",
+    "this.file.name": "Inbox", "this.file.path": "Inbox.md",
+  });
+  assert.equal(result.rows[1].values["file.inlinks"], "Projects/Alpha.md");
+  assert.equal(runDataviewQuery(query, catalog).rows[0].values["this.file.name"], "");
+});
+
+test("query help discovers distinct vault properties, nested keys and list lengths", () => {
+  assert.deepEqual(dataviewProperties([]), []);
+  const extra = buildNote("Info.md", "/vault/Info.md", "---\nmeta:\n  owner: Pat\nfile:\n  name: Custom\n---\n", 4);
+  const fields = dataviewProperties([...notes(), extra]);
+  assert.deepEqual(fields, ["file.frontmatter.file.name", "meta.owner", "status", "tags", "tags.length"]);
+  const result = runDataviewQuery("TABLE " + fields.join(", "), [notes()[0], extra]);
+  assert.equal(result.rows[0].values["tags.length"], "1");
+  assert.equal(result.rows[1].values["meta.owner"], "Pat");
+  assert.equal(result.rows[1].values["file.frontmatter.file.name"], "Custom");
+});
 
 test("TABLE queries filter folder, tag and frontmatter", () => {
   const result = runDataviewQuery("TABLE status, file.mtime\nFROM \"Projects\"\nWHERE status = \"open\"\nSORT file.name ASC", notes());

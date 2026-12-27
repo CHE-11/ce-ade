@@ -1,5 +1,6 @@
 import { visualGroupIds } from "../editor-group-order";
 import { migrateViewTab, type SidekickView } from "../sidekick-navigation";
+import { migrateSkillTab } from "../skills-library";
 import { create } from "zustand";
 import { useCallback, useSyncExternalStore } from "react";
 import { resourceSubscriptions } from "../runtime/resource-subscriptions";
@@ -70,11 +71,9 @@ export type TerminalEditorTab = TabBase & {
   hasCommand: boolean;
   used?: boolean;
 };
-/** Every project's chats and state. Only one is open at a time. */
-export type DashboardEditorTab = TabBase & { kind: "dashboard" };
 /** A sidebar tool opened beside the rail. Each open is its own tab; the side panel stays mounted. */
 export type ViewEditorTab = TabBase & { kind: "view"; tool: EditorToolId; sidekickView?: SidekickView; key: string };
-/** A file in the settings folder's `skills` folder, outside the project. `root` is that folder; `path` is relative to it. */
+/** A file in the shared skills folder, outside the project. `root` is that folder; `path` is relative to it. */
 export type SkillEditorTab = TabBase & { kind: "skill"; root: string; path: string };
 export type Tab =
   | FileTab
@@ -90,7 +89,6 @@ export type Tab =
   | BrowserEditorTab
   | TerminalEditorTab
   | ViewEditorTab
-  | DashboardEditorTab
   | PlanEditorTab
   | SkillEditorTab;
 type TabDraft = Tab extends infer T ? (T extends Tab ? Omit<T, "id"> : never) : never;
@@ -153,8 +151,6 @@ type EditorStore = {
   openShortcuts: () => void;
   modesRequest: ModesRequest | null;
   openModes: (modeId?: string) => void;
-  /** Focuses the Dashboard tab, or opens it. */
-  openDashboard: () => string;
   /** Focuses the tab for a file under the settings skills folder, or opens one. */
   openSkillFile: (root: string, path: string) => string;
   /** Points skill file tabs at `to` after `from` (a file or folder) was renamed or moved. */
@@ -238,8 +234,6 @@ export function tabIdentity(tab: TabDraft | Tab) {
       return `terminal:${tab.key}`;
     case "view":
       return `view:${tab.tool}:${tab.key}`;
-    case "dashboard":
-      return "dashboard";
     case "skill":
       return `skill:${tab.root}\u0000${tab.path}`;
   }
@@ -274,8 +268,6 @@ export function tabTitle(tab: Tab) {
       return planFileName(tab.session);
     case "view":
       return tab.tool === "sidekick" ? "Sidekick / " + (tab.sidekickView ?? "Overview") : TOOL_LABELS[tab.tool];
-    case "dashboard":
-      return "Dashboard";
     case "skill": {
       const parts = tab.path.split("/");
       const name = parts[parts.length - 1] ?? tab.path;
@@ -300,7 +292,7 @@ export function tabTitle(tab: Tab) {
   }
 }
 
-/** Tabs saved for a project, in sidebar order. Agent chats, settings, documentation, keyboard shortcuts, side views, the dashboard, and skills are left out. */
+/** Tabs saved for a project, in sidebar order. Agent chats, settings, documentation, keyboard shortcuts, side views, and skills are left out. */
 export function listedTabs(projectPath: string) {
   const state = useEditor.getState();
   const live = state.project !== null && sameProject(state.project, projectPath);
@@ -309,7 +301,7 @@ export function listedTabs(projectPath: string) {
   for (const group of source.groups) {
     for (const id of group.tabs) {
       const tab = source.tabs[id];
-      if (!tab || tab.kind === "agent" || tab.kind === "plan" || tab.kind === "settings" || tab.kind === "docs" || tab.kind === "shortcuts" || tab.kind === "view" || tab.kind === "dashboard" || tab.kind === "skill") continue;
+      if (!tab || tab.kind === "agent" || tab.kind === "plan" || tab.kind === "settings" || tab.kind === "docs" || tab.kind === "shortcuts" || tab.kind === "view" || tab.kind === "skill") continue;
       tabs.push(tab);
     }
   }
@@ -567,7 +559,6 @@ function isSavedTab(value: unknown): value is TabDraft {
       return tab.section === "app" || tab.section === "appearance" || tab.section === "editor" || tab.section === "chat" || tab.section === "aichat" || tab.section === "agent-providers" || tab.section === "agents" || tab.section === "notifications" || tab.section === "mcp" || tab.section === "git" || tab.section === "browser" || tab.section === "runner";
     case "docs":
     case "shortcuts":
-    case "dashboard":
       return true;
     case "agent":
     case "plan":
@@ -610,7 +601,7 @@ function restoreUncached(saved: Saved | null) {
     let restoredActive: string | undefined;
     const items = Array.isArray(raw.tabs) ? raw.tabs : [];
     for (const [position, savedTab] of items.entries()) {
-      const item = migrateViewTab(savedTab);
+      const item = migrateSkillTab(migrateViewTab(savedTab));
       if (!isSavedTab(item)) continue;
       // Older workspaces saved these right-panel views as editor tabs.
       if (item.kind === "settings" || item.kind === "docs" || item.kind === "shortcuts") continue;
@@ -648,7 +639,7 @@ function restoreUncached(saved: Saved | null) {
           pinned: draft.pinned,
         };
       }
-      if (draft.kind === "agent" || draft.kind === "plan" || draft.kind === "skill" || draft.kind === "dashboard") {
+      if (draft.kind === "agent" || draft.kind === "plan" || draft.kind === "skill") {
         const unique = tabIdentity(draft);
         if (seenUnique.has(unique)) continue;
         seenUnique.add(unique);
@@ -1013,12 +1004,6 @@ export const useEditor = create<EditorStore>((set, get) => {
       const placed = `${tabIdentity({ kind: "view", tool, key })}@${groupId}`;
       return get().tabs[placed] ? placed : id;
     },
-    openDashboard: () => {
-      const existing = Object.values(get().tabs).find((tab) => tab.kind === "dashboard");
-      if (!existing) return open({ kind: "dashboard" });
-      focusExisting(existing.id);
-      return existing.id;
-    },
     openPlan: (agent, session) => open({ kind: "plan", agent, session }),
     openAgent: (agent, session, options) => open({ kind: "agent", agent, session }, options),
     openBrowser: (url, options) => {
@@ -1229,7 +1214,6 @@ export const useEditor = create<EditorStore>((set, get) => {
           activeTab.kind === "shortcuts" ||
           activeTab.kind === "browser" ||
           activeTab.kind === "terminal" ||
-          activeTab.kind === "dashboard" ||
           activeTab.kind === "skill")
       ) {
         const alone = current.tabs.filter((id) => id !== activeTab.id).length === 0;

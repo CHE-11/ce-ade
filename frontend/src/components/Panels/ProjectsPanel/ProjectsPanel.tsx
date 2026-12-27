@@ -48,7 +48,7 @@ import {
   XCircle,
   type LucideIcon,
 } from "lucide-react";
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { AgentSession } from "../../../../../types/agents";
 import type { LinkedWorktreeNames, Project, ProjectGroup } from "../../../../../types/git";
 import { activityKey, projectChatStatuses, rollupActivity, type AgentActivity, type AgentActivityKind } from "../../../lib/agent-activity";
@@ -86,6 +86,7 @@ import { useProjectDrop } from "./useProjectDrop";
 import { FocusPanelView } from "./FocusPanelView";
 import { chatProjects, includeProjects, scopeKey, useProjectScopeRevision } from "../../../lib/chat-projects";
 import { selectProjects } from "../../../lib/project-selection";
+import { needsRemovalConfirmation } from "./project-removal";
 import { focusChatStatus, focusTerminalStatus, type FocusItem } from "../../../lib/projects-focus";
 import { PanelRows, usePanelScroll } from "../../PanelRows";
 import { beginComposerDrag } from "../../../lib/composer-drag";
@@ -100,6 +101,7 @@ type Props = {
   visible?: boolean;
   explorerHost?: HTMLElement | null;
   focusOnly?: boolean;
+  onFocusOpen?: () => void;
   onAddProject: () => void;
 };
 
@@ -183,7 +185,6 @@ function tabLocations(projectPath: string, tab: Tab) {
     case "agent":
     case "plan":
     case "view":
-    case "dashboard":
     case "skill":
       return { copy: null, relative: null, reveal: null };
   }
@@ -219,20 +220,23 @@ function tabOpenIcon(tab: Tab) {
   }
 }
 
-export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explorerHost, focusOnly = false, onAddProject }: Props) {
+// Hidden workspaces must not run a second Focus summary for the same chats.
+export const ProjectFocusVisible = createContext(true);
+
+export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explorerHost, focusOnly = false, onFocusOpen, onAddProject }: Props) {
   useProjectScopeRevision();
   const view = useProjectsTreeView();
   const currentChat = useEditor(state => {
     const tab = activeTabOf(state);
     return tab?.kind === "agent" ? tab : null;
   });
-  const focusVisible = view.showFocus && (visible || Boolean(explorerHost));
+  const focusVisible = useContext(ProjectFocusVisible) && view.showFocus && (visible || Boolean(explorerHost));
   const treeVisible = visible && !focusOnly;
   const activityVisible = treeVisible || (focusVisible && view.focusEnabled);
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => readState<Record<string, boolean>>(TREE_KEY, {}));
   const {
-    projects, activeId, runtime, liveProject, questions, approvals, activity, liveRunning, processStatus,
-    agentNames, chats, setChats, chatsRef, processRef, closing, pendingOpens, onDisk, setOnDisk, gitStatuses,
+    projects, activeId, runtime, liveProject, questions, approvals, activity, liveRunning, turns,
+    agentNames, chats, setChats, chatsRef, turnsRef, closing, pendingOpens, onDisk, setOnDisk, gitStatuses,
     editorProject, tabStamp, savedRevision, compareProjects, ordered, plans, attentionIds, dirtyProjectIds,
     visibleProjects, loadProject, statusFor, hiddenChats, changeHidden, hideChat, liveSaved, displayedChats,
     openTab, openChat,
@@ -475,12 +479,14 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
         for (const session of agent.sessions) {
           const key = activityKey(project.path, agent.name, session.name);
           const status = focusChatStatus(approvals.includes(key), questions.includes(key),
-            statusFor(project.path, agent.name, session.name)?.kind, activity[key]?.activity.kind === "done", plans.has(key));
+            statusFor(project.path, agent.name, session)?.kind, activity[key]?.activity.kind === "done", plans.has(key));
           if (!status) continue;
           items.push({
             key, project: name, title: session.title?.trim() || session.name, kind: "chat", status,
             displayTitle: chatLabel(session),
-            open: () => openChat(project, agent.name, session.name),
+            open: async () => {
+              if (await openChat(project, agent.name, session.name)) onFocusOpen?.();
+            },
           });
         }
       }
@@ -491,9 +497,9 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
         items.push({
           key, project: name, title: tab.task || (tab.command ? "Terminal" : tab.title), kind: "terminal", status,
           open: async () => {
-            if (await openPanelTerminal(project, tab) && status === "complete") {
-              setReviewed(previous => new Set(previous).add(key));
-            }
+            if (!await openPanelTerminal(project, tab)) return;
+            if (status === "complete") setReviewed(previous => new Set(previous).add(key));
+            onFocusOpen?.();
           },
         });
       }
@@ -508,15 +514,16 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
           open: async () => {
             const current = useEditor.getState().tabs[tab.id];
             if (current?.kind !== "terminal" || current.key !== tab.key) return;
-            await openSavedProjectTab(project, current);
+            if (!await openSavedProjectTab(project, current)) return;
             if (status === "complete") setReviewed(previous => new Set(previous).add(key));
+            onFocusOpen?.();
           },
         });
       }
     }
     return items;
-  }, [focusActive, ordered, chats, approvals, questions, plans, activity, processStatus, liveProject, liveRunning,
-    terminalsByProject, editorProject, tabsByProject, reviewed]);
+  }, [focusActive, ordered, chats, approvals, questions, plans, activity, turns, liveProject, liveRunning,
+    terminalsByProject, editorProject, tabsByProject, reviewed, onFocusOpen]);
 
   const stopChats = (project: Project, agent: string, sessions: string[]) => {
     const keys = sessions.map((session) => activityKey(project.path, agent, session));
@@ -536,7 +543,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
   };
 
   const runningChats = (project: Project, agent: AgentChats) =>
-    agent.sessions.filter((session) => statusFor(project.path, agent.name, session.name)?.kind === "running").map((session) => session.name);
+    agent.sessions.filter((session) => statusFor(project.path, agent.name, session)?.kind === "running").map((session) => session.name);
 
   const startAgent = (project: Project, extras: Project[] = []) => {
     void (async () => {
@@ -562,28 +569,20 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
     })();
   };
 
-  const hasRunningAgents = (ids: string[]) => {
-    const store = useAgents.getState();
-    const { projects, allProjectsPath } = useProjects.getState();
-    const paths = projects.filter(project => ids.includes(project.id)).map(project => project.path);
-    if (allProjectsPath && projects.length >= 2 && projects.length - paths.length < 2) paths.push(allProjectsPath);
-    return paths.some(path => {
-      if (Object.values(store.projectSessions(path) ?? {}).some(chat => chat.running || chat.queue.length)) return true;
-      const prefix = projectOwner(path) + "\0";
-      return Object.keys(store.activity).some(key => key.startsWith(prefix) && store.activity[key].activity.kind === "running")
-        || Object.keys(processRef.current).some(key => key.startsWith(prefix) && processRef.current[key].state === "running");
-    });
-  };
-
-  const removeProject = (project: Project) => {
+  const removeProjects = (ids: string[]) => {
     void (async () => {
-      if (project.id === useProjects.getState().activeId && !(await confirmLeaveProject("remove this project"))) return;
-      if (hasRunningAgents([project.id])) {
-        setPendingRemoval([project.id]);
+      const { activeId, projects } = useProjects.getState();
+      const leaving = activeId === ALL_PROJECTS_ID
+        ? projects.filter(project => !ids.includes(project.id)).length < 2
+        : activeId && ids.includes(activeId);
+      if (leaving && !(await confirmLeaveProject(ids.length === 1 ? "remove this project" : "remove these projects"))) return;
+      if (needsRemovalConfirmation(ids, turnsRef.current, chatsRef.current)) {
+        setPendingRemoval(ids);
         return;
       }
-      await useProjects.getState().remove(project.id);
-    })();
+      setSelection(null);
+      await useProjects.getState().remove(ids);
+    })().catch(caught => notice(messageOf(caught)));
   };
 
   const folderAbsent = (project: Project) => project.id !== ALL_PROJECTS_ID && (!project.localPath || onDisk[projectKey(project.path)] === false);
@@ -910,7 +909,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
   const [selection, setSelection] = useState<Set<string> | null>(null);
   const anchor = useRef<string | null>(null);
   const [pendingRemoval, setPendingRemoval] = useState<string[]>([]);
-  const removingRunning = pendingRemoval.length === 1 || (pendingRemoval.length > 1 && hasRunningAgents(pendingRemoval));
+
   const selectedIds = selectableIds.filter(id => selection?.has(id));
   useEffect(() => {
     if (selection && selectedIds.length !== selection.size) setSelection(selectedIds.length ? new Set(selectedIds) : null);
@@ -996,10 +995,10 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
         const projectChatCount = projectAgents.reduce((total, agent) => total + agent.sessions.length, 0);
         return (
           <ContextMenu id={domId("project-menu", project.id)} label={project.name} x={menu.x} y={menu.y} scrollParentId="projects-list" onClose={close}>
-            {scopeActions(ids, project)}
-            {bulk ? (
+            {bulk ? <>
+              {scopeActions(ids, project)}
               <div id="project-selection-count" className="px-2 py-1 text-xs text-zinc-400">{ids.length} projects selected</div>
-            ) : <>
+            </> : <>
               <ContextMenuItem
                 id={domId("project-menu-new-agent", project.id)}
                 icon={<Sparkles />}
@@ -1011,6 +1010,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                   startAgent(project);
                 }}
               />
+              {scopeActions(ids, project)}
               <ContextMenuItem
                 id={domId("project-menu-close-tabs", project.id)}
                 icon={<XCircle />}
@@ -1159,8 +1159,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                   danger
                   onClick={() => {
                     close();
-                    if (bulk) setPendingRemoval(ids);
-                    else removeProject(project);
+                    removeProjects(ids);
                   }}
                 />
               </>
@@ -1424,7 +1423,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
         const agentName = menu.agent;
         const session = menu.session;
         const chatKey = `${project.id}:${agentName}:${session.name}`;
-        const status = statusFor(project.path, agentName, session.name);
+        const status = statusFor(project.path, agentName, session);
         const busy = Boolean(stopping[activityKey(project.path, agentName, session.name)]);
         const { flatChats } = displayedChats(project);
         const rows = view.agents === "flat" ? flatChats : flatChats.filter((row) => row.agentName === agentName);
@@ -1432,7 +1431,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
         const above = index < 0 ? [] : rows.slice(0, index);
         const below = index < 0 ? [] : rows.slice(index + 1);
         const finished = rows.filter(row => !plans.has(activityKey(project.path, row.agentName, row.session.name))
-          && chatIsFinished(statusFor(project.path, row.agentName, row.session.name)));
+          && chatIsFinished(statusFor(project.path, row.agentName, row.session)));
         const closeListed = (targets: typeof rows) => {
           close();
           const grouped = new Map<string, string[]>();
@@ -1748,8 +1747,8 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
               const live = current && liveProject === project.path && !absent;
               const { shown, flatChats } = displayedChats(project, (live && liveSaved.items) || cache?.saved);
               const selected = selection?.has(project.id) ?? current;
-              const sessions = flatChats.filter(row => !row.session.transcript).map((row) => ({ agent: row.agentName, session: row.session.name }));
-              const summary = rollupActivity(projectChatStatuses(project.path, sessions, activity, processStatus, liveProject, liveRunning));
+              const sessions = flatChats.filter(row => !row.session.transcript).map((row) => ({ agent: row.agentName, session: row.session.name, recordId: row.session.recordId }));
+              const summary = rollupActivity(projectChatStatuses(project.path, sessions, activity, turns, liveProject, liveRunning));
               const listed = tabsByProject.get(project.id) ?? [];
               const tabs = listed.filter(tab => tab.kind !== "terminal");
               const editorTerminals = listed.filter(tab => tab.kind === "terminal");
@@ -1857,7 +1856,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                 const worktree = project.localPath && worktrees[session.cwd || project.path];
                 const editing = renaming?.key === chatKey;
                 const focused = focusedKey === `agent\0${key}\0${agentName}\0${session.name}`;
-                const status = statusFor(project.path, agentName, session.name);
+                const status = statusFor(project.path, agentName, session);
                 const hasApproval = approvals.includes(activityKey(project.path, agentName, session.name));
                 const hasQuestion = questions.includes(activityKey(project.path, agentName, session.name));
                 const hasPlan = plans.has(activityKey(project.path, agentName, session.name));
@@ -2229,7 +2228,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                         const agentHasQuestion = questions.some(key => key.startsWith(activityKey(project.path, agent.name, "")));
                         const agentHasPlan = agent.sessions.some(session => plans.has(activityKey(project.path, agent.name, session.name)));
                         const agentSummary = rollupActivity(agent.sessions.flatMap((session) => {
-                          const status = statusFor(project.path, agent.name, session.name);
+                          const status = statusFor(project.path, agent.name, session);
                           return status ? [status] : [];
                         }));
                         return (
@@ -2381,8 +2380,8 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                   const editing = renamingGroup?.id === group.id;
                   const terminalSummary = summarizeTerminals(members.flatMap(child => terminalsByProject.get(child.id)?.statuses ?? []));
                   const summary = rollupActivity(members.flatMap((child) => {
-                    const sessions = displayedChats(child).flatChats.map((row) => ({ agent: row.agentName, session: row.session.name }));
-                    return projectChatStatuses(child.path, sessions, activity, processStatus, liveProject, liveRunning);
+                    const sessions = displayedChats(child).flatChats.map((row) => ({ agent: row.agentName, session: row.session.name, recordId: row.session.recordId }));
+                    return projectChatStatuses(child.path, sessions, activity, turns, liveProject, liveRunning);
                   }));
                   return (
                     <div id={domId("project-group", group.id)} key={group.id} data-group-id={group.id} role="none">
@@ -2569,27 +2568,16 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
       {openedMenu()}
       <ActionConfirmDialog
         id="projects-remove-selected-dialog"
-        title={removingRunning
-          ? pendingRemoval.length === 1 ? "Stop running agents and remove project?" : "Stop running agents and remove projects?"
-          : `Remove ${pendingRemoval.length} projects from the tree?`}
-        copy={removingRunning
-          ? "Running chats will stop and queued messages will be cleared. Your files and folders will stay on disk."
-          : "Your files and folders will stay on disk."}
-        confirmLabel={removingRunning ? "Stop and remove" : "Remove"}
+        title={pendingRemoval.length === 1 ? "Stop running agents and remove project?" : "Stop running agents and remove projects?"}
+        copy="Running chats will stop and queued messages will be cleared. Your files and folders will stay on disk."
+        confirmLabel="Stop and remove"
         confirmTone="destructive"
         open={pendingRemoval.length > 0}
         onClose={() => setPendingRemoval([])}
         onConfirm={() => {
           setPendingRemoval([]);
-          void (async () => {
-            const { activeId, projects } = useProjects.getState();
-            const leaving = activeId === ALL_PROJECTS_ID
-              ? projects.filter(p => !pendingRemoval.includes(p.id)).length < 2
-              : activeId && pendingRemoval.includes(activeId);
-            if (pendingRemoval.length > 1 && leaving && !(await confirmLeaveProject("remove these projects"))) return;
-            setSelection(null);
-            await useProjects.getState().remove(pendingRemoval);
-          })().catch(caught => notice(messageOf(caught)));
+          setSelection(null);
+          void useProjects.getState().remove(pendingRemoval).catch(caught => notice(messageOf(caught)));
         }}
       />
       <ActionConfirmDialog
@@ -2627,7 +2615,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
         onConfirm={() => {
           const project = missingPrompt;
           setMissingPrompt(null);
-          if (project) removeProject(project);
+          if (project) removeProjects([project.id]);
         }}
       />
     </div>

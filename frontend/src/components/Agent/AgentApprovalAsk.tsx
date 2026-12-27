@@ -9,10 +9,11 @@ import {
   APPROVAL_ASK_INSTRUCTIONS,
   approvalAskPrompt,
   approvalCommand,
+  approvalReviewError,
   collectApprovalScripts,
   type ApprovalAskScript,
 } from "../../lib/approval-ask";
-import { gatewayErrorText, generateApprovalReview, isAbort } from "../../lib/ai-chat-gateway";
+import { generateApprovalReview } from "../../lib/ai-chat-gateway";
 import { useSettings } from "../../lib/stores/settings";
 import type { AgentPermissionRequest } from "../../lib/stores/agents";
 
@@ -23,9 +24,10 @@ type Props = {
   request: AgentPermissionRequest;
   question: string;
   onClose: () => void;
+  onError?: (message: string) => void;
 };
 
-export function AgentApprovalAsk({ id, open, project, request, question, onClose }: Props) {
+export function AgentApprovalAsk({ id, open, project, request, question, onClose, onError }: Props) {
   const savedModel = useSettings((state) => state.agents.approvalAskModel ?? "");
   const savedThinking = useSettings((state) => state.agents.approvalAskThinking ?? "");
   const [model, setModel] = useState(savedModel);
@@ -79,8 +81,10 @@ export function AgentApprovalAsk({ id, open, project, request, question, onClose
       setReply(text);
       setStatus("");
     } catch (caught) {
-      if (controller.signal.aborted || isAbort(caught)) return;
-      setError(gatewayErrorText(caught));
+      if (controller.signal.aborted) return;
+      const message = approvalReviewError(caught);
+      setError(message);
+      onError?.(message);
       setStatus("");
     } finally {
       if (abortRef.current === controller) setBusy(false);

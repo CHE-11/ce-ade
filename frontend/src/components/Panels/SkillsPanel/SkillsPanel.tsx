@@ -1,6 +1,8 @@
 import { Check, ChevronRight, Copy, ExternalLink, Folder, FolderOpen, FolderPlus, Minus, Plus, RefreshCw, Search, Store, TextCursorInput, ToggleLeft, ToggleRight, Trash2, X } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../../ContextMenu";
+import { PluginDetailsPanelView } from "./PluginDetailsPanelView";
+import { PluginListPanelView, pluginRowId } from "./PluginListPanelView";
 import { SkillMarketDialog } from "./SkillMarketDialog";
 import { ActionConfirmDialog } from "../../Dialogs/ActionConfirmDialog";
 import { cn } from "../../../lib/cn";
@@ -11,7 +13,8 @@ import { openSavedProject } from "../../../lib/open-project";
 import { useEditor } from "../../../lib/stores/editor";
 import { useLayout } from "../../../lib/stores/layout";
 import { useProjects } from "../../../lib/stores/projects";
-import { usePlugins } from "@/lib/stores/plugins";
+import { usePlugins, type SkillsPanelView } from "@/lib/stores/plugins";
+import type { PluginPreview } from "../../../../../types/git";
 import {
   createSkill,
   PROJECT_SKILLS_DIR,
@@ -35,6 +38,11 @@ type MenuTarget = { kind: "section"; scope: SkillScope } | { kind: "skill"; id: 
 type Menu = MenuTarget & { x: number; y: number };
 type DragSource = Skill | Skill[];
 
+const VIEWS: { id: SkillsPanelView; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "skills", label: "Skills" },
+  { id: "plugins", label: "Plugins" },
+];
 const SCOPE_TITLE: Record<SkillScope, string> = { library: "Library", project: "This project" };
 const actionClass = "flex size-5 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200";
 const NAME_INVALID = /[<>:"|?*\\/\u0000-\u001f]/;
@@ -65,7 +73,10 @@ export const SkillsPanel = memo(function SkillsPanel({ project, instance }: { pr
   ]), [entries, rootSkills, project]);
   const isRootSkill = (scope: SkillScope) => rootSkills.some(skill => skill.scope === scope);
   const canCreate = (scope: SkillScope) => roots && !isRootSkill(scope);
-  const pluginItems = usePlugins((state) => state.items);
+  const view = usePlugins((state) => state.panelView);
+  const pluginsLoading = usePlugins((state) => state.busy === "Loading");
+  const [plugin, setPlugin] = useState<PluginPreview | null>(null);
+  const [updates, setUpdates] = useState<Record<string, PluginPreview>>({});
   const loadError = useSkills((state) => state.error);
   const saving = useSkills((state) => state.saving);
   const loading = useSkills((state) => state.loading);
@@ -91,6 +102,13 @@ export const SkillsPanel = memo(function SkillsPanel({ project, instance }: { pr
   }, [project, ready]);
 
   useEffect(() => {
+    void usePlugins.getState().run("Loading");
+  }, []);
+
+  // Picking a view elsewhere, such as Show Plugins in the command palette, returns to the list.
+  useEffect(() => setPlugin(null), [view]);
+
+  useEffect(() => {
     drag.current = null;
     setDrop(null);
     setMarket(false);
@@ -107,6 +125,21 @@ export const SkillsPanel = memo(function SkillsPanel({ project, instance }: { pr
   }, []);
 
   const refresh = () => useSkills.getState().refresh();
+
+  const refreshAll = () => {
+    void refresh();
+    void usePlugins.getState().run("Loading");
+  };
+
+  const closePlugin = () => {
+    const row = plugin && sid(pluginRowId(plugin.id));
+    setPlugin(null);
+    requestAnimationFrame(() => {
+      const target = row && document.getElementById(row);
+      const fallback = plugin?.source.startsWith("local:") ? "plugins-folder" : "plugins-link";
+      (target || document.getElementById(sid(fallback)) || document.getElementById(sid("plugins-add")))?.focus();
+    });
+  };
 
   const openSkill = (scope: SkillScope, folder: string) => {
     if (!roots) return;
@@ -594,119 +627,153 @@ export const SkillsPanel = memo(function SkillsPanel({ project, instance }: { pr
 
   return (
     <div id={sid("skills-panel")} data-skills-panel="" data-text-find="" className="relative flex min-h-0 flex-1 flex-col select-none">
-      <div id={sid("skills-header")} className="flex h-8 shrink-0 items-center gap-1 px-3">
-        <span id={sid("skills-title")} className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
-          Skills
-        </span>
-        <button
-          id={sid("skills-market")}
-          type="button"
-          title="Browse the marketplace or import local skills"
-          aria-label="Browse the marketplace or import local skills"
-          onClick={() => setMarket(true)}
-          className={cn(actionClass, "size-6")}
-        >
-          <Store id={sid("skills-market-icon")} size={14} />
-        </button>
-        <button
-          id={sid("skills-library-open-as-project")}
-          type="button"
-          title="Open the shared skills folder as one project"
-          aria-label="Open skills as a Project"
-          disabled={!roots || openingProject}
-          onClick={() => void openSkillsProject()}
-          className={cn(actionClass, "size-6 disabled:opacity-40")}
-        >
-          <FolderOpen id={sid("skills-library-open-as-project-icon")} size={14} />
-        </button>
-        <button id={sid("skills-refresh")} type="button" title="Reload skills from disk" aria-label="Reload skills" onClick={() => void refresh()} className={cn(actionClass, "size-6")}>
-          <RefreshCw id={sid("skills-refresh-icon")} size={13} className={cn(loading && "animate-spin")} />
-        </button>
-      </div>
-      <div id={sid("skills-search")} className="flex shrink-0 items-center gap-1.5 border-b border-zinc-800 px-3 py-1 focus-within:border-sky-600">
-        <Search id={sid("skills-search-icon")} size={12} className="shrink-0 text-zinc-500" />
-        <input
-          id={sid("skills-search-input")}
-          ref={searchInputRef}
-          type="text"
-          value={searchQuery}
-          autoComplete="off"
-          spellCheck={false}
-          placeholder="Search skills"
-          aria-label="Search skills by name, folder or description"
-          onChange={(event) => setSearchQuery(event.target.value)}
-          className="h-6 min-w-0 flex-1 bg-transparent text-xs text-zinc-200 outline-none select-text placeholder:text-zinc-600"
+      {plugin && (
+        <PluginDetailsPanelView
+          key={`${plugin.id}@${plugin.revision}`}
+          sid={sid}
+          preview={plugin}
+          project={project}
+          onBack={closePlugin}
+          onPreview={setPlugin}
+          onInstalled={(id) => setUpdates(({ [id]: _, ...rest }) => rest)}
         />
-        {searchQuery ? (
-          <button
-            id={sid("skills-search-clear")}
-            type="button"
-            title="Clear search"
-            aria-label="Clear search"
-            onClick={() => {
-              setSearchQuery("");
-              searchInputRef.current?.focus();
-            }}
-            className={actionClass}
-          >
-            <X id={sid("skills-search-clear-icon")} size={12} />
-          </button>
-        ) : null}
-      </div>
-      <div id={sid("skills-view-options")} className="flex shrink-0 flex-wrap items-center gap-x-2 px-3 pt-2 pb-3 text-xs text-zinc-400">
-        <label id={sid("skills-user-created-label")} className="flex cursor-pointer items-center gap-1.5 hover:text-zinc-200">
-          <input
-            id={sid("skills-user-created-only")}
-            type="checkbox"
-            checked={userCreatedOnly}
-            onChange={(event) => setUserCreatedOnly(event.target.checked)}
-            className="size-3.5 accent-sky-600"
-          />
-          User-created only
-        </label>
-        <label id={sid("skills-show-descriptions-label")} className="ml-auto flex cursor-pointer items-center gap-1.5 hover:text-zinc-200">
-          <input
-            id={sid("skills-show-descriptions")}
-            type="checkbox"
-            checked={showDescriptions}
-            onChange={(event) => setShowDescriptions(event.target.checked)}
-            className="size-3.5 accent-sky-600"
-          />
-          Show descriptions
-        </label>
-      </div>
-
-      {dragScope === "library" && project && !isRootSkill("project") && (
-        <div id={sid("skills-drop-targets")} className="absolute inset-x-0 top-0 z-10 flex gap-1 bg-zinc-950 px-2 py-1 text-xs">
-          <div id={sid("skills-drop-project")} data-skill-drop="project"
-              className={cn("flex-1 rounded border border-dashed border-sky-700 p-2 text-center text-sky-200", drop === sid("skills-project") && "bg-sky-900")}>
-            Add to This project
-          </div>
-        </div>
       )}
-      <div id={sid("skills-list")} ref={listRef} className="min-h-0 flex-1 overflow-y-auto py-2">
-        {project ? (
-          renderSection("project")
-        ) : (
-          <p id={sid("skills-no-project")} className="px-3 pb-3 text-xs text-zinc-500">
-            Open a project to add Library skills.
+      {/* The list stays mounted behind plugin details so scroll, search and open folders survive. */}
+      <div id={sid("skills-browser")} className={cn("min-h-0 flex-1 flex-col", plugin ? "hidden" : "flex")}>
+        <div id={sid("skills-header")} className="flex h-8 shrink-0 items-center gap-1 px-3">
+          <span id={sid("skills-title")} className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
+            Skills & Plugins
+          </span>
+          <button
+            id={sid("skills-market")}
+            type="button"
+            title="Browse the marketplace or import local skills"
+            aria-label="Browse the marketplace or import local skills"
+            onClick={() => setMarket(true)}
+            className={cn(actionClass, "size-6")}
+          >
+            <Store id={sid("skills-market-icon")} size={14} />
+          </button>
+          <button
+            id={sid("skills-library-open-as-project")}
+            type="button"
+            title="Open the shared skills folder as one project"
+            aria-label="Open skills as a Project"
+            disabled={!roots || openingProject}
+            onClick={() => void openSkillsProject()}
+            className={cn(actionClass, "size-6 disabled:opacity-40")}
+          >
+            <FolderOpen id={sid("skills-library-open-as-project-icon")} size={14} />
+          </button>
+          <button id={sid("skills-refresh")} type="button" title="Reload skills and plugins from disk" aria-label="Reload skills and plugins" onClick={refreshAll} className={cn(actionClass, "size-6")}>
+            <RefreshCw id={sid("skills-refresh-icon")} size={13} className={cn((loading || pluginsLoading) && "animate-spin")} />
+          </button>
+        </div>
+        <div id={sid("skills-search")} className="flex shrink-0 items-center gap-1.5 border-b border-zinc-800 px-3 py-1 focus-within:border-sky-600">
+          <Search id={sid("skills-search-icon")} size={12} className="shrink-0 text-zinc-500" />
+          <input
+            id={sid("skills-search-input")}
+            ref={searchInputRef}
+            type="text"
+            value={searchQuery}
+            autoComplete="off"
+            spellCheck={false}
+            placeholder={view === "all" ? "Search skills and plugins" : `Search ${view}`}
+            aria-label="Search skills and plugins by name, folder or description"
+            onChange={(event) => setSearchQuery(event.target.value)}
+            className="h-6 min-w-0 flex-1 bg-transparent text-xs text-zinc-200 outline-none select-text placeholder:text-zinc-600"
+          />
+          {searchQuery ? (
+            <button
+              id={sid("skills-search-clear")}
+              type="button"
+              title="Clear search"
+              aria-label="Clear search"
+              onClick={() => {
+                setSearchQuery("");
+                searchInputRef.current?.focus();
+              }}
+              className={actionClass}
+            >
+              <X id={sid("skills-search-clear-icon")} size={12} />
+            </button>
+          ) : null}
+        </div>
+        <div id={sid("skills-views")} role="group" aria-label="Show" className="flex shrink-0 gap-1 px-3 pt-2">
+          {VIEWS.map((item) => (
+            <button
+              id={sid(`skills-view-${item.id}`)}
+              key={item.id}
+              type="button"
+              aria-pressed={view === item.id}
+              onClick={() => usePlugins.getState().setPanelView(item.id)}
+              className={cn("h-6 rounded px-2 text-xs focus-visible:outline-sky-500", view === item.id ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:text-zinc-200")}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+        <div id={sid("skills-view-options")} className="flex shrink-0 flex-wrap items-center gap-x-2 px-3 pt-2 pb-3 text-xs text-zinc-400">
+          {view !== "plugins" && <label id={sid("skills-user-created-label")} className="flex cursor-pointer items-center gap-1.5 hover:text-zinc-200">
+            <input
+              id={sid("skills-user-created-only")}
+              type="checkbox"
+              checked={userCreatedOnly}
+              onChange={(event) => setUserCreatedOnly(event.target.checked)}
+              className="size-3.5 accent-sky-600"
+            />
+            User-created only
+          </label>}
+          <label id={sid("skills-show-descriptions-label")} className="ml-auto flex cursor-pointer items-center gap-1.5 hover:text-zinc-200">
+            <input
+              id={sid("skills-show-descriptions")}
+              type="checkbox"
+              checked={showDescriptions}
+              onChange={(event) => setShowDescriptions(event.target.checked)}
+              className="size-3.5 accent-sky-600"
+            />
+            Show descriptions
+          </label>
+        </div>
+
+        {dragScope === "library" && project && !isRootSkill("project") && (
+          <div id={sid("skills-drop-targets")} className="absolute inset-x-0 top-0 z-10 flex gap-1 bg-zinc-950 px-2 py-1 text-xs">
+            <div id={sid("skills-drop-project")} data-skill-drop="project"
+                className={cn("flex-1 rounded border border-dashed border-sky-700 p-2 text-center text-sky-200", drop === sid("skills-project") && "bg-sky-900")}>
+              Add to This project
+            </div>
+          </div>
+        )}
+        <div id={sid("skills-list")} ref={listRef} className="min-h-0 flex-1 overflow-y-auto py-2">
+          {view !== "plugins" && <>
+            {project ? (
+              renderSection("project")
+            ) : (
+              <p id={sid("skills-no-project")} className="px-3 pb-3 text-xs text-zinc-500">
+                Open a project to add Library skills.
+              </p>
+            )}
+            {renderSection("library")}
+          </>}
+          {(view === "plugins" || (view === "all" && !userCreatedOnly)) && (
+            <PluginListPanelView
+              sid={sid}
+              project={project}
+              searchTerm={searchTerm}
+              showDescriptions={showDescriptions}
+              alone={view === "plugins"}
+              updates={updates}
+              onUpdates={setUpdates}
+              onOpen={setPlugin}
+            />
+          )}
+        </div>
+        {(saving || loadError || notice) && (
+          <p id={sid("skills-notice")} role="status" className={cn("shrink-0 px-3 py-2 text-center text-xs break-words", saving ? "text-zinc-400" : "text-amber-300")}>
+            {saving ? "Saving skills..." : loadError ?? notice}
           </p>
         )}
-        {renderSection("library")}
-        {!userCreatedOnly && pluginItems.map(({current},i)=>current.selected.length ? (
-          <details id={sid("skills-plugin-"+i)} key={current.info.id} className="px-3 py-1 text-xs text-zinc-400">
-            <summary id={sid("skills-plugin-label-"+i)}>Plugin · {current.info.id}</summary>
-            {current.selected.filter(name=>name.toLowerCase().includes(searchQuery.toLowerCase())).map((name,j)=>(
-              <p id={sid("skills-plugin-item-"+i+"-"+j)} key={name} className="select-text break-all py-1">/{current.info.id}:{name.split("/").pop()||current.info.id.split("/")[1]}</p>
-            ))}
-          </details>
-        ):null)}
       </div>
-      {(saving || loadError || notice) && (
-        <p id={sid("skills-notice")} role="status" className={cn("shrink-0 px-3 py-2 text-center text-xs break-words", saving ? "text-zinc-400" : "text-amber-300")}>
-          {saving ? "Saving skills..." : loadError ?? notice}
-        </p>
-      )}
       {renderMenu()}
       {market ? (
         <SkillMarketDialog

@@ -86,23 +86,10 @@ pub fn describe(mode: super::Mode, query: &str, exact: bool) -> Result<Value, St
 
 // A nested project may have stricter rules than the enclosing workspace.
 pub fn restricted(root: &Path, candidate: &Path, dir: bool) -> bool {
-    for base in candidate.ancestors().skip(1) {
-        if !base.starts_with(root) {
-            return true;
-        }
-        if base == root || base.join(crate::agent_ignore::RULES).exists() {
-            let Some(relative) = candidate.strip_prefix(base).ok().and_then(Path::to_str) else {
-                return true;
-            };
-            if crate::agent_ignore::is_blocked(base, relative, dir) {
-                return true;
-            }
-        }
-        if base == root {
-            return false;
-        }
-    }
-    true
+    let Some(relative) = candidate.strip_prefix(root).ok().and_then(Path::to_str) else {
+        return true;
+    };
+    relative.is_empty() || crate::agent_ignore::is_blocked(root, relative, dir)
 }
 
 pub fn path(root: &Path, name: &str) -> Result<PathBuf, String> {
@@ -180,57 +167,41 @@ pub fn replay_read(
     Ok(step["result"].clone())
 }
 
-fn git_path(text: &str) -> String {
-    let text = text.trim();
-    if text.len() >= 2 && text.starts_with('"') && text.ends_with('"') {
-        text[1..text.len() - 1].replace("\\\"", "\"")
-    } else {
-        text.to_owned()
-    }
-}
-
-fn status_paths(line: &str) -> Option<Vec<String>> {
-    if line.len() < 4 {
-        return None;
-    }
-    let xy = &line[..2];
-    let remainder = line[3..].trim();
-    if xy.contains('R') || xy.contains('C') {
-        if let Some((previous, next)) = remainder.split_once(" -> ") {
-            let previous = git_path(previous);
-            let next = git_path(next);
-            if previous.is_empty() || next.is_empty() {
-                return None;
-            }
-            return Some(vec![previous, next]);
-        }
-    }
-    let path = git_path(remainder);
-    (!path.is_empty()).then_some(vec![path])
-}
-
+// Porcelain -z gives us actual filenames even for Unicode, quotes and " -> ".
+// Git puts the destination first for renames and copies in this format.
 fn visible_status(project: &Path, repo: &Path, porcelain: &str) -> String {
-    let prefix = repo
-        .strip_prefix(project)
-        .ok()
-        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
-        .filter(|rel| !rel.is_empty());
-    let mut visible = String::new();
-    for line in porcelain.lines() {
-        let Some(paths) = status_paths(line) else {
-            continue;
-        };
-        let blocked = paths.iter().any(|path| {
-            let relative = match &prefix {
-                Some(prefix) => format!("{prefix}/{path}"),
-                None => path.replace('\\', "/"),
-            };
-            restricted(project, &project.join(relative), false)
-        });
-        if !blocked {
-            visible.push_str(line);
-            visible.push('\n');
+    let Ok(prefix) = repo.strip_prefix(project) else { return String::new() };
+    let ignored = crate::agent_ignore::matcher(project);
+    let blocked = |path: &str| {
+        ignored(&prefix.join(path).to_string_lossy(), path.ends_with('/'))
+    };
+    let display = |path: &str| {
+        if path.contains(['"', '\\', ' ']) || path.chars().any(char::is_control) {
+            json!(path).to_string()
+        } else {
+            path.to_owned()
         }
+    };
+    let mut visible = String::new();
+    let mut records = porcelain.split_terminator('\0');
+    while let Some(record) = records.next() {
+        let Some((status, path)) = record.split_at_checked(3) else { break };
+        let previous = if status.contains(['R', 'C']) {
+            let Some(source) = records.next() else { break };
+            Some(source)
+        } else {
+            None
+        };
+        if blocked(path) || previous.is_some_and(blocked) {
+            continue;
+        }
+        visible.push_str(status);
+        if let Some(source) = previous {
+            visible.push_str(&display(source));
+            visible.push_str(" -> ");
+        }
+        visible.push_str(&display(path));
+        visible.push('\n');
     }
     visible
 }
@@ -291,6 +262,7 @@ pub fn call(
                 .sort_by_file_path(|a, b| a.cmp(b))
                 .max_depth(Some(if method == "project.list" { 1 } else { 32 }));
             let walk_root = root.to_owned();
+            let ignored = crate::agent_ignore::matcher(root);
             builder.filter_entry(move |entry| {
                 if entry.depth() == 0 {
                     return true;
@@ -305,7 +277,8 @@ pub fn call(
                         return false;
                     }
                 }
-                !restricted(&walk_root, entry.path(), entry.file_type().is_some_and(|t| t.is_dir()))
+                entry.path().strip_prefix(&walk_root).ok().and_then(Path::to_str)
+                    .is_some_and(|rel| !ignored(rel, entry.file_type().is_some_and(|t| t.is_dir())))
             });
             let mut items = Vec::new();
             let mut offset = a[1].as_u64().unwrap_or(0);
@@ -411,7 +384,7 @@ pub fn call(
             ];
             let spec = format!("HEAD:{arg}");
             match method {
-                "git.status" => args.extend(["status", "--porcelain=v1"]),
+                "git.status" => args.extend(["status", "--porcelain=v1", "-z"]),
                 "git.log" => args.extend(["log", "-20", "--oneline"]),
                 _ => {
                     if !path(root, arg)?.is_file() {

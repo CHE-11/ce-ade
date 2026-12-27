@@ -76,14 +76,16 @@ In **Settings → App**, choose **Browse** and select a private folder. An empty
 | --- | --- |
 | `ce-ade.json` | Preferences, keybindings, prompts and project groups |
 | `ce-ade.css` | Theme overrides |
-| `skills/` | Shared skills |
-| `plugins/` | Installed packages and portable plugin preferences |
+| `skills-and-plugins/skills/` | Shared skills |
+| `skills-and-plugins/plugins/` | Installed packages and portable plugin preferences |
 | `ai/` | Conversations, deletion records and saved agent transcripts |
 | `ai/chat-mode-ai-chats/` | Chat Mode projects, files and conversations |
 
 On Windows the default is `%LOCALAPPDATA%\ce-ade\config`. Workspace state, temporary plans and local profiles use sibling folders `state`, `temp` and `local`. Debug builds use a separate `%LOCALAPPDATA%\ce-ade-dev` folder with their own `config` and `state-dev` folders. Credentials and plugin execution approvals stay on each machine.
 
 To share settings with MEGA, select an empty synced folder on the first computer. Wait for it to finish syncing before selecting that same folder on the second computer. Keep access private. Conversations can include source code and sensitive messages. Review plugins before enabling them on another computer. Use **Locate folder** to link local project paths.
+
+Older builds kept `skills` and `plugins` directly in App Config. ce-ade moves both into `skills-and-plugins` when it starts, and relinks a project saved from the old skills folder. If a file there is in use, the old folder keeps working until the next try. Update ce-ade on every computer that shares the folder, because an older build only looks in the old place.
 
 ce-ade copies older history and plugin files when safe and leaves originals in place. For conflicts, review the paths under **Settings → App** and choose which version to keep. You can keep both versions of a chat. If storage is unavailable, reconnect it and choose **Retry migration**. Open chat history again to recover queued replies. Keep the `ai/deleted` folder to prevent deleted conversations from reappearing.
 

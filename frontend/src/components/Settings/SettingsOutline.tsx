@@ -1,6 +1,7 @@
 import {
   Bell,
   Bot,
+  Workflow,
   ChevronRight,
   Code2,
   GitBranch,
@@ -39,6 +40,8 @@ export function SettingsCategoryIcon({ id, size = 14, className }: { id: Setting
     case "agent-providers":
     case "agents":
       return <Bot size={size} className={className} />;
+    case "decision-models":
+      return <Workflow size={size} className={className} />;
     case "chat":
       return <MessageSquare size={size} className={className} />;
     case "aichat":

@@ -27,7 +27,7 @@ const WIKI_SCHEMA = {
   attributes: {
     ...defaultSchema.attributes,
     div: [...(defaultSchema.attributes?.div ?? []), "dataWikiEmbed", "dataWikiHeading", "dataMdStart", "dataMdEnd"],
-    span: [...(defaultSchema.attributes?.span ?? []), "dataWikiTag"],
+    span: [...(defaultSchema.attributes?.span ?? []), "dataWikiTag", "dataVaultComponent"],
     aside: [...(defaultSchema.attributes?.aside ?? []), "dataCallout", "dataCalloutFold", "dataCalloutTitle"],
   },
 };

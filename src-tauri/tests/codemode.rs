@@ -3,6 +3,9 @@
 use serde_json::json;
 #[path = "../src/agent_ignore.rs"]
 mod agent_ignore;
+#[allow(dead_code)]
+#[path = "../src/ignore_files.rs"]
+mod ignore_files;
 // Exercise the production graph storage, parser, scheduler and query engine
 // without starting a desktop watcher or accessing the app settings directory.
 #[path = "../src/code_graph/mod.rs"]

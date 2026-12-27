@@ -1,16 +1,24 @@
 //! The daemon's tray icon. The window can crash or refuse to open while agents keep running,
 //! so this is the way to see that the daemon is alive and to stop it.
-use tray_icon::menu::{Menu, MenuEvent, MenuItem};
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 pub const TOOLTIP: &str = "ce-ade daemon";
 pub const KILL: &str = "Kill daemon";
+pub const FROM_TRAY: &str = "--from-tray";
+const MODES: [(&str, &str); 4] = [
+    ("Open Agent Mode", "agent"),
+    ("Open Chat Mode", "chat"),
+    ("Open Knowledge Mode", "knowledge"),
+    ("Open Dumb Mode", "dumb"),
+];
 /// Keeps the icon's place in the tray when Windows can tell one signed build from the next.
 const GUID: u128 = 0x6c3e_9a21_4b70_4f18_9d2a_7e5c_1b84_0f33;
 const ICON_PNG: &[u8] = include_bytes!("../../icons/32x32.png");
 
 pub struct Tray {
     _icon: TrayIcon,
+    modes: Vec<(tray_icon::menu::MenuId, &'static str)>,
     kill: tray_icon::menu::MenuId,
 }
 
@@ -29,6 +37,21 @@ impl Tray {
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             if event.id == self.kill {
                 kill = true;
+            } else if let Some((_, mode)) = self.modes.iter().find(|(id, _)| *id == event.id) {
+                let mode = *mode;
+                // Reap the launcher without blocking the daemon's message pump.
+                std::thread::spawn(move || {
+                    let result = std::env::var_os(super::launch::WINDOW_EXE)
+                        .map(std::path::PathBuf::from)
+                        .map_or_else(std::env::current_exe, Ok)
+                        .and_then(|exe| std::process::Command::new(exe)
+                            .env_remove(super::launch::WINDOW_EXE)
+                            .args([FROM_TRAY, "--mode", mode])
+                            .status());
+                    if let Err(error) = result {
+                        eprintln!("Cannot open {mode} mode: {error}");
+                    }
+                });
             }
         }
         kill
@@ -39,6 +62,13 @@ fn build() -> Result<Tray, String> {
     let (rgba, width, height) = icon_rgba()?;
     let icon = Icon::from_rgba(rgba, width, height).map_err(|error| error.to_string())?;
     let menu = Menu::new();
+    let mut modes = Vec::new();
+    for (label, mode) in MODES {
+        let item = MenuItem::new(label, true, None);
+        menu.append(&item).map_err(|error| error.to_string())?;
+        modes.push((item.id().clone(), mode));
+    }
+    menu.append(&PredefinedMenuItem::separator()).map_err(|error| error.to_string())?;
     let kill = MenuItem::new(KILL, true, None);
     menu.append(&kill).map_err(|error| error.to_string())?;
     let tray = TrayIconBuilder::new()
@@ -50,7 +80,7 @@ fn build() -> Result<Tray, String> {
         .with_guid(GUID)
         .build()
         .map_err(|error| error.to_string())?;
-    Ok(Tray { _icon: tray, kill: kill.id().clone() })
+    Ok(Tray { _icon: tray, modes, kill: kill.id().clone() })
 }
 
 fn icon_rgba() -> Result<(Vec<u8>, u32, u32), String> {

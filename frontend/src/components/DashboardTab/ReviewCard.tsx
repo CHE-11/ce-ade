@@ -10,7 +10,7 @@ import { permissionPreview } from "../../lib/permission-preview";
 import { useAgents } from "../../lib/stores/agents";
 import { useSettings } from "../../lib/stores/settings";
 import { ApprovalDetails } from "./ApprovalDetails";
-import { checkApproval, useDashboardState } from "./dashboard-state";
+import { checkApproval, reportApprovalError, useDashboardState } from "./dashboard-state";
 import { Age, IconButton, ProviderIcon } from "./DashboardParts";
 import type { ApprovalReview, QueueEntry, QuestionReview, ReviewChat } from "./review-queue";
 
@@ -208,7 +208,7 @@ export function ApprovalCard({ id, item, outcome, tabbable, actions }: CardProps
         </ContextMenu>
       ) : null}
       {asking && !gone ? (
-        <AgentApprovalAsk id={`${id}-ask`} open project={request.project ?? ""} request={request} question={preview.question} onClose={() => setAsking(false)} />
+        <AgentApprovalAsk id={`${id}-ask`} open project={request.project ?? ""} request={request} question={preview.question} onError={reportApprovalError} onClose={() => setAsking(false)} />
       ) : null}
     </article>
   );

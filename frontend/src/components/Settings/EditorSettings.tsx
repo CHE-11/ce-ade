@@ -137,7 +137,7 @@ function CompletionSettings({ value, busy, onChange }: Pick<EditorSettingsProps,
       <div id="completion-enabled-field" className="sm:col-span-2">
         <Toggle id="completion-enabled" label="Enable inline suggestions" disabled={busy} checked={value.completionEnabled}
           onChange={completionEnabled => onChange({ completionEnabled })} />
-        <p id="completion-scope" className="mt-1 text-xs text-zinc-400">Applies to all projects. To disable suggestions in one project, put * on its own line in .ce-ade/ignore/suggestion.ignore.</p>
+        <p id="completion-scope" className="mt-1 text-xs text-zinc-400">Applies to all projects. To disable suggestions in one project, put * on its own line in .ce-ade/ignore/.suggestionignore.</p>
       </div>
       <div id="completion-model-field" className="sm:col-span-2">
         <label id="completion-model-label" htmlFor="completion-model" className={labelClass}>Completion model</label>
@@ -157,7 +157,7 @@ function CompletionSettings({ value, busy, onChange }: Pick<EditorSettingsProps,
           onChange={event => onChange({ completionAlwaysIgnore: event.target.value })}
           className={cn(inputClass, "h-auto min-h-20 resize-y py-2 font-mono text-xs leading-5")} />
         <p id="completion-always-ignore-hint" className="mt-1 text-xs text-zinc-400">
-          One gitignore-style glob per line, relative to each project root. These exclusions apply across all projects and override exceptions in .ce-ade/ignore/suggestion.ignore.
+          One gitignore-style glob per line, relative to each project root. These exclusions apply across all projects and override exceptions in .ce-ade/ignore/.suggestionignore.
         </p>
       </div>
     </Section>

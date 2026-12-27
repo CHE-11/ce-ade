@@ -437,67 +437,13 @@ export const AppSettings = memo(function AppSettings({
                 </p>
               ) : null}
             </div>
-            <label
-              id="app-settings-single-project-label"
-              htmlFor="app-settings-single-project"
-              className={`flex cursor-pointer items-start gap-2.5 text-sm text-zinc-200 ${useChangedClass("app-settings-single-project-label")}`}
-            >
-              <ChangedMark id="app-settings-single-project-label" />
-              <SettingsSwitch
-                id="app-settings-single-project"
-                checked={singleProjectOpen}
-                disabled={busy}
-                onChange={(event) => onSingleProjectOpenChange(event.target.checked)}
-                className="mt-0.5"
-              />
-              <span id="app-settings-single-project-text">
-                <span className="block text-sm text-zinc-100">Keep one project open at a time</span>
-                <span className="block text-xs text-zinc-500">Opening a project in the Projects tree collapses the others.</span>
-              </span>
-            </label>
-
-            <label
-              id="app-settings-running-first-label"
-              htmlFor="app-settings-running-first"
-              className="flex cursor-pointer items-start gap-2.5 text-sm text-zinc-200"
-            >
-              <SettingsSwitch
-                id="app-settings-running-first"
-                checked={treeView.runningFirst}
-                disabled={busy}
-                onChange={(event) => updateTreeView({ runningFirst: event.target.checked })}
-                className="mt-0.5"
-              />
-              <span>
-                <span className="block text-sm text-zinc-100">Show running chats first</span>
-                <span className="block text-xs text-zinc-500">Sort active agent sessions ahead of idle chats.</span>
-              </span>
-            </label>
-
-            <label
-              id="app-settings-chat-details-label"
-              htmlFor="app-settings-chat-details"
-              className="flex cursor-pointer items-start gap-2.5 text-sm text-zinc-200"
-            >
-              <SettingsSwitch
-                id="app-settings-chat-details"
-                checked={treeView.chatDetails}
-                disabled={busy}
-                onChange={(event) => updateTreeView({ chatDetails: event.target.checked })}
-                className="mt-0.5"
-              />
-              <span>
-                <span className="block text-sm text-zinc-100">Wrap long chat titles</span>
-                <span className="block text-xs text-zinc-500">Display multi-line chat titles instead of truncating in the project tree.</span>
-              </span>
-            </label>
           </div>
         </SettingsSection>
 
         <SettingsSection
           id="app-settings-indexing"
           title="Indexing"
-          hint="These gitignore-style rules exclude files and folders from the index and content search in every project. Use one pattern per line; # starts a comment and ! makes an exception. A project's .ce-ade/ignore/index.ignore can add rules or override these with ! exceptions."
+          hint="These gitignore-style rules exclude files and folders from the index and content search in every project. Use one pattern per line; # starts a comment and ! makes an exception. A project's .ce-ade/ignore/.indexignore can add rules or override these with ! exceptions."
         >
           <IndexIgnoreEditor folder={savedFolder} disabled={busy || pendingFolder} pendingFolder={pendingFolder} />
         </SettingsSection>

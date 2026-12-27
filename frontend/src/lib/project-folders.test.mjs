@@ -36,6 +36,9 @@ async function setup(confirm = true, identities = new Map(), present = new Set()
       registerSavedProjects() {},
     },
     "./layout": { useLayout: { getState: () => ({}) } },
+    "../skills-library": {
+      movedSkillsPath: (root, path) => path === root + "/skills" ? root + "/skills-and-plugins/skills" : null,
+    },
     "../workbench-client": { foldersPresent: async paths => paths.map(path => present.has(path)) },
     "../git-client": {
       resolveProjectIdentity: async ({ path, expected, replace }) => {
@@ -66,7 +69,7 @@ async function setup(confirm = true, identities = new Map(), present = new Set()
       return paths.map(path => markers.has(path));
     } },
   });
-  return { state, onProjectClose: store.onProjectClose, addProjectFolders, scans, probes, writes, conflict: store.useCheckoutConflict };
+  return { state, onProjectClose: store.onProjectClose, followSkillsLibrary: store.followSkillsLibrary, addProjectFolders, scans, probes, writes, conflict: store.useCheckoutConflict };
 }
 
 test("switches preserve work, explicit closure targets only the closed projects", async () => {
@@ -93,6 +96,28 @@ test("switches preserve work, explicit closure targets only the closed projects"
 });
 
 const stable = "81f8a945-2df0-41da-8013-20c28e21c381";
+
+test("a project saved from the older skills folder follows the library after it moves", async () => {
+  const moved = "config/skills-and-plugins/skills";
+  const present = new Set(["config/skills", "app"]);
+  const { state, writes, conflict, followSkillsLibrary } = await setup(true, new Map([["config/skills", stable], [moved, stable]]), present);
+  await state().add("app");
+  await state().add("config/skills");
+  await followSkillsLibrary("config");
+  assert.equal(state().projects.find(project => project.id === stable).path, "config/skills");
+  present.delete("config/skills");
+  present.add(moved);
+  await followSkillsLibrary("config");
+  const project = state().projects.find(item => item.id === stable);
+  assert.equal(project.path, moved);
+  assert.equal(project.paths.map(item => item.path).join(), moved);
+  assert.equal(state().activeId, stable);
+  assert.equal(state().projects.map(item => item.path).join(), ["app", moved].join());
+  assert.equal(conflict.getState().conflict, null);
+  const saves = writes.length;
+  await followSkillsLibrary("config");
+  assert.equal(writes.length, saves);
+});
 
 test("a window with a legacy selection reopens the migrated UUID from shared settings", async () => {
   const { state } = await setup();

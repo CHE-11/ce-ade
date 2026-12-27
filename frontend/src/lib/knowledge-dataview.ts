@@ -124,19 +124,44 @@ function unquote(value: string) {
   return value;
 }
 
+type DataviewColumn = {
+  name: string;
+  description: string;
+  read: (note: VaultNote, current?: VaultNote | null) => string;
+};
+
+export const DATAVIEW_COLUMNS: readonly DataviewColumn[] = [
+  { name: "file.name", description: "Note title", read: note => note.title },
+  { name: "file.title", description: "Same as file.name", read: note => note.title },
+  { name: "file.link", description: "Wiki link", read: note => "[[" + note.title + "]]" },
+  { name: "file.path", description: "Path in vault", read: note => note.path },
+  { name: "file.folder", description: "Parent folder", read: note => note.path.split("/").slice(0, -1).join("/") },
+  { name: "file.mtime", description: "Modified time (ms)", read: note => String(note.mtimeMs) },
+  { name: "file.tags", description: "All tags", read: note => note.tags.join(", ") },
+  { name: "file.aliases", description: "Other names", read: note => note.aliases.join(", ") },
+  { name: "file.outlinks", description: "Links from this note", read: note => note.links.map(link => link.target).join(", ") },
+  { name: "file.inlinks", description: "Paths linking here", read: note => note.inlinks.join(", ") },
+  { name: "this.file.name", description: "Open note title", read: (_, current) => current?.title ?? "" },
+  { name: "this.file.path", description: "Open note path", read: (_, current) => current?.path ?? "" },
+];
+
+const builtins = new Map(DATAVIEW_COLUMNS.map(column => [column.name, column.read]));
+
+export function dataviewProperties(notes: readonly VaultNote[]): string[] {
+  const fields = new Set<string>();
+  for (const note of notes) {
+    for (const [key, value] of Object.entries(note.frontmatter)) {
+      fields.add(builtins.has(key) ? "file.frontmatter." + key : key);
+      if (Array.isArray(value) && !key.includes(".")) fields.add(key + ".length");
+    }
+  }
+  return [...fields].sort();
+}
+
 export function fieldValue(note: VaultNote, field: string, current?: VaultNote | null): string {
   const key = field.trim();
-  if (key === "file.name" || key === "file.title") return note.title;
-  if (key === "file.path") return note.path;
-  if (key === "file.folder") return note.path.split("/").slice(0, -1).join("/");
-  if (key === "file.link") return "[[" + note.title + "]]";
-  if (key === "file.mtime") return String(note.mtimeMs);
-  if (key === "file.tags") return note.tags.join(", ");
-  if (key === "file.outlinks") return note.links.map(link => link.target).join(", ");
-  if (key === "file.inlinks") return note.inlinks.join(", ");
-  if (key === "this.file.name") return current?.title ?? "";
-  if (key === "this.file.path") return current?.path ?? "";
-  if (key === "file.aliases") return note.aliases.join(", ");
+  const read = builtins.get(key);
+  if (read) return read(note, current);
   if (key.startsWith("file.frontmatter.")) return formatValue(note.frontmatter[key.slice("file.frontmatter.".length)]);
   const raw = note.frontmatter[key] ?? note.frontmatter[key.replace(/^file\./, "")];
   if (raw != null) return formatValue(raw);

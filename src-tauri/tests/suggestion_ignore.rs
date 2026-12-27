@@ -1,5 +1,8 @@
 #[path = "../src/suggestion_ignore.rs"]
 mod suggestion_ignore;
+#[allow(dead_code)]
+#[path = "../src/ignore_files.rs"]
+mod ignore_files;
 
 use std::fs;
 use suggestion_ignore::RULES;
@@ -10,7 +13,7 @@ fn project_rules_are_read_from_disk_for_each_check() {
     fs::create_dir(&root).unwrap();
     let rules = root.join(RULES);
     fs::create_dir_all(rules.parent().unwrap()).unwrap();
-    fs::write(root.join(".ce-ade").join(".suggestion_ignore"), "*.ts\n").unwrap();
+    assert_eq!(RULES, ".ce-ade/ignore/.suggestionignore");
     let ignored = |project: &std::path::Path, path: &str| suggestion_ignore::ignored(project, path, "");
     assert!(suggestion_ignore::ignored(&root, "src/.env.local", ".env*\nprivate/").unwrap());
     assert!(suggestion_ignore::ignored(&root, "private/config.yml", ".env*\nprivate/").unwrap());
@@ -38,5 +41,15 @@ fn project_rules_are_read_from_disk_for_each_check() {
     assert!(ignored(&root, "src/test.ts").is_err());
     fs::remove_file(&rules).unwrap();
     assert!(!ignored(&root, "src/test.ts").unwrap());
+    for old in [".ce-ade/.suggestion_ignore", ".ce-ade/ignore/suggest.ignore", ".ce-ade/ignore/suggestion.ignore"] {
+        fs::write(root.join(old), "\u{feff}*.ts\r\n*.js").unwrap();
+        fs::write(&rules, "\u{feff}!src/test.ts\n*.md").unwrap();
+        assert!(ignored(&root, "file.js").unwrap());
+        assert!(ignored(&root, "file.md").unwrap());
+        assert!(!ignored(&root, "src/test.ts").unwrap());
+        fs::write(root.join(old), "*").unwrap();
+        assert!(suggestion_ignore::project_disabled(&root).unwrap());
+        fs::remove_file(root.join(old)).unwrap();
+    }
     fs::remove_dir_all(&root).unwrap();
 }

@@ -177,7 +177,7 @@ mod tests {
             fs::write(path, text).unwrap();
         };
         make("outside.txt", "needle");
-        make("main/.ce-ade/ignore/agent.ignore", "private.txt\n");
+        make("main/.ce-ade/ignore/.agentignore", "private.txt\n");
         for name in ["src/a.txt", "private.txt", "server.pem", ".env"] {
             make(&format!("tree/{name}"), "one\nneedle\n");
         }

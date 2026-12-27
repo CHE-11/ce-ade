@@ -7,6 +7,7 @@ import type { VaultNote } from "@/lib/knowledge-index";
 import { knowledgeSelectionChanged, registerKnowledgeEditor, type KnowledgeEditorHandle } from "@/lib/knowledge-editors";
 import { SLASH_COMMANDS } from "@/lib/knowledge-templates";
 import { toggleTaskLine } from "@/lib/knowledge-wiki";
+import { useWikiPicker } from "./WikiPicker";
 import { KnowledgeMarkdown } from "./KnowledgeMarkdown";
 import { MarkdownFolds } from "../Editor/MarkdownSection";
 
@@ -74,6 +75,7 @@ export function KnowledgeLivePreview({ id, paneId, path, text, notes, readable, 
   const before = active ? text.slice(0, active.start) : text;
   const after = active ? text.slice(active.end) : "";
   const value = active ? text.slice(active.start, active.end) : "";
+  const picker = useWikiPicker(id, input, value, (next, caret) => change(next, false, undefined, caret));
   const startLine = active ? before.split("\n").length : 1;
   const endLine = startLine + value.split("\n").length - 1;
 
@@ -189,7 +191,7 @@ export function KnowledgeLivePreview({ id, paneId, path, text, notes, readable, 
     replaceRange: (range, next) => surface.current.replaceRange(range, next),
   }), [paneId, path]);
 
-  function change(nextValue: string, advance = false, join?: "before" | "after") {
+  function change(nextValue: string, advance = false, join?: "before" | "after", position = -1) {
     if (!active) return;
     const first = join === "before" ? startLine - 1 : startLine;
     const last = join === "after" ? endLine + 1 : endLine;
@@ -198,7 +200,7 @@ export function KnowledgeLivePreview({ id, paneId, path, text, notes, readable, 
     let next = nextValue;
     if (join === "before") next = text.slice(start, active.start - 1) + nextValue;
     if (join === "after") next = nextValue + text.slice(active.end + 1, stop);
-    const caret = join === "before" ? active.start - start - 1 : join === "after" ? value.length : -1;
+    const caret = join === "before" ? active.start - start - 1 : join === "after" ? value.length : position;
     commit(text.slice(0, start) + next + text.slice(stop));
     const end = start + next.length;
     setBlock({ start: advance ? end : start, caret: advance ? 0 : caret, end });
@@ -209,6 +211,7 @@ export function KnowledgeLivePreview({ id, paneId, path, text, notes, readable, 
       id={key}
       path={path}
       text={source}
+      draft={text}
       notes={notes}
       showFrontmatter={showFrontmatter}
       showUnresolvedLinks={showUnresolvedLinks}
@@ -283,6 +286,7 @@ export function KnowledgeLivePreview({ id, paneId, path, text, notes, readable, 
           <textarea
             id={id + "-edit"}
             ref={input}
+            {...picker.attributes}
             aria-label="Edit Markdown block"
             data-md-start={startLine}
             data-md-end={endLine}
@@ -294,11 +298,12 @@ export function KnowledgeLivePreview({ id, paneId, path, text, notes, readable, 
             onChange={event => {
               const next = event.currentTarget.value;
               setSlash(/^\/[^\n]*$/.test(next.trim()));
-              change(next);
+              change(next, false, undefined, event.currentTarget.selectionStart);
+              picker.update(event.currentTarget);
             }}
             onKeyDown={event => {
               const field = event.currentTarget;
-              if (event.nativeEvent.isComposing) return;
+              if (event.nativeEvent.isComposing || picker.keyDown(event)) return;
               if (slash && event.key === "Escape") {
                 event.preventDefault();
                 setSlash(false);
@@ -347,6 +352,7 @@ export function KnowledgeLivePreview({ id, paneId, path, text, notes, readable, 
             }}
           />
         ) : null}
+        {active && picker.popup}
         {slash && active && (
           <div id={id + "-slash"} className="mb-2 rounded border border-zinc-700 bg-zinc-900 py-1">
             {SLASH_COMMANDS.filter(command => command.label.toLowerCase().includes(value.replace(/^\//, "").toLowerCase()) || command.id.includes(value.replace(/^\//, "").toLowerCase())).map(command => (

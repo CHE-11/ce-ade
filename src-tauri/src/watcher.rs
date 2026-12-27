@@ -95,7 +95,7 @@ pub struct FsChanged {
 
 fn is_index_rule_file(path: &str) -> bool {
     matches!(path.rsplit('/').next(), Some(".gitignore" | ".ignore"))
-        || path.eq_ignore_ascii_case(crate::index::PROJECT_INDEX_IGNORE)
+        || crate::ignore_files::INDEX.matches(path)
 }
 
 pub(crate) fn classify(root: &Path, path: &Path) -> Option<(String, bool)> {
@@ -139,16 +139,19 @@ fn handle(
     overflow: bool,
 ) {
     // Suggestion rules must invalidate ghost text even when .ce-ade is excluded from indexing.
-    if overflow || pending.keys().any(|path| path.eq_ignore_ascii_case(crate::suggestion_ignore::RULES)) {
+    let suggestion_changed = overflow || pending.keys().any(|path| crate::ignore_files::SUGGESTION.matches(path));
+    if suggestion_changed {
         let _ = app.emit("suggestion-ignore-changed", project);
     }
-    if overflow || pending.keys().any(|path| {
-        [crate::suggestion_ignore::RULES, crate::agent_ignore::RULES]
-            .iter().any(|file| path.eq_ignore_ascii_case(file))
-    }) {
+    let agent_changed = overflow || pending.keys().any(|path| crate::agent_ignore::is_rule_file(path));
+    if agent_changed {
+        crate::agent_ignore::invalidate(root);
+        crate::index::invalidate_agent_rules(root);
+    }
+    if agent_changed || suggestion_changed {
         let _ = app.emit("explorer-ignore-changed", project);
     }
-    let policy_changed=pending.keys().any(|p|p.eq_ignore_ascii_case(crate::agent_ignore::RULES)||p.ends_with("tsconfig.json"));
+    let policy_changed = agent_changed || pending.keys().any(|p| p.ends_with("tsconfig.json"));
     let changes: Vec<(String, bool)> = pending
         .into_iter()
         .filter(|(path, _)| is_index_rule_file(path) || !crate::index::is_ignored(root, path))
@@ -272,6 +275,8 @@ pub fn watch_project(app: AppHandle, owner: &str, project: &str) -> Result<(), S
     if !path.is_dir() {
         return Err(format!("Project folder does not exist: {project}"));
     }
+    // A restored or already registered project can skip identity resolution.
+    crate::ignore_files::migrate(&path);
     let key = crate::index::project_key(&path);
     let mut service = WATCHER.lock().unwrap_or_else(|e| e.into_inner());
     if service.is_none() {
@@ -403,12 +408,22 @@ mod tests {
     }
 
     #[test]
-    fn index_rule_files_only_match_new_index_ignore_path() {
+    fn ignore_file_events_distinguish_indexes_suggestions_and_agents() {
         assert!(is_index_rule_file(".gitignore"));
         assert!(is_index_rule_file("sub/.ignore"));
         assert!(is_index_rule_file(".ce-ade/ignore/index.ignore"));
-        assert!(!is_index_rule_file(".ce-ade/.index_ignore"));
-        assert!(!is_index_rule_file(".ce-ade/ignore/agent.ignore"));
-        assert!(!is_index_rule_file(".ce-ade/ignore/suggestion.ignore"));
+        assert!(is_index_rule_file(".ce-ade/.index_ignore"));
+        assert!(is_index_rule_file(".ce-ade/ignore/.indexignore"));
+        for path in crate::ignore_files::SUGGESTION.paths() {
+            assert!(crate::ignore_files::SUGGESTION.matches(path));
+            assert!(!is_index_rule_file(path));
+            assert!(!crate::agent_ignore::is_rule_file(path));
+        }
+        for path in [".ce-ade/ignore/.agentignore", ".ce-ade/ignore/agent.ignore", ".agentignore", "src/.agentignore", "src/.ce-ade/ignore/.agentignore"] {
+            assert!(!is_index_rule_file(path));
+            assert!(crate::agent_ignore::is_rule_file(path));
+        }
+        assert!(!crate::agent_ignore::is_rule_file("src/other.agentignore"));
+        assert!(!is_index_rule_file(".ce-ade/ignore/.suggestionignore"));
     }
 }

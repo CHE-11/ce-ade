@@ -13,7 +13,7 @@ const { applyTemplate, uniqueNoteName } = await import("./knowledge-templates.ts
 const { forceLayout, localGraphIds } = await import("./knowledge-graph-layout.ts");
 const { emptyNav, moveNav, pushNav } = await import("./knowledge-nav.ts");
 const { extractSelection, formatMarkdownTable, mergeNotes, rewriteTag, rewriteWikiTargets, splitNoteByHeadings } = await import("./knowledge-refactor.ts");
-const { buildNote, brokenLinks, linkNotes, orphanNotes } = await import("./knowledge-index.ts");
+const { buildNote, brokenLinks, linkNotes, orphanNotes, otherVaultFiles } = await import("./knowledge-index.ts");
 hooks.deregister();
 
 function notes() {
@@ -23,6 +23,11 @@ function notes() {
     buildNote("Inbox.md", "/vault/Inbox.md", "# Inbox\n", 3),
   ]);
 }
+
+test("the file switcher adds attachments without duplicating notes or showing vault metadata and trash", () => {
+  const paths = ["Notes/Plan.md", "Images\\map.png", "Draft.txt", ".ce-ade-vault/settings.json", ".trash/a.pdf", "Bin/a.pdf", "Binder/a.pdf"];
+  assert.deepEqual(otherVaultFiles(paths, "Bin/"), ["Images/map.png", "Draft.txt", "Binder/a.pdf"]);
+});
 
 test("search operators filter tags, paths, phrases and exclusions", () => {
   const catalog = notes();

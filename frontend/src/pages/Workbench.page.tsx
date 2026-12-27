@@ -29,6 +29,8 @@ import { BottomPanel, ClosedBottomPanelDropTarget } from "../components/Panels/B
 import { SidePanel } from "../components/Panels/SidePanel/SidePanel";
 import { ProjectsFilesPanel, resolveProjectsExplorerTarget } from "../components/Panels/ProjectsFilesPanel/ProjectsFilesPanel";
 import { Splitter } from "../components/Splitter";
+import { Dashboard } from "../components/DashboardTab/DashboardTab";
+import { ProjectFocusVisible } from "../components/Panels/ProjectsPanel/ProjectsPanel";
 import { TopBar, type WorkspaceMode } from "../components/TopBar";
 import { WelcomeView } from "../components/WelcomeView";
 import { WorkbenchStatusBar } from "../components/StatusBar/WorkbenchStatusBar";
@@ -67,8 +69,9 @@ import { startTaskPump, useTasks } from "../lib/stores/tasks";
 import { activeTabOf, closeProjectTerminals, dirtyPaths, useEditor } from "../lib/stores/editor";
 import { LAYOUT_LIMITS, useLayout } from "../lib/stores/layout";
 import { useSkills } from "../lib/stores/skills";
+import { usePlugins } from "../lib/stores/plugins";
 import { CheckoutConflict } from "../components/Dialogs/CheckoutConflict";
-import { useActiveProject, useAllProjectsActive, onProjectClose, useProjects } from "../lib/stores/projects";
+import { followSkillsLibrary, useActiveProject, useAllProjectsActive, onProjectClose, useProjects } from "../lib/stores/projects";
 import { useSettings } from "../lib/stores/settings";
 import { useTranscriptSync } from "../lib/use-transcript-sync";
 import { toggleTagRename } from "../lib/monaco/tag-pairs";
@@ -77,7 +80,7 @@ import { dismissToast, showToast } from "../lib/stores/toasts";
 import { useTerminals } from "../lib/stores/terminals";
 import { equalSettings, refreshQueue, withPreferences } from "../lib/settings-sync";
 import { appSettings, newWindow, setWindowMode, stopProjectRuntime, takeCliOpen } from "../lib/git-client";
-import { addProjectFolders, bindProjectState, openCommandFolders, openDashboard, openSavedProject } from "../lib/open-project";
+import { addProjectFolders, bindProjectState, openCommandFolders, openSavedProject } from "../lib/open-project";
 import { messageOf, missingFolderError } from "../lib/tree";
 import { useAppUpdate } from "../lib/use-app-update";
 import { useOnline } from "../lib/use-online";
@@ -149,7 +152,13 @@ function useBootstrap() {
         const settings = await useSettings.getState().load();
         if (cancelled) return;
         useProjects.getState().hydrate(settings.projects ?? [], settings.projectGroups, settings.machineGuid);
-        const active = settings.projects.find(project => project.id === useProjects.getState().activeId);
+        if (!secondaryWindow()) {
+          await followSkillsLibrary(settings.settingsFolder).catch(error => {
+            if (!cancelled) setError(messageOf(error));
+          });
+        }
+        const { projects, activeId } = useProjects.getState();
+        const active = projects.find(project => project.id === activeId);
         const sample = import.meta.env.DEV && !secondaryWindow() && import.meta.env.DEV_SAMPLE_PROJECT;
         if (sample) {
           await useProjects.getState().add(sample).catch(error => {
@@ -226,7 +235,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   const editorProject = useEditor((state) => state.project);
   const idleGroup = useEditor((state) => (projectPath ? "" : state.activeGroup));
   const agentProject = useAgents((state) => state.project);
-  const utilityOpen = useEditor((state) => !projectPath && Object.values(state.tabs).some((tab) => tab.kind === "view" || tab.kind === "dashboard"));
+  const utilityOpen = useEditor((state) => !projectPath && Object.values(state.tabs).some((tab) => tab.kind === "view"));
   const agentCommand = useAgents(
     useShallow((state) => {
       const session = state.states[sessionKey(state.active.agent, state.active.name)];
@@ -237,13 +246,20 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   const terminalCount = useTerminals((state) => state.terminals.length);
   const [mode, setMode] = useState<WorkspaceMode>(() => {
     const launch = launches[0]?.mode;
-    if (launch === "chat" || launch === "knowledge" || launch === "agent") return launch;
+    if (launch === "chat" || launch === "knowledge" || launch === "dashboard" || launch === "agent") return launch;
     return initialMode(getCurrentWindow().label);
   });
   const agentMode = mode === "agent";
+  const dashboardMode = mode === "dashboard";
   const chatMode = mode === "chat";
   const knowledgeMode = mode === "knowledge";
+  const [chatStarted, setChatStarted] = useState(chatMode);
   const modeRef = useRef(mode);
+  const showWorkspace = useCallback((next: "agent" | "chat" | "dashboard") => {
+    if (next === "chat") setChatStarted(true);
+    modeRef.current = next;
+    setMode(next);
+  }, []);
   useEffect(() => {
     void setWindowMode(mode).catch(() => {});
   }, [mode]);
@@ -260,19 +276,16 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   const [knowledgeCommandNonce, setKnowledgeCommandNonce] = useState(0);
   const settingsFolder = useSettings(state => state.settings?.settingsFolder);
   useTranscriptSync(active?.localPath && active.path === agentProject ? active.path : null, settingsFolder);
-  const [chatStarted, setChatStarted] = useState(chatMode);
   const [knowledgeStarted, setKnowledgeStarted] = useState(knowledgeMode);
   const [explorerChat, setExplorerChat] = useState<ExplorerChat>();
   useEffect(() => {
     const open = (event: Event) => {
       setExplorerChat((event as CustomEvent<ExplorerChat>).detail);
-      modeRef.current = "chat";
-      setChatStarted(true);
-      setMode("chat");
+      showWorkspace("chat");
     };
     window.addEventListener("ce-ade-open-explorer-chat", open);
     return () => window.removeEventListener("ce-ade-open-explorer-chat", open);
-  }, []);
+  }, [showWorkspace]);
   const [gitToken, setGitToken] = useState("0");
   const [quick, setQuick] = useState<QuickOpenState>({ open: false, initial: "", nonce: 0, picker: null });
   const [pendingDelete, setPendingDelete] = useState<DeleteFileTarget | null>(null);
@@ -314,10 +327,8 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
       localFileScopeRef.current = standalone;
       setLocalFileScope(standalone);
     }
-    modeRef.current = "chat";
-    setMode("chat");
-    setChatStarted(true);
-  }, [standalone, fileOpenNonce]);
+    showWorkspace("chat");
+  }, [standalone, fileOpenNonce, showWorkspace]);
   useEffect(() => {
     let disposed = false;
     const stop = getCurrentWebview().onDragDropEvent(({payload}) => {
@@ -371,10 +382,10 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
 
   useEffect(() => {
     const local = chatMode ? localRoot ?? localFileScope : knowledgeMode ? knowledgeRoot : undefined;
-    const name = knowledgeMode ? (knowledgeRoot ? fileName(knowledgeRoot) || knowledgeRoot : "Knowledge") : local ? fileName(local) || local : projectName;
+    const name = dashboardMode ? "Dashboard" : knowledgeMode ? (knowledgeRoot ? fileName(knowledgeRoot) || knowledgeRoot : "Knowledge") : local ? fileName(local) || local : projectName;
     const base = name ? `ce-ade - ${name}` : "ce-ade";
     document.title = import.meta.env.DEV ? `${base} (DEV MODE)` : base;
-  }, [chatMode, knowledgeMode, knowledgeRoot, localRoot, localFileScope, projectName]);
+  }, [dashboardMode, chatMode, knowledgeMode, knowledgeRoot, localRoot, localFileScope, projectName]);
 
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
@@ -395,7 +406,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
         if (!restored) {
           restored = true;
           const previousFile = restoreFiles();
-          if (!requests.length && previousFile) await openFiles([previousFile]);
+          if (!requests.length && previousFile && modeRef.current !== "dashboard") await openFiles([previousFile]);
         }
         for (const { folders, files, errors, forwarded, mode } of requests) {
           if (cancel) return;
@@ -435,25 +446,16 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
             }
             continue;
           }
-          if (mode === "chat" && !folders.length && !files.length) {
-            modeRef.current = "chat";
-            setMode("chat");
-            setChatStarted(true);
-            continue;
-          }
-          if (mode === "agent" && !folders.length && !files.length) {
-            modeRef.current = "agent";
-            setMode("agent");
+          if (mode && !folders.length && !files.length) {
+            showWorkspace(mode);
             continue;
           }
           if (folders.length && mode !== "chat") {
-            modeRef.current = "agent";
-            setMode("agent");
+            showWorkspace("agent");
             await openCommandFolders(folders);
           }
           if (files.length && mode === "agent") {
-            modeRef.current = "agent";
-            setMode("agent");
+            showWorkspace("agent");
             await openFiles(files, "agent");
             continue;
           }
@@ -467,9 +469,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
             leaveFile();
             localRootRef.current = target.folders[0];
             setLocalRoot(localRootRef.current);
-            modeRef.current = "chat";
-            setMode("chat");
-            setChatStarted(true);
+            showWorkspace("chat");
             if (target.files.length) {
               await openFiles(target.files);
               localFileScopeRef.current = useFiles.getState().active || undefined;
@@ -499,7 +499,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
       cancel = true;
       unlisten?.();
     };
-  }, [boot.ready]);
+  }, [boot.ready, showWorkspace]);
 
   useEffect(() => onProjectClose(project => {
     const shutdown = Promise.all([
@@ -902,7 +902,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     }
   };
 
-  const openWindow = newWindowCommand(knowledgeMode ? "knowledge" : chatMode ? "chat" : "agent", message => workspace.reportError(message));
+  const openWindow = newWindowCommand(mode, message => workspace.reportError(message));
   const commands: Command[] = ([
     openWindow,
     ...foldCommands.map(({ id, label, group, level }) => ({
@@ -967,8 +967,14 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     { id: "show-search", label: "Show Search", group: "View", run: () => useLayout.getState().showTool("search") },
     { id: "show-scm", label: "Show Source Control", group: "View", keybinding: "Mod+Shift+G", global: true, run: () => useLayout.getState().toggleTool("scm") },
     { id: "show-tasks", label: "Show Tasks", group: "View", disabled: !hasProject, run: () => useLayout.getState().toggleTool("tasks") },
-    { id: "show-plugins", label: "Show Plugins", group: "View", keywords: "extensions skills mcp install github", run: () => useLayout.getState().toggleTool("plugins") },
-    { id: "show-skills", label: "Show Skills", group: "View", keywords: "agent instructions knowledge context", run: () => useLayout.getState().toggleTool("skills") },
+    { id: "show-plugins", label: "Show Plugins", group: "View", keywords: "extensions skills mcp install github", run: () => { usePlugins.getState().setPanelView("plugins"); useLayout.getState().showTool("skills"); } },
+    { id: "show-skills", label: "Show Skills", group: "View", keywords: "agent instructions knowledge context", run: () => {
+      const layout = useLayout.getState();
+      const plugins = usePlugins.getState();
+      if (plugins.panelView !== "plugins") return layout.toggleTool("skills");
+      plugins.setPanelView("all");
+      layout.showTool("skills");
+    } },
     { id: "show-history", label: "Show Agent History", group: "View", keywords: "chats sessions conversations", run: () => useLayout.getState().toggleTool("history") },
     { id: "show-commands", label: "Show Commands", group: "View", keywords: "running agent shell terminal output", run: () => { const layout = useLayout.getState(); layout.update({ sidekickView: "Commands" }); layout.showTool("sidekick"); } },
     { id: "show-code-graph", label: "Show Code Graph", group: "View", keywords: "symbols dependencies references callers", run: () => useLayout.getState().showTool("codeGraph") },
@@ -978,7 +984,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     { id: "show-usage", label: "Show resource usage in Logs", group: "View", keywords: "cpu gpu memory performance lag diagnostics resources", run: () => { const layout = useLayout.getState(); layout.update({ logsTab: "usage" }); layout.showTool("logs"); } },
     { id: "show-ai-usage", label: "Show AI Usage", group: "View", keywords: "providers quotas limits credits tokens costs reset weekly", run: () => useLayout.getState().toggleTool("usage") },
     { id: "show-models", label: "Show Models", group: "View", keywords: "models.dev catalog llm pricing context enabled", run: () => useLayout.getState().toggleTool("models") },
-    { id: "show-dashboard", label: "Open Dashboard", group: "View", keywords: "projects overview board chats tab", run: openDashboard },
+    { id: "show-dashboard", label: "Open Dashboard", group: "View", keywords: "projects overview board chats insights", run: () => showWorkspace("dashboard") },
     { id: "show-modes", label: "Open Modes", group: "View", keywords: "work mode builder flowchart prompt instruction pipeline window", run: () => useEditor.getState().openModes() },
     { id: "settings-shortcuts", label: "Keyboard shortcuts", group: "View", keywords: "keybindings hotkeys settings shortcuts", run: () => useEditor.getState().openShortcuts() },
     { id: "reveal-active", label: "Reveal active file in Explorer", group: "View", disabled: !hasTabs, run: () => {
@@ -1152,7 +1158,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     },
   });
 
-  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "codeGraph" || tool === "projects" || tool === "search" || tool === "skills" || tool === "plugins" || tool === "history" || tool === "sidekick" || tool === "logs" || tool === "usage" || tool === "models" || tool === "connect";
+  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "codeGraph" || tool === "projects" || tool === "search" || tool === "skills" || tool === "history" || tool === "sidekick" || tool === "logs" || tool === "usage" || tool === "models" || tool === "connect";
   const showLeft = leftPane.open && !zen && leftPane.count > 0 && (hasProject || showsWithoutProject(leftPane.active));
   const showRight = rightPane.open && rightPane.count > 0 && !zen && (hasProject || showsWithoutProject(rightPane.active));
   const hasProjectsExplorerTarget = useMemo(
@@ -1197,7 +1203,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   return (
     <div id="app-shell" className="flex h-full flex-col bg-zinc-950 text-zinc-100">
       <ConnectRuntime />
-      {agentMode && <TextFind />}
+      {(agentMode || dashboardMode) && <TextFind />}
       <CheckoutConflict />
       <TopBar
         onNewWindow={openWindow.run}
@@ -1224,9 +1230,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
               .finally(() => { openingWorkspace.current = false; });
             return;
           }
-          if (next === "chat") setChatStarted(true);
-          modeRef.current = next;
-          setMode(next);
+          showWorkspace(next);
         }}
         active={active ?? (multiProject && projectPath ? { id: group?.id ?? "all-projects", name: projectName, path: projectPath, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 } : null)}
         onQuickOpen={() => openQuick("")}
@@ -1234,6 +1238,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
         canDeepSearch={projects.some((item) => item.localPath && item.path)}
         onCommands={() => knowledgeMode ? setKnowledgeCommandNonce(nonce => nonce + 1) : openQuick(">")}
       />
+      {dashboardMode && <Dashboard onAddProject={handleAddProject} onShowAgent={() => showWorkspace("agent")} />}
       {chatStarted && <ChatMode key={settingsFolder} folder={settingsFolder} visible={chatMode} workspace={workspace}
         explorerChat={explorerChat} localRoot={localRoot} localFileScope={localFileScope} localPath={standalone || undefined}
         showStatusBar={!zen} updates={updates} onOpenEditorSettings={() => ui.openSettings("editor")} />}
@@ -1241,6 +1246,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
         fileNonce={knowledgeFileNonce} commandNonce={knowledgeCommandNonce} workspace={workspace} showStatusBar={!zen} updates={updates}
         onOpenEditorSettings={() => ui.openSettings("editor")}
         onRootChange={folder => { knowledgeRootRef.current = folder; setKnowledgeRoot(folder); setKnowledgeFiles([]); }} />}
+      <ProjectFocusVisible value={!dashboardMode}>
       <div id="agent-workspace" inert={!agentMode} className={agentMode ? "contents" : "hidden"}>
       {!workspace.gitReady ? (
         <p id="git-missing" className="border-b border-amber-900 bg-amber-950/50 px-3 py-1.5 text-xs text-amber-200">
@@ -1256,7 +1262,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
 
         {showLeft ? (
           <>
-            <div id="side-panel-container" className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden border-r border-zinc-800" style={{ width: leftWidth }}>
+            <div id="side-panel-container" className={cn("flex min-h-0 min-w-0 flex-col overflow-hidden border-r border-zinc-800", leftPane.active !== "skills" && "shrink-0")} style={{ width: leftWidth }}>
               <SidePanel
                 side="left"
                 project={projectPath}
@@ -1441,7 +1447,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
               onReset={() => useLayout.getState().setSideWidth("right", LAYOUT_LIMITS.right.initial)}
               label="Resize secondary side bar"
             />
-            <div id="side-panel-container-right" className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden border-l border-zinc-800" style={{ width: rightWidth }}>
+            <div id="side-panel-container-right" className={cn("flex min-h-0 min-w-0 flex-col overflow-hidden border-l border-zinc-800", rightPane.active !== "skills" && "shrink-0")} style={{ width: rightWidth }}>
               <SidePanel
                 side="right"
                 project={projectPath}
@@ -1498,6 +1504,9 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
 
       {!zen && agentMode ? <WorkbenchStatusBar workspace={workspace} ui={ui} updates={updates} hasProject={hasProject} allProjects={multiProject} onFocusAgent={focusAgent} /> : null}
 
+      </div>
+      </ProjectFocusVisible>
+      <div id="workbench-dialogs" inert={!agentMode && !dashboardMode} className={agentMode || dashboardMode ? "contents" : "hidden"}>
       <EditorPrompts />
       <ActionConfirmDialog
         id="delete-file-dialog"

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { createElement } from "react";
@@ -14,8 +14,12 @@ function component(path, { react, document } = {}) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   });
   const exports = {};
-  new Function("exports", "require", "document", "window", outputText)(exports, name =>
-    name === "react" && react ? react : require(name.startsWith(".") ? name + ".ts" : name), document, globalThis);
+  new Function("exports", "require", "document", "window", outputText)(exports, name => {
+    if (name === "react" && react) return react;
+    if (!name.startsWith(".")) return require(name);
+    const tsx = new URL(name + ".tsx", url);
+    return existsSync(tsx) ? component(tsx, { react, document }) : require(name + ".ts");
+  }, document, globalThis);
   return exports;
 }
 
@@ -82,6 +86,16 @@ test("TOC entries use source lines for repeated headings, including formatted an
   const entries = [...html.matchAll(/id="markdown-g1-toc-(\d+)-jump"[^>]*>(.*?)<\/button>/g)];
   assert.deepEqual(entries.map(m => [m[1], m[2]]), [["1", "Intro"], ["4", "Same"], ["10", "Same"]]);
   assert.doesNotMatch(html, /Example|Quote|<a /);
+});
+
+test("Knowledge component markers survive sanitizing without allowing scripts or handlers", () => {
+  const html = renderToStaticMarkup(createElement(PullRequestMarkdown, {
+    id: "mdx", wikiLinks: true, editorSection: MarkdownSection,
+    source: '<span data-vault-component="0" onclick="bad()"></span>\n\n<script>bad()</script>',
+    components: { span: ({ node }) => createElement("span", { id: "component-" + node.properties.dataVaultComponent }) },
+  }));
+  assert.match(html, /id="component-0"/);
+  assert.doesNotMatch(html, /script|onclick|bad\(\)/);
 });
 
 function render(source, lines = [], offset = 0, continues = false) {

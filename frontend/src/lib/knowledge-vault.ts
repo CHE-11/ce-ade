@@ -1,3 +1,4 @@
+import { openGraphInLayout } from "./knowledge-layout";
 import type { Layout, Pane } from "./chat-panes";
 import { slashPath } from "./knowledge-wiki";
 
@@ -15,8 +16,8 @@ export function isKnowledgeSession(name: string) {
 }
 
 export type KnowledgeView = "source" | "preview" | "live" | "split";
-export type KnowledgePanelView = "files" | "search" | "tags" | "graph" | "dataview" | "bases" | "broken" | "orphans" | "trash" | "recovery" | "chat";
-export type KnowledgeRailAction = "commands";
+export type KnowledgePanelView = "files" | "search" | "tags" | "dataview" | "bases" | "broken" | "orphans" | "trash" | "recovery" | "chat";
+export type KnowledgeRailAction = "commands" | "graph";
 export type KnowledgeRailItem = KnowledgePanelView | KnowledgeRailAction;
 export type KnowledgeRailSide = "left" | "right";
 export type KnowledgeRailBand = "top" | "bottom";
@@ -44,7 +45,6 @@ export const KNOWLEDGE_PANEL_VIEWS: readonly KnowledgePanelView[] = [
   "files",
   "search",
   "tags",
-  "graph",
   "dataview",
   "bases",
   "broken",
@@ -513,11 +513,16 @@ export function parseVaultWorkspace(raw: unknown): VaultWorkspace {
   const rightPanelOpen = rightPanels.length > 0 && (typeof data.rightPanelOpen === "boolean" ? data.rightPanelOpen : chatOpen);
   const rightPanelWidth = asNumber(data.rightPanelWidth, chatWidth, 220, 640);
   const leftOpen = leftPanels.length > 0 && asBool(data.leftOpen, true);
+  const focusedPane = asString(data.focusedPane, DEFAULT_VAULT_WORKSPACE.focusedPane);
+  // Move a visible legacy graph into the editor, keeping its button on the same rail.
+  const graph = (data.leftView === "graph" && asBool(data.leftOpen, true))
+    || (data.rightPanelView === "graph" && asBool(data.rightPanelOpen, chatOpen))
+    ? openGraphInLayout(layout, focusedPane) : null;
   return {
     version: 1,
     sidebar: asNumber(data.sidebar, DEFAULT_VAULT_WORKSPACE.sidebar, 164, 420),
     rightWidth: asNumber(data.rightWidth, DEFAULT_VAULT_WORKSPACE.rightWidth, 180, 420),
-    leftOpen,
+    leftOpen: leftOpen && data.leftView !== "graph",
     rightOpen: asBool(data.rightOpen, true),
     leftView: leftActive ?? "files",
     rightView: asRight(data.rightView),
@@ -526,11 +531,11 @@ export function parseVaultWorkspace(raw: unknown): VaultWorkspace {
     leftTopCount: assigned.leftTopCount,
     rightOrder: assigned.rightOrder,
     rightTopCount: assigned.rightTopCount,
-    rightPanelOpen,
+    rightPanelOpen: rightPanelOpen && data.rightPanelView !== "graph",
     rightPanelView,
     rightPanelWidth,
-    focusedPane: asString(data.focusedPane, DEFAULT_VAULT_WORKSPACE.focusedPane),
-    layout,
+    focusedPane: graph?.paneId ?? focusedPane,
+    layout: graph?.layout ?? layout,
     views,
     chatOpen,
     chatWidth,

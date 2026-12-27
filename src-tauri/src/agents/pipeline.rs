@@ -1,5 +1,6 @@
 //! User-built work modes: sequential or parallel steps, then one public reply.
 use super::modes::{self, ModeEdge, ModeGraph, ModeNode};
+mod jev;
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
@@ -177,7 +178,7 @@ fn collect_evidence(done: &HashMap<String, String>, graph: &ModeGraph, node: &Mo
         .join("\n\n")
 }
 
-pub fn start(app: &AppHandle, mut root: PromptRequest) -> Result<TurnResult, String> {
+pub fn start(app: &AppHandle, mut root: PromptRequest, routing_prompt: Option<String>) -> Result<TurnResult, String> {
     let graph = root
         .mode_spec
         .as_ref()
@@ -202,12 +203,12 @@ pub fn start(app: &AppHandle, mut root: PromptRequest) -> Result<TurnResult, Str
             },
         );
     }
-    let result = execute(app, &mut root, &graph);
+    let result = execute(app, &mut root, &graph, routing_prompt.as_deref());
     runs().remove(&root.turn_id);
     result
 }
 
-fn execute(app: &AppHandle, root: &mut PromptRequest, graph: &ModeGraph) -> Result<TurnResult, String> {
+fn execute(app: &AppHandle, root: &mut PromptRequest, graph: &ModeGraph, routing_prompt: Option<&str>) -> Result<TurnResult, String> {
     let mut done: HashMap<String, String> = HashMap::new();
     let mut pending: Vec<String> = graph.nodes.iter().map(|node| node.id.clone()).collect();
     let mut guard = 0;
@@ -265,6 +266,11 @@ fn execute(app: &AppHandle, root: &mut PromptRequest, graph: &ModeGraph) -> Resu
         }
         for node in batch {
             pending.retain(|id| id != &node.id);
+            if node.kind == "jev" {
+                jev::route(app, root, routing_prompt)?;
+                done.insert(node.id, String::new());
+                continue;
+            }
             if matches!(node.kind.as_str(), "parallel" | "join" | "route") && node.kind != "route" {
                 let evidence = collect_evidence(&done, graph, &node);
                 done.insert(node.id.clone(), evidence);
@@ -303,7 +309,10 @@ fn execute(app: &AppHandle, root: &mut PromptRequest, graph: &ModeGraph) -> Resu
         permission: "inherit".into(),
         ..Default::default()
     });
-    note(app, &root.turn_id, "Finishing…");
+    check(&root.turn_id)?;
+    if !evidence.is_empty() {
+        note(app, &root.turn_id, "Finishing…");
+    }
     let mut public = apply_step(root, &finish_node, &evidence, true);
     public.record_id = root.record_id.clone();
     public.session = root.session.clone();

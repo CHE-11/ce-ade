@@ -1,7 +1,8 @@
 import { create } from "zustand";
-import { gatewayErrorText, generateApprovalReview, generateBrief, isAbort } from "../../lib/ai-chat-gateway";
-import { APPROVAL_ASK_INSTRUCTIONS, approvalAskPrompt, approvalCommand, collectApprovalScripts } from "../../lib/approval-ask";
+import { gatewayErrorText, generateApprovalReview, generateBrief } from "../../lib/ai-chat-gateway";
+import { APPROVAL_ASK_INSTRUCTIONS, approvalAskPrompt, approvalCommand, approvalReviewError, collectApprovalScripts } from "../../lib/approval-ask";
 import { useAgents, type AgentPermissionRequest } from "../../lib/stores/agents";
+import { toastError } from "../../lib/stores/toasts";
 import { clearFilters, type Filters } from "./dashboard-filter";
 import { BRIEF_INSTRUCTIONS, briefPrompt, parseBrief, type Brief, type BriefRow } from "./brief";
 
@@ -70,6 +71,10 @@ function saveCheck(id: string, check: ApprovalCheck | null) {
   });
 }
 
+export function reportApprovalError(message: string) {
+  toastError(message, "AI approval check failed");
+}
+
 /** Asks the approval model whether a waiting request is safe. It runs only when the user asks for it. */
 export async function checkApproval(request: AgentPermissionRequest, question: string, model: string, thinking: string) {
   const id = request.requestId;
@@ -85,7 +90,11 @@ export async function checkApproval(request: AgentPermissionRequest, question: s
     const text = await generateApprovalReview(model, thinking, approvalAskPrompt({ ...command, question, scripts }), APPROVAL_ASK_INSTRUCTIONS, controller.signal);
     if (!controller.signal.aborted) saveCheck(id, { status: "done", verdict: verdictOf(text), text, model });
   } catch (caught) {
-    if (!controller.signal.aborted && !isAbort(caught)) saveCheck(id, { status: "error", message: gatewayErrorText(caught) });
+    // Only a cancellation we initiated is silent. The gateway can also abort on timeout.
+    if (controller.signal.aborted) return;
+    const message = approvalReviewError(caught);
+    saveCheck(id, { status: "error", message });
+    reportApprovalError(message);
   } finally {
     if (checks.get(id) === controller) checks.delete(id);
   }

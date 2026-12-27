@@ -15,6 +15,7 @@ fn window_modes() -> std::sync::MutexGuard<'static, HashMap<String, crate::cli::
 fn parse_mode(mode: &str) -> Option<crate::cli::Mode> {
     match mode {
         "agent" => Some(crate::cli::Mode::Agent),
+        "dashboard" => Some(crate::cli::Mode::Dashboard),
         "chat" => Some(crate::cli::Mode::Chat),
         "knowledge" => Some(crate::cli::Mode::Knowledge),
         "dumb" => Some(crate::cli::Mode::Dumb),
@@ -27,6 +28,8 @@ fn infer_mode(label: &str, main_mode: Option<crate::cli::Mode>) -> Option<crate:
         Some(main_mode.unwrap_or(crate::cli::Mode::Agent))
     } else if label.starts_with("workspace-agent-") {
         Some(crate::cli::Mode::Agent)
+    } else if label.starts_with("workspace-dashboard-") {
+        Some(crate::cli::Mode::Dashboard)
     } else if label.starts_with("workspace-chat-") {
         Some(crate::cli::Mode::Chat)
     } else if label.starts_with("workspace-knowledge-") {
@@ -73,14 +76,14 @@ fn pick_existing_window(
                 .min_by_key(|(label, _)| window_rank(label))
                 .map(|(label, _)| ExistingTarget { label: (*label).to_owned(), switch_mode: false })
         }
-        Mode::Agent | Mode::Chat => {
+        Mode::Agent | Mode::Chat | Mode::Dashboard => {
             if !matches!(caller_mode, Some(Mode::Dumb | Mode::Knowledge)) {
                 return None;
             }
             open_windows
                 .iter()
                 .filter_map(|(label, mode)| match mode {
-                    Some(current @ (Mode::Agent | Mode::Chat)) => Some((*label, *current)),
+                    Some(current @ (Mode::Agent | Mode::Chat | Mode::Dashboard)) => Some((*label, *current)),
                     _ => None,
                 })
                 .min_by_key(|(label, current)| (*current != target_mode, window_rank(label)))
@@ -139,7 +142,7 @@ fn pick_task_window(
     open.iter()
         .filter_map(|(label, mode)| {
             let hidden = match mode {
-                Some(Mode::Agent | Mode::Chat) => false,
+                Some(Mode::Agent | Mode::Chat | Mode::Dashboard) => false,
                 Some(Mode::Knowledge) => true,
                 Some(Mode::Dumb) | None => return None,
             };
@@ -241,12 +244,36 @@ pub async fn new_window(app: AppHandle, window: tauri::Window, mode: String, lau
             return Ok(target.label);
         }
     }
+    create_workspace(app, Some(&window), mode, launch)
+}
+
+pub fn open_from_tray(app: AppHandle, mode: String) -> Result<(), String> {
+    // Serialize lookup and creation so rapid clicks see the window just built.
+    static OPEN: Mutex<()> = Mutex::new(());
+    let _guard = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    let target = parse_mode(&mode).ok_or("Unknown tray mode")?;
+    let main_mode = app.try_state::<MainMode>().and_then(|state| state.0);
+    let windows = app.windows();
+    let existing = {
+        let tracked = window_modes();
+        windows.values()
+            .filter(|window| resolve_mode(window.label(), main_mode, &tracked) == Some(target))
+            .min_by_key(|window| window_rank(window.label()))
+    };
+    if let Some(window) = existing {
+        return crate::reveal_main(window).map_err(|e| e.to_string());
+    }
+    create_workspace(app, None, mode, None).map(drop)
+}
+
+fn create_workspace(app: AppHandle, parent: Option<&tauri::Window>, mode: String, launch: Option<crate::cli::CliOpen>) -> Result<String, String> {
     let mut config = app.config().app.windows.first().cloned().ok_or("Missing window configuration")?;
     config.label = label(&mode)?;
     // All modes reveal their window after React commits the themed workspace.
     config.visible = false;
     config.focus = false;
-    if let (Ok(Some(monitor)), Ok(pos)) = (window.current_monitor(), window.outer_position()) {
+    if let Some(window) = parent
+        && let (Ok(Some(monitor)), Ok(pos)) = (window.current_monitor(), window.outer_position()) {
         let scale = monitor.scale_factor();
         let area = monitor.work_area();
         let origin = area.position.to_logical::<f64>(scale);
@@ -400,6 +427,24 @@ fn writer_transfer_is_exclusive() {
     assert!(acquire(&mut map, key.clone(), "b", false).is_err());
     assert!(acquire(&mut map, key.clone(), "b", true).is_ok());
     assert!(acquire(&mut map, key, "a", false).is_err());
+}
+
+#[test]
+fn dashboard_uses_the_shared_workspace() {
+    use crate::cli::Mode;
+    assert_eq!(parse_mode("dashboard"), Some(Mode::Dashboard));
+    assert_eq!(infer_mode("workspace-dashboard-1", None), Some(Mode::Dashboard));
+    let main = ("main", Some(Mode::Agent));
+    let dashboard = ("workspace-dashboard-1", Some(Mode::Dashboard));
+    assert_eq!(
+        pick_existing_window(Some(Mode::Knowledge), Mode::Dashboard, &[main]),
+        Some(ExistingTarget { label: "main".into(), switch_mode: true }),
+    );
+    assert_eq!(
+        pick_existing_window(Some(Mode::Dumb), Mode::Dashboard, &[main, dashboard]),
+        Some(ExistingTarget { label: dashboard.0.into(), switch_mode: false }),
+    );
+    assert_eq!(pick_existing_window(Some(Mode::Dashboard), Mode::Dashboard, &[dashboard]), None);
 }
 
 #[test]

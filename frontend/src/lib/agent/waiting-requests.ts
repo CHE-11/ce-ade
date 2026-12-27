@@ -16,7 +16,7 @@ export function waitingSince(requestId: string) {
   return seen.get(requestId) ?? null;
 }
 
-// The rail badge loads this module at startup, so a request is timed even when the Dashboard opens later.
+// The top bar badge loads this module at startup, so a request is timed even when the Dashboard opens later.
 let last: Pending | undefined;
 function update(state: Pending) {
   if (last && last.pendingPermissions === state.pendingPermissions && last.pendingQuestions === state.pendingQuestions) return;

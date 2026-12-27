@@ -14,10 +14,23 @@ export function pluginEnabled(config: PluginConfig, project: string, agent: stri
   return overrides["both:"+agent+":"+project] ?? overrides["project:"+project] ?? overrides["agent:"+agent] ?? config.enabled;
 }
 
+/** The last folder names the skill. A skill at the repository root uses the repository name. */
+export function pluginSkillLabel(id: string, path: string) {
+  return path.split("/").pop() || id.split("/")[1];
+}
+
+/** Search a plugin by its ID or its skills. A match on the ID keeps every skill. `bySkill` means only the skills matched. */
+export function matchPlugin({ current }: ManagedPlugin, term: string) {
+  const { info, selected } = current;
+  if (!term || info.id.toLowerCase().includes(term)) return { skills: selected, bySkill: false };
+  const skills = selected.filter(path => path.toLowerCase().includes(term));
+  return skills.length ? { skills, bySkill: true } : null;
+}
+
 export function pluginCommands(items: ManagedPlugin[], project: string | null, agent: string): SlashCommand[] {
   return items.filter(item=>pluginEnabled(item.config,project??"",agent)).flatMap(({current})=>
     current.selected.map(path=>{
-      const label=path.split("/").pop()||current.info.id.split("/")[1];
+      const label=pluginSkillLabel(current.info.id,path);
       const id=current.info.id+":"+label;
       return {kind:"skill" as const,id,skillId:"plugin:"+id,label,hint:current.info.id};
     })

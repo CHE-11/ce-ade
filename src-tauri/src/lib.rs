@@ -7,6 +7,7 @@ mod codemode;
 pub use codemode::headless as code_mode_headless;
 mod agent_questions_mcp;
 mod agent_ignore;
+mod ignore_files;
 mod agent_models;
 mod agent_rules;
 mod agents;
@@ -14,6 +15,7 @@ mod agent_cache;
 mod agent_runtime;
 mod ai;
 mod ai_chat;
+mod decision_models;
 mod chat_mode;
 mod all_projects;
 mod app_settings;
@@ -2404,8 +2406,8 @@ async fn cheap_prompt(app: tauri::AppHandle, request: agents::PromptRequest, bri
 }
 
 #[tauri::command]
-async fn pipeline_prompt(app: tauri::AppHandle, request: agents::PromptRequest) -> Result<agents::TurnResult, String> {
-    blocking(move || agents::backend::guarded(&app, request, |request| agents::pipeline::start(&app, request))).await
+async fn pipeline_prompt(app: tauri::AppHandle, request: agents::PromptRequest, routing_prompt: Option<String>) -> Result<agents::TurnResult, String> {
+    blocking(move || agents::backend::guarded(&app, request, |request| agents::pipeline::start(&app, request, routing_prompt))).await
 }
 
 #[tauri::command]
@@ -2880,6 +2882,18 @@ pub fn run() {
     // Registered first so a second launch exits before the other plugins start.
     // Its folder arguments are delivered to this window.
     builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+        if let [_, source, flag, mode] = args.as_slice()
+            && source == daemon::tray::FROM_TRAY && flag == "--mode"
+        {
+            let app = app.clone();
+            let mode = mode.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(error) = windows::open_from_tray(app, mode) {
+                    eprintln!("Cannot open window from tray: {error}");
+                }
+            });
+            return;
+        }
         if let Some(window) = windows::target(app) {
             cli::accept(window.label(), &args, Path::new(&cwd), true);
             let _ = app.emit_to(window.label(), "cli-open", ());
@@ -3024,6 +3038,7 @@ pub fn run() {
             save_ai_settings,
             list_openai_models,
             ai_chat_status,
+            decision_models::decision_model_key,
             save_ai_chat_key,
             clear_ai_chat_key,
             ai_chat_models,

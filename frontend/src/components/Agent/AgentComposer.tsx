@@ -580,6 +580,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
                   : running ? "Queue a follow-up"
                   : workMode === "simple" ? "Describe a quick edit, @ a file, or paste a screenshot..."
                   : workMode === "cheap" ? "Describe the task. Cheap mode will route routine work to lower-cost models..."
+                  : workMode === "jev" ? "Describe the task. TypeSafe Jev checks prompt complexity and risk..."
                   : workMode === "swarm" ? "Describe the goal. Swarm will coordinate research, changes and verification..."
                   : workMode === "plan" ? (session?.plan ? "Ask for changes to the plan..." : "What should we plan?")
                   : `Ask ${agent} (@ for mentions, Ctrl+Shift+V to paste as code, /plan)`

@@ -1,4 +1,8 @@
-import type { AppSettingsPatch, ConversationKey, WriterAction } from "../../../types/git";
+import type { AppSettingsPatch, ConversationKey, DecisionKeyRequest, DecisionProvider, WriterAction } from "../../../types/git";
+
+export function decisionModelKey(provider: DecisionProvider, request: DecisionKeyRequest) {
+  return invoke<boolean>("decision_model_key", { provider, request });
+}
 
 export async function providerUsage(provider: string, localSessions = false) {
   const snapshot = await invoke<import("../../../types/git").ProviderUsage>("provider_usage", { provider, localSessions });
@@ -67,8 +71,8 @@ export function cheapPrompt(request: SwarmRequest, brief: string) {
   return invoke<SwarmResult>("cheap_prompt", { request, brief });
 }
 
-export function pipelinePrompt(request: SwarmRequest) {
-  return invoke<SwarmResult>("pipeline_prompt", { request });
+export function pipelinePrompt(request: SwarmRequest, routingPrompt?: string) {
+  return invoke<SwarmResult>("pipeline_prompt", { request, routingPrompt });
 }
 
 export function readApprovalScript(path: string) {

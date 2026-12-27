@@ -1207,6 +1207,7 @@ test("clipboard imports attach returned project names, including screenshots and
 import { startupState, initialMode } from "./window-state.ts";
 
 test("new windows inherit the mode but never the primary tabs or drafts", () => {
+  assert.equal(initialMode("workspace-dashboard-3"), "dashboard");
   assert.equal(initialMode("workspace-chat-42"), "chat");
   assert.equal(initialMode("workspace-knowledge-7"), "knowledge");
   assert.equal(initialMode("workspace-agent-13"), "agent");

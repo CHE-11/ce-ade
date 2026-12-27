@@ -880,7 +880,7 @@ const ModesEditor = memo(function ModesEditor({ requestedMode, onDirtyChange, on
                 }));
               }}
             >
-              {EDITABLE_NODE_KINDS.map((kind) => (
+              {EDITABLE_NODE_KINDS.filter(kind => kind !== "jev" || !draft.graph.nodes.some(item => item.kind === "jev")).map((kind) => (
                 <option id={sid(`modes-add-node-kind-${kind}`)} key={kind} value={kind}>
                   {NODE_KIND_META[kind].label}
                 </option>
@@ -965,6 +965,9 @@ const ModesEditor = memo(function ModesEditor({ requestedMode, onDirtyChange, on
         </div>
 
         <div id={sid("modes-add-node-footer")} className="flex flex-wrap items-center gap-2 pt-0.5">
+          {addingNode.kind === "jev" ? (
+            <p id={sid("modes-add-jev-hint")} className="max-w-md text-[11px] text-zinc-400">{NODE_KIND_META.jev.hint}</p>
+          ) : (
           <div id={sid("modes-add-node-placement")} className="flex flex-wrap items-center gap-1">
             <span id={sid("modes-add-node-placement-label")} className="text-[10px] text-zinc-500">Insert:</span>
             {anchorTitle ? (
@@ -1014,6 +1017,7 @@ const ModesEditor = memo(function ModesEditor({ requestedMode, onDirtyChange, on
               Before Finish
             </button>
           </div>
+          )}
           <div id={sid("modes-add-node-actions")} className="ml-auto flex items-center gap-1.5">
             <button
               id={sid("modes-add-node-cancel")}

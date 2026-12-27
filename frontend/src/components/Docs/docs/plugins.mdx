@@ -4,13 +4,21 @@ title: Plugins
 
 # Plugins
 
-Use **Show Plugins** from the command palette. Choose a catalog entry or paste a GitHub URL or `owner/repo` and select **Inspect**. A GitHub tree link selects a branch, tag, commit or subfolder. A commit link keeps updates pinned to that commit.
+Plugins share the **Skills & Plugins** panel with your skills. Choose **Plugins** at the top of the panel, or run **Show Plugins** from the command palette. Paste a GitHub or skills.sh link and select **Inspect**. A GitHub tree link selects a branch, tag, commit or subfolder. A commit link keeps updates pinned to that commit.
+
+## Local folders
+
+If the add controls are hidden, select **+**. Use **Choose local folder** to select one plugin directory containing `skills/<name>/SKILL.md`. You can include a root `README.md` and `ce-ade-plugin.json` for review. Use simple folder names with letters, digits, dots, hyphens or underscores. Keep each workflow's required files in its own skill folder. Hidden files and build directories are skipped. Links are rejected.
+
+Check the revision and selected skills, then choose **Install disabled**. Enable the plugin for your project and try a command such as `/local/teaching:create-learning-path`. The plugin ID uses the lowercased folder name. Folders with the same name share one local installation.
+
+Local installs use a copy. To update, open the installed plugin and select **Choose folder to review changes**. Select the source again, review the changes and apply them. This resets plugin settings, including enablement. Remote update checks skip local folders. Removing an installation leaves the original folder intact.
 
 ## Installation
 
-Review the README, revision and skill folders. Installation copies the selected skills and their supporting files under the settings folder in `plugins/packages`. An empty selection saves a configuration entry only. Native hooks, agent definitions and repository installation scripts are listed for review when recognized and are never executed by the importer.
+Review the README, revision and skill folders. Installation copies the selected skills and their supporting files under the settings folder in `skills-and-plugins/plugins/packages`. An empty selection saves a configuration entry only. Native hooks, agent definitions and repository installation scripts are listed for review when recognized and are never executed by the importer.
 
-New installations start disabled. Enable by default or override availability for an agent ID, project, or project and agent together. The combined override wins, then project, agent, and default. Use `aichat` for AI Chat.
+New installations start disabled. Check a plugin in the list to enable it by default. Select its name to override availability for an agent ID, project, or project and agent together. The combined override wins, then project, agent, and default. Use `aichat` for AI Chat.
 
 ## Workflows
 
@@ -22,7 +30,7 @@ Automatic guidance requires an explicit choice in each project. Earlier global s
 
 For an HTTP MCP server open a project, save its dedicated endpoint, enable MCP and start a new agent session. Use HTTPS or local HTTP without embedded credentials. Existing manually named servers take precedence. MCP support depends on the agent.
 
-Headroom starts through uvx on compatible MCP clients. This can download and run Python packages. For optional automatic compression, start the proxy in Plugins and enable text attachment compression for this project. ce-ade sends large agent text attachments to port 8787 on localhost. It keeps the original text when compression fails or produces no savings. Model credentials and provider routing stay with the agent. Stop the proxy in Plugins or exit ce-ade.
+Headroom starts through uvx on compatible MCP clients. This can download and run Python packages. For optional automatic compression, start the proxy in the plugin's settings and enable text attachment compression for this project. ce-ade sends large agent text attachments to port 8787 on localhost. It keeps the original text when compression fails or produces no savings. Model credentials and provider routing stay with the agent. Stop the proxy there or exit ce-ade.
 
 The managed Headroom proxy tests compression with synthetic text after each start or restart. While it warms up, ce-ade skips compression and sends the original attachments to your agent. Wait for **Ready** before submitting a turn if you need compression. The first start may take several minutes while dependencies download.
 
@@ -44,9 +52,9 @@ Cleanup is manual. ce-ade records an empty local receipt for each new successful
 
 ## Updates and troubleshooting
 
-Check for updates and review the new revision. Reselect any newly added skills before applying it. Apply the current version to repair files or restore the previous installation. Removing a plugin deletes managed versions and its configuration. Start fresh agent sessions after changing MCP settings.
+Use the update button beside the **Plugins** heading, then open a plugin marked **Update** to review the new revision. Reselect any newly added skills before applying it. Apply the current version to repair files or restore the previous installation. Removing a plugin deletes managed versions and its configuration. Start fresh agent sessions after changing MCP settings.
 
-If no skills appear, check the selected folders and effective agent availability. For memory, check that the service is listening on the configured loopback port. For Headroom, check that uvx is available to the app. Plugin configuration is stored in `plugins/registry.json`. Do not put secrets in endpoint paths.
+If no skills appear, check the selected folders and effective agent availability. For memory, check that the service is listening on the configured loopback port. For Headroom, check that uvx is available to the app. Plugin configuration is stored in `skills-and-plugins/plugins/registry.json`. Do not put secrets in endpoint paths.
 
 ## Managed processes
 

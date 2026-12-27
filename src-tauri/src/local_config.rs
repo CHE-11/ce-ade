@@ -13,6 +13,24 @@ pub fn directory(path: &Path) -> PathBuf {
     ))
 }
 
+/// Profiles are filed under a hash of the shared file's path. This keeps them when that file moves.
+pub fn follow(from: &Path, to: &Path) -> Result<(), String> {
+    let (from, to) = (directory(from), directory(to));
+    let Ok(profiles) = fs::read_dir(&from) else {
+        return Ok(());
+    };
+    fs::create_dir_all(&to).map_err(|e| e.to_string())?;
+    for profile in profiles {
+        let profile = profile.map_err(|e| e.to_string())?;
+        let target = to.join(profile.file_name());
+        if !target.exists() {
+            fs::rename(profile.path(), target).map_err(|e| e.to_string())?;
+        }
+    }
+    let _ = fs::remove_dir(from);
+    Ok(())
+}
+
 const FIELDS: &[(&str, &[&str])] = &[
     ("", &["removedRepos", "lastOpenedRepo", "codeRunner"]),
     (

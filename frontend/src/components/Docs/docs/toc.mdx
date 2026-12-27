@@ -31,7 +31,7 @@ The bottom panel holds terminals. A task from the Tasks panel opens its own term
 
 ## Quick open
 
-`Ctrl+P` opens any file in the project by fuzzy name. The index respects `.gitignore`, project rules in `.ce-ade/ignore/index.ignore`, and skips build folders. See [Ignore files](rules.mdx#ignore-files). In the same box:
+`Ctrl+P` opens any file in the project by fuzzy name. The index respects `.gitignore`, project rules in `.ce-ade/ignore/.indexignore`, and skips build folders. See [Ignore files](skills.mdx#ignore-files). In the same box:
 
 - `>` runs a command
 - `@` jumps to a symbol in the open file
@@ -73,11 +73,11 @@ Permission modes:
 
 [Prerequisites](prerequisites.mdx) lists the programs that must be on PATH. Each agent signs in through its own CLI. [Agent setup](agent-setup.mdx) covers installing and signing in to each one. Pi also needs Node.js.
 
-The Skills panel holds extra instructions that can be sent with agent messages. A skill can belong to the open project or to every project. Rules in `.ce-ade/rules/*.mdc` can apply to every message or to matching files. Expand the rule count below a message to see what was included. Ignore files in `.ce-ade/ignore/` control what the agent, index, and inline suggestions skip. See [Skills](skills.mdx) and [Rules](rules.mdx).
+The Skills & Plugins panel holds extra instructions that can be sent with agent messages. A skill can belong to the open project or to every project. Rules in `.ce-ade/rules/*.mdc` can apply to every message or to matching files. Expand the rule count below a message to see what was included. Ignore files in `.ce-ade/ignore/` control what the agent, index, and inline suggestions skip. See [Skills](skills.mdx) and [Rules](rules.mdx).
 
 MCP servers the agent can call are described in [MCP](mcp.mdx).
 
-Use [Plugins](plugins.mdx) to import GitHub skills, share tools across agents and connect memory services.
+The same panel manages [Plugins](plugins.mdx), which import GitHub skills, share tools across agents and connect memory services.
 
 ## Source control
 
@@ -115,8 +115,8 @@ In **Settings → App**, choose **Browse** and select a private folder. An empty
 | --- | --- |
 | `ce-ade.json` | Preferences, keybindings, prompts and project groups |
 | `ce-ade.css` | Theme overrides |
-| `skills/` | Shared skills |
-| `plugins/` | Installed packages and portable plugin preferences |
+| `skills-and-plugins/skills/` | Shared skills |
+| `skills-and-plugins/plugins/` | Installed packages and portable plugin preferences |
 | `ai/agents/` | Saved agent transcripts |
 | `ai/receipts/` | Device acknowledgments for synced agent transcript revisions |
 | `ai/chats/` | Chat Mode projects, files, conversations and local workspace chats |
@@ -124,6 +124,8 @@ In **Settings → App**, choose **Browse** and select a private folder. An empty
 On Windows the default is `%LOCALAPPDATA%\ce-ade\config`. Workspace state, temporary plans and local profiles use sibling folders `state`, `temp` and `local`. Live agent chats stay in `state/chats/`. Debug builds use a separate `%LOCALAPPDATA%\ce-ade-dev` folder with their own `config` and `state-dev` folders, including `state-dev/chats/`. Credentials and plugin execution approvals stay on each machine. Synced copies of saved transcripts go in `ai/agents/`.
 
 To share settings with MEGA, select an empty synced folder on the first computer. Wait for it to finish syncing before selecting that same folder on the second computer. Keep access private. Conversations can include source code and sensitive messages. Review plugins before enabling them on another computer. Use **Locate folder** to link local project paths.
+
+Older builds kept `skills` and `plugins` directly in App Config. ce-ade moves both into `skills-and-plugins` when it starts, and relinks a project saved from the old skills folder. If a file there is in use, the old folder keeps working until the next try. Update ce-ade on every computer that shares the folder, because an older build only looks in the old place.
 
 ce-ade copies older history and plugin files when safe and leaves originals in place. For conflicts, review the paths under **Settings → App** and choose which version to keep. You can keep both versions of a chat. If storage is unavailable, reconnect it and choose **Retry migration**. Open chat history again to recover queued replies. Keep the `ai/chats/deleted` folder to prevent deleted conversations from reappearing.
 

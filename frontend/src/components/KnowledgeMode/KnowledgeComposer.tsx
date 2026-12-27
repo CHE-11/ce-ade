@@ -18,6 +18,7 @@ import { useKnowledgeMentionItems } from "./useKnowledgeMentionItems";
 const COMPOSER_ID = "knowledge-chat-composer";
 
 type Props = {
+  children: React.ReactNode;
   root: string;
   visible: boolean;
   running: boolean;
@@ -29,7 +30,7 @@ type Props = {
   onError: (message: string) => void;
 };
 
-export function KnowledgeComposer({ root, visible, running, skills, openPaths, onSend, onStop, onError }: Props) {
+export function KnowledgeComposer({ children, root, visible, running, skills, openPaths, onSend, onStop, onError }: Props) {
   const [text, setText] = useState("");
   const textRef = useRef(text);
   const inputRef = useRef<ComposerInputHandle>(null);
@@ -212,8 +213,8 @@ export function KnowledgeComposer({ root, visible, running, skills, openPaths, o
       className="relative z-20 shrink-0 border-t border-zinc-800 p-2"
       onSubmit={event => { event.preventDefault(); submit(); }}
     >
-      <div id="knowledge-chat-composer-box" className={cn("relative flex items-end gap-1 rounded border border-zinc-800 bg-zinc-950 focus-within:border-zinc-600", (pathOver || tabOver || diskOver) && "border-sky-500 bg-sky-500/5")}>
-        <div id="knowledge-chat-input-slot" className="min-w-0 flex-1">
+      <div id="knowledge-chat-composer-box" className={cn("relative flex flex-col rounded-lg border border-zinc-800 bg-zinc-950 focus-within:border-zinc-600", (pathOver || tabOver || diskOver) && "border-sky-500 bg-sky-500/5")}>
+        <div id="knowledge-chat-input-slot" className="min-w-0">
           <ComposerInput
             id="knowledge-chat-input"
             ref={inputRef}
@@ -250,15 +251,18 @@ export function KnowledgeComposer({ root, visible, running, skills, openPaths, o
           />
         )}
         {slashOpen && <SlashPopover id="knowledge-chat-slash" commands={slashHits} selected={selected % slashHits.length} onPick={pickSlash} onHover={setSelected} />}
-        {running ? (
-          <button id="knowledge-chat-stop" type="button" aria-label="Stop" title="Stop" className="m-1 inline-flex size-7 shrink-0 items-center justify-center rounded bg-zinc-800 text-zinc-100" onClick={onStop}>
-            <Square id="knowledge-chat-stop-icon" size={12} />
-          </button>
-        ) : (
-          <button id="knowledge-chat-send" type="submit" aria-label="Send" title="Send" disabled={!text.trim()} className="m-1 inline-flex size-7 shrink-0 items-center justify-center rounded bg-zinc-100 text-zinc-900 disabled:opacity-40">
-            <ArrowUp id="knowledge-chat-send-icon" size={14} />
-          </button>
-        )}
+        <div id="knowledge-chat-toolbar" className="flex items-end gap-1 p-1">
+          {children}
+          {running ? (
+            <button id="knowledge-chat-stop" type="button" aria-label="Stop" title="Stop" className="inline-flex size-7 shrink-0 items-center justify-center rounded bg-zinc-800 text-zinc-100" onClick={onStop}>
+              <Square id="knowledge-chat-stop-icon" size={12} />
+            </button>
+          ) : (
+            <button id="knowledge-chat-send" type="submit" aria-label="Send" title="Send" disabled={!text.trim()} className="inline-flex size-7 shrink-0 items-center justify-center rounded bg-zinc-100 text-zinc-900 disabled:opacity-40">
+              <ArrowUp id="knowledge-chat-send-icon" size={14} />
+            </button>
+          )}
+        </div>
       </div>
     </form>
   );

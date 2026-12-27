@@ -358,7 +358,7 @@ pub(crate) fn commit(
 /// Plugins keep their private package layout and never populate the user's Library.
 pub(crate) fn commit_plugin(package: &Path, items: Vec<Prepared>) -> Result<SkillInstallReport, String> {
     commit_to(
-        &skills::shared_root(package),
+        &skills::package_root(package),
         SkillScope::Library,
         items.into_iter().map(Ok).collect(),
         false,

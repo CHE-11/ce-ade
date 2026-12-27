@@ -1312,7 +1312,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
           {(agentTouched || (!renaming && (ignored || mark))) && (
             <span id={domId("explorer-indicators", path)} className="grid shrink-0 grid-cols-[14px_14px_11px_12px] place-items-center gap-x-1">
               {ignored?.agent && !renaming && (
-                <span id={domId("explorer-agent-ignored", path)} className="col-start-1 row-start-1 text-violet-400" title="Ignored by the agent (.ce-ade/ignore/agent.ignore)">
+                <span id={domId("explorer-agent-ignored", path)} className="col-start-1 row-start-1 text-violet-400" title="Ignored by the agent (.agentignore)">
                   <BotOff id={domId("explorer-agent-ignored-icon", path)} size={14} role="img" aria-label="Ignored by the agent" />
                 </span>
               )}

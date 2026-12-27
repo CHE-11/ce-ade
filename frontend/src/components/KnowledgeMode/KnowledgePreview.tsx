@@ -1,10 +1,11 @@
-import { useEffect, useRef } from "react";
+import { VaultFiles } from "./VaultFiles";
+import { useContext, useEffect, useRef } from "react";
 import { cn } from "@/lib/cn";
 import { findHeading } from "@/lib/markdown-links";
 import { openAppLink } from "@/lib/open-link";
 import type { VaultNote } from "@/lib/knowledge-index";
 import type { VaultSettings } from "@/lib/knowledge-vault";
-import { projectKey } from "@/lib/paths";
+import { joinPath, projectKey } from "@/lib/paths";
 import { aliasIndex, resolveNoteLink, slashPath, toggleTaskLine } from "@/lib/knowledge-wiki";
 import { KnowledgeLivePreview } from "./KnowledgeLivePreview";
 import { KnowledgeMarkdown } from "./KnowledgeMarkdown";
@@ -35,7 +36,8 @@ export function KnowledgePreview({ id, paneId, path, text, notes, readable, font
   const root = useRef<HTMLDivElement>(null);
   const [folded, setFolded] = useState<ReadonlySet<number>>(() => new Set());
   const relative = notes.find(note => projectKey(note.absolute) === projectKey(path))?.path ?? slashPath(path);
-  const catalog = notes.map(note => note.path);
+  const files = useContext(VaultFiles);
+  const catalog = [...notes.map(note => note.path), ...files.paths];
   const aliases = aliasIndex(notes);
 
   function createNote(name: string) {
@@ -64,6 +66,7 @@ export function KnowledgePreview({ id, paneId, path, text, notes, readable, font
     if (link.path) {
       const note = notes.find(item => item.path === link.path);
       if (note) onOpenPath(note.absolute, link.heading);
+      else if (files.root && files.paths.includes(link.path)) onOpenPath(joinPath(files.root, link.path));
       return;
     }
     if (!settings.createMissingNotes) {

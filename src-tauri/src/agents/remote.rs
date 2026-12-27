@@ -360,11 +360,30 @@ pub(super) fn release(record_id: &str) {
     let _ = call(json!({"op": "close", "chat": record_id}));
 }
 
+/// The daemon keeps idle providers in `open` after their turns finish.
+fn active_chat_ids(status: &Value) -> impl Iterator<Item = &str> {
+    status["turns"].as_array().into_iter().flatten().filter_map(|turn| turn["chat"].as_str())
+}
+
+pub(super) fn chat_running(project: &str, agent: &str, name: &str) -> bool {
+    let Ok(status) = call(json!({"op": "status"})) else { return false };
+    let mut active = active_chat_ids(&status).peekable();
+    active.peek().is_some() && open_chat(project, agent, name)
+        .is_some_and(|chat| active.any(|id| id == chat.record_id))
+}
+
+#[test]
+fn only_active_turns_count_as_running_chats() {
+    let status = json!({"turns": [{"chat": "chat-busy", "turn": "turn-1"}], "open": ["chat-idle"]});
+    assert_eq!(active_chat_ids(&status).collect::<Vec<_>>(), ["chat-busy"]);
+    let finished = json!({"turns": [], "open": ["chat-busy", "chat-idle"]});
+    assert_eq!(active_chat_ids(&finished).next(), None);
+}
+
 /// Record IDs of the chats whose agent is open.
 pub(super) fn live_chats() -> Vec<String> {
     let Ok(status) = call(json!({"op": "status"})) else { return Vec::new() };
-    let turns = status["turns"].as_array().into_iter().flatten().filter_map(|turn| turn["chat"].as_str());
-    turns.chain(status["open"].as_array().into_iter().flatten().filter_map(Value::as_str)).map(str::to_owned).collect()
+    active_chat_ids(&status).chain(status["open"].as_array().into_iter().flatten().filter_map(Value::as_str)).map(str::to_owned).collect()
 }
 
 /// Passes the user's choice on. The daemon applies it once, whoever answers first.

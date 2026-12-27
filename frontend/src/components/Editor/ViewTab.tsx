@@ -14,7 +14,6 @@ import { ProjectsFilesPanel, resolveProjectsExplorerTarget } from "../Panels/Pro
 import { ProjectsPanel } from "../Panels/ProjectsPanel/ProjectsPanel";
 import { SearchPanel } from "../Panels/SearchPanel/SearchPanel";
 import { SkillsPanel } from "../Panels/SkillsPanel/SkillsPanel";
-import { PluginsPanel } from "../Panels/PluginsPanel/PluginsPanel";
 import { SourceControlPanel } from "../Panels/SourceControlPanel/SourceControlPanel";
 import { IssuesPanel } from "../Panels/IssuesPanel/IssuesPanel";
 import { PullRequestsPanel } from "../Panels/PullRequestsPanel/PullRequestsPanel";
@@ -122,9 +121,6 @@ export function ViewTab({ id, tabId, sidekickView, tool, project, projectName, w
       break;
     case "tasks":
       body = root && !allProjects ? <TasksPanel project={root} /> : <NeedsProject id={`${id}-empty`} label={TOOL_LABELS.tasks} />;
-      break;
-    case "plugins":
-      body = <PluginsPanel project={allProjects || group ? null : root} instance={id} />;
       break;
     case "skills":
       body = <SkillsPanel project={allProjects ? null : root} instance={id} />;

@@ -28,7 +28,6 @@ const PREVIEW_LEAD: usize = 60;
 const ALWAYS_SKIPPED: &[&str] = &[".git", "node_modules", ".hg", ".svn"];
 const MAX_INDEX_IGNORE_BYTES: usize = 256 * 1024;
 const INDEX_IGNORE_FILE: &str = "index.ignore";
-pub(crate) const PROJECT_INDEX_IGNORE: &str = ".ce-ade/ignore/index.ignore";
 
 /// In-flight content searches. Cancelling a token stops that walk and leaves the others running.
 static SEARCH_TOKENS: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -67,7 +66,7 @@ struct ProjectIndex {
     allowed_files: Vec<String>,
     allowed_folders: Vec<String>,
     allowed_ready: bool,
-    allowed_stamp: Option<(std::time::SystemTime, u64)>,
+    allowed_stamp: crate::agent_ignore::RootStamp,
     ready: bool,
     truncated: bool,
     started_at_ms: Option<u64>,
@@ -246,16 +245,7 @@ fn build_index_ignore(root: &Path, text: &str, project_text: &str) -> Result<Git
 }
 
 fn project_index_ignore(project: &Path) -> Result<String, String> {
-    let path = project.join(PROJECT_INDEX_IGNORE);
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
-        Err(error) => return Err(format!("Couldn't read {}: {error}", path.display())),
-    };
-    if bytes.len() > MAX_INDEX_IGNORE_BYTES {
-        return Err(format!("{} exceeds the 256 KB limit.", path.display()));
-    }
-    String::from_utf8(bytes).map_err(|error| format!("{} is not UTF-8: {error}", path.display()))
+    crate::ignore_files::INDEX.read(project)
 }
 
 fn index_ignore_for_project(app: &AppHandle, project: &Path) -> Result<Gitignore, String> {
@@ -610,27 +600,29 @@ fn invalidate_folders(entry: &mut ProjectIndex) {
     entry.allowed_ready = false;
 }
 
-fn ignore_stamp(project: &Path) -> Option<(std::time::SystemTime, u64)> {
-    let meta = std::fs::metadata(project.join(crate::agent_ignore::RULES)).ok()?;
-    meta.is_file().then(|| (meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH), meta.len()))
+pub(crate) fn invalidate_agent_rules(project: &Path) {
+    if let Some(entry) = lock().get_mut(&project_key(project)) {
+        entry.allowed_ready = false;
+    }
 }
 
 fn ensure_allowed(project: &Path, entry: &mut ProjectIndex) {
     ensure_folders(entry);
-    let stamp = ignore_stamp(project);
+    let stamp = crate::agent_ignore::root_stamp(project);
     if entry.allowed_ready && entry.allowed_stamp == stamp {
         return;
     }
+    let blocked = crate::agent_ignore::matcher(project);
     entry.allowed_files = entry
         .files
         .iter()
-        .filter(|path| !crate::agent_ignore::is_blocked(project, path, false))
+        .filter(|path| !blocked(path, false))
         .cloned()
         .collect();
     entry.allowed_folders = entry
         .folders
         .iter()
-        .filter(|path| !crate::agent_ignore::is_blocked(project, path, true))
+        .filter(|path| !blocked(path, true))
         .cloned()
         .collect();
     entry.allowed_stamp = stamp;
@@ -1948,13 +1940,43 @@ mod tests {
     }
 
     #[test]
-    fn project_index_ignore_reads_new_folder_and_skips_legacy_file() {
+    fn agent_mentions_refresh_when_nested_rules_change() {
+        let root = temp_project("agent-mentions");
+        fs::create_dir_all(root.join("src")).unwrap();
+        let key = super::project_key(&root);
+        let mut entry = super::ProjectIndex {
+            files: vec!["src/main.ts".into(), "src/private/key".into()],
+            ..Default::default()
+        };
+        super::ensure_allowed(&root, &mut entry);
+        assert_eq!(entry.allowed_files.len(), 2);
+        super::lock().insert(key.clone(), entry);
+        fs::write(root.join("src/.agentignore"), "private/\n").unwrap();
+        super::invalidate_agent_rules(&root);
+        let mut entry = super::lock().remove(&key).unwrap();
+        super::ensure_allowed(&root, &mut entry);
+        assert_eq!(entry.allowed_files, ["src/main.ts"]);
+        assert_eq!(entry.allowed_folders, ["src"]);
+        fs::write(root.join(".agentignore"), "*.ts\n").unwrap();
+        super::ensure_allowed(&root, &mut entry);
+        assert!(entry.allowed_files.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn project_index_ignore_combines_legacy_and_current_rules() {
         let project = temp_project("project-ignore-file");
         fs::create_dir_all(project.join(".ce-ade").join("ignore")).unwrap();
         fs::write(project.join(".ce-ade").join(".index_ignore"), "legacy.log\n").unwrap();
-        assert_eq!(super::project_index_ignore(&project).unwrap(), "");
-        fs::write(project.join(super::PROJECT_INDEX_IGNORE), "new.log\n").unwrap();
-        assert_eq!(super::project_index_ignore(&project).unwrap(), "new.log\n");
+        fs::write(project.join(".ce-ade/ignore/index.ignore"), "\u{feff}*.tmp").unwrap();
+        fs::write(project.join(".ce-ade/ignore/.indexignore"), "\u{feff}!keep.tmp\nnew.log\n").unwrap();
+        let text = super::project_index_ignore(&project).unwrap();
+        assert_eq!(text, "legacy.log\n*.tmp\n!keep.tmp\nnew.log\n");
+        let rules = super::build_index_ignore(&project, "", &text).unwrap();
+        for path in ["legacy.log", "skip.tmp", "new.log"] {
+            assert!(rules.matched(project.join(path), false).is_ignore());
+        }
+        assert!(rules.matched(project.join("keep.tmp"), false).is_whitelist());
         fs::remove_dir_all(project).unwrap();
     }
 

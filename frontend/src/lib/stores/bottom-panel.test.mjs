@@ -89,15 +89,15 @@ test("bottom panel shares the right rail slot and remembers its dock across clos
     assert.deepEqual(savedLayout().bottomTools, tabs);
 
     layout.update({ bottomOpen: false, bottomCollapsed: true });
-    layout.moveToBottom("plugins", 1);
+    layout.moveToBottom("history", 1);
     layout.moveToBottom("search", 0);
     const moved = savedLayout();
-    assert.deepEqual(moved.bottomTools, ["search", "terminal", "plugins", ...tabs.slice(1)]);
+    assert.deepEqual(moved.bottomTools, ["search", "terminal", "history", ...tabs.slice(1)]);
     assert.equal(moved.bottomTab, "search");
     assert.equal(moved.bottomOpen, true);
     assert.equal(moved.bottomCollapsed, false);
     assert.ok(!moved.left.order.includes("search"));
-    assert.ok(!moved.right.order.includes("plugins"));
+    assert.ok(!moved.right.order.includes("history"));
 
     layout.moveTool("search", "right", 0, "top");
     layout.moveTool("terminal", "left", 0, "bottom");
@@ -106,7 +106,7 @@ test("bottom panel shares the right rail slot and remembers its dock across clos
     assert.equal(restored.left.topCount, moved.left.topCount);
     assert.equal(restored.left.order[restored.left.topCount], "terminal");
     assert.equal(restored.left.active, "terminal");
-    assert.deepEqual(restored.bottomTools, ["plugins", ...tabs.slice(1)]);
+    assert.deepEqual(restored.bottomTools, ["history", ...tabs.slice(1)]);
   } finally {
     hooks.deregister();
   }

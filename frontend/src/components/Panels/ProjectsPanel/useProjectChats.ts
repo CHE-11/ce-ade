@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { attentionStatus } from "../../../../../companion/src/lib/catalog";
-import type { AgentProcessStatus, AgentSession } from "../../../../../types/agents";
+import type { AgentSession, RunningAgentTurn } from "../../../../../types/agents";
 import type { Project, RepoStatus } from "../../../../../types/git";
-import { activityKey, chatStatus, pollSessionStatuses, projectChatStatuses, type AgentActivity } from "../../../lib/agent-activity";
-import { agentSessions, agentSessionPresence, type SessionPresence } from "../../../lib/agent-client";
+import { activityKey, projectChatStatus, projectChatStatuses, type AgentActivity } from "../../../lib/agent-activity";
+import { agentSessions, agentSessionPresence, runningAgentTurns, type SessionPresence } from "../../../lib/agent-client";
 import { AGENT_DRAFT_PRESENCE_EVENT } from "../../../lib/agent-context";
 import { selectableAgents } from "../../../lib/agent-models";
 import { sessionSummary } from "../../../lib/agent/session-summary";
@@ -58,21 +58,40 @@ function sameGitStatuses(left: Record<string, RepoStatus>, right: Record<string,
   return true;
 }
 
-function sameProcessUpdates(current: Record<string, AgentProcessStatus>, updates: Record<string, AgentProcessStatus>) {
-  for (const [key, next] of Object.entries(updates)) {
-    const prev = current[key];
-    if (
-      !prev ||
-      prev.state !== next.state ||
-      prev.summary !== next.summary ||
-      prev.exitCode !== next.exitCode ||
-      prev.signal !== next.signal ||
-      prev.uptime !== next.uptime
-    ) {
-      return false;
-    }
-  }
-  return true;
+/** One snapshot covers all projects, including turns that outlived their window. */
+function useRunningTurns(visible: boolean) {
+  const [turns, setTurns] = useState<Record<string, RunningAgentTurn>>({});
+  useEffect(() => {
+    if (!visible) return;
+    let cancelled = false;
+    let busy = false;
+    const load = async () => {
+      if (busy || cancelled) return;
+      busy = true;
+      try {
+        const rows = await runningAgentTurns();
+        if (cancelled) return;
+        const next = Object.fromEntries(rows.map(row => [activityKey(row.project, row.agent, row.session), row]));
+        setTurns(current => {
+          const keys = Object.keys(next);
+          const same = keys.length === Object.keys(current).length && keys.every(key =>
+            current[key]?.turnId === next[key].turnId && current[key].recordId === next[key].recordId);
+          return same ? current : next;
+        });
+      } catch {
+        // Keep the last snapshot until the next successful read.
+      } finally {
+        busy = false;
+      }
+    };
+    void load();
+    const stop = reconcile(load, 20_000, "focus");
+    return () => {
+      cancelled = true;
+      stop();
+    };
+  }, [visible]);
+  return turns;
 }
 
 export type AgentChats = { closedRecords?: string[]; name: string; sessions: AgentSession[]; error: string | null };
@@ -117,7 +136,7 @@ type Options = {
   expanded?: Record<string, boolean>;
 };
 
-/** Every project's chats, Git status and agent activity. Shared by the Projects panel and the Dashboard tab. */
+/** Every project's chats, Git status and agent activity. Shared by the Projects panel and the Dashboard. */
 export function useProjectChats({ visible, treeVisible, activityVisible, expanded }: Options) {
   const view = useProjectsTreeView();
   const visibleRef = useRef(activityVisible);
@@ -134,7 +153,7 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
   const activity = useAgents((state) => state.activity);
   const liveRunningKey = useAgents(state => sessionSummary(state.states).runningNames);
   const liveRunning = useMemo(() => new Set(liveRunningKey ? liveRunningKey.split("\n") : []), [liveRunningKey]);
-  const [processStatus, setProcessStatus] = useState<Record<string, AgentProcessStatus>>({});
+  const turns = useRunningTurns(activityVisible);
   const customAgents = useSettings((state) => state.agents.customAgents);
   const enabledAgents = useSettings((state) => state.agents.enabledAgents);
   const agentOrder = useSettings((state) => state.agents.agentOrder);
@@ -247,6 +266,12 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
     return byProject;
   }, [treeVisible, ordered, tabStamp, tabLayout, savedRevision, editorProject]);
 
+  const statusFor = useCallback((path: string, agent: string, session: AgentSession) => {
+    const key = activityKey(path, agent, session.name);
+    const live = Boolean(liveProject && sameProject(liveProject, path) && liveRunning.has(`${agent}\0${session.name}`));
+    return projectChatStatus(activity[key], turns[key], session.recordId, live);
+  }, [activity, turns, liveProject, liveRunning]);
+
   const plans = useMemo(() => {
     const listed = new Set<string>();
     if (!waitingPlans.length) return listed;
@@ -254,12 +279,12 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
       for (const agent of chats[projectKey(project.path)]?.agents ?? []) {
         for (const session of agent.sessions) {
           const key = activityKey(project.path, agent.name, session.name);
-          if (waitingPlans.includes(key) && chatStatus(activity[key], processStatus[key], false)?.kind !== "running") listed.add(key);
+          if (waitingPlans.includes(key) && statusFor(project.path, agent.name, session)?.kind !== "running") listed.add(key);
         }
       }
     }
     return listed;
-  }, [waitingPlans, ordered, chats, activity, processStatus]);
+  }, [waitingPlans, ordered, chats, statusFor]);
 
   const attentionIds = useMemo(() => {
     if (!view.needsAttentionOnly) return null;
@@ -267,9 +292,9 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
     for (const project of ordered) {
       const key = projectKey(project.path);
       const sessions = (chats[key]?.agents ?? []).flatMap(agent =>
-        agent.sessions.map(session => ({ agent: agent.name, session: session.name })),
+        agent.sessions.map(session => ({ agent: agent.name, session: session.name, recordId: session.recordId })),
       );
-      const statuses = projectChatStatuses(project.path, sessions, activity, processStatus, liveProject, liveRunning);
+      const statuses = projectChatStatuses(project.path, sessions, activity, turns, liveProject, liveRunning);
       if (approvals.some(approval => approval.startsWith(`${key}\0`)) || questions.some(question => question.startsWith(`${key}\0`)) ||
         sessions.some(chat => plans.has(activityKey(project.path, chat.agent, chat.session))) ||
         statuses.some(status => !chatIsFinished(status))) {
@@ -277,7 +302,7 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
       }
     }
     return ids;
-  }, [view.needsAttentionOnly, ordered, chats, activity, processStatus, liveProject, liveRunning, questions, approvals, plans]);
+  }, [view.needsAttentionOnly, ordered, chats, activity, turns, liveProject, liveRunning, questions, approvals, plans]);
   const dirtyProjectIds = useMemo(
     () => new Set(projects.filter(project => gitStatuses[projectKey(project.path)]?.dirty).map(project => project.id)),
     [projects, gitStatuses],
@@ -291,12 +316,18 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
 
   const chatsRef = useRef(chats);
   chatsRef.current = chats;
-  const processRef = useRef(processStatus);
-  processRef.current = processStatus;
+  const turnsRef = useRef(turns);
+  turnsRef.current = turns;
   const hasWork = useCallback((path: string, agent: string, name: string) => {
     const store = useAgents.getState();
     const key = activityKey(path, agent, name);
-    return store.hasChatWork(path, agent, name) || store.activity[key]?.activity.kind === "running" || processRef.current[key]?.state === "running";
+    if (store.hasChatWork(path, agent, name)) return true;
+    const record = store.activity[key];
+    if (record) return record.activity.kind === "running";
+    const turn = turnsRef.current[key];
+    if (!turn) return false;
+    const listed = chatsRef.current[projectKey(path)]?.agents.find(item => item.name === agent)?.sessions.find(row => row.name === name);
+    return !listed || listed.recordId === turn.recordId;
   }, []);
 
   const loadProject = useCallback((project: Project) => {
@@ -474,58 +505,6 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
     }
   }, [activityVisible, ordered, loadProject]);
 
-  const hasChats = Object.values(chats).some(chat => chat.agents.some(agent => agent.sessions.length > 0));
-  const orderedRef = useRef(ordered);
-  orderedRef.current = ordered;
-
-  useEffect(() => {
-    if (!activityVisible || !runtime?.ready || !hasChats) return;
-    let cancel = false;
-    let busy = false;
-    let cursor = 0;
-    const poll = async () => {
-      if (busy || cancel || document.hidden || inputBusy()) return;
-      const targets: { project: string; agent: string; session: string }[] = [];
-      for (const project of orderedRef.current) {
-        for (const agent of chatsRef.current[projectKey(project.path)]?.agents ?? []) {
-          for (const session of agent.sessions) {
-            const key = activityKey(project.path, agent.name, session.name);
-            if (useAgents.getState().activity[key]?.activity.kind === "running") continue;
-            targets.push({ project: project.path, agent: agent.name, session: session.name });
-          }
-        }
-      }
-      if (targets.length === 0) return;
-      busy = true;
-      try {
-        // Each probe starts the agent. Live turns already report through the event stream.
-        const target = targets[cursor % targets.length];
-        cursor = (cursor + 1) % targets.length;
-        const updates = await pollSessionStatuses([target], () => cancel);
-        if (!cancel && Object.keys(updates).length > 0) {
-          setProcessStatus((current) => (sameProcessUpdates(current, updates) ? current : { ...current, ...updates }));
-        }
-      } finally {
-        busy = false;
-      }
-    };
-    const initial = window.setTimeout(() => void poll(), 1000);
-    const stopPolling = reconcile(() => {
-      if (document.hidden || inputBusy()) return;
-      return poll();
-    }, 30_000);
-    return () => {
-      cancel = true;
-      window.clearTimeout(initial);
-      stopPolling();
-    };
-  }, [activityVisible, runtime?.ready, hasChats]);
-
-  const statusFor = (projectPath: string, agent: string, session: string) => {
-    const live = Boolean(liveProject && sameProject(liveProject, projectPath) && liveRunning.has(`${agent}\0${session}`));
-    return chatStatus(activity[activityKey(projectPath, agent, session)], processStatus[activityKey(projectPath, agent, session)], live);
-  };
-
   const [hiddenChats, setHiddenChats] = useState(() => readState<HiddenChats>(HIDDEN_CHATS, {}));
   function changeHidden(projectId: string, update: (ids: string[]) => string[]) {
     const current = readState<HiddenChats>(HIDDEN_CHATS, {});
@@ -552,7 +531,7 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
     const drafts = [...tabs, ...closed].filter(tab => !closing.current.has(closingKey(project.path, tab.agent, tab.session)) &&
       isDraft(project.path, tab.agent, tab.session));
     const agents = withDraftChats(local, drafts, project.path);
-    const rank = (agent: string, session: AgentSession) => statusFor(project.path, agent, session.name)?.kind === "running" ? 0 : 1;
+    const rank = (agent: string, session: AgentSession) => statusFor(project.path, agent, session)?.kind === "running" ? 0 : 1;
     const visible = agents.map((agent) => ({
       ...agent,
       sessions: agent.sessions.filter((session) =>
@@ -578,8 +557,7 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
     // An open tab needs no record lookup, the same as clicking it in the tab strip.
     const shown = agentTabsByProject.get(project.id)?.find(tab => tab.agent === agent && tab.session === name);
     if (shown) {
-      await openTab(project, shown);
-      return;
+      return openTab(project, shown);
     }
     const request = new AbortController();
     pendingOpens.current.set(closingId, request);
@@ -602,7 +580,7 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
       const treeChats = displayedChats(project, saved).flatChats
         .filter((row) => !row.session.transcript)
         .map((row) => ({ agent: row.agentName, session: row.session.name }));
-      await openSavedProjectChat(project, agent, name, request.signal, listedRecord(project, agent, name), treeChats);
+      return await openSavedProjectChat(project, agent, name, request.signal, listedRecord(project, agent, name), treeChats);
     } catch (caught) {
       if (!request.signal.aborted) notice(messageOf(caught));
     } finally {
@@ -611,8 +589,8 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
   };
 
   return {
-    projects, activeId, runtime, liveProject, questions, approvals, activity, liveRunning, processStatus,
-    customAgents, agentNames, chats, setChats, chatsRef, processRef, closing, pendingOpens, onDisk,
+    projects, activeId, runtime, liveProject, questions, approvals, activity, liveRunning, turns,
+    customAgents, agentNames, chats, setChats, chatsRef, turnsRef, closing, pendingOpens, onDisk,
     setOnDisk, gitStatuses, editorProject, tabStamp, savedRevision, compareProjects, ordered, plans,
     attentionIds, dirtyProjectIds, visibleProjects, loadProject, statusFor, hiddenChats, changeHidden,
     hideChat, liveSaved, displayedChats, openTab, openChat,

@@ -66,6 +66,17 @@ export const NODE_KIND_META: Record<ModeNodeKind, NodeKindMeta> = {
     editable: true,
     runsAgent: true,
   },
+  jev: {
+    kind: "jev",
+    label: "Jev router",
+    shortLabel: "Jev",
+    hint: "Runs first. Sends prompt text to TypeSafe. Routine, low-risk work uses a lighter model when available. Other work keeps the selected model. Set the key in Settings → Decision Models.",
+    cardClass: "border-sky-800 bg-sky-950/35 hover:border-sky-500",
+    badgeClass: "border border-sky-700 bg-sky-950 text-sky-200",
+    accentClass: "text-sky-300",
+    editable: true,
+    runsAgent: false,
+  },
   route: {
     kind: "route",
     label: "Router",
@@ -128,6 +139,7 @@ export const EDITABLE_NODE_KINDS: readonly ModeNodeKind[] = [
   "review",
   "verify",
   "route",
+  "jev",
   "parallel",
   "join",
 ];
@@ -150,6 +162,7 @@ export function NodeKindIcon({ id, kind, size = 13, className }: { id: string; k
       return <SearchCheck {...props} />;
     case "verify":
       return <ShieldCheck {...props} />;
+    case "jev":
     case "route":
       return <GitBranch {...props} />;
     case "parallel":
@@ -171,6 +184,7 @@ export function ModeGlyph({ id, mode, size = 13, className }: { id: string; mode
   if (mode.id === "ask") return <MessageCircle {...props} className={cn("shrink-0 text-emerald-400", className)} />;
   if (mode.id === "debug") return <Bug {...props} className={cn("shrink-0 text-amber-400", className)} />;
   if (mode.id === "swarm") return <Users {...props} className={cn("shrink-0 text-red-400", className)} />;
+  if (mode.id === "jev") return <GitBranch {...props} className={cn("shrink-0 text-sky-300", className)} />;
   if (mode.id === "cheap") return <Coins {...props} className={cn("shrink-0 text-emerald-300", className)} />;
   if (mode.id === "simple") return <Zap {...props} className={cn("shrink-0 text-sky-400", className)} />;
   if (mode.id === "agent") return <Bot {...props} className={cn("shrink-0 text-violet-300", className)} />;

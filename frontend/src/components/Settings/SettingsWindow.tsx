@@ -13,6 +13,7 @@ import { lazy, Suspense, useCallback, useContext, useDeferredValue, useEffect, u
 
 import { AgentSettings, agentDraftFrom, agentSettingsFromDraft, type AgentSettingsDraft } from "./AgentSettings";
 import { AiChatSettings } from "./AiChatSettings";
+import { DecisionModelSettings } from "./DecisionModelSettings";
 import { AppSettings } from "./AppSettings";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { BrowserSettings } from "./BrowserSettings";
@@ -2415,6 +2416,8 @@ function SettingsContent({
                       onSubmit={flushSave}
                     />
                   ) : null}
+
+                  {tab === "decision-models" ? <DecisionModelSettings /> : null}
 
                   {tab === "notifications" ? (
                     <NotificationsSettings

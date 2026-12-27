@@ -365,24 +365,10 @@ export function KnowledgeChatPanel({ root, width, embedded = false, visible, pan
           <X id="knowledge-chat-close-icon" size={14} />
         </button>
       </div>
-      <div id="knowledge-chat-controls" className="flex flex-col gap-1 border-b border-zinc-800 px-2 py-1.5">
-        <div id="knowledge-chat-provider-row" className="flex items-center gap-1">
-          <select id="knowledge-chat-provider" aria-label="Provider" className="h-7 min-w-0 flex-1 rounded border border-zinc-800 bg-zinc-950 px-1 text-xs text-zinc-200" value={selected} disabled={running} onChange={event => { onAgent(event.target.value); onModel(""); onSession(KNOWLEDGE_AGENT_SESSION); }}>
-            {agents.map(name => <option id={"knowledge-chat-provider-" + name} key={name} value={name}>{labelOf(name)}</option>)}
-          </select>
-          <select id="knowledge-chat-access" aria-label="Access" className="h-7 rounded border border-zinc-800 bg-zinc-950 px-1 text-xs text-zinc-200" value={access} disabled={running} onChange={event => setAccess(event.target.value === "read-project-strict" ? "read-project-strict" : "edit-project-ask")}>
-            <option id="knowledge-chat-access-read" value="read-project-strict">Read</option>
-            <option id="knowledge-chat-access-edit" value="edit-project-ask">Edit</option>
-          </select>
-        </div>
-        <div id="knowledge-chat-model">
-          <ModelCombobox id="knowledge-chat-model-picker" value={chosenModel} models={catalog} loading={modelsLoading} disabled={running} compact emptyLabel="Default model" onChange={onModel} />
-        </div>
-        <p id="knowledge-chat-includes" className="truncate text-[11px] text-zinc-500" title={[...rules.map(rule => rule.name), ...included].join(", ")}>
-          {rules.length} rule{rules.length === 1 ? "" : "s"} · {included.length} skill{included.length === 1 ? "" : "s"}
-          {rules[0] ? <> · <button id="knowledge-chat-open-rules" type="button" className="text-zinc-400 hover:text-zinc-200" onClick={() => onOpen(joinPath(root, rules[0].path))}>{rules[0].name}</button></> : null}
-        </p>
-      </div>
+      <p id="knowledge-chat-includes" className="border-b border-zinc-800 px-2 py-1 truncate text-[11px] text-zinc-500" title={[...rules.map(rule => rule.name), ...included].join(", ")}>
+        {rules.length} rule{rules.length === 1 ? "" : "s"} · {included.length} skill{included.length === 1 ? "" : "s"}
+        {rules[0] ? <> · <button id="knowledge-chat-open-rules" type="button" className="text-zinc-400 hover:text-zinc-200" onClick={() => onOpen(joinPath(root, rules[0].path))}>{rules[0].name}</button></> : null}
+      </p>
       <div id="knowledge-chat-log" ref={log} className="min-h-0 flex-1 overflow-y-auto px-2 py-2" onScroll={event => {
         const node = event.currentTarget;
         follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
@@ -395,7 +381,7 @@ export function KnowledgeChatPanel({ root, width, embedded = false, visible, pan
         )}
         {items.map((item, index) => (
           <div id={"knowledge-chat-item-" + item.id} key={item.id} className={cn("mb-2 text-xs", item.kind === "user" ? "text-zinc-100" : "text-zinc-300")}>
-            {item.kind === "user" && <p id={"knowledge-chat-user-" + item.id} className="whitespace-pre-wrap rounded bg-zinc-800/80 px-2 py-1.5 [overflow-wrap:anywhere]"><MentionText id={"knowledge-chat-user-text-" + item.id} text={item.text} /></p>}
+            {item.kind === "user" && <p id={"knowledge-chat-user-" + item.id} className="ml-auto w-fit max-w-[80%] whitespace-pre-wrap rounded-xl rounded-br-sm bg-zinc-800/80 px-2 py-1.5 [overflow-wrap:anywhere]"><MentionText id={"knowledge-chat-user-text-" + item.id} text={item.text} /></p>}
             {item.kind === "message" && <KnowledgeAnswer id={"knowledge-chat-message-" + item.id} text={item.text} links={links} onError={setError} />}
             {isFinalReply(items, index) && !(running && index >= items.map(row => row.kind).lastIndexOf("user")) && item.kind === "message" && (
               <div id={"knowledge-chat-actions-" + item.id} className="mt-1 flex gap-0.5">
@@ -454,7 +440,22 @@ export function KnowledgeChatPanel({ root, width, embedded = false, visible, pan
         )}
       </div>
       <KnowledgeComposer root={root} visible={visible} running={running} skills={skills} openPaths={openPaths}
-        onSend={text => void send(text)} onStop={() => void stopKnowledgeTurn(target)} onError={setError} />
+        onSend={text => void send(text)} onStop={() => void stopKnowledgeTurn(target)} onError={setError}>
+        <div id="knowledge-chat-controls" className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5">
+          <div id="knowledge-chat-provider-row" className="contents">
+            <select id="knowledge-chat-provider" aria-label="Provider" title={labelOf(selected)} className="h-6 rounded bg-transparent px-1 text-[11px] text-zinc-400 hover:bg-zinc-800 focus-visible:ring-1 focus-visible:ring-zinc-500 disabled:opacity-50 min-w-0 max-w-28 truncate" value={selected} disabled={running} onChange={event => { onAgent(event.target.value); onModel(""); onSession(KNOWLEDGE_AGENT_SESSION); }}>
+              {agents.map(name => <option id={"knowledge-chat-provider-" + name} key={name} value={name}>{labelOf(name)}</option>)}
+            </select>
+          </div>
+          <div id="knowledge-chat-model" className="min-w-0 max-w-full [&_button]:max-w-full [&_button:focus-visible]:ring-1 [&_button:focus-visible]:ring-zinc-500">
+            <ModelCombobox id="knowledge-chat-model-picker" value={chosenModel} models={catalog} loading={modelsLoading} disabled={running} compact title={chosenModel || "Default model"} emptyLabel="Default model" onChange={onModel} />
+          </div>
+          <select id="knowledge-chat-access" aria-label="Mode" title="Access mode" className="h-6 rounded bg-transparent px-1 text-[11px] text-zinc-400 hover:bg-zinc-800 focus-visible:ring-1 focus-visible:ring-zinc-500 disabled:opacity-50 shrink-0" value={access} disabled={running} onChange={event => setAccess(event.target.value === "read-project-strict" ? "read-project-strict" : "edit-project-ask")}>
+            <option id="knowledge-chat-access-read" value="read-project-strict">Read</option>
+            <option id="knowledge-chat-access-edit" value="edit-project-ask">Edit</option>
+          </select>
+        </div>
+      </KnowledgeComposer>
     </aside>
   );
 }

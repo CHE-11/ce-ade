@@ -12,6 +12,7 @@ export type SettingsTabId =
   | "aichat"
   | "agent-providers"
   | "agents"
+  | "decision-models"
   | "notifications"
   | "mcp"
   | "git"
@@ -109,7 +110,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
           { id: "app-settings-chat-details-label", label: "Wrap long chat titles", keywords: "chat details multiline" },
         ],
       },
-      { id: "app-settings-indexing", label: "Indexing", keywords: "index ignore index.ignore file gitignore patterns exclude search" },
+      { id: "app-settings-indexing", label: "Indexing", keywords: "index ignore .indexignore index.ignore file gitignore patterns exclude search" },
       { id: "app-settings-shortcuts", label: "Keyboard shortcuts", keywords: "keybindings hotkeys remapping shortcuts" },
     ],
   },
@@ -259,7 +260,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
           { id: "completion-delay-field", label: "Delay" },
           { id: "completion-tokens-field", label: "Maximum output tokens" },
           { id: "completion-multiline-label", label: "Multiline suggestions" },
-          { id: "completion-always-ignore-field", label: "Always ignore", keywords: "glob patterns exclusions suggestion.ignore" },
+          { id: "completion-always-ignore-field", label: "Always ignore", keywords: "glob patterns exclusions .suggestionignore suggestion.ignore suggest.ignore" },
         ],
       },
       {
@@ -399,6 +400,17 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
           { id: "agent-settings-policy-block", label: "Policy JSON", keywords: "autoApprove autoDeny escalate defaultAction custom policy" },
         ],
       },
+    ],
+  },
+  {
+    id: "decision-models",
+    group: "ai",
+    label: "Decision Models",
+    description: "Manage API keys in your operating system’s credential manager.",
+    keywords: "decision models api keys credentials jev typesafe google gemini decisions",
+    sections: [
+      { id: "decision-jev", label: "Jev", keywords: "typesafe system one api key" },
+      { id: "decision-gemini-decisions", label: "Google Gemini Decisions", keywords: "google gemini decisions api key" },
     ],
   },
   {

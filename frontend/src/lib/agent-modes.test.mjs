@@ -12,8 +12,8 @@ const { addEdge, addNode, addNodeWithId, canAddEdge, duplicateNode, layoutModeGr
 const { catalogWorkModes, nextWorkMode, planBuildAction, workModeOf } = await import("./agent-work-modes.ts");
 hooks.deregister();
 
-test("built-in catalog keeps the seven work modes and their engines", () => {
-  assert.deepEqual(BUILTIN_MODES.map((mode) => mode.id), ["plan", "agent", "cheap", "ask", "debug", "simple", "swarm"]);
+test("built-in catalog keeps the work modes and their engines", () => {
+  assert.deepEqual(BUILTIN_MODES.map((mode) => mode.id), ["plan", "agent", "cheap", "ask", "debug", "jev", "simple", "swarm"]);
   assert.equal(engineOf(modeOf("agent", [])), "turn");
   assert.equal(engineOf(modeOf("cheap", [])), "cheap");
   assert.equal(engineOf(modeOf("swarm", [])), "swarm");
@@ -21,6 +21,21 @@ test("built-in catalog keeps the seven work modes and their engines", () => {
   assert.equal(workModeOf("simple").directive, "");
   assert.equal(nextWorkMode("agent").id, "cheap");
   assert.equal(planBuildAction("plan").workMode, "agent");
+});
+
+test("Jev routes a single reply and can precede a custom workflow", () => {
+  const jev = modeOf("jev", []);
+  assert.equal(validateMode(jev), null);
+  assert.equal(modeSpecOf(jev).engine, "pipeline");
+  assert.deepEqual(modeSpecOf(jev).graph.nodes.map(node => node.kind), ["jev", "finish"]);
+  assert.ok(catalogWorkModes().some(mode => mode.id === "jev"));
+  const mode = sequenceMode("routed", "Routed");
+  const { graph, id } = addNodeWithId(mode.graph, "jev", "Jev router");
+  assert.equal(validateMode({ ...mode, graph }), null);
+  assert.ok(graph.edges.some(edge => edge.from === id && edge.to === mode.graph.nodes[0].id));
+  assert.deepEqual(removeNode(graph, id), mode.graph);
+  const duplicate = addNodeWithId(graph, "jev", "Second router");
+  assert.match(validateMode({ ...mode, graph: duplicate.graph }), /one Jev/);
 });
 
 test("saved overlays and custom modes merge into the catalog", () => {

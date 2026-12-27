@@ -74,6 +74,14 @@ export function noteCatalog(paths: readonly string[]) {
   return paths.map(slashPath).filter(path => isVaultNote(path) && !isHiddenVaultPath(path));
 }
 
+/** Notes already have switcher entries with titles and aliases. */
+export function otherVaultFiles(paths: readonly string[], trashFolder: string) {
+  const trash = slashPath(trashFolder).replace(/^\/+|\/+$/g, "");
+  return paths.map(slashPath).filter(path =>
+    !isVaultNote(path) && !isHiddenVaultPath(path) && !(trash && path.startsWith(trash + "/"))
+  );
+}
+
 export function backlinks(notes: readonly VaultNote[], path: string) {
   const current = notes.find(note => note.path === path);
   if (!current) return [];

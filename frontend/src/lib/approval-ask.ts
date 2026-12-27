@@ -1,6 +1,16 @@
 import { redactLogText } from "./completion-log";
 import { filePath, isAbsolutePath, joinPath } from "./paths";
 
+/** Keep the provider's message and status, without copying the request or response body. */
+export function approvalReviewError(caught: unknown) {
+  const error = caught as { name?: unknown; message?: unknown; statusCode?: unknown } | null;
+  const status = typeof error?.statusCode === "number" ? `HTTP ${error.statusCode} · ` : "";
+  const detail = typeof caught === "string" ? caught : typeof error?.message === "string" ? error.message : "";
+  const message = redactLogText(detail).trim().split(/\r?\n/)[0];
+  if (error?.name === "TimeoutError") return message ? `AI review timed out. ${message}` : "AI review timed out.";
+  return status + (message || "The AI review failed without an error message.");
+}
+
 type ApprovalRequest = {
   prompt: string;
   toolCall: { title?: string; rawInput?: unknown } | null;

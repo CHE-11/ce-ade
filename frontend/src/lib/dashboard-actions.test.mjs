@@ -7,8 +7,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import * as icons from "lucide-react";
 import * as jsx from "react/jsx-runtime";
 import ts from "typescript";
+import { createStore } from "zustand/vanilla";
 
-async function load(path, modules = {}) {
+async function load(path, modules = {}, globals = {}) {
   const source = await readFile(new URL(path, import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
@@ -18,7 +19,7 @@ async function load(path, modules = {}) {
     exports,
     require: (name) => name === "react/jsx-runtime" ? jsx : modules[name] ?? {},
     document: { getElementById: () => null },
-    HTMLInputElement: class {}, HTMLTextAreaElement: class {},
+    HTMLInputElement: class {}, HTMLTextAreaElement: class {}, AbortController, ...globals,
   });
   return exports;
 }
@@ -54,6 +55,124 @@ function key(key, more = {}) {
   return { key, ctrlKey: true, currentTarget: { contains: () => true }, target: { closest: () => null },
     nativeEvent: {}, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {}, ...more };
 }
+
+test("the Dashboard segment selects a workspace and carries the waiting count and shortcut", async () => {
+  let mode = "agent";
+  const { TopBar } = await load("../components/TopBar.tsx", {
+    "../lib/cn": { cn: (...classes) => classes.filter(Boolean).join(" ") },
+    "../lib/agent/waiting-requests": { useWaitingCount: () => 2 },
+    "../lib/stores/settings": { useSettings: () => ({}) },
+    "../lib/stores/layout": { useLayout: () => false },
+    "../lib/shortcuts": { shortcutLabel: id => id === "show-dashboard" ? "Ctrl+D" : "" },
+    "lucide-react": icons,
+  });
+  const render = () => TopBar({ mode, onModeChange: next => { mode = next; } });
+  const button = find(render(), "top-bar-mode-dashboard");
+  assert.equal(button["aria-pressed"], false);
+  assert.match(button.title, /Dashboard.*2 requests waiting.*Ctrl\+D/);
+  assert.equal(find(render(), "top-bar-dashboard-badge").children, 2);
+  button.onClick();
+  assert.equal(mode, "dashboard");
+  assert.equal(find(render(), "top-bar-mode-dashboard")["aria-pressed"], true);
+  assert.equal(find(render(), "top-bar-mode-agent")["aria-pressed"], false);
+  assert.equal(find(render(), "top-bar-quick-open"), undefined);
+  find(render(), "top-bar-mode-agent").onClick();
+  assert.ok(find(render(), "top-bar-quick-open"));
+});
+
+test("the Dashboard reveals Agent only after a project or chat opens successfully", async () => {
+  const project = { id: "p", path: "project" };
+  let opened = false;
+  let switches = 0;
+  const { useDashboard } = await load("../components/DashboardTab/useDashboard.ts", {
+    react: renderHooks(),
+    "../../lib/stores/projects": { useProjects: select => select({ groups: [], groupPaths: {} }) },
+    "../../lib/stores/agents": { useAgents: select => select({ pendingPermissions: {}, pendingQuestions: {} }) },
+    "../../lib/open-project": { openSavedProject: async id => id === project.id && opened },
+    "../Panels/ProjectsPanel/useProjectChats": { useProjectChats: () => ({
+      projects: [project], ordered: [], customAgents: [],
+      openChat: async (place, agent, name) => place === project && agent === "agent" && name === "chat" && opened,
+    }) },
+    "./dashboard-state": { useDashboardState: () => ({}) },
+    "./review-queue": { orderReviews: items => items },
+  });
+  const data = useDashboard(() => { switches++; });
+  await data.openProject(project.id);
+  await data.openChatAt(project.id, "agent", "chat");
+  assert.equal(switches, 0);
+  opened = true;
+  await data.openChatAt(null, "agent", "chat");
+  assert.equal(switches, 0);
+  await data.openChatAt(project.id, "agent", "chat");
+  assert.equal(switches, 1);
+  await data.openProject(project.id);
+  assert.equal(switches, 2);
+});
+
+test("running tasks update across projects and only open the selected live terminal", async () => {
+  const hooks = renderHooks();
+  const runs = {};
+  const events = [];
+  const terminals = [{ project: "/b", task: "Dev", taskRunId: 2, key: "tab", sessionKey: "session" }];
+  const store = state => Object.assign(select => select(state), { getState: () => state });
+  const { DashboardTasks } = await load("../components/DashboardTab/DashboardTasks.tsx", {
+    react: hooks, "lucide-react": icons,
+    "../../lib/stores/tasks": { useTasks: store({ runs }) },
+    "../../lib/stores/terminals": { useTerminals: store({ terminals, activate: (path, key) => events.push([path, key]) }) },
+    "../../lib/stores/layout": { useLayout: store({ showTool: tool => events.push(tool) }) },
+    "../../lib/stores/toasts": { toastInfo: message => events.push(message) },
+    "../../lib/open-project": { openSavedProject: async id => { events.push(id); return true; } },
+    "../../lib/paths": { projectKey: path => path },
+  }, { document: { getElementById: () => ({ isConnected: true, focus() {} }) } });
+  const places = ["a", "b"].map(id => ({ id, name: id.toUpperCase(), path: "/" + id }));
+  const render = () => hooks.render(DashboardTasks, { places, onShowAgent: () => events.push("agent") });
+  const open = () => find(render(), "dashboard-tasks").onClick({ currentTarget: { getBoundingClientRect: () => ({ right: 1, bottom: 2 }) } });
+  const row = key => "dashboard-task-" + encodeURIComponent(key);
+  open();
+  assert.ok(find(render(), "dashboard-tasks-empty"));
+  runs["/a\nDev"] = { running: true, generation: 1, state: "starting" };
+  runs["/b\nDev"] = { running: true, generation: 2, state: "ready" };
+  runs["/b\nDone"] = { running: false, generation: 3 };
+  assert.equal(find(render(), "dashboard-tasks-count").children, 2);
+  assert.equal(find(render(), row("/a\nDev")).disabled, true);
+  assert.equal(find(render(), row("/b\nDev") + "-status").children, "Ready");
+  await find(render(), row("/b\nDev")).onClick();
+  assert.deepEqual(events, ["b", "terminal", ["/b", "tab"], "agent"]);
+  open();
+  const opening = find(render(), row("/b\nDev")).onClick();
+  runs["/b\nDev"] = { running: true, generation: 4 };
+  await opening;
+  assert.deepEqual(events.slice(4), ["b", "This task is no longer running."]);
+});
+
+test("approval errors and gateway timeouts are toasted, while superseded checks stay silent", async () => {
+  const notices = [];
+  const ask = await load("./approval-ask.ts", { "./completion-log": { redactLogText: text => text } });
+  let review;
+  const { checkApproval, useDashboardState } = await load("../components/DashboardTab/dashboard-state.ts", {
+    zustand: { create: createStore },
+    "../../lib/stores/agents": { useAgents: { subscribe() {} } },
+    "../../lib/stores/toasts": { toastError: message => notices.push(message) },
+    "../../lib/approval-ask": { approvalReviewError: ask.approvalReviewError, approvalCommand: () => ({}), approvalAskPrompt: () => "Review" },
+    "../../lib/ai-chat-gateway": { generateApprovalReview: () => review() },
+  });
+  const check = () => checkApproval({ requestId: "a" }, "Review?", "test-model", "");
+  const result = () => useDashboardState.getState().checks.a;
+  review = async () => { throw Object.assign(new Error("Model unavailable"), { statusCode: 404 }); };
+  await check();
+  assert.equal(result().status, "error");
+  assert.equal(result().message, "HTTP 404 · Model unavailable");
+  assert.deepEqual(notices, [result().message]);
+  review = async () => { throw new DOMException("Gateway deadline exceeded", "TimeoutError"); };
+  await check();
+  assert.match(result().message, /timed out.*Gateway deadline exceeded/);
+  assert.equal(notices[1], result().message);
+  const stale = check();
+  review = async () => "Verdict: unclear";
+  await Promise.all([stale, check()]);
+  assert.equal(notices.length, 2);
+  assert.equal(result().status, "done");
+});
 
 const preview = await load("./permission-preview.ts");
 async function reviewFixture(kind, fields = {}) {

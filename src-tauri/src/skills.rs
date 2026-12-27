@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::files::display_path;
 
-/// The folder under the settings folder and under `.ce-ade` that holds one folder per skill.
+/// The folder in the settings library, in `.ce-ade` and in a plugin package that holds one folder per skill.
 pub const SKILLS_FOLDER: &str = "skills";
 pub const SKILL_FILE: &str = "SKILL.md";
 const IMPORT_SOURCE_KEY: &str = "ce-ade-source";
@@ -21,7 +21,7 @@ const MAX_FIELD_CHARS: usize = 1024;
 pub enum SkillScope {
     /// `<project>/.ce-ade/skills`, shared with the repo.
     Project,
-    /// The shared settings/skills tree.
+    /// The shared skills tree in the settings folder.
     #[serde(alias = "always")]
     Library,
 }
@@ -91,7 +91,12 @@ struct FrontMatter {
 }
 
 pub fn shared_root(settings_folder: &Path) -> PathBuf {
-    settings_folder.join(SKILLS_FOLDER)
+    crate::app_storage::library(settings_folder, SKILLS_FOLDER)
+}
+
+/// Skills that came with an installed plugin.
+pub fn package_root(package: &Path) -> PathBuf {
+    package.join(SKILLS_FOLDER)
 }
 
 /// Initialize the shared skills repository on first use.
@@ -100,8 +105,9 @@ pub fn ensure_shared_skills(settings: &Path) -> Result<(), String> {
     if root.is_dir() {
         return Ok(());
     }
-    fs::create_dir_all(settings)
-        .map_err(|error| format!("Could not create {}: {error}", settings.display()))?;
+    let library = root.parent().unwrap_or(settings);
+    fs::create_dir_all(library)
+        .map_err(|error| format!("Could not create {}: {error}", library.display()))?;
     // Only the caller that created the directory should initialize it.
     match fs::create_dir(&root) {
         Ok(()) => crate::git::init_repo(&root).map_err(|error| {
@@ -765,17 +771,22 @@ mod tests {
         let dir = temp("shared-git");
         let settings = dir.join("settings");
         super::ensure_shared_skills(&settings).unwrap();
-        let git = settings.join("skills/.git");
+        let git = settings.join("skills-and-plugins/skills/.git");
         assert!(git.join("HEAD").is_file());
         super::ensure_shared_skills(&settings).unwrap();
         assert!(list(&settings, Some(&dir)).unwrap().skills.is_empty());
         assert!(!dir.join(".ce-ade").exists());
 
         let existing = dir.join("existing");
-        fs::create_dir_all(existing.join("skills")).unwrap();
+        fs::create_dir_all(existing.join("skills-and-plugins/skills")).unwrap();
         super::ensure_shared_skills(&existing).unwrap();
-        assert!(!existing.join("skills/.git").exists());
-        fs::write(dir.join("skills"), "file").unwrap();
+        assert!(!existing.join("skills-and-plugins/skills/.git").exists());
+        // Not moved yet, so an older folder is used as it is.
+        let older = dir.join("older");
+        fs::create_dir_all(older.join("skills")).unwrap();
+        super::ensure_shared_skills(&older).unwrap();
+        assert!(!older.join("skills/.git").exists() && !older.join("skills-and-plugins").exists());
+        fs::write(dir.join("skills-and-plugins"), "file").unwrap();
         assert!(super::ensure_shared_skills(&dir).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -825,10 +836,10 @@ mod tests {
             "---\nenabled: true\nname: Postgres migrations\ndescription: Writing migrations\nmetadata:\n  author: Example author\n  ce-ade-origin: user\n---\n\nUse the template.\n",
         )
         .unwrap();
-        fs::create_dir_all(settings.join("skills/empty")).unwrap();
-        fs::create_dir_all(settings.join("skills/broken")).unwrap();
+        fs::create_dir_all(settings.join("skills-and-plugins/skills/empty")).unwrap();
+        fs::create_dir_all(settings.join("skills-and-plugins/skills/broken")).unwrap();
         fs::write(
-            settings.join("skills/broken/SKILL.md"),
+            settings.join("skills-and-plugins/skills/broken/SKILL.md"),
             "---\nname: [\n---\n",
         )
         .unwrap();
@@ -871,7 +882,7 @@ mod tests {
     #[test]
     fn a_section_root_skill_has_a_panel_summary_separate_from_installed_skills() {
         let settings = temp("root-skill");
-        let root = settings.join("skills");
+        let root = settings.join("skills-and-plugins/skills");
         fs::create_dir_all(root.join("office/xml")).unwrap();
         fs::write(root.join("SKILL.md"), "---\nname: pptx\ndescription: Slides\n---\n").unwrap();
         fs::write(root.join("office/xml/SKILL.md"), "resource").unwrap();
@@ -887,7 +898,7 @@ mod tests {
     fn nested_skills_keep_their_paths_and_own_their_resources() {
         let settings = temp("nested");
         let project = settings.join("project");
-        let root = settings.join("skills");
+        let root = settings.join("skills-and-plugins/skills");
         for folder in ["Hardware tools/boards/esp32", "other/esp32", ".git/hidden"] {
             let skill = root.join(folder);
             fs::create_dir_all(skill.join("references")).unwrap();
@@ -918,10 +929,10 @@ mod tests {
         let settings = temp("library");
         let project = settings.join("project");
         let folder = "tools/boards/demo";
-        let legacy = settings.join("skills/.old");
+        let legacy = settings.join("skills-and-plugins/skills/.old");
         fs::create_dir_all(&legacy).unwrap();
         fs::write(legacy.join("SKILL.md"), "untouched").unwrap();
-        let source = settings.join("skills").join(folder);
+        let source = settings.join("skills-and-plugins/skills").join(folder);
         fs::create_dir_all(source.join("assets")).unwrap();
         fs::write(source.join("SKILL.md"), "demo").unwrap();
         fs::write(source.join("assets/data"), "original").unwrap();
@@ -973,7 +984,7 @@ mod tests {
         assert!(!skill.exists());
         assert!(
             settings
-                .join("skills/style/references/notes.md")
+                .join("skills-and-plugins/skills/style/references/notes.md")
                 .is_file()
         );
 
@@ -1018,7 +1029,7 @@ mod tests {
             },
         ];
         let source = "https://github.com/example/skills/tree/main/style";
-        let root = settings.join("skills");
+        let root = settings.join("skills-and-plugins/skills");
         let installed = super::install_skill(
             &root,
             "style",

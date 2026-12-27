@@ -26,6 +26,10 @@ pub(crate) fn get(
         activity::clear(root);
         return Ok(json!({"activity":[]}));
     }
+    // Failed lookups are most useful when the index itself is unavailable.
+    if r.op == "activity" {
+        return Ok(json!({"activity": activity::list(root)}));
+    }
     let Some((s, path)) = service::reader(root) else {
         return Ok(json!({"unavailable":true}));
     };
@@ -38,15 +42,26 @@ pub(crate) fn get(
         return Err("Generation changed".into());
     }
     let mut reply = execute(&tx, &r, read)?;
-    if r.op == "activity" {
-        reply["activity"] = activity::list(root);
-    }
     if service::reader(root).is_none_or(|(now, _)| now.generation != Some(generation)) {
         return Err("Generation changed".into());
     }
     reply["generation"] = json!(generation);
     reply["size"] = json!(size);
     Ok(reply)
+}
+
+#[test]
+fn activity_includes_unavailable_queries_without_an_index() {
+    let root = Path::new("target/graph-offline-activity");
+    let request = |op: &str| {
+        get(root, Request { op: op.into(), ..Default::default() }, |_| unreachable!()).unwrap()
+    };
+    activity::measure(root, "agent", "session", "turn", &json!({"args":["context","f"]}), || {
+        Ok(json!({"available":false}))
+    }).unwrap();
+    assert_eq!(request("activity")["activity"][0]["outcome"], "unavailable");
+    request("clear");
+    assert_eq!(request("activity")["activity"], json!([]));
 }
 
 #[test]
@@ -72,9 +87,6 @@ pub(super) fn execute(
         return Err("Invalid search".into());
     }
     let mut out = json!({"items":[],"links":[],"stats":{}});
-    if r.op == "activity" {
-        return Ok(out);
-    }
     if r.op == "statistics" {
         for (key, sql) in [
             (

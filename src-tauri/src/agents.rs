@@ -3319,7 +3319,7 @@ fn daemon_status(busy: bool) -> AgentProcessStatus {
     }
 }
 
-/// Local queue-owner probe. It does not start the agent and does not need MCP servers.
+/// Only a local turn or an active daemon turn makes a saved chat busy.
 pub fn status(
     _app: &AppHandle,
     project: &str,
@@ -3328,8 +3328,8 @@ pub fn status(
 ) -> Result<AgentProcessStatus, String> {
     validate_token(agent, "agent")?;
     validate_token(session, "session name")?;
-    let busy = running_lock().values().any(|run| run.project == project && run.agent == agent && run.session == session);
-    Ok(daemon_status(busy || remote::open_chat(project, agent, session).is_some()))
+    let busy = running_lock().values().any(|run| same_dir(&run.project, project) && run.agent == agent && run.session == session);
+    Ok(daemon_status(busy || remote::chat_running(project, agent, session)))
 }
 
 /// Sends a cooperative cancel and optionally force-stops a stalled local process.

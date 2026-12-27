@@ -27,7 +27,7 @@ type FileState = {
 
 const START: FileState = { status: "loading", encoding: "utf-8", eol: "lf", mtimeMs: 0, dirty: false, saving: false, conflict: false, error: null };
 
-/** Edits a file under the settings folder's `skills` folder. Project skill files open as normal file tabs instead. */
+/** Edits a file in the shared skills folder. Project skill files open as normal file tabs instead. */
 export function SkillFileEditor({ tab, focused }: { tab: SkillEditorTab; focused: boolean }) {
   const scope = domId("skill-file", tab.id);
   const hostRef = useRef<HTMLDivElement>(null);

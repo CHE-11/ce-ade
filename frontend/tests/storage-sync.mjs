@@ -42,7 +42,7 @@ function stage(profile, step) {
   });
 }
 stage(a,"first");
-assert.deepEqual(readdirSync(shared).sort(),["ai-chat","ce-ade.css","ce-ade.json","plugins","skills"]);
+assert.deepEqual(readdirSync(shared).sort(),["ai-chat","ce-ade.css","ce-ade.json","skills-and-plugins"]);
 const chats = join(shared,"ai-chat","conversations");
 const existing = JSON.parse(readFileSync(join(chats,readdirSync(chats)[0]),"utf8"));
 const expired={...existing,id:"aaaaaaaaaaaaaaaa",project:"X:/unlinked/legacy",updatedAt:10};
@@ -82,8 +82,8 @@ stage(legacy,"migrated");
 assert.equal(readdirSync(join(root,"ai-chat","conversations")).length,2);
 assert.equal(readdirSync(join(old,"ai-chat","conversations")).length,1);
 assert.equal(readdirSync(join(root,"ai-chat","agents",id)).length,1);
-assert.equal(readdirSync(join(root,"plugins","packages")).length,1);
-assert.ok(!readFileSync(join(root,"plugins","registry.json"),"utf8").includes("private-project"));
+assert.equal(readdirSync(join(root,"skills-and-plugins","plugins","packages")).length,1);
+assert.ok(!readFileSync(join(root,"skills-and-plugins","plugins","registry.json"),"utf8").includes("private-project"));
 assert.ok(readFileSync(join(local,"state","workspace-state.json"),"utf8").includes("installed"));
 assert.ok(readFileSync(join(local,"state-dev","workspace-state.json"),"utf8").includes("dev"));
 assert.ok(readFileSync(join(local,"temp","plans","fixture.json"),"utf8").includes("ok"));

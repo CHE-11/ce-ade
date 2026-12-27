@@ -5,7 +5,7 @@ import { vaultIndexUpdate } from "@/lib/git-client";
 import { buildNote, replaceNotes, type VaultNote } from "@/lib/knowledge-index";
 import { loadVaultIndex, reloadVaultNotes } from "@/lib/knowledge-vault-io";
 import { projectKey } from "@/lib/paths";
-import { knowledgeDirty, setKnowledgeWikiNotes, type KnowledgeDocument } from "./KnowledgeModeEditor";
+import { knowledgeDirty, type KnowledgeDocument } from "./KnowledgeModeEditor";
 
 type Options = {
   root: string | null | undefined;
@@ -53,7 +53,7 @@ export function useVault({ root, visible, docs, hidden, onError, onChanged }: Op
     const next = changed.length ? replaceNotes(base, changed) : [...base];
     notesRef.current = next;
     setNotes(next);
-    setKnowledgeWikiNotes(next);
+
   }
 
   async function read(vault: string, paths: string[] | null) {

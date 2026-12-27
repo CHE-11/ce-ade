@@ -44,10 +44,10 @@ mod tests {
                             assert!(body.contains(&command) && body.len()>200,"Missing {command}");
                             assert_eq!(body,build_context(&root,"shared","claude",&command)?);
                             assert!(build_context(&root,"private","claude",&command)?.is_empty());
-                            assert!(skills::shared_root(&path).join(name).join("SKILL.md").is_file());
+                            assert!(skills::package_root(&path).join(name).join("SKILL.md").is_file());
                         }
                         if source=="obra/superpowers" {
-                            assert!(skills::shared_root(&path).join("systematic-debugging/root-cause-tracing.md").is_file());
+                            assert!(skills::package_root(&path).join("systematic-debugging/root-cause-tracing.md").is_file());
                         }
                         mutate(&root,|list|{list.clear();Ok(())})?;
                         assert!(!path.exists());
@@ -154,7 +154,7 @@ pub struct Plugin {
 }
 
 fn root(app: &AppHandle) -> Result<PathBuf, String> {
-    let path=crate::app_storage::config(app)?.join("plugins");
+    let path=crate::app_storage::library(&crate::app_storage::config(app)?,"plugins");
     if path.is_symlink() || path.join("registry.json").is_symlink(){return Err("Unexpected plugin link".into())}
     Ok(path)
 }
@@ -295,10 +295,17 @@ pub async fn plugin_install(
     let (handle, registration) = futures::future::AbortHandle::new_pair();
     {
         let mut slot=INSTALL.lock().map_err(|_|"Installation lock failed")?;
-        if slot.is_some(){return Err("Another installation is downloading.".into());}
+        if slot.is_some(){return Err("Another installation is in progress.".into());}
         *slot=Some(handle);
     }
     let download=futures::future::Abortable::new(async {
+        if source.starts_with("local:") {
+            let (info, items) = discovery::local_snapshot(&source, selected.clone()).await?;
+            if info.revision != revision {
+                return Err(String::from("The local plugin changed. Inspect the folder again."));
+            }
+            return Ok((info, items));
+        }
         let info = discovery::inspect(source).await?;
         if info.revision != revision {
             return Err(String::from("The source changed. Preview the new revision first."));
@@ -307,7 +314,7 @@ pub async fn plugin_install(
         Ok((info,prepared))
     },registration).await;
     INSTALL.lock().map_err(|_|"Installation lock failed")?.take();
-    let (info,prepared)=download.map_err(|_|"Download cancelled")??;
+    let (info,prepared)=download.map_err(|_|"Installation cancelled")??;
     blocking(move || {
         let _lock=crate::app_storage::storage_lock()?;
         let root = root(&app)?;
@@ -345,6 +352,9 @@ pub async fn plugin_install(
                 .iter_mut()
                 .find(|p| p.current.info.id == current.info.id)
             {
+                if (p.current.info.source == "local:") != (current.info.source == "local:") {
+                    return Err("This plugin ID is in use by a different source. Rename the local folder.".into());
+                }
                 p.config=Config::default();
                 p.previous = Some(std::mem::replace(&mut p.current, current));
             } else {
@@ -499,7 +509,7 @@ fn turn_context(root:&Path, project:&str, agent:&str, text:&str, session_start:b
             let dir=package(&root,&p.current)?;
             let id=&p.current.info.id;
             if p.current.selected.is_empty() { continue; }
-            let root = skills::shared_root(&dir);
+            let root = skills::package_root(&dir);
             let mut entries = Vec::new();
             skills::list_root(&root, "", SkillScope::Library, &mut entries);
             for skill in entries {
@@ -585,5 +595,47 @@ fn portable_packages_require_machine_approval(){
     assert!(!read(&other).unwrap()[0].config.enabled);
     fs::write(package.join("content"),"changed").unwrap();
     assert!(!read(&source).unwrap()[0].config.enabled);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn approvals_follow_plugins_into_the_shared_library(){
+    let dir=std::env::temp_dir().join(format!("plugin-library-{}",uuid::Uuid::new_v4()));
+    let save=|root:&Path,id:&str,directory:&str|{
+        let info:Preview=serde_json::from_value(serde_json::json!({"id":id,"source":id,"revision":"a","skills":[],"detected":[],"readme":""})).unwrap();
+        let current=Version{info,selected:vec![],installed:1,directory:directory.into()};
+        let package=package(root,&current).unwrap();
+        fs::create_dir_all(&package).unwrap();
+        fs::write(package.join("content"),id).unwrap();
+        let config=Config{enabled:true,..Default::default()};
+        let target=approval(root,&current).unwrap();
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(target,serde_json::to_vec(&config).unwrap()).unwrap();
+        let list=[Plugin{config:public_config(&config),current,previous:None}];
+        fs::write(root.join("registry.json"),serde_json::to_vec(&list).unwrap()).unwrap();
+    };
+    let enabled=|root:&Path|read(root).unwrap().into_iter().filter(|p|p.config.enabled).map(|p|p.current.info.id).collect::<Vec<_>>();
+    let earlier=dir.join("plugins");
+    save(&earlier,"test/first","41");
+    assert!(crate::app_storage::gather(&dir,"","").unwrap().is_none());
+    let library=crate::app_storage::library(&dir,"plugins");
+    assert_eq!(library,dir.join("skills-and-plugins/plugins"));
+    assert_eq!(enabled(&library),["test/first"]);
+
+    // An older build on a synced computer installs one more in the old place.
+    save(&earlier,"test/second","42");
+    assert!(crate::app_storage::gather(&dir,"","").unwrap().is_none());
+    assert_eq!(enabled(&library),["test/first","test/second"]);
+    assert!(!earlier.exists());
+
+    // Another computer moved the synced files, so only this computer's approvals still have to follow.
+    let synced=dir.join("synced");
+    save(&synced.join("plugins"),"test/third","43");
+    fs::create_dir_all(synced.join("skills-and-plugins")).unwrap();
+    fs::rename(synced.join("plugins"),synced.join("skills-and-plugins/plugins")).unwrap();
+    let library=crate::app_storage::library(&synced,"plugins");
+    assert!(enabled(&library).is_empty());
+    assert!(crate::app_storage::gather(&synced,"","").unwrap().is_none());
+    assert_eq!(enabled(&library),["test/third"]);
     fs::remove_dir_all(dir).unwrap();
 }

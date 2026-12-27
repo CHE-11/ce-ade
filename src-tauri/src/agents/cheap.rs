@@ -7,6 +7,23 @@ mod desktop;
 mod grouping;
 mod routing;
 
+/// Reuse the same provider, price, visibility and context limits as Cheap mode.
+pub(super) fn lighter_model(app: &AppHandle, root: &PromptRequest) -> Option<(String, Option<String>)> {
+    let options = remote::options(&root.agent, root.model.as_deref());
+    let models = routing::models(root, &options);
+    if models.is_empty() {
+        return None;
+    }
+    tauri::async_runtime::block_on(crate::agent_models::warm_chat_prices());
+    let prices = crate::agent_models::routing_quotes(&root.agent, models.iter().map(|m| m.id.as_str()));
+    let (model, _) = routing::select(app, root, &models, &prices).ok()?;
+    let thinking = match root.thinking.as_deref() {
+        Some(limit) => Some(routing::worker_level(&remote::options(&root.agent, Some(&model)), limit)?),
+        None => None,
+    };
+    Some((model, thinking))
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Stage {

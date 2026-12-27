@@ -4,6 +4,7 @@ import type { AppSettings } from "../../../types/git";
 import { appSettings, openSettingsWindow } from "./git-client";
 import { openAppLink } from "./open-link";
 import { useLayout } from "./stores/layout";
+import { usePlugins } from "./stores/plugins";
 import { receiveModelUpdate, type ModelUpdate } from "./stores/agent-catalog";
 import { useEditor, type SettingsRequest } from "./stores/editor";
 import { messageOf } from "./tree";
@@ -80,6 +81,9 @@ export function useSettingsWindow(host: Host) {
           useLayout.getState().showTool("logs");
           break;
         case "plugins":
+          usePlugins.getState().setPanelView("plugins");
+          useLayout.getState().showTool("skills");
+          break;
         case "connect": useLayout.getState().showTool(data.kind); break;
         case "file": useEditor.getState().openFile(data.path); break;
         case "link":

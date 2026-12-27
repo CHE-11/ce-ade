@@ -17,6 +17,7 @@ import {
 import { formatPropertyValue, noteProperties, parsePropertyInput, setNoteProperty } from "@/lib/knowledge-properties";
 import { cn } from "@/lib/cn";
 import type { SavedQuery } from "@/lib/knowledge-vault-io";
+import { DataviewHelp } from "./DataviewHelp";
 
 type Open = (path: string) => void;
 type HoverNote = (note: VaultNote | null, x: number, y: number, open?: boolean) => void;
@@ -124,8 +125,13 @@ export function KnowledgeTagsView({ notes, onOpen, onHoverTag }: { notes: VaultN
   );
 }
 
-export function KnowledgeGraphView({ notes, active, localDefault = false, onOpen }: { notes: VaultNote[]; active: string; localDefault?: boolean; onOpen: Open }) {
-  const [local, setLocal] = useState(localDefault);
+export function KnowledgeGraphView({ notes, active, local, setLocal, onOpen }: {
+  notes: VaultNote[];
+  active: string;
+  local: boolean;
+  setLocal: (local: boolean) => void;
+  onOpen: Open;
+}) {
   const [orphans, setOrphans] = useState(true);
   const [tag, setTag] = useState("");
   const [folder, setFolder] = useState("");
@@ -143,12 +149,12 @@ export function KnowledgeGraphView({ notes, active, localDefault = false, onOpen
     }
     return pool;
   }, [activeNote, folder, local, notes, orphans, tag]);
-  const edges = graphEdges(shown);
+  const edges = useMemo(() => graphEdges(shown), [shown]);
   const points = useMemo(() => forceLayout(shown.map(note => note.path), edges, 320, 280, Math.min(120, 40 + shown.length)), [edges, shown]);
   const byPath = new Map(points.map(point => [point.id, point]));
   return (
     <div id="knowledge-graph-view" className="flex min-h-0 flex-1 flex-col overflow-auto p-2">
-      <div id="knowledge-graph-filters" className="mb-2 flex flex-col gap-1">
+      <div id="knowledge-graph-filters" className="mb-2 flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2">
         <label id="knowledge-graph-local-label" className="flex items-center gap-2 text-[11px] text-zinc-400">
           <input id="knowledge-graph-local" type="checkbox" checked={local} onChange={event => setLocal(event.target.checked)} />
           Local graph
@@ -157,18 +163,18 @@ export function KnowledgeGraphView({ notes, active, localDefault = false, onOpen
           <input id="knowledge-graph-orphans" type="checkbox" checked={orphans} onChange={event => setOrphans(event.target.checked)} />
           Show orphans
         </label>
-        <select id="knowledge-graph-tag" value={tag} className="rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-200" onChange={event => setTag(event.target.value)}>
+        <select id="knowledge-graph-tag" value={tag} className="min-w-0 max-w-full rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-200" onChange={event => setTag(event.target.value)}>
           <option id="knowledge-graph-tag-all" value="">All tags</option>
           {tags.map(name => <option id={"knowledge-graph-tag-" + name} key={name} value={name}>#{name}</option>)}
         </select>
-        <select id="knowledge-graph-folder" value={folder} className="rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-200" onChange={event => setFolder(event.target.value)}>
+        <select id="knowledge-graph-folder" value={folder} className="min-w-0 max-w-full rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-200" onChange={event => setFolder(event.target.value)}>
           <option id="knowledge-graph-folder-all" value="">All folders</option>
           {folders.map(name => <option id={"knowledge-graph-folder-" + name} key={name} value={name}>{name}</option>)}
         </select>
       </div>
       {!shown.length && <p id="knowledge-graph-empty" className="p-2 text-xs text-zinc-500">Open a vault with notes to see the graph.</p>}
       {!!shown.length && (
-        <svg id="knowledge-graph-svg" viewBox="0 0 320 280" className="h-full w-full">
+        <svg id="knowledge-graph-svg" viewBox="0 0 320 280" className="min-h-40 w-full flex-1">
           {edges.map((edge, index) => {
             const from = byPath.get(edge.from);
             const to = byPath.get(edge.to);
@@ -256,11 +262,12 @@ export function KnowledgeDataviewPanel({ notes, current, saved = [], onOpen, onS
   const result = useMemo(() => runDataviewQuery(ran, notes, current), [ran, notes, current]);
   return (
     <div id="knowledge-dataview-panel" className="flex min-h-0 flex-1 flex-col gap-2 p-2">
-      <textarea id="knowledge-dataview-query" value={query} className="h-28 rounded border border-zinc-800 bg-zinc-950 p-2 font-mono text-[11px] text-zinc-100 outline-none" onChange={event => setQuery(event.target.value)} />
+      <textarea id="knowledge-dataview-query" aria-label="Dataview query" value={query} className="h-28 rounded border border-zinc-800 bg-zinc-950 p-2 font-mono text-[11px] text-zinc-100 outline-none focus-visible:border-sky-400" onChange={event => setQuery(event.target.value)} />
       <div id="knowledge-dataview-actions" className="flex gap-2">
         <button id="knowledge-dataview-run" type="button" className="rounded bg-zinc-800 px-2 py-1 text-xs text-zinc-100 hover:bg-zinc-700" onClick={() => setRan(query)}>Run query</button>
         <button id="knowledge-dataview-save" type="button" className="rounded px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800" onClick={() => onSaveQuery?.(query.split("\n")[0] || "Query", query)}>Save query</button>
       </div>
+      <DataviewHelp notes={notes} />
       {saved.map(item => (
         <button id={"knowledge-dataview-saved-" + item.id} key={item.id} type="button" className="text-left text-[11px] text-zinc-400 hover:text-white" onClick={() => { setQuery(item.query); setRan(item.query); }}>{item.name}</button>
       ))}

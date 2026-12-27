@@ -20,7 +20,7 @@ export function CompletionLogPanelView({ project, scope }: { project: string | n
   }, [editor]);
   const disabled = useSuggestionsDisabled(project);
   const issue = !root ? "Select a project." :
-    disabled ? "Disabled by * in .ce-ade/ignore/suggestion.ignore." :
+    disabled ? "Disabled by * in .ce-ade/ignore/.suggestionignore." :
     !editor.completionEnabled ? "Disabled globally. Enable inline AI completion in Settings → Editor." :
     missingKey ? "Add a Vercel AI Gateway key in Settings → AI Chat." :
     !editor.completionModel ? "Select a completion model in Settings → Editor." : "";

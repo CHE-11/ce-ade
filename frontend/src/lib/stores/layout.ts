@@ -3,13 +3,13 @@ import { create } from "zustand";
 import { flushWorkspaceState, readState, writeState } from "../workspace-state";
 
 export type ToolId = EditorToolId | typeof BOTTOM_DEFAULT[number];
-export type EditorToolId = "codeGraph" | "projects" | "explorer" | "search" | "scm" | "pullRequests" | "issues" | "tasks" | "skills" | "plugins" | "history" | "sidekick" | "logs" | "usage" | "models" | "endpointer" | "connect";
+export type EditorToolId = "codeGraph" | "projects" | "explorer" | "search" | "scm" | "pullRequests" | "issues" | "tasks" | "skills" | "history" | "sidekick" | "logs" | "usage" | "models" | "endpointer" | "connect";
 export type LogsTab = "completion" | "focus" | "worktree" | "daemon" | "daemonTest" | "sessions" | "usage" | "processes";
 export type SideId = "left" | "right";
 /** Where an activity-rail icon sits on its side. */
 export type RailBand = "top" | "bottom";
 /** Rail buttons that open something outside the side panels. */
-export type RailLauncher = "modes" | "dashboard";
+export type RailLauncher = "modes";
 export type RailItem = ToolId | "bottom-panel" | RailLauncher;
 export const RAIL_ACTIONS = ["shortcuts", "help", "settings"] as const;
 export type RailAction = typeof RAIL_ACTIONS[number];
@@ -50,7 +50,6 @@ export type LayoutState = {
   bottomInRail: boolean;
   bottomDock: RailDock;
   modesDock: RailDock;
-  dashboardDock: RailDock;
   /** Header stays visible; the body is hidden and the panel shrinks to the tab bar. */
   bottomCollapsed: boolean;
   bottomHeight: number;
@@ -67,7 +66,7 @@ const RAIL_LABELS_KEY = "railLabels";
 const LEFT_TOP: ToolId[] = ["projects", "explorer", "search", "codeGraph", "scm", "pullRequests", "issues", "tasks", "endpointer"];
 const LEFT_BOTTOM: ToolId[] = ["connect"];
 const LEFT_DEFAULT = [...LEFT_TOP, ...LEFT_BOTTOM];
-const RIGHT_TOP: ToolId[] = ["skills", "plugins", "history", "sidekick", "usage", "models"];
+const RIGHT_TOP: ToolId[] = ["skills", "history", "sidekick", "usage", "models"];
 const RIGHT_BOTTOM: ToolId[] = ["logs"];
 const RIGHT_DEFAULT = [...RIGHT_TOP, ...RIGHT_BOTTOM];
 const BOTTOM_DEFAULT = ["terminal", "errors"] as const;
@@ -86,8 +85,7 @@ export const TOOL_LABELS: Record<ToolId, string> = {
   pullRequests: "Pull Request",
   issues: "Issues",
   tasks: "Tasks",
-  skills: "Skills",
-  plugins: "Plugins",
+  skills: "Skills & Plugins",
   history: "Agent History",
   connect: "Connect",
   sidekick: "Sidekick",
@@ -114,7 +112,6 @@ const DEFAULTS: LayoutState = {
   bottomInRail: false,
   bottomDock: { side: "right", band: "bottom", index: 0 },
   modesDock: { side: "right", band: "top", index: RIGHT_TOP.length },
-  dashboardDock: { side: "left", band: "top", index: 0 },
   bottomCollapsed: false,
   bottomHeight: LAYOUT_LIMITS.bottom.initial,
   bottomTab: "terminal",
@@ -140,7 +137,7 @@ export function isEditorTool(value: unknown): value is EditorToolId {
 }
 
 export function isRailLauncher(value: unknown): value is RailLauncher {
-  return value === "modes" || value === "dashboard";
+  return value === "modes";
 }
 
 export function isToolId(value: unknown): value is ToolId {
@@ -289,6 +286,33 @@ function migrateLogs(raw: RawLayout): LogsTab {
   return tab;
 }
 
+/** Plugins moved into the Skills panel. Follow the selection and close the gap its icon leaves beside docked icons. */
+function migratePlugins(raw: RawLayout) {
+  const holds = (list: unknown, tool: string) => Array.isArray(list) && list.includes(tool);
+  for (const side of ["left", "right"] as const) {
+    const slot = raw[side];
+    if (!slot || !Array.isArray(slot.order)) continue;
+    if (slot.active === "plugins" && holds(slot.order, "skills")) slot.active = "skills";
+    const pos = slot.order.indexOf("plugins");
+    if (pos < 0) continue;
+    const boundary = clampTopCount(slot.topCount, slot.order.length);
+    const band: RailBand = pos < boundary ? "top" : "bottom";
+    const items: unknown[] = band === "top" ? slot.order.slice(0, boundary) : slot.order.slice(boundary);
+    const docks = (["modesDock", "dashboardDock", ...(raw.bottomInRail === true ? ["bottomDock" as const] : [])] as const)
+      .flatMap(name => {
+        const dock = raw[name];
+        return dock && dock.side === side && dock.band === band && typeof dock.index === "number" ? [{ name, dock, index: dock.index }] : [];
+      })
+      .sort((a, b) => a.index - b.index);
+    for (const { name, index } of docks) items.splice(Math.max(0, Math.min(index, items.length)), 0, name);
+    const icon = items.indexOf("plugins");
+    for (const { name, dock, index } of docks) {
+      if (items.indexOf(name) > icon) raw[name] = { ...dock, index: Math.max(0, index - 1) };
+    }
+  }
+  if (raw.bottomTab === "plugins" && holds(raw.bottomTools, "skills")) raw.bottomTab = "skills";
+}
+
 function legacyModesDock(raw: RawLayout): RailDock | null {
   for (const side of ["left", "right"] as const) {
     const order = raw[side]?.order;
@@ -317,6 +341,7 @@ function readDock(raw: Partial<RailDock> | undefined, fallback: RailDock): RailD
 /** Reads the shared layout. Older files that stored one side and a separate agent panel are mapped onto the two sides. Per-project copies are left in the file and ignored. */
 export function savedLayout(): LayoutState {
   const raw: RawLayout = migrateSidekick(readState<RawLayout | null>(KEY, null) ?? {});
+  migratePlugins(raw);
   const migratedModesDock = raw.modesDock ? null : legacyModesDock(raw);
   if (raw.left === undefined && raw.right === undefined) {
     raw.left = { open: raw.sideOpen, width: raw.sideWidth, active: isTool(raw.sideView) ? raw.sideView : DEFAULTS.left.active };
@@ -341,12 +366,14 @@ export function savedLayout(): LayoutState {
     orders[side] = orders[side].filter(remaining);
   }
   const bottomInRail = raw.bottomInRail === true;
-  // Dashboard goes first in the left rail. A layout saved before it existed shifts its docked icons down one so their order holds.
-  const dashboardDock = readDock(raw.dashboardDock, DEFAULTS.dashboardDock);
-  const belowDashboard = (dock: RailDock) => !raw.dashboardDock && dock.side === "left" && dock.band === "top" ? { ...dock, index: dock.index + 1 } : dock;
+  // Older layouts count the Dashboard launcher in the visual index of later icons.
+  const dashboard = raw.dashboardDock;
+  const withoutDashboard = (dock: RailDock) =>
+    dashboard?.side === dock.side && dashboard.band === dock.band && typeof dashboard.index === "number" &&
+    dashboard.index >= 0 && dashboard.index < dock.index ? { ...dock, index: dock.index - 1 } : dock;
   const savedBottomDock = readDock(raw.bottomDock, DEFAULTS.bottomDock);
-  const bottomDock = bottomInRail ? belowDashboard(savedBottomDock) : savedBottomDock;
-  const modesDock = belowDashboard(raw.modesDock ? readDock(raw.modesDock, DEFAULTS.modesDock) : (migratedModesDock ?? { ...DEFAULTS.modesDock }));
+  const bottomDock = bottomInRail ? withoutDashboard(savedBottomDock) : savedBottomDock;
+  const modesDock = raw.modesDock ? withoutDashboard(readDock(raw.modesDock, DEFAULTS.modesDock)) : (migratedModesDock ?? { ...DEFAULTS.modesDock });
   return {
     sidekickView: raw.sidekickView,
     logsTab,
@@ -359,7 +386,6 @@ export function savedLayout(): LayoutState {
     bottomInRail,
     bottomDock,
     modesDock,
-    dashboardDock,
     bottomCollapsed: typeof raw.bottomCollapsed === "boolean" ? raw.bottomCollapsed : DEFAULTS.bottomCollapsed,
     bottomHeight: clamp(raw.bottomHeight, LAYOUT_LIMITS.bottom),
     bottomTools,
@@ -420,7 +446,6 @@ function save(state: LayoutState) {
     bottomInRail: state.bottomInRail,
     bottomDock: state.bottomDock,
     modesDock: state.modesDock,
-    dashboardDock: state.dashboardDock,
     bottomCollapsed: state.bottomCollapsed,
     bottomHeight: state.bottomHeight,
     bottomTab: state.bottomTab,
@@ -435,7 +460,7 @@ function railBands(order: ToolId[], topCount: number) {
 }
 
 export function railBandItems(
-  state: Pick<LayoutState, "left" | "right" | "bottomInRail" | "bottomDock" | "modesDock" | "dashboardDock">,
+  state: Pick<LayoutState, "left" | "right" | "bottomInRail" | "bottomDock" | "modesDock">,
   side: SideId,
   band: RailBand,
 ): RailItem[] {
@@ -444,9 +469,6 @@ export function railBandItems(
   const docked: { item: "bottom-panel" | RailLauncher; index: number }[] = [];
   if (state.modesDock.side === side && state.modesDock.band === band) {
     docked.push({ item: "modes", index: state.modesDock.index });
-  }
-  if (state.dashboardDock.side === side && state.dashboardDock.band === band) {
-    docked.push({ item: "dashboard", index: state.dashboardDock.index });
   }
   if (state.bottomInRail && state.bottomDock.side === side && state.bottomDock.band === band) {
     docked.push({ item: "bottom-panel", index: state.bottomDock.index });
@@ -598,7 +620,6 @@ export const useLayout = create<LayoutStore>((set, get) => {
           active: slot.active === tool ? order[0] ?? null : slot.active, open: slot.open && order.length > 0 },
         bottomDock: adjustDock(state.bottomDock),
         modesDock: adjustDock(state.modesDock),
-        dashboardDock: adjustDock(state.dashboardDock),
         bottomTools: place(state.bottomTools, tool, bottomIndex ?? state.bottomTools.length),
         bottomTab: tool, bottomInRail: false,
         bottomOpen: true, bottomCollapsed: false, zen: false,
@@ -640,12 +661,10 @@ export const useLayout = create<LayoutStore>((set, get) => {
       }
       const bottomDock = findDocked(bands, "bottom-panel") ?? state.bottomDock;
       const modesDock = findDocked(bands, "modes") ?? state.modesDock;
-      const dashboardDock = findDocked(bands, "dashboard") ?? state.dashboardDock;
       if (tool === "bottom-panel") {
         update({
           bottomDock,
           modesDock,
-          dashboardDock,
           bottomInRail: true,
           bottomOpen: true,
           bottomCollapsed: false,
@@ -655,8 +674,8 @@ export const useLayout = create<LayoutStore>((set, get) => {
         return;
       }
       if (isRailLauncher(tool)) {
-        if (sameDock(modesDock, state.modesDock) && sameDock(dashboardDock, state.dashboardDock) && sameDock(bottomDock, state.bottomDock)) return;
-        update({ modesDock, dashboardDock, bottomDock });
+        if (sameDock(modesDock, state.modesDock) && sameDock(bottomDock, state.bottomDock)) return;
+        update({ modesDock, bottomDock });
         void flushWorkspaceState();
         return;
       }
@@ -672,7 +691,6 @@ export const useLayout = create<LayoutStore>((set, get) => {
           [side]: { ...state[side], ...nextDest, active: tool, open: true },
           bottomDock,
           modesDock,
-          dashboardDock,
           bottomTools,
           bottomTab: activeOf(bottomTools, state.bottomTab),
           bottomOpen: state.bottomOpen && bottomTools.length > 0,
@@ -685,11 +703,10 @@ export const useLayout = create<LayoutStore>((set, get) => {
         if (
           sameDock(bottomDock, state.bottomDock)
           && sameDock(modesDock, state.modesDock)
-          && sameDock(dashboardDock, state.dashboardDock)
           && sameTools(nextDest.order, state[side].order)
           && nextDest.topCount === state[side].topCount
         ) return;
-        update({ bottomDock, modesDock, dashboardDock, [side]: { ...state[side], ...nextDest } });
+        update({ bottomDock, modesDock, [side]: { ...state[side], ...nextDest } });
         void flushWorkspaceState();
         return;
       }
@@ -699,7 +716,6 @@ export const useLayout = create<LayoutStore>((set, get) => {
         zen: false,
         bottomDock,
         modesDock,
-        dashboardDock,
         [fromSide]: {
           ...state[fromSide],
           ...nextSource,

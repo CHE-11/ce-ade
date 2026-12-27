@@ -4,7 +4,7 @@ use std::collections::HashMap;
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 fn valid_mode(mode: &str) -> bool {
-    matches!(mode, "chat" | "agent" | "knowledge" | "dumb")
+    matches!(mode, "chat" | "agent" | "dashboard" | "knowledge" | "dumb")
 }
 
 pub(crate) fn is_workspace(label: &str) -> bool {
@@ -60,6 +60,8 @@ mod tests {
         assert!(label("agent").unwrap().starts_with("workspace-agent-"));
         assert!(label("knowledge").unwrap().starts_with("workspace-knowledge-"));
         assert!(label("dumb").unwrap().starts_with("workspace-dumb-"));
+        assert!(is_workspace(&label("dashboard").unwrap()));
+        assert!(!is_workspace("workspace-dashboard-0"));
         assert!(label("main").is_err());
     }
 

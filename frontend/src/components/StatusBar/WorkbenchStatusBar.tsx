@@ -21,6 +21,8 @@ import type { AppUpdates } from "../../lib/use-git-ui";
 import { checkOnline, useOnlineState } from "../../lib/use-online";
 import { indexStatus } from "../../lib/workbench-client";
 import { codeGraphStatus, rebuildCodeGraph, setCodeGraph } from "../../lib/git-client";
+import { GraphUsage } from "../Panels/CodeGraphPanel/GraphUsage";
+import { useQuery as useGraphQuery } from "../Panels/CodeGraphPanel/useCodeGraph";
 import type { CodeGraphStatus } from "../../../../types/git";
 import { TaskStatusItems } from "./TaskStatusItems";
 import { CompletionModelSelector } from "../Settings/CompletionModelSelector";
@@ -80,7 +82,7 @@ function InlineCompletionItem({ onOpenEditorSettings }: { onOpenEditorSettings: 
   const [openRoot, setOpenRoot] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [failedRoot, setFailedRoot] = useState<string | null>(null);
-  const title = disabled ? "Disabled by * in .ce-ade/ignore/suggestion.ignore" : root ? `Inline AI completion for ${project?.name} is ${enabled ? "on" : "off"}` : "Select a project to manage inline AI completion";
+  const title = disabled ? "Disabled by * in .ce-ade/ignore/.suggestionignore" : root ? `Inline AI completion for ${project?.name} is ${enabled ? "on" : "off"}` : "Select a project to manage inline AI completion";
 
   async function saveCompletion(patch: Partial<Pick<typeof editor, "completionModel" | "completionEnabled" | "completionDelay" | "completionTokens">>) {
     if (!root || saving || !loaded) return;
@@ -125,7 +127,7 @@ function InlineCompletionItem({ onOpenEditorSettings }: { onOpenEditorSettings: 
             <span id="status-completion-thumb" className={cn("size-4 rounded-full bg-white transition-transform", editor.completionEnabled && "translate-x-4")} />
           </button>
         </div>
-        <p id="status-completion-project" className="text-zinc-400">All projects{disabled && ". This project is disabled by * in .ce-ade/ignore/suggestion.ignore."}</p>
+        <p id="status-completion-project" className="text-zinc-400">All projects{disabled && ". This project is disabled by * in .ce-ade/ignore/.suggestionignore."}</p>
         <label id="status-completion-model-label" htmlFor="status-completion-model" className="mt-2 mb-1 block text-zinc-400">
           Completion model
         </label>
@@ -186,6 +188,7 @@ function projectIndexSummary(localPath: boolean, status: IndexStatus | null | un
 }
 
 function GraphDetails({ project }: { project: string }) {
+  const history = useGraphQuery(project, {op: "activity"}, "");
   const [status, setStatus] = useState<CodeGraphStatus>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -232,6 +235,12 @@ function GraphDetails({ project }: { project: string }) {
         <div>{status.files.toLocaleString()} files · {status.symbols.toLocaleString()} symbols · {status.edges.toLocaleString()} links</div>
         {status.updated && <div>Last updated {new Date(status.updated).toLocaleString()}</div>}
       </>}
+      <div id="status-graph-usage" className="mt-2">
+        <div className="font-medium text-zinc-100">Recent agent activity</div>
+        {!history ? "Loading agent activity…" : history.activity
+          ? <GraphUsage activity={history.activity} />
+          : "Activity unavailable. Retrying…"}
+      </div>
       {(error || status?.error) && <div role="alert" className="text-amber-400">{error || status?.error}</div>}
       <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
         <label className="flex items-center gap-2">
@@ -319,7 +328,7 @@ function IndexStatusItem({ index }: { index: IndexStatus | null }) {
         id="status-index"
         ref={buttonRef}
         type="button"
-        title="Project file index details"
+        title="Project file index and Code Graph agent activity"
         aria-label={ready ? "Indexed project details" : "Project indexing details"}
         aria-expanded={Boolean(anchor)}
         aria-controls="status-index-popover"

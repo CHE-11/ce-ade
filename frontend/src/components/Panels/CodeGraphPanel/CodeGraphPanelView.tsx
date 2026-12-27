@@ -58,7 +58,8 @@ export function CodeGraphPanelView({project,scope,instance}:{project:string;scop
  const {data,loadMore,limit}=useNeighborhood(project,center,v,s?.generation,revision);
  const rows=useMemo(()=>data?.rows.filter(r=>(!v.confidence||v.confidence===r.edge.confidence)&&
  (v.tab==="Graph"||[neighbor(r)?.name,r.edge.spelling,r.edge.source.path].join(" ").toLowerCase().includes(v.filter.toLowerCase())))??[],[data,v.confidence,v.filter,v.tab]);
- const info=useQuery(project,ready&&v.tab==="Index"?{op:"statistics"}:ready&&v.tab==="Agent activity"?{op:"activity"}:null,version);
+ const activity=v.tab==="Agent activity";
+ const info=useQuery(project,activity?{op:"activity"}:ready&&v.tab==="Index"?{op:"statistics"}:null,activity?String(revision):version);
  async function run(op:string){
  tell("");
  try{
@@ -102,10 +103,12 @@ export function CodeGraphPanelView({project,scope,instance}:{project:string;scop
    <button className="mx-2 my-1 shrink-0 self-start text-sky-400" onClick={()=>useLayout.getState().showTool("search")}>Open Search</button>
  )}
  {s&&v.tab==="Index"?<CodeGraphIndex status={s} data={info?.generation===s.generation?info:undefined} run={run}/>:
+ activity?<>{!info?<p role="status" className="p-2">Loading agent activity…</p>:
+ !info.activity?<p className="p-2">Agent activity unavailable. Reload to retry.</p>:
+ <CodeGraphActivity items={info.activity} clear={()=>run("clear")} find={term=>update({tab:"Graph",term,kind:"",language:""})}/>}</>:
  !ready?<div className="p-3" role="status">
  <p>Graph {error?"unavailable":s?.state??"waiting"}. See Index for progress and controls.</p>
  </div>:
- v.tab==="Agent activity"?info?.unavailable?<p>Activity unavailable</p>:<CodeGraphActivity items={info?.activity??[]} clear={()=>run("clear")} find={term=>update({tab:"Graph",term,kind:"",language:""})}/>:
  searching?<div className="min-h-0 flex-1 overflow-auto p-1">
  {!search?"Searching…":search.unavailable?"Search unavailable. Reload to retry.":!results.length?"No indexed match. Try another name or check Index.":null}
  {search?.stale&&<p>Some matches were excluded. Check Index for updates.</p>}

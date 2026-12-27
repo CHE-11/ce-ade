@@ -7,7 +7,6 @@ import { useLayout } from "../../lib/stores/layout";
 import { useProjects } from "../../lib/stores/projects";
 import { useSettings } from "../../lib/stores/settings";
 import { messageOf } from "../../lib/tree";
-import { Button } from "../Button";
 import { ContextMenu, ContextMenuItem } from "../ContextMenu";
 import { useNewProjectDialog } from "../Dialogs/NewProjectDialog";
 import { ProjectsPanel } from "../Panels/ProjectsPanel/ProjectsPanel";
@@ -22,11 +21,11 @@ import { closeBrief, scrollTops, toggleCard, useDashboardState } from "./dashboa
 import { writeDashboardView } from "./dashboard-view";
 import { DashboardBoard } from "./DashboardBoard";
 import { DashboardBrief } from "./DashboardBrief";
-import { DashboardComposer } from "./DashboardComposer";
 import { DashboardFilters } from "./DashboardFilters";
 import { DashboardInsights } from "./DashboardInsights";
 import { DashboardOverview } from "./DashboardOverview";
 import { IconButton, TextButton } from "./DashboardParts";
+import { DashboardTasks } from "./DashboardTasks";
 import { DashboardToolbar } from "./DashboardToolbar";
 import { focusCard } from "./focus-row";
 import { focusReview } from "./ReviewQueue";
@@ -35,22 +34,28 @@ import { useDashboardView } from "./useDashboardView";
 
 const notice = (caught: unknown) => usePrompts.getState().setNotice(messageOf(caught));
 
-const addGroup = async () => {
+const addGroup = async (onShowAgent: () => void) => {
   try {
     await useProjects.getState().createGroup();
     // Groups only show in the Projects panel, where they are named and filled.
     useLayout.getState().showTool("projects");
+    onShowAgent();
   } catch (caught) {
     notice(caught);
   }
 };
 
 /** A cross-project inbox. The queue stays independent of the sidebar's filters and of chat list refreshes. */
-export function DashboardTab({ onAddProject }: { onAddProject: () => void }) {
+export function Dashboard({ onAddProject, onShowAgent }: { onAddProject: () => void; onShowAgent: () => void }) {
   const tree = useProjectsTreeView();
   const settings = useDashboardView();
   const { view, boardGroup } = settings;
-  const data = useDashboard();
+  const rootRef = useRef<HTMLDivElement>(null);
+  // A delayed open must not switch modes after the user has left the Dashboard.
+  const showAgent = () => {
+    if (rootRef.current) onShowAgent();
+  };
+  const data = useDashboard(showAgent);
   const query = useDashboardState((state) => state.query);
   const filter = useDashboardState((state) => state.filter);
   const selection = useDashboardState((state) => state.projectId);
@@ -59,14 +64,10 @@ export function DashboardTab({ onAddProject }: { onAddProject: () => void }) {
   const filtered = Boolean(query.trim() || projectId || filter !== "all");
   const visible = filterDashboard(data, filters);
   const singleOpen = useSettings((state) => state.singleProjectOpen);
-  const projectsPanelShowing = useLayout((state) => !state.zen && ((state.left.open && state.left.active === "projects") || (state.right.open && state.right.active === "projects") ||
-    (state.bottomOpen && !state.bottomCollapsed && state.bottomTab === "projects")));
   const [settingsMenu, setSettingsMenu] = useState<{ y: number; right: number } | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; right?: number } | null>(null);
-  const [compose, setCompose] = useState(false);
   const [briefOpen, setBriefOpen] = useState(() => useDashboardState.getState().brief.status !== "idle");
   const [target, setTarget] = useState<BriefRow["target"] | null>(null);
-  const rootRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef<HTMLDivElement>(null);
   const { dragOver, dropHandlers } = useProjectDrop(rootRef);
   const closeSettings = useCallback(() => setSettingsMenu(null), []);
@@ -74,10 +75,6 @@ export function DashboardTab({ onAddProject }: { onAddProject: () => void }) {
     setMenu(null);
     document.getElementById("dashboard-more")?.focus({ preventScroll: true });
   }, []);
-  const closeComposer = () => {
-    setCompose(false);
-    document.getElementById("dashboard-new-chat")?.focus({ preventScroll: true });
-  };
   const showAll = () => useDashboardState.setState(clearFilters);
   const review = (id = data.reviews[0]?.id) => {
     if (!id) return;
@@ -128,11 +125,13 @@ export function DashboardTab({ onAddProject }: { onAddProject: () => void }) {
   return (
     <div
       id="dashboard-tab"
+      role="main"
+      aria-label="Dashboard"
       data-text-find=""
       ref={rootRef}
       {...dropHandlers}
       onKeyDown={(event) => {
-        if (event.defaultPrevented || event.key !== "/" || event.altKey || event.ctrlKey || event.metaKey || view === "insights" || compose || menu || settingsMenu) return;
+        if (event.defaultPrevented || event.key !== "/" || event.altKey || event.ctrlKey || event.metaKey || view === "insights" || menu || settingsMenu) return;
         const source = event.target as HTMLElement;
         if (!event.currentTarget.contains(source) || source.closest("input,textarea,select,[contenteditable=true],[role=combobox]")) return;
         event.preventDefault();
@@ -158,13 +157,7 @@ export function DashboardTab({ onAddProject }: { onAddProject: () => void }) {
         actions={
           <>
             {data.loading ? <Loader2 id="dashboard-refreshing" size={13} aria-label="Refreshing chats" className="shrink-0 text-zinc-400 motion-safe:animate-spin" /> : null}
-            <Button id="dashboard-new-chat" size="sm" variant="secondary"
-              aria-label={data.projects.length ? "New chat" : "Add project"}
-              title={data.projects.length ? "Start a chat in any project" : "Add project"}
-              onClick={() => data.projects.length ? setCompose(true) : onAddProject()}>
-              <Plus id="dashboard-new-chat-icon" size={14} />
-              <span id="dashboard-new-chat-label" className="hidden @lg:inline">{data.projects.length ? "New chat" : "Add project"}</span>
-            </Button>
+            <DashboardTasks places={data.places} onShowAgent={showAgent} />
             <IconButton id="dashboard-more" icon={MoreHorizontal} label="Project actions" aria-haspopup="menu" aria-expanded={Boolean(menu)}
               onClick={(event) => {
                 const rect = event.currentTarget.getBoundingClientRect();
@@ -173,7 +166,7 @@ export function DashboardTab({ onAddProject }: { onAddProject: () => void }) {
           </>
         }
       />
-      <RecentFiles />
+      <RecentFiles onOpened={showAgent} />
       <div id="dashboard-view" role="tabpanel" aria-labelledby={"dashboard-toolbar-view-" + view}
         ref={pageRef} onScroll={(event) => scrollTops.set(view, event.currentTarget.scrollTop)}
         className={cn("min-h-0 min-w-0 flex-1", view === "board" ? "flex flex-col overflow-hidden" : "overflow-auto")}>
@@ -205,13 +198,7 @@ export function DashboardTab({ onAddProject }: { onAddProject: () => void }) {
           </div>
         )}
       </div>
-      {projectsPanelShowing ? null : <ProjectsPanel focusOnly onAddProject={onAddProject} />}
-      {compose ? <DashboardComposer data={data} projectId={projectId} onClose={closeComposer} onSent={() => {
-        closeComposer();
-        showAll();
-        if (view !== "dashboard") writeDashboardView({ view: "dashboard" });
-        if (pageRef.current) pageRef.current.scrollTop = 0;
-      }} /> : null}
+      {tree.showFocus && <ProjectsPanel focusOnly onFocusOpen={showAgent} onAddProject={onAddProject} />}
       {settingsMenu ? (
         <ProjectsTreeSettings
           triggerId="dashboard-more"
@@ -230,7 +217,7 @@ export function DashboardTab({ onAddProject }: { onAddProject: () => void }) {
           <ContextMenuItem id="dashboard-menu-add" icon={<FolderPlus id="dashboard-menu-add-icon" />} label="Add project"
             onClick={() => { closeMenu(); onAddProject(); }} />
           <ContextMenuItem id="dashboard-menu-group" icon={<Group id="dashboard-menu-group-icon" />} label="New group"
-            onClick={() => { closeMenu(); void addGroup(); }} />
+            onClick={() => { closeMenu(); void addGroup(showAgent); }} />
           <ContextMenuItem id="dashboard-settings" icon={<SlidersHorizontal id="dashboard-settings-icon" />} label="Project tree settings"
             onClick={() => { closeMenu(); setSettingsMenu({ y: menu.y, right: menu.x }); }} />
         </ContextMenu>

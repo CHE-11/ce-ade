@@ -17,7 +17,6 @@ import { SearchPanel } from "../SearchPanel/SearchPanel";
 import { SourceControlPanel } from "../SourceControlPanel/SourceControlPanel";
 import { IssuesPanel } from "../IssuesPanel/IssuesPanel";
 import { PullRequestsPanel } from "../PullRequestsPanel/PullRequestsPanel";
-import { PluginsPanel } from "../PluginsPanel/PluginsPanel";
 import { SkillsPanel } from "../SkillsPanel/SkillsPanel";
 import { TasksPanel } from "../TasksPanel/TasksPanel";
 import { AIUsagePanel } from "../AIUsagePanel/AIUsagePanel";
@@ -120,11 +119,6 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
           {allProjects ? <ProjectRequired feature="Tasks" /> : <TasksPanel project={project} visible={sideVisible && view === "tasks"} />}
         </div>
       ) : null}
-      {order.includes("plugins") && (
-        <div id={`side-view-plugins-${side}`} className={cn("min-h-0 flex-1 flex-col", view === "plugins" ? "flex" : "hidden")}>
-          <PluginsPanel project={allProjects ? null : project} />
-        </div>
-      )}
       {order.includes("skills") ? (
         <div id={side === "left" ? "side-view-skills" : "side-view-skills-right"} className={cn("min-h-0 flex-1 flex-col", view === "skills" ? "flex" : "hidden")}>
           <SkillsPanel project={allProjects ? null : project} />

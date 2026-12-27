@@ -28,7 +28,6 @@ import { useRailBodyZone } from "../../lib/rail-drag";
 import { useTabBodyZone, useTabDrag, type TabDropZone } from "../../lib/tab-drag";
 import { useTerminalBodyZone } from "../../lib/terminal-drag";
 import { ViewTab } from "./ViewTab";
-import { DashboardTab } from "../DashboardTab/DashboardTab";
 import { ChangesEditorTab } from "./ChangesEditorTab";
 import { readState, writeState } from "../../lib/workspace-state";
 import { Breadcrumbs } from "./Breadcrumbs";
@@ -275,8 +274,6 @@ const EditorGroup = memo(function EditorGroup({
     body = <PlanEditor key={tab.id} tab={tab} focused={focused} />;
   } else if (tab.kind === "skill") {
     body = <SkillFileEditor key={tab.id} tab={tab} focused={focused} />;
-  } else if (tab.kind === "dashboard") {
-    body = <DashboardTab onAddProject={onAddProject} />;
   }
 
   return (

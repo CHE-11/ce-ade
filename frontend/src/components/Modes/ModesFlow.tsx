@@ -135,7 +135,7 @@ export const ModesFlow = memo(function ModesFlow({
     if (!meta.runsAgent) {
       return (
         <span id={`${keyPrefix}-meta`} className="block truncate text-[10px] text-zinc-500">
-          {node.kind === "parallel" ? "Runs outgoing steps together" : node.kind === "join" ? "Waits for all incoming branches" : meta.hint}
+          {node.kind === "jev" ? "TypeSafe · complexity and risk" : node.kind === "parallel" ? "Runs outgoing steps together" : node.kind === "join" ? "Waits for all incoming branches" : meta.hint}
         </span>
       );
     }

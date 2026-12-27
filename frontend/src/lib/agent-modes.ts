@@ -15,7 +15,7 @@ export function setModeCatalogReader(reader: () => ModeDefinition[]) {
   readSavedModes = reader;
 }
 
-export const BUILTIN_MODE_IDS = ["plan", "agent", "cheap", "ask", "debug", "swarm", "simple"] as const;
+export const BUILTIN_MODE_IDS = ["plan", "agent", "cheap", "jev", "ask", "debug", "swarm", "simple"] as const;
 export type BuiltinWorkModeId = typeof BUILTIN_MODE_IDS[number];
 export type WorkModeId = string;
 
@@ -139,6 +139,15 @@ export const BUILTIN_MODES: readonly ModeDefinition[] = [
   builtin("cheap", "Cheap", "Use cheaper models for routine work and your selected model for planning, complex decisions and final review.", "Complete the request within the granted Agent permissions. Respect read-only requests. Inspect relevant evidence, finish and verify requested changes, and report actual results and blockers. Ask for clarification when needed. The app coordinates models. Do not delegate or start other agents.", "inherit"),
   builtin("ask", "Ask", "Explain the code. Reads only.", "Answer from the codebase. Read and search only. Do not edit files, do not run commands that change anything, and do not write a patch unless asked.", "read-project-strict"),
   builtin("debug", "Debug", "Investigate with evidence, then make a targeted fix. Uses the permission mode from Agent settings.", "Debug this. State a few hypotheses, add the smallest logging or checks that can distinguish them, and say what to reproduce. After there is runtime evidence, make a targeted fix and remove the temporary instrumentation. Do not guess a fix first.", "inherit"),
+  builtin("jev", "Jev", "Send the prompt to TypeSafe Jev. Use a lighter model for routine, low-risk work and keep the selected model otherwise.", "", "inherit", {
+    graph: {
+      nodes: [
+        node({ id: "jev", kind: "jev", title: "Jev router", instruction: "" }),
+        node({ id: "finish", kind: "finish", title: "Agent reply", instruction: AGENT_DIRECTIVE }),
+      ],
+      edges: [edge("jev", "finish")],
+    },
+  }),
   builtin("simple", "Simple", "Chat or edit files without ce-ade rules, skills, task guidance or MCP servers.", "", "inherit"),
   builtin("swarm", "Swarm", "Coordinate specialists in parallel. Optionally review code drafts before the lead verifies the changes.", "You are the Swarm lead. The app manages specialist sessions. Do not spawn additional agents. Review the specialist evidence, handle missing assignments, make authorized changes yourself, and verify the integrated result. Report actual checks, failures and remaining limitations.", "inherit"),
 ];
@@ -237,6 +246,7 @@ export function isSimpleMode(mode: ModeDefinition | string): boolean {
 }
 
 export function engineOf(mode: ModeDefinition): ModeEngine {
+  if (mode.graph.nodes.some(item => item.kind === "jev")) return "pipeline";
   if (mode.graph.nodes.some((item) => item.kind === "engine" && item.engine === "cheap")) return "cheap";
   if (mode.graph.nodes.some((item) => item.kind === "engine" && item.engine === "swarm")) return "swarm";
   const steps = mode.graph.nodes.filter((item) => ["turn", "route", "parallel", "review", "verify"].includes(item.kind));
@@ -270,6 +280,7 @@ export function modeSpecOf(mode: ModeDefinition): ModeSpec {
     ? {
         edges: mode.graph.edges.map((item) => ({ ...item })),
         nodes: mode.graph.nodes.map((item) => {
+          if (item.kind === "jev") return { ...item, provider: null, model: null, thinking: null };
           if (item.kind === "finish") {
             return {
               ...item,
@@ -307,6 +318,7 @@ export function previewPrompt(mode: ModeDefinition, user = "Do the requested wor
 }
 
 export function previewNodePrompt(node: ModeNode, user = "Do the requested work.") {
+  if (node.kind === "jev") return "TypeSafe Jev checks complexity and risk using only the prompt text.\n\n" + user;
   const instruction = node.instruction.trim();
   const block = instruction ? `<!-- ce-ade-mode -->\n${instruction}\n<!-- /ce-ade-mode -->` : "";
   return [block, user].filter(Boolean).join("\n\n");
@@ -319,14 +331,14 @@ export function previewPipelineSummary(mode: ModeDefinition, labelOf: (agent: st
   const lines: string[] = [];
   for (const item of mode.graph.nodes) {
     const outgoing = mode.graph.edges.filter((entry) => entry.from === item.id);
-    const provider = item.kind === "finish"
+    const provider = item.kind === "jev" ? "TypeSafe · routine → lighter, otherwise → selected" : item.kind === "finish"
       ? "Chat session"
       : item.provider?.trim()
         ? labelOf(item.provider.trim())
         : mode.provider?.trim()
           ? `${labelOf(mode.provider.trim())} (mode default)`
           : "Chat provider";
-    const model = item.model?.trim() || (!item.provider?.trim() && item.kind !== "finish" ? mode.model?.trim() : "");
+    const model = item.kind === "jev" ? "" : item.model?.trim() || (!item.provider?.trim() && item.kind !== "finish" ? mode.model?.trim() : "");
     const route = outgoing.length
       ? " -> " + outgoing.map((entry) => {
           const target = mode.graph.nodes.find((candidate) => candidate.id === entry.to)?.title ?? entry.to;
@@ -363,6 +375,15 @@ export function validateMode(mode: ModeDefinition, taken: readonly string[] = []
   const incoming = new Map(mode.graph.nodes.map((item) => [item.id, 0]));
   for (const item of mode.graph.edges) incoming.set(item.to, (incoming.get(item.to) ?? 0) + 1);
   const ready = [...incoming.entries()].filter(([, count]) => count === 0).map(([id]) => id);
+  const routers = mode.graph.nodes.filter(item => item.kind === "jev");
+  if (routers.length) {
+    if (routers.length !== 1 || ready.length !== 1 || ready[0] !== routers[0].id ||
+        mode.graph.nodes.some(item => item.kind === "engine") ||
+        !mode.graph.nodes.some(item => item.kind === "finish") ||
+        mode.graph.edges.some(edge => edge.from === routers[0].id && edge.when !== "always")) {
+      return "Use one Jev router as the only entry, with Always connections and a Finish step.";
+    }
+  }
   let seen = 0;
   while (ready.length) {
     const id = ready.pop()!;

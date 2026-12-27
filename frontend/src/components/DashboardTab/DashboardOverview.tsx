@@ -1,7 +1,6 @@
 import { ArrowUpRight, FolderGit2, FolderPlus, GitBranch } from "lucide-react";
 import type { RepoStatus } from "../../../../types/git";
 import { cn } from "../../lib/cn";
-import { openSavedProject } from "../../lib/open-project";
 import { Button } from "../Button";
 import { overviewSections, providerSummary } from "./dashboard-cards";
 import { clearFilters, type FilteredDashboard } from "./dashboard-filter";
@@ -66,7 +65,7 @@ function Projects({ id, data, projectId, onAddProject }: Pick<Props, "id" | "dat
               </span>
               <span id={sid + "-git"} className="mt-0.5 block truncate pl-[22px] text-[11px] text-zinc-400">{status}</span>
             </button>
-            <IconButton id={sid + "-open"} icon={ArrowUpRight} label={`Open project · ${name}\n${path}`} onClick={() => void openSavedProject(key)} />
+            <IconButton id={sid + "-open"} icon={ArrowUpRight} label={`Open project · ${name}\n${path}`} onClick={() => void data.openProject(key)} />
           </div>
         );
       })}
@@ -109,7 +108,7 @@ export function DashboardOverview({ id, data, visible, filtered, projectId, onAd
           <div id={id + "-empty"} className="flex flex-wrap items-center gap-2 text-[13px] text-zinc-400">
             {filtered ? (
               <>No matching chats. <TextButton id={id + "-clear"} className="text-sky-300" onClick={onShowAll}>Clear filters</TextButton></>
-            ) : data.projects.length ? "Start a chat to see its progress and replies here." : (
+            ) : data.projects.length ? "Start a chat in Agent to see its progress and replies here." : (
               <Button id={id + "-add"} size="sm" onClick={onAddProject}><FolderPlus id={id + "-add-icon"} size={14} />Add your first project</Button>
             )}
           </div>

@@ -14,7 +14,22 @@ pub struct Preview {
     pub manifests: Vec<Manifest>,
 }
 
+#[path = "local.rs"]
+mod local;
+
+pub(crate) async fn local_snapshot(
+    source: &str, selected: Vec<String>,
+) -> Result<(Preview, Vec<Prepared>), String> {
+    let path = PathBuf::from(source.strip_prefix("local:").ok_or("Expected a local folder.")?);
+    crate::blocking(move || local::snapshot(&path, &selected)).await
+}
+
 pub async fn inspect(source: String) -> Result<Preview, String> {
+    if source.starts_with("local:") {
+        let (mut preview, _) = local_snapshot(&source, Vec::new()).await?;
+        preview.source = source;
+        return Ok(preview);
+    }
     let SourceKind::Remote(loc) = classify(&source)? else {
         return Err("Enter a GitHub repository.".into());
     };

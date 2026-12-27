@@ -125,23 +125,8 @@ pub(crate) fn workspace_rules(root: &Path, paths: &[String]) -> String {
         if !own_rules.is_empty() {
             rules.push_str(&format!("\nRules for {label}:\n{own_rules}\n"));
         }
-        let ignored = project.join(crate::agent_ignore::RULES);
-        if let Ok(lines) = std::fs::read_to_string(ignored) {
-            let lines: Vec<&str> = lines
-                .lines()
-                .filter(|line| {
-                    let trimmed = line.trim();
-                    !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with('!')
-                })
-                .take(200)
-                .collect();
-            if !lines.is_empty() {
-                rules.push_str(&format!(
-                    "\nDo not read, search, list, edit, or reveal paths matching these {} patterns under {label}:\n{}\n",
-                    crate::agent_ignore::RULES,
-                    lines.join("\n")
-                ));
-            }
+        if let Some(guidance) = crate::agent_ignore::guidance(project) {
+            rules.push_str(&format!("\nAgent exclusions for {label}:\n{guidance}"));
         }
     }
     rules
@@ -189,7 +174,8 @@ mod tests {
         fs::write(rules_dir.join("rules.mdc"), "Keep these rules.").unwrap();
         fs::write(config.join(".agentignore"), "legacy-dot/\n").unwrap();
         fs::write(config.join(".agent_ignore"), "legacy-underscore/\n").unwrap();
-        fs::write(ignore_dir.join("agent.ignore"), "secrets/\n!public/\n").unwrap();
+        fs::write(project.join(".agentignore"), "*.log\n!example.log\n").unwrap();
+        fs::write(ignore_dir.join(".agentignore"), "secrets/\n!public/\n").unwrap();
         let workspace = dir.join("all-projects");
         sync_at(workspace.clone(), vec![project.display().to_string()]).unwrap();
         let canonical = project.canonicalize().unwrap();
@@ -201,10 +187,12 @@ mod tests {
         let label = format!("`{}`", crate::files::display_path(&canonical).display());
         assert!(prompt.contains(&format!("- {label}\n")));
         assert!(prompt.contains(&format!("Rules for {label}:\n--- rules/rules.mdc ---\nKeep these rules.")));
-        assert!(prompt.contains(&format!("matching these {} patterns under {label}:\nsecrets/\n", crate::agent_ignore::RULES)));
+        assert!(prompt.contains(&format!("Agent exclusions for {label}:\n")));
+        assert!(prompt.contains(".ce-ade/ignore/.agentignore (managed):\nsecrets/\n"));
+        assert!(prompt.contains(".agentignore (Git syntax):\n*.log\n!example.log\n"));
         assert!(!prompt.contains("!public/"));
-        assert!(!prompt.contains("legacy-dot/"));
-        assert!(!prompt.contains("legacy-underscore/"));
+        assert!(prompt.contains("legacy-dot/"));
+        assert!(prompt.contains("legacy-underscore/"));
         assert!(!prompt.contains(r"\\?\"));
     }
 }

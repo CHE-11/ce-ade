@@ -272,11 +272,14 @@ export const ModeInspector = memo(function ModeInspector({
                   onPatchNode({
                     kind: nextKind,
                     permission: nextKind === "review" || nextKind === "verify" ? "read-project-strict" : node.permission,
-                    isolate: nextKind === "parallel" || nextKind === "join" ? false : node.isolate,
+                    ...(nextKind === "jev" ? { provider: null, model: null, thinking: null, instruction: "" } : {}),
+                    isolate: nextKind === "parallel" || nextKind === "join" || nextKind === "jev" ? false : node.isolate,
                   });
                 }}
               >
-                {EDITABLE_NODE_KINDS.map((kind) => (
+                {EDITABLE_NODE_KINDS.filter(kind => kind !== "jev" || node.kind === "jev" ||
+                  (!draft.graph.nodes.some(step => step.kind === "jev") && !draft.graph.edges.some(edge => edge.to === node.id))
+                ).map((kind) => (
                   <option id={sid(`modes-node-kind-${kind}`)} key={kind} value={kind}>
                     {NODE_KIND_META[kind].label}
                   </option>

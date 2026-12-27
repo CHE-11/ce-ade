@@ -201,4 +201,22 @@ fn codemode_status_filters_ignore_patterns() {
     let filtered = status();
     assert!(!filtered.lines().any(|line| line.ends_with(" a")), "{filtered}");
     assert!(filtered.lines().any(|line| line.ends_with(" b")), "{filtered}");
+    fs::write(r.0.join(".agentignore"), "!a\nb\n").unwrap();
+    let both = status();
+    assert!(!both.lines().any(|line| line.ends_with(" a") || line.ends_with(" b")), "{both}");
+    fs::create_dir(r.0.join("src")).unwrap();
+    fs::write(r.0.join("src/.agentignore"), "/private/\n").unwrap();
+    fs::create_dir(r.0.join("src/private")).unwrap();
+    fs::write(r.0.join("src/private/data"), "hidden").unwrap();
+    assert!(project::path(&r.0, "src/private/data").is_err());
+    r.git(&["add", "src/private/data"]);
+    assert!(!status().contains("src/private"));
+
+    fs::write(r.0.join("résumé.txt"), "hidden").unwrap();
+    fs::write(r.0.join(".agentignore"), "résumé.txt\n").unwrap();
+    r.git(&["mv", "a", "renamed"]);
+    let renamed = status();
+    assert!(!renamed.contains("renamed"), "{renamed}");
+    assert!(!renamed.contains(".txt"), "{renamed}");
+    assert!(renamed.lines().any(|line| line.ends_with(" b")), "{renamed}");
 }

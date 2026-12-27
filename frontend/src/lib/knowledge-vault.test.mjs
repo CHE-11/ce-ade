@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
+import { visibleKnowledgeSettings } from "../components/KnowledgeMode/knowledge-settings.ts";
 
 const hooks = registerHooks({
   resolve(name, context, next) {
@@ -10,6 +11,7 @@ const hooks = registerHooks({
 const {
   closeKnowledgeRailSide,
   DEFAULT_VAULT_WORKSPACE,
+  isKnowledgePanelView,
   knowledgeRailBands,
   moveKnowledgeRailItem,
   openKnowledgeRailPanel,
@@ -18,8 +20,50 @@ const {
   toggleKnowledgeRailPanel,
 } = await import("./knowledge-vault.ts");
 const { panes } = await import("./chat-panes.ts");
-const { applyKnowledgeTabDrop, closeInLayout, closeTabsInLayout, keepLiveLayout, moveTabInLayout, openInLayout, splitLayout } = await import("./knowledge-layout.ts");
+const { GRAPH_TAB, layoutPaths, openGraphInLayout, rewriteLayoutPaths, applyKnowledgeTabDrop, closeInLayout, closeTabsInLayout, keepLiveLayout, moveTabInLayout, openInLayout, splitLayout } = await import("./knowledge-layout.ts");
 hooks.deregister();
+
+test("knowledge settings search spans sections and clearing returns to the selected section", () => {
+  const search = query => visibleKnowledgeSettings("files", query);
+  const keys = query => search(query).flatMap(section => section.fields.map(field => field.key));
+  assert.deepEqual(search("").map(section => section.id), ["files"]);
+  assert.deepEqual(keys("  FONT   size "), ["fontSize", "editorFontSize"]);
+  assert.deepEqual(keys("editor font"), ["editorFontSize"]);
+  assert.deepEqual(keys("reading"), ["defaultView"]);
+  assert.deepEqual(keys("auto save delay"), ["autoSave", "autoSaveDelay"]);
+  assert.deepEqual(search("no such setting"), []);
+  assert.deepEqual(search("   "), search(""));
+});
+
+test("Graph opens once, follows tab moves and stays out of file operations", () => {
+  const tree = splitLayout({ kind: "pane", id: "left", tabs: ["A.md"], active: "A.md" }, "left", "right");
+  const right = panes(tree)[1].id;
+  const opened = openGraphInLayout(tree, right);
+  assert.equal(opened.paneId, right);
+  assert.deepEqual(panes(opened.layout)[1].tabs, ["A.md", GRAPH_TAB]);
+  const moved = moveTabInLayout(opened.layout, GRAPH_TAB, right, "left");
+  const again = openGraphInLayout(moved, right);
+  assert.equal(again.paneId, "left");
+  assert.equal(panes(again.layout).flatMap(p => p.tabs).filter(path => path === GRAPH_TAB).length, 1);
+  assert.deepEqual(layoutPaths(again.layout), ["A.md"]);
+  assert.equal(splitLayout(again.layout, "left", "down"), again.layout);
+  const restored = keepLiveLayout(rewriteLayoutPaths(again.layout, path => "vault/" + path), ["vault/A.md"]);
+  assert.equal(panes(restored)[0].active, GRAPH_TAB);
+  assert.equal(panes(closeInLayout(restored, "left", GRAPH_TAB))[0].active, "vault/A.md");
+});
+
+test("saved graph panels reopen as a tab without changing the rail order", () => {
+  assert.equal(isKnowledgePanelView("graph"), false);
+  const saved = parseVaultWorkspace({ leftView: "graph", leftOpen: true });
+  assert.equal(saved.leftOpen, false);
+  assert.ok(saved.leftOrder.includes("graph"));
+  assert.equal(panes(saved.layout)[0].active, GRAPH_TAB);
+  assert.deepEqual(parseVaultWorkspace(saved).layout, saved.layout);
+  assert.equal(panes(parseVaultWorkspace({ leftView: "graph", leftOpen: false }).layout)[0].tabs.length, 0);
+  const right = parseVaultWorkspace({ rightPanelView: "graph", rightPanelOpen: true });
+  assert.equal(right.rightPanelOpen, false);
+  assert.equal(panes(right.layout)[0].active, GRAPH_TAB);
+});
 
 test("vault settings keep defaults for missing or unknown fields", () => {
   const settings = parseVaultSettings({ defaultView: "preview", extra: true });

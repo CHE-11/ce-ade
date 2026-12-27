@@ -1,11 +1,13 @@
-import { useMemo } from "react";
+import { VaultFiles } from "./VaultFiles";
+import { useVaultComponents, VaultComponent } from "./VaultComponent";
+import { useContext, useMemo } from "react";
 import type { Components } from "react-markdown";
 import { PullRequestMarkdown } from "../Panels/PullRequestsPanel/PullRequestMarkdown";
 import { MarkdownSection } from "../Editor/MarkdownSection";
 import { fieldValue, runDataviewQuery } from "@/lib/knowledge-dataview";
 import type { VaultNote } from "@/lib/knowledge-index";
 import { remarkCallouts, remarkWikiLinks, replaceInlineQueries } from "@/lib/knowledge-markdown";
-import { projectKey } from "@/lib/paths";
+import { joinPath, projectKey } from "@/lib/paths";
 import { aliasIndex, extractTasks, parseFrontmatter, resolveWikiLink, slashPath } from "@/lib/knowledge-wiki";
 import { cn } from "@/lib/cn";
 
@@ -17,6 +19,7 @@ type Props = {
   showFrontmatter: boolean;
   showUnresolvedLinks: boolean;
   documentStart?: boolean;
+  draft?: string;
   hoverPreview?: boolean;
   onOpenUrl: (href: string) => void;
   onOpenPath: (path: string, heading?: string) => void;
@@ -26,9 +29,10 @@ type Props = {
   onHoverTag?: (tag: string | null, x: number, y: number, open?: boolean) => void;
 };
 
-export function KnowledgeMarkdown({ id, path, text, notes, showFrontmatter, showUnresolvedLinks, documentStart = true, hoverPreview = true, onOpenUrl, onOpenPath, onCreateNote, onToggleTask, onHoverNote, onHoverTag }: Props) {
+export function KnowledgeMarkdown({ id, path, text, notes, showFrontmatter, showUnresolvedLinks, documentStart = true, draft = text, hoverPreview = true, onOpenUrl, onOpenPath, onCreateNote, onToggleTask, onHoverNote, onHoverTag }: Props) {
   const relative = notes.find(note => projectKey(note.absolute) === projectKey(path))?.path ?? slashPath(path);
-  const catalog = notes.map(note => note.path);
+  const files = useContext(VaultFiles);
+  const catalog = [...notes.map(note => note.path), ...files.paths];
   const aliases = aliasIndex(notes);
   const current = notes.find(note => note.path === relative) ?? null;
   const parsed = parseFrontmatter(text);
@@ -36,6 +40,7 @@ export function KnowledgeMarkdown({ id, path, text, notes, showFrontmatter, show
   const rawSource = hideFrontmatter ? parsed.body : text;
   const source = current ? replaceInlineQueries(rawSource, expr => fieldValue(current, expr, current)) : rawSource;
   const lineOffset = hideFrontmatter ? text.slice(0, parsed.end).split("\n").length - 1 : 0;
+  const preview = useVaultComponents(path, source, draft);
   const tasks = extractTasks(text);
   const components = useMemo<Components>(() => ({
     a: ({ node: _node, href, children, ...props }) => {
@@ -70,6 +75,9 @@ export function KnowledgeMarkdown({ id, path, text, notes, showFrontmatter, show
       );
     },
     span: ({ node, children, ...props }) => {
+      const index = node?.properties?.dataVaultComponent;
+      const component = typeof index === "string" ? preview.tags[Number(index)] : undefined;
+      if (component) return <VaultComponent id={id + "-component-" + index} tag={component} />;
       const tag = node?.properties?.dataWikiTag;
       if (typeof tag !== "string") return <span {...props}>{children}</span>;
       return (
@@ -124,6 +132,9 @@ export function KnowledgeMarkdown({ id, path, text, notes, showFrontmatter, show
       const resolved = resolveWikiLink(relative, target, catalog, aliases);
       const note = notes.find(item => item.path === resolved);
       const embedId = id + "-embed-" + target;
+      if (!note && resolved && files.paths.includes(resolved)) {
+        return <button id={embedId} type="button" className="text-sky-400 hover:underline" onClick={() => onOpenPath(joinPath(files.root, resolved))}>{target}</button>;
+      }
       if (!note) {
         return (
           <button id={embedId} type="button" className="my-2 text-sm text-amber-300 hover:underline" onClick={() => onCreateNote(target)}>
@@ -149,16 +160,17 @@ export function KnowledgeMarkdown({ id, path, text, notes, showFrontmatter, show
       }
       return <pre {...props} className="my-2 overflow-x-auto rounded-md bg-zinc-950 p-3 font-mono text-xs [&>code]:bg-transparent [&>code]:p-0">{children}</pre>;
     },
-  }), [aliases, catalog, current, hoverPreview, id, notes, onCreateNote, onHoverNote, onHoverTag, onOpenPath, onOpenUrl, onToggleTask, relative, showUnresolvedLinks, tasks]);
+  }), [files, preview.tags, aliases, catalog, current, hoverPreview, id, notes, onCreateNote, onHoverNote, onHoverTag, onOpenPath, onOpenUrl, onToggleTask, relative, showUnresolvedLinks, tasks]);
 
   return (
     <div id={id + "-document"} data-offset={lineOffset || undefined}>
       {documentStart && showFrontmatter && parsed.end > 0 && (
         <pre id={id + "-frontmatter"} data-md-start={1} data-md-end={text.slice(0, parsed.end).split("\n").length} className="mb-3 overflow-x-auto rounded border border-zinc-800 bg-zinc-950 p-3 font-mono text-xs text-zinc-400">{text.slice(0, parsed.end).trimEnd()}</pre>
       )}
+      {preview.error && <p id={id + "-component-error"} role="alert" className="my-2 text-sm text-amber-400">MDX preview: {preview.error}</p>}
       <PullRequestMarkdown
         id={id + "-markdown"}
-        source={source}
+        source={preview.markdown}
         followLinks
         wikiLinks
         editorSection={MarkdownSection}

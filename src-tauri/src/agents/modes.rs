@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_NODES: usize = 16;
 pub const MAX_PARALLEL: usize = 6;
-pub const BUILTIN_IDS: &[&str] = &["plan", "agent", "cheap", "ask", "debug", "swarm", "simple"];
+pub const BUILTIN_IDS: &[&str] = &["plan", "agent", "cheap", "jev", "ask", "debug", "swarm", "simple"];
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -135,7 +135,7 @@ pub fn validate_graph(graph: &ModeGraph) -> Result<(), String> {
         }
         if !matches!(
             node.kind.as_str(),
-            "turn" | "route" | "parallel" | "join" | "review" | "verify" | "engine" | "finish"
+            "turn" | "route" | "jev" | "parallel" | "join" | "review" | "verify" | "engine" | "finish"
         ) {
             return Err(format!("Unknown step kind: {}", node.kind));
         }
@@ -152,6 +152,15 @@ pub fn validate_graph(graph: &ModeGraph) -> Result<(), String> {
         }
         if edge.from == edge.to {
             return Err("A step cannot connect to itself.".into());
+        }
+    }
+    if let Some(router) = graph.nodes.iter().find(|node| node.kind == "jev") {
+        if graph.nodes.iter().any(|node| node.kind == "engine"
+            || (node.id != router.id && (node.kind == "jev" || !graph.edges.iter().any(|e| e.to == node.id))))
+            || graph.edges.iter().any(|e| e.to == router.id || (e.from == router.id && !matches!(e.when.as_str(), "always" | "")))
+            || !graph.nodes.iter().any(|node| node.kind == "finish")
+        {
+            return Err("Use one Jev router as the only entry, with Always connections and a Finish step.".into());
         }
     }
     if has_cycle(graph) {
@@ -196,6 +205,9 @@ fn has_cycle(graph: &ModeGraph) -> bool {
 }
 
 pub fn engine_of(graph: &ModeGraph) -> &'static str {
+    if graph.nodes.iter().any(|node| node.kind == "jev") {
+        return "pipeline";
+    }
     if graph.nodes.iter().any(|node| node.kind == "engine" && node.engine.as_deref() == Some("cheap")) {
         return "cheap";
     }
@@ -226,6 +238,20 @@ mod tests {
 
     fn node(id: &str, kind: &str) -> ModeNode {
         ModeNode { id: id.into(), kind: kind.into(), title: id.into(), permission: "inherit".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn jev_runs_once_before_the_public_turn() {
+        let mut graph = ModeGraph {
+            nodes: vec![node("router", "jev"), node("end", "finish")],
+            edges: vec![ModeEdge { from: "router".into(), to: "end".into(), when: "always".into() }],
+        };
+        assert!(validate_graph(&graph).is_ok());
+        assert_eq!(engine_of(&graph), "pipeline");
+        graph.edges[0].when = "on-fix".into();
+        assert!(validate_graph(&graph).is_err());
+        graph.edges.clear();
+        assert!(validate_graph(&graph).is_err());
     }
 
     #[test]

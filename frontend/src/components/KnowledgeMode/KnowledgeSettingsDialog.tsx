@@ -1,11 +1,15 @@
-import type { ReactNode } from "react";
+import { Code2, Folder, Link2, Palette, Save, Search, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { cn } from "@/lib/cn";
+import { DEFAULT_VAULT_SETTINGS, type VaultSettings } from "@/lib/knowledge-vault";
 import { Dialog } from "../Dialogs/Dialog";
 import { NumberInput } from "../NumberInput";
 import { SettingsSwitch } from "../Settings/SettingsSwitch";
-import { DEFAULT_VAULT_SETTINGS, type KnowledgeAutoSave, type KnowledgeView, type VaultSettings } from "@/lib/knowledge-vault";
+import { knowledgeSettingsSections, visibleKnowledgeSettings, type KnowledgeSetting, type KnowledgeSettingsSection } from "./knowledge-settings";
 
-const fieldClass = "h-8 w-full rounded-md border border-zinc-700 bg-zinc-950 px-2.5 text-sm text-zinc-100 outline-none focus:border-sky-500";
-const labelClass = "mb-1 block text-xs text-zinc-400";
+const icons = { appearance: Palette, editor: Code2, files: Folder, links: Link2, autosave: Save };
+const fieldClass = "h-8 min-w-0 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 text-sm text-zinc-100 outline-none focus:border-sky-500 disabled:opacity-50";
+const buttonClass = "rounded px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-500";
 
 type Props = {
   open: boolean;
@@ -14,130 +18,182 @@ type Props = {
   onClose: () => void;
 };
 
-function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+function SettingRow({ field, settings, onChange }: Pick<Props, "settings" | "onChange"> & { field: KnowledgeSetting }) {
+  const id = "knowledge-settings-" + field.id;
+  const wide = "folder" in field || "options" in field;
+  const inputId = wide ? id + "-input" : id;
+  const update = (value: VaultSettings[typeof field.key]) => onChange({ ...settings, [field.key]: value });
+
   return (
-    <section id={id} className="flex flex-col gap-3">
-      <h3 id={id + "-heading"} className="text-[11px] font-medium tracking-wide text-zinc-500 uppercase">{title}</h3>
-      <div id={id + "-body"} className="grid grid-cols-1 gap-3 sm:grid-cols-2">{children}</div>
-    </section>
+    <div
+      id={wide ? id : id + "-field"}
+      className={cn("flex min-h-11 items-center justify-between gap-3 py-2", wide && "max-sm:flex-col max-sm:items-stretch max-sm:gap-1")}
+    >
+      <label id={id + "-label"} htmlFor={inputId} className="cursor-pointer text-sm text-zinc-200">{field.label}</label>
+      {"options" in field ? (
+        <select id={inputId} value={settings[field.key]} className={cn(fieldClass, "sm:w-60")} onChange={event => update(event.target.value)}>
+          {field.options.map(option => (
+            <option id={"knowledge-settings-" + option.id} key={option.value} value={option.value}>{option.label}</option>
+          ))}
+        </select>
+      ) : "folder" in field ? (
+        <input id={inputId} value={settings[field.key]} spellCheck={false} className={cn(fieldClass, "sm:w-60")} onChange={event => update(event.target.value)} />
+      ) : "min" in field ? (
+        <NumberInput
+          id={inputId}
+          value={settings[field.key]}
+          min={field.min}
+          max={field.max}
+          step={"step" in field ? field.step : 1}
+          disabled={field.key === "autoSaveDelay" && settings.autoSave !== "afterDelay"}
+          onChange={update}
+          className={cn(fieldClass, "w-24")}
+        />
+      ) : (
+        <SettingsSwitch id={inputId} checked={settings[field.key]} onChange={event => update(event.target.checked)} />
+      )}
+    </div>
   );
 }
 
-function Toggle({ id, label, checked, onChange }: { id: string; label: string; checked: boolean; onChange: (checked: boolean) => void }) {
-  return (
-    <label id={id + "-label"} htmlFor={id} className="flex cursor-pointer items-center gap-2 text-sm text-zinc-200">
-      <SettingsSwitch id={id} checked={checked} onChange={event => onChange(event.target.checked)} />
-      {label}
-    </label>
-  );
-}
+function KnowledgeSettingsForm({ settings, onChange }: Pick<Props, "settings" | "onChange">) {
+  const [active, setActive] = useState<KnowledgeSettingsSection["id"]>("appearance");
+  const [query, setQuery] = useState("");
+  const search = useRef<HTMLInputElement>(null);
+  const results = useRef<HTMLDivElement>(null);
+  const sections = visibleKnowledgeSettings(active, query);
+  const searching = !!query.trim();
 
-function NumberField({ id, label, value, min, max, step = 1, disabled, onChange }: {
-  id: string;
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  step?: number;
-  disabled?: boolean;
-  onChange: (value: number) => void;
-}) {
+  useEffect(() => {
+    const previous = document.activeElement;
+    search.current?.focus();
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, []);
+
+  useEffect(() => {
+    if (results.current) results.current.scrollTop = 0;
+  }, [active, query]);
+
+  function clearSearch() {
+    setQuery("");
+    search.current?.focus();
+  }
+
   return (
-    <div id={id + "-field"}>
-      <label id={id + "-label"} htmlFor={id} className={labelClass}>{label}</label>
-      <NumberInput id={id} value={value} min={min} max={max} step={step} disabled={disabled} onChange={onChange} className={fieldClass} />
+    <div id="knowledge-settings-form" data-find-owner="" className="flex h-full flex-col">
+      <div id="knowledge-settings-toolbar" className="shrink-0 border-b border-zinc-800 bg-zinc-950/40 px-3 py-2">
+        <div id="knowledge-settings-search-field" className="relative">
+          <Search id="knowledge-settings-search-icon" size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-zinc-500" />
+          <input
+            id="knowledge-settings-search"
+            ref={search}
+            data-find-input=""
+            aria-label="Search knowledge settings"
+            placeholder="Search settings…"
+            spellCheck={false}
+            value={query}
+            onChange={event => setQuery(event.target.value)}
+            onKeyDown={event => {
+              if (event.key !== "Escape" || !query || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              event.stopPropagation();
+              clearSearch();
+            }}
+            className={cn(fieldClass, "w-full pr-16 pl-8 placeholder:text-zinc-500")}
+          />
+          {query ? (
+            <button
+              id="knowledge-settings-search-clear"
+              type="button"
+              title="Clear search"
+              aria-label="Clear search"
+              onClick={clearSearch}
+              className={cn(buttonClass, "absolute top-1/2 right-1 flex size-6 -translate-y-1/2 items-center justify-center p-0")}
+            >
+              <X id="knowledge-settings-search-clear-icon" size={14} />
+            </button>
+          ) : (
+            <kbd id="knowledge-settings-search-shortcut" className="pointer-events-none absolute top-1/2 right-2 hidden -translate-y-1/2 rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400 sm:inline">Ctrl+F</kbd>
+          )}
+        </div>
+      </div>
+
+      <div id="knowledge-settings-content" className="flex min-h-0 flex-1">
+        <nav id="knowledge-settings-nav" aria-label="Knowledge settings" className="flex w-12 shrink-0 flex-col gap-1 overflow-y-auto border-r border-zinc-800 bg-zinc-950/60 p-2 sm:w-44">
+          {knowledgeSettingsSections.map(({ id, title }) => {
+            const Icon = icons[id];
+            const selected = !searching && active === id;
+            return (
+              <button
+                id={"knowledge-settings-tab-" + id}
+                key={id}
+                type="button"
+                title={title}
+                aria-label={title}
+                aria-current={selected ? "page" : undefined}
+                onClick={() => {
+                  setActive(id);
+                  setQuery("");
+                }}
+                className={cn(
+                  "flex h-8 shrink-0 items-center gap-2 rounded-md px-2 text-left text-xs focus-visible:outline-2 focus-visible:outline-sky-500",
+                  selected ? "bg-sky-500/15 font-medium text-zinc-100 ring-1 ring-sky-500/30" : "text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100",
+                )}
+              >
+                <Icon id={"knowledge-settings-icon-" + id} size={14} className={cn("shrink-0", selected ? "text-sky-400" : "text-zinc-500")} />
+                <span id={"knowledge-settings-tab-label-" + id} className="hidden sm:inline">{title}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div id="knowledge-settings-results" ref={results} className="min-w-0 flex-1 space-y-5 overflow-y-auto px-4 py-4 sm:px-5">
+          {sections.map(section => {
+            const id = "knowledge-settings-" + section.id;
+            return (
+              <section id={id} key={id} aria-labelledby={id + "-heading"}>
+                <h3 id={id + "-heading"} className="mb-1 text-sm font-medium text-zinc-100">{section.title}</h3>
+                <div id={id + "-body"} className="divide-y divide-zinc-800">
+                  {section.fields.map(field => <SettingRow key={field.key} field={field} settings={settings} onChange={onChange} />)}
+                </div>
+              </section>
+            );
+          })}
+          {!sections.length && (
+            <div id="knowledge-settings-empty" className="flex h-full flex-col items-center justify-center gap-2">
+              <p id="knowledge-settings-no-matches" role="status" className="text-sm text-zinc-400">No matching settings</p>
+              <button id="knowledge-settings-clear-filter" type="button" onClick={clearSearch} className={buttonClass}>Clear search</button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div id="knowledge-settings-footer" className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-t border-zinc-800 px-3 py-2">
+        <button id="knowledge-settings-reset" type="button" className={buttonClass} onClick={() => onChange({ ...DEFAULT_VAULT_SETTINGS })}>
+          Restore all defaults
+        </button>
+        <p id="knowledge-settings-path" className="text-[11px] text-zinc-500">Saved in .ce-ade-vault/settings.json</p>
+      </div>
     </div>
   );
 }
 
 export function KnowledgeSettingsDialog({ open, settings, onChange, onClose }: Props) {
-  function patch(next: Partial<VaultSettings>) {
-    onChange({ ...settings, ...next });
-  }
-
-  function folder(id: string, label: string, value: string, key: "newNoteFolder" | "attachmentFolder" | "templatesFolder" | "trashFolder") {
-    return (
-      <div id={id}>
-        <label id={id + "-label"} htmlFor={id + "-input"} className={labelClass}>{label}</label>
-        <input id={id + "-input"} value={value} spellCheck={false} className={fieldClass} onChange={event => patch({ [key]: event.target.value })} />
-      </div>
-    );
-  }
-
   return (
     <Dialog
       id="knowledge-settings-dialog"
       title="Knowledge settings"
       open={open}
       onClose={onClose}
-      panelClassName="max-w-3xl"
+      panelClassName="h-[32rem] max-w-3xl"
+      bodyClassName="overflow-hidden p-0"
       headerActions={(
-        <button id="knowledge-settings-close" type="button" className="rounded px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white" onClick={onClose}>
-          Close
-        </button>
+        <button id="knowledge-settings-close" type="button" className={buttonClass} onClick={onClose}>Close</button>
       )}
     >
-      <div id="knowledge-settings-form" className="flex flex-col gap-6 pb-2">
-        <Section id="knowledge-settings-appearance" title="Appearance">
-          <div id="knowledge-settings-default-view">
-            <label id="knowledge-settings-default-view-label" htmlFor="knowledge-settings-default-view-input" className={labelClass}>Default view</label>
-            <select id="knowledge-settings-default-view-input" value={settings.defaultView} className={fieldClass} onChange={event => patch({ defaultView: event.target.value as KnowledgeView })}>
-              <option id="knowledge-settings-view-live" value="live">Live Preview</option>
-              <option id="knowledge-settings-view-preview" value="preview">Reading</option>
-              <option id="knowledge-settings-view-source" value="source">Source</option>
-              <option id="knowledge-settings-view-split" value="split">Split</option>
-            </select>
-          </div>
-          <NumberField id="knowledge-settings-font-size" label="Note font size" value={settings.fontSize} min={10} max={32} onChange={fontSize => patch({ fontSize })} />
-          <Toggle id="knowledge-settings-readable" label="Readable line length" checked={settings.readableLineLength} onChange={readableLineLength => patch({ readableLineLength })} />
-          <Toggle id="knowledge-settings-frontmatter" label="Show frontmatter" checked={settings.showFrontmatter} onChange={showFrontmatter => patch({ showFrontmatter })} />
-          <Toggle id="knowledge-settings-folds" label="Fold headings" checked={settings.foldHeadings} onChange={foldHeadings => patch({ foldHeadings })} />
-          <Toggle id="knowledge-settings-backlinks" label="Show backlinks pane" checked={settings.showBacklinks} onChange={showBacklinks => patch({ showBacklinks })} />
-        </Section>
-
-        <Section id="knowledge-settings-editor" title="Editor">
-          <NumberField id="knowledge-settings-editor-font-size" label="Source font size" value={settings.editorFontSize} min={8} max={32} onChange={editorFontSize => patch({ editorFontSize })} />
-          <NumberField id="knowledge-settings-tab-size" label="Tab size" value={settings.tabSize} min={1} max={8} onChange={tabSize => patch({ tabSize })} />
-          <Toggle id="knowledge-settings-word-wrap" label="Word wrap" checked={settings.wordWrap} onChange={wordWrap => patch({ wordWrap })} />
-          <Toggle id="knowledge-settings-line-numbers" label="Line numbers" checked={settings.showLineNumbers} onChange={showLineNumbers => patch({ showLineNumbers })} />
-          <Toggle id="knowledge-settings-minimap" label="Minimap" checked={settings.minimap} onChange={minimap => patch({ minimap })} />
-          <Toggle id="knowledge-settings-insert-spaces" label="Insert spaces" checked={settings.insertSpaces} onChange={insertSpaces => patch({ insertSpaces })} />
-        </Section>
-
-        <Section id="knowledge-settings-autosave" title="Auto save">
-          <div id="knowledge-settings-autosave-mode">
-            <label id="knowledge-settings-autosave-mode-label" htmlFor="knowledge-settings-autosave-mode-input" className={labelClass}>Auto save</label>
-            <select id="knowledge-settings-autosave-mode-input" value={settings.autoSave} className={fieldClass} onChange={event => patch({ autoSave: event.target.value as KnowledgeAutoSave })}>
-              <option id="knowledge-settings-autosave-off" value="off">Off</option>
-              <option id="knowledge-settings-autosave-delay" value="afterDelay">After a delay</option>
-              <option id="knowledge-settings-autosave-focus" value="onFocusChange">When the note loses focus</option>
-            </select>
-          </div>
-          <NumberField id="knowledge-settings-autosave-delay" label="Delay (ms)" value={settings.autoSaveDelay} min={200} max={60000} step={100} disabled={settings.autoSave !== "afterDelay"} onChange={autoSaveDelay => patch({ autoSaveDelay })} />
-        </Section>
-
-        <Section id="knowledge-settings-files" title="Files and links">
-          {folder("knowledge-settings-new-folder", "New note folder", settings.newNoteFolder, "newNoteFolder")}
-          {folder("knowledge-settings-attachment-folder", "Attachment folder", settings.attachmentFolder, "attachmentFolder")}
-          <Toggle id="knowledge-settings-missing" label="Create notes from unresolved links" checked={settings.createMissingNotes} onChange={createMissingNotes => patch({ createMissingNotes })} />
-          <Toggle id="knowledge-settings-new-pane" label="Open links in a new pane" checked={settings.openLinksInNewPane} onChange={openLinksInNewPane => patch({ openLinksInNewPane })} />
-          <Toggle id="knowledge-settings-unresolved" label="Show unresolved links" checked={settings.showUnresolvedLinks} onChange={showUnresolvedLinks => patch({ showUnresolvedLinks })} />
-          {folder("knowledge-settings-templates-folder", "Templates folder", settings.templatesFolder, "templatesFolder")}
-          {folder("knowledge-settings-trash-folder", "Trash folder", settings.trashFolder, "trashFolder")}
-          <Toggle id="knowledge-settings-properties" label="Show properties" checked={settings.showProperties} onChange={showProperties => patch({ showProperties })} />
-          <Toggle id="knowledge-settings-aliases" label="Show aliases in titles" checked={settings.showAliases} onChange={showAliases => patch({ showAliases })} />
-          <Toggle id="knowledge-settings-hover" label="Hover preview" checked={settings.hoverPreview} onChange={hoverPreview => patch({ hoverPreview })} />
-          <Toggle id="knowledge-settings-trash" label="Move deleted notes to trash" checked={settings.useTrash} onChange={useTrash => patch({ useTrash })} />
-          <NumberField id="knowledge-settings-recovery" label="Snapshots to keep" value={settings.recoveryLimit} min={1} max={100} onChange={recoveryLimit => patch({ recoveryLimit })} />
-        </Section>
-
-        <div id="knowledge-settings-footer" className="flex items-center justify-between">
-          <button id="knowledge-settings-reset" type="button" className="text-xs text-zinc-500 hover:text-zinc-200" onClick={() => onChange({ ...DEFAULT_VAULT_SETTINGS })}>
-            Restore defaults
-          </button>
-          <p id="knowledge-settings-path" className="text-[11px] text-zinc-500">Saved in .ce-ade-vault/settings.json</p>
-        </div>
-      </div>
+      <KnowledgeSettingsForm settings={settings} onChange={onChange} />
     </Dialog>
   );
 }

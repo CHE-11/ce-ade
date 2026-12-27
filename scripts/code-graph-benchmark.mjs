@@ -36,7 +36,7 @@ export const tasks = [
     ["cancelled_index_walk_returns_no_files","invalidation_cancels_an_inflight_index",
     "non_structural_and_ignored_directory_events_do_not_invalidate_index","the_walk_honors_gitignore",
     "the_walk_honors_global_index_ignore_rules","project_index_rules_extend_and_override_application_rules",
-    "project_index_ignore_reads_new_folder_and_skips_legacy_file"].map(s=>[index,"fn "+s])]
+    "project_index_ignore_combines_legacy_and_current_rules"].map(s=>[index,"fn "+s])]
 ];
 
 export function stats(values) {
@@ -46,8 +46,8 @@ export function stats(values) {
 }
 
 function inventory() {
-  const args = ["--files","--no-config","--ignore-file",".ce-ade/ignore/agent.ignore",
-    "--ignore-file",".ce-ade/ignore/index.ignore","-g","*.{rs,ts,tsx,js,jsx,mts,cts,mjs,cjs}",
+  const args = ["--files","--no-config","--ignore-file",".ce-ade/ignore/.agentignore",
+    "--ignore-file",".ce-ade/ignore/.indexignore","-g","*.{rs,ts,tsx,js,jsx,mts,cts,mjs,cjs}",
     "frontend/src","types","src-tauri/src"];
   return execFileSync("rg",args,{cwd:root,encoding:"utf8"}).trim().split(/\r?\n/)
     .map(path=>path.replaceAll("\\","/")).sort();

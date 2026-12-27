@@ -160,9 +160,9 @@ fn update(
 
 const STARTER_FILES: &[(&str, &str)] = &[
     ("tasks.yml", "# Uncomment the example and replace the command with your project's test command.\n# Test:\n#   command: pnpm test\n#   group: test\n"),
-    ("ignore/agent.ignore", "# Block agent access to matching paths. One pattern per line.\n# .env\n"),
-    ("ignore/index.ignore", "# Exclude matching paths from the project index.\n# build/\n"),
-    ("ignore/suggestion.ignore", "# Disable inline suggestions in matching files.\n# *.generated.ts\n"),
+    ("ignore/.agentignore", "# Block agent access to matching project paths. Gitignore patterns, no ! exceptions.\n# .env\n"),
+    ("ignore/.indexignore", "# Exclude matching paths from the project index.\n# build/\n"),
+    ("ignore/.suggestionignore", "# Disable inline suggestions in matching files.\n# *.generated.ts\n"),
     ("rules/rules.mdc", "---\ndescription: Project conventions\nalwaysApply: true\n---\n\n# Project rules\n\n<!-- Add project conventions, test commands and constraints here. -->\n"),
     ("skills/template/SKILL.md", "---\nname: template\ndescription: Example only. Replace this with when to use the skill.\n---\n\n# Skill template\n\n<!-- Rename the folder and name together. Describe the goal, steps and how to verify the result. -->\n"),
 ];
@@ -213,6 +213,7 @@ fn resolve(root: &Path, expected: Option<Uuid>, replace: Option<Uuid>) -> Result
     if next != text {
         atomic_write(&file, next.as_bytes())?;
     }
+    crate::ignore_files::migrate(root);
     if new_config {
         // Optional templates must never prevent the project from opening.
         for &(relative, contents) in STARTER_FILES {
@@ -402,7 +403,7 @@ mod tests {
         let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
         let folder = root.join(".ce-ade");
         fs::create_dir_all(folder.join("ignore")).unwrap();
-        let agent = folder.join("ignore/agent.ignore");
+        let agent = folder.join("ignore/.agentignore");
         fs::write(&agent, "private/").unwrap();
         let id = resolve(&root, None, None).unwrap();
         assert_eq!(fs::read_to_string(agent).unwrap(), "private/");
@@ -410,8 +411,8 @@ mod tests {
         let template = fs::read_to_string(&tasks).unwrap();
         let parsed = crate::project_ade::parse_tasks(&template, &root).unwrap();
         assert!(parsed.tasks.is_empty() && parsed.warnings.is_empty());
-        assert!(folder.join("ignore/index.ignore").is_file());
-        assert!(folder.join("ignore/suggestion.ignore").is_file());
+        assert!(folder.join("ignore/.indexignore").is_file());
+        assert!(folder.join("ignore/.suggestionignore").is_file());
         let rules = folder.join("rules/rules.mdc");
         let skill = folder.join("skills/template/SKILL.md");
         assert!(fs::read_to_string(&rules).unwrap().contains("alwaysApply: true"));
@@ -424,6 +425,64 @@ mod tests {
         assert!(!tasks.exists());
         assert_eq!(fs::read_to_string(rules).unwrap(), "custom");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn agent_rules_migrate_on_open_without_replacing_existing_files() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&root).unwrap();
+        let old = root.join(".ce-ade/ignore/agent.ignore");
+        let new = root.join(".ce-ade/ignore/.agentignore");
+        let id = resolve(&root, None, None).unwrap();
+        assert!(new.is_file() && !old.exists());
+        fs::rename(&new, &old).unwrap();
+        let original = "\u{feff}private/\r\n!private/example\r\n";
+        fs::write(&old, original).unwrap();
+        assert_eq!(resolve(&root, None, None).unwrap(), id);
+        assert_eq!(fs::read_to_string(&new).unwrap(), original);
+        assert!(!old.exists());
+
+        fs::write(&old, "other/").unwrap();
+        assert_eq!(resolve(&root, None, None).unwrap(), id);
+        assert_eq!(fs::read_to_string(&new).unwrap(), original);
+        assert_eq!(fs::read_to_string(&old).unwrap(), "other/");
+        assert!(crate::agent_ignore::is_blocked(&root, "other/file", false));
+        assert!(crate::agent_ignore::is_blocked(&root, "private/example", false));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn earlier_names_migrate_on_first_open_and_reopen() {
+        for (old, new) in [
+            (".ce-ade/ignore/agent.ignore", ".ce-ade/ignore/.agentignore"),
+            (".ce-ade/ignore/index.ignore", ".ce-ade/ignore/.indexignore"),
+            (".ce-ade/ignore/suggestion.ignore", ".ce-ade/ignore/.suggestionignore"),
+            (".ce-ade/ignore/suggest.ignore", ".ce-ade/ignore/.suggestionignore"),
+            (".ce-ade/.index_ignore", ".ce-ade/ignore/.indexignore"),
+            (".ce-ade/.suggestion_ignore", ".ce-ade/ignore/.suggestionignore"),
+            (".ce-ade/.agent_ignore", ".ce-ade/ignore/.agentignore"),
+            (".ce-ade/.agentignore", ".agentignore"),
+        ] {
+            let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+            let old = root.join(old);
+            let new = root.join(new);
+            fs::create_dir_all(old.parent().unwrap()).unwrap();
+            let original = "\u{feff}# naïve\r\n*.log\r\n!public.log";
+            fs::write(&old, original).unwrap();
+            let id = resolve(&root, None, None).unwrap();
+            for _ in 0..2 {
+                assert_eq!(fs::read(&new).unwrap(), original.as_bytes(), "{}", new.display());
+                assert!(!old.exists());
+                assert_eq!(resolve(&root, None, None).unwrap(), id);
+                fs::rename(&new, &old).unwrap();
+                assert_eq!(resolve(&root, None, None).unwrap(), id);
+            }
+            if new == root.join(".agentignore") {
+                assert!(crate::agent_ignore::is_blocked(&root, "other.log", false));
+                assert!(!crate::agent_ignore::is_blocked(&root, "public.log", false));
+            }
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]

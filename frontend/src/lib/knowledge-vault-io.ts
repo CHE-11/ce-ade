@@ -55,6 +55,7 @@ async function writeVaultFile(root: string, path: string, text: string, mtimeMs:
 
 export async function ensureVault(root: string) {
   await ensureFolder(root, VAULT_DIR);
+  await ensureFolder(root, VAULT_DIR + "/components");
   const settingsFile = await readOptional(root, VAULT_SETTINGS);
   const workspaceFile = await readOptional(root, VAULT_WORKSPACE);
   const settings = settingsFile ? parseVaultSettings(parseJsonFile(settingsFile.text)) : DEFAULT_VAULT_SETTINGS;

@@ -75,7 +75,7 @@ export function closeAgentFile() {
   useFiles.setState({ agentPath: "" });
 }
 
-export async function openFiles(paths: string[], mode: "agent" | "chat" = "chat") {
+export async function openFiles(paths: string[], mode: "agent" | "chat" = "chat", onOpened?: () => void) {
   const ticket = ++sequence;
   for (const input of paths) {
     try {
@@ -89,6 +89,7 @@ export async function openFiles(paths: string[], mode: "agent" | "chat" = "chat"
       const next = [path, ...recent.filter(p => !sameProject(p, path))];
       if (mode === "agent") select("", next, path);
       else select(path, next);
+      onOpened?.();
     } catch (e) {
       if (ticket === sequence) await message(String(e), { kind: "error", title: "Open File" });
     }

@@ -39,7 +39,7 @@ fn identity(mode: Option<Mode>) -> Option<&'static Identity> {
     match mode? {
         Mode::Knowledge => Some(&KNOWLEDGE),
         Mode::Dumb => Some(&DUMB),
-        Mode::Agent | Mode::Chat => None,
+        Mode::Agent | Mode::Chat | Mode::Dashboard => None,
     }
 }
 
@@ -191,6 +191,7 @@ mod tests {
         assert_eq!(id(Some(Mode::Knowledge)), Some("knowledge"));
         assert_eq!(id(Some(Mode::Dumb)), Some("dumb"));
         assert_eq!(id(Some(Mode::Agent)), None);
+        assert_eq!(id(Some(Mode::Dashboard)), None);
         assert_eq!(id(Some(Mode::Chat)), None);
         assert_eq!(id(None), None);
         for item in [&KNOWLEDGE, &DUMB] {

@@ -1,8 +1,8 @@
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use std::io::{ErrorKind, Read};
+use crate::ignore_files::SUGGESTION;
 use std::path::{Component, Path};
 
-pub const RULES: &str = ".ce-ade/ignore/suggestion.ignore";
+pub const RULES: &str = SUGGESTION.current;
 
 pub fn ignored(root: &Path, relative: &str, always_ignore: &str) -> Result<bool, String> {
     let path = Path::new(relative);
@@ -14,7 +14,7 @@ pub fn ignored(root: &Path, relative: &str, always_ignore: &str) -> Result<bool,
 
 pub fn matcher<'a>(root: &'a Path, always_ignore: &str) -> Result<impl Fn(&Path, bool) -> bool + 'a, String> {
     let global = compile(root, always_ignore, "Always ignore")?;
-    let rules = project_rules(root)?;
+    let rules = SUGGESTION.read(root)?;
     let disabled = disables_project(&rules);
     let project = compile(root, &rules, RULES)?;
     Ok(move |relative: &Path, folder: bool| {
@@ -29,23 +29,7 @@ fn disables_project(rules: &str) -> bool {
 }
 
 pub fn project_disabled(root: &Path) -> Result<bool, String> {
-    Ok(disables_project(&project_rules(root)?))
-}
-
-fn project_rules(root: &Path) -> Result<String, String> {
-    let file = match std::fs::File::open(root.join(RULES)) {
-        Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(String::new()),
-        Err(_) => return Err(format!("Cannot open {RULES}")),
-    };
-    const LIMIT: u64 = 256 * 1024;
-    let mut rules = String::new();
-    file.take(LIMIT + 1).read_to_string(&mut rules)
-        .map_err(|_| format!("Cannot read {RULES} as UTF-8"))?;
-    if rules.len() as u64 > LIMIT {
-        return Err(format!("{RULES} exceeds 256 KB"));
-    }
-    Ok(rules)
+    Ok(disables_project(&SUGGESTION.read(root)?))
 }
 
 fn compile(root: &Path, rules: &str, source: &str) -> Result<Gitignore, String> {

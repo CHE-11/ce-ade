@@ -1564,7 +1564,11 @@ const agentStore = () => create<AgentStore>((set, get) => {
             resumable: !next.context.length && !next.media.length && !next.buildPlan && !next.handoff && !next.policyOverride,
           })
         : modeEngine === "pipeline"
-        ? request => pipelinePrompt(request)
+        ? request => pipelinePrompt(request,
+            modeDef.graph.nodes.some(node => node.kind === "jev")
+              && !next.context.length && !next.media.length && !next.buildPlan && !next.handoff
+              && !next.isAutoFix && !next.previousConversation && !next.validationAttempt
+              ? next.text : undefined)
         : sendAgentPrompt;
       if (additionalProjects.length && modeForTurn.id === "swarm") {
         throw new Error("Switch from Swarm to Agent to work across projects.");

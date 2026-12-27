@@ -164,7 +164,7 @@ export function ChatModeEditor({ folder, doc, changed, visible, close, error, su
       <span id={"chat-document-name" + suffix} className="flex-1 truncate">{dirty && "● "}{doc.name}</span>
       {!doc.image && <>
         <button id={"chat-editor-suggestions" + suffix} type="button" aria-pressed={suggestions} aria-label="AI inline suggestions"
-          title={disabled ? "Disabled by * in .ce-ade/ignore/suggestion.ignore" : settings.completionModel ? "Toggle AI inline suggestions for all projects" : "Choose an inline completion model in Settings under Editor"}
+          title={disabled ? "Disabled by * in .ce-ade/ignore/.suggestionignore" : settings.completionModel ? "Toggle AI inline suggestions for all projects" : "Choose an inline completion model in Settings under Editor"}
           disabled={disabled || !root || !settings.completionModel} onClick={() => void toggleSuggestions()}
           className="rounded p-1 text-zinc-400 aria-pressed:text-sky-300 disabled:opacity-40"><Sparkles id={"chat-suggestions-icon" + suffix} size={15} /></button>
         <button id={"chat-editor-run" + suffix} type="button" aria-label="Run file" title="Run file"

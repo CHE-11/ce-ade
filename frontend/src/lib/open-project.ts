@@ -58,12 +58,6 @@ function commitProjectSwitch(id: string, target: { path: string; mode: "all" | "
   bindProjectState(target.path, chat);
 }
 
-/** Shows the Dashboard tab. An open standalone file would cover it. */
-export function openDashboard() {
-  closeAgentFile();
-  useEditor.getState().openDashboard();
-}
-
 /** Opens a saved project synchronously when there are no unsaved edits; returns `null` if user confirmation is needed. */
 export function openSavedProjectSyncIfClean(id: string, chat?: OpenChat): boolean | null {
   const target = resolveProjectTarget(id);
@@ -203,7 +197,9 @@ export async function openSavedProjectChat(
   const chat = { agent, name: session, recordId };
   const fast = openSavedProjectSyncIfClean(project.id, chat);
   if (fast === false || (fast !== true && !(await openSavedProject(project.id, chat)))) return;
-  if (!signal?.aborted) focusSavedProjectChat(agent, session, recordId, treeChats);
+  if (signal?.aborted) return;
+  focusSavedProjectChat(agent, session, recordId, treeChats);
+  return true;
 }
 
 function focusSavedProjectTab(tab: Tab, recordId?: string) {
@@ -219,18 +215,15 @@ function focusSavedProjectTab(tab: Tab, recordId?: string) {
     const known = agents.states[sessionKey(match.agent, match.session)]?.recordId;
     agents.select(match.agent, match.session, known ? undefined : recordId);
   }
+  return true;
 }
 
 /** Opens `project` and focuses one of its editor tabs. `recordId` is the saved record of an agent tab, when it is listed. */
 export async function openSavedProjectTab(project: Project, tab: Tab, recordId?: string) {
   const chat = tab.kind === "agent" ? { agent: tab.agent, name: tab.session, recordId } : undefined;
   const fast = openSavedProjectSyncIfClean(project.id, chat);
-  if (fast === true) {
-    focusSavedProjectTab(tab, recordId);
-    return;
-  }
-  if (fast === false || !(await openSavedProject(project.id, chat))) return;
-  focusSavedProjectTab(tab, recordId);
+  if (fast === false || (fast !== true && !(await openSavedProject(project.id, chat)))) return;
+  return focusSavedProjectTab(tab, recordId);
 }
 
 /** Opens a file that belongs to a saved project, switching to that project first. */

@@ -1,4 +1,4 @@
-import { Archive, UnfoldHorizontal, ArrowLeftToLine, ArrowRightToLine, Check, FileCheck, FileX, MessageSquareX, CircleAlert, CircleCheck, CircleDashed, CircleHelp, CircleSlash, CircleX, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Keyboard, Layers, LayoutDashboard, Loader2, MessageSquarePlus, Monitor, Pin, PinOff, Settings, Sparkles, SquareTerminal, Type, X, XCircle } from "lucide-react";
+import { Archive, UnfoldHorizontal, ArrowLeftToLine, ArrowRightToLine, Check, FileCheck, FileX, MessageSquareX, CircleAlert, CircleCheck, CircleDashed, CircleHelp, CircleSlash, CircleX, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Keyboard, Layers, Loader2, MessageSquarePlus, Monitor, Pin, PinOff, Settings, Sparkles, SquareTerminal, Type, X, XCircle } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { TOOL_ICONS } from "../tool-icons";
@@ -86,8 +86,6 @@ function TabIcon({ tab, status }: { tab: Tab; status?: ReturnType<typeof chatSta
       const Icon = TOOL_ICONS[tab.tool];
       return <Icon id={id} size={13} strokeWidth={1.75} className="shrink-0 text-zinc-300" />;
     }
-    case "dashboard":
-      return <LayoutDashboard id={id} size={13} strokeWidth={1.75} className="shrink-0 text-zinc-300" />;
     case "skill": {
       const Icon = TOOL_ICONS.skills;
       return <Icon id={id} size={13} strokeWidth={1.75} className="shrink-0 text-amber-300" />;

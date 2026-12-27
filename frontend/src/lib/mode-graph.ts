@@ -153,6 +153,8 @@ export function removeEdge(graph: ModeGraph, from: string, to: string): ModeGrap
 
 export function defaultNodeInstruction(kind: ModeNode["kind"]): string {
   switch (kind) {
+    case "jev":
+      return "";
     case "review":
       return "Review the work and actual diffs. Start with FIX if changes are needed, otherwise summarize findings.";
     case "verify":
@@ -207,6 +209,13 @@ export function addNodeWithId(
     isolate: options.isolate ?? (kind !== "finish" && kind !== "parallel" && kind !== "join"),
   };
 
+  if (kind === "jev") {
+    const edges = [...graph.edges];
+    for (const entry of graph.nodes.filter(item => !graph.edges.some(edge => edge.to === item.id))) {
+      pushEdge(edges, id, entry.id);
+    }
+    return { graph: { nodes: [{ ...node, isolate: false }, ...graph.nodes], edges }, id };
+  }
   const finish = graph.nodes.find((item) => item.kind === "finish");
   const placement = options.placement ?? "sequential";
   const requestedAnchor = options.afterId ? graph.nodes.find((item) => item.id === options.afterId) : undefined;

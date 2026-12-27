@@ -17,7 +17,12 @@ export async function compressAttachments(project:string,agent:string,text:strin
   }
 }
 
+/** What the Skills & Plugins panel lists. */
+export type SkillsPanelView = "all" | "skills" | "plugins";
+
 interface PluginStore {
+  panelView: SkillsPanelView;
+  setPanelView: (panelView: SkillsPanelView) => void;
   items: ManagedPlugin[];
   busy: string;
   error: string;
@@ -25,7 +30,8 @@ interface PluginStore {
 }
 
 export const usePlugins = create<PluginStore>((set,get) => ({
-  items: [], busy: "", error: "",
+  items: [], busy: "", error: "", panelView: "all",
+  setPanelView: panelView => set({panelView}),
   async run(label, job = pluginsList) {
     if (get().busy) return;
     set({busy:label, error:""});

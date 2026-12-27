@@ -5,7 +5,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
 // Exercise the component's pointer handlers with a small DOM and no persisted layout.
-test("Plugins drag reaches a rail child outside the nav and a panel on the opposite side", () => {
+test("Skills drag reaches a rail child outside the nav and a panel on the opposite side", () => {
   const source = readFileSync(new URL("../../components/ActivityRail.tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
@@ -27,7 +27,7 @@ test("Plugins drag reaches a rail child outside the nav and a panel on the oppos
     jsx, jsxs:jsx,
     useRef:current=>({current}), useState:value=>[menu ?? value,next=>{menu=next}], useEffect:()=>{},
     useLayout:Object.assign(select=>select ? select(layout) : layout,{getState:()=>layout}),
-    isToolId: tool => tool === "plugins",
+    isToolId: tool => tool === "skills",
     railBandItems(state, side, band) {
       const {order, topCount} = state[side];
       const items = band === "top" ? order.slice(0, topCount) : order.slice(topCount);
@@ -38,9 +38,9 @@ test("Plugins drag reaches a rail child outside the nav and a panel on the oppos
     },
     useRailDrag:()=>drag, getRailDrag:()=>drag, setRailDrag:value=>{drag=value},
     editorDropAt:()=>null, dropRailTool:()=>assert.fail("unexpected editor drop"),
-    isEditorTool: tool => tool === "plugins", TOOL_ICONS:{}, TOOL_LABELS:{}, toolIsShowing:()=>false,
+    isEditorTool: tool => tool === "skills", TOOL_ICONS:{}, TOOL_LABELS:{}, toolIsShowing:()=>false,
   };
-  layout.right={order:["plugins"],topCount:1};
+  layout.right={order:["skills"],topCount:1};
   const exports = {};
   runInNewContext(outputText,{
     requestAnimationFrame:()=>{}, exports, require:()=>new Proxy(bindings,{get:(obj,key)=>obj[key]??(()=>undefined)}),
@@ -49,24 +49,24 @@ test("Plugins drag reaches a rail child outside the nav and a panel on the oppos
         selector.startsWith("#bottom-panel") ? nodes.bottom : hit})},
     window:{addEventListener:(k,f)=>events.set(k,f),removeEventListener:k=>events.delete(k),setTimeout:f=>f()},
   });
-  function find(node, id = "rail-plugins") {
+  function find(node, id = "rail-skills") {
     if(Array.isArray(node)) return node.map(child => find(child, id)).find(Boolean);
     if(node?.props) return node.props.id===id?node.props:find(node.props.children, id);
   }
   layout.left = { order: [], topCount: 0 };
   layout.moveToBottom = tool => moves.push(tool);
   find(exports.ActivityRail({side:"right", changedFiles:0})).onContextMenu({preventDefault() {}});
-  const moveBottom = find(exports.ActivityRail({side:"right", changedFiles:0}), "rail-menu-bottom-plugins");
+  const moveBottom = find(exports.ActivityRail({side:"right", changedFiles:0}), "rail-menu-bottom-skills");
   assert.equal(moveBottom.label, "Move to bottom panel");
   moveBottom.onClick();
-  assert.equal(moves.pop(), "plugins");
+  assert.equal(moves.pop(), "skills");
   const utilities = ["rail-bottom-panel", "rail-shortcuts", "rail-help", "rail-settings", "rail-labels"];
   function utilityIds(side) {
     const rail = exports.ActivityRail({side, changedFiles: 0, onOpenDocs() {}, onOpenSettings() {}});
     return Array.from(rail.props.children.flat(), child => child?.props?.id).filter(id => utilities.includes(id));
   }
   assert.deepEqual(utilityIds("left"), utilities.slice(1));
-  layout.railPreferences = {hidden:["help","plugins"],actions:["settings","help","shortcuts"]};
+  layout.railPreferences = {hidden:["help","skills"],actions:["settings","help","shortcuts"]};
   assert.deepEqual(utilityIds("left"), ["rail-settings","rail-shortcuts","rail-labels"]);
   assert.equal(find(exports.ActivityRail({side:"right",changedFiles:0})), undefined);
   layout.railPreferences = {hidden:[],actions:["shortcuts","help","settings"]};
@@ -80,14 +80,14 @@ test("Plugins drag reaches a rail child outside the nav and a panel on the oppos
   assert.equal(popup.x, 90);
   const options = popup.children.at(-1).type();
   layout.toggleRailEntry = id => moves.push(id);
-  find(options, "rail-option-plugins").onClick();
-  assert.equal(moves.pop(), "plugins");
+  find(options, "rail-option-skills").onClick();
+  assert.equal(moves.pop(), "skills");
   layout.moveRailAction = (...args) => moves.push(args);
   find(options, "rail-option-settings").onKeyDown({altKey:true,key:"ArrowUp",preventDefault(){}});
   assert.deepEqual(moves.pop(), ["settings",1]);
   hit = {dataset:{railGroup:"1"},querySelectorAll:()=>[]};
-  find(options, "rail-grip-plugins").onPointerUp({currentTarget:{hasPointerCapture:()=>true}});
-  assert.deepEqual(moves.pop(), ["plugins","left",0,"bottom"]);
+  find(options, "rail-grip-skills").onPointerUp({currentTarget:{hasPointerCapture:()=>true}});
+  assert.deepEqual(moves.pop(), ["skills","left",0,"bottom"]);
   find(options, "rail-grip-settings").onPointerUp({currentTarget:{hasPointerCapture:()=>true}});
   assert.equal(moves.length, 0);
   menu = null;
@@ -110,7 +110,7 @@ test("Plugins drag reaches a rail child outside the nav and a panel on the oppos
     events.get("pointerup")({clientX:x,clientY:y});
     assert.equal(events.size,0);
   }
-  assert.deepEqual(moves,[["plugins","left",0,"top"],["plugins","right",0,"top"]]);
+  assert.deepEqual(moves,[["skills","left",0,"top"],["skills","right",0,"top"]]);
 
   moves.length = 0;
   // Dropping over a tab inserts at the nearest tab boundary.
@@ -124,7 +124,7 @@ test("Plugins drag reaches a rail child outside the nav and a panel on the oppos
     assert.equal(drag.bottomIndex,expected);
     assert.equal(drag.hover,null);
     events.get("pointerup")({clientX:x,clientY:75});
-    assert.deepEqual(moves.pop(),["plugins",expected]);
+    assert.deepEqual(moves.pop(),["skills",expected]);
     assert.equal(drag,null);
     assert.equal(events.size,0);
   }
@@ -134,7 +134,7 @@ test("Plugins drag reaches a rail child outside the nav and a panel on the oppos
     button.onPointerDown({button:0,clientX:980,clientY:20});
     events.get("pointermove")({clientX:320,clientY:90});
     events.get("pointerup")({clientX:320,clientY:90});
-    assert.deepEqual(moves.pop(),["plugins",2]);
+    assert.deepEqual(moves.pop(),["skills",2]);
   }
   for (const end of ["pointercancel","blur","pointerup"]) {
     button.onPointerDown({button:0,clientX:980,clientY:20});
@@ -151,7 +151,7 @@ test("Plugins drag reaches a rail child outside the nav and a panel on the oppos
   const tab = exports.usePanelDrag("bottom", tool => moved.push(tool));
   nodes["activity-rail-spacer"] = element(0,33);
   bindings.editorDropAt = () => assert.fail("bottom tab must not open an editor copy");
-  for (const tool of ["terminal", "plugins"]) {
+  for (const tool of ["terminal", "skills"]) {
     hit = null;
     tab.onPointerDown({button:0,clientX:450,clientY:90}, tool);
     events.get("pointermove")({clientX:400,clientY:40});

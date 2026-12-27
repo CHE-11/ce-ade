@@ -53,9 +53,9 @@ Drag a Library skill or folder onto **This project**, or choose **Add to This pr
 
 Click a section name to collapse or expand it. You can drop onto a collapsed header. The gray badge counts all skills in the section, including those hidden by filters. The blue check badge counts enabled skills available to the agent.
 
-**Open as Project** opens the parent `skills/` folder. When ce-ade creates that folder, it initializes a local Git repository on `main`. Folders whose names start with a dot are skipped.
+**Open as Project** opens the shared `skills-and-plugins/skills/` folder. When ce-ade creates that folder, it initializes a local Git repository on `main`. Folders whose names start with a dot are skipped.
 
-We recommend using Git to manage your shared `skills/` folder. Commit your changes so you can review what changed over time and restore earlier versions of your skills when needed.
+We recommend using Git to manage your shared `skills-and-plugins/skills/` folder. Commit your changes so you can review what changed over time and restore earlier versions of your skills when needed.
 
 Organize skills in subfolders under any of these locations. For example, `skills/hardware/boards/esp32/SKILL.md` appears under **hardware → boards**. Expand a folder or search by folder, name, or description. The composer still accepts `@skill:esp32` and `/esp32`. Discovery stops at each `SKILL.md` so supporting files stay with their skill. After moving skills on disk, return to ce-ade or click **Reload skills**.
 
@@ -67,7 +67,7 @@ Organize skills in subfolders under any of these locations. For example, `skills
 
 ### Add a skill from the web
 
-The store button on the Skills panel opens **Add skills**. A skill written for Claude, Codex, Cursor, or another agent is the same kind of folder: a `SKILL.md` plus any files it names. Imports go into the Library.
+The store button on the Skills & Plugins panel opens **Add skills**. A skill written for Claude, Codex, Cursor, or another agent is the same kind of folder: a `SKILL.md` plus any files it names. Imports go into the Library.
 
 - Search skills.sh and click **Add** on a result. The search box also takes a GitHub link, a skills.sh link, `owner/repo`, or `owner/repo/skill`. Press Enter to look it up. When a repository holds several skills, tick the ones you want and click **Add selected**.
 - **On this computer** lists skills already installed for Claude (`.claude/skills`), Codex (`.codex/skills`), Cursor (`.cursor/skills`), and the shared `.agents/skills` folder, plus Gemini and Copilot when those folders exist. The same folders inside the open project are listed too. **Add** copies one into ce-ade.
@@ -101,7 +101,7 @@ The command comes from the skill's `name` in lowercase, with spaces and symbols 
 
 ### Skills from older versions
 
-Skills made before skills were folders are written out once, the first time this version opens them. Each becomes a folder with a `SKILL.md`: skills for every project go to `skills/` in the settings folder, and project skills go to that project's `.ce-ade/skills`. Project skills are always enabled. The old entries are left in ce-ade's state and are not read again.
+Skills made before skills were folders are written out once, the first time this version opens them. Each becomes a folder with a `SKILL.md`: skills for every project go to `skills-and-plugins/skills/` in the settings folder, and project skills go to that project's `.ce-ade/skills`. Project skills are always enabled. The old entries are left in ce-ade's state and are not read again.
 
 ## What the agent receives
 
@@ -114,7 +114,7 @@ For each message, ce-ade puts the parts in this order:
 5. Files and selections you attached
 6. Your message
 
-Paths listed in `.ce-ade/ignore/agent.ignore` are hidden from the agent whatever the rules or skills say. See [Ignore files](#ignore-files) for all project ignore files.
+Agent rules and skills cannot override paths blocked by `.ce-ade/ignore/.agentignore`. See [Ignore files](#ignore-files) for all project ignore files.
 
 ## Ignore files
 
@@ -124,32 +124,55 @@ Project-level ignore files live in `.ce-ade/ignore/`:
 my-project/
   .ce-ade/
     ignore/
-      agent.ignore
-      index.ignore
-      suggestion.ignore
+      .agentignore
+      .indexignore
+      .suggestionignore
 ```
 
 | File | What it ignores | `!` exceptions | Global counterpart |
 | --- | --- | --- | --- |
-| `.ce-ade/ignore/agent.ignore` | Paths hidden from the agent | Not applied (hard deny) | — |
-| `.ce-ade/ignore/index.ignore` | Files excluded from the project index and search | Override global rules | **Settings → App → Indexing** (`index.ignore`) |
-| `.ce-ade/ignore/suggestion.ignore` | Files excluded from inline AI completions | Supported (within project rules) | **Settings → Editor → Inline AI completion → Always ignore** |
+| `.ce-ade/ignore/.agentignore` | Paths hidden from the agent | Not applied (hard deny) | — |
+| `.ce-ade/ignore/.indexignore` | Files excluded from the project index and search | Override global rules | **Settings → App → Indexing** (`index.ignore`) |
+| `.ce-ade/ignore/.suggestionignore` | Files excluded from inline AI completions | Supported (within project rules) | **Settings → Editor → Inline AI completion → Always ignore** |
+
+### Opening older projects
+
+When you open a project, ce-ade moves older rules to their current locations. The application-wide `index.ignore` stays in place.
+
+| Older project file | Current project file |
+| --- | --- |
+| `.ce-ade/ignore/agent.ignore` or `.ce-ade/.agent_ignore` | `.ce-ade/ignore/.agentignore` |
+| `.ce-ade/ignore/index.ignore` or `.ce-ade/.index_ignore` | `.ce-ade/ignore/.indexignore` |
+| `.ce-ade/ignore/suggestion.ignore`, `.ce-ade/ignore/suggest.ignore` or `.ce-ade/.suggestion_ignore` | `.ce-ade/ignore/.suggestionignore` |
+| `.ce-ade/.agentignore` | `.agentignore` at the project root, preserving `!` exceptions |
+
+If the destination already exists or the project is read-only, ce-ade keeps the original files and reads both names. Current rules apply last. Managed agent denies and the project-wide `*` suggestion switch always take priority.
 
 ### Agent ignore
 
-Save gitignore-style patterns in `.ce-ade/ignore/agent.ignore` to hide paths from the agent, including file mentions, explorer agent indicators, and agent reads or edits. Patterns are relative to the project root, with `#` for comments. `agent.ignore` is a hard-deny list: `!` exceptions are not applied.
+Put paths that agents must never access in `.ce-ade/ignore/.agentignore`. Patterns apply from the selected project root. Use one pattern per line, with `#` for comments. These rules take priority over all `!` exceptions. Explorer marks blocked paths and ce-ade filters them from file mentions and agent tools, including Code Mode.
+
+You can also share rules with other tools by placing `.agentignore` in the project root or a subfolder. Each file applies to its own directory and descendants. Closer rules take precedence, and the last matching pattern in a file wins. For example, this file hides logs but keeps `example.log` visible unless a managed rule blocks it.
+
+```gitignore
+*.log
+!example.log
+secrets/
+```
+
+As in Git, you must include a parent directory before you can include a file inside it. ce-ade stops at the selected project root.
 
 ### Index ignore
 
-Save gitignore-style patterns in `.ce-ade/ignore/index.ignore` to exclude files and folders from Quick Open (`Ctrl+P`), file mentions, and content search. Project rules are applied after the application-wide `index.ignore` in **Settings → App → Indexing**, so `!` rules can include paths that the application-wide rules exclude. Ordinary `.gitignore` rules still apply.
+Save gitignore-style patterns in `.ce-ade/ignore/.indexignore` to exclude files and folders from Quick Open (`Ctrl+P`), file mentions, and content search. Project rules are applied after the application-wide `index.ignore` in **Settings → App → Indexing**, so `!` rules can include paths that the application-wide rules exclude. Ordinary `.gitignore` rules still apply.
 
 ### Inline AI suggestions
 
 **Settings → Editor → Inline AI completion → Enable inline suggestions** is on by default, including when upgrading from project-specific settings. The switch applies to every project. Choose a completion model and configure a Vercel AI Gateway key in **Settings → AI Chat**. Suggestions send the filename and current file context to the gateway and may incur charges.
 
-To turn off both automatic and manual suggestions for one project, put `*` on its own line in `.ce-ade/ignore/suggestion.ignore`. This overrides all exceptions in that file. Remove the line to follow the global switch again.
+To turn off both automatic and manual suggestions for one project, put `*` on its own line in `.ce-ade/ignore/.suggestionignore`. This overrides all exceptions in that file. Remove the line to follow the global switch again.
 
-To exclude individual files, save gitignore-style patterns in `.ce-ade/ignore/suggestion.ignore` to skip automatic and manual completions. Paths are relative to the project root. Use one pattern per line, `#` for comments and `!` for exceptions.
+To exclude individual files, save gitignore-style patterns in `.ce-ade/ignore/.suggestionignore` to skip automatic and manual completions. Paths are relative to the project root. Use one pattern per line, `#` for comments and `!` for exceptions.
 
 ```gitignore
 *.test.ts

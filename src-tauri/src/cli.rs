@@ -15,7 +15,7 @@ pub struct CliOpen {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Mode { Agent, Chat, Knowledge, Dumb }
+pub enum Mode { Agent, Chat, Dashboard, Knowledge, Dumb }
 
 type Pending = HashMap<String, Vec<CliOpen>>;
 static PENDING: LazyLock<Mutex<Pending>> = LazyLock::new(Default::default);

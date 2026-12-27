@@ -1,18 +1,17 @@
 import { Combobox } from "@/components/Combobox";
-import { memo, useEffect, useState } from "react";
-import { ArrowLeft, Check, ChevronRight, RefreshCw } from "lucide-react";
+import { useState } from "react";
+import { ArrowLeft } from "lucide-react";
 import type { PluginPreview, PluginConfig, ManagedPlugin } from "../../../../../types/git";
-import { pluginCancel, pluginChange, pluginInstall, pluginPreview } from "../../../lib/git-client";
+import { pluginChange, pluginInstall, pluginPreview } from "../../../lib/git-client";
 import { useAgents } from "../../../lib/stores/agents";
 import { usePlugins } from "../../../lib/stores/plugins";
-import { pluginCompatibility, pluginEnabled } from "../../../lib/plugins/configuration";
+import { pluginCompatibility, pluginEnabled, pluginSkillLabel } from "../../../lib/plugins/configuration";
 import { useSettings } from "../../../lib/stores/settings";
 import { HeadroomProxy, PluginService } from "./PluginServices";
+import { PluginStatus, previewFolder } from "./PluginListPanelView";
 import { PluginManifests } from "./PluginManifests";
 import { PluginRetention } from "./PluginRetention";
 import { cn } from "../../../lib/cn";
-
-const tabs = ["Installed", "Updates"] as const;
 
 const button = "rounded px-2 py-1 text-xs text-zinc-200 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40";
 const input = "w-full min-w-0 rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-100 focus:border-sky-500";
@@ -82,7 +81,7 @@ function Configuration({item,project,prefix}:{prefix:string;item:ManagedPlugin;p
           </Combobox>
         </label>}
       <details id={prefix+"plugins-commands"}><summary id={prefix+"plugins-commands-title"}>Skill commands ({current.selected.length})</summary>
-        {current.selected.map((s,i)=><p id={prefix+"plugins-slash-"+i} className="select-text break-all font-mono" key={s}>/{id}:{s.split("/").pop()||id.split("/")[1]}</p>)}
+        {current.selected.map((s,i)=><p id={prefix+"plugins-slash-"+i} className="select-text break-all font-mono" key={s}>/{id}:{pluginSkillLabel(id,s)}</p>)}
       </details>
     </>}
     {project&&(claude||id==="hindsightai/hindsight")&&<details id={prefix+"plugins-memory"}>
@@ -132,86 +131,75 @@ function Configuration({item,project,prefix}:{prefix:string;item:ManagedPlugin;p
   </div>;
 }
 
-export const PluginsPanel = memo(function PluginsPanel({project,instance}:{instance?:string;project:string|null}) {
-  const prefix=instance?instance+"-":"";
-  const {items,run,busy,error}=usePlugins();
-  const activeAgent=useAgents(state=>state.active.agent);
-  const [onlyActive,setOnlyActive]=useState(false);
-  const [tab,setTab]=useState<(typeof tabs)[number]>("Installed");
-  const [link,setLink]=useState("");
-  const [preview,setPreview]=useState<PluginPreview>();
-  const [selected,setSelected]=useState<string[]>([]);
-  const [updates,setUpdates]=useState<Record<string,PluginPreview>>({});
-  useEffect(()=>{void run("Loading");},[run]);
-  const installed=items.find(p=>p.current.info.id===preview?.id);
-  const show=(info:PluginPreview)=>{
-    setPreview(info);
-    const saved=items.find(p=>p.current.info.id===info.id);
-    setSelected(saved?saved.current.selected.filter(s=>info.skills.includes(s)):info.skills.filter(s=>s.startsWith("skills/")||!s).slice(0,40));
-  };
-  const changes=installed&&preview?preview.detected.filter(path=>!installed.current.info.detected.includes(path)):[];
-  const inspect=(source:string)=>run("Inspecting plugin",async()=>show(await pluginPreview(source)));
-  const source=link.trim();
-  const url=/^(?:www\.)?(?:github\.com|skills\.sh)\//i.test(source)?`https://${source}`:source;
-  const canInspect=/^https:\/\//i.test(url)&&URL.canParse(url);
-  const visible=items.filter(({current:{info},config})=>tab==="Updates"
-    ? Boolean(updates[info.id])
-    : !onlyActive||pluginEnabled(config,project??"",activeAgent));
-  return <section id={prefix+"plugins-panel"} className="flex min-h-0 flex-1 flex-col text-xs text-zinc-300">
-    <header id={prefix+"plugins-header"} className="flex h-9 shrink-0 items-center gap-2 px-3">
-      {preview&&<button id={prefix+"plugins-back"} aria-label="Back to plugins" disabled={!!busy} onClick={()=>setPreview(undefined)}><ArrowLeft size={15}/></button>}
-      <h2 id={prefix+"plugins-title"} className={cn(heading,"flex-1")}>Plugins</h2>
-      <button id={prefix+"plugins-refresh"} title="Refresh installed plugins" aria-label="Refresh installed plugins" disabled={!!busy} onClick={()=>run("Loading")}><RefreshCw size={13}/></button>
+interface Props {
+  sid: (id: string) => string;
+  preview: PluginPreview;
+  project: string | null;
+  onBack: () => void;
+  onPreview: (preview: PluginPreview) => void;
+  onInstalled: (id: string) => void;
+}
+
+/** Review, install, update and configure one plugin. Mount with a key for the plugin and revision. */
+export function PluginDetailsPanelView({sid,preview,project,onBack,onPreview,onInstalled}:Props) {
+  const prefix=sid("");
+  const {items,run,busy}=usePlugins();
+  const installed=items.find(p=>p.current.info.id===preview.id);
+  const local = preview.source.startsWith("local:");
+  const needsFolder = preview.source === "local:";
+  const review = () => run("Inspecting plugin", async () => {
+    const next = local ? await previewFolder() : await pluginPreview(preview.source);
+    if (!next) return;
+    if (next.id !== preview.id) throw new Error("Select the original plugin folder or add this one from the plugin list.");
+    onPreview(next);
+  });
+  const [selected,setSelected]=useState<string[]>(()=>installed
+    ? installed.current.selected.filter(s=>preview.skills.includes(s))
+    : preview.skills.filter(s=>s.startsWith("skills/")||!s).slice(0,40));
+  const changes=installed?preview.detected.filter(path=>!installed.current.info.detected.includes(path)):[];
+  return <section id={prefix+"plugins-panel"} aria-labelledby={prefix+"plugins-detail-title"} className="flex min-h-0 flex-1 flex-col text-xs text-zinc-300">
+    <header id={prefix+"plugins-detail-header"} className="flex h-8 shrink-0 items-center gap-1 pr-3 pl-2">
+      <button id={prefix+"plugins-back"} type="button" autoFocus aria-label="Back to skills and plugins" title="Back to skills and plugins" disabled={!!busy} onClick={onBack} className="flex size-6 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 focus-visible:outline-sky-500 disabled:opacity-40"><ArrowLeft id={prefix+"plugins-back-icon"} size={14}/></button>
+      <h2 id={prefix+"plugins-detail-title"} className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">Plugin</h2>
     </header>
-    {busy&&<p id={prefix+"plugins-progress"} role="status" className="px-3 py-2 text-sky-300">{busy}…</p>}
-    {busy==="Installing"&&<button id={prefix+"plugins-cancel-download"} className={button} onClick={()=>void pluginCancel()}>Cancel download</button>}
-    {error&&<p id={prefix+"plugins-error"} role="alert" className="break-words px-3 py-2 text-red-300">{error}</p>}
+    <PluginStatus sid={sid}/>
     <fieldset id={prefix+"plugins-body"} disabled={!!busy} className="min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto px-3 pb-5">
-      {!preview ? <>
-        <form id={prefix+"plugins-link-form"} className="flex gap-1" onSubmit={e=>{e.preventDefault();if(canInspect)void inspect(url);}}>
-          <input id={prefix+"plugins-link"} className={input} inputMode="url" value={link} aria-label="Plugin URL" placeholder="Paste a GitHub or skills.sh link" onChange={e=>setLink(e.target.value)}/>
-          <button id={prefix+"plugins-inspect"} type="submit" className={primary} disabled={!canInspect}>Inspect</button>
-        </form>
-        <div id={prefix+"plugins-tabs"} className="flex flex-wrap gap-1">{tabs.map(t=><button id={prefix+"plugins-tab-"+t} key={t} aria-pressed={t===tab} className={cn("rounded px-2 py-1",t===tab?"bg-zinc-800 text-sky-300":"text-zinc-400")} onClick={()=>{setTab(t);setOnlyActive(false);}}>{t}</button>)}</div>
-        {tab==="Installed"&&<label id={prefix+"plugins-filter-label"} className="flex gap-2"><input id={prefix+"plugins-filter"} type="checkbox" checked={onlyActive} onChange={e=>setOnlyActive(e.target.checked)}/>Enabled for {activeAgent}</label>}
-        {tab==="Updates"&&<button id={prefix+"plugins-check"} className={button} onClick={()=>run("Checking updates",async()=>{
-          const found:Record<string,PluginPreview>={};
-          for(const {current} of items){const next=await pluginPreview(current.info.source);if(next.revision!==current.info.revision)found[next.id]=next;}
-          setUpdates(found);
-        })}>Check for updates</button>}
-        {!visible.length&&<p id={prefix+"plugins-empty"} className="text-zinc-400">{tab==="Updates"?"No updates listed.":onlyActive?`No plugins enabled for ${activeAgent}.`:"No installed plugins."}</p>}
-        {visible.map(({current:{info},config},i)=>{
-          const {id}=info;
-          return <button id={prefix+"plugins-card-"+i} key={id} className="block w-full space-y-1 border-b border-zinc-800 pb-3 text-left hover:text-white" onClick={()=>show(updates[id]??info)}>
-            <span id={prefix+"plugins-name-"+i} className="flex items-center gap-1 break-all font-semibold text-zinc-100"><Check size={13} className="shrink-0 text-sky-400"/>{id}<ChevronRight size={13} className="ml-auto shrink-0"/></span>
-            <span id={prefix+"plugins-tags-"+i} className="block text-[11px] text-sky-300">{config.enabled?"Enabled by default":"Off by default"}</span>
-          </button>;
-        })}
-      </> : <>
-        <h3 id={prefix+"plugins-detail-name"} className="break-all text-sm font-semibold text-white">{preview.id}</h3>
-        <p id={prefix+"plugins-detail-source"} className="select-text break-all text-zinc-400">{preview.id} @ {preview.revision.slice(0,10)}</p>
-        <div id={prefix+"plugins-support"} className="space-y-1 rounded border border-zinc-800 p-2 text-zinc-400">
-          <p id={prefix+"plugins-agents"}>Agent chat · {preview.skills.length?"Skills and mentions":"No portable skills detected"}</p>
-          <p id={prefix+"plugins-ai"}>AI Chat · {preview.skills.length?"Skills only":"Unsupported"}</p>
-          <p id={prefix+"plugins-requires"}>{preview.id==="headroomlabs-ai/headroom"?"MCP clients · requires uvx · optional proxy":preview.id==="thedotmack/claude-mem"||preview.id==="hindsightai/hindsight"?"Memory · managed or existing local service":"MCP · requires an HTTP endpoint"}</p>
-          {installed&&<p id={prefix+"plugins-installed-at"}>Installed {new Date(installed.current.installed*1000).toLocaleDateString()} · {installed.current.info.revision.slice(0,10)}</p>}
-        </div>
-        {installed&&<Configuration prefix={prefix} key={JSON.stringify([preview.id,project,installed.current.directory])} item={installed} project={project}/>}
-        <h4 id={prefix+"plugins-install-title"} className={heading}>{installed?"Update or repair":"Installation preview"}</h4>
-        {installed&&<button id={prefix+"plugins-review-update"} className={button} onClick={()=>inspect(installed.current.info.source)}>Review latest revision</button>}
-        <p id={prefix+"plugins-permissions"}>Stores selected files in ce-ade. Enabled skills add instructions to prompts. Native hooks and repository scripts are not run.</p>
-        <PluginManifests prefix={prefix} preview={preview} previous={installed?.current.info} select={setSelected}/>
-        {!!changes.length&&<p id={prefix+"plugins-added"} className="break-all text-amber-300">New declarations for review · {changes.join(", ")}</p>}
-        {!!preview.detected.length&&<details id={prefix+"plugins-formats"}><summary id={prefix+"plugins-format-title"}>Detected files · review only</summary><pre id={prefix+"plugins-files"} className="whitespace-pre-wrap break-all">{preview.detected.join("\n")}</pre></details>}
-        {preview.skills.map((s,i)=><label id={prefix+"plugins-skill-label-"+i} key={s} className="flex items-start gap-2 break-all"><input id={prefix+"plugins-skill-"+i} type="checkbox" checked={selected.includes(s)} onChange={e=>setSelected(e.target.checked?[...selected,s]:selected.filter(x=>x!==s))}/>{s||"Root skill"}</label>)}
-        {!selected.length&&<p id={prefix+"plugins-setup"} className="text-amber-300">No skills selected. This adds a configuration entry only. {preview.id==="headroomlabs-ai/headroom"?"Enable uvx MCP after installation.":"Supply an existing MCP endpoint after installation."}</p>}
-        <button id={prefix+"plugins-install"} className={primary} onClick={()=>run("Installing",async()=>{
-          const list=await pluginInstall(preview,selected);
-          setUpdates(old=>{const next={...old};delete next[preview.id];return next;});
-          return list;
-        })}>{installed?"Apply reviewed version":"Install disabled"}</button>
-        <details id={prefix+"plugins-readme"}><summary id={prefix+"plugins-readme-title"}>Repository README</summary><pre id={prefix+"plugins-readme-text"} className="select-text whitespace-pre-wrap break-words text-zinc-400">{preview.readme||"README unavailable"}</pre></details>
-      </>}
+      <h3 id={prefix+"plugins-detail-name"} className="break-all text-sm font-semibold text-white">{preview.id}</h3>
+      <p id={prefix+"plugins-detail-source"} className="select-text break-all text-zinc-400">{preview.id} @ {preview.revision.slice(0,10)}</p>
+      <div id={prefix+"plugins-support"} className="space-y-1 rounded border border-zinc-800 p-2 text-zinc-400">
+        <p id={prefix+"plugins-agents"}>Agent chat · {preview.skills.length?"Skills and mentions":"No portable skills detected"}</p>
+        <p id={prefix+"plugins-ai"}>AI Chat · {preview.skills.length?"Skills only":"Unsupported"}</p>
+        <p id={prefix+"plugins-requires"}>{local ? "Local copy · no MCP endpoint needed for skills" : preview.id==="headroomlabs-ai/headroom"?"MCP clients · requires uvx · optional proxy":preview.id==="thedotmack/claude-mem"||preview.id==="hindsightai/hindsight"?"Memory · managed or existing local service":"MCP · requires an HTTP endpoint"}</p>
+        {installed&&<p id={prefix+"plugins-installed-at"}>Installed {new Date(installed.current.installed*1000).toLocaleDateString()} · {installed.current.info.revision.slice(0,10)}</p>}
+      </div>
+      {installed&&<Configuration prefix={prefix} key={JSON.stringify([preview.id,project,installed.current.directory])} item={installed} project={project}/>}
+      <h4 id={prefix+"plugins-install-title"} className={heading}>{installed?"Update or repair":"Installation preview"}</h4>
+      {installed && <button id={prefix+"plugins-review-update"} className={button} onClick={review}>
+        {local ? "Choose folder to review changes" : "Review latest revision"}
+      </button>}
+      {local && !needsFolder && <p id={prefix+"plugins-local-path"} className="select-text break-all text-zinc-400">
+        {preview.source.slice("local:".length)}
+      </p>}
+      {installed && local && !needsFolder && <p id={prefix+"plugins-local-review"} className="text-amber-300">
+        Applying this folder replaces the installed selection for {preview.id} and resets its settings.
+      </p>}
+      <p id={prefix+"plugins-permissions"}>Stores selected files in ce-ade. Enabled skills add instructions to prompts. Native hooks and repository scripts are not run.</p>
+      <PluginManifests prefix={prefix} preview={preview} previous={installed?.current.info} select={setSelected}/>
+      {!!changes.length&&<p id={prefix+"plugins-added"} className="break-all text-amber-300">New declarations for review · {changes.join(", ")}</p>}
+      {!!preview.detected.length&&<details id={prefix+"plugins-formats"}><summary id={prefix+"plugins-format-title"}>Detected files · review only</summary><pre id={prefix+"plugins-files"} className="whitespace-pre-wrap break-all">{preview.detected.join("\n")}</pre></details>}
+      {preview.skills.map((s,i)=><label id={prefix+"plugins-skill-label-"+i} key={s} className="flex items-start gap-2 break-all"><input id={prefix+"plugins-skill-"+i} type="checkbox" disabled={needsFolder} checked={selected.includes(s)} onChange={e=>setSelected(e.target.checked?[...selected,s]:selected.filter(x=>x!==s))}/>{s||"Root skill"}</label>)}
+      {local && !needsFolder && (selected.length === 0 || selected.length > 40) && (
+        <p id={prefix+"plugins-local-selection"} role="status" className="text-amber-300">Choose between 1 and 40 skills to install.</p>
+      )}
+      {!local&&!selected.length&&<p id={prefix+"plugins-setup"} className="text-amber-300">No skills selected. This adds a configuration entry only. {preview.id==="headroomlabs-ai/headroom"?"Enable uvx MCP after installation.":"Supply an existing MCP endpoint after installation."}</p>}
+      {!needsFolder && <button id={prefix+"plugins-install"} className={primary} disabled={local && (!selected.length || selected.length > 40)} onClick={()=>run("Installing",async()=>{
+        const list=await pluginInstall(preview,selected);
+        onInstalled(preview.id);
+        const saved = list.find(item => item.current.info.id === preview.id);
+        if (local && saved) onPreview(saved.current.info);
+        return list;
+      })}>{installed?"Apply reviewed version":"Install disabled"}</button>}
+      <details id={prefix+"plugins-readme"}><summary id={prefix+"plugins-readme-title"}>{local ? "Plugin README" : "Repository README"}</summary><pre id={prefix+"plugins-readme-text"} className="select-text whitespace-pre-wrap break-words text-zinc-400">{preview.readme||"README unavailable"}</pre></details>
     </fieldset>
   </section>;
-});
+}

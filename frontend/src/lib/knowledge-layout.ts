@@ -3,6 +3,9 @@ import { projectKey } from "./paths";
 
 const MAX_KNOWLEDGE_PANES = 4;
 
+// A non-file tab must survive workspace path conversion without reaching file I/O.
+export const GRAPH_TAB = "knowledge://graph";
+
 export function paneById(tree: Layout, id: string) {
   return panes(tree).find(pane => pane.id === id) ?? panes(tree)[0];
 }
@@ -35,6 +38,13 @@ export function activateInLayout(tree: Layout, path: string): { layout: Layout; 
   return null;
 }
 
+export function openGraphInLayout(tree: Layout, paneId: string) {
+  const existing = activateInLayout(tree, GRAPH_TAB);
+  if (existing) return existing;
+  const target = paneById(tree, paneId);
+  return { layout: openInLayout(tree, target.id, GRAPH_TAB), paneId: target.id };
+}
+
 export function closeInLayout(tree: Layout, paneId: string, path: string): Layout {
   const next = mapLayout(tree, pane => {
     if (pane.id !== paneId) return pane;
@@ -59,7 +69,7 @@ function collapseEmpty(tree: Layout): Layout {
 
 export function splitLayout(tree: Layout, paneId: string, direction: "right" | "down"): Layout {
   const target = paneById(tree, paneId);
-  if (!target.active) return tree;
+  if (!target.active || target.active === GRAPH_TAB) return tree;
   const fresh: Pane = { kind: "pane", id: crypto.randomUUID(), tabs: [target.active], active: target.active };
   return mapSplit(tree, target.id, pane => ({
     kind: "split",
@@ -79,13 +89,14 @@ function mapSplit(tree: Layout, id: string, update: (pane: Pane) => Layout): Lay
 }
 
 export function layoutPaths(tree: Layout) {
-  return [...new Set(panes(tree).flatMap(pane => pane.tabs))];
+  return [...new Set(panes(tree).flatMap(pane => pane.tabs).filter(path => path !== GRAPH_TAB))];
 }
 
 export function rewriteLayoutPaths(tree: Layout, map: (path: string) => string | null): Layout {
   return collapseEmpty(mapLayout(tree, pane => {
-    const tabs = pane.tabs.map(map).filter((path): path is string => Boolean(path));
-    const active = pane.active ? map(pane.active) : "";
+    const rewrite = (path: string) => path === GRAPH_TAB ? path : map(path);
+    const tabs = pane.tabs.map(rewrite).filter((path): path is string => Boolean(path));
+    const active = pane.active ? rewrite(pane.active) : "";
     return { ...pane, tabs, active: active && tabs.includes(active) ? active : tabs[0] ?? "" };
   }));
 }

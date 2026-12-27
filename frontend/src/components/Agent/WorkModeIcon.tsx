@@ -1,4 +1,4 @@
-import { Bot, Bug, Coins, ListTree, MessageCircle, Users, Zap } from "lucide-react";
+import { Bot, Bug, Coins, GitBranch, ListTree, MessageCircle, Users, Zap } from "lucide-react";
 import type { WorkModeId } from "../../lib/agent-work-modes";
 
 export const WORK_MODE_COLORS: Record<string, string> = {
@@ -6,6 +6,7 @@ export const WORK_MODE_COLORS: Record<string, string> = {
   ask: "text-green-400",
   agent: "text-purple-400",
   cheap: "text-emerald-400",
+  jev: "text-sky-300",
   simple: "text-sky-400",
   debug: "text-orange-400",
   swarm: "text-red-400",
@@ -22,6 +23,7 @@ export function WorkModeIcon({ id, mode, className }: { id: string; mode: WorkMo
   if (mode === "debug") return <Bug {...props} />;
   if (mode === "swarm") return <Users {...props} />;
   if (mode === "cheap") return <Coins {...props} />;
+  if (mode === "jev") return <GitBranch {...props} />;
   if (mode === "simple") return <Zap {...props} />;
   return <Bot {...props} />;
 }

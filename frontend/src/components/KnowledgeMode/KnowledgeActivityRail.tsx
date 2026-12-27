@@ -37,7 +37,6 @@ export const KNOWLEDGE_PANEL_TITLES: Record<KnowledgePanelView, string> = {
   files: "Files",
   search: "Search",
   tags: "Tags",
-  graph: "Graph",
   dataview: "Dataview",
   bases: "Bases",
   broken: "Broken links",
@@ -209,6 +208,7 @@ type Props = {
   side: KnowledgeRailSide;
   slot: KnowledgeRailSlot;
   visible: boolean;
+  graphActive: boolean;
   inspectorOpen: boolean;
   settingsOpen: boolean;
   onActivateItem: (item: KnowledgeRailItem) => void;
@@ -221,6 +221,7 @@ export function KnowledgeActivityRail({
   side,
   slot,
   visible,
+  graphActive,
   inspectorOpen,
   settingsOpen,
   onActivateItem,
@@ -298,7 +299,7 @@ export function KnowledgeActivityRail({
     const meta = KNOWLEDGE_RAIL_META[item];
     const Icon = meta.icon;
     const isPanel = isKnowledgePanelView(item);
-    const active = isPanel && slot.open && slot.active === item;
+    const active = item === "graph" ? graphActive : isPanel && slot.open && slot.active === item;
     const showBefore = hover?.band === band && hover.index === index;
     const showAfter = band === "bottom" && index === bandCount - 1 && hover?.band === "bottom" && hover.index === bandCount;
     return (
@@ -310,6 +311,7 @@ export function KnowledgeActivityRail({
         title={meta.label}
         aria-label={meta.label}
         aria-pressed={isPanel ? active : undefined}
+        aria-current={item === "graph" && active ? "page" : undefined}
         aria-controls={isPanel ? PANEL_ID[side] : undefined}
         onPointerDown={event => onPointerDown(event, item)}
         onClick={() => {

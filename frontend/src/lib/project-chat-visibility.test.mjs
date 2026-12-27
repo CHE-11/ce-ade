@@ -15,6 +15,63 @@ async function load(file, modules) {
   return exports;
 }
 
+test("Projects counts active turns, not saved chats or a warm agent process", async () => {
+  const paths = await load("./paths.ts", {});
+  const { activityKey, projectChatStatuses, rollupActivity } = await load("./agent-activity.ts", { "./paths": paths });
+  const chat = { agent: "codex", session: "task", recordId: "chat-1" };
+  const key = activityKey("project", chat.agent, chat.session);
+  const turn = { ...chat, project: "project", turnId: "turn-1" };
+  const summary = (turns, activity = {}, live = new Set()) =>
+    rollupActivity(projectChatStatuses("project", [chat], activity, turns, "project", live));
+
+  assert.equal(summary({ [key]: { state: "running" } }), null);
+  assert.equal(summary({ [key]: turn }).activity.kind, "running");
+  assert.equal(summary({ [key]: { ...turn, recordId: "chat-old" } }), null);
+  assert.equal(summary({ [activityKey("another", chat.agent, chat.session)]: turn }), null);
+  assert.equal(summary({}), null);
+  assert.equal(summary({}, {}, new Set(["codex\0task"])).activity.kind, "running");
+
+  // A local completion arrives before the next snapshot from the daemon.
+  const done = { activity: { kind: "done", label: "Done", detail: null }, seen: true };
+  assert.equal(summary({ [key]: turn }, { [key]: done }).activity.kind, "done");
+  assert.equal(summary({}, { [key]: { ...done, seen: false } }).activity.kind, "attention");
+});
+
+test("project removal only asks about running agents in workspaces being closed", async () => {
+  const paths = await load("./paths.ts", {});
+  const projects = ["a", "b", "c"].map(id => ({ id, path: id }));
+  const sessions = { a: { task: { running: null, queue: ["pending"] } } };
+  const activity = {};
+  const { needsRemovalConfirmation } = await load("../components/Panels/ProjectsPanel/project-removal.ts", {
+    "../../../lib/paths": paths,
+    "../../../lib/stores/projects": { useProjects: { getState: () => ({ projects, allProjectsPath: "all" }) } },
+    "../../../lib/stores/agents": { useAgents: { getState: () => ({ activity, projectSessions: path => sessions[path] }) } },
+  });
+  const chats = { a: { agents: [{ name: "codex", sessions: [{ name: "task", recordId: "current" }] }] } };
+  const turns = {};
+  const asks = (...ids) => needsRemovalConfirmation(ids, turns, chats);
+
+  activity["c\0codex\0task"] = { activity: { kind: "running" } };
+  assert.equal(asks("a"), false);
+  assert.equal(asks("a", "b"), false);
+  assert.equal(asks("b", "c"), true);
+  sessions.a.task.running = { turnId: "live" };
+  assert.equal(asks("a"), true);
+  sessions.a.task.running = null;
+
+  const key = "a\0codex\0task";
+  turns[key] = { agent: "codex", session: "task", recordId: "old" };
+  assert.equal(asks("a"), false);
+  turns[key].recordId = "current";
+  assert.equal(asks("a"), true);
+  activity[key] = { activity: { kind: "done" } };
+  assert.equal(asks("a"), false);
+
+  activity["all\0codex\0task"] = { activity: { kind: "running" } };
+  assert.equal(asks("a"), false);
+  assert.equal(asks("a", "b"), true);
+});
+
 test("single and bulk tab closes leave chats available in the project tree", async () => {
   const closed = [];
   const editor = {

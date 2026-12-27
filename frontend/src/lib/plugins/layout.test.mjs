@@ -1,11 +1,14 @@
 import { registerHooks } from "node:module";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { migrateViewTab } from "../sidekick-navigation.ts";
 
-test("migrated Plugins moves to either rail and survives reload", async () => {
+test("the merged Skills & Plugins tool replaces saved Plugins placements, moves to either rail and survives reload", async () => {
   const mock = `
     let saved = { left: { order: ["tasks", "projects"], active: "tasks", open: false },
-                  right: { order: ["aichat", "skills", "history"], topCount: 2, active: "aichat", open: false } };
+                  right: { order: ["aichat", "skills", "plugins", "history"], topCount: 3, active: "plugins", open: true },
+                  modesDock: { side: "right", band: "top", index: 2 },
+                  dashboardDock: { side: "right", band: "top", index: 0 } };
     export const readState = (_, fallback) => fallback === null ? saved : fallback;
     export const writeState = (_, value) => { saved = structuredClone(value) };
     export const flushWorkspaceState = async () => {};
@@ -17,29 +20,31 @@ test("migrated Plugins moves to either rail and survives reload", async () => {
     },
   });
   try {
-    const { useLayout, savedLayout, sideOf } = await import("../stores/layout.ts");
+    const { useLayout, savedLayout, sideOf, railBandItems, isEditorTool } = await import("../stores/layout.ts");
     useLayout.getState().hydrate();
     const before = useLayout.getState();
-    assert.equal(sideOf(before, "plugins"), "right");
+    assert.equal(sideOf(before, "skills"), "right");
+    assert.equal(sideOf(before, "plugins"), null);
+    assert.deepEqual(railBandItems(before, "right", "top").slice(0, 2), ["skills", "modes"]);
     assert.ok(![...before.left.order, ...before.right.order].includes("aichat"));
     assert.equal(before.right.active, "skills");
     assert.deepEqual(before.right.order.slice(before.right.topCount), ["history", "logs"]);
     assert.equal(before.left.open, false);
-    assert.equal(before.right.open, false);
+    assert.equal(before.right.open, true);
     assert.equal(before.left.active, "tasks");
     for (const side of ["left", "right"]) {
-      useLayout.getState().moveTool("plugins", side, 0, "bottom");
+      useLayout.getState().moveTool("skills", side, 0, "bottom");
       const state = savedLayout();
-      assert.equal(sideOf(state, "plugins"), side);
-      assert.equal(state[side].active, "plugins");
+      assert.equal(sideOf(state, "skills"), side);
+      assert.equal(state[side].active, "skills");
       assert.equal(state[side].open, true);
-      assert.equal(state[side].order[state[side].topCount], "plugins");
-      assert.equal([...state.left.order,...state.right.order].filter(id=>id==="plugins").length, 1);
+      assert.equal(state[side].order[state[side].topCount], "skills");
+      assert.equal([...state.left.order,...state.right.order].filter(id=>id==="skills").length, 1);
       for (const rail of ["left","right"]) {
-        assert.deepEqual(state[rail].order.filter(id=>id!=="plugins"), before[rail].order.filter(id=>id!=="plugins"));
+        assert.deepEqual(state[rail].order.filter(id=>id!=="skills"), before[rail].order.filter(id=>id!=="skills"));
       }
     }
-    for (const tool of ["plugins", "projects"]) {
+    for (const tool of ["skills", "projects"]) {
       useLayout.getState().moveToBottom(tool);
       const moved = savedLayout();
       assert.equal(sideOf(moved, tool), null);
@@ -51,9 +56,9 @@ test("migrated Plugins moves to either rail and survives reload", async () => {
       useLayout.getState().showTool(tool);
       assert.equal(savedLayout().bottomOpen, true);
     }
-    assert.deepEqual(savedLayout().bottomTools, [...before.bottomTools, "plugins", "projects"]);
+    assert.deepEqual(savedLayout().bottomTools, [...before.bottomTools, "skills", "projects"]);
     useLayout.getState().moveTool("projects", "right");
-    assert.deepEqual(savedLayout().bottomTools, [...before.bottomTools, "plugins"]);
+    assert.deepEqual(savedLayout().bottomTools, [...before.bottomTools, "skills"]);
     assert.equal(savedLayout().bottomTab, "terminal");
     assert.equal(sideOf(savedLayout(), "projects"), "right");
     for (const sidekickView of ["Commands", "Chat Stats"]) {
@@ -66,6 +71,23 @@ test("migrated Plugins moves to either rail and survives reload", async () => {
       assert.equal(slot.active,"sidekick");
       assert.equal(state.sidekickView,sidekickView);
     }
+
+    // An open editor tab for the old panel becomes a Skills tab.
+    const tab = { kind: "view", tool: "plugins", key: "v0123456789abcdef" };
+    assert.deepEqual(migrateViewTab(tab), { ...tab, tool: "skills" });
+    assert.equal(isEditorTool("plugins"), false);
+
+    // Plugins was the only tool in its slot, and Skills lives elsewhere.
+    useLayout.getState().update({
+      left: { order: ["plugins"], topCount: 1, active: "plugins", open: true, width: 280 },
+      right: { order: ["skills"], topCount: 1, active: "skills", open: false, width: 400 },
+      bottomTools: ["terminal", "errors", "plugins"], bottomTab: "plugins",
+    });
+    const retired = savedLayout();
+    assert.ok(![...retired.left.order, ...retired.right.order, ...retired.bottomTools].includes("plugins"));
+    assert.ok(retired.left.order.includes(retired.left.active));
+    assert.equal(retired.right.active, "skills");
+    assert.equal(retired.bottomTab, "terminal");
   } finally {
     hooks.deregister();
   }
