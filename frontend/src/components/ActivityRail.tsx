@@ -37,6 +37,7 @@ const BINDING_IDS: Partial<Record<ToolId, string>> = {
   logs: "show-logs",
   usage: "show-ai-usage",
   models: "show-models",
+  modes: "show-modes",
   connect: "show-connect",
   endpointer: "show-endpointer",
 };

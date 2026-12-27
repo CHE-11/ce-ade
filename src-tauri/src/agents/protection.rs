@@ -6,7 +6,9 @@ use std::path::Path;
 
 pub(super) fn prepare(req: &mut PromptRequest) -> Result<(), String> {
     req.permission_mode = crate::app_settings::normalize_permission_mode(&req.permission_mode);
-    if matches!(req.work_mode.as_deref(), Some("plan" | "ask")) {
+    if let Some(permission) = req.mode_spec.as_ref().and_then(|spec| spec.permission.as_deref()) {
+        req.permission_mode = crate::app_settings::normalize_permission_mode(permission);
+    } else if matches!(req.work_mode.as_deref(), Some("plan" | "ask")) {
         req.permission_mode = "read-project-strict".into();
     }
     if req.permission_mode == "full-access" {

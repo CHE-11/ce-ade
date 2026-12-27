@@ -1146,6 +1146,73 @@ export interface AgentSettings {
   codeGraph?: boolean;
   /** Commands and tools the user allowed for every project. Missing from an older settings file. */
   permissionAllow: AgentPermissionRule[];
+  /** Saved work-mode overlays and custom modes. Missing or empty means the built-in catalog. */
+  workModes?: ModeDefinition[];
+}
+
+export type ModeEngine = "turn" | "pipeline" | "cheap" | "swarm";
+export type ModeNodeKind = "turn" | "route" | "parallel" | "join" | "review" | "verify" | "engine" | "finish";
+export type ModeEdgeWhen = "always" | "on-escalate" | "on-fix" | "on-fail";
+export type ModePermission = "inherit" | AgentPermissionMode;
+export type ModeToolId = "browser" | "questions" | "tasks" | "computer" | "codemode" | string;
+
+export interface ModeContextFlags {
+  rules: boolean;
+  skills: boolean;
+  mcp: boolean;
+  taskGuidance: boolean;
+}
+
+export interface ModeNode {
+  id: string;
+  kind: ModeNodeKind;
+  title: string;
+  instruction: string;
+  provider: string | null;
+  model: string | null;
+  thinking: ThinkingMode | null;
+  permission: ModePermission;
+  tools: ModeToolId[] | null;
+  isolate: boolean;
+  engine?: "cheap" | "swarm";
+}
+
+export interface ModeEdge {
+  from: string;
+  to: string;
+  when: ModeEdgeWhen;
+}
+
+export interface ModeGraph {
+  nodes: ModeNode[];
+  edges: ModeEdge[];
+}
+
+/** One Agent Chat work mode: built-in overlay or a user-created mode. */
+export interface ModeDefinition {
+  id: string;
+  label: string;
+  hint: string;
+  builtin: boolean;
+  hidden: boolean;
+  slash?: string;
+  permission: ModePermission;
+  context: ModeContextFlags;
+  provider: string | null;
+  model: string | null;
+  thinking: ThinkingMode | null;
+  tools: ModeToolId[] | null;
+  graph: ModeGraph;
+}
+
+/** Resolved turn policy sent with a prompt. Rust uses this when present. */
+export interface ModeSpec {
+  id: string;
+  engine: ModeEngine;
+  simple: boolean;
+  permission: AgentPermissionMode | null;
+  tools: ModeToolId[] | null;
+  graph?: ModeGraph;
 }
 
 /** One remembered agent permission. `key` is the match used on later requests. */

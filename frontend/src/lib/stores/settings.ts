@@ -3,6 +3,7 @@ import sqlServers from "../../../../types/sql-servers.json";
 import type { AgentSettings, AiChatSettings, AppSettings, ChatSettings, CodeRunnerSettings, EditorSettings, LanguageServerConfig, LinkTarget } from "../../../../types/git";
 import { DEFAULT_AGENT_ALERTS, normalizeAgentAlerts } from "../agent-alerts";
 import { DEFAULT_ALWAYS_ASK, normalizeAlwaysAsk, normalizePermissionMode } from "../agent-security";
+import { setModeCatalogReader } from "../agent-modes";
 import { defaultCodeRunner, normalizeCodeRunner } from "../code-runner";
 import { appSettings, patchAppSettings } from "../git-client";
 import { normalizeLinkTarget } from "../link-target";
@@ -151,6 +152,7 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   codeMode: "off",
   chatRuntime: "daemon",
   permissionAllow: [],
+  workModes: [],
 };
 
 type SettingsStore = {
@@ -264,6 +266,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
         permissionAllow: Array.isArray(settings.agents.permissionAllow)
           ? settings.agents.permissionAllow.filter((rule) => rule && typeof rule.key === "string" && rule.key.trim())
           : [],
+        workModes: Array.isArray(settings.agents.workModes) ? settings.agents.workModes : [],
         approvalAskModel: typeof settings.agents.approvalAskModel === "string" ? settings.agents.approvalAskModel : "",
         approvalAskThinking: typeof settings.agents.approvalAskThinking === "string" ? settings.agents.approvalAskThinking : "",
       },
@@ -407,3 +410,5 @@ export const useSettings = create<SettingsStore>((set, get) => ({
     await get().load();
   },
 }));
+
+setModeCatalogReader(() => useSettings.getState().agents.workModes ?? []);

@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { flushWorkspaceState, readState, writeState } from "../workspace-state";
 
 export type ToolId = EditorToolId | typeof BOTTOM_DEFAULT[number];
-export type EditorToolId = "codeGraph" | "projects" | "explorer" | "search" | "scm" | "pullRequests" | "issues" | "tasks" | "skills" | "plugins" | "history" | "sidekick" | "logs" | "usage" | "models" | "endpointer" | "connect";
+export type EditorToolId = "codeGraph" | "projects" | "explorer" | "search" | "scm" | "pullRequests" | "issues" | "tasks" | "skills" | "plugins" | "history" | "sidekick" | "logs" | "usage" | "models" | "modes" | "endpointer" | "connect";
 export type LogsTab = "completion" | "focus" | "worktree" | "daemon" | "daemonTest" | "sessions" | "usage" | "processes";
 export type SideId = "left" | "right";
 /** Where an activity-rail icon sits on its side. */
@@ -63,7 +63,7 @@ const RAIL_LABELS_KEY = "railLabels";
 const LEFT_TOP: ToolId[] = ["projects", "explorer", "search", "codeGraph", "scm", "pullRequests", "issues", "tasks", "endpointer"];
 const LEFT_BOTTOM: ToolId[] = ["connect"];
 const LEFT_DEFAULT = [...LEFT_TOP, ...LEFT_BOTTOM];
-const RIGHT_TOP: ToolId[] = ["skills", "plugins", "history", "sidekick", "usage", "models"];
+const RIGHT_TOP: ToolId[] = ["skills", "plugins", "history", "sidekick", "usage", "models", "modes"];
 const RIGHT_BOTTOM: ToolId[] = ["logs"];
 const RIGHT_DEFAULT = [...RIGHT_TOP, ...RIGHT_BOTTOM];
 const BOTTOM_DEFAULT = ["terminal", "errors"] as const;
@@ -89,6 +89,7 @@ export const TOOL_LABELS: Record<ToolId, string> = {
   sidekick: "Sidekick",
   usage: "AI Usage",
   models: "Models",
+  modes: "Modes",
   endpointer: "Endpointer",
 };
 

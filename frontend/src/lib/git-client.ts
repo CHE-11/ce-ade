@@ -59,6 +59,10 @@ export function cheapPrompt(request: SwarmRequest, brief: string) {
   return invoke<SwarmResult>("cheap_prompt", { request, brief });
 }
 
+export function pipelinePrompt(request: SwarmRequest) {
+  return invoke<SwarmResult>("pipeline_prompt", { request });
+}
+
 export function readApprovalScript(path: string) {
   return invoke<import("../../../types/workbench").TextFile>("read_approval_script", { path });
 }

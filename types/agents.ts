@@ -232,6 +232,8 @@ export interface PromptRequest {
   timeoutSecs: number;
   attachments: AgentAttachment[];
   workMode?: string | null;
+  /** Resolved work-mode policy. Missing keeps the built-in id checks. */
+  modeSpec?: import("./git").ModeSpec;
   /** Computer use for this chat. Applies on the next turn. */
   computerUse?: boolean;
   /** Skip later approval asks for this chat. Hard denials still apply. */

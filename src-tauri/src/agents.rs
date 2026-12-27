@@ -84,6 +84,8 @@ pub struct AgentProcessStatus {
     pub uptime: Option<String>,
 }
 
+pub use modes::ModeSpec;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptRequest {
@@ -132,6 +134,9 @@ pub struct PromptRequest {
     /// Composer work mode (`agent`, `cheap`, `plan`, `ask`, `debug`, `swarm`).
     #[serde(default)]
     pub work_mode: Option<String>,
+    /// Resolved work-mode policy from the Mode Builder. Missing keeps the built-in id checks.
+    #[serde(default)]
+    pub mode_spec: Option<ModeSpec>,
     /// Per-chat computer use. Missing keeps the last saved choice for this chat.
     #[serde(default)]
     pub computer_use: Option<bool>,
@@ -141,6 +146,16 @@ pub struct PromptRequest {
     /// Skill folders this chat may read. Filled by the window, never trusted from the client.
     #[serde(default)]
     pub(crate) skill_roots: Vec<String>,
+}
+
+impl PromptRequest {
+    pub fn simple_turn(&self) -> bool {
+        self.mode_spec.as_ref().map(|spec| spec.simple).unwrap_or(self.work_mode.as_deref() == Some("simple"))
+    }
+
+    pub fn tool_allowlist(&self) -> Option<&[String]> {
+        self.mode_spec.as_ref().and_then(|spec| spec.tools.as_deref())
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -3327,7 +3342,15 @@ pub fn cancel(
     cooperative_only: bool,
 ) -> Result<(), String> {
     let pending = turn_id.map(|id| prompt_stop::request(id, project, agent, session)).transpose()?.unwrap_or(false);
-    let target = turn_id.map(|id| cheap::cancel(id, project, agent, session)).transpose()?.flatten();
+    let target = turn_id
+        .map(|id| {
+            if let Some(session) = cheap::cancel(id, project, agent, session)? {
+                return Ok(Some(session));
+            }
+            pipeline::cancel(id, project, agent, session)
+        })
+        .transpose()?
+        .flatten();
     let session = target.as_deref().unwrap_or(session);
     if let Some(turn_id) = turn_id {
         swarm::stop(turn_id);
@@ -4260,6 +4283,8 @@ fn base64_value(byte: u8) -> Result<u8, String> {
 pub mod swarm;
 pub(crate) mod native;
 pub mod cheap;
+pub mod modes;
+pub mod pipeline;
 mod simple;
 mod chat_projects;
 pub(crate) mod turn_changes;
@@ -4324,7 +4349,7 @@ fn prepare_prompt(app: &AppHandle, request: &mut PromptRequest) -> Result<Vec<St
     let root = Path::new(&request.project);
     let cwd = record_project(request.cwd(), &request.agent)?;
 
-    let (guided, rules) = if request.work_mode.as_deref() == Some("simple") {
+    let (guided, rules) = if request.simple_turn() {
         (simple::input(request)?, Vec::new())
     } else if crate::vault::is_session(&request.session) {
         crate::agent_rules::prepend_vault(root, &request.prompt, &request.rule_paths)
@@ -4414,6 +4439,7 @@ pub fn ask(
         timeout_secs,
         attachments: Vec::new(),
         work_mode: Some("ask".into()),
+        mode_spec: None,
         computer_use: None,
         allow_all: false,
         skill_roots: Vec::new(),
@@ -4658,6 +4684,7 @@ mod tests {
             timeout_secs: 90,
             attachments: Vec::new(),
             work_mode: Some("agent".into()),
+            mode_spec: None,
             computer_use: None,
             allow_all: false,
             skill_roots: Vec::new(),

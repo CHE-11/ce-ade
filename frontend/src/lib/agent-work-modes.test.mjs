@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { WORK_MODES, nextWorkMode, isWorkMode, planBuildAction, workModeOf } from "./agent-work-modes.ts";
+import { registerHooks } from "node:module";
+
+const hooks = registerHooks({
+  resolve(name, context, next) {
+    return next(name.startsWith("./") && !name.endsWith(".ts") ? name + ".ts" : name, context);
+  },
+});
+const { WORK_MODES, nextWorkMode, isWorkMode, planBuildAction, workModeOf } = await import("./agent-work-modes.ts");
+hooks.deregister();
 
 test("Cheap follows Agent and uses its permissions and plan build support", () => {
   assert.equal(nextWorkMode("agent").id, "cheap");

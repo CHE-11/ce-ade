@@ -955,6 +955,8 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     { id: "show-usage", label: "Show resource usage in Logs", group: "View", keywords: "cpu gpu memory performance lag diagnostics resources", run: () => { const layout = useLayout.getState(); layout.update({ logsTab: "usage" }); layout.showTool("logs"); } },
     { id: "show-ai-usage", label: "Show AI Usage", group: "View", keywords: "providers quotas limits credits tokens costs reset weekly", run: () => useLayout.getState().toggleTool("usage") },
     { id: "show-models", label: "Show Models", group: "View", keywords: "models.dev catalog llm pricing context enabled", run: () => useLayout.getState().toggleTool("models") },
+    { id: "show-modes", label: "Show Modes", group: "View", keywords: "work mode builder flowchart prompt instruction pipeline", run: () => useLayout.getState().toggleTool("modes") },
+    { id: "open-modes-page", label: "Open Modes as page", group: "View", keywords: "mode builder editor tab flowchart", run: () => useEditor.getState().openView("modes") },
     { id: "settings-shortcuts", label: "Keyboard shortcuts", group: "View", keywords: "keybindings hotkeys settings shortcuts", run: () => useEditor.getState().openShortcuts() },
     { id: "reveal-active", label: "Reveal active file in Explorer", group: "View", disabled: !hasTabs, run: () => {
       const tab = activeTabOf(useEditor.getState());

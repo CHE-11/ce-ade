@@ -1,10 +1,18 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
 import test from "node:test";
 import ts from "typescript";
 import { DAEMON_AGENTS, builtinAgentLabel } from "./agent-models.ts";
 import { AGENT_PERMISSIONS } from "./agent-security.ts";
-import { WORK_MODES } from "./agent-work-modes.ts";
+
+const hooks = registerHooks({
+  resolve(name, context, next) {
+    return next(name.startsWith("./") && !name.endsWith(".ts") ? name + ".ts" : name, context);
+  },
+});
+const { WORK_MODES } = await import("./agent-work-modes.ts");
+hooks.deregister();
 
 async function loadMatrix() {
   const source = await readFile(new URL("./compat-matrix.ts", import.meta.url), "utf8");

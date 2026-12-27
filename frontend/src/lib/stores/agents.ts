@@ -1,7 +1,7 @@
 import { needsWorktree, prepareWorktree, type WorktreeIntent } from "../agent-worktree";
 import { agentFast, supportsFast } from "../fast-mode";
 import { useAgentCatalog } from "./agent-catalog";
-import { activeCheap, cheapPrompt } from "../git-client";
+import { activeCheap, cheapPrompt, pipelinePrompt } from "../git-client";
 import { validationFixMode } from "../agent/validation-policy";
 import { updateCheap, useCheap } from "./cheap";
 import type { CheapLimits, CheapProgress } from "../../../../types/git";
@@ -166,6 +166,7 @@ import { reviewRows } from "../swarm-drafts";
 import { benchmark, recordVerification, useRuns } from "./swarm";
 import { extractEditedFilesForTurn, runPostTurnValidation } from "../agent/validation-coordinator";
 import { planBuildAction, workModeOf, type WorkModeId } from "../agent-work-modes";
+import { engineOf, isSimpleMode, modeOf, modeSpecOf } from "../agent-modes";
 import { invokedSkillsPrompt, skillsCatalog, skillsCatalogPrompt, skillsForPrompt } from "./skills";
 import { formatChatTranscript } from "../agent-mentions";
 import { isUsageExhausted } from "../agent-continue";
@@ -1127,7 +1128,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
     if (current) return current;
     const job = (async () => {
       try {
-        const simple = get().states[key]?.workMode === "simple";
+        const simple = isSimpleMode(get().states[key]?.workMode ?? "agent");
         const record = named ? await ensureAgentSession(project, agent, sessionName, simple) : await newAgentSession(project, agent, sessionName, simple);
         patchOwnedSession(project, key, () => ({ recordId: record.recordId, historyLoaded: true, error: null }));
       } catch (caught) {
@@ -1162,7 +1163,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
     if (!fallback) return;
     // Keep a useful label while the agent works, including when title generation fails.
     if (outcome === null) noteRequestSummary(project, agent, name, fallback);
-    if (turn.workMode === "cheap" || turn.workMode === "simple") return;
+    if (engineOf(modeOf(turn.workMode)) === "cheap" || isSimpleMode(turn.workMode)) return;
     const request = turn.text.trim().slice(0, 1800) || fallback;
     const generated = generateChatTitle({ project, agent, model, request, outcome });
     void titleRequests.run(id, generated, title => noteRequestSummary(project, agent, name, title, destination))
@@ -1209,7 +1210,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
     }));
     remember(project, agentName, sessionName, { kind: "running", label: "Running", detail: null }, true);
     const resolved = queueOptions({ ...next, agent: agentName });
-    const simple = next.workMode === "simple";
+    const simple = isSimpleMode(next.workMode);
     const turnModel = resolved.model || null;
     const options = resolved.model === next.model ? next : resolved;
     updateChatTitle(project, agentName, sessionName, next, turnModel, null);
@@ -1285,7 +1286,9 @@ const agentStore = () => create<AgentStore>((set, get) => {
           void get().refreshSessions();
         }
       }
+      const modeDef = modeOf(next.workMode);
       const modeForTurn = workModeOf(next.workMode);
+      const modeEngine = engineOf(modeDef);
       const additionalProjects = chatProjects(scopeKey(project, agentName, sessionName));
       const permissions = await currentAgentPermissions();
       if (profiling) markTurn(next.turnId, "permissions");
@@ -1421,15 +1424,17 @@ const agentStore = () => create<AgentStore>((set, get) => {
       transcriptDestinations.set(next.turnId, transcriptDestination());
       turnOwners.set(next.turnId, { project, agent: agentName, session: sessionName, title });
       if (owner.recordId) signalActivity(next.turnId, project, agentName, owner.recordId, () => turnOwners.has(next.turnId));
-      const dispatch: typeof sendAgentPrompt = modeForTurn.id === "cheap"
+      const dispatch: typeof sendAgentPrompt = modeEngine === "cheap"
         ? request => cheapPrompt(request, formatChatTranscript(state.items.slice(-20)).slice(-5000))
-        : modeForTurn.id === "swarm"
+        : modeEngine === "swarm"
         ? request => dispatchSwarm(request, {
             ...(next.swarm ?? preferences(JSON.stringify([project, agentName, sessionName]))),
             brief: next.buildPlan && state.plan ? `${next.text}\nImplement and verify the remaining checklist.\n\n${state.plan.markdown}` : next.text,
             validationAttempt: next.validationAttempt,
             resumable: !next.context.length && !next.media.length && !next.buildPlan && !next.handoff && !next.policyOverride,
           })
+        : modeEngine === "pipeline"
+        ? request => pipelinePrompt(request)
         : sendAgentPrompt;
       if (additionalProjects.length && modeForTurn.id === "swarm") {
         throw new Error("Switch from Swarm to Agent to work across projects.");
@@ -1451,14 +1456,15 @@ const agentStore = () => create<AgentStore>((set, get) => {
         policyJson: permissions.policyJson,
         alwaysAsk: permissions.alwaysAsk,
         policyOverride: modeForTurn.permission ? null : next.policyOverride,
-        model: turnModel,
-        thinking: turnThinking,
+        model: modeDef.model || turnModel,
+        thinking: modeDef.thinking || turnThinking,
         fast: turnFast,
         computerUse: owner.computerUse === true,
         allowAll: owner.allowAllApprovals === true,
         timeoutSecs: settings.timeoutSecs,
         attachments: keptMedia,
         workMode: modeForTurn.id,
+        modeSpec: modeSpecOf(modeDef),
       });
       if (!simple && result.status === "done") {
         localStops.set(next.turnId, stopLocal);
@@ -1549,7 +1555,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       });
       window.setTimeout(stop, 5000);
     }
-    if (turn.workMode !== "simple" && result.status === "done" && !turn.handoff && !turnSession.running.cancelling) {
+    if (!isSimpleMode(turn.workMode) && result.status === "done" && !turn.handoff && !turnSession.running.cancelling) {
       const answer = turnSession.items.flatMap(item => item.kind === "message" && item.turnId === result.turnId ? [item.text] : []).join("\n");
       if (answer) void pluginMemory(project, agent, "capture", turn.text + "\n" + answer);
       const providers = usePlugins.getState().items.filter(p=>pluginEnabled(p.config,project,agent)).map(p=>p.config.memory[project]);
@@ -1565,7 +1571,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
     }
     const planUpdate: Pick<SessionState, "plan"> = {};
     let finished: ChatPlan | undefined;
-    if (turn.workMode !== "simple" && result.status === "done" && !turn.handoff) {
+    if (!isSimpleMode(turn.workMode) && result.status === "done" && !turn.handoff) {
       if (turn.workMode === "plan") {
         const markdown = planProgress(turnSession.items, result.turnId, "plan")?.markdown ?? planMarkdown(turnSession.items, result.turnId);
         if (markdown) planUpdate.plan = { turnId: turnSession.plan?.turnId ?? result.turnId, markdown };
@@ -1637,7 +1643,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
     }
     if (result.recordId) summaryRecords.set(summaryKey(project, agent, session), result.recordId);
     const pendingSummary = summaryWanted.get(summaryKey(project, agent, session));
-    if (turn.workMode !== "simple" && pendingSummary) noteRequestSummary(project, agent, session, pendingSummary, destination);
+    if (!isSimpleMode(turn.workMode) && pendingSummary) noteRequestSummary(project, agent, session, pendingSummary, destination);
     const reply = [...turnSession.items].reverse().find(item => item.kind === "message" && item.turnId === result.turnId);
     const outcome = reply?.kind === "message" ? reply.text.slice(0, 1150) : "";
     updateChatTitle(project, agent, session, turn, turn.model || null, `${result.status}: ${outcome}`, destination);
@@ -1718,7 +1724,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       useEditor.getState().openAgent(agent, name, turn.handoff);
       return;
     }
-    if (turn.workMode !== "simple" && result.status === "done" && !hasQueuedTurns) {
+    if (!isSimpleMode(turn.workMode) && result.status === "done" && !hasQueuedTurns) {
       const latestSession = get().states[key];
       const changes = latestSession
         ? extractEditedFilesForTurn(project, result.turnId, latestSession.items, latestSession.changed)
@@ -2403,7 +2409,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const chat = get().states[key];
       const worktree = options.fromComposer ? chat.worktreeIntent : undefined;
       if (worktree && (chat.running || chat.queue.some(item => item.worktree) || !trimmed)) return;
-      const modeCommand = options.cheap || options.buildPlan || options.isAutoFix || (options.workMode ?? chat.workMode) === "simple" ? undefined : slashEffects(trimmed, skillsCatalog()).mode ?? undefined;
+      const modeCommand = options.cheap || options.buildPlan || options.isAutoFix || isSimpleMode(options.workMode ?? chat.workMode) ? undefined : slashEffects(trimmed, skillsCatalog()).mode ?? undefined;
       const workMode = options.cheap ? "cheap" : modeCommand ?? options.workMode ?? chat.workMode;
       const turnId = newId("turn");
       if (profiling) beginTurnTrace(turnId);
@@ -2494,7 +2500,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         queue: state.queue.map((item) => {
           if (item.turnId !== turnId) return item;
           if (!trimmed && item.media.length === 0) return item;
-          const modeCommand = item.buildPlan || item.isAutoFix || item.workMode === "simple" ? undefined : slashEffects(trimmed, skillsCatalog()).mode ?? undefined;
+          const modeCommand = item.buildPlan || item.isAutoFix || isSimpleMode(item.workMode) ? undefined : slashEffects(trimmed, skillsCatalog()).mode ?? undefined;
           return { ...item, text: trimmed, modeCommand, workMode: modeCommand ?? item.workMode };
         }),
       }));
@@ -2641,7 +2647,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const key = ensureState(agent, name);
       patchSession(key, () => ({ model, thinking: null, fast: null }));
       if (project) saveChatOptions(project, get().states[key]);
-      if (!project || !model.trim() || get().states[key].workMode === "simple") return;
+      if (!project || !model.trim() || isSimpleMode(get().states[key].workMode)) return;
       try {
         await setAgentModel(project, agent, name, model.trim());
       } catch {
@@ -2702,7 +2708,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const key = ensureState(agent, name);
       if (!project) return;
       try {
-        await setAgentMode(project, agent, name, mode, get().states[key].workMode === "simple");
+        await setAgentMode(project, agent, name, mode, isSimpleMode(get().states[key].workMode));
         patchSession(key, () => ({ mode, error: null }));
       } catch (caught) {
         patchSession(key, () => ({ error: messageOf(caught) }));

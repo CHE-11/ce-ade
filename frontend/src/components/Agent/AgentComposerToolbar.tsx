@@ -12,7 +12,7 @@ import type { AgentPermissionMode, ThinkingMode } from "../../../../types/git";
 import { agentSettingsWithDefaultModel, agentSettingsWithModelThinking, agentSettingsWithProviderThinking, defaultChoiceMenuLabel, defaultThinkingMenuLabel } from "../../lib/agent-defaults";
 import { antigravityBaseModel, antigravityEffort, clampThinking, defaultThinking, offeredThinking, THINKING_LEVELS } from "../../lib/agent-models";
 import { AGENT_PERMISSIONS } from "../../lib/agent-security";
-import { WORK_MODES, type WorkModeId } from "../../lib/agent-work-modes";
+import { catalogWorkModes, workModeOf, type WorkModeId } from "../../lib/agent-work-modes";
 import { cn } from "../../lib/cn";
 import { useAgents, type SessionState } from "../../lib/stores/agents";
 import { saveAgentDefaults, saveAgentPermission, useSettings } from "../../lib/stores/settings";
@@ -22,7 +22,7 @@ import { ModelCombobox } from "../Settings/ModelCombobox";
 import type { ComposerInputHandle } from "./ComposerInput";
 import { useAgentComposerModels } from "./useAgentComposerModels";
 
-const WORK_MODE_COLORS: Record<WorkModeId, string> = {
+const WORK_MODE_COLORS: Record<string, string> = {
   plan: "text-yellow-400",
   ask: "text-green-400",
   agent: "text-purple-400",
@@ -31,6 +31,10 @@ const WORK_MODE_COLORS: Record<WorkModeId, string> = {
   debug: "text-orange-400",
   swarm: "text-red-400",
 };
+
+function workModeColor(id: string) {
+  return WORK_MODE_COLORS[id] ?? "text-violet-300";
+}
 
 const MemoModelCombobox = memo(ModelCombobox);
 
@@ -73,6 +77,7 @@ export function AgentComposerToolbar({
     inputRef.current?.focusAtLastCaret();
   }, [target, inputRef]);
   const agentSettings = useSettings((state) => state.agents);
+  useSettings((state) => state.agents.workModes);
   const permission = AGENT_PERMISSIONS.find((item) => item.mode === agentSettings.permissionMode) ?? AGENT_PERMISSIONS.find(item => item.mode === "read-project-strict")!;
   const { accessible, catalog, modelsLoading, modelsError, resolve } = useAgentComposerModels(agent);
   const requested = session?.model ?? agentSettings.models[agent] ?? "";
@@ -88,7 +93,8 @@ export function AgentComposerToolbar({
   const thinking = thinkingValue ? THINKING_LEVELS.find((level) => level.id === thinkingValue) : undefined;
   const savedThinkingShown = clampThinking(savedThinking, offered);
   const savedThinkingLevel = savedThinkingShown ? THINKING_LEVELS.find((level) => level.id === savedThinkingShown) : undefined;
-  const work = WORK_MODES.find((item) => item.id === workMode) ?? WORK_MODES[1];
+  const workModes = catalogWorkModes();
+  const work = workModes.find((item) => item.id === workMode) ?? workModeOf(workMode);
 
   const closeMenu = () => {
     setMenu(null);
@@ -383,14 +389,14 @@ export function AgentComposerToolbar({
         ) : null}
         {menu?.kind === "work" ? (
           <ContextMenu id={sid("agent-work-mode-menu")} label="Work mode" x={menu.x} y={menu.y} anchorRight={menu.right} above {...menuDismiss}>
-            {WORK_MODES.map((item) => (
+            {workModes.map((item) => (
               <ContextMenuItem
                 id={sid(`agent-work-mode-${item.id}`)}
                 key={item.id}
-                icon={<WorkModeIcon id={sid(`agent-work-mode-${item.id}-glyph`)} mode={item.id} className={WORK_MODE_COLORS[item.id]} />}
+                icon={<WorkModeIcon id={sid(`agent-work-mode-${item.id}-glyph`)} mode={item.id} className={workModeColor(item.id)} />}
                 label={item.label}
                 title={item.hint}
-                labelClassName={WORK_MODE_COLORS[item.id]}
+                labelClassName={workModeColor(item.id)}
                 trailing={item.id === work.id ? <Check id={sid(`agent-work-mode-${item.id}-check`)} className="size-3.5 text-zinc-300" /> : null}
                 onClick={() => {
                   useAgents.getState().setWorkMode(item.id, target);
@@ -398,6 +404,16 @@ export function AgentComposerToolbar({
                 }}
               />
             ))}
+            <ContextMenuItem
+              id={sid("agent-work-mode-edit")}
+              icon={<ListTree id={sid("agent-work-mode-edit-glyph")} size={12} />}
+              label="Edit modes"
+              title="Open the Modes builder"
+              onClick={() => {
+                useEditor.getState().openView("modes");
+                closeMenu();
+              }}
+            />
           </ContextMenu>
         ) : null}
     </>

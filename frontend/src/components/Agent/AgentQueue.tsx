@@ -8,7 +8,7 @@ import { useSettings } from "../../lib/stores/settings";
 import { domId } from "../../lib/tree";
 
 import { THINKING_LEVELS, isThinkingLevel, offeredThinking } from "../../lib/agent-models";
-import { WORK_MODES, workModeOf } from "../../lib/agent-work-modes";
+import { catalogWorkModes, workModeOf } from "../../lib/agent-work-modes";
 import { supportsFast } from "../../lib/fast-mode";
 import { useAgentCatalog } from "../../lib/stores/agent-catalog";
 import { FastToggle } from "../FastToggle";
@@ -384,7 +384,7 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target }: QueueP
               <Combobox id={row + "-mode"} aria-label="Queued work mode" value={item.workMode} disabled={modeLocked}
                 title={item.modeCommand ? "Edit the slash command to change mode" : workModeOf(item.workMode).label}
                 onValueChange={picked => configure({ workMode: workModeOf(picked).id })}>
-                {WORK_MODES.map(mode => <option id={row + "-mode-" + mode.id} key={mode.id} value={mode.id}>{mode.label}</option>)}
+                {catalogWorkModes().map(mode => <option id={row + "-mode-" + mode.id} key={mode.id} value={mode.id}>{mode.label}</option>)}
               </Combobox>
               <>
                 {item.workMode === "cheap" && <span id={row + "-cap"} title="Maximum model and thinking level">Max</span>}

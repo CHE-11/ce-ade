@@ -601,7 +601,7 @@ fn spec(app: Option<&AppHandle>, request: &PromptRequest, chat: &str, servers: V
 }
 
 fn servers(app: &AppHandle, request: &PromptRequest) -> Result<Vec<Value>, String> {
-    if request.work_mode.as_deref() == Some("simple") {
+    if request.simple_turn() {
         return Ok(Vec::new());
     }
     prepare_dev_servers(app, request, AgentRuntime::Daemon)?;
@@ -613,7 +613,13 @@ fn servers(app: &AppHandle, request: &PromptRequest) -> Result<Vec<Value>, Strin
     );
     let args = mcp_args(app, &request.project, &request.agent, &request.session)?;
     let Some(path) = args.get(1) else { return Ok(Vec::new()) };
-    Ok(read_session_file(Path::new(path))?["mcpServers"].take().as_array().cloned().unwrap_or_default())
+    let mut servers = read_session_file(Path::new(path))?["mcpServers"].take().as_array().cloned().unwrap_or_default();
+    if let Some(allow) = request.tool_allowlist() {
+        servers.retain(|server| {
+            server.get("name").and_then(Value::as_str).is_some_and(|name| crate::agents::modes::tool_allowed(allow, name))
+        });
+    }
+    Ok(servers)
 }
 
 /// The daemon applies the permission policy as the user wrote it.
@@ -752,7 +758,7 @@ impl AgentBackend for Remote {
         }
         let request = &request;
         let _registered = Registered::new(request);
-        let _scope = (request.work_mode.as_deref() != Some("simple")).then(|| crate::codemode::enter(app, request, false));
+        let _scope = (!request.simple_turn()).then(|| crate::codemode::enter(app, request, false));
         begin(request, &spec(Some(app), request, &saved.record_id, servers(app, request)?)?)?;
         emit(app, request, session_update(&json!({"sessionUpdate": "ce_ade_rules", "rules": rules})));
         report_launch(app, request);
@@ -765,6 +771,7 @@ impl AgentBackend for Remote {
         if let Some(turn) = turn {
             // The turn can still be at a step before the chat's own reply.
             cheap::cancel(turn, chat.project, chat.agent, chat.session)?;
+            pipeline::cancel(turn, chat.project, chat.agent, chat.session)?;
             swarm::stop(turn);
         }
         let turns: Vec<String> = match turn {

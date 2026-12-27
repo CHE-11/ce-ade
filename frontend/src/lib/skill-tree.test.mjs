@@ -9,7 +9,7 @@ import { panelSkills, skillCounts, skillDropTarget, skillGroupChecked, skillTree
 
 const hook = registerHooks({
   resolve(name, context, next) {
-    return next(["./agent-work-modes", "./markdown-fences"].includes(name) ? name + ".ts" : name, context);
+    return next(name.startsWith("./") && !name.endsWith(".ts") ? name + ".ts" : name, context);
   },
 });
 const { slashCommands, filterSlashCommands, slashEffects, skillFolderMentions, skillMentionCommands } = await import("./agent-slash.ts");

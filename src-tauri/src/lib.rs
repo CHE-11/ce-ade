@@ -2400,6 +2400,11 @@ async fn cheap_prompt(app: tauri::AppHandle, request: agents::PromptRequest, bri
 }
 
 #[tauri::command]
+async fn pipeline_prompt(app: tauri::AppHandle, request: agents::PromptRequest) -> Result<agents::TurnResult, String> {
+    blocking(move || agents::backend::guarded(&app, request, |request| agents::pipeline::start(&app, request))).await
+}
+
+#[tauri::command]
 async fn cheap_active(project: String, agent: String, session: String) -> Result<Option<agents::cheap::Active>, String> {
     Ok(agents::cheap::active(&project, &agent, &session))
 }
@@ -2423,7 +2428,7 @@ async fn agent_prompt(
         let backend = agents::backend::pick(&app, &chat)?;
         if !backend.owns(request.record_id.as_deref()) {
             // The empty chat this turn was meant for was replaced before the prompt started.
-            request.record_id = Some(backend.start(&app, &chat, request.work_mode.as_deref() == Some("simple"))?.record_id);
+            request.record_id = Some(backend.start(&app, &chat, request.simple_turn())?.record_id);
         }
         active.report_tag_error(&request.turn_id, backend.runtime());
         let capture = agents::turn_changes::Turn::start(&app,&request);
@@ -3234,6 +3239,7 @@ pub fn run() {
             swarm_wait,
             agent_prompt,
             cheap_prompt,
+            pipeline_prompt,
             cheap_active,
             agent_permission_respond,
             agent_allow_all_chat,

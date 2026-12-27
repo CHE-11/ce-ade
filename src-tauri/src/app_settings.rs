@@ -662,6 +662,9 @@ pub struct AgentSettings {
     /// Commands and tools the user allowed for every project.
     #[serde(default)]
     pub permission_allow: Vec<PermissionRule>,
+    /// Saved work-mode overlays and custom modes. Empty means the built-in catalog.
+    #[serde(default)]
+    pub work_modes: Vec<crate::agents::modes::ModeDefinition>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -746,6 +749,7 @@ impl Default for AgentSettings {
             keep_running: true,
             code_graph: true,
             permission_allow: Vec::new(),
+            work_modes: Vec::new(),
         }
     }
 }

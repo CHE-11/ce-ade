@@ -81,6 +81,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   ...foldCommands,
   { id: "show-ai-usage", label: "Show AI Usage", group: "View", binding: "" },
   { id: "show-models", label: "Show Models", group: "View", binding: "" },
+  { id: "show-modes", label: "Show Modes", group: "View", binding: "" },
   { id: "settings-shortcuts", label: "Keyboard shortcuts", group: "View", binding: "" },
   { id: "reveal-active", label: "Reveal active file in Explorer", group: "View", binding: "" },
 

@@ -106,7 +106,7 @@ test("AI Chat skips standing skills and only reads skills named in the current d
     "./markdown-fences": fences,
     "./agent-mentions": await load("agent-mentions", {}, { "./markdown-fences": fences }),
     "./agent-slash": await load("agent-slash", {}, {
-      "./markdown-fences": fences, "./agent-work-modes": { WORK_MODES: [{}, { label:"mode" }] },
+      "./markdown-fences": fences, "./agent-work-modes": { WORK_MODES: [{}, { label:"mode" }], workModeOf: () => ({ id: "agent", label: "Agent", hint: "" }) }, "./agent-modes": { allModes: () => [{ id: "plan", slash: "plan", hidden: false }, { id: "ask", slash: "ask", hidden: false }, { id: "swarm", slash: "swarm", hidden: false }, { id: "cheap", slash: "cheap", hidden: false }] },
     }),
     "./stores/skills": {
       skillsCatalog: () => skills,
