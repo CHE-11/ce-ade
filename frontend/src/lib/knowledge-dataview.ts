@@ -1,7 +1,7 @@
 import { noteTitle, slashPath, type FrontmatterValue } from "./knowledge-wiki";
 import type { VaultNote } from "./knowledge-index";
 
-export type DataviewKind = "LIST" | "TABLE" | "TASK";
+export type DataviewKind = "LIST" | "TABLE";
 
 export type DataviewSource =
   | { type: "all" }
@@ -28,7 +28,6 @@ export type DataviewQuery = {
 
 export type DataviewRow = {
   note: VaultNote;
-  task?: { text: string; done: boolean; line: number };
   values: Record<string, string>;
 };
 
@@ -44,13 +43,13 @@ export type DataviewResult = {
   error?: string;
 };
 
-const KIND = /^(LIST|TABLE|TASK)\b(.*)$/i;
+const KIND = /^(LIST|TABLE)\b(.*)$/i;
 
 export function parseDataviewQuery(source: string): DataviewQuery {
   const lines = source.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith("//"));
   if (!lines.length) throw new Error("Dataview query is empty.");
   const head = KIND.exec(lines[0]);
-  if (!head) throw new Error("Start a Dataview query with LIST, TABLE, or TASK.");
+  if (!head) throw new Error("Start a Dataview query with LIST or TABLE.");
   const kind = head[1].toUpperCase() as DataviewKind;
   const columns = kind === "TABLE"
     ? head[2].split(",").map(item => item.trim()).filter(Boolean)
@@ -125,7 +124,7 @@ function unquote(value: string) {
   return value;
 }
 
-export function fieldValue(note: VaultNote, field: string, current?: VaultNote | null, task?: DataviewRow["task"]): string {
+export function fieldValue(note: VaultNote, field: string, current?: VaultNote | null): string {
   const key = field.trim();
   if (key === "file.name" || key === "file.title") return note.title;
   if (key === "file.path") return note.path;
@@ -139,8 +138,6 @@ export function fieldValue(note: VaultNote, field: string, current?: VaultNote |
   if (key === "this.file.path") return current?.path ?? "";
   if (key === "file.aliases") return note.aliases.join(", ");
   if (key.startsWith("file.frontmatter.")) return formatValue(note.frontmatter[key.slice("file.frontmatter.".length)]);
-  if (key === "task.text") return task?.text ?? "";
-  if (key === "task.done" || key === "completed") return task ? String(task.done) : "";
   const raw = note.frontmatter[key] ?? note.frontmatter[key.replace(/^file\./, "")];
   if (raw != null) return formatValue(raw);
   const nested = key.split(".");
@@ -168,8 +165,8 @@ function compare(left: string, right: string) {
   return left.localeCompare(right, undefined, { sensitivity: "base" });
 }
 
-function matchesWhere(note: VaultNote, clause: DataviewWhere, current?: VaultNote | null, task?: DataviewRow["task"]) {
-  const value = fieldValue(note, clause.field, current, task);
+function matchesWhere(note: VaultNote, clause: DataviewWhere, current?: VaultNote | null) {
+  const value = fieldValue(note, clause.field, current);
   if (clause.op === "contains") return value.toLowerCase().includes(clause.value.toLowerCase());
   const order = compare(value, clause.value);
   if (clause.op === "=") return value.toLowerCase() === clause.value.toLowerCase();
@@ -180,9 +177,9 @@ function matchesWhere(note: VaultNote, clause: DataviewWhere, current?: VaultNot
   return order <= 0;
 }
 
-function matchesQuery(note: VaultNote, query: DataviewQuery, current?: VaultNote | null, task?: DataviewRow["task"]) {
+function matchesQuery(note: VaultNote, query: DataviewQuery, current?: VaultNote | null) {
   if (!query.where.length) return true;
-  return query.where.some(group => group.every(clause => matchesWhere(note, clause, current, task)));
+  return query.where.some(group => group.every(clause => matchesWhere(note, clause, current)));
 }
 
 function inSource(note: VaultNote, from: DataviewSource) {
@@ -201,34 +198,23 @@ function inSource(note: VaultNote, from: DataviewSource) {
 export function runDataviewQuery(source: string, notes: readonly VaultNote[], current?: VaultNote | null): DataviewResult {
   try {
     const query = parseDataviewQuery(source);
-    let selected = notes.filter(note => inSource(note, query.from));
+    const selected = notes.filter(note => inSource(note, query.from) && matchesQuery(note, query, current));
     const rows: DataviewRow[] = [];
-    if (query.kind === "TASK") {
-      for (const note of selected) {
-        for (const task of note.tasks) {
-          if (matchesQuery(note, query, current, task)) {
-            rows.push({ note, task, values: rowValues(note, query, current, task) });
-          }
-        }
-      }
-    } else {
-      selected = selected.filter(note => matchesQuery(note, query, current));
-      for (const note of selected) {
-        if (query.flatten) {
-          const raw = rawField(note, query.flatten);
-          const items = Array.isArray(raw) ? raw : fieldValue(note, query.flatten, current).split(",").map(item => item.trim()).filter(Boolean);
-          if (!items.length) rows.push({ note, values: { ...rowValues(note, query, current), [query.flatten]: "" } });
-          else for (const item of items) rows.push({ note, values: { ...rowValues(note, query, current), [query.flatten]: String(item) } });
-        } else {
-          rows.push({ note, values: rowValues(note, query, current) });
-        }
+    for (const note of selected) {
+      if (query.flatten) {
+        const raw = rawField(note, query.flatten);
+        const items = Array.isArray(raw) ? raw : fieldValue(note, query.flatten, current).split(",").map(item => item.trim()).filter(Boolean);
+        if (!items.length) rows.push({ note, values: { ...rowValues(note, query, current), [query.flatten]: "" } });
+        else for (const item of items) rows.push({ note, values: { ...rowValues(note, query, current), [query.flatten]: String(item) } });
+      } else {
+        rows.push({ note, values: rowValues(note, query, current) });
       }
     }
     if (query.sort) {
       const dir = query.sort.dir === "DESC" ? -1 : 1;
       rows.sort((left, right) => dir * compare(
-        fieldValue(left.note, query.sort!.field, current, left.task),
-        fieldValue(right.note, query.sort!.field, current, right.task),
+        fieldValue(left.note, query.sort!.field, current),
+        fieldValue(right.note, query.sort!.field, current),
       ));
     } else {
       rows.sort((left, right) => left.note.title.localeCompare(right.note.title));
@@ -237,7 +223,7 @@ export function runDataviewQuery(source: string, notes: readonly VaultNote[], cu
     if (!query.group) return { query, rows: limited };
     const grouped = new Map<string, DataviewRow[]>();
     for (const row of limited) {
-      const key = fieldValue(row.note, query.group, current, row.task) || "(none)";
+      const key = fieldValue(row.note, query.group, current) || "(none)";
       const list = grouped.get(key) ?? [];
       list.push(row);
       grouped.set(key, list);
@@ -253,7 +239,7 @@ export function runDataviewQuery(source: string, notes: readonly VaultNote[], cu
   }
 }
 
-function rowValues(note: VaultNote, query: DataviewQuery, current?: VaultNote | null, task?: DataviewRow["task"]) {
-  const columns = query.kind === "TABLE" ? query.columns : query.kind === "TASK" ? ["task.text", "file.link"] : ["file.link"];
-  return Object.fromEntries(columns.map(column => [column, fieldValue(note, column, current, task)]));
+function rowValues(note: VaultNote, query: DataviewQuery, current?: VaultNote | null) {
+  const columns = query.kind === "TABLE" ? query.columns : ["file.link"];
+  return Object.fromEntries(columns.map(column => [column, fieldValue(note, column, current)]));
 }

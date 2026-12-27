@@ -173,3 +173,32 @@ fn discovery_is_restricted() {
         1
     );
 }
+
+#[test]
+fn codemode_status_filters_ignore_patterns() {
+    let r = Repo::new();
+    fs::write(r.0.join("a"), "changed").unwrap();
+    fs::write(r.0.join("b"), "changed").unwrap();
+    let status = | | {
+        project::call(
+            Mode::ReadOnly,
+            &r.0,
+            &json!({"name":"git.status","args":[]}),
+            &|| Ok(()),
+        )
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned()
+    };
+    let rules = r.0.join(crate::agent_ignore::RULES);
+    fs::create_dir_all(rules.parent().unwrap()).unwrap();
+    fs::write(&rules, "# Hard-deny paths the agent must not view.\n# Negation (!) rules are not supported in this file.\n").unwrap();
+    let comments = status();
+    assert!(comments.contains(" a"), "{comments}");
+    assert!(comments.contains(" b"), "{comments}");
+    fs::write(&rules, "a\n").unwrap();
+    let filtered = status();
+    assert!(!filtered.lines().any(|line| line.ends_with(" a")), "{filtered}");
+    assert!(filtered.lines().any(|line| line.ends_with(" b")), "{filtered}");
+}

@@ -1,8 +1,8 @@
-import type { AgentActivityKind } from "../../../lib/agent-activity";
-import type { RepoStatus } from "../../../../../types/git";
-import type { ProjectsBoardGroup } from "./projects-tab-view";
+import type { AgentActivityKind } from "../../lib/agent-activity";
+import type { RepoStatus } from "../../../../types/git";
+import type { DashboardBoardGroup } from "./dashboard-view";
 
-export type ProjectsTabCard = {
+export type DashboardCard = {
   key: string;
   projectId: string;
   projectPath: string;
@@ -10,28 +10,34 @@ export type ProjectsTabCard = {
   agent: string;
   agentLabel: string;
   session: string;
+  /** Saved record behind the chat. Empty until one exists, and then nothing can be sent to it from here. */
+  recordId: string;
   title: string;
+  /** When the chat was last used, or `null` when that was never saved. */
+  lastUsed: number | null;
   model: string;
   thinking: string | null;
   draft: boolean;
   kind: AgentActivityKind;
+  /** What a failure came from, so dismissing it hides only that one. */
+  cause: object | string | null;
   label: string;
   detail: string | null;
   approval: boolean;
   question: boolean;
   plan: boolean;
-  permissionTurnId: string | null;
+  reviewId: string | null;
   permissionRequestId: string | null;
   permissionTitle: string | null;
 };
 
-export type ProjectsBoardColumn = {
+export type DashboardBoardColumn = {
   id: string;
   label: string;
-  cards: ProjectsTabCard[];
+  cards: DashboardCard[];
 };
 
-export type ProjectsStatusBreakdown = {
+export type DashboardStatusBreakdown = {
   waiting: number;
   running: number;
   failure: number;
@@ -46,11 +52,11 @@ export const STATUS_COLUMNS = [
   { id: "idle", label: "Idle" },
 ] as const;
 
-export function cardWaiting(card: Pick<ProjectsTabCard, "approval" | "question" | "plan" | "kind">) {
+export function cardWaiting(card: Pick<DashboardCard, "approval" | "question" | "plan" | "kind">) {
   return card.approval || card.question || card.plan || card.kind === "attention";
 }
 
-export function statusColumnId(card: Pick<ProjectsTabCard, "approval" | "question" | "plan" | "kind">) {
+export function statusColumnId(card: Pick<DashboardCard, "approval" | "question" | "plan" | "kind">) {
   if (cardWaiting(card)) return "waiting";
   if (card.kind === "running") return "running";
   if (card.kind === "failure") return "failure";
@@ -58,10 +64,10 @@ export function statusColumnId(card: Pick<ProjectsTabCard, "approval" | "questio
 }
 
 export function groupBoardCards(
-  cards: ProjectsTabCard[],
-  group: ProjectsBoardGroup,
+  cards: DashboardCard[],
+  group: DashboardBoardGroup,
   projects: { id: string; name: string }[],
-): ProjectsBoardColumn[] {
+): DashboardBoardColumn[] {
   if (group === "status") {
     return STATUS_COLUMNS.map((column) => ({
       ...column,
@@ -88,7 +94,7 @@ export function groupBoardCards(
   });
 }
 
-export function dashboardCounts(cards: ProjectsTabCard[], dirtyProjects: number) {
+export function dashboardCounts(cards: DashboardCard[], dirtyProjects: number) {
   return {
     waiting: cards.filter(cardWaiting).length,
     running: cards.filter((card) => card.kind === "running" && !cardWaiting(card)).length,
@@ -98,7 +104,7 @@ export function dashboardCounts(cards: ProjectsTabCard[], dirtyProjects: number)
   };
 }
 
-export function statusBreakdown(cards: ProjectsTabCard[]): ProjectsStatusBreakdown {
+export function statusBreakdown(cards: DashboardCard[]): DashboardStatusBreakdown {
   const waiting = cards.filter(cardWaiting).length;
   const running = cards.filter((card) => card.kind === "running" && !cardWaiting(card)).length;
   const failure = cards.filter((card) => card.kind === "failure" && !cardWaiting(card)).length;
@@ -111,12 +117,12 @@ export function statusBreakdown(cards: ProjectsTabCard[]): ProjectsStatusBreakdo
   };
 }
 
-export function attentionCards(cards: ProjectsTabCard[]) {
+export function attentionCards(cards: DashboardCard[]) {
   return cards.filter((card) => cardWaiting(card) || card.kind === "failure");
 }
 
-export function inboxCards(cards: ProjectsTabCard[]) {
-  const rank = (card: ProjectsTabCard) => {
+export function inboxCards(cards: DashboardCard[]) {
+  const rank = (card: DashboardCard) => {
     if (card.permissionRequestId) return 0;
     if (card.approval) return 1;
     if (card.question) return 2;
@@ -131,7 +137,7 @@ export function inboxCards(cards: ProjectsTabCard[]) {
     .sort((left, right) => rank(left) - rank(right) || left.title.localeCompare(right.title, undefined, { sensitivity: "base" }));
 }
 
-export function inboxGroups(cards: ProjectsTabCard[]) {
+export function inboxGroups(cards: DashboardCard[]) {
   const inbox = inboxCards(cards);
   return [
     { id: "waiting", label: "Needs you", cards: inbox.filter(cardWaiting) },
@@ -140,9 +146,9 @@ export function inboxGroups(cards: ProjectsTabCard[]) {
   ];
 }
 
-export function dashboardGroups(cards: ProjectsTabCard[]) {
+export function dashboardGroups(cards: DashboardCard[]) {
   const ranked = [...cards].sort((left, right) => {
-    const rank = (card: ProjectsTabCard) => {
+    const rank = (card: DashboardCard) => {
       if (card.permissionRequestId) return 0;
       if (card.approval) return 1;
       if (card.question) return 2;
@@ -162,7 +168,7 @@ export function dashboardGroups(cards: ProjectsTabCard[]) {
   ];
 }
 
-export function providerSummary(cards: ProjectsTabCard[]) {
+export function providerSummary(cards: DashboardCard[]) {
   const rows = new Map<string, { agent: string; label: string; chats: number; models: string[] }>();
   for (const card of cards) {
     const current = rows.get(card.agent) ?? { agent: card.agent, label: card.agentLabel || card.agent, chats: 0, models: [] };
@@ -179,8 +185,8 @@ export function gitChangeTotal(git: RepoStatus | undefined) {
   return git.staged + git.unstaged + git.untracked;
 }
 
-export function cardActionLabel(card: ProjectsTabCard) {
-  if (card.permissionRequestId || card.approval) return "Approve";
+export function cardActionLabel(card: DashboardCard) {
+  if (card.permissionRequestId || card.approval) return "Review";
   if (card.question) return "Reply";
   if (card.plan) return "Review plan";
   if (card.kind === "failure") return "Investigate";
@@ -188,10 +194,30 @@ export function cardActionLabel(card: ProjectsTabCard) {
   return "Open";
 }
 
-export function cardStatusLabel(card: ProjectsTabCard) {
+export function cardStatusLabel(card: DashboardCard) {
   if (card.draft) return "Draft";
   if (card.permissionRequestId || card.approval) return "Needs approval";
   if (card.question) return "Needs a reply";
   if (card.plan) return "Plan ready";
   return card.label;
+}
+
+const newest = (left: DashboardCard, right: DashboardCard) =>
+  (right.lastUsed ?? 0) - (left.lastUsed ?? 0) || left.title.localeCompare(right.title, undefined, { sensitivity: "base" });
+
+/** The Overview below the queue. A chat with a waiting request is already in the queue, so it is not repeated. */
+export function overviewSections(cards: readonly DashboardCard[]) {
+  const rest = cards.filter((card) => !card.approval && !card.question);
+  const place = (card: DashboardCard) => card.plan || card.kind === "attention" || card.kind === "failure" ? "ready"
+    : card.kind === "running" ? "running" : "recent";
+  const rank = (card: DashboardCard) => card.kind === "failure" ? 0 : card.plan ? 1 : 2;
+  return {
+    ready: rest.filter((card) => place(card) === "ready").sort((left, right) => rank(left) - rank(right) || newest(left, right)),
+    running: rest.filter((card) => place(card) === "running").sort((left, right) => left.title.localeCompare(right.title, undefined, { sensitivity: "base" })),
+    recent: rest.filter((card) => place(card) === "recent").sort(newest),
+  };
+}
+
+export function matchesQuery(needle: string, ...values: (string | null | undefined)[]) {
+  return !needle || values.some((value) => value?.toLowerCase().includes(needle));
 }

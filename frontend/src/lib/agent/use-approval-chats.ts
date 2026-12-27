@@ -3,12 +3,12 @@ import { activityKey } from "../agent-activity";
 import { permissionForSession } from "../agent-permissions";
 import { useAgents } from "../stores/agents";
 
-export function useTaskApprovalChats() {
+/** Use the owner recorded for each permission, even when its project is in the background. */
+export function useApprovalChats() {
   return useAgents(useShallow(state => {
     const keys = new Set<string>();
     const unresolved: typeof state.pendingPermissions = {};
     for (const request of Object.values(state.pendingPermissions)) {
-      if (request.source !== "task") continue;
       const { project, agent, session } = request;
       if (project && agent && session) keys.add(activityKey(project, agent, session));
       else unresolved[request.requestId] = request;

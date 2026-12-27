@@ -106,7 +106,7 @@ export function DesktopField({
         value={value}
         options={options}
         onChange={choose}
-        details
+        details={!value}
         fallback={value ? "Desktop disconnected" : "No desktops"}
       />
       <button

@@ -17,7 +17,7 @@ function shiftDate(date: Date, days: number) {
   return next;
 }
 
-function ymd(date: Date) {
+export function ymd(date = new Date()) {
   return date.getFullYear() + "-" + String(date.getMonth() + 1).padStart(2, "0") + "-" + String(date.getDate()).padStart(2, "0");
 }
 
@@ -39,7 +39,6 @@ export const SLASH_COMMANDS = [
   { id: "h2", label: "Heading 2", insert: "## " },
   { id: "h3", label: "Heading 3", insert: "### " },
   { id: "bullet", label: "Bullet list", insert: "- " },
-  { id: "task", label: "Task", insert: "- [ ] " },
   { id: "callout", label: "Callout", insert: "> [!note]\n> " },
   { id: "table", label: "Table", insert: "| Column | Column |\n| --- | --- |\n|  |  |\n" },
   { id: "link", label: "Wiki link", insert: "[[]]" },

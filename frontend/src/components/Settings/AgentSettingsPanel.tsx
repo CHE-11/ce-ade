@@ -239,14 +239,6 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
     ? listed
     : [defaultAgent, ...listed];
 
-  const stats = useMemo(() => {
-    const enabledCount = ordered.filter((name) => agentOn(name)).length;
-    const installedCount = ordered.filter((name) => Boolean(clis[name]?.installed)).length;
-    const updateCount = ordered.filter((name) => Boolean(clis[name]?.latest)).length;
-    return { enabledCount, totalCount: ordered.length, installedCount, updateCount };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ordered, clis, value.enabledAgents]);
-
   const filteredProviders = useMemo(() => {
     const needle = providerQuery.trim().toLowerCase();
     return ordered.filter((agent) => {
@@ -710,14 +702,6 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                   className={cn(inputClass, "mt-1 h-7 px-2 text-xs")} />
                 <p id="agent-settings-codex-idle-hint" className="mt-1 text-xs text-zinc-400">Try 300 for faster follow-ups. Longer times keep processes in memory.</p>
               </div>
-              <label id="agent-settings-warm-codex-catalog-field" className={checkboxBoxClass}>
-                <input id="agent-settings-warm-codex-catalog" type="checkbox" className="mt-0.5 shrink-0" disabled={busy}
-                  checked={value.keepCodexCatalogWarm === true}
-                  onChange={event => onChange({ keepCodexCatalogWarm: event.target.checked })} />
-                <span id="agent-settings-warm-codex-catalog-label" className="min-w-0 font-medium text-zinc-100">Reuse Codex for model refreshes (experimental)
-                  <span id="agent-settings-warm-codex-catalog-hint" className="mt-1 block font-normal text-zinc-400">Keeps one model discovery process open for the Codex idle time. Chat sessions run separately.</span>
-                </span>
-              </label>
               <label id="agent-settings-cache-chat-pages-field" className={checkboxBoxClass}>
                 <input id="agent-settings-cache-chat-pages" type="checkbox" className="mt-0.5 shrink-0" disabled={busy} checked={value.cacheChatPages === true}
                   onChange={event => onChange({ cacheChatPages: event.target.checked })} />
@@ -725,27 +709,6 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                   <span id="agent-settings-cache-chat-pages-hint" className="mt-1 block font-normal text-zinc-400">Indexes message text on this device when you open history or finish a turn. Turning this off stops cache use and keeps existing copies.</span>
                 </span>
               </label>
-
-              <div id="agent-providers-active-count" className={settingBoxClass}>
-                <span id="agent-providers-active-count-label" className="text-[11px] font-medium text-zinc-500 uppercase">Active Providers</span>
-                <p id="agent-providers-active-count-value" className="mt-1.5 flex items-baseline gap-1.5 text-sm font-semibold text-zinc-100 tabular-nums">
-                  {stats.enabledCount}
-                  <span id="agent-providers-active-count-detail" className="text-xs font-normal text-zinc-500">of {stats.totalCount} enabled in picker</span>
-                </p>
-              </div>
-
-              <div id="agent-providers-installed-count" className={settingBoxClass}>
-                <span id="agent-providers-installed-count-label" className="text-[11px] font-medium text-zinc-500 uppercase">Installed CLIs</span>
-                <p id="agent-providers-installed-count-value" className="mt-1.5 flex items-center gap-2 text-sm font-semibold text-zinc-100 tabular-nums">
-                  {stats.installedCount}
-                  <span id="agent-providers-installed-count-detail" className="text-xs font-normal text-zinc-500">detected</span>
-                  {stats.updateCount > 0 ? (
-                    <span id="agent-providers-installed-count-updates" className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
-                      {stats.updateCount} update{stats.updateCount === 1 ? "" : "s"}
-                    </span>
-                  ) : null}
-                </p>
-              </div>
             </div>
           </section>
 

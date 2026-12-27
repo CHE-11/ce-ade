@@ -482,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "ce-ade"
-version = "1.0.115"
+version = "1.0.122"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -528,6 +528,7 @@ dependencies = [
  "url",
  "uuid",
  "webview2-com",
+ "windows 0.62.2",
  "windows-core 0.62.2",
  "windows-sys 0.61.2",
  "winreg 0.55.0",

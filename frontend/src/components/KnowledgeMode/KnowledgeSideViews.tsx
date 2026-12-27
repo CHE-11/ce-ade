@@ -59,7 +59,7 @@ export function KnowledgeSearchView({ root, notes, unsaved, current, revision, o
   }, [notes, unsaved, query, wanted, found]);
   return (
     <div id="knowledge-search-view" className="flex min-h-0 flex-1 flex-col">
-      <input id="knowledge-search-input" value={query} placeholder="Search notes, tag: path: file: task:" className="m-2 rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 outline-none" onChange={event => setQuery(event.target.value)} />
+      <input id="knowledge-search-input" value={query} placeholder="Search notes, tag: path: file:" className="m-2 rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 outline-none" onChange={event => setQuery(event.target.value)} />
       {wanted && (
         <button id="knowledge-search-ask" type="button" className="mx-2 mb-1 truncate rounded px-2 py-1 text-left text-xs text-zinc-300 hover:bg-zinc-800 focus-visible:outline focus-visible:outline-sky-400" onClick={() => onAsk(wanted)}>Ask vault: {wanted}</button>
       )}
@@ -217,7 +217,7 @@ function DataviewResults({ id, result, onOpen }: { id: string; result: ReturnTyp
       </div>
     );
   }
-  const columns = result.query.kind === "TASK" ? ["task", "note"] : result.query.columns;
+  const { columns } = result.query;
   return (
     <div id={id} className="overflow-x-auto">
       <table id={id + "-table"} className="border-collapse text-[11px]">
@@ -228,15 +228,8 @@ function DataviewResults({ id, result, onOpen }: { id: string; result: ReturnTyp
         </thead>
         <tbody id={id + "-body"}>
           {result.rows.map((row, index) => (
-            <tr id={id + "-row-" + index} key={row.note.path + ":" + (row.task?.line ?? index)}>
-              {result.query.kind === "TASK" ? (
-                <>
-                  <td id={id + "-task-" + index} className="border border-zinc-800 px-1 py-0.5">{row.task?.done ? "[x] " : "[ ] "}{row.task?.text}</td>
-                  <td id={id + "-note-" + index} className="border border-zinc-800 px-1 py-0.5">
-                    <button id={id + "-note-link-" + index} type="button" className="text-sky-300 hover:underline" onClick={() => onOpen(row.note.absolute)}>{row.note.title}</button>
-                  </td>
-                </>
-              ) : columns.map(column => (
+            <tr id={id + "-row-" + index} key={row.note.path + ":" + index}>
+              {columns.map(column => (
                 <td id={id + "-cell-" + index + "-" + column} key={column} className="border border-zinc-800 px-1 py-0.5">
                   {column === "file.link" || column === "file.name" ? (
                     <button id={id + "-cell-link-" + index + "-" + column} type="button" className="text-sky-300 hover:underline" onClick={() => onOpen(row.note.absolute)}>{row.values[column] || row.note.title}</button>
@@ -344,27 +337,6 @@ export function KnowledgeBasesView({ notes, onOpen, onChangeNote }: { notes: Vau
         </div>
       )}
       {!rows.length && <p id="knowledge-bases-empty" className="text-xs text-zinc-500">No notes match this base.</p>}
-    </div>
-  );
-}
-
-export function KnowledgeTasksView({ notes, onOpen, onToggle }: { notes: VaultNote[]; onOpen: Open; onToggle: (note: VaultNote, line: number) => void }) {
-  const [openOnly, setOpenOnly] = useState(true);
-  const rows = notes.flatMap(note => note.tasks.filter(task => !openOnly || !task.done).map(task => ({ note, task })));
-  return (
-    <div id="knowledge-tasks-view" className="flex min-h-0 flex-1 flex-col overflow-auto p-2">
-      <label id="knowledge-tasks-open-label" className="mb-2 flex items-center gap-2 text-[11px] text-zinc-400">
-        <input id="knowledge-tasks-open" type="checkbox" checked={openOnly} onChange={event => setOpenOnly(event.target.checked)} />
-        Open tasks only
-      </label>
-      {rows.map((row, index) => (
-        <div id={"knowledge-task-" + index} key={row.note.path + row.task.line} className="flex items-start gap-2 py-1">
-          <input id={"knowledge-task-check-" + index} type="checkbox" checked={row.task.done} onChange={() => onToggle(row.note, row.task.line)} />
-          <button id={"knowledge-task-open-" + index} type="button" className="text-left text-xs text-zinc-200 hover:underline" onClick={() => onOpen(row.note.absolute)}>{row.task.text}</button>
-          <span id={"knowledge-task-note-" + index} className="ml-auto truncate text-[11px] text-zinc-500">{row.note.title}</span>
-        </div>
-      ))}
-      {!rows.length && <p id="knowledge-tasks-empty" className="text-xs text-zinc-500">No tasks in this vault.</p>}
     </div>
   );
 }

@@ -82,7 +82,7 @@ export function ViewTab({ id, tabId, sidekickView, tool, project, projectName, w
       body = showProjectsExplorer && projectsExplorerProjectId ? (
         <div id={`${id}-projects-split`} className="flex min-h-0 min-w-0 flex-1">
           <div id={`${id}-projects-pane`} className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <ProjectsPanel visible={active} editor instance={id} onAddProject={onAddProject} />
+            <ProjectsPanel visible={active} onAddProject={onAddProject} />
           </div>
           <div id={`${id}-projects-files-pane`} className="flex min-h-0 min-w-0 flex-1 flex-col border-l border-zinc-800">
             <ProjectsFilesPanel
@@ -98,7 +98,7 @@ export function ViewTab({ id, tabId, sidekickView, tool, project, projectName, w
           </div>
         </div>
       ) : (
-        <ProjectsPanel visible={active} editor instance={id} onAddProject={onAddProject} />
+        <ProjectsPanel visible={active} onAddProject={onAddProject} />
       );
       break;
     case "explorer":

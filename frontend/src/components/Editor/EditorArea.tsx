@@ -28,6 +28,7 @@ import { useRailBodyZone } from "../../lib/rail-drag";
 import { useTabBodyZone, useTabDrag, type TabDropZone } from "../../lib/tab-drag";
 import { useTerminalBodyZone } from "../../lib/terminal-drag";
 import { ViewTab } from "./ViewTab";
+import { DashboardTab } from "../DashboardTab/DashboardTab";
 import { ChangesEditorTab } from "./ChangesEditorTab";
 import { readState, writeState } from "../../lib/workspace-state";
 import { Breadcrumbs } from "./Breadcrumbs";
@@ -274,6 +275,8 @@ const EditorGroup = memo(function EditorGroup({
     body = <PlanEditor key={tab.id} tab={tab} focused={focused} />;
   } else if (tab.kind === "skill") {
     body = <SkillFileEditor key={tab.id} tab={tab} focused={focused} />;
+  } else if (tab.kind === "dashboard") {
+    body = <DashboardTab onAddProject={onAddProject} />;
   }
 
   return (
@@ -286,6 +289,8 @@ const EditorGroup = memo(function EditorGroup({
         if (event.target instanceof Element) {
           if (event.button === 2 && event.target.closest("[data-tab-id]")) return;
           if (event.target.closest("#editor-tab-menu")) return;
+          // Sidekick in another split follows the focused chat, including during clicks.
+          if (event.target.closest("[data-sidekick-panel]")) return;
         }
         if (!focused) useEditor.getState().focusGroup(group.id);
       }}

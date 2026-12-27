@@ -58,6 +58,12 @@ function commitProjectSwitch(id: string, target: { path: string; mode: "all" | "
   bindProjectState(target.path, chat);
 }
 
+/** Shows the Dashboard tab. An open standalone file would cover it. */
+export function openDashboard() {
+  closeAgentFile();
+  useEditor.getState().openDashboard();
+}
+
 /** Opens a saved project synchronously when there are no unsaved edits; returns `null` if user confirmation is needed. */
 export function openSavedProjectSyncIfClean(id: string, chat?: OpenChat): boolean | null {
   const target = resolveProjectTarget(id);

@@ -15,15 +15,68 @@ export function isKnowledgeSession(name: string) {
 }
 
 export type KnowledgeView = "source" | "preview" | "live" | "split";
-export type KnowledgeLeftView = "files" | "search" | "tags" | "graph" | "dataview" | "bases" | "tasks" | "broken" | "orphans" | "trash" | "recovery" | "vault";
+export type KnowledgePanelView = "files" | "search" | "tags" | "graph" | "dataview" | "bases" | "broken" | "orphans" | "trash" | "recovery" | "chat";
+export type KnowledgeRailAction = "commands";
+export type KnowledgeRailItem = KnowledgePanelView | KnowledgeRailAction;
+export type KnowledgeRailSide = "left" | "right";
+export type KnowledgeRailBand = "top" | "bottom";
+export type KnowledgeLeftView = KnowledgePanelView | "vault";
 export type KnowledgeRightView = "backlinks" | "outline" | "outgoing" | "properties" | "history";
 export type KnowledgeAutoSave = "off" | "afterDelay" | "onFocusChange";
+
+export const DEFAULT_KNOWLEDGE_LEFT_TOP: readonly KnowledgeRailItem[] = [
+  "files",
+  "tags",
+  "graph",
+  "dataview",
+  "bases",
+  "trash",
+  "recovery",
+  "commands",
+];
+export const DEFAULT_KNOWLEDGE_LEFT_BOTTOM: readonly KnowledgeRailItem[] = [];
+export const DEFAULT_KNOWLEDGE_RIGHT_TOP: readonly KnowledgeRailItem[] = ["search", "chat"];
+export const DEFAULT_KNOWLEDGE_RIGHT_BOTTOM: readonly KnowledgeRailItem[] = ["broken", "orphans"];
+/** Layouts saved before version 2 kept Search on the left. It moves to the right once, and later moves are kept. */
+export const KNOWLEDGE_RAIL_VERSION = 2;
+
+export const KNOWLEDGE_PANEL_VIEWS: readonly KnowledgePanelView[] = [
+  "files",
+  "search",
+  "tags",
+  "graph",
+  "dataview",
+  "bases",
+  "broken",
+  "orphans",
+  "trash",
+  "recovery",
+  "chat",
+];
+
+export const KNOWLEDGE_RAIL_ITEMS: readonly KnowledgeRailItem[] = [
+  ...DEFAULT_KNOWLEDGE_LEFT_TOP,
+  ...DEFAULT_KNOWLEDGE_LEFT_BOTTOM,
+  ...DEFAULT_KNOWLEDGE_RIGHT_TOP,
+  ...DEFAULT_KNOWLEDGE_RIGHT_BOTTOM,
+];
+
+export type KnowledgeRailSlot = {
+  open: boolean;
+  active: KnowledgePanelView | null;
+  order: KnowledgeRailItem[];
+  topCount: number;
+};
+
+export type KnowledgeRailState = {
+  left: KnowledgeRailSlot;
+  right: KnowledgeRailSlot;
+};
 
 export type VaultSettings = {
   version: 1;
   defaultView: KnowledgeView;
   newNoteFolder: string;
-  dailyNotesFolder: string;
   attachmentFolder: string;
   showBacklinks: boolean;
   readableLineLength: boolean;
@@ -65,6 +118,14 @@ export type VaultWorkspace = {
   rightOpen: boolean;
   leftView: KnowledgeLeftView;
   rightView: KnowledgeRightView;
+  railVersion: number;
+  leftOrder: KnowledgeRailItem[];
+  leftTopCount: number;
+  rightOrder: KnowledgeRailItem[];
+  rightTopCount: number;
+  rightPanelOpen: boolean;
+  rightPanelView: KnowledgePanelView | null;
+  rightPanelWidth: number;
   focusedPane: string;
   layout: Layout;
   views: Record<string, KnowledgeView>;
@@ -79,7 +140,6 @@ export const DEFAULT_VAULT_SETTINGS: VaultSettings = {
   version: 1,
   defaultView: "live",
   newNoteFolder: "",
-  dailyNotesFolder: "Daily",
   attachmentFolder: "attachments",
   showBacklinks: true,
   readableLineLength: true,
@@ -122,6 +182,14 @@ export const DEFAULT_VAULT_WORKSPACE: VaultWorkspace = {
   rightOpen: true,
   leftView: "files",
   rightView: "backlinks",
+  railVersion: KNOWLEDGE_RAIL_VERSION,
+  leftOrder: [...DEFAULT_KNOWLEDGE_LEFT_TOP, ...DEFAULT_KNOWLEDGE_LEFT_BOTTOM],
+  leftTopCount: DEFAULT_KNOWLEDGE_LEFT_TOP.length,
+  rightOrder: [...DEFAULT_KNOWLEDGE_RIGHT_TOP, ...DEFAULT_KNOWLEDGE_RIGHT_BOTTOM],
+  rightTopCount: DEFAULT_KNOWLEDGE_RIGHT_TOP.length,
+  rightPanelOpen: true,
+  rightPanelView: "chat",
+  rightPanelWidth: 340,
   focusedPane: "knowledge-pane",
   layout: emptyPane(),
   views: {},
@@ -156,9 +224,197 @@ function asAutoSave(value: unknown, fallback: KnowledgeAutoSave): KnowledgeAutoS
   return value === "off" || value === "afterDelay" || value === "onFocusChange" ? value : fallback;
 }
 
+export function isKnowledgePanelView(value: unknown): value is KnowledgePanelView {
+  return typeof value === "string" && KNOWLEDGE_PANEL_VIEWS.includes(value as KnowledgePanelView);
+}
+
+export function isKnowledgeRailItem(value: unknown): value is KnowledgeRailItem {
+  return typeof value === "string" && KNOWLEDGE_RAIL_ITEMS.includes(value as KnowledgeRailItem);
+}
+
+function clampTopCount(value: unknown, length: number) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return length;
+  return Math.max(0, Math.min(length, Math.round(value)));
+}
+
+export function knowledgeRailBands(order: readonly KnowledgeRailItem[], topCount: number) {
+  const count = clampTopCount(topCount, order.length);
+  return {
+    top: order.slice(0, count),
+    bottom: order.slice(count),
+  };
+}
+
+export function knowledgeSidePanels(order: readonly KnowledgeRailItem[]): KnowledgePanelView[] {
+  return order.filter(isKnowledgePanelView);
+}
+
+export function knowledgeSideOf(rails: KnowledgeRailState, item: KnowledgeRailItem): KnowledgeRailSide | null {
+  if (rails.left.order.includes(item)) return "left";
+  if (rails.right.order.includes(item)) return "right";
+  return null;
+}
+
+export function otherKnowledgeSide(side: KnowledgeRailSide): KnowledgeRailSide {
+  return side === "left" ? "right" : "left";
+}
+
+function placeRailItem(order: readonly KnowledgeRailItem[], item: KnowledgeRailItem, index: number): KnowledgeRailItem[] {
+  const from = order.indexOf(item);
+  const next = order.filter(entry => entry !== item);
+  const at = from >= 0 && from < index ? index - 1 : index;
+  next.splice(Math.max(0, Math.min(at, next.length)), 0, item);
+  return next;
+}
+
+function activePanelFor(order: readonly KnowledgeRailItem[], preferred: unknown): KnowledgePanelView | null {
+  const panels = knowledgeSidePanels(order);
+  if (!panels.length) return null;
+  return isKnowledgePanelView(preferred) && panels.includes(preferred) ? preferred : panels[0];
+}
+
+function readRailOrder(rawOrder: unknown, rawTopCount: unknown, fallback: readonly KnowledgeRailItem[], fallbackTop: number) {
+  const source = Array.isArray(rawOrder) ? rawOrder : fallback;
+  const boundary = clampTopCount(Array.isArray(rawOrder) ? rawTopCount : fallbackTop, source.length);
+  const order: KnowledgeRailItem[] = [];
+  let topCount = 0;
+  for (const [index, entry] of source.entries()) {
+    if (!isKnowledgeRailItem(entry) || order.includes(entry)) continue;
+    order.push(entry);
+    if (index < boundary) topCount += 1;
+  }
+  return { order, topCount };
+}
+
+function assignKnowledgeRailItems(
+  leftOrder: readonly KnowledgeRailItem[],
+  rightOrder: readonly KnowledgeRailItem[],
+  leftTop: number,
+  rightTop: number,
+) {
+  const seen = new Set<KnowledgeRailItem>();
+  const left: KnowledgeRailItem[] = [];
+  const right: KnowledgeRailItem[] = [];
+  let leftTopKept = 0;
+  let rightTopKept = 0;
+  for (const [index, item] of leftOrder.entries()) {
+    if (seen.has(item)) continue;
+    seen.add(item);
+    left.push(item);
+    if (index < leftTop) leftTopKept += 1;
+  }
+  for (const [index, item] of rightOrder.entries()) {
+    if (seen.has(item)) continue;
+    seen.add(item);
+    right.push(item);
+    if (index < rightTop) rightTopKept += 1;
+  }
+  const extraLeftTop: KnowledgeRailItem[] = [];
+  const extraRightTop: KnowledgeRailItem[] = [];
+  for (const item of KNOWLEDGE_RAIL_ITEMS) {
+    if (seen.has(item)) continue;
+    if (DEFAULT_KNOWLEDGE_LEFT_BOTTOM.includes(item)) left.push(item);
+    else if (DEFAULT_KNOWLEDGE_LEFT_TOP.includes(item)) extraLeftTop.push(item);
+    else if (DEFAULT_KNOWLEDGE_RIGHT_BOTTOM.includes(item)) right.push(item);
+    else extraRightTop.push(item);
+  }
+  const lt = clampTopCount(leftTopKept, left.length);
+  const rt = clampTopCount(rightTopKept, right.length);
+  return {
+    leftOrder: [...left.slice(0, lt), ...extraLeftTop, ...left.slice(lt)],
+    leftTopCount: lt + extraLeftTop.length,
+    rightOrder: [...right.slice(0, rt), ...extraRightTop, ...right.slice(rt)],
+    rightTopCount: rt + extraRightTop.length,
+  };
+}
+
+export function moveKnowledgeRailItem(
+  rails: KnowledgeRailState,
+  item: KnowledgeRailItem,
+  side: KnowledgeRailSide,
+  index?: number,
+  band?: KnowledgeRailBand,
+): KnowledgeRailState {
+  const bands: Record<KnowledgeRailSide, Record<KnowledgeRailBand, KnowledgeRailItem[]>> = {
+    left: knowledgeRailBands(rails.left.order, rails.left.topCount),
+    right: knowledgeRailBands(rails.right.order, rails.right.topCount),
+  };
+  let fromSide: KnowledgeRailSide | null = null;
+  let fromBand: KnowledgeRailBand | null = null;
+  for (const s of ["left", "right"] as const) {
+    for (const b of ["top", "bottom"] as const) {
+      if (bands[s][b].includes(item)) {
+        fromSide = s;
+        fromBand = b;
+      }
+    }
+  }
+  const targetBand: KnowledgeRailBand = band ?? fromBand ?? "top";
+  if (fromSide === side && fromBand === targetBand) {
+    bands[side][targetBand] = placeRailItem(bands[side][targetBand], item, index ?? bands[side][targetBand].length);
+  } else {
+    if (fromSide && fromBand) {
+      bands[fromSide][fromBand] = bands[fromSide][fromBand].filter(entry => entry !== item);
+    }
+    const dest = bands[side][targetBand];
+    const at = Math.max(0, Math.min(index ?? dest.length, dest.length));
+    dest.splice(at, 0, item);
+  }
+  const nextLeftOrder = [...bands.left.top, ...bands.left.bottom];
+  const nextRightOrder = [...bands.right.top, ...bands.right.bottom];
+  const nextLeft: KnowledgeRailSlot = {
+    ...rails.left,
+    order: nextLeftOrder,
+    topCount: bands.left.top.length,
+  };
+  const nextRight: KnowledgeRailSlot = {
+    ...rails.right,
+    order: nextRightOrder,
+    topCount: bands.right.top.length,
+  };
+  if (fromSide && fromSide !== side && isKnowledgePanelView(item)) {
+    const source = fromSide === "left" ? nextLeft : nextRight;
+    const dest = side === "left" ? nextLeft : nextRight;
+    const sourcePanels = knowledgeSidePanels(source.order);
+    source.active = source.active === item ? (sourcePanels[0] ?? null) : activePanelFor(source.order, source.active);
+    if (!sourcePanels.length) source.open = false;
+    dest.active = item;
+    dest.open = true;
+  } else {
+    nextLeft.active = activePanelFor(nextLeft.order, nextLeft.active);
+    nextRight.active = activePanelFor(nextRight.order, nextRight.active);
+    if (!nextLeft.active) nextLeft.open = false;
+    if (!nextRight.active) nextRight.open = false;
+  }
+  return { left: nextLeft, right: nextRight };
+}
+
+export function toggleKnowledgeRailPanel(rails: KnowledgeRailState, view: KnowledgePanelView): KnowledgeRailState {
+  const side = knowledgeSideOf(rails, view);
+  if (!side) return rails;
+  const slot = rails[side];
+  if (slot.open && slot.active === view) {
+    return { ...rails, [side]: { ...slot, open: false } };
+  }
+  return { ...rails, [side]: { ...slot, open: true, active: view } };
+}
+
+export function openKnowledgeRailPanel(rails: KnowledgeRailState, view: KnowledgePanelView): KnowledgeRailState {
+  const side = knowledgeSideOf(rails, view);
+  if (!side) return rails;
+  const slot = rails[side];
+  if (slot.open && slot.active === view) return rails;
+  return { ...rails, [side]: { ...slot, open: true, active: view } };
+}
+
+export function closeKnowledgeRailSide(rails: KnowledgeRailState, side: KnowledgeRailSide): KnowledgeRailState {
+  const slot = rails[side];
+  if (!slot.open) return rails;
+  return { ...rails, [side]: { ...slot, open: false } };
+}
+
 function asLeft(value: unknown): KnowledgeLeftView {
-  return value === "search" || value === "tags" || value === "graph" || value === "dataview" || value === "bases" || value === "tasks" || value === "broken" || value === "orphans" || value === "trash" || value === "recovery" || value === "vault" || value === "files"
-    ? value : "files";
+  return value === "vault" || isKnowledgePanelView(value) ? value : "files";
 }
 
 function asRight(value: unknown): KnowledgeRightView {
@@ -171,7 +427,6 @@ export function parseVaultSettings(raw: unknown): VaultSettings {
     version: 1,
     defaultView: asView(data.defaultView, DEFAULT_VAULT_SETTINGS.defaultView),
     newNoteFolder: slashPath(asString(data.newNoteFolder, DEFAULT_VAULT_SETTINGS.newNoteFolder)).replace(/^\/+|\/+$/g, ""),
-    dailyNotesFolder: slashPath(asString(data.dailyNotesFolder, DEFAULT_VAULT_SETTINGS.dailyNotesFolder)).replace(/^\/+|\/+$/g, "") || "Daily",
     attachmentFolder: slashPath(asString(data.attachmentFolder, DEFAULT_VAULT_SETTINGS.attachmentFolder)).replace(/^\/+|\/+$/g, "") || "attachments",
     showBacklinks: asBool(data.showBacklinks, DEFAULT_VAULT_SETTINGS.showBacklinks),
     readableLineLength: asBool(data.readableLineLength, DEFAULT_VAULT_SETTINGS.readableLineLength),
@@ -232,19 +487,53 @@ export function parseVaultWorkspace(raw: unknown): VaultWorkspace {
   if (rawViews) {
     for (const [key, value] of Object.entries(rawViews)) views[key] = asView(value, DEFAULT_VAULT_SETTINGS.defaultView);
   }
+  const leftDefaultOrder = [...DEFAULT_KNOWLEDGE_LEFT_TOP, ...DEFAULT_KNOWLEDGE_LEFT_BOTTOM];
+  const rightDefaultOrder = [...DEFAULT_KNOWLEDGE_RIGHT_TOP, ...DEFAULT_KNOWLEDGE_RIGHT_BOTTOM];
+  const leftRead = readRailOrder(data.leftOrder, data.leftTopCount, leftDefaultOrder, DEFAULT_KNOWLEDGE_LEFT_TOP.length);
+  const rightRead = readRailOrder(data.rightOrder, data.rightTopCount, rightDefaultOrder, DEFAULT_KNOWLEDGE_RIGHT_TOP.length);
+  if (asNumber(data.railVersion, 1, 1, KNOWLEDGE_RAIL_VERSION) < KNOWLEDGE_RAIL_VERSION) {
+    const at = leftRead.order.indexOf("search");
+    if (at >= 0) {
+      leftRead.order.splice(at, 1);
+      if (at < leftRead.topCount) leftRead.topCount -= 1;
+      if (!rightRead.order.includes("search")) {
+        rightRead.order.unshift("search");
+        rightRead.topCount += 1;
+      }
+    }
+  }
+  const assigned = assignKnowledgeRailItems(leftRead.order, rightRead.order, leftRead.topCount, rightRead.topCount);
+  const chatOpen = asBool(data.chatOpen, DEFAULT_VAULT_WORKSPACE.chatOpen);
+  const chatWidth = asNumber(data.chatWidth, DEFAULT_VAULT_WORKSPACE.chatWidth, 260, 640);
+  const leftPanels = knowledgeSidePanels(assigned.leftOrder);
+  const rightPanels = knowledgeSidePanels(assigned.rightOrder);
+  const parsedLeftView = asLeft(data.leftView);
+  const leftActive = activePanelFor(assigned.leftOrder, parsedLeftView === "vault" ? "files" : parsedLeftView);
+  const rightPanelView = activePanelFor(assigned.rightOrder, data.rightPanelView ?? "chat");
+  const rightPanelOpen = rightPanels.length > 0 && (typeof data.rightPanelOpen === "boolean" ? data.rightPanelOpen : chatOpen);
+  const rightPanelWidth = asNumber(data.rightPanelWidth, chatWidth, 220, 640);
+  const leftOpen = leftPanels.length > 0 && asBool(data.leftOpen, true);
   return {
     version: 1,
     sidebar: asNumber(data.sidebar, DEFAULT_VAULT_WORKSPACE.sidebar, 164, 420),
     rightWidth: asNumber(data.rightWidth, DEFAULT_VAULT_WORKSPACE.rightWidth, 180, 420),
-    leftOpen: asBool(data.leftOpen, true),
+    leftOpen,
     rightOpen: asBool(data.rightOpen, true),
-    leftView: asLeft(data.leftView),
+    leftView: leftActive ?? "files",
     rightView: asRight(data.rightView),
+    railVersion: KNOWLEDGE_RAIL_VERSION,
+    leftOrder: assigned.leftOrder,
+    leftTopCount: assigned.leftTopCount,
+    rightOrder: assigned.rightOrder,
+    rightTopCount: assigned.rightTopCount,
+    rightPanelOpen,
+    rightPanelView,
+    rightPanelWidth,
     focusedPane: asString(data.focusedPane, DEFAULT_VAULT_WORKSPACE.focusedPane),
     layout,
     views,
-    chatOpen: asBool(data.chatOpen, DEFAULT_VAULT_WORKSPACE.chatOpen),
-    chatWidth: asNumber(data.chatWidth, DEFAULT_VAULT_WORKSPACE.chatWidth, 260, 640),
+    chatOpen,
+    chatWidth,
     chatAgent: asString(data.chatAgent, DEFAULT_VAULT_WORKSPACE.chatAgent),
     chatModel: asString(data.chatModel, DEFAULT_VAULT_WORKSPACE.chatModel),
     chatSession: typeof data.chatSession === "string" && isKnowledgeSession(data.chatSession) ? data.chatSession : DEFAULT_VAULT_WORKSPACE.chatSession,

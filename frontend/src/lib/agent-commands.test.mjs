@@ -192,6 +192,20 @@ test("reconciliation preserves live and approving chats, interrupts orphans and 
   store().clearHistory();
 });
 
+test("clearing the focused chat's history preserves other chats and their inspected command", () => {
+  const other = { ...owner, session: "beta" };
+  const otherKey = commandKey(other, tool.turnId, tool.id);
+  const done = { ...tool, status: "completed" };
+  store().update(key, owner, done);
+  store().update(otherKey, other, done);
+  store().inspect(otherKey);
+  store().clearHistory([key]);
+  assert.deepEqual(Object.keys(store().history), [otherKey]);
+  assert.equal(store().selected.key, otherKey);
+  store().clearHistory([otherKey]);
+  assert.equal(store().selected, null);
+});
+
 test("history evicts the oldest completion, updates in place and clears independently of live commands", () => {
   store().clearHistory();
   store().update(key, owner, tool);

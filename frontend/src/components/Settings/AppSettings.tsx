@@ -161,21 +161,7 @@ export const AppSettings = memo(function AppSettings({
           onSubmit();
         }}
       >
-        <p id="app-settings-intro" className="text-sm leading-5 text-zinc-400">
-          Choose a local folder or a private folder synced between your computers.
-        </p>
 
-        <p id="app-settings-connect" className="text-sm text-zinc-400">
-          To set up mobile chat,{" "}
-          <button
-            id="app-settings-open-connect"
-            type="button"
-            className="text-sky-400 underline underline-offset-2 hover:text-sky-300"
-            onClick={() => send({ kind: "connect" })}
-          >
-            open the Connect panel
-          </button>.
-        </p>
         <SettingsSection id="app-settings-application" title="Application">
           <div id="app-settings-application-fields" className="flex flex-col gap-4">
             <div id="app-settings-version-block" className="flex flex-wrap items-center justify-between gap-4">

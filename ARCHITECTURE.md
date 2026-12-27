@@ -103,7 +103,7 @@ The daemon implements `AgentBackend` (`agents/backend.rs`): `start`, `send`, `ca
 | Codex | `agents/drivers/codex.rs` | `codex app-server` |
 | Claude | `agents/drivers/claude.rs` | `claude -p` with stream-json in and out |
 | Pi | `agents/drivers/pi.rs`, `pi-gate.mjs` | Node runs `pi-gate.mjs`, which starts `pi --mode rpc` and makes Pi ask before tools |
-| GitHub Copilot | `agents/drivers/acp.rs` | `copilot --acp --stdio` |
+| GitHub Copilot | `agents/drivers/acp.rs` | `copilot --acp` |
 | OpenCode | `agents/drivers/acp.rs` | `opencode acp` |
 | Antigravity | `agents/drivers/acp.rs`, `agents/drivers/antigravity.rs` | `agy acp --cli_dir_name ce-ade` |
 | Grok Build | `agents/drivers/acp.rs`, `agents/drivers/grok.rs` | `grok agent --no-leader --plugin-dir … stdio` |

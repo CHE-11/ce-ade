@@ -374,6 +374,8 @@ export interface AgentModelQuote extends ModelDates {
   name: string;
   inputPerMillion: number;
   outputPerMillion: number;
+  cacheReadPerMillion?: number;
+  cacheWritePerMillion?: number;
 }
 
 export type CheapLimits = { model: string | null; thinking: ThinkingMode | null };
@@ -1076,6 +1078,8 @@ export interface CodeProgress {
   turnId: string;
   operations: string[];
   started: number;
+  live?: boolean;
+  finished?: number;
   preview?: {
     recovery?: boolean;
     reconcile?: boolean;
@@ -1103,7 +1107,6 @@ export interface AgentSettings {
   /** Zero means no turn timeout. */
   timeoutSecs: number;
   codexIdleSecs?: number;
-  keepCodexCatalogWarm?: boolean;
   cacheChatPages?: boolean;
   suggestWorktreeNames?: boolean;
   /** Leaves running turns to the agent service when ce-ade closes. Missing means true. */

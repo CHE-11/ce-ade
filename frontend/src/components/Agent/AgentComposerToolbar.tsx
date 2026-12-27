@@ -1,12 +1,12 @@
 import { FastToggle } from "../FastToggle";
-import { Crop, Monitor, MousePointerSquareDashed, Zap } from "lucide-react";
+import { Crop, Monitor, MousePointerSquareDashed } from "lucide-react";
 import { useEditor, type BrowserEditorTab } from "../../lib/stores/editor";
 import { browserLabel } from "../../lib/browser-address";
 import type { PickSource } from "../../lib/selection-capture";
 import { useAgentCatalog } from "../../lib/stores/agent-catalog";
 import { agentFast, supportsFast } from "../../lib/fast-mode";
 import { SwarmControls } from "./SwarmControls";
-import { Bot, Bug, Check, CheckSquare, Coins, FileText, List, ListOrdered, ListTree, MessageCircle, Paperclip, Shield, Star, Users } from "lucide-react";
+import { Check, CheckSquare, FileText, List, ListOrdered, ListTree, Paperclip, Shield, Star } from "lucide-react";
 import { memo, useCallback, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
 import type { AgentPermissionMode, ThinkingMode } from "../../../../types/git";
 import { agentSettingsWithDefaultModel, agentSettingsWithModelThinking, agentSettingsWithProviderThinking, defaultChoiceMenuLabel, defaultThinkingMenuLabel } from "../../lib/agent-defaults";
@@ -21,20 +21,7 @@ import { ThinkingLevelIcon, thinkingLevelColor } from "../ThinkingLevelIcon";
 import { ModelCombobox } from "../Settings/ModelCombobox";
 import type { ComposerInputHandle } from "./ComposerInput";
 import { useAgentComposerModels } from "./useAgentComposerModels";
-
-const WORK_MODE_COLORS: Record<string, string> = {
-  plan: "text-yellow-400",
-  ask: "text-green-400",
-  agent: "text-purple-400",
-  cheap: "text-emerald-400",
-  simple: "text-sky-400",
-  debug: "text-orange-400",
-  swarm: "text-red-400",
-};
-
-function workModeColor(id: string) {
-  return WORK_MODE_COLORS[id] ?? "text-violet-300";
-}
+import { WORK_MODE_COLORS, WorkModeIcon, workModeColor } from "./WorkModeIcon";
 
 const MemoModelCombobox = memo(ModelCombobox);
 
@@ -162,6 +149,30 @@ export function AgentComposerToolbar({
           />
         <div id={sid("agent-toolbar-mode-thinking")} className="inline-flex shrink-0 items-center gap-0.5">
           <button
+            id={sid("agent-thinking")}
+            type="button"
+            aria-label={`Thinking level: ${thinking?.label ?? "Default"}`}
+            aria-haspopup="menu"
+            aria-expanded={menu?.kind === "thinking"}
+            title={
+              thinkingOverride
+                ? `${thinking?.label} thinking for this chat. Changing the model resets it.`
+                : thinking
+                  ? `${thinking.label} thinking, the saved default for this model`
+                  : `Default thinking is left to ${agent}`
+            }
+            onClick={(event) => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              setDefaultMenu(null);
+              setMenu({ kind: "thinking", x: rect.left, y: rect.top, right: rect.right });
+            }}
+            onContextMenu={(event) => openDefaultMenu(event, { kind: "thinking", level: thinkingValue, x: event.clientX, y: event.clientY })}
+            className={cn("inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-sky-400", thinkingLevelColor(thinking?.id))}
+          >
+            <ThinkingLevelIcon id={sid("agent-thinking-icon")} level={thinking?.id} size={14} />
+            <span id={sid("agent-thinking-label")}>{thinking?.label ?? "Default"}</span>
+          </button>
+          <button
             id={sid("agent-work-mode")}
             type="button"
             aria-label={`Work mode, ${work.label}`}
@@ -177,30 +188,6 @@ export function AgentComposerToolbar({
             <WorkModeIcon id={sid("agent-work-mode-icon")} mode={work.id} className="size-3.5" />
             <span id={sid("agent-work-mode-label")}>{work.label}</span>
           </button>
-          <button
-              id={sid("agent-thinking")}
-              type="button"
-              aria-label={`Thinking level: ${thinking?.label ?? "Default"}`}
-              aria-haspopup="menu"
-              aria-expanded={menu?.kind === "thinking"}
-              title={
-                thinkingOverride
-                  ? `${thinking?.label} thinking for this chat. Changing the model resets it.`
-                  : thinking
-                    ? `${thinking.label} thinking, the saved default for this model`
-                    : `Default thinking is left to ${agent}`
-              }
-              onClick={(event) => {
-                const rect = event.currentTarget.getBoundingClientRect();
-                setDefaultMenu(null);
-                setMenu({ kind: "thinking", x: rect.left, y: rect.top, right: rect.right });
-              }}
-              onContextMenu={(event) => openDefaultMenu(event, { kind: "thinking", level: thinkingValue, x: event.clientX, y: event.clientY })}
-              className={cn("inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-sky-400", thinkingLevelColor(thinking?.id))}
-            >
-              <ThinkingLevelIcon id={sid("agent-thinking-icon")} level={thinking?.id} size={14} />
-              <span id={sid("agent-thinking-label")}>{thinking?.label ?? "Default"}</span>
-            </button>
         </div>
         {workMode !== "simple" && canFast && !modelUnavailable && (
           <FastToggle id={sid("agent-fast")} active={agentFast(agentSettings, agent, model, model === requested ? session?.fast : null)}
@@ -418,17 +405,6 @@ export function AgentComposerToolbar({
         ) : null}
     </>
   );
-}
-
-function WorkModeIcon({ id, mode, className }: { id: string; mode: WorkModeId; className?: string }) {
-  const props = { id, size: 12, className };
-  if (mode === "plan") return <ListTree {...props} />;
-  if (mode === "ask") return <MessageCircle {...props} />;
-  if (mode === "debug") return <Bug {...props} />;
-  if (mode === "swarm") return <Users {...props} />;
-  if (mode === "cheap") return <Coins {...props} />;
-  if (mode === "simple") return <Zap {...props} />;
-  return <Bot {...props} />;
 }
 
 function ToolbarButton({ id, label, onClick, children }: { id: string; label: string; onClick: () => void; children: ReactNode }) {

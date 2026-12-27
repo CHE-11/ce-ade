@@ -7,26 +7,15 @@ use std::{
 // Later prompts reuse that registration with the same session name.
 #[derive(Default)]
 struct Sessions {
-    registered: HashSet<(String, String)>,
     failed: HashSet<(String, String)>,
 }
 static SESSIONS: LazyLock<Mutex<Sessions>> = LazyLock::new(Default::default);
 
 pub fn advertise(project: &str, key: &str) -> bool {
-    let Ok(mut sessions) = SESSIONS.lock() else {
+    let Ok(sessions) = SESSIONS.lock() else {
         return false;
     };
-    let id = (project.to_owned(), key.to_owned());
-    if sessions.failed.contains(&id) {
-        return false;
-    }
-    sessions.registered.insert(id);
-    true
-}
-pub fn direct(project: &str, key: &str) -> bool {
-    SESSIONS
-        .lock()
-        .is_ok_and(|s| s.registered.contains(&(project.to_owned(), key.to_owned())))
+    !sessions.failed.contains(&(project.to_owned(), key.to_owned()))
 }
 pub fn failed(project: &str, key: &str) -> bool {
     SESSIONS.lock().map_or(true, |s| {
@@ -46,13 +35,10 @@ pub fn retry() {
 
 #[test]
 fn codemode_refresh_retains_session_identity() {
-    assert!(!direct("one", "chat"));
     assert!(advertise("one", "chat"));
     suspend("one", "chat");
     assert!(failed("one", "chat"));
     assert!(!advertise("one", "chat"));
-    assert!(direct("one", "chat"));
-    assert!(!direct("two", "chat"));
     assert!(advertise("two", "chat"));
     retry();
     assert!(advertise("one", "chat"));

@@ -122,7 +122,7 @@ import type {
 import type { AgentHistoryCursor, AgentHistoryPage, ThinkingMode } from "../../../../types/git";
 import { inactiveHistories, retainTail, reuseItems, trimSnapshots, type HistoryBoundary, type ProjectSnapshot } from "../performance/history-retention";
 import { releasePreview, type AgentMedia } from "../agent-media";
-import { formatAgentContext, simpleAttachmentContext, type AgentContext } from "../agent-context";
+import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, AGENT_MOVE_DRAFT_EVENT, formatAgentContext, simpleAttachmentContext, type AgentContext } from "../agent-context";
 import { rulePaths, transcriptPrompt, withAttachments } from "../transcript-prompt";
 import { appendAttachments, sameContext, type ComposerTransfer } from "../composer-transfer";
 import {
@@ -148,11 +148,12 @@ import {
   runningAgentTurns,
   sendAgentPrompt,
   setAgentSessionComputerUse,
+  setSessionWorktree,
   setAgentSessionSummary,
   setAgentMode,
   setAgentModel,
 } from "../agent-client";
-import { agentEnabled, antigravityBaseModel, antigravityEffort, composerModels, providerModels, defaultThinking, isThinkingLevel, offeredThinking, clampThinking } from "../agent-models";
+import { BUILTIN_AGENTS, agentEnabled, antigravityBaseModel, antigravityEffort, composerModels, providerModels, defaultThinking, isThinkingLevel, offeredThinking, clampThinking } from "../agent-models";
 import { pluginContext, pluginMemory } from "../git-client";
 import { compressAttachments, usePlugins } from "./plugins";
 import { pluginEnabled } from "../plugins/configuration";
@@ -169,7 +170,8 @@ import { planBuildAction, workModeOf, type WorkModeId } from "../agent-work-mode
 import { engineOf, isSimpleMode, modeOf, modeSpecOf } from "../agent-modes";
 import { invokedSkillsPrompt, skillsCatalog, skillsCatalogPrompt, skillsForPrompt } from "./skills";
 import { formatChatTranscript } from "../agent-mentions";
-import { isUsageExhausted } from "../agent-continue";
+import { conversationContext, isUsageExhausted } from "../agent-continue";
+import { identity, linkProvider } from "../companion/provider-chain";
 import { copyForTextBatch, finalReplyIndex, savedFinalReply } from "../agent-transcript-rows";
 import { chatProjects, saveChatProjects, scopeKey } from "../chat-projects";
 import { isKnowledgeSession } from "../knowledge-vault";
@@ -252,7 +254,23 @@ function queueOptions(chat: Pick<SessionState, "agent" | "model" | "thinking" | 
   };
 }
 
-type Queued = QueueOptions & { worktree?: WorktreeIntent; previousConversation?: string; fromComposer?: boolean; modeCommand?: WorkModeId; swarm?: SwarmOptions; validationFiles?: string[]; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; policyOverride: string | null; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } };
+// provider is the explicit choice. queueAgent owns the model settings and
+// follows the preceding choice whenever an item moves, changes or disappears.
+function resolveQueue(agent: string, queue: Queued[]): Queued[] {
+  let current = agent;
+  return queue.map(item => {
+    current = item.provider ?? current;
+    if (item.queueAgent === current) return item;
+    if (!item.queueAgent && current === agent) return { ...item, queueAgent: current };
+    const defaults = queueOptions({
+      agent: current, model: useSettings.getState().agents.models[current] ?? "",
+      thinking: null, fast: null, workMode: item.workMode,
+    });
+    return { ...item, ...defaults, queueAgent: current };
+  });
+}
+
+type Queued = QueueOptions & { provider?: string | null; queueAgent?: string; worktree?: WorktreeIntent; previousConversation?: string; fromComposer?: boolean; modeCommand?: WorkModeId; swarm?: SwarmOptions; validationFiles?: string[]; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; policyOverride: string | null; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } };
 
 let flushAgentEvents: ((turnId: string) => void) | undefined;
 
@@ -381,7 +399,7 @@ type AgentStore = {
   stopChat: (project: string, agent: string, name: string) => Promise<void>;
   removeQueued: (turnId: string, target?: { agent: string; session: string }, project?: string) => void;
   updateQueued: (turnId: string, text: string, target?: { agent: string; session: string }) => void;
-  configureQueued: (turnId: string, changes: Partial<QueueOptions>, target?: { agent: string; session: string }) => void;
+  configureQueued: (turnId: string, changes: Partial<QueueOptions> & { provider?: string | null }, target?: AgentTarget, project?: string) => void;
   reorderQueued: (turnId: string, index: number, target?: { agent: string; session: string }) => void;
   /** Stops the turn in progress and runs this queued one as soon as that turn ends. */
   sendQueuedNow: (turnId: string, target?: { agent: string; session: string }, project?: string) => void;
@@ -1172,13 +1190,119 @@ const agentStore = () => create<AgentStore>((set, get) => {
       .catch(() => undefined);
   };
 
+  // A provider owns its native session. Keep the source queue editable while
+  // provisioning, then transfer the latest queue only if its head still matches.
+  const switchingQueue = new Set<string>();
+  const switchQueuedProvider = async (project: string, source: SessionState, agent: string) => {
+    const { key, name: from, agent: previous, recordId } = source;
+    const pending = activityKey(project, previous, from);
+    if (switchingQueue.has(pending)) return;
+    switchingQueue.add(pending);
+    const current = () => {
+      const live = sessionsFor(project)?.[key];
+      return live && !live.running && live.recordId === recordId &&
+        live.queue[0]?.turnId === source.queue[0].turnId && live.queue[0].provider === agent ? live : undefined;
+    };
+    const checkProvider = () => {
+      const settings = useSettings.getState().agents;
+      const builtin = get().runtime?.builtinAgents;
+      if (!agentEnabled(agent, settings.enabledAgents) ||
+          (!(builtin?.length ? builtin : BUILTIN_AGENTS).includes(agent) && !settings.customAgents.some(a => a.name === agent))) {
+        throw new Error("The queued provider is no longer enabled.");
+      }
+    };
+    const name = newId("chat");
+    let created: string | undefined;
+    let retry = true;
+    try {
+      checkProvider();
+      const records = await agentSessions(project, previous);
+      if (!current()) return;
+      const original = records.find(row => row.name === from && row.recordId === recordId && !row.closed);
+      if (recordId && !original) throw new Error("The source chat is no longer available.");
+      const record = await newAgentSession(project, agent, name, isSimpleMode(source.queue[0].workMode));
+      created = record.recordId;
+      if (!current()) return;
+      if (original?.cwd && !sameProject(original.cwd, project)) {
+        await setSessionWorktree(project, agent, name, created, original.cwd);
+      }
+      const pid = await identity("project", projectKey(project));
+      const segment = await identity(pid, agent, created);
+      const prior = recordId && await identity(pid, previous, recordId);
+      checkProvider();
+      const chat = current();
+      if (!chat) return;
+      const [head, ...rest] = chat.queue;
+      const context = conversationContext(chat);
+      const model = useSettings.getState().agents.models[agent] ?? "";
+      const destination: SessionState = {
+        ...emptySession(project, agent, name, chat.workMode, model, null, null, {}),
+        recordId: created, historyLoaded: true, continuedContext: context, plan: chat.plan,
+        continueTried: [...new Set([...(chat.continueTried ?? []), previous])],
+        queue: [{ ...head, previousConversation: context }, ...rest],
+      };
+      const to = destination.key;
+      const sessions = sessionsFor(project)!;
+      const foreground = sessions === get().states;
+      if (foreground) window.dispatchEvent(new Event(AGENT_FLUSH_DRAFT_EVENT));
+      const oldKey = composerDraftKey(project, previous, from);
+      const newKey = composerDraftKey(project, agent, name);
+      const draft = readState<string>(oldKey, "");
+      if (draft) {
+        writeState(newKey, draft);
+        writeState(oldKey, "");
+        window.dispatchEvent(new CustomEvent(AGENT_MOVE_DRAFT_EVENT, { detail: [oldKey, newKey] }));
+        window.dispatchEvent(new Event(AGENT_DRAFT_PRESENCE_EVENT));
+      }
+      saveChatOptions(project, destination);
+      writeState(workModeKey(project, agent, name), chat.workMode);
+      const projects = chatProjects(scopeKey(project, previous, from));
+      if (projects.length) saveChatProjects(scopeKey(project, agent, name), projects);
+      if (chat.plan) savePlan(project, agent, name, chat.plan);
+      if (prior) linkProvider(prior, segment);
+      const old = { ...chat, queue: [], error: null };
+      if (foreground) {
+        const attachments = { ...get().attachments };
+        if (attachments[key]) {
+          attachments[to] = attachments[key];
+          delete attachments[key];
+        }
+        set({ states: { ...sessions, [key]: old, [to]: destination }, attachments });
+      } else {
+        sessions[key] = old;
+        sessions[to] = destination;
+      }
+      created = undefined;
+      retry = false;
+      useEditor.getState().followQueuedProvider(project, previous, from, agent, name);
+      const active = foreground ? get().active : savedActive(project);
+      if (active.agent === previous && active.name === from) {
+        if (foreground) get().select(agent, name);
+        else writeState(`agent:${project}`, { agent, name });
+      }
+      runNext(to, foreground ? undefined : project);
+    } catch (error) {
+      if (current()) {
+        retry = false;
+        patchOwnedSession(project, key, () => ({
+          error: `Could not switch to ${agent}. ${messageOf(error)} Choose a provider and use Send now to retry.`,
+        }));
+      }
+    } finally {
+      switchingQueue.delete(pending);
+      if (created) void discardEmptyAgentSession(project, agent, name, created).catch(() => false);
+      if (retry) runNext(key, project);
+    }
+  };
+
   const runNext = (key: string, remoteProject?: string) => {
     const project = remoteProject ?? get().project;
     const state = project ? sessionsFor(project)?.[key] : undefined;
     if (!state || state.running || state.queue.length === 0 || !project) return;
     const agentName = state.agent;
     const sessionName = state.name;
-    if (pendingQueueCancels.has(activityKey(project, agentName, sessionName))) return;
+    const pending = activityKey(project, agentName, sessionName);
+    if (pendingQueueCancels.has(pending) || switchingQueue.has(pending)) return;
     if (sessionName.startsWith("synced-") && !state.synced && !state.recordId) {
       const pending = pendingHistory.get(JSON.stringify([projectGeneration, key, state.recordId]));
       if (pending) {
@@ -1194,6 +1318,10 @@ const agentStore = () => create<AgentStore>((set, get) => {
     }
     const [next, ...rest] = state.queue;
     if (state.worktreeIntent?.failed && !next.worktree) return;
+    if (next.provider && next.provider !== agentName) {
+      void switchQueuedProvider(project, state, next.provider);
+      return;
+    }
     if (profiling) {
       beginTurnTrace(next.turnId);
       markTurn(next.turnId, "dequeued");
@@ -1239,7 +1367,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
     const share = settings.parallelChats !== "wait";
     const edits = (mode: WorkModeId) => workModeOf(mode).permission === null;
     // An earlier turn of this chat can have uncommitted work in the project, so only a new chat moves out.
-    const fresh = !state.synced && !state.items.some(item => item.kind === "user") && (!state.recordId || state.historyLoaded);
+    const fresh = !state.continuedContext && !state.synced && !state.items.some(item => item.kind === "user") && (!state.recordId || state.historyLoaded);
     const editing = settings.parallelChats === "worktree" && !next.worktree && !next.handoff && next.text.trim() && fresh && edits(next.workMode)
       ? Object.values(sessionsFor(project) ?? {}).filter(chat => chat.key !== key && chat.running && edits(chat.running.workMode)) : [];
     let intent = next.worktree;
@@ -1704,7 +1832,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
     const usageText = [result.message, result.stderr, result.stopReason].filter(Boolean).join("\n");
     const usageFailed = result.status !== "done" && result.status !== "cancelled" && turn.workMode === "agent" &&
       useSettings.getState().agents.autoContinue === true && isUsageExhausted(usageText);
-    if (usageFailed) {
+    if (usageFailed && !hasQueuedTurns) {
       void import("../continue-agent-chat").then(({ autoContinueFailedTurn }) => {
         if (!autoContinueFailedTurn(project, agent, session, usageText)) runNext(key);
       }).catch(() => runNext(key));
@@ -2423,7 +2551,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const turnId = newId("turn");
       if (profiling) beginTurnTrace(turnId);
       const queued: Queued = { turnId, worktree, fromComposer: options.fromComposer, ...queueOptions(chat, options.cheap), modeCommand, validationFiles: options.validationFiles, swarm: { ...preferences(JSON.stringify([project, agent, name])), resumeFrom: options.resumeSwarm, repairs: options.repairs }, text: trimmed, context, media, policyOverride: options.policyOverride ?? null, workMode, buildPlan: options.buildPlan, validationAttempt: options.validationAttempt, isAutoFix: options.isAutoFix, handoff: options.handoff, previousConversation: chat.continuationPending ? chat.continuedContext : undefined };
-      patchSession(key, state => ({ queue: worktree?.failed ? [queued, ...state.queue] : [...state.queue, queued], continuationPending: false }));
+      patchSession(key, state => ({ queue: state.queue.length ? resolveQueue(agent, worktree?.failed ? [queued, ...state.queue] : [...state.queue, queued]) : [queued], continuationPending: false }));
       const patch: Partial<ComposerAttachments> = {};
       if (!options.context) patch.context = [];
       if (!options.media) {
@@ -2497,7 +2625,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const agent = target?.agent ?? get().active.agent;
       const name = target?.session ?? get().active.name;
       const owner = project ?? get().project;
-      const drop = (state: SessionState) => ({ queue: state.queue.filter((item) => item.turnId !== turnId) });
+      const drop = (state: SessionState) => ({ queue: resolveQueue(agent, state.queue.filter((item) => item.turnId !== turnId)) });
       if (owner) patchOwnedSession(owner, sessionKey(agent, name), drop);
       else patchSession(sessionKey(agent, name), drop);
     },
@@ -2514,17 +2642,20 @@ const agentStore = () => create<AgentStore>((set, get) => {
         }),
       }));
     },
-    configureQueued: (turnId, changes, target) => {
+    configureQueued: (turnId, changes, target, project) => {
       const agent = target?.agent ?? get().active.agent;
       const name = target?.session ?? get().active.name;
-      patchSession(sessionKey(agent, name), (state) => ({
-        queue: state.queue.map((item) => {
+      const owner = project ?? get().project;
+      if (!owner) return;
+      const key = sessionKey(agent, name);
+      patchOwnedSession(owner, key, state => ({
+        queue: resolveQueue(agent, state.queue.map(item => {
           if (item.turnId !== turnId) return item;
           const defaults = changes.model != null && changes.model !== item.model
-            ? queueOptions({ agent, model: changes.model, thinking: null, fast: null, workMode: item.workMode })
+            ? queueOptions({ agent: item.queueAgent ?? agent, model: changes.model, thinking: null, fast: null, workMode: item.workMode })
             : item;
           return { ...item, ...defaults, ...changes, workMode: item.modeCommand ?? changes.workMode ?? item.workMode };
-        }),
+        })),
       }));
     },
     reorderQueued: (turnId, index, target) => {
@@ -2537,7 +2668,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         const [item] = next.splice(from, 1);
         if (!item || from === index) return {};
         next.splice(Math.max(0, Math.min(index, next.length)), 0, item);
-        return { queue: next };
+        return { queue: resolveQueue(agent, next) };
       });
     },
     sendQueuedNow: (turnId, target, project) => {
@@ -2552,7 +2683,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         const next = [...state.queue];
         const [item] = next.splice(from, 1);
         next.unshift(item);
-        patchOwnedSession(owner, key, () => ({ queue: next }));
+        patchOwnedSession(owner, key, () => ({ queue: resolveQueue(agent, next) }));
       }
       const live = sessionsFor(owner)?.[key];
       if (live?.running) {

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::json;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::app_settings::PermissionRule;
 use crate::project_ade::{self, ProjectTask, project_key};
@@ -222,6 +222,8 @@ struct Log {
     starter: Option<Caller>,
     users: Vec<Caller>,
     tab_id: Option<u64>,
+    /// Window asked to open this run's terminal.
+    window: Option<String>,
     app: Option<AppHandle>,
     project: String,
     restarting: bool,
@@ -868,7 +870,7 @@ fn start(
         logs.insert(
             key.clone(),
             Log {
-                starter: caller.cloned(), users: caller.cloned().into_iter().collect(), tab_id: None,
+                starter: caller.cloned(), users: caller.cloned().into_iter().collect(), tab_id: None, window: None,
                 app: Some(app.clone()), project: project.into(), restarting: false, draining: false, command_done: false,
                 project_id: crate::project_identity::registered_id(project),
                 graph, group, focus: task.presentation.focus,
@@ -1054,6 +1056,24 @@ fn is_stopped(key: &str, generation: u64) -> bool {
         .is_none_or(|log| log.generation != generation || log.stopped)
 }
 
+pub fn terminal_window(project: &str, name: &str, generation: u64) -> Option<String> {
+    lock().get(&run_key(project, name)).filter(|log| log.generation == generation)?.window.clone()
+}
+
+/// Asks one window to open the run's terminal. A second window would lose the claim in
+/// `attach_terminal` and report an error for a task that is running. Retries ask the same
+/// window while it is open. With no window to ask, the caller's fallback opens the terminal.
+fn request_terminal(app: &AppHandle, key: &str, request: TaskTerminalRequest) -> tauri::Result<()> {
+    let asked = lock().get(key).filter(|log| log.generation == request.run_id).and_then(|log| log.window.clone());
+    let window = asked.filter(|label| app.get_window(label).is_some())
+        .or_else(|| crate::windows::task_window(app, &request.project));
+    let Some(window) = window else { return Ok(()) };
+    if let Some(log) = lock().get_mut(key).filter(|log| log.generation == request.run_id) {
+        log.window = Some(window.clone());
+    }
+    app.emit_to(window, "task-terminal-request", request)
+}
+
 fn spawn_process(
     app: &AppHandle,
     project: &str,
@@ -1078,7 +1098,7 @@ fn spawn_process(
         );
         return Err(message);
     }
-    if let Err(error) = app.emit("task-terminal-request", TaskTerminalRequest {
+    if let Err(error) = request_terminal(app, key, TaskTerminalRequest {
         origin,
         project: project.to_string(),
         task: task.clone(),
@@ -1103,7 +1123,7 @@ fn spawn_process(
             }
             drop(state);
             if attempt % 10 == 9 {
-                let _ = app_wait.emit("task-terminal-request", TaskTerminalRequest {
+                let _ = request_terminal(&app_wait, &key_wait, TaskTerminalRequest {
                     origin,
                     project: project_wait.clone(),
                     task: task_wait.clone(),
@@ -1462,7 +1482,7 @@ mod tests {
         let name = "background";
         let key = run_key(project, name);
         lock().insert(key.clone(), Log {
-            starter: None, users: Vec::new(), tab_id: None, app: None, project: project.into(), restarting: false, draining: false, command_done: false, graph: 0, group: String::new(), focus: false,
+            starter: None, users: Vec::new(), tab_id: None, window: None, app: None, project: project.into(), restarting: false, draining: false, command_done: false, graph: 0, group: String::new(), focus: false,
             project_id: None,
             temporary: None, source: None, name: name.into(), generation: 12,
             lines: VecDeque::new(), running: true, stopped: false, exit_code: None,

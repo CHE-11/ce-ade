@@ -180,6 +180,61 @@ pub fn replay_read(
     Ok(step["result"].clone())
 }
 
+fn git_path(text: &str) -> String {
+    let text = text.trim();
+    if text.len() >= 2 && text.starts_with('"') && text.ends_with('"') {
+        text[1..text.len() - 1].replace("\\\"", "\"")
+    } else {
+        text.to_owned()
+    }
+}
+
+fn status_paths(line: &str) -> Option<Vec<String>> {
+    if line.len() < 4 {
+        return None;
+    }
+    let xy = &line[..2];
+    let remainder = line[3..].trim();
+    if xy.contains('R') || xy.contains('C') {
+        if let Some((previous, next)) = remainder.split_once(" -> ") {
+            let previous = git_path(previous);
+            let next = git_path(next);
+            if previous.is_empty() || next.is_empty() {
+                return None;
+            }
+            return Some(vec![previous, next]);
+        }
+    }
+    let path = git_path(remainder);
+    (!path.is_empty()).then_some(vec![path])
+}
+
+fn visible_status(project: &Path, repo: &Path, porcelain: &str) -> String {
+    let prefix = repo
+        .strip_prefix(project)
+        .ok()
+        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+        .filter(|rel| !rel.is_empty());
+    let mut visible = String::new();
+    for line in porcelain.lines() {
+        let Some(paths) = status_paths(line) else {
+            continue;
+        };
+        let blocked = paths.iter().any(|path| {
+            let relative = match &prefix {
+                Some(prefix) => format!("{prefix}/{path}"),
+                None => path.replace('\\', "/"),
+            };
+            restricted(project, &project.join(relative), false)
+        });
+        if !blocked {
+            visible.push_str(line);
+            visible.push('\n');
+        }
+    }
+    visible
+}
+
 pub fn call(
     mode: super::Mode,
     root: &Path,
@@ -346,7 +401,7 @@ pub fn call(
             if file && !repo.is_empty() {
                 path(root, &format!("{repo}/{arg}"))?;
             }
-            let parent_rules = root.join(crate::agent_ignore::RULES).exists();
+            let project = root;
             let root = directory.as_path();
             let mut args = vec![
                 "--no-optional-locks",
@@ -356,14 +411,7 @@ pub fn call(
             ];
             let spec = format!("HEAD:{arg}");
             match method {
-                "git.status" => {
-                    if parent_rules || root.join(crate::agent_ignore::RULES).exists() {
-                        return Err(
-                            "Use direct tools to inspect status with project exclusions".into()
-                        );
-                    }
-                    args.extend(["status", "--porcelain=v1"])
-                }
+                "git.status" => args.extend(["status", "--porcelain=v1"]),
                 "git.log" => args.extend(["log", "-20", "--oneline"]),
                 _ => {
                     if !path(root, arg)?.is_file() {
@@ -377,7 +425,11 @@ pub fn call(
                 }
             }
             let output = super::changes::bounded_git(root, None, &args, check)?;
-            Ok(Value::String(output))
+            if method == "git.status" {
+                Ok(Value::String(visible_status(project, root, &output)))
+            } else {
+                Ok(Value::String(output))
+            }
         }
         _ => Err("Unknown or unavailable operation".into()),
     }

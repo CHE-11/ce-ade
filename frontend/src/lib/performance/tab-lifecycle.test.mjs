@@ -56,12 +56,17 @@ test("named and icon-only tabs keep provider before status", async () => {
     useActiveProject: () => ({ path: "repo" }),
     useSettings: select => select(settings), useEditor: select => select({ tabs, groups: [group] }),
     useAgents: select => select({ project: "repo", active: { agent: "codex" }, sessions: [], activity: {}, states: {}, changed: {} }),
-    usePlanChats: () => ["chat"], useQuestionChats: () => [], useTaskApprovalChats: () => [], useTabDraggingId() {}, useTabStripDropIndex() {},
+    usePlanChats: () => [imports.activityKey("repo", "codex", "chat")], useQuestionChats: () => [], useTabDraggingId() {}, useTabStripDropIndex() {},
     useRailStripDropIndex() {}, useTerminalStripDropIndex() {}, useFileErrors() {}, useDocumentSlice() {},
-    sameProject: () => true, activityKey: () => "chat", sessionKey: () => "chat", chatLabel: () => "Chat title",
+    sameProject: () => true, activityKey: (project, agent, session) => [project, agent, session].join("\0"), sessionKey: () => "chat", chatLabel: () => "Chat title",
     chatStatus: () => ({ kind: "running", label: "Running" }), hasAgentBrand: () => true, computerUseInAction: () => false,
     tabTitle: tab => tab.kind, domId: (prefix, id) => prefix + "-" + id, cn: () => "", jsx, jsxs: jsx,
   };
+  const approvals = await readFile(new URL("../agent/use-approval-chats.ts", import.meta.url), "utf8");
+  const pendingPermissions = {};
+  vm.runInNewContext(ts.transpileModule(approvals, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, {
+    exports: imports, require: () => ({ ...imports, useAgents: select => select({ pendingPermissions }) }),
+  });
   const exports = {};
   vm.runInNewContext(outputText, { exports, require: () => new Proxy(imports, { get: (target, key) => target[key] ?? key }) });
   for (const enabled of [false, true, false]) {
@@ -93,6 +98,19 @@ test("named and icon-only tabs keep provider before status", async () => {
       assert.equal(nodes.get("editor-tab-agent").title, "Chat title - chat");
       assert.equal(nodes.get("editor-tab-settings")["aria-label"], "settings");
     }
+  }
+  const command = { source: "acp", project: "repo", agent: "codex", session: "chat", toolCall: { kind: "execute" }, reason: "Flagged by Always Ask: vault" };
+  pendingPermissions.background = { ...command, project: "other" };
+  for (const source of ["acp", "task"]) {
+    pendingPermissions.request = { ...command, source };
+    nodes.clear();
+    exports.EditorTabs({ group, project: "repo" });
+    assert.ok(nodes.has("editor-tab-approval-agent"), source);
+    assert.equal(nodes.has("editor-tab-status-agent"), false);
+    delete pendingPermissions.request;
+    nodes.clear();
+    exports.EditorTabs({ group, project: "repo" });
+    assert.equal(nodes.get("editor-tab-status-agent").type, "Loader2");
   }
   imports.chatStatus = () => ({ kind: "done", label: "Done" });
   for (const enabled of [true, false]) {

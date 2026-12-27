@@ -196,6 +196,16 @@ details[open] > summary:not(.list-none, .flex)::before {
   --tree-folder-9: oklch(76% 0.13 295);
   --tree-folder-10: oklch(76% 0.13 325);
   --tree-folder-11: oklch(76% 0.13 350);
+  /* Chart series in a fixed order, picked to stay apart for color-blind readers on every theme. --chart-scale is for amounts. */
+  --chart-1: #338ced;
+  --chart-2: #e76624;
+  --chart-3: #00a888;
+  --chart-4: #d28e05;
+  --chart-5: #e24d8b;
+  --chart-6: #0aac23;
+  --chart-7: #9887ef;
+  --chart-8: #eb6263;
+  --chart-scale: #338ced;
 }
 
 html[data-mode="light"] {
@@ -229,6 +239,15 @@ html[data-mode="light"] {
   --tree-folder-9: oklch(42% 0.15 295);
   --tree-folder-10: oklch(44% 0.15 325);
   --tree-folder-11: oklch(44% 0.15 350);
+  --chart-1: #257de0;
+  --chart-2: #f47230;
+  --chart-3: #00b894;
+  --chart-4: #f2a600;
+  --chart-5: #ee7fac;
+  --chart-6: #008a17;
+  --chart-7: #6a4ce2;
+  --chart-8: #ec4647;
+  --chart-scale: #2370cd;
 }
 
 html[data-theme="zinc"][data-mode="light"] {

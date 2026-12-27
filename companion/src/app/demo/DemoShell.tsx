@@ -43,8 +43,8 @@ export function initialCatalog(snapshot: Snapshot): Catalog {
       id: chat.id, segment: chat.id, project: chat.project, agent: chat.agent, title: chat.title,
       updated: chat.updated, messages: chat.messages,
       queue: chat.id === "2" ? [
-        { id: "queued-1", text: "Check the retry path after reconnect." },
-        { id: "queued-2", text: "Summarize any remaining event gaps." },
+        { id: "queued-1", provider: null, text: "Check the retry path after reconnect." },
+        { id: "queued-2", provider: null, text: "Summarize any remaining event gaps." },
       ] : undefined,
       status: chat.requests.length ? "attention" : chat.status.toLowerCase(),
       stopTurn: chat.status === "Running" ? chat.turn : undefined,
@@ -99,14 +99,26 @@ export function simulate(previous: Catalog, request: Request, id: string, update
   if ((request.kind === "send" || request.kind === "worktree" || request.kind === "queue") &&
       (request.segment ?? request.id) !== (chat.segment ?? chat.id)) return previous;
   if (request.kind === "queue") {
-    if (!catalog.access.send || (request.action !== "cancel" && request.action !== "send")) return previous;
+    if (!catalog.access.send) return previous;
     const item = chat.queue?.find((entry) => entry.id === request.item);
     if (!item) return previous;
+    if (request.action === "provider") {
+      if (!catalog.access.create || (request.provider !== null &&
+          !catalog.projects.find(p => p.id === chat.project)?.agents.includes(request.provider))) return previous;
+      item.provider = request.provider;
+      return catalog;
+    }
+    if (request.action !== "cancel" && request.action !== "send") return previous;
     const rest = chat.queue!.filter((entry) => entry.id !== request.item);
     if (rest.length) chat.queue = rest;
     else delete chat.queue;
     chat.updated = updated;
     if (request.action === "cancel") return catalog;
+    if (item.provider && item.provider !== chat.agent) {
+      chat.agent = item.provider;
+      chat.segment = id;
+      delete chat.inference;
+    }
     const messages = chat.messages ??= [];
     messages.push({ role: "You", text: item.text },
       { role: chat.agent, text: "Demo reply · Your message stayed on this page." });

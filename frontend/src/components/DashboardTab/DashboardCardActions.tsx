@@ -1,45 +1,21 @@
-import { Button } from "../../Button";
-import { cardActionLabel, type ProjectsTabCard } from "./projects-board";
+import { Button } from "../Button";
+import { cardActionLabel, type DashboardCard } from "./dashboard-cards";
 
 type Props = {
   id: string;
-  card: ProjectsTabCard;
+  card: DashboardCard;
   busy: boolean;
   onOpen: () => void;
-  onAllow: () => void;
-  onDeny: () => void;
+  onReview: () => void;
   onStop: () => void;
 };
 
-export function ProjectsTabActions({ id, card, busy, onOpen, onAllow, onDeny, onStop }: Props) {
-  if (card.permissionRequestId) {
+export function DashboardCardActions({ id, card, busy, onOpen, onReview, onStop }: Props) {
+  if (card.reviewId) {
     return (
-      <span id={id} className="flex shrink-0 items-center gap-1">
-        <Button
-          id={`${id}-allow`}
-          size="xs"
-          variant="primary"
-          disabled={busy}
-          onClick={(event) => {
-            event.stopPropagation();
-            onAllow();
-          }}
-        >
-          Allow
-        </Button>
-        <Button
-          id={`${id}-deny`}
-          size="xs"
-          variant="ghost"
-          disabled={busy}
-          onClick={(event) => {
-            event.stopPropagation();
-            onDeny();
-          }}
-        >
-          Deny
-        </Button>
-      </span>
+      <Button id={`${id}-review`} size="xs" variant="secondary" onClick={onReview}>
+        {card.approval ? "Review" : "Answer"}
+      </Button>
     );
   }
   if (card.kind === "running" && !card.approval && !card.question && !card.plan) {

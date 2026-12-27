@@ -305,7 +305,6 @@ pub(crate) fn is_readonly_inspect_tool(tool_call: Option<&Value>) -> bool {
             | "ce-ade-vault.search_notes"
             | "ce-ade-vault.read_note"
             | "ce-ade-vault.related_notes"
-            | "ce-ade-vault.list_tasks"
     )
 }
 

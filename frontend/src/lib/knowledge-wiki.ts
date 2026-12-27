@@ -435,13 +435,6 @@ export function resolveNoteLink(from: string, href: string, notes: readonly stri
   }
 }
 
-export function dailyNoteName(date = new Date()) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return year + "-" + month + "-" + day;
-}
-
 export function safeNoteFileName(name: string) {
   const trimmed = name.trim().replace(NOTE_EXT, "");
   const cleaned = trimmed.replace(/[<>:"/\\|?*\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim();

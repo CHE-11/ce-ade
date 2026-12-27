@@ -184,7 +184,7 @@ pub(crate) fn opencode_program() -> Option<PathBuf> {
         .or_else(|| usage_program("opencode"))
 }
 
-/// The installed GitHub Copilot CLI (`copilot --acp --stdio`).
+/// The installed GitHub Copilot CLI (`copilot --acp`).
 pub(crate) fn copilot_program() -> Option<PathBuf> {
     on_path("copilot").or_else(|| usage_program("copilot"))
 }
@@ -214,19 +214,8 @@ pub(crate) fn codex_models() -> Result<Vec<(String, String, bool, Option<Vec<Str
     STARTING.get_or_init(Startups::new).run(program.clone(), || load_codex_models(&program))
 }
 
-type CatalogPool = crate::agent_runtime::lifecycle::Pool<PathBuf, CatalogProcess>;
-static CATALOG: OnceLock<Result<std::sync::Arc<CatalogPool>,String>> = OnceLock::new();
-static CATALOG_TTL: Mutex<u32> = Mutex::new(0);
 static CATALOG_CHILD: Mutex<Option<std::sync::Weak<Mutex<Child>>>> = Mutex::new(None);
 static CATALOG_CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub(crate) fn configure_catalog(seconds: u32) {
-    let mut ttl = CATALOG_TTL.lock().unwrap_or_else(|e|e.into_inner());
-    *ttl = seconds;
-    if let Some(Ok(pool)) = CATALOG.get() {
-        pool.configure(Duration::from_secs(seconds.into()));
-    }
-}
 
 pub(crate) struct OwnedCatalogChild(pub(crate) std::sync::Arc<Mutex<Child>>);
 
@@ -253,21 +242,14 @@ impl Drop for OwnedCatalogChild {
 
 pub(crate) fn shutdown_catalog() {
     CATALOG_CLOSED.store(true, std::sync::atomic::Ordering::SeqCst);
-    if let Some(Ok(pool)) = CATALOG.get() {
-        pool.shutdown();
-    }
     let child = CATALOG_CHILD.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(active) = child.and_then(|c| c.upgrade()) {
         stop_catalog_child(&active);
     }
 }
 
-struct CatalogProcess {
-    client: crate::agent_runtime::Client<std::process::ChildStdin>,
-    child: OwnedCatalogChild,
-}
-
-fn start_catalog(program: &Path, deadline: Instant) -> Result<CatalogProcess,String> {
+fn load_codex_models(program: &Path) -> Result<Vec<(String,String,bool,Option<Vec<String>>)>,String> {
+    let deadline = Instant::now() + MODEL_LIST_TIMEOUT;
     let mut command = cli_command(program, &["app-server"]);
     command
         .current_dir(std::env::temp_dir())
@@ -279,6 +261,9 @@ fn start_catalog(program: &Path, deadline: Instant) -> Result<CatalogProcess,Str
     if CATALOG_CLOSED.load(std::sync::atomic::Ordering::SeqCst) {
         return Err("Codex is shutting down.".into());
     }
+    if registered.as_ref().and_then(std::sync::Weak::upgrade).is_some() {
+        return Err("Provider is busy. Try again after the current request.".into());
+    }
     let process = command.spawn().map_err(|error| format!("Could not start Codex app-server: {error}"))?;
     let child = OwnedCatalogChild(std::sync::Arc::new(Mutex::new(process)));
     *registered = Some(std::sync::Arc::downgrade(&child.0));
@@ -289,34 +274,10 @@ fn start_catalog(program: &Path, deadline: Instant) -> Result<CatalogProcess,Str
          process.stdout.take().ok_or("Codex app-server has no stdout.")?)
     };
     let client = crate::agent_runtime::Client::connect(stdin,stdout,deadline)?;
-    Ok(CatalogProcess { client, child })
+    list_models(client, deadline)
 }
 
-fn load_codex_models(program: &Path) -> Result<Vec<(String,String,bool,Option<Vec<String>>)>,String> {
-    let pool = CATALOG.get_or_init(|| CatalogPool::start(1)).as_ref().map_err(Clone::clone)?;
-    pool.configure(Duration::from_secs((*CATALOG_TTL.lock().unwrap_or_else(|e|e.into_inner())).into()));
-    let mut lease = pool.acquire(program.to_owned())?;
-    let deadline = Instant::now() + MODEL_LIST_TIMEOUT;
-    if let Some(process) = &lease.runtime
-        && !matches!(process.child.0.lock().unwrap_or_else(|e| e.into_inner()).try_wait(),Ok(None))
-    {
-        lease.runtime = None;
-    }
-    // A model list is read-only. Only a reused catalog may reconnect once.
-    // This recovery path is deliberately unavailable for chat submissions.
-    let reused = lease.runtime.is_some();
-    if !reused { lease.runtime = Some(start_catalog(program,deadline)?); }
-    let mut result = list_models(&mut lease.runtime.as_mut().unwrap().client,deadline);
-    if reused && result.is_err() && Instant::now() < deadline {
-        lease.runtime = None;
-        lease.runtime = Some(start_catalog(program,deadline)?);
-        result = list_models(&mut lease.runtime.as_mut().unwrap().client,deadline);
-    }
-    if result.is_ok() { lease.release(); }
-    result
-}
-
-fn list_models(client: &mut crate::agent_runtime::Client<impl std::io::Write>, deadline: Instant)
+fn list_models(mut client: crate::agent_runtime::Client<impl std::io::Write>, deadline: Instant)
     -> Result<Vec<(String,String,bool,Option<Vec<String>>)>,String> {
         let mut models = Vec::new();
         let mut cursor: Option<String> = None;
@@ -1459,19 +1420,18 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn codex_app_server_models_refresh_on_one_initialized_connection() {
+    fn codex_app_server_models_follow_pagination() {
         let frames = concat!(
             "{\"id\":1,\"result\":{}}\n",
             "{\"id\":2,\"result\":{\"data\":[{\"model\":\"a\"}],\"nextCursor\":\"more\"}}\n",
-            "{\"id\":3,\"result\":{\"data\":[{\"model\":\"b\"}]}}\n",
-            "{\"id\":4,\"result\":{\"data\":[{\"model\":\"new\"}]}}\n"
+            "{\"id\":3,\"result\":{\"data\":[{\"model\":\"b\"}]}}\n"
         );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        let mut client = crate::agent_runtime::Client::connect(
+        let client = crate::agent_runtime::Client::connect(
             Vec::new(), std::io::Cursor::new(frames.as_bytes()), deadline
         ).unwrap();
-        assert_eq!(super::list_models(&mut client,deadline).unwrap().len(), 2);
-        assert_eq!(super::list_models(&mut client,deadline).unwrap()[0].0, "new");
+        let models = super::list_models(client, deadline).unwrap();
+        assert_eq!(models.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(), ["a", "b"]);
     }
 
     #[test]

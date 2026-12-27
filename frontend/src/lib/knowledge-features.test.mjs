@@ -28,7 +28,7 @@ test("search operators filter tags, paths, phrases and exclusions", () => {
   const catalog = notes();
   assert.deepEqual(searchVault(catalog, "tag:work").map(hit => hit.note.title), ["Alpha"]);
   assert.deepEqual(searchVault(catalog, "path:Projects file:Beta").map(hit => hit.note.title), ["Beta"]);
-  assert.deepEqual(searchVault(catalog, "\"Write draft\" task:open").map(hit => hit.note.title), ["Alpha"]);
+  assert.deepEqual(searchVault(catalog, "\"Write draft\"").map(hit => hit.note.title), ["Alpha"]);
   assert.equal(searchVault(catalog, "line:hit")[0]?.line, 7);
   assert.equal(searchVault(catalog, "Alpha -draft").length, 0);
 });

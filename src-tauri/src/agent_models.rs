@@ -31,6 +31,10 @@ pub struct AgentModelQuote {
     pub input_per_million: f64,
     /// USD per million output tokens.
     pub output_per_million: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_read_per_million: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_write_per_million: Option<f64>,
     #[serde(skip)]
     pub tool_context: Option<u64>,
 }
@@ -342,6 +346,8 @@ pub(crate) fn routing_quotes<'a>(agent: &str, ids: impl Iterator<Item = &'a str>
         Some(AgentModelQuote {
             id: id.into(), name: id.into(),
             input_per_million: rate.input, output_per_million: rate.output,
+            cache_read_per_million: None,
+            cache_write_per_million: None,
             tool_context: rate.tool_context,
             release_date: None,
             last_updated: None,
@@ -471,9 +477,9 @@ fn catalog_quote(key: &str, model: &Value, missing_price: Option<f64>) -> Option
         return None;
     }
     let price = |path: &str| model.pointer(path).and_then(Value::as_f64)
-        .filter(|price| price.is_finite() && *price >= 0.0).or(missing_price);
-    let input = price("/cost/input")?;
-    let output = price("/cost/output")?;
+        .filter(|price| price.is_finite() && *price >= 0.0);
+    let input = price("/cost/input").or(missing_price)?;
+    let output = price("/cost/output").or(missing_price)?;
     let name = model
         .get("name")
         .and_then(Value::as_str)
@@ -488,6 +494,8 @@ fn catalog_quote(key: &str, model: &Value, missing_price: Option<f64>) -> Option
         last_updated: dates.last_updated,
         input_per_million: input,
         output_per_million: output,
+        cache_read_per_million: price("/cost/cache_read"),
+        cache_write_per_million: price("/cost/cache_write"),
         tool_context: tool_context(model),
     })
 }
@@ -520,7 +528,19 @@ fn is_chat_model(id: &str, model: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{gateway_dates, lookup_price, models_from_catalog, prices_from_catalog};
+    use super::{gateway_dates, lookup_price, models_from_catalog, prices_from_catalog, quote};
+
+    #[test]
+    fn cache_prices_preserve_free_and_omit_missing_or_invalid_rates() {
+        let model = serde_json::json!({"cost":{"input":3,"output":15,"cache_read":0,"cache_write":3.75}});
+        let row = serde_json::to_value(quote("chat", &model).unwrap()).unwrap();
+        assert_eq!(row["cacheReadPerMillion"], 0.0);
+        assert_eq!(row["cacheWritePerMillion"], 3.75);
+        let model = serde_json::json!({"cost":{"input":3,"output":15,"cache_read":-1}});
+        let row = serde_json::to_value(quote("chat", &model).unwrap()).unwrap();
+        assert!(row.get("cacheReadPerMillion").is_none());
+        assert!(row.get("cacheWritePerMillion").is_none());
+    }
 
     #[test]
     fn catalog_keeps_priced_text_models_and_skips_the_rest() {

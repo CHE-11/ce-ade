@@ -60,6 +60,23 @@ it("keeps provider selection in New Chat with an older desktop without inventing
   ).toBe("");
 });
 
+it("switches queued providers independently of the running chat and follows explicit choices", () => {
+  const chat = catalog.chats.find(item => item.id === "2")!;
+  const agent = agents.find(name => name !== chat.agent)!;
+  const request = { kind: "queue", id: chat.id, segment: chat.segment, item: "queued-1", action: "provider", provider: agent } as const;
+  const updated = simulate(catalog, request, "switch", 1);
+  const queue = updated.chats.find(item => item.id === chat.id)!.queue!;
+  expect(queue[0].provider).toBe(agent);
+  expect(queue[1].provider).toBeNull();
+  expect(updated.chats.find(item => item.id === chat.id)!.agent).toBe(chat.agent);
+  const html = renderToStaticMarkup(<ChatOptions {...props} queue={queue} queueAct={() => {}} disabled />);
+  expect(html).toContain('id="queued-message-provider-queued-1"');
+  expect(html).toContain("Follow chat");
+  const sent = simulate(updated, { ...request, action: "send" }, "send", 2);
+  expect(sent.chats.find(item => item.id === chat.id)!.agent).toBe(agent);
+  expect(simulate(catalog, { ...request, provider: "disabled" }, "bad", 3)).toBe(catalog);
+});
+
 it("places a queued-message icon after Thinking and keeps the queue in a drawer", () => {
   const chat = catalog.chats.find((item) => item.id === "2")!;
   const html = renderToStaticMarkup(

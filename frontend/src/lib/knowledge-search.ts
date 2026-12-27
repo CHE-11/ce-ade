@@ -11,7 +11,7 @@ type Token =
   | { kind: "phrase"; value: string; exclude: boolean }
   | { kind: "field"; field: SearchField; value: string; exclude: boolean };
 
-type SearchField = "tag" | "path" | "file" | "task" | "line";
+type SearchField = "tag" | "path" | "file" | "line";
 
 function tokenize(query: string): Token[] {
   const tokens: Token[] = [];
@@ -35,7 +35,7 @@ function tokenize(query: string): Token[] {
     let end = index;
     while (end < source.length && source[end] !== " ") end += 1;
     const raw = source.slice(index, end);
-    const field = /^(tag|path|file|task|line):(.+)$/i.exec(raw);
+    const field = /^(tag|path|file|line):(.+)$/i.exec(raw);
     if (field) tokens.push({ kind: "field", field: field[1].toLowerCase() as SearchField, value: field[2], exclude });
     else tokens.push({ kind: "term", value: raw, exclude });
     index = end;
@@ -47,23 +47,14 @@ function includes(haystack: string, needle: string) {
   return haystack.toLowerCase().includes(needle.toLowerCase());
 }
 
-function taskText(note: VaultNote) {
-  return note.tasks.map(task => (task.done ? "[x] " : "[ ] ") + task.text).join("\n");
-}
-
 function matchesToken(note: VaultNote, token: Token) {
   if (token.kind === "field") {
     if (token.field === "tag") return note.tags.some(tag => includes(tag, token.value.replace(/^#/, "")));
     if (token.field === "path") return includes(note.path, token.value);
     if (token.field === "file") return includes(note.title, token.value) || includes(note.path.split("/").pop() ?? "", token.value);
-    if (token.field === "task") {
-      if (/^(done|complete|completed|true|x)$/i.test(token.value)) return note.tasks.some(task => task.done);
-      if (/^(open|todo|false|incomplete)$/i.test(token.value)) return note.tasks.some(task => !task.done);
-      return note.tasks.some(task => includes(task.text, token.value));
-    }
     return includes(note.text, token.value);
   }
-  const haystack = [note.title, note.path, note.tags.join(" "), note.text, taskText(note)].join("\n");
+  const haystack = [note.title, note.path, note.tags.join(" "), note.text].join("\n");
   return includes(haystack, token.value);
 }
 

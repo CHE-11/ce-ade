@@ -16,7 +16,7 @@ struct Client {
 impl Client {
     fn new(app: &AppHandle, project: &str, turn: &str) -> Self {
         // Read the same per-session file passed to the AgentChat provider.
-        let args = mcp_args(app, project, "fixture", turn).unwrap();
+        let args = mcp_args(app, project, "fixture", turn, None).unwrap();
         assert_eq!(args[0], "--mcp-config");
         let config: Value = serde_json::from_slice(&fs::read(&args[1]).unwrap()).unwrap();
         let server = config["mcpServers"].as_array().unwrap().iter()
@@ -264,16 +264,28 @@ fn cleanup() {
         .setup(move |app| {
             crate::task_bridge::start(app.handle().clone())?;
             let (ready, wait) = mpsc::channel();
-            app.once("fixture-ready", move |_| { let _ = ready.send(()); });
-            WebviewWindowBuilder::new(app,"main",WebviewUrl::CustomProtocol("fixture://localhost/".parse()?))
-                .visible(false)
-                .on_document_title_changed(|_, title| { if title.starts_with("Failed") { eprintln!("{title}") } })
-                .build()?;
+            app.listen("fixture-ready", move |_| { let _ = ready.send(()); });
+            // A Knowledge window runs the task pump too. It must not claim main's terminals.
+            let failures = Arc::new(Mutex::new(Vec::new()));
+            for label in ["workspace-knowledge-1", "main"] {
+                let failures = failures.clone();
+                WebviewWindowBuilder::new(app,label,WebviewUrl::CustomProtocol("fixture://localhost/".parse()?))
+                    .visible(false)
+                    .on_document_title_changed(move |_, title| if title.starts_with("Failed") {
+                        eprintln!("{label}: {title}");
+                        failures.lock().unwrap().push(format!("{label}: {title}"));
+                    })
+                    .build()?;
+            }
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    wait.recv_timeout(Duration::from_secs(15)).expect("task pump failed to mount");
+                    for _ in 0..2 {
+                        wait.recv_timeout(Duration::from_secs(15)).expect("task pump failed to mount");
+                    }
                     exercise(&handle, &profile);
+                    let failures = failures.lock().unwrap();
+                    assert!(failures.is_empty(), "{failures:?}");
                 }));
                 crate::terminal::close_all();
                 let _ = tx.send(result);

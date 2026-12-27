@@ -1,16 +1,8 @@
 import { createPortal } from "react-dom";
-import { loadSavedChats, useSavedChats, withSavedChats } from "../../Agent/SavedTranscripts";
-import { attentionStatus } from "../../../../../companion/src/lib/catalog";
-import { sessionSummary } from "../../../lib/agent/session-summary";
 import { SavedChatRow, useSyncedChat } from "../../Agent/SavedChatRow";
-import { useTaskApprovalChats } from "../../../lib/agent/use-task-approval-chats";
-import { AgentTaskApprovalIcon } from "../../Agent/AgentTaskApprovalIcon";
-import { useQuestionChats } from "../../../lib/agent/use-question-chats";
+import { AgentApprovalIcon } from "../../Agent/AgentApprovalIcon";
 import { AgentQuestionIcon } from "../../Agent/AgentQuestionIcon";
 import { AgentPlanIcon } from "../../Agent/AgentPlanIcon";
-import { usePlanChats } from "../../../lib/agent/use-plan-chats";
-import { reconcile } from "../../../lib/runtime/background-jobs";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
 import {
   Archive,
@@ -56,24 +48,21 @@ import {
   XCircle,
   type LucideIcon,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import type { AgentProcessStatus, AgentSession } from "../../../../../types/agents";
-import type { LinkedWorktreeNames, Project, ProjectGroup, RepoStatus } from "../../../../../types/git";
-import { activityKey, chatStatus, pollSessionStatuses, projectChatStatuses, rollupActivity, type AgentActivity, type AgentActivityKind } from "../../../lib/agent-activity";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import type { AgentSession } from "../../../../../types/agents";
+import type { LinkedWorktreeNames, Project, ProjectGroup } from "../../../../../types/git";
+import { activityKey, projectChatStatuses, rollupActivity, type AgentActivity, type AgentActivityKind } from "../../../lib/agent-activity";
 import { chatLabel } from "../../../lib/agent-summary";
 import { formatDuration } from "../../../lib/chat-stats";
 import { lastRunDuration } from "../../../lib/stores/chat-stats";
-import { builtinAgentLabel, selectableAgents } from "../../../lib/agent-models";
-import { permissionForSession } from "../../../lib/agent-permissions";
-import { agentSessions, agentSessionPresence, type SessionPresence } from "../../../lib/agent-client";
 import { cn } from "../../../lib/cn";
 import { closeProjectTabs, confirmLeaveProject, diffDocumentPath, usePrompts } from "../../../lib/editor-actions";
-import { linkedWorktreeNames, openInTerminal, repoStatuses, revealInExplorer } from "../../../lib/git-client";
-import { addProjectFolders, openSavedProject, openSavedProjectChat, openSavedProjectTab } from "../../../lib/open-project";
+import { linkedWorktreeNames, openInTerminal, revealInExplorer } from "../../../lib/git-client";
+import { openSavedProject, openSavedProjectTab } from "../../../lib/open-project";
 import { fileName, filePath, joinPath, projectKey, projectOwner, sameProject } from "../../../lib/paths";
-import { savedChatOptions, sessionKey, useAgents } from "../../../lib/stores/agents";
-import { failedChatStart, isDraftChat, isUnusedChat, withDraftChats, type ProjectChat } from "../../../lib/project-chat-drafts";
-import { discardAbandonedChats, isAbandoned, isDraft } from "../../../lib/unused-chats";
+import { sessionKey, useAgents } from "../../../lib/stores/agents";
+import { isDraftChat, type ProjectChat } from "../../../lib/project-chat-drafts";
+import { isDraft } from "../../../lib/unused-chats";
 import { activeTabOf, closeAgentEditorTabs, listedAgentTabs, listedTabs, tabTitle, useEditor, type Tab } from "../../../lib/stores/editor";
 import { useLayout } from "../../../lib/stores/layout";
 import { useTasks } from "../../../lib/stores/tasks";
@@ -83,15 +72,17 @@ import { useSettings } from "../../../lib/stores/settings";
 import { domId, messageOf, pickedFolderPath } from "../../../lib/tree";
 import { foldersPresent } from "../../../lib/workbench-client";
 import { readState, writeState } from "../../../lib/workspace-state";
-import { showToast } from "@/lib/stores/toasts";
 import { AgentBrandIcon, hasAgentBrand } from "../../Agent/AgentBrandIcon";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator, contextMenuPanelClass } from "../../ContextMenu";
 import { ActionConfirmDialog } from "../../Dialogs/ActionConfirmDialog";
 import { useNewProjectDialog } from "../../Dialogs/NewProjectDialog";
-import { closeAgentFile, openFiles } from "@/lib/standalone";
+import { closeAgentFile } from "@/lib/standalone";
 import { RecentFiles } from "../../RecentFiles";
 import { FileIcon } from "../../Editor/FileIcon";
+import { HeaderButton, projectMatchesQuery, ProjectSearchField } from "./ProjectsHeader";
 import { ProjectsTreeSettings } from "./ProjectsTreeSettings";
+import { chatIsFinished, closingKey, useProjectChats, type AgentChats } from "./useProjectChats";
+import { useProjectDrop } from "./useProjectDrop";
 import { FocusPanelView } from "./FocusPanelView";
 import { chatProjects, includeProjects, scopeKey, useProjectScopeRevision } from "../../../lib/chat-projects";
 import { selectProjects } from "../../../lib/project-selection";
@@ -100,86 +91,19 @@ import { PanelRows, usePanelScroll } from "../../PanelRows";
 import { beginComposerDrag } from "../../../lib/composer-drag";
 import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, PROJECT_DROP_EVENT, projectFolders, projectTabDrop, type ProjectDrop } from "../../../lib/agent-context";
 import { openNewAgentChat } from "../../../lib/reuse-editor-tab";
-import { inputBusy } from "../../../lib/input-gate";
 import { writeProjectsTreeView as patchView } from "./projects-tree-view";
 import { useProjectsTreeView } from "./useProjectsTreeView";
-import { orderProjectChats } from "./project-chat-order";
-import { writeProjectsTabView } from "./projects-tab-view";
-import { useProjectsTabView } from "./useProjectsTabView";
-import { ProjectsTabToolbar } from "./ProjectsTabToolbar";
-import { ProjectsDashboardPanelView } from "./ProjectsDashboardPanelView";
-import { ProjectsBoardPanelView } from "./ProjectsBoardPanelView";
-import { cardWaiting, type ProjectsTabCard } from "./projects-board";
 
 type DragKind = "project" | "group" | "chat" | "tab" | "all";
-
 
 type Props = {
   visible?: boolean;
   explorerHost?: HTMLElement | null;
   focusOnly?: boolean;
-  editor?: boolean;
-  instance?: string;
   onAddProject: () => void;
 };
 
-function sameGitStatuses(left: Record<string, RepoStatus>, right: Record<string, RepoStatus>) {
-  const leftKeys = Object.keys(left);
-  const rightKeys = Object.keys(right);
-  if (leftKeys.length !== rightKeys.length) return false;
-  for (const key of rightKeys) {
-    const a = left[key];
-    const b = right[key];
-    if (!a || !b) return false;
-    if (
-      a.path !== b.path ||
-      a.branch !== b.branch ||
-      a.ahead !== b.ahead ||
-      a.behind !== b.behind ||
-      a.dirty !== b.dirty ||
-      a.staged !== b.staged ||
-      a.unstaged !== b.unstaged ||
-      a.untracked !== b.untracked ||
-      a.detached !== b.detached ||
-      a.upstream !== b.upstream ||
-      a.error !== b.error
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function sameProcessUpdates(current: Record<string, AgentProcessStatus>, updates: Record<string, AgentProcessStatus>) {
-  for (const [key, next] of Object.entries(updates)) {
-    const prev = current[key];
-    if (
-      !prev ||
-      prev.state !== next.state ||
-      prev.summary !== next.summary ||
-      prev.exitCode !== next.exitCode ||
-      prev.signal !== next.signal ||
-      prev.uptime !== next.uptime
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-type AgentChats = { closedRecords?: string[]; name: string; sessions: AgentSession[]; error: string | null };
-const EMPTY_AGENTS: AgentChats[] = [];
-
-type ChatCache = {
-  saved?: Awaited<ReturnType<typeof loadSavedChats>>;
-  agents: AgentChats[];
-  loading: boolean;
-  error: string | null;
-};
-
 const TREE_KEY = "projects-tree";
-const HIDDEN_CHATS = "projects-tree-hidden-chats";
-type HiddenChats = Record<string, string[]>;
 
 const chatRowBackground = "odd:bg-zinc-800/15 even:bg-zinc-800/40 odd:hover:bg-zinc-800/75 even:hover:bg-zinc-800/75";
 const plainChatRowBackground = "hover:bg-zinc-800/60";
@@ -206,10 +130,6 @@ function ChatRunTime({ id, project, agent, name }: { id: string; project: string
   );
 }
 
-function closingKey(projectPath: string, agent: string, name: string) {
-  return `${projectKey(projectPath)}\0${agent}\0${name}`;
-}
-
 function chatName(session: AgentSession) {
   return session.title?.trim() || session.requestSummary?.trim() || session.name || "Chat";
 }
@@ -230,12 +150,6 @@ type TreeMenu =
 function filled(value: string | null | undefined) {
   if (!value || !value.trim()) return null;
   return value;
-}
-
-function projectMatchesQuery(project: Project, needle: string) {
-  if (!needle) return true;
-  const name = (project.name || fileName(project.path)).toLowerCase();
-  return name.includes(needle);
 }
 
 /** Copy text for a tab, plus a filesystem path the file manager can show. */
@@ -269,6 +183,7 @@ function tabLocations(projectPath: string, tab: Tab) {
     case "agent":
     case "plan":
     case "view":
+    case "dashboard":
     case "skill":
       return { copy: null, relative: null, reveal: null };
   }
@@ -285,11 +200,6 @@ function tabIsFinished(projectPath: string, tab: Tab, dirty: ReadonlySet<string>
     return !path || !dirty.has(path);
   }
   return true;
-}
-
-/** A chat is finished when it is not running and does not need attention. */
-function chatIsFinished(status: AgentActivity | null) {
-  return !attentionStatus(status?.kind);
 }
 
 function tabOpenIcon(tab: Tab) {
@@ -309,67 +219,9 @@ function tabOpenIcon(tab: Tab) {
   }
 }
 
-function HeaderButton({
-  id,
-  label,
-  pressed,
-  expanded,
-  controls,
-  onClick,
-  children,
-}: {
-  id: string;
-  label: string;
-  pressed?: boolean;
-  expanded?: boolean;
-  controls?: string;
-  onClick: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      id={id}
-      type="button"
-      title={label}
-      aria-label={label}
-      aria-pressed={pressed}
-      aria-expanded={expanded}
-      aria-controls={controls}
-      onClick={onClick}
-      className={cn("flex size-6 items-center justify-center rounded", pressed ? "bg-sky-500/20 text-sky-300" : "text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200")}
-    >
-      {children}
-    </button>
-  );
-}
-
-function pointInTree(node: HTMLElement | null, position: { x: number; y: number }) {
-  if (!node || node.getClientRects().length === 0) return false;
-  const rect = node.getBoundingClientRect();
-  const scale = window.devicePixelRatio || 1;
-  const x = position.x / scale;
-  const y = position.y / scale;
-  return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
-}
-
-function groupAtPoint(position: { x: number; y: number }) {
-  const scale = window.devicePixelRatio || 1;
-  const node = document.elementFromPoint(position.x / scale, position.y / scale);
-  if (!(node instanceof Element)) return null;
-  return node.closest("[data-group-id]")?.getAttribute("data-group-id") ?? null;
-}
-
-function groupFromTarget(target: EventTarget | null) {
-  if (!(target instanceof Element)) return null;
-  return target.closest("[data-group-id]")?.getAttribute("data-group-id") ?? null;
-}
-
-export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explorerHost, focusOnly = false, editor = false, instance, onAddProject }: Props) {
+export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explorerHost, focusOnly = false, onAddProject }: Props) {
   useProjectScopeRevision();
   const view = useProjectsTreeView();
-  const tabState = useProjectsTabView();
-  const projectsTabLayout = editor ? tabState.view : "tree";
-  const tabId = instance ? `${instance}-projects-tab` : "projects-tab";
   const currentChat = useEditor(state => {
     const tab = activeTabOf(state);
     return tab?.kind === "agent" ? tab : null;
@@ -377,41 +229,25 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
   const focusVisible = view.showFocus && (visible || Boolean(explorerHost));
   const treeVisible = visible && !focusOnly;
   const activityVisible = treeVisible || (focusVisible && view.focusEnabled);
-  const visibleRef = useRef(activityVisible);
-  visibleRef.current = activityVisible;
-  const projects = useProjects((state) => state.projects);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>(() => readState<Record<string, boolean>>(TREE_KEY, {}));
+  const {
+    projects, activeId, runtime, liveProject, questions, approvals, activity, liveRunning, processStatus,
+    agentNames, chats, setChats, chatsRef, processRef, closing, pendingOpens, onDisk, setOnDisk, gitStatuses,
+    editorProject, tabStamp, savedRevision, compareProjects, ordered, plans, attentionIds, dirtyProjectIds,
+    visibleProjects, loadProject, statusFor, hiddenChats, changeHidden, hideChat, liveSaved, displayedChats,
+    openTab, openChat,
+  } = useProjectChats({ visible, treeVisible, activityVisible, expanded });
   const groups = useProjects((state) => state.groups);
-  const activeId = useProjects((state) => state.activeId);
   const filesProjectId = useLayout((state) => state.projectsExplorerProjectId);
-  const runtime = useAgents((state) => state.runtime);
-  const liveAgent = useAgents((state) => state.active.agent);
-  const liveActive = useAgents((state) => state.active);
-  const liveSessions = useAgents((state) => state.sessions);
-  const liveProject = useAgents((state) => state.project);
-  const pendingPermissions = useAgents((state) => state.pendingPermissions);
-  const questions = useQuestionChats();
-  const waitingPlans = usePlanChats();
-  const approvals = useTaskApprovalChats();
   const projectHasApproval = (path: string) => approvals.some(key => key.startsWith(`${projectOwner(path)}\0`));
   const projectHasQuestion = (path: string) => questions.some(key => key.startsWith(`${projectOwner(path)}\0`));
-  const activity = useAgents((state) => state.activity);
-  const sessionStates = useAgents((state) => state.states);
-  const liveRunningKey = useAgents(state => sessionSummary(state.states).runningNames);
-  const liveRunning = useMemo(() => new Set(liveRunningKey ? liveRunningKey.split("\n") : []), [liveRunningKey]);
-  const [processStatus, setProcessStatus] = useState<Record<string, AgentProcessStatus>>({});
-  const customAgents = useSettings((state) => state.agents.customAgents);
-  const enabledAgents = useSettings((state) => state.agents.enabledAgents);
-  const agentOrder = useSettings((state) => state.agents.agentOrder);
   const singleOpen = useSettings((state) => state.singleProjectOpen);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>(() => readState<Record<string, boolean>>(TREE_KEY, {}));
   const [collapsedAgents, setCollapsedAgents] = useState<Record<string, boolean>>({});
   const [focusedGroupId, setFocusedGroupId] = useState<string | null>(null);
   const [focusedProjectId, setFocusedProjectId] = useState<string | null>(null);
   const [settingsMenu, setSettingsMenu] = useState<{ y: number; right: number } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [projectQuery, setProjectQuery] = useState("");
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const [chats, setChats] = useState<Record<string, ChatCache>>({});
   const [worktrees, setWorktrees] = useState<LinkedWorktreeNames>({});
   const chatDirectories = useMemo(() => {
     if (!treeVisible) return "";
@@ -435,19 +271,16 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
     return () => { cancelled = true; };
   }, [chatDirectories]);
   const [menu, setMenu] = useState<TreeMenu | null>(null);
-  const [dragOver, setDragOver] = useState(false);
   const [renaming, setRenaming] = useState<{ key: string; value: string } | null>(null);
   const [renamingGroup, setRenamingGroup] = useState<{ id: string; value: string } | null>(null);
   const [moveMenu, setMoveMenu] = useState(false);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [projectDrag, setProjectDrag] = useState<{ kind: DragKind; id: string; label: string; x: number; y: number } | null>(null);
   const [stopping, setStopping] = useState<Record<string, boolean>>({});
-  /** projectKey -> the folder exists on this computer. Unchecked keys stay out of the map. */
-  const [onDisk, setOnDisk] = useState<Record<string, boolean>>({});
-  const [gitStatuses, setGitStatuses] = useState<Record<string, RepoStatus>>({});
   const [missingPrompt, setMissingPrompt] = useState<Project | null>(null);
   const [confirmCloseAll, setConfirmCloseAll] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const { dragOver, dropHandlers } = useProjectDrop(rootRef, !focusOnly);
   const scrollRef = usePanelScroll(null);
   const projectDragApi = useRef({
     hit: (_x: number, _y: number, _kind: "project" | "group", _id: string): string | null => null,
@@ -461,7 +294,6 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
   const leaveClosed = useRef<string | null>(null);
   const renamingRef = useRef<{ key: string; value: string } | null>(null);
   const renameArmed = useRef(false);
-  const editorProject = useEditor((state) => state.project);
   const dirtyPaths = useEditor((state) =>
     Object.values(state.docs)
       .filter((doc) => doc.dirty)
@@ -470,11 +302,6 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
   );
   const focusActive = focusVisible && view.focusEnabled && !view.focusCollapsed;
   const panelTerminals = useTerminals((state) => focusActive || (treeVisible && !view.hideTerminals) ? state.terminals : null);
-  const tabStamp = useEditor((state) => state.groups.map((group) => group.tabs.map((id) => {
-    const tab = state.tabs[id];
-    return tab?.kind === "terminal" ? `${id}:${tab.key}:${tab.shell}:${terminalStatus(tab)}` : id;
-  }).join("\0")).join("|"));
-  const savedRevision = useEditor((state) => state.savedRevision);
   const focusedKey = useEditor((state) => {
     if (!treeVisible) return "";
     const tab = activeTabOf(state);
@@ -483,100 +310,6 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
     if (tab.kind === "agent") return `agent\0${root}\0${tab.agent}\0${tab.session}`;
     return `tab\0${root}\0${tab.id}`;
   });
-  const acceptedDrop = useRef(0);
-  const loads = useRef<Record<string, number>>({});
-  /** Chats whose close is still running. A reload must not bring them back. */
-  const closing = useRef(new Set<string>());
-  const pendingOpens = useRef(new Map<string, AbortController>());
-  useEffect(() => () => {
-    for (const request of pendingOpens.current.values()) request.abort();
-    pendingOpens.current.clear();
-  }, []);
-  const compareProjects = useCallback((left: Project, right: Project) => {
-    if (view.recentFirst && left.lastOpenedAt !== right.lastOpenedAt) return right.lastOpenedAt - left.lastOpenedAt;
-    return (left.name || fileName(left.path)).localeCompare(right.name || fileName(right.path), undefined, { sensitivity: "base" });
-  }, [view.recentFirst]);
-  const ordered = useMemo(() => [...projects].sort(compareProjects), [projects, compareProjects]);
-  const projectPathStamp = projects.map((project) => `${project.localPath}:${project.path}`).join("\0");
-  const activeProjectRef = useRef(activeId);
-  activeProjectRef.current = activeId;
-  useEffect(() => {
-    if (!treeVisible) return;
-    let cancelled = false;
-    const local = projects.filter((project) => project.localPath);
-    let cursor = 0;
-    let refreshing = false;
-    const refresh = (initial = false) => {
-      if (refreshing) return;
-      // Populate the edited-projects filter once, then rotate through inactive repos.
-      const paths = new Set<string>();
-      if (initial) {
-        for (const project of local) paths.add(project.path);
-      } else {
-        const active = local.find(project => project.id === activeProjectRef.current);
-        if (active) paths.add(active.path);
-        for (let i = 0; i < local.length && paths.size < 3; i++) {
-          paths.add(local[cursor].path);
-          cursor = (cursor + 1) % local.length;
-        }
-      }
-      if (!paths.size) {
-        if (initial) setGitStatuses({});
-        return;
-      }
-      refreshing = true;
-      return repoStatuses([...paths]).then((statuses) => {
-        if (cancelled) return;
-        const updates = Object.fromEntries(statuses.map((status) => [projectKey(status.path), status]));
-        setGitStatuses((current) => {
-          const next = initial ? updates : { ...current, ...updates };
-          return sameGitStatuses(current, next) ? current : next;
-        });
-      }).catch(() => undefined).finally(() => { refreshing = false; });
-    };
-    void refresh(true);
-    const stopPolling = reconcile(() => {
-      if (document.hidden || inputBusy()) return;
-      return refresh();
-    }, 30_000);
-    return () => {
-      cancelled = true;
-      stopPolling();
-    };
-  }, [treeVisible, projectPathStamp]);
-  const agentNames = useMemo(() => {
-    const known: string[] = [];
-    const seen = new Set<string>();
-    const add = (name: string) => {
-      const trimmed = name.trim();
-      const key = trimmed.toLowerCase();
-      if (!key || seen.has(key)) return;
-      seen.add(key);
-      known.push(trimmed);
-    };
-    for (const name of runtime?.builtinAgents ?? []) add(name);
-    for (const agent of customAgents) add(agent.name);
-    return selectableAgents(known, enabledAgents, agentOrder);
-  }, [runtime, customAgents, enabledAgents, agentOrder]);
-  const liveKey = liveProject && ordered.some((project) => project.id === activeId && projectKey(liveProject) === projectKey(project.path)) ? `${liveAgent}:${liveSessions.map((item) => `${item.name}:${item.title ?? ""}:${item.requestSummary ?? ""}`).join("|")}` : "";
-  const summaryStamp = useAgents((state) => state.summaryStamp);
-  const [, setDraftRevision] = useState(0);
-  useEffect(() => {
-    if (!treeVisible) return;
-    const refresh = () => setDraftRevision(value => value + 1);
-    window.addEventListener(AGENT_DRAFT_PRESENCE_EVENT, refresh);
-    return () => window.removeEventListener(AGENT_DRAFT_PRESENCE_EVENT, refresh);
-  }, [treeVisible]);
-  const tabLayout = useEditor(state => view.chatSort === "tab" && treeVisible ? state.tree : null);
-  const agentTabsByProject = useMemo(() => {
-    const byProject = new Map<string, ReturnType<typeof listedAgentTabs>>();
-    if (!treeVisible) return byProject;
-    for (const project of ordered) {
-      const tabs = listedAgentTabs(project.path, tabLayout !== null);
-      if (tabs.length) byProject.set(project.id, tabs);
-    }
-    return byProject;
-  }, [treeVisible, ordered, tabStamp, tabLayout, savedRevision, editorProject]);
   const lastTabsByProjectRef = useRef(new Map<string, ReturnType<typeof listedTabs>>());
   const tabsByProject = useMemo(() => {
     if (!activityVisible) return lastTabsByProjectRef.current;
@@ -680,55 +413,10 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
     setMoveMenu(false);
   }, [menu]);
 
-  const plans = useMemo(() => {
-    const listed = new Set<string>();
-    if (!waitingPlans.length) return listed;
-    for (const project of ordered) {
-      for (const agent of chats[projectKey(project.path)]?.agents ?? []) {
-        for (const session of agent.sessions) {
-          const key = activityKey(project.path, agent.name, session.name);
-          if (waitingPlans.includes(key) && chatStatus(activity[key], processStatus[key], false)?.kind !== "running") listed.add(key);
-        }
-      }
-    }
-    return listed;
-  }, [waitingPlans, ordered, chats, activity, processStatus]);
   const projectHasPlan = (path: string) => [...plans].some(key => key.startsWith(`${projectOwner(path)}\0`));
 
-  const attentionIds = useMemo(() => {
-    if (!view.needsAttentionOnly) return null;
-    const ids = new Set<string>();
-    for (const project of ordered) {
-      const key = projectKey(project.path);
-      const sessions = (chats[key]?.agents ?? []).flatMap(agent =>
-        agent.sessions.map(session => ({ agent: agent.name, session: session.name })),
-      );
-      const statuses = projectChatStatuses(project.path, sessions, activity, processStatus, liveProject, liveRunning);
-      if (approvals.some(approval => approval.startsWith(`${key}\0`)) || questions.some(question => question.startsWith(`${key}\0`)) ||
-        sessions.some(chat => plans.has(activityKey(project.path, chat.agent, chat.session))) ||
-        statuses.some(status => !chatIsFinished(status))) {
-        ids.add(project.id);
-      }
-    }
-    return ids;
-  }, [view.needsAttentionOnly, ordered, chats, activity, processStatus, liveProject, liveRunning, questions, approvals, plans]);
-  const dirtyProjectIds = useMemo(
-    () => new Set(projects.filter(project => gitStatuses[projectKey(project.path)]?.dirty).map(project => project.id)),
-    [projects, gitStatuses],
-  );
-  const visibleProjects = useMemo(
-    () => attentionIds ? ordered.filter(project => attentionIds.has(project.id)) : view.editedProjectsOnly
-      ? ordered.filter(project => dirtyProjectIds.has(project.id))
-      : ordered,
-    [ordered, dirtyProjectIds, view.editedProjectsOnly, attentionIds],
-  );
   const projectNeedle = searchOpen ? projectQuery.trim().toLowerCase() : "";
   const visibleById = useMemo(() => new Map(visibleProjects.map(project => [project.id, project])), [visibleProjects]);
-
-  useEffect(() => {
-    if (!searchOpen) return;
-    searchInputRef.current?.focus();
-  }, [searchOpen]);
 
   const toggleProjectSearch = () => {
     if (searchOpen) {
@@ -745,191 +433,6 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
       .saveSingleProjectOpen(!singleOpen)
       .catch((caught) => notice(messageOf(caught)));
   };
-
-  const chatsRef = useRef(chats);
-  chatsRef.current = chats;
-  const processRef = useRef(processStatus);
-  processRef.current = processStatus;
-  const hasWork = useCallback((path: string, agent: string, name: string) => {
-    const store = useAgents.getState();
-    const key = activityKey(path, agent, name);
-    return store.hasChatWork(path, agent, name) || store.activity[key]?.activity.kind === "running" || processRef.current[key]?.state === "running";
-  }, []);
-
-  const loadProject = useCallback((project: Project) => {
-    const key = projectKey(project.path);
-    const ticket = (loads.current[key] ?? 0) + 1;
-    loads.current[key] = ticket;
-    if (project.id !== ALL_PROJECTS_ID && onDisk[key] !== true) {
-      return;
-    }
-    setChats((current) => ({
-      ...current,
-      [key]: { saved: current[key]?.saved, agents: current[key]?.agents ?? [], loading: (current[key]?.agents.length ?? 0) === 0, error: null },
-    }));
-    void (async () => {
-      if (agentNames.length === 0) {
-        if (loads.current[key] === ticket) {
-          setChats((current) => ({ ...current, [key]: { agents: [], loading: false, error: runtime?.message ?? null } }));
-        }
-        return;
-      }
-      const cached = chatsRef.current[key]?.agents ?? [];
-      const tabs = listedAgentTabs(project.path);
-      const results = await Promise.all(agentNames.map(async (name) => {
-        const previous = cached.find((agent) => agent.name === name)?.sessions ?? [];
-        const candidates = new Set(previous.map((row) => row.name));
-        for (const tab of tabs) if (tab.agent === name) candidates.add(tab.session);
-        const busy = (session: string) => closing.current.has(closingKey(project.path, name, session)) || hasWork(project.path, name, session);
-        // Protect provisioning that finishes while the list or verification is in flight.
-        for (const session of candidates) if (busy(session)) candidates.delete(session);
-        let presence: Record<string, SessionPresence> = {};
-        try {
-          const records = await agentSessions(project.path, name, true);
-          const sessions = records.filter(row => !row.closed);
-          const closedRecords = records.filter(row => row.closed).map(row => row.recordId);
-          const found = new Set(sessions.map((row) => row.name));
-          const omitted = [...candidates].filter((session) => !found.has(session) && !busy(session));
-          if (omitted.length && loads.current[key] === ticket) {
-            presence = await agentSessionPresence(project.path, name, omitted);
-          }
-          const retained = previous.filter((row) => !found.has(row.name));
-          return { name, closedRecords, sessions: [...sessions, ...retained], presence, busy, error: null };
-        } catch (caught) {
-          return { name, closedRecords: cached.find(agent => agent.name === name)?.closedRecords, sessions: previous, presence, busy, error: messageOf(caught) };
-        }
-      }));
-      if (loads.current[key] !== ticket) return;
-      const agents = results.map(({ name, sessions, error, presence, busy, closedRecords }) => {
-        const removed = new Set(Object.keys(presence).filter((session) =>
-          (presence[session] === "missing" || presence[session] === "closed") && !busy(session),
-        ));
-        // Keep unsent drafts and startup errors visible even before a local record exists.
-        const states = useAgents.getState().projectSessions(project.path);
-        const obsolete = [...removed].filter(session =>
-          presence[session] === "closed" ||
-          (!failedChatStart(states?.[sessionKey(name, session)]) && !isDraft(project.path, name, session)));
-        if (obsolete.length) closeAgentEditorTabs(project.path, name, obsolete);
-        return {
-          name, error,
-          closedRecords: [...(closedRecords ?? []), ...sessions.filter(row => closing.current.has(closingKey(project.path, name, row.name))).map(row => row.recordId)],
-          sessions: sessions.filter((row) => !removed.has(row.name) && !closing.current.has(closingKey(project.path, name, row.name))),
-        };
-      });
-      if (agents.some(agent => agent.sessions.length)) useAgents.getState().preloadPlans(project.path);
-      setChats((current) => ({ ...current, [key]: { agents, saved: current[key]?.saved, loading: false, error: null } }));
-      // Deleting any updates `summaryStamp`, which loads this project again.
-      void discardAbandonedChats(project.path, agents);
-      if (project.id === ALL_PROJECTS_ID) return;
-      try {
-        const saved = await loadSavedChats(project.path, agents, true);
-        if (loads.current[key] !== ticket) return;
-        setChats(current => ({ ...current, [key]: { ...current[key], saved } }));
-      } catch (reason) {
-        if (loads.current[key] !== ticket) return;
-        setChats(current => ({ ...current, [key]: { ...current[key], error: messageOf(reason) } }));
-      }
-    })();
-  }, [agentNames, onDisk, runtime?.message, hasWork]);
-
-  useEffect(() => {
-    const paths = projects.filter((project) => project.localPath).map((project) => project.path);
-    if (paths.length === 0) {
-      setOnDisk({});
-      return;
-    }
-    let cancel = false;
-    const check = () => {
-      void foldersPresent(paths)
-        .then((flags) => {
-          if (cancel) return;
-          const next: Record<string, boolean> = {};
-          paths.forEach((path, index) => {
-            next[projectKey(path)] = Boolean(flags[index]);
-          });
-          setOnDisk((current) => {
-            const keys = Object.keys(next);
-            if (keys.length === Object.keys(current).length && keys.every((item) => current[item] === next[item])) return current;
-            return next;
-          });
-        })
-        .catch(() => {
-          if (cancel) return;
-          setOnDisk((current) => {
-            const next = { ...current };
-            let changed = false;
-            for (const path of paths) {
-              const item = projectKey(path);
-              if (next[item] === undefined) {
-                next[item] = true;
-                changed = true;
-              }
-            }
-            return changed ? next : current;
-          });
-        });
-    };
-    check();
-    window.addEventListener("focus", check);
-    return () => {
-      cancel = true;
-      window.removeEventListener("focus", check);
-    };
-  }, [projects]);
-
-  const staleChatsRef = useRef<Set<string> | "all" | null>(null);
-  const queueStaleChat = (id: string) => {
-    if (staleChatsRef.current === "all") return;
-    if (!staleChatsRef.current) staleChatsRef.current = new Set();
-    staleChatsRef.current.add(id);
-  };
-
-  // Opening or reordering a project changes lastOpenedAt, not its chat list.
-  const chatPaths = JSON.stringify(ordered.map(({ id, path }) => [id, path]).sort());
-  useEffect(() => {
-    if (!visibleRef.current) {
-      staleChatsRef.current = "all";
-      return;
-    }
-    staleChatsRef.current = null;
-    for (const project of ordered) loadProject(project);
-  }, [chatPaths, loadProject]);
-
-  useEffect(() => {
-    if (!liveKey) return;
-    const selected = ordered.find((project) => project.id === activeId);
-    if (!selected) return;
-    if (!visibleRef.current) {
-      queueStaleChat(selected.id);
-      return;
-    }
-    loadProject(selected);
-  }, [activeId, chatPaths, liveKey, loadProject]);
-
-  useEffect(() => {
-    if (!summaryStamp) return;
-    const path = summaryStamp.split("\0")[0] ?? "";
-    const project = ordered.find((item) => projectKey(item.path) === path);
-    if (!project) return;
-    if (!visibleRef.current) {
-      queueStaleChat(project.id);
-      return;
-    }
-    loadProject(project);
-  }, [summaryStamp, chatPaths, loadProject]);
-
-  useEffect(() => {
-    if (!activityVisible || !staleChatsRef.current) return;
-    const pending = staleChatsRef.current;
-    staleChatsRef.current = null;
-    if (pending === "all") {
-      for (const project of ordered) loadProject(project);
-      return;
-    }
-    for (const project of ordered) {
-      if (pending.has(project.id)) loadProject(project);
-    }
-  }, [activityVisible, ordered, loadProject]);
 
   const lastExpanded = useRef(expanded);
   useEffect(() => {
@@ -951,143 +454,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
     return () => window.removeEventListener("focus", refresh);
   }, [activityVisible, expanded, ordered, activeId, groups, loadProject]);
 
-  const hasChats = Object.values(chats).some(chat => chat.agents.some(agent => agent.sessions.length > 0));
-  const orderedRef = useRef(ordered);
-  orderedRef.current = ordered;
-
-  useEffect(() => {
-    if (!activityVisible || !runtime?.ready || !hasChats) return;
-    let cancel = false;
-    let busy = false;
-    let cursor = 0;
-    const poll = async () => {
-      if (busy || cancel || document.hidden || inputBusy()) return;
-      const targets: { project: string; agent: string; session: string }[] = [];
-      for (const project of orderedRef.current) {
-        for (const agent of chatsRef.current[projectKey(project.path)]?.agents ?? []) {
-          for (const session of agent.sessions) {
-            const key = activityKey(project.path, agent.name, session.name);
-            if (useAgents.getState().activity[key]?.activity.kind === "running") continue;
-            targets.push({ project: project.path, agent: agent.name, session: session.name });
-          }
-        }
-      }
-      if (targets.length === 0) return;
-      busy = true;
-      try {
-        // Each probe starts the agent. Live turns already report through the event stream.
-        const target = targets[cursor % targets.length];
-        cursor = (cursor + 1) % targets.length;
-        const updates = await pollSessionStatuses([target], () => cancel);
-        if (!cancel && Object.keys(updates).length > 0) {
-          setProcessStatus((current) => (sameProcessUpdates(current, updates) ? current : { ...current, ...updates }));
-        }
-      } finally {
-        busy = false;
-      }
-    };
-    const initial = window.setTimeout(() => void poll(), 1000);
-    const stopPolling = reconcile(() => {
-      if (document.hidden || inputBusy()) return;
-      return poll();
-    }, 30_000);
-    return () => {
-      cancel = true;
-      window.clearTimeout(initial);
-      stopPolling();
-    };
-  }, [activityVisible, runtime?.ready, hasChats]);
-
-  const statusFor = (projectPath: string, agent: string, session: string) => {
-    const live = Boolean(liveProject && sameProject(liveProject, projectPath) && liveRunning.has(`${agent}\0${session}`));
-    return chatStatus(activity[activityKey(projectPath, agent, session)], processStatus[activityKey(projectPath, agent, session)], live);
-  };
-
   const conversation = useSyncedChat("project-conversation");
-  const [hiddenChats, setHiddenChats] = useState(() => readState<HiddenChats>(HIDDEN_CHATS, {}));
-  function changeHidden(projectId: string, update: (ids: string[]) => string[]) {
-    const current = readState<HiddenChats>(HIDDEN_CHATS, {});
-    const next = { ...current, [projectId]: update(current[projectId] ?? []) };
-    writeState(HIDDEN_CHATS, next);
-    setHiddenChats(next);
-  }
-  function hideChat(projectId: string, id: string) {
-    changeHidden(projectId, ids => [...ids, id]);
-    showToast({
-      message: "Synced chat hidden from the project tree",
-      action: { label: "Undo", onClick: () => changeHidden(projectId, ids => ids.filter(value => value !== id)) },
-    });
-  }
-  const liveCache = liveProject ? chats[projectKey(liveProject)] : undefined;
-  const liveSaved = useSavedChats(visible && liveProject && expanded[projectKey(liveProject)] && liveCache ? liveProject : null,
-    liveCache?.agents ?? EMPTY_AGENTS, true);
-
-  const displayedChats = (project: Project, saved: ChatCache["saved"] = []) => {
-    const local = withSavedChats(chats[projectKey(project.path)]?.agents ?? [], saved, true);
-    const tabs = agentTabsByProject.get(project.id) ?? [];
-    // Text typed before the tab was closed is still a draft.
-    const closed = local.flatMap(agent => agent.sessions.filter(row => isUnusedChat(row)).map(row => ({ agent: agent.name, session: row.name })));
-    const drafts = [...tabs, ...closed].filter(tab => !closing.current.has(closingKey(project.path, tab.agent, tab.session)) &&
-      isDraft(project.path, tab.agent, tab.session));
-    const agents = withDraftChats(local, drafts, project.path);
-    const rank = (agent: string, session: AgentSession) => statusFor(project.path, agent, session.name)?.kind === "running" ? 0 : 1;
-    const visible = agents.map((agent) => ({
-      ...agent,
-      sessions: agent.sessions.filter((session) =>
-        session.transcript ? !hiddenChats[project.id]?.includes(session.transcript.id)
-          : !isAbandoned(project.path, agent.name, session, tabs),
-      ),
-    })).filter((agent) => agent.sessions.length || agent.error);
-    return orderProjectChats(visible, view, rank, tabs);
-  };
-
-  /** Lets a chat load its own record. Without it, every saved chat is searched by name. */
-  const listedRecord = (project: Project, agent: string, name: string) => chatsRef.current[projectKey(project.path)]?.agents
-    .find(item => item.name === agent)?.sessions.find(row => row.name === name)?.recordId || undefined;
-
-  const openTab = (project: Project, tab: Tab) =>
-    openSavedProjectTab(project, tab, tab.kind === "agent" ? listedRecord(project, tab.agent, tab.session) : undefined);
-
-  const openChat = async (project: Project, agent: string, name: string) => {
-    const closingId = closingKey(project.path, agent, name);
-    if (closing.current.has(closingId)) return;
-    // The newest click wins. A slower lookup must not take focus back.
-    for (const pending of pendingOpens.current.values()) pending.abort();
-    // An open tab needs no record lookup, the same as clicking it in the tab strip.
-    const shown = agentTabsByProject.get(project.id)?.find(tab => tab.agent === agent && tab.session === name);
-    if (shown) {
-      await openTab(project, shown);
-      return;
-    }
-    const request = new AbortController();
-    pendingOpens.current.set(closingId, request);
-    try {
-      const work = hasWork(project.path, agent, name);
-      const state = (await agentSessionPresence(project.path, agent, [name]))[name];
-      if (request.signal.aborted) return;
-      if (state === "missing" || state === "closed") {
-        if (!work && !hasWork(project.path, agent, name)) {
-          notice("This chat is no longer available.");
-          loadProject(project);
-          return;
-        }
-      } else if (state !== "present") {
-        notice("Could not verify this saved chat. Try again later.");
-        return;
-      }
-      const live = Boolean(liveProject && liveProject === project.path);
-      const saved = (live && liveSaved.items) || chats[projectKey(project.path)]?.saved;
-      const treeChats = displayedChats(project, saved).flatChats
-        .filter((row) => !row.session.transcript)
-        .map((row) => ({ agent: row.agentName, session: row.session.name }));
-      await openSavedProjectChat(project, agent, name, request.signal, listedRecord(project, agent, name), treeChats);
-    } catch (caught) {
-      if (!request.signal.aborted) notice(messageOf(caught));
-    } finally {
-      if (pendingOpens.current.get(closingId) === request) pendingOpens.current.delete(closingId);
-    }
-  };
-
   const [reviewed, setReviewed] = useState<Set<string>>(() => new Set());
   const openPanelTerminal = async (project: Project, tab: TerminalTab) => {
     if (!(await openSavedProject(project.id))) return false;
@@ -1514,61 +881,6 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
         loadProject(project);
       }
     })();
-  };
-
-  const addDropped = useCallback(async (paths: string[], groupId?: string | null) => {
-    const now = Date.now();
-    if (now - acceptedDrop.current < 400) return;
-    acceptedDrop.current = now;
-    try {
-      const isFolder = await foldersPresent(paths);
-      const folders = paths.filter((_, index) => isFolder[index]);
-      if (folders.length > 0) await addProjectFolders(folders, groupId);
-      const files = paths.filter((_, index) => !isFolder[index]);
-      if (files.length) await openFiles(files, "agent");
-    } catch (caught) {
-      usePrompts.getState().setNotice(messageOf(caught));
-    }
-  }, []);
-
-  useEffect(() => {
-    if (focusOnly) return;
-    let unlisten: (() => void) | null = null;
-    let cancel = false;
-    void getCurrentWebview()
-      .onDragDropEvent((event) => {
-        if (cancel) return;
-        const payload = event.payload;
-        if (payload.type === "leave") {
-          setDragOver(false);
-          return;
-        }
-        const inside = pointInTree(rootRef.current, payload.position);
-        if (payload.type === "drop") {
-          setDragOver(false);
-          if (inside) void addDropped(payload.paths, groupAtPoint(payload.position));
-          return;
-        }
-        setDragOver(inside);
-      })
-      .then((stop) => {
-        if (cancel) stop();
-        else unlisten = stop;
-      })
-      .catch(() => undefined);
-    return () => {
-      cancel = true;
-      unlisten?.();
-    };
-  }, [addDropped, focusOnly]);
-
-  const onDomDrop = (event: ReactDragEvent) => {
-    event.preventDefault();
-    setDragOver(false);
-    const paths = [...event.dataTransfer.files]
-      .map((file) => (file as File & { path?: string }).path)
-      .filter((path): path is string => Boolean(path));
-    if (paths.length > 0) void addDropped(paths, groupFromTarget(event.target));
   };
 
   const taken = new Set(groups.flatMap((group) => group.projectIds));
@@ -2308,184 +1620,12 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
     }
   };
 
-  const tabProjects = (focusedProjectId
-    ? visibleProjects.filter((project) => project.id === focusedProjectId)
-    : focusedGroupId
-      ? visibleProjects.filter((project) => groups.find((group) => group.id === focusedGroupId)?.projectIds.includes(project.id))
-      : visibleProjects
-  ).filter((project) => projectMatchesQuery(project, projectNeedle));
-  const tabCards: ProjectsTabCard[] = [];
-  let tabLoading = false;
-  let tabError: string | null = null;
-  if (editor) {
-    for (const project of tabProjects) {
-      const key = projectKey(project.path);
-      const cache = chats[key];
-      if (cache?.loading) tabLoading = true;
-      if (cache?.error && !tabError) tabError = cache.error;
-      const live = activeId === project.id && liveProject === project.path;
-      const { flatChats } = displayedChats(project, (live && liveSaved.items) || cache?.saved);
-      for (const row of flatChats) {
-        if (row.session.transcript) continue;
-        const agentName = row.agentName;
-        const session = row.session;
-        const status = statusFor(project.path, agentName, session.name);
-        const saved = savedChatOptions(project.path, agentName, session.name);
-        const liveState = liveProject && sameProject(liveProject, project.path)
-          ? sessionStates[sessionKey(agentName, session.name)] : undefined;
-        const permission = permissionForSession(pendingPermissions, {
-          project: project.path,
-          agent: agentName,
-          sessionName: session.name,
-          turnId: liveState?.running?.turnId ?? null,
-          active: liveActive,
-          items: liveState?.items,
-        });
-        const approval = Boolean(permission) || approvals.includes(activityKey(project.path, agentName, session.name));
-        tabCards.push({
-          key: `${project.id}:${agentName}:${session.name}`.replace(/[^a-zA-Z0-9:_-]+/g, "-"),
-          projectId: project.id,
-          projectPath: project.path,
-          projectName: project.name || fileName(project.path),
-          agent: agentName,
-          agentLabel: customAgents.find((item) => item.name.trim().toLowerCase() === agentName.trim().toLowerCase())?.label.trim() || builtinAgentLabel(agentName),
-          session: session.name,
-          title: chatLabel(session),
-          model: (liveState?.model || saved.model || "").trim(),
-          thinking: liveState?.thinking ?? saved.thinking,
-          draft: "draft" in session && session.draft === true,
-          kind: status?.kind ?? "idle",
-          label: status?.label ?? "Idle",
-          detail: status?.detail ?? null,
-          approval,
-          question: questions.includes(activityKey(project.path, agentName, session.name)),
-          plan: plans.has(activityKey(project.path, agentName, session.name)),
-          permissionTurnId: permission?.turnId ?? null,
-          permissionRequestId: permission?.requestId ?? null,
-          permissionTitle: permission?.toolCall?.title || permission?.prompt || null,
-        });
-      }
-    }
-  }
-  const tabDashboardProjects = tabProjects.map((project) => {
-    const cards = tabCards.filter((card) => card.projectId === project.id);
-    return {
-      id: project.id,
-      name: project.name || fileName(project.path),
-      path: project.path,
-      git: gitStatuses[projectKey(project.path)],
-      running: cards.filter((card) => card.kind === "running").length,
-      waiting: cards.filter(cardWaiting).length,
-      chats: cards.length,
-    };
-  });
-  const openTabCard = (card: ProjectsTabCard) => {
-    const project = projects.find((item) => item.id === card.projectId);
-    if (project) void openChat(project, card.agent, card.session);
-  };
-  const decideTabPermission = async (card: ProjectsTabCard, allow: boolean) => {
-    if (!card.permissionRequestId) {
-      openTabCard(card);
-      return;
-    }
-    try {
-      await useAgents.getState().respondPermission(card.permissionTurnId, card.permissionRequestId, allow, allow ? "once" : "deny");
-    } catch (caught) {
-      notice(messageOf(caught));
-    }
-  };
-  const stopTabCard = async (card: ProjectsTabCard) => {
-    const project = projects.find((item) => item.id === card.projectId);
-    if (!project) return;
-    try {
-      await useAgents.getState().stopChat(project.path, card.agent, card.session);
-    } catch (caught) {
-      notice(messageOf(caught));
-    }
-  };
-  const tabWaiting = tabCards.filter(cardWaiting).length;
-  const tabRunning = tabCards.filter((card) => card.kind === "running" && !cardWaiting(card)).length;
-  const projectHeaderButtons = (
-    <>
-      <HeaderButton
-        id="projects-search-toggle"
-        label={searchOpen ? "Hide project search" : "Search projects"}
-        pressed={searchOpen}
-        expanded={searchOpen}
-        controls={searchOpen ? "projects-search" : undefined}
-        onClick={toggleProjectSearch}
-      >
-        <Search id="projects-search-toggle-icon" size={14} />
-      </HeaderButton>
-      <HeaderButton
-        id="projects-show-edited"
-        label={view.editedProjectsOnly ? "Show All Projects" : "Show Edited Projects"}
-        pressed={view.editedProjectsOnly}
-        onClick={() => patchView({ editedProjectsOnly: !view.editedProjectsOnly, needsAttentionOnly: false })}
-      >
-        <GitBranch id="projects-show-edited-icon" size={14} />
-      </HeaderButton>
-      <HeaderButton
-        id="projects-needs-attention"
-        label="Needs Attention"
-        pressed={view.needsAttentionOnly}
-        onClick={() => patchView({ needsAttentionOnly: !view.needsAttentionOnly, editedProjectsOnly: false })}
-      >
-        <CircleAlert id="projects-needs-attention-icon" size={14} />
-      </HeaderButton>
-      {projectsTabLayout !== "tree" || singleOpen ? null : (
-        <HeaderButton id="projects-expand-all" label="Expand all" onClick={expandAll}>
-          <ChevronsUpDown id="projects-expand-all-icon" size={14} />
-        </HeaderButton>
-      )}
-      {projectsTabLayout !== "tree" ? null : (
-        <HeaderButton id="projects-collapse-all" label="Collapse all" onClick={collapseAll}>
-          <ChevronsDownUp id="projects-collapse-all-icon" size={14} />
-        </HeaderButton>
-      )}
-      <HeaderButton id="projects-new-project" label="New project" onClick={() => useNewProjectDialog.getState().openDialog()}>
-        <FolderPlus id="projects-new-project-icon" size={14} />
-      </HeaderButton>
-      <HeaderButton id="projects-add-group" label="New group" onClick={() => addGroup()}>
-        <Group id="projects-add-group-icon" size={14} />
-      </HeaderButton>
-      <button
-        id="projects-tree-settings"
-        type="button"
-        title="Project tree settings"
-        aria-label="Project tree settings"
-        aria-haspopup="dialog"
-        aria-expanded={settingsMenu !== null}
-        onClick={(event) => {
-          const rect = event.currentTarget.getBoundingClientRect();
-          setSettingsMenu((current) => (current ? null : { y: rect.bottom + 4, right: rect.right }));
-        }}
-        className={cn(
-          "flex size-6 items-center justify-center rounded",
-          settingsMenu ? "bg-zinc-800 text-zinc-200" : "text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200",
-        )}
-      >
-        <SlidersHorizontal id="projects-tree-settings-icon" size={15} strokeWidth={1.6} />
-      </button>
-    </>
-  );
-
   return (
     <div
       id="projects-tree"
       data-text-find=""
       ref={rootRef}
-      onDragOver={(event) => {
-        if (![...event.dataTransfer.types].includes("Files")) return;
-        event.preventDefault();
-        setDragOver(true);
-      }}
-      onDragLeave={(event) => {
-        const next = event.relatedTarget;
-        if (next instanceof Node && event.currentTarget.contains(next)) return;
-        setDragOver(false);
-      }}
-      onDrop={onDomDrop}
+      {...dropHandlers}
       onClickCapture={(event) => {
         if (!suppressProjectClick.current) return;
         suppressProjectClick.current = false;
@@ -2504,22 +1644,66 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
       )}
     >
       {conversation.dialog}
-      {editor ? (
-        <ProjectsTabToolbar
-          id={tabId}
-          view={projectsTabLayout}
-          boardGroup={tabState.boardGroup}
-          waiting={tabWaiting}
-          running={tabRunning}
-          actions={projectHeaderButtons}
-          onView={(next) => writeProjectsTabView({ view: next })}
-          onBoardGroup={(boardGroup) => writeProjectsTabView({ boardGroup })}
-        />
-      ) : (
-        <div id="projects-header" className="flex h-8 shrink-0 items-center justify-center gap-1 px-1">
-          {projectHeaderButtons}
-        </div>
-      )}
+      <div id="projects-header" className="flex h-8 shrink-0 items-center justify-center gap-1 px-1">
+        <HeaderButton
+          id="projects-search-toggle"
+          label={searchOpen ? "Hide project search" : "Search projects"}
+          pressed={searchOpen}
+          expanded={searchOpen}
+          controls={searchOpen ? "projects-search" : undefined}
+          onClick={toggleProjectSearch}
+        >
+          <Search id="projects-search-toggle-icon" size={14} />
+        </HeaderButton>
+        <HeaderButton
+          id="projects-show-edited"
+          label={view.editedProjectsOnly ? "Show All Projects" : "Show Edited Projects"}
+          pressed={view.editedProjectsOnly}
+          onClick={() => patchView({ editedProjectsOnly: !view.editedProjectsOnly, needsAttentionOnly: false })}
+        >
+          <GitBranch id="projects-show-edited-icon" size={14} />
+        </HeaderButton>
+        <HeaderButton
+          id="projects-needs-attention"
+          label="Needs Attention"
+          pressed={view.needsAttentionOnly}
+          onClick={() => patchView({ needsAttentionOnly: !view.needsAttentionOnly, editedProjectsOnly: false })}
+        >
+          <CircleAlert id="projects-needs-attention-icon" size={14} />
+        </HeaderButton>
+        {singleOpen ? null : (
+          <HeaderButton id="projects-expand-all" label="Expand all" onClick={expandAll}>
+            <ChevronsUpDown id="projects-expand-all-icon" size={14} />
+          </HeaderButton>
+        )}
+        <HeaderButton id="projects-collapse-all" label="Collapse all" onClick={collapseAll}>
+          <ChevronsDownUp id="projects-collapse-all-icon" size={14} />
+        </HeaderButton>
+        <HeaderButton id="projects-new-project" label="New project" onClick={() => useNewProjectDialog.getState().openDialog()}>
+          <FolderPlus id="projects-new-project-icon" size={14} />
+        </HeaderButton>
+        <HeaderButton id="projects-add-group" label="New group" onClick={() => addGroup()}>
+          <Group id="projects-add-group-icon" size={14} />
+        </HeaderButton>
+        <button
+          id="projects-tree-settings"
+          type="button"
+          title="Project tree settings"
+          aria-label="Project tree settings"
+          aria-haspopup="dialog"
+          aria-expanded={settingsMenu !== null}
+          onClick={(event) => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            setSettingsMenu((current) => (current ? null : { y: rect.bottom + 4, right: rect.right }));
+          }}
+          className={cn(
+            "flex size-6 items-center justify-center rounded",
+            settingsMenu ? "bg-zinc-800 text-zinc-200" : "text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200",
+          )}
+        >
+          <SlidersHorizontal id="projects-tree-settings-icon" size={15} strokeWidth={1.6} />
+        </button>
+      </div>
       <RecentFiles />
       {focusedGroupId ? (
         <button
@@ -2546,78 +1730,9 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
         </button>
       ) : null}
       {searchOpen ? (
-        <div id="projects-search" className="shrink-0 border-b border-zinc-800 px-1.5 py-1">
-          <label id="projects-search-field" className="flex h-6 items-center gap-1 rounded border border-zinc-800 bg-zinc-950 px-1.5 focus-within:border-sky-500">
-            <Search id="projects-search-icon" size={12} className="shrink-0 text-zinc-500" />
-            <input
-              id="projects-search-input"
-              ref={searchInputRef}
-              type="text"
-              value={projectQuery}
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="Filter projects"
-              aria-label="Filter projects"
-              onChange={(event) => setProjectQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key !== "Escape") return;
-                event.preventDefault();
-                event.stopPropagation();
-                if (projectQuery) {
-                  setProjectQuery("");
-                  return;
-                }
-                setSearchOpen(false);
-              }}
-              className="h-6 min-w-0 flex-1 bg-transparent text-[11px] text-zinc-200 outline-none select-text placeholder:text-zinc-600"
-            />
-            {projectQuery ? (
-              <button
-                id="projects-search-clear"
-                type="button"
-                title="Clear search"
-                aria-label="Clear search"
-                onClick={() => {
-                  setProjectQuery("");
-                  searchInputRef.current?.focus();
-                }}
-                className="flex size-5 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
-              >
-                <X id="projects-search-clear-icon" size={12} />
-              </button>
-            ) : null}
-          </label>
-        </div>
+        <ProjectSearchField id="projects-search" query={projectQuery} onQuery={setProjectQuery} onClose={() => setSearchOpen(false)} />
       ) : null}
-      {visible && projectsTabLayout === "dashboard" ? (
-        <ProjectsDashboardPanelView
-          id={`${tabId}-dashboard`}
-          loading={tabLoading}
-          error={tabError}
-          cards={tabCards}
-          projects={tabDashboardProjects}
-          onOpenChat={openTabCard}
-          onOpenProject={(projectId) => { void openSavedProject(projectId); }}
-          onAllow={(card) => decideTabPermission(card, true)}
-          onDeny={(card) => decideTabPermission(card, false)}
-          onStop={stopTabCard}
-        />
-      ) : null}
-      {visible && projectsTabLayout === "board" ? (
-        <ProjectsBoardPanelView
-          id={`${tabId}-board`}
-          loading={tabLoading}
-          error={tabError}
-          group={tabState.boardGroup}
-          cards={tabCards}
-          projects={tabDashboardProjects.map((project) => ({ id: project.id, name: project.name }))}
-          onOpenChat={openTabCard}
-          onAllow={(card) => decideTabPermission(card, true)}
-          onDeny={(card) => decideTabPermission(card, false)}
-          onStop={stopTabCard}
-        />
-      ) : null}
-      {visible && projectsTabLayout === "tree" && <div id="projects-list" ref={scrollRef} data-panel-scroll="" role="tree" aria-multiselectable="true" aria-label="Projects" className={cn("min-h-0 min-w-0 flex-1 overflow-auto pb-4", dropTarget === "root" && "bg-amber-500/10")}>
+      {visible && <div id="projects-list" ref={scrollRef} data-panel-scroll="" role="tree" aria-multiselectable="true" aria-label="Projects" className={cn("min-h-0 min-w-0 flex-1 overflow-auto pb-4", dropTarget === "root" && "bg-amber-500/10")}>
         {ordered.length === 0 && groups.length === 0 ? (
           <p id="projects-empty" className="px-3 py-2 text-xs text-zinc-600">
             Add a folder, or drop one here. Groups organize those folders in the list and are not folders on disk.
@@ -3541,14 +2656,14 @@ type StatusMarkProps = {
 };
 
 function StatusMark({ id, status, count, hasApproval, hasQuestion, hasPlan, onStop, stopLabel, stopping }: StatusMarkProps) {
-  if (hasApproval && (!onStop || status?.kind !== "running")) return <AgentTaskApprovalIcon id={id} />;
+  if (hasApproval && (!onStop || status?.kind !== "running")) return <AgentApprovalIcon id={id} />;
   if (hasQuestion && (!onStop || status?.kind !== "running")) return <AgentQuestionIcon id={id} />;
   if (hasPlan && (!onStop || status?.kind !== "running")) return <AgentPlanIcon id={id} />;
   if (!status) return null;
   const title = count && count > 1 ? `${count} chats · ${status.label}` : status.detail ? `${status.label} · ${status.detail}` : status.label;
   const { Icon, tone } = statusIcon(status.kind);
   if (onStop && status.kind === "running") {
-    const label = stopping ? "Stopping…" : `${stopLabel ?? "Stop"} (${hasApproval ? "Waiting for terminal task approval" : hasQuestion ? "Waiting for your answer" : title})`;
+    const label = stopping ? "Stopping…" : `${stopLabel ?? "Stop"} (${hasApproval ? "Waiting for approval" : hasQuestion ? "Waiting for your answer" : title})`;
     return (
       <button
         id={id}
@@ -3563,7 +2678,7 @@ function StatusMark({ id, status, count, hasApproval, hasQuestion, hasPlan, onSt
         onKeyDown={(event) => event.stopPropagation()}
         className={cn("group/stop relative z-10 flex size-4 shrink-0 items-center justify-center rounded", stopping ? "text-zinc-500" : cn(tone, "hover:bg-zinc-800 hover:text-red-300"))}
       >
-        {hasApproval && !stopping ? <AgentTaskApprovalIcon id={`${id}-icon`} className="group-hover/stop:hidden" /> :
+        {hasApproval && !stopping ? <AgentApprovalIcon id={`${id}-icon`} className="group-hover/stop:hidden" /> :
           hasQuestion && !stopping ? <AgentQuestionIcon id={`${id}-icon`} className="group-hover/stop:hidden" /> :
             hasPlan && !stopping ? <AgentPlanIcon id={`${id}-icon`} className="group-hover/stop:hidden" /> :
               <Loader2 id={`${id}-icon`} size={12} className={cn("animate-spin", !stopping && "group-hover/stop:hidden")} />}

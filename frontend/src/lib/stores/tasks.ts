@@ -1,6 +1,7 @@
 import { coalesceRefresh } from "../runtime/task-config";
 import { dismissTaskTerminal, type TaskDismiss } from "../task-dismiss";
 import { emit, listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { create } from "zustand";
 import type { ProjectAde, TaskOrigin, TaskPhase, ProjectTask, TaskStatusEvent, TaskTerminalRequest } from "../../../../types/workbench";
 import { projectKey, projectOwner } from "../paths";
@@ -289,10 +290,12 @@ let pumped = false;
 export function startTaskPump() {
   if (pumped) return () => undefined;
   pumped = true;
+  // Each run's terminal belongs to one window. Without a target, listen also receives events sent to other windows.
+  const here = { target: getCurrentWindow().label };
   const unlistenDismiss = listen<TaskDismiss>("task-dismiss", ({ payload }) => {
     const closed = dismissTaskTerminal(useTerminals.getState, { ...payload, project: projectKey(payload.project) });
     void emit(payload.reply, closed);
-  });
+  }, here);
   const unlistenStatus = listen<TaskStatusEvent>("task-status", (event) => {
     useTasks.getState().applyStatus(event.payload);
   });
@@ -331,7 +334,7 @@ export function startTaskPump() {
       logs: { ...state.logs, [key]: [] },
       runs: { ...state.runs, [key]: runState({ ...(current?.generation === runId ? current : { state: "starting" as const }), running: true, terminalKey, returnTerminalKey, generation: runId }) },
     }));
-  });
+  }, here);
   return () => {
     pumped = false;
     void unlistenDismiss.then((unlisten) => unlisten());

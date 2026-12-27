@@ -69,7 +69,6 @@ fn notes_split_by_heading_and_skip_code() {
     assert_eq!(note.aliases, ["Roadmap"]);
     assert_eq!(note.tags, ["deep/dive", "home", "work"]);
     assert_eq!(note.links, ["Alpha"]);
-    assert_eq!(note.tasks.iter().map(|task| (task.text.as_str(), task.done, task.line)).collect::<Vec<_>>(), [("Call Zoë", false, 9), ("Done #home", true, 16)]);
     assert_eq!(note.sections.iter().map(|part| (part.heading.as_str(), part.start, part.end)).collect::<Vec<_>>(), [("", 1, 7), ("One", 8, 14), ("Two", 15, 17)]);
 }
 
@@ -86,8 +85,7 @@ fn search_keeps_the_existing_syntax_and_ranks_by_relevance() {
     assert_eq!(dir.find("tag:work"), ["Projects/Alpha.md"]);
     assert_eq!(dir.find("path:Projects file:Beta"), ["Projects/Beta.md"]);
     assert_eq!(dir.find("file:projects"), Vec::<String>::new(), "file: does not search folders");
-    assert_eq!(dir.find("\"Write draft\" task:open"), ["Projects/Alpha.md"]);
-    assert_eq!(dir.find("task:done"), ["Projects/Beta.md"]);
+    assert_eq!(dir.find("\"Write draft\""), ["Projects/Alpha.md"]);
     assert_eq!(dir.find("Alpha -draft"), ["Inbox.md"]);
     assert_eq!(dir.find("udge -file:Budget -file:Inbox"), ["Projects/Alpha.md"], "part of a word still matches");
     assert_eq!(dir.find("köln"), ["Reis/Café in Köln.md"]);
@@ -292,9 +290,7 @@ fn vault_tools_answer_with_links_and_stay_inside_the_vault() {
     let related = call("related_notes", json!({"path": "Projects/Alpha.md"})).unwrap();
     assert_eq!(related["notes"].as_array().unwrap().len(), 1);
     assert_eq!((&related["notes"][0]["path"], &related["notes"][0]["linkedFromThisNote"]), (&json!("Projects/Beta.md"), &json!(true)));
-    let tasks = call("list_tasks", json!({"folder": "Projects"})).unwrap();
-    assert_eq!((tasks["total"].as_u64(), &tasks["tasks"][0]["line"]), (Some(1), &json!(9)));
-    assert_eq!(call("list_tasks", json!({})).unwrap()["total"], 1);
+    assert!(call("list_tasks", json!({})).is_err());
     assert!(call("write_note", json!({"path": "x.md"})).is_err());
 }
 

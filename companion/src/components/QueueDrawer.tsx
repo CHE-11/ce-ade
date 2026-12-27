@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ListOrdered, X } from "lucide-react";
-import type { QueuedMessage } from "../lib/catalog";
+import type { QueueAction, QueuedMessage } from "../lib/catalog";
 
 export function visibleQueue(queue?: QueuedMessage[]) {
   return Array.isArray(queue)
@@ -10,11 +10,17 @@ export function visibleQueue(queue?: QueuedMessage[]) {
 
 export function QueueDrawer({
   queue,
+  agent,
+  providers,
+  canSwitch,
   act,
   busy = false,
 }: {
   queue: QueuedMessage[];
-  act?: (item: string, action: "cancel" | "send") => void;
+  agent: string;
+  providers: { id: string; label: string }[];
+  canSwitch: boolean;
+  act?: (item: string, action: QueueAction) => void;
   busy?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -24,6 +30,8 @@ export function QueueDrawer({
     if (!count && dialog.current?.open) dialog.current.close();
   }, [count]);
   if (!count) return null;
+  const providerLabel = (name: string) => providers.find(p => p.id === name)?.label ?? name;
+  let following = agent;
   const label = count === 1 ? "1 queued message" : count + " queued messages";
   return (
     <>
@@ -71,19 +79,41 @@ export function QueueDrawer({
               <X id="queued-messages-close-icon" size={16} />
             </button>
           </header>
+          {act && canSwitch && providers.length > 1 && queue.some(item => item.provider !== undefined) && (
+            <p id="queued-provider-hint">Switching shares recent chat text and continues the chat on that provider.</p>
+          )}
           <ol id="queued-messages-list">
             {queue.map((item, index) => {
               const id = item.id || String(index);
+              const inherited = following;
+              following = item.provider || following;
               return (
                 <li id={"queued-message-" + id} key={id}>
                   {act && item.id && (
                     <div id={"queued-message-actions-" + id} className="queuedActions">
+                      {item.provider !== undefined && (canSwitch && (providers.length > 1 || item.provider) ? (
+                        <select
+                          id={"queued-message-provider-" + id}
+                          aria-label={"Provider for queued message: " + item.text}
+                          disabled={busy}
+                          value={item.provider ?? ""}
+                          onChange={event => act(item.id, { action: "provider", provider: event.target.value || null })}
+                        >
+                          <option id={"queued-message-follow-" + id} value="">Follow chat · {providerLabel(inherited)}</option>
+                          {item.provider && !providers.some(p => p.id === item.provider) && (
+                            <option id={"queued-message-unavailable-" + id} value={item.provider} disabled>{item.provider} (unavailable)</option>
+                          )}
+                          {providers.map(({ id: name, label }, index) => (
+                            <option id={"queued-message-option-" + id + "-" + index} key={name} value={name}>{label}</option>
+                          ))}
+                        </select>
+                      ) : <span id={"queued-message-provider-" + id}>{providerLabel(following)}</span>)}
                       <button
                         id={"queued-message-cancel-" + id}
                         type="button"
                         disabled={busy}
                         aria-label={"Cancel queued message: " + item.text}
-                        onClick={() => act(item.id, "cancel")}
+                        onClick={() => act(item.id, { action: "cancel" })}
                       >
                         Cancel
                       </button>
@@ -93,7 +123,7 @@ export function QueueDrawer({
                         className="queuedSend"
                         disabled={busy}
                         aria-label={"Send now: " + item.text}
-                        onClick={() => act(item.id, "send")}
+                        onClick={() => act(item.id, { action: "send" })}
                       >
                         Send now
                       </button>

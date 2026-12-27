@@ -1,4 +1,4 @@
-import { Archive, UnfoldHorizontal, ArrowLeftToLine, ArrowRightToLine, Check, FileCheck, FileX, MessageSquareX, CircleAlert, CircleCheck, CircleDashed, CircleHelp, CircleSlash, CircleX, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Keyboard, Layers, Loader2, MessageSquarePlus, Monitor, Pin, PinOff, Settings, Sparkles, SquareTerminal, Type, X, XCircle } from "lucide-react";
+import { Archive, UnfoldHorizontal, ArrowLeftToLine, ArrowRightToLine, Check, FileCheck, FileX, MessageSquareX, CircleAlert, CircleCheck, CircleDashed, CircleHelp, CircleSlash, CircleX, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Keyboard, Layers, LayoutDashboard, Loader2, MessageSquarePlus, Monitor, Pin, PinOff, Settings, Sparkles, SquareTerminal, Type, X, XCircle } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { TOOL_ICONS } from "../tool-icons";
@@ -15,8 +15,8 @@ import { createFile } from "../../lib/workbench-client";
 import { activityKey, chatStatus } from "../../lib/agent-activity";
 import { agentSessions } from "../../lib/agent-client";
 import { chatLabel } from "../../lib/agent-summary";
-import { useTaskApprovalChats } from "../../lib/agent/use-task-approval-chats";
-import { AgentTaskApprovalIcon } from "../Agent/AgentTaskApprovalIcon";
+import { useApprovalChats } from "../../lib/agent/use-approval-chats";
+import { AgentApprovalIcon } from "../Agent/AgentApprovalIcon";
 import { useQuestionChats } from "../../lib/agent/use-question-chats";
 import { AgentQuestionIcon } from "../Agent/AgentQuestionIcon";
 import { usePlanChats } from "../../lib/agent/use-plan-chats";
@@ -86,6 +86,8 @@ function TabIcon({ tab, status }: { tab: Tab; status?: ReturnType<typeof chatSta
       const Icon = TOOL_ICONS[tab.tool];
       return <Icon id={id} size={13} strokeWidth={1.75} className="shrink-0 text-zinc-300" />;
     }
+    case "dashboard":
+      return <LayoutDashboard id={id} size={13} strokeWidth={1.75} className="shrink-0 text-zinc-300" />;
     case "skill": {
       const Icon = TOOL_ICONS.skills;
       return <Icon id={id} size={13} strokeWidth={1.75} className="shrink-0 text-amber-300" />;
@@ -261,7 +263,7 @@ const EditorTabItem = memo(function EditorTabItem({
   const showBrand = tab.kind === "agent" && Boolean(hasApproval || hasQuestion || showPlan || status);
   const canArchive = tab.kind === "agent" && !pinned;
   const brandIcon = showBrand ? <TabIcon tab={tab} /> : null;
-  const markIcon = hasApproval ? <AgentTaskApprovalIcon id={domId("editor-tab-approval", tab.id)} size={13} /> :
+  const markIcon = hasApproval ? <AgentApprovalIcon id={domId("editor-tab-approval", tab.id)} size={13} /> :
     hasQuestion ? <AgentQuestionIcon id={domId("editor-tab-question", tab.id)} size={13} /> :
     showPlan ? <AgentPlanIcon id={domId("editor-tab-plan", tab.id)} size={13} /> :
     <TabIcon tab={tab} status={status} />;
@@ -459,7 +461,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
   const namesHidden = iconOnlyTabs || !tabStyle.showTitle;
   const questions = useQuestionChats();
   const plans = usePlanChats();
-  const approvals = useTaskApprovalChats();
+  const approvals = useApprovalChats();
   const pickTabs = useMemo(() => {
     let source: Record<string, Tab> | undefined;
     let result: Record<string, Tab> = {};

@@ -623,7 +623,7 @@ fn servers(app: &AppHandle, request: &PromptRequest) -> Result<Vec<Value>, Strin
         &request.session,
         request.computer_use,
     );
-    let args = mcp_args(app, &request.project, &request.agent, &request.session)?;
+    let args = mcp_args(app, &request.project, &request.agent, &request.session, Some(request))?;
     let Some(path) = args.get(1) else { return Ok(Vec::new()) };
     let mut servers = read_session_file(Path::new(path))?["mcpServers"].take().as_array().cloned().unwrap_or_default();
     if let Some(allow) = request.tool_allowlist() {

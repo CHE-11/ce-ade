@@ -8,15 +8,7 @@ use std::sync::LazyLock;
 static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!?\[\[([^\]|#\n]+)(?:#[^\]|\n]+)?(?:\|[^\]\n]+)?\]\]").unwrap());
 static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|[^\p{L}\p{N}_/-])#([\p{L}\p{N}_/-]+)").unwrap());
 static HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^#{1,6}\s+(.+?)\s*$").unwrap());
-static TASK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*[-*+]\s+\[([ xX])\]\s+(.*)$").unwrap());
 static PAIR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([A-Za-z0-9_-]+)\s*:\s*(.*)$").unwrap());
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(super) struct Task {
-    pub text: String,
-    pub done: bool,
-    pub line: usize,
-}
 
 /// Lines from one heading to the next. Text before the first heading has an empty heading.
 #[derive(Debug, PartialEq, Eq)]
@@ -33,7 +25,6 @@ pub(super) struct Note {
     pub aliases: Vec<String>,
     pub tags: Vec<String>,
     pub links: Vec<String>,
-    pub tasks: Vec<Task>,
     pub sections: Vec<Section>,
 }
 
@@ -147,9 +138,6 @@ pub(super) fn parse(path: &str, source: &str) -> Note {
         tags.extend(TAG.captures_iter(&visible).map(|found| found[1].to_owned()));
         if let Some(found) = HEADING.captures(line) {
             headings.push((index, found[1].to_owned()));
-        }
-        if let Some(found) = TASK.captures(line) {
-            note.tasks.push(Task { text: found[2].to_owned(), done: &found[1] != " ", line: index + 1 });
         }
     }
     let mut starts = vec![(0, String::new())];

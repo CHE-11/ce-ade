@@ -136,6 +136,33 @@ type DesktopRowItem = { id: string; name: string; status: string };
 function liveDesktop(status: string) {
   return status !== "Connect" && status !== "Disconnected";
 }
+function ConnectionNotice({ problems, onLeave }: {
+  problems: DesktopRowItem[];
+  onLeave?: () => void;
+}) {
+  const [dismissed, dismiss] = useState(false);
+  if (dismissed) return null;
+  function close() {
+    dismiss(true);
+    document.getElementById("companion-tab-3")?.focus({ preventScroll: true });
+  }
+  return (
+    <dialog open className="connectionNotice" aria-label="Desktop connection problem"
+      onKeyDown={event => { if (event.key === "Escape") close(); }}>
+      <div>
+        <div role="alert">
+          {problems.map(({ id, name, status }) => (
+            <div key={id}>{name && <strong>{name} · </strong>}{status}</div>
+          ))}
+        </div>
+        {onLeave && <button onClick={onLeave}>My computers</button>}
+      </div>
+      <button aria-label="Dismiss connection notice" title="Dismiss" onClick={close}>
+        <X size={18} />
+      </button>
+    </dialog>
+  );
+}
 export function DesktopRows({
   rows, selected, showAll, allStatus, onSelect, onForget, onDisconnect,
 }: {
@@ -804,9 +831,10 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
                 value={inference ?? (switching ? undefined : chat?.inference)} existing={!!entry}
                 disabled={!!blocked || offline || chat?.status === "running"}
                 queue={chat?.queue}
+                queueAgent={chat?.agent}
                 queueBusy={!!blocked || offline}
                 queueAct={d.data.access.send && chat ? (item, action) => {
-                  void submit(key, d, { kind: "queue", id: chat.id, segment: chat.segment, item, action });
+                  void submit(key, d, { kind: "queue", id: chat.id, segment: chat.segment, item, ...action });
                 } : undefined}
                 settings={d.data.access.send}
                 choose={fresh ? id => {
@@ -933,9 +961,21 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
     });
   }
   if (relay && relay.owner !== relay.current) return null;
+  const problems = relay
+    ? relay.items.filter(({ status }) => liveDesktop(status) && status !== "Connected" && status !== "Connecting…")
+    : error || !feed.online
+      ? [{ id: feed.me, name: "", status: error || "Offline. Reconnecting…" }]
+      : [];
+  const canLeave = feed.me.length === 64 && problems.some(item => item.id === chosen || !relay);
   return (
     <div id="companion-shell" className="shell" ref={shell} data-installed={installed} data-mobile={active}>
-      {error && <aside role="alert">{error} {feed.me.length===64 && <button onClick={() => void (leave ? leave() : disconnect(""))}>My computers</button>}</aside>}
+      {problems.length > 0 && (
+        <ConnectionNotice
+          key={JSON.stringify(problems)}
+          problems={problems}
+          onLeave={canLeave ? () => void (leave ? leave() : disconnect("")) : undefined}
+        />
+      )}
       {tabs.map(({ label, id: n }) => (
         <section key={label} hidden={tab !== n}>
           <div id={`companion-list-${n}`} className="list" hidden={!!views[n]}>
@@ -1103,6 +1143,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
       </dialog>
       <BottomNavigation
         tab={tab}
+        connectionProblem={problems.length > 0}
         count={urgent.length}
         onTab={(n) => {
           if (n === tab) {

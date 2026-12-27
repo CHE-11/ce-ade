@@ -1,4 +1,5 @@
 import { emit, listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { closeAgentSession, newAgentSession, sendAgentPrompt } from "../src/lib/agent-client";
 import { startTaskPump } from "../src/lib/stores/tasks";
 import { useTerminals } from "../src/lib/stores/terminals";
@@ -8,6 +9,7 @@ import { startTerminalOutput, subscribeTerminalOutput } from "../src/lib/termina
 
 // An unmounted xterm still needs to answer ConPTY cursor queries.
 async function main() {
+  const here = { target: getCurrentWindow().label };
   await startTerminalOutput();
   const opened = new Set<number>();
   const screens = new Map<number, Terminal>();
@@ -37,7 +39,7 @@ async function main() {
       const lines = Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i)?.translateToString(true));
       void emit("fixture-output", lines.join("\n"));
     });
-  });
+  }, here);
   let selectedProject = "";
   await listen<number>("fixture-switch", ({ payload }) => {
     const state = useTerminals.getState();
@@ -47,15 +49,15 @@ async function main() {
       state.activate(tab.project, tab.key);
     }
     void emit("fixture-selected", Boolean(tab));
-  });
+  }, here);
   await listen("fixture-check-selection", () => {
     const { terminals, active } = useTerminals.getState();
     void emit("fixture-active", terminals.find(item => item.key === active[selectedProject])?.taskRunId ?? null);
-  });
+  }, here);
   await listen("fixture-query", () => {
     const { terminals } = useTerminals.getState();
     void emit("fixture-tabs", terminals.map(tab => tab.taskRunId));
-  });
+  }, here);
   await listen<string>("fixture-chat", async ({ payload: project }) => {
     const session = "task-check-" + crypto.randomUUID();
     const agent = "codex";
@@ -79,7 +81,7 @@ async function main() {
     } catch (error) {
       await emit("fixture-chat-result", String(error).slice(0, 400));
     }
-  });
+  }, here);
   await emit("fixture-ready", true);
 }
 void main().catch(error => { document.title = "Failed " + String(error); });

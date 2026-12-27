@@ -62,7 +62,7 @@ pub fn serve() {
 fn tools() -> Value {
     let limit = |most: u64| json!({"type": "integer", "minimum": 1, "maximum": most});
     json!([
-        {"name": "search_notes", "description": "Find notes by relevance. Write the question or its key words. Also understands tag:name, path:folder, file:name, task:open, task:done, \"exact phrase\" and -excluded. Returns the best section of each note with a `cite` link.",
+        {"name": "search_notes", "description": "Find notes by relevance. Write the question or its key words. Also understands tag:name, path:folder, file:name, \"exact phrase\" and -excluded. Returns the best section of each note with a `cite` link.",
             "inputSchema": {"type": "object", "additionalProperties": false, "required": ["query"], "properties": {
                 "query": {"type": "string", "minLength": 1}, "limit": limit(30)}}},
         {"name": "read_note", "description": "Read one note by its path, or by its title or alias. Give a heading to read only that section, or start_line and count for a range.",
@@ -72,9 +72,6 @@ fn tools() -> Value {
         {"name": "related_notes", "description": "List notes connected to one note: those it links to, those that link to it, and those that share its tags.",
             "inputSchema": {"type": "object", "additionalProperties": false, "required": ["path"], "properties": {
                 "path": {"type": "string", "minLength": 1}, "limit": limit(50)}}},
-        {"name": "list_tasks", "description": "List the checkbox tasks in the vault's notes. Narrow them by status, folder or text.",
-            "inputSchema": {"type": "object", "additionalProperties": false, "properties": {
-                "status": {"type": "string", "enum": ["open", "done", "all"]}, "folder": {"type": "string"}, "text": {"type": "string"}, "limit": limit(200)}}},
     ])
 }
 
@@ -108,7 +105,6 @@ impl Vault {
             "search_notes" => self.search(needed("query")?, limit(10, 30)),
             "read_note" => self.read(needed("path")?, text("heading"), args["start_line"].as_u64(), args["count"].as_u64()),
             "related_notes" => self.related(needed("path")?, limit(20, 50)),
-            "list_tasks" => self.tasks(text("status").unwrap_or("open"), text("folder"), text("text"), limit(50, 200)),
             _ => Err("Unknown tool".into()),
         }
     }
@@ -238,26 +234,5 @@ impl Vault {
             found.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(b.0)));
             Ok(json!({"path": path, "notes": found.into_iter().take(limit).map(|(_, (_, value))| value).collect::<Vec<_>>()}))
         })
-    }
-
-    fn tasks(&self, status: &str, folder: Option<&str>, text: Option<&str>, limit: usize) -> Result<Value, String> {
-        self.refresh()?;
-        let visible = self.visible();
-        let folder = folder.map(|folder| folder.replace('\\', "/").trim_matches('/').to_owned());
-        let text = text.map(str::to_lowercase);
-        let all = index::with(&self.index, &self.root, |db| index::tasks(db))?;
-        let mut found = Vec::new();
-        for (path, tasks) in all {
-            if folder.as_ref().is_some_and(|folder| !under(&path, folder)) || !visible(&path) {
-                continue;
-            }
-            found.extend(tasks.into_iter()
-                .filter(|task| status == "all" || task.done == (status == "done"))
-                .filter(|task| text.as_ref().is_none_or(|text| task.text.to_lowercase().contains(text)))
-                .map(|task| json!({"path": path, "line": task.line, "text": task.text, "done": task.done, "cite": cite(&path, "")})));
-        }
-        let total = found.len();
-        found.truncate(limit);
-        Ok(json!({"tasks": found, "total": total}))
     }
 }

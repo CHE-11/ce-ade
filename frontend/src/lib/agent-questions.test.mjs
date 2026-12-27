@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import test from "node:test";
-import { cleanOptionLabel, isAskQuestionTool, questionForSession, questionSummaryFrom } from "./agent-questions.ts";
-import { toolLabel } from "./agent-transcript-rows.ts";
+
+const hooks = registerHooks({
+  resolve(name, context, next) {
+    const file = name.split("/").pop() ?? "";
+    return next(name.startsWith("./") && !file.includes(".") ? name + ".ts" : name, context);
+  },
+});
+const { cleanOptionLabel, isAskQuestionTool, questionForSession, questionSummaryFrom } = await import("./agent-questions.ts");
+const { toolLabel } = await import("./agent-transcript-rows.ts");
+hooks.deregister();
 
 test("isAskQuestionTool matches built-in question tool variants", () => {
   assert.equal(isAskQuestionTool({ title: "ask_question" }), true);

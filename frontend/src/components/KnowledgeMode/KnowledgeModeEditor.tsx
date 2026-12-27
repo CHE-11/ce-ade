@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { confirm } from "@tauri-apps/plugin-dialog";
-import { ClipboardPaste, Columns2, Copy, Eye, FileCode2, FilePenLine, Save, Scissors, Search, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ClipboardPaste, Columns2, Copy, Eye, FileCode2, FilePenLine, Save, Scissors, Search, X, type LucideIcon } from "lucide-react";
 import { FileIcon } from "../Editor/FileIcon";
 import { PdfPreview } from "../Editor/PdfPreview";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
@@ -31,7 +31,13 @@ export type KnowledgeDocument = StandaloneDocument & {
   saving?: boolean;
 };
 
-const action = "rounded px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-40";
+const navButton = "inline-flex size-6 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-400";
+const viewModes = [
+  { value: "source", label: "Source", icon: FileCode2 },
+  { value: "live", label: "Live Preview", icon: FilePenLine },
+  { value: "preview", label: "Reading", icon: Eye },
+  { value: "split", label: "Split source and reading", icon: Columns2 },
+] as const satisfies readonly { value: KnowledgeView; label: string; icon: LucideIcon }[];
 const fileUri = (paneId: string, path: string) => monaco.Uri.from({ scheme: "knowledge", path: "/" + paneId + "/" + path.replaceAll("\\", "/") });
 
 let wikiNotes: { title: string; path: string; aliases: string[]; headings: string[]; tags: string[] }[] = [];
@@ -301,23 +307,40 @@ export function KnowledgeModeEditor({ paneId, doc, view, notes, readable, headin
       }}
     >
       <div id={"knowledge-editor-actions-" + paneId} className="flex items-center gap-2 border-b border-zinc-800 px-3 py-1">
+        {(onBack || onForward) && (
+          <div id={"knowledge-nav-" + paneId} className="flex shrink-0 items-center gap-0.5">
+            {onBack && <button id={"knowledge-nav-back-" + paneId} type="button" title="Back (Alt+Left)" aria-label="Back" className={navButton} onClick={onBack}><ArrowLeft id={"knowledge-nav-back-icon-" + paneId} size={14} aria-hidden="true" /></button>}
+            {onForward && <button id={"knowledge-nav-forward-" + paneId} type="button" title="Forward (Alt+Right)" aria-label="Forward" className={navButton} onClick={onForward}><ArrowRight id={"knowledge-nav-forward-icon-" + paneId} size={14} aria-hidden="true" /></button>}
+          </div>
+        )}
         <FileIcon id={"knowledge-editor-icon-" + paneId} path={doc.path} />
-        {onBack && <button id={"knowledge-nav-back-" + paneId} type="button" title="Back" aria-label="Back" className={action} onClick={onBack}>Back</button>}
-        {onForward && <button id={"knowledge-nav-forward-" + paneId} type="button" title="Forward" aria-label="Forward" className={action} onClick={onForward}>Forward</button>}
         <span id={"knowledge-editor-name-" + paneId} className="flex-1 truncate">{dirty ? "● " : ""}{fileName(doc.path)}</span>
         {doc.saving && <span id={"knowledge-editor-saving-" + paneId} className="text-[11px] text-zinc-500">Saving</span>}
         {note && (
-          <div id={"knowledge-view-toggle-" + paneId} className="flex items-center gap-1">
-            <button id={"knowledge-view-source-" + paneId} type="button" title="Source" aria-label="Source" aria-pressed={view === "source"} className={cn(action, view === "source" && "bg-zinc-800 text-white")} onClick={() => onView("source")}><FileCode2 id={"knowledge-view-source-icon-" + paneId} size={14} /></button>
-            <button id={"knowledge-view-live-" + paneId} type="button" title="Live Preview" aria-label="Live Preview" aria-pressed={view === "live"} className={cn(action, view === "live" && "bg-zinc-800 text-white")} onClick={() => onView("live")}><FilePenLine id={"knowledge-view-live-icon-" + paneId} size={14} /></button>
-            <button id={"knowledge-view-preview-" + paneId} type="button" title="Reading" aria-label="Reading" aria-pressed={view === "preview"} className={cn(action, view === "preview" && "bg-zinc-800 text-white")} onClick={() => onView("preview")}><Eye id={"knowledge-view-preview-icon-" + paneId} size={14} /></button>
-            <button id={"knowledge-view-split-" + paneId} type="button" title="Split source and reading" aria-label="Split source and reading" aria-pressed={view === "split"} className={cn(action, view === "split" && "bg-zinc-800 text-white")} onClick={() => onView("split")}><Columns2 id={"knowledge-view-split-icon-" + paneId} size={14} /></button>
+          <div id={"knowledge-view-toggle-" + paneId} role="group" aria-label="Note view" className="flex h-7 shrink-0 items-center gap-0.5 rounded-md bg-zinc-950/50 p-0.5 ring-1 ring-inset ring-zinc-800">
+            {viewModes.map(({ value, label, icon: Icon }) => (
+              <button
+                id={"knowledge-view-" + value + "-" + paneId}
+                key={value}
+                type="button"
+                title={label}
+                aria-label={label}
+                aria-pressed={view === value}
+                className={cn(
+                  "flex h-6 items-center rounded px-1.5 focus-visible:outline-1 focus-visible:outline-sky-400",
+                  view === value ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200",
+                )}
+                onClick={() => onView(value)}
+              >
+                <Icon id={"knowledge-view-" + value + "-icon-" + paneId} size={14} aria-hidden="true" />
+              </button>
+            ))}
           </div>
         )}
       </div>
       {doc.error && <p id={"knowledge-editor-error-" + paneId} className="p-3 text-amber-300">{doc.error}</p>}
       {note && settings.showProperties && view !== "source" && (
-        <KnowledgeProperties id={"knowledge-properties-" + paneId} frontmatter={parseFrontmatter(doc.draft).data} text={doc.draft} onChange={onChange} />
+        <KnowledgeProperties id={"knowledge-properties-" + paneId} collapsible frontmatter={parseFrontmatter(doc.draft).data} text={doc.draft} onChange={onChange} />
       )}
       {media ? <Media key={doc.path} path={doc.path} mtime={doc.file.mtimeMs} /> : doc.file.binary || doc.file.tooLarge ?
         <p id={"knowledge-unsupported-" + paneId} className="p-4">This binary or oversized file cannot be edited as text.</p> :

@@ -12,6 +12,8 @@ const rowClass =
 type Anchor = { y: number; right: number };
 
 type Props = {
+  /** The button that opens this popover. It takes focus back on Escape. */
+  triggerId?: string;
   anchor: Anchor;
   view: ProjectsTreeView;
   singleOpen: boolean;
@@ -20,7 +22,7 @@ type Props = {
   onSingleOpen: () => void;
 };
 
-export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView, onSingleOpen }: Props) {
+export function ProjectsTreeSettings({ triggerId = "projects-tree-settings", anchor, view, singleOpen, onClose, onView, onSingleOpen }: Props) {
   const panelRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [point, setPoint] = useState(() => clampMenuToViewport(anchor.right - panelWidth, anchor.y, panelWidth, 420));
@@ -49,13 +51,13 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
         return;
       }
       onClose();
-      document.getElementById("projects-tree-settings")?.focus();
+      document.getElementById(triggerId)?.focus();
     };
     const onPointer = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Node)) return;
       if (panelRef.current?.contains(target)) return;
-      if (document.getElementById("projects-tree-settings")?.contains(target)) return;
+      if (document.getElementById(triggerId)?.contains(target)) return;
       onClose();
     };
     window.addEventListener("keydown", onKey);
@@ -66,7 +68,7 @@ export function ProjectsTreeSettings({ anchor, view, singleOpen, onClose, onView
       window.removeEventListener("pointerdown", onPointer, true);
       window.removeEventListener("resize", onClose);
     };
-  }, [expanded, onClose]);
+  }, [expanded, onClose, triggerId]);
 
   return createPortal(
     <div

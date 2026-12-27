@@ -1,19 +1,18 @@
 //! A full-text index of the vault's notes in SQLite. It is a cache: a lost or damaged file is built again.
-use super::note::{self, Resolver, Task};
+use super::note::{self, Resolver};
 use super::{MAX_NOTE_BYTES, hidden, is_note, mtime, relative, trash_folder, under};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params, params_from_iter};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 const SCHEMA: &str = "
 CREATE TABLE notes(
     id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
-    aliases TEXT NOT NULL, tags TEXT NOT NULL, links TEXT NOT NULL, tasks TEXT NOT NULL,
+    aliases TEXT NOT NULL, tags TEXT NOT NULL, links TEXT NOT NULL,
     mtime INTEGER NOT NULL, size INTEGER NOT NULL,
-    open_tasks INTEGER NOT NULL, done_tasks INTEGER NOT NULL,
-    low_path TEXT NOT NULL, low_title TEXT NOT NULL, low_tags TEXT NOT NULL, low_tasks TEXT NOT NULL, low_text TEXT NOT NULL
+    low_path TEXT NOT NULL, low_title TEXT NOT NULL, low_tags TEXT NOT NULL, low_text TEXT NOT NULL
 );
 CREATE TABLE sections(id INTEGER PRIMARY KEY, note INTEGER NOT NULL, heading TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL);
 CREATE INDEX section_note ON sections(note);
@@ -127,14 +126,12 @@ fn add(db: &Connection, root: &Path, path: &str, (time, size): (u64, u64)) -> ru
         return Ok(removed);
     };
     let note = note::parse(path, &text);
-    let done = note.tasks.iter().filter(|task| task.done).count();
-    let tasks = note.tasks.iter().map(|task| task.text.as_str()).collect::<Vec<_>>().join("\n");
-    db.prepare_cached("INSERT INTO notes(path,title,aliases,tags,links,tasks,mtime,size,open_tasks,done_tasks,low_path,low_title,low_tags,low_tasks,low_text)
-        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)")?
+    db.prepare_cached("INSERT INTO notes(path,title,aliases,tags,links,mtime,size,low_path,low_title,low_tags,low_text)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)")?
         .execute(params![
-            path, note.title, json(&note.aliases), json(&note.tags), json(&note.links), json(&note.tasks), time as i64, size as i64,
-            (note.tasks.len() - done) as i64, done as i64, path.to_lowercase(), note.title.to_lowercase(),
-            note.tags.join("\n").to_lowercase(), tasks.to_lowercase(), text.to_lowercase(),
+            path, note.title, json(&note.aliases), json(&note.tags), json(&note.links), time as i64, size as i64,
+            path.to_lowercase(), note.title.to_lowercase(),
+            note.tags.join("\n").to_lowercase(), text.to_lowercase(),
         ])?;
     let id = db.last_insert_rowid();
     let (aliases, tags) = (note.aliases.join("\n"), note.tags.join("\n"));
@@ -253,7 +250,7 @@ fn tokenize(query: &str) -> Vec<Token> {
         let end = rest.find(' ').unwrap_or(rest.len());
         let raw = &rest[..end];
         let field = raw.split_once(':').filter(|(_, value)| !value.is_empty())
-            .and_then(|(name, value)| Some((["tag", "path", "file", "task", "line"].into_iter().find(|field| name.eq_ignore_ascii_case(field))?, value)));
+            .and_then(|(name, value)| Some((["tag", "path", "file", "line"].into_iter().find(|field| name.eq_ignore_ascii_case(field))?, value)));
         let (kind, value) = field.map_or((Kind::Term, raw), |(name, value)| (Kind::Field(name), value));
         tokens.push(Token { kind, value: value.to_lowercase(), exclude });
         rest = rest[end..].trim_start();
@@ -278,11 +275,6 @@ fn condition(token: &Token, values: &mut Vec<String>) -> String {
             let at = values.len();
             format!("(instr(low_title, ?{at})>0 OR instr(replace(low_path, rtrim(low_path, replace(low_path, '/', '')), ''), ?{at})>0)")
         }
-        Kind::Field("task") => match token.value.as_str() {
-            "done" | "complete" | "completed" | "true" | "x" => "done_tasks>0".into(),
-            "open" | "todo" | "false" | "incomplete" => "open_tasks>0".into(),
-            _ => has(&["low_tasks"], &token.value),
-        },
         Kind::Field(_) => has(&["low_text"], &token.value),
         Kind::Term | Kind::Phrase => has(&["low_title", "low_path", "low_tags", "low_text"], &token.value),
     };
@@ -314,12 +306,6 @@ pub(super) fn rows(db: &Connection) -> rusqlite::Result<Vec<Row>> {
 
 pub(super) fn resolver(rows: &[Row]) -> Resolver {
     Resolver::new(rows.iter().map(|row| (row.path.as_str(), row.aliases.as_slice())))
-}
-
-pub(super) fn tasks(db: &Connection) -> rusqlite::Result<Vec<(String, Vec<Task>)>> {
-    db.prepare_cached("SELECT path,tasks FROM notes WHERE open_tasks+done_tasks>0 ORDER BY path")?
-        .query_map([], |row| Ok((row.get(0)?, serde_json::from_str(&row.get::<_, String>(1)?).unwrap_or_default())))?
-        .collect()
 }
 
 /// Notes linked with `current` in either direction.
@@ -378,7 +364,7 @@ fn find(db: &Connection, tokens: &[Token], current: Option<&str>, mode: Match, l
         .map(|row| row.map(|row| (row.note, row)))
         .collect::<rusqlite::Result<_>>()?;
 
-    let needles: Vec<&str> = tokens.iter().filter(|token| !token.exclude && !matches!(token.kind, Kind::Field("tag" | "path" | "file" | "task")))
+    let needles: Vec<&str> = tokens.iter().filter(|token| !token.exclude && !matches!(token.kind, Kind::Field("tag" | "path" | "file")))
         .map(|token| token.value.as_str()).collect();
     let terms: Vec<&str> = needles.iter().flat_map(|needle| words(needle)).collect::<HashSet<_>>().into_iter().collect();
     let mut matched = HashSet::new();

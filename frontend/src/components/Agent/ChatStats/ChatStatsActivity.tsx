@@ -1,9 +1,10 @@
-import { useMemo, useState } from "react";
-import type { ChatSource, ChatSourceKind, TurnStats } from "../../../../../types/agents";
+import { useState } from "react";
+import type { ChatSource } from "../../../../../types/agents";
+import type { PricedTurn } from "../../../lib/chat-cost";
 import { cn } from "../../../lib/cn";
-import { formatCost, formatDuration, formatExact, formatTokens, SOURCE_KINDS, SOURCE_LABELS, type StatsTotals } from "../../../lib/chat-stats";
+import { formatCost, formatDuration, formatExact, formatTokens, SOURCE_KINDS, type StatsTotals } from "../../../lib/chat-stats";
 import { domId } from "../../../lib/tree";
-import { SourceKindIcon, SourceRow, StatusDot, TOOL_KIND_LABELS, ToolKindIcon, type Sid } from "./ChatStatsParts";
+import { SourceRow, StatusDot, TOOL_KIND_LABELS, ToolKindIcon, type Sid } from "./ChatStatsParts";
 
 function Metric({ id, label, value, title }: { id: string; label: string; value: string; title?: string }) {
   return (
@@ -85,77 +86,11 @@ export function ActivitySection({ sid, totals }: { sid: Sid; totals: StatsTotals
   );
 }
 
-const SOURCE_PAGE = 60;
-
 function sortSources(sources: ChatSource[]) {
   return [...sources].sort((a, b) => b.count - a.count || SOURCE_KINDS.indexOf(a.kind) - SOURCE_KINDS.indexOf(b.kind) || a.label.localeCompare(b.label));
 }
 
-export function SourcesSection({ sid, sources }: { sid: Sid; sources: ChatSource[] }) {
-  const [filter, setFilter] = useState<ChatSourceKind | "all">("all");
-  const [showAll, setShowAll] = useState(false);
-  const counts = useMemo(() => {
-    const result = {} as Record<ChatSourceKind, number>;
-    for (const kind of SOURCE_KINDS) result[kind] = 0;
-    for (const source of sources) result[source.kind] += 1;
-    return result;
-  }, [sources]);
-  const shown = useMemo(() => sortSources(filter === "all" ? sources : sources.filter((source) => source.kind === filter)), [filter, sources]);
-  const visible = showAll ? shown : shown.slice(0, SOURCE_PAGE);
-
-  if (sources.length === 0) {
-    return (
-      <p id={sid("chat-stats-sources-empty")} className="text-xs text-zinc-500">
-        No sources yet. Attached files, skills, and files or pages the agent opens show up here.
-      </p>
-    );
-  }
-
-  const chip = (key: ChatSourceKind | "all", label: string, count: number) => (
-    <button
-      id={sid(`chat-stats-sources-filter-${key}`)}
-      key={key}
-      type="button"
-      aria-pressed={filter === key}
-      disabled={key !== "all" && count === 0}
-      onClick={() => {
-        setFilter(key);
-        setShowAll(false);
-      }}
-      className={cn(
-        "flex h-5 items-center gap-1 rounded-full border px-1.5 text-[10px] transition-colors disabled:opacity-30",
-        filter === key ? "border-zinc-500 bg-zinc-800 text-zinc-100" : "border-zinc-800 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200",
-      )}
-    >
-      {key !== "all" ? <SourceKindIcon id={sid(`chat-stats-sources-filter-${key}-icon`)} kind={key} className="size-2.5" /> : null}
-      {label}
-      <span id={sid(`chat-stats-sources-filter-${key}-count`)} className="text-zinc-500 tabular-nums">
-        {count}
-      </span>
-    </button>
-  );
-
-  return (
-    <div id={sid("chat-stats-sources-content")} className="flex flex-col gap-2">
-      <div id={sid("chat-stats-sources-filters")} role="toolbar" aria-label="Filter sources" className="flex flex-wrap gap-1">
-        {chip("all", "All", sources.length)}
-        {SOURCE_KINDS.map((kind) => (counts[kind] > 0 ? chip(kind, SOURCE_LABELS[kind], counts[kind]) : null))}
-      </div>
-      <ul id={sid("chat-stats-sources-list")} className="-mx-1.5 flex flex-col">
-        {visible.map((source, index) => (
-          <SourceRow id={sid(`chat-stats-source-${index}`)} key={`${source.kind}-${source.url ?? source.path ?? source.label}`} source={source} />
-        ))}
-      </ul>
-      {shown.length > SOURCE_PAGE ? (
-        <button id={sid("chat-stats-sources-more")} type="button" onClick={() => setShowAll((value) => !value)} className="self-start text-[11px] text-sky-300 hover:underline">
-          {showAll ? "Show fewer" : `Show all ${shown.length}`}
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
-function TurnRow({ sid, turn, index, now }: { sid: Sid; turn: TurnStats; index: number; now: number }) {
+function TurnRow({ sid, turn, index, now }: { sid: Sid; turn: PricedTurn; index: number; now: number }) {
   const [open, setOpen] = useState(false);
   const id = sid(`chat-stats-turn-${index}`);
   const duration = turn.status === null ? now - turn.startedAt : turn.durationMs;
@@ -193,9 +128,10 @@ function TurnRow({ sid, turn, index, now }: { sid: Sid; turn: TurnStats; index: 
             <dd id={`${id}-usage`} className="truncate tabular-nums">
               in {formatExact(turn.usage.input)} · out {formatExact(turn.usage.output)}
               {turn.usage.thought !== null ? ` · reasoning ${formatExact(turn.usage.thought)}` : ""}
-              {turn.usage.cachedRead !== null ? ` · cached ${formatExact(turn.usage.cachedRead)}` : ""}
+              {turn.usage.cachedRead !== null ? ` · cache read ${formatExact(turn.usage.cachedRead)}` : ""}
+              {turn.usage.cachedWrite !== null ? ` · cache write ${formatExact(turn.usage.cachedWrite)}` : ""}
             </dd>
-            <dt id={`${id}-cost-label`} className="text-zinc-500">Cost</dt>
+            <dt id={`${id}-cost-label`} className="text-zinc-500">{turn.cost?.estimated ? "Est. cost" : "Cost"}</dt>
             <dd id={`${id}-cost`} className="tabular-nums">{formatCost(turn.cost)}</dd>
             {turn.permissionRequests > 0 ? (
               <>
@@ -229,7 +165,7 @@ function TurnRow({ sid, turn, index, now }: { sid: Sid; turn: TurnStats; index: 
   );
 }
 
-export function TurnsSection({ sid, turns, now }: { sid: Sid; turns: TurnStats[]; now: number }) {
+export function TurnsSection({ sid, turns, now }: { sid: Sid; turns: PricedTurn[]; now: number }) {
   if (turns.length === 0) {
     return (
       <p id={sid("chat-stats-turns-empty")} className="text-xs text-zinc-500">

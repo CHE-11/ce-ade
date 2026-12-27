@@ -379,6 +379,7 @@ fn take_cli_open(window: tauri::Webview) -> Vec<cli::CliOpen> {
 }
 
 mod windows;
+mod window_identity;
 mod window_registry;
 
 fn reveal_main(window: &tauri::Window) -> tauri::Result<()> {
@@ -1950,12 +1951,14 @@ async fn skill_market_install_local(
 }
 
 #[tauri::command]
-async fn task_run(app: tauri::AppHandle, project: String, name: String, restart_run_id: Option<u64>) -> Result<(), String> {
+async fn task_run(window: tauri::Webview, app: tauri::AppHandle, project: String, name: String, restart_run_id: Option<u64>) -> Result<(), String> {
+    windows::note_task_window(&project, window.label());
     blocking(move || tasks::run_ui(&app, &project, &name, restart_run_id)).await
 }
 
 #[tauri::command]
 async fn task_run_discovered(
+    window: tauri::Webview,
     app: tauri::AppHandle,
     project: String,
     name: String,
@@ -1963,6 +1966,7 @@ async fn task_run_discovered(
     cwd: String,
     background: bool,
 ) -> Result<(), String> {
+    windows::note_task_window(&project, window.label());
     blocking(move || tasks::run_discovered(&app, &project, &name, &command, &cwd, background)).await
 }
 
@@ -2420,6 +2424,7 @@ async fn agent_prompt(
     let _write = windows::agent(&window, &request.project, &request.agent, &request.session)?;
     let stop = agents::prompt_stop::Guard::register(&request)?;
     let _turn = windows::Turn::new(window.label(), &request.turn_id);
+    windows::note_task_window(&request.project, window.label());
     blocking(move || stop.run(|| {
         let (project, agent, name) = (request.project.clone(), request.agent.clone(), request.session.clone());
         request.resolve_checkout()?;

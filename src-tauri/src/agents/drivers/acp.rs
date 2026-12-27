@@ -155,7 +155,7 @@ pub(in crate::agents) fn open(spec: &Spec, handle: Option<&Value>, folder: &Path
             Ok(opened)
         }
         COPILOT => {
-            let command = launch(crate::agent_cli::copilot_program(), "GitHub Copilot", &["--acp", "--stdio"], &spec.cwd)?;
+            let command = launch(crate::agent_cli::copilot_program(), "GitHub Copilot", &["--acp"], &spec.cwd)?;
             Acp::connect(Process::spawn(command)?, spec, handle)
         }
         OPENCODE => {
@@ -452,16 +452,26 @@ fn usage(result: &Value) -> Value {
         return Value::Null;
     }
     let cached = [&used["cachedReadTokens"], &used["cachedInputTokens"]].into_iter().find(|count| !count.is_null()).cloned().unwrap_or(Value::Null);
-    json!({"inputTokens": used["inputTokens"], "cachedInputTokens": cached, "outputTokens": used["outputTokens"]})
+    json!({
+        "inputTokens": used["inputTokens"], "outputTokens": used["outputTokens"],
+        "cachedInputTokens": cached, "cachedWriteTokens": used["cachedWriteTokens"],
+        "totalTokens": used["totalTokens"], "thoughtTokens": used["thoughtTokens"],
+        "cost": used.get("cost").unwrap_or(&result["cost"]),
+        "totalCostUsd": used.get("totalCostUsd").unwrap_or(&result["totalCostUsd"]),
+    })
 }
 
 impl<W: Wire> Acp<W> {
     fn connect(wire: W, spec: &Spec, handle: Option<&Value>) -> Result<Self, String> {
         let mut rpc = Rpc::new(wire, true);
         // Without a terminal and files of the client's, every operation goes through the agent's own approvals.
+        let mut client_capabilities = json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false});
+        if spec.provider == COPILOT {
+            client_capabilities["_meta"] = json!({"github.com/copilot": {"interactive": true}});
+        }
         let agent = rpc.call("initialize", json!({
             "protocolVersion": 1, "clientInfo": {"name": "ce-ade", "title": "ce-ade", "version": env!("CARGO_PKG_VERSION")},
-            "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
+            "clientCapabilities": client_capabilities,
         }))?;
         let can = &agent["agentCapabilities"];
         let servers = spec
@@ -872,8 +882,9 @@ mod tests {
         assert!(script.last()["error"].is_object(), "the client offers no terminal");
         acp.allow("7", true).unwrap();
         assert_eq!(script.last()["result"]["outcome"], json!({"outcome": "selected", "optionId": "once"}));
-        script.push([json!({"id": prompt, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 3, "outputTokens": 2, "cachedReadTokens": 1}}})]);
-        assert!(matches!(acp.next(Duration::ZERO).unwrap(), Some(Event::Done(done)) if done.stop_reason == "end_turn" && done.usage["cachedInputTokens"] == 1));
+        script.push([json!({"id": prompt, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 3, "outputTokens": 2, "cachedReadTokens": 1, "cachedWriteTokens": 4, "totalTokens": 10}}})]);
+        assert!(matches!(acp.next(Duration::ZERO).unwrap(), Some(Event::Done(done)) if done.stop_reason == "end_turn" && done.usage["cachedInputTokens"] == 1
+            && done.usage["cachedWriteTokens"] == 4 && done.usage["totalTokens"] == 10));
     }
 
     #[test]
@@ -1030,6 +1041,9 @@ mod tests {
         let script = Script::new([init, new, json!({}), json!({})]);
         let cp_spec = Spec { provider: COPILOT.into(), model: Some("claude-sonnet-4.5".into()), ..spec() };
         let mut acp = Acp::connect(script.clone(), &cp_spec, None).unwrap();
+        let sent = script.sent.lock().unwrap().clone();
+        assert_eq!(sent[0]["method"], "initialize");
+        assert_eq!(sent[0]["params"]["clientCapabilities"]["_meta"]["github.com/copilot"]["interactive"], true);
         assert_eq!(acp.models().unwrap().as_array().unwrap().len(), 2);
         acp.start(&cp_spec).unwrap();
         let sent = script.sent.lock().unwrap().clone();

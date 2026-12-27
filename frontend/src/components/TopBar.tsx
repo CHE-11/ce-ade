@@ -75,7 +75,7 @@ export function TopBar({ onNewWindow, mode, onModeChange, active, onQuickOpen, o
 
         {/* {mode === "agent" && <AppMenuBar commands={commands} />} */}
 
-        {mode !== "dumb" && <DevModeChip id="tab-strip-dev-mode" />}
+        <DevModeChip id="tab-strip-dev-mode" />
       </div>
       <div id="top-bar-drag-left" data-tauri-drag-region className="h-full min-w-2 flex-1" />
       {mode === "knowledge" && <>

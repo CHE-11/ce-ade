@@ -7,7 +7,16 @@ const hooks = registerHooks({
     return next(name.startsWith("./") && !name.endsWith(".ts") ? name + ".ts" : name, context);
   },
 });
-const { parseVaultSettings, parseVaultWorkspace } = await import("./knowledge-vault.ts");
+const {
+  closeKnowledgeRailSide,
+  DEFAULT_VAULT_WORKSPACE,
+  knowledgeRailBands,
+  moveKnowledgeRailItem,
+  openKnowledgeRailPanel,
+  parseVaultSettings,
+  parseVaultWorkspace,
+  toggleKnowledgeRailPanel,
+} = await import("./knowledge-vault.ts");
 const { panes } = await import("./chat-panes.ts");
 const { applyKnowledgeTabDrop, closeInLayout, closeTabsInLayout, keepLiveLayout, moveTabInLayout, openInLayout, splitLayout } = await import("./knowledge-layout.ts");
 hooks.deregister();
@@ -15,7 +24,7 @@ hooks.deregister();
 test("vault settings keep defaults for missing or unknown fields", () => {
   const settings = parseVaultSettings({ defaultView: "preview", extra: true });
   assert.equal(settings.defaultView, "preview");
-  assert.equal(settings.dailyNotesFolder, "Daily");
+  assert.equal("dailyNotesFolder" in parseVaultSettings({ dailyNotesFolder: "Journal" }), false);
   assert.equal(settings.createMissingNotes, true);
   assert.equal(settings.foldHeadings, true);
   assert.equal(parseVaultSettings({ defaultView: "live" }).defaultView, "live");
@@ -36,9 +45,9 @@ test("vault settings keep defaults for missing or unknown fields", () => {
   assert.equal(parseVaultSettings({}).hoverPreview, true);
   assert.equal(parseVaultSettings({}).recoveryLimit, 20);
   assert.equal(parseVaultSettings({ recoveryLimit: 0 }).recoveryLimit, 1);
-  const workspace = parseVaultWorkspace({ sidebar: 12, leftView: "search" });
+  const workspace = parseVaultWorkspace({ sidebar: 12, leftView: "tags" });
   assert.equal(workspace.sidebar, 164);
-  assert.equal(workspace.leftView, "search");
+  assert.equal(workspace.leftView, "tags");
   assert.equal(parseVaultWorkspace({ leftView: "bases", rightView: "history" }).leftView, "bases");
   assert.equal(parseVaultWorkspace({ leftView: "bases", rightView: "history" }).rightView, "history");
   assert.equal(parseVaultWorkspace({ leftView: "canvas" }).leftView, "files");
@@ -95,4 +104,107 @@ test("tab drag reorders a pane and can split without closing the same note elsew
   assert.equal(closed.kind, "pane");
   if (closed.kind !== "pane") return;
   assert.deepEqual(closed.tabs, []);
+});
+
+test("knowledge rail defaults place Search and Agent at top right and Broken links and Orphans at bottom right", () => {
+  const workspace = parseVaultWorkspace({});
+  const leftBands = knowledgeRailBands(workspace.leftOrder, workspace.leftTopCount);
+  const rightBands = knowledgeRailBands(workspace.rightOrder, workspace.rightTopCount);
+  assert.deepEqual(rightBands.top, ["search", "chat"]);
+  assert.deepEqual(rightBands.bottom, ["broken", "orphans"]);
+  assert.equal(leftBands.top.includes("files"), true);
+  assert.equal(leftBands.top.includes("broken"), false);
+  assert.equal(leftBands.top.includes("orphans"), false);
+  assert.equal(leftBands.top.includes("chat"), false);
+  assert.deepEqual(leftBands.bottom, []);
+  assert.equal(workspace.rightPanelOpen, true);
+  assert.equal(workspace.rightPanelView, "chat");
+  assert.equal(workspace.rightOpen, true);
+
+  // Legacy workspace files without rail orders migrate cleanly.
+  const legacy = parseVaultWorkspace({ chatOpen: false, chatWidth: 420, leftView: "orphans" });
+  assert.equal(legacy.rightPanelOpen, false);
+  assert.equal(legacy.rightPanelWidth, 420);
+  assert.equal(legacy.leftView, "files");
+  assert.deepEqual(knowledgeRailBands(legacy.rightOrder, legacy.rightTopCount).bottom, ["broken", "orphans"]);
+});
+
+test("saved rails drop retired items and move Search to the right once", () => {
+  const saved = parseVaultWorkspace({
+    leftOrder: ["files", "search", "tasks", "tags", "newNote", "dailyNote", "commands", "graph"],
+    leftTopCount: 7,
+    leftView: "search",
+    rightOrder: ["chat", "broken", "orphans"],
+    rightTopCount: 1,
+    rightPanelView: "chat",
+  });
+  const left = knowledgeRailBands(saved.leftOrder, saved.leftTopCount);
+  assert.deepEqual(left.top.slice(0, 3), ["files", "tags", "commands"]);
+  assert.deepEqual(left.bottom, ["graph"]);
+  for (const item of ["tasks", "newNote", "dailyNote", "search"]) assert.equal(saved.leftOrder.includes(item), false);
+  assert.deepEqual(knowledgeRailBands(saved.rightOrder, saved.rightTopCount), { top: ["search", "chat"], bottom: ["broken", "orphans"] });
+  assert.equal(saved.leftView, "files");
+  assert.equal(saved.rightPanelView, "chat");
+  assert.deepEqual(parseVaultWorkspace(saved), saved);
+
+  // Moving Search back to the left is a choice, so the next load keeps it.
+  const moved = { ...saved, leftOrder: ["search", ...saved.leftOrder], leftTopCount: saved.leftTopCount + 1, rightOrder: ["chat", "broken", "orphans"], rightTopCount: 1 };
+  assert.equal(parseVaultWorkspace(moved).leftOrder[0], "search");
+});
+
+test("knowledge rail items reorder within a band and move across bands and sides", () => {
+  let rails = {
+    left: {
+      open: true,
+      active: "files",
+      order: [...DEFAULT_VAULT_WORKSPACE.leftOrder],
+      topCount: DEFAULT_VAULT_WORKSPACE.leftTopCount,
+    },
+    right: {
+      open: true,
+      active: "chat",
+      order: [...DEFAULT_VAULT_WORKSPACE.rightOrder],
+      topCount: DEFAULT_VAULT_WORKSPACE.rightTopCount,
+    },
+  };
+
+  // Reorder within bottom right band.
+  rails = moveKnowledgeRailItem(rails, "orphans", "right", 0, "bottom");
+  assert.deepEqual(knowledgeRailBands(rails.right.order, rails.right.topCount).bottom, ["orphans", "broken"]);
+
+  // Move broken from bottom right to top left; opens broken on the left side.
+  rails = moveKnowledgeRailItem(rails, "broken", "left", 1, "top");
+  assert.equal(rails.left.open, true);
+  assert.equal(rails.left.active, "broken");
+  assert.equal(rails.left.order[1], "broken");
+  assert.equal(rails.right.order.includes("broken"), false);
+
+  // Search leaves the right rail without changing which panel is active there.
+  rails = moveKnowledgeRailItem(rails, "search", "left", 0, "top");
+  assert.equal(rails.right.active, "chat");
+
+  // Move chat from top right to bottom left; right active switches to remaining right panel (orphans).
+  rails = moveKnowledgeRailItem(rails, "chat", "left", 0, "bottom");
+  assert.deepEqual(knowledgeRailBands(rails.left.order, rails.left.topCount).bottom, ["chat"]);
+  assert.equal(rails.left.active, "chat");
+  assert.equal(rails.right.active, "orphans");
+
+  // Move last panel off right rail; right rail closes cleanly.
+  rails = moveKnowledgeRailItem(rails, "orphans", "left", 0, "bottom");
+  assert.equal(rails.right.open, false);
+  assert.equal(rails.right.active, null);
+
+  // Moving an action item across rails does not open an empty panel.
+  rails = moveKnowledgeRailItem(rails, "commands", "right", 0, "top");
+  assert.equal(rails.right.open, false);
+  assert.deepEqual(rails.right.order, ["commands"]);
+
+  // Toggle, open, and close helpers operate on whichever side owns the panel.
+  rails = toggleKnowledgeRailPanel(rails, "orphans");
+  assert.equal(rails.left.open, false);
+  rails = openKnowledgeRailPanel(rails, "chat");
+  assert.equal(rails.left.open, true);
+  assert.equal(rails.left.active, "chat");
+  rails = closeKnowledgeRailSide(rails, "left");
+  assert.equal(rails.left.open, false);
 });

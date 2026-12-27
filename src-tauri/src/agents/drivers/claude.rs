@@ -286,7 +286,6 @@ impl<W: Wire> Claude<W> {
             }
             "result" => {
                 let usage = &message["usage"];
-                let count = |key: &str| usage[key].as_u64().unwrap_or(0);
                 let size = message["modelUsage"].as_object().into_iter().flatten().filter_map(|(_, model)| model["contextWindow"].as_u64()).max();
                 if let Some(size) = size && self.context > 0 {
                     self.events.push_back(Event::Update(json!({"sessionUpdate": "usage_update", "used": self.context, "size": size})));
@@ -296,8 +295,12 @@ impl<W: Wire> Claude<W> {
                 self.events.push_back(Event::Done(Outcome {
                     stop_reason: if self.stopping { "cancelled" } else if failed { "error" } else { "end_turn" }.into(),
                     error: (failed && !self.stopping).then(|| error.to_owned()),
-                    usage: json!({"inputTokens": count("input_tokens") + count("cache_creation_input_tokens"), "cachedInputTokens": count("cache_read_input_tokens"),
-                        "outputTokens": count("output_tokens"), "totalCostUsd": message["total_cost_usd"]}),
+                    usage: json!({
+                        "inputTokens": usage["input_tokens"], "outputTokens": usage["output_tokens"],
+                        "cachedInputTokens": usage["cache_read_input_tokens"],
+                        "cachedWriteTokens": usage["cache_creation_input_tokens"],
+                        "totalCostUsd": message["total_cost_usd"],
+                    }),
                 }));
             }
             _ => {}
@@ -432,13 +435,14 @@ mod tests {
             json!({"type": "assistant", "session_id": "s", "message": {"id": "m", "content": [{"type": "text", "text": "Hello"}, {"type": "tool_use", "id": "u", "name": "Edit", "input": {"file_path": "a", "old_string": "1", "new_string": "2"}}]}}),
             json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "u", "content": "ok"}]}}),
             json!({"type": "assistant", "message": {"id": "n", "content": [{"type": "text", "text": "Whole"}]}}),
-            json!({"type": "result", "subtype": "success", "result": "Whole", "usage": {"input_tokens": 1, "output_tokens": 2}}),
+            json!({"type": "result", "subtype": "success", "result": "Whole", "usage": {"input_tokens": 1, "output_tokens": 2, "cache_creation_input_tokens": 3, "cache_read_input_tokens": 4}}),
         ]);
         let events = drain(&mut claude, &script);
         let texts: String = events.iter().filter_map(|event| if let Event::Update(update) = event { update["content"]["text"].as_str() } else { None }).collect();
         assert_eq!(texts, "HelloWhole");
         assert!(events.iter().any(|event| matches!(event, Event::Update(update) if update["toolCallId"] == "u" && update["content"][0]["newText"] == "2")));
-        assert!(matches!(events.last(), Some(Event::Done(outcome)) if outcome.stop_reason == "end_turn" && outcome.usage["outputTokens"] == 2));
+        assert!(matches!(events.last(), Some(Event::Done(outcome)) if outcome.stop_reason == "end_turn" && outcome.usage["outputTokens"] == 2
+            && outcome.usage["inputTokens"] == 1 && outcome.usage["cachedWriteTokens"] == 3 && outcome.usage["cachedInputTokens"] == 4));
         assert_eq!(claude.handle(), Some(json!({"sessionId": "s"})));
     }
 

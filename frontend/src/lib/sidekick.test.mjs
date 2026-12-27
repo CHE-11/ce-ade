@@ -40,6 +40,9 @@ import * as React from "react";
 import * as jsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as icons from "lucide-react";
+import * as commandHelpers from "./agent-commands.ts";
+import * as chatCost from "./chat-cost.ts";
+import * as models from "./agent-models.ts";
 
 function loadComponent(file, modules) {
   const source = readFileSync(new URL("../components/" + file + ".tsx", import.meta.url), "utf8");
@@ -58,6 +61,7 @@ test("restored Sidekick editor tabs have distinct host, panel and toolbar IDs", 
     "../../../lib/sidekick-navigation": {groups},
     "../../../lib/use-worktree-project": {useWorktreeProject: () => false},
     "../../../lib/stores/commands": {useCommands: select => select({running:{}})},
+    "../../../lib/stores/editor": {useEditor: select => select({project:null}), activeTabOf: () => null},
     "../../../lib/stores/agents": {useAgents: select => select({active:{agent:"codex",name:"main"}})},
     "../../../lib/stores/chat-stats": {useChatStats: select => select({project:null})},
     "./CommandsPanelView": {CommandsPanelView: () => null},
@@ -74,9 +78,107 @@ test("restored Sidekick editor tabs have distinct host, panel and toolbar IDs", 
   }).join("");
   const ids = [...html.matchAll(/ id="([^"]+)"/g)].map(match => match[1]);
   assert.equal(new Set(ids).size, ids.length);
+  assert.equal(html.match(/Select a Chat to Use the Sidekick/g)?.length, 2);
   assert.equal(html.match(/role="toolbar"/g)?.length, 2);
   assert.match(html, /id="editor-0-views-Commands"[^>]*aria-pressed="true"/);
   assert.match(html, /id="editor-1-views-Chat-Stats"[^>]*aria-pressed="true"/);
+});
+
+test("all Sidekick views follow editor focus even when the agent store remembers another chat", () => {
+  const project = "/work";
+  const tab = {kind:"agent", agent:"codex", session:"alpha"};
+  const editor = {project, active:tab};
+  const agents = {project, active:{agent:"other",name:"previous"}};
+  const command = (key, changes) => ({
+    ...tab, project, key, ...changes, startedAt:1,
+    tool:{title:key, toolKind:"execute", status:"in_progress", rawInput:{command:key}},
+  });
+  const running = {
+    here:command("focused-command"),
+    other:command("wrong-session",{session:"beta"}),
+    provider:command("wrong-provider",{agent:"other"}),
+    elsewhere:command("wrong-project",{project:"/elsewhere"}),
+  };
+  const owner = ({agent,name}) => agent + "/" + name;
+  const modules = {
+    react: React, "react/jsx-runtime": jsxRuntime, "lucide-react": icons,
+    "../../../lib/cn": {cn: (...parts) => parts.join(" ")},
+    "../../../lib/sidekick-navigation": {groups},
+    "../../../lib/use-worktree-project": {useWorktreeProject: () => true},
+    "../../../lib/paths": {sameProject: (a,b) => a === b},
+    "../../../lib/stores/editor": {useEditor: select => select(editor), activeTabOf: state => state.active},
+    "../../../lib/stores/agents": {useAgents: select => select(agents)},
+    "../../../lib/stores/chat-stats": {useChatStats: select => select({project})},
+    "../../../lib/stores/commands": {useCommands: select => select({running,history:{}})},
+    "../../../lib/stores/tasks": {useTasks: select => select({runs:{}})},
+    "../../../lib/agent-commands": commandHelpers,
+    "../../../lib/chat-stats": {formatDuration: String},
+    "../../../lib/useCommandClock": {useCommandClock: () => 10},
+    "@/components/Combobox": {Combobox: () => null},
+    "./DashboardPanelView": {DashboardPanelView: owner},
+    "./ChatStatsPanelView": {ChatStatsPanelView: owner},
+  };
+  for (const file of ["CommandsPanelView","SidekickViewToolbar"]) {
+    modules["./"+file] = loadComponent("Panels/SidekickPanel/"+file, modules);
+  }
+  const {SidekickPanel} = loadComponent("Panels/SidekickPanel/SidekickPanel", modules);
+  const render = view => renderToStaticMarkup(React.createElement(SidekickPanel, {project,scope:"left",visible:true,view}));
+  for (const view of Object.values(groups).flat()) {
+    editor.active = tab;
+    const html = render(view);
+    assert.doesNotMatch(html, /session-picker|left-scope|left-commands-project|wrong-/);
+    assert.match(html, /Commands \(1 running\)/);
+    assert.match(html, view === "Commands" ? /focused-command/ : /codex\/alpha/);
+    editor.active = {...tab, session:"beta"};
+    assert.match(render(view), view === "Commands" ? /wrong-session/ : /codex\/beta/);
+    for (const inactive of [null, {kind:"file"}, {kind:"view",tool:"sidekick"}]) {
+      editor.active = inactive;
+      const empty = render(view);
+      assert.match(empty, /Select a Chat to Use the Sidekick/);
+      assert.doesNotMatch(empty, /running|focused-command|codex\/|previous/);
+    }
+  }
+  editor.active = tab;
+  editor.project = "/elsewhere";
+  assert.match(render("Commands"), /Select a Chat to Use the Sidekick/);
+  editor.project = project;
+  agents.project = "/elsewhere";
+  assert.match(render("Overview"), /Select a Chat to Use the Sidekick/);
+});
+
+test("Chat Stats opens Turns, keeps individual disclosures and displays the cache estimate", () => {
+  const quote = {id:"model", inputPerMillion:2, outputPerMillion:10, cacheReadPerMillion:0.25};
+  const turn = {
+    model:quote.id, turnId:"one", prompt:"First request", status:"done", durationMs:100,
+    usage:{input:1_000_000,cachedRead:800_000,output:100_000}, cost:null, sources:[], toolCalls:{},
+  };
+  const chat = {turns:[turn],cost:null};
+  const modules = {
+    react:React, "react/jsx-runtime":jsxRuntime, "lucide-react":icons,
+    "zustand/react/shallow":{useShallow:selector=>selector},
+    "../../../lib/cn":{cn:(...values)=>values.join(" ")},
+    "../../../lib/chat-cost":chatCost, "../../../lib/agent-models":models,
+    "../../../lib/stores/agent-catalog":{useAgentCatalog:select=>select({catalog:{codex:[quote]}})},
+    "../../../lib/stores/agents":{sessionKey:()=>"",useAgents:select=>select({states:{}})},
+    "../../../lib/stores/settings":{useSettings:select=>select({agents:{customAgents:[]}})},
+    "../../../lib/stores/chat-stats":{useChatStatsFor:()=>chat},
+    "../../Agent/AgentBrandIcon":{hasAgentBrand:()=>false},
+    "../../../lib/chat-stats":{
+      hasUsage:()=>true, formatDuration:String, formatTokens:String, formatExact:String,
+      formatCost:cost=>String(cost?.amount), totalsOf:()=>({usage:turn.usage,turns:1,toolCalls:{},sources:[]}),
+    },
+  };
+  for (const file of ["ChatStatsParts","ChatStatsActivity","ChatStatsUsage"]) {
+    const component = loadComponent("Agent/ChatStats/"+file, modules);
+    modules["./"+file] = modules["../../Agent/ChatStats/"+file] = component;
+  }
+  const {ChatStatsPanelView} = loadComponent("Panels/SidekickPanel/ChatStatsPanelView", modules);
+  const html = renderToStaticMarkup(React.createElement(ChatStatsPanelView,{agent:"codex",name:"alpha",visible:true}));
+  assert.match(html,/id="chat-stats-turns-toggle"[^>]*aria-expanded="true"/);
+  assert.match(html,/id="chat-stats-turn-0-row"[^>]*aria-expanded="false"/);
+  assert.doesNotMatch(html,/id="chat-stats-sources/);
+  assert.match(html,/id="chat-stats-cost-total-value"[^>]*>1\.6</);
+  assert.match(html,/id="chat-stats-cost-read-value"[^>]*>0\.2</);
 });
 
 test("Sidekick exposes eight direct buttons with one selection and keyboard focus movement", () => {
@@ -91,7 +193,7 @@ test("Sidekick exposes eight direct buttons with one selection and keyboard focu
   };
   const {SidekickViewToolbar} = loadComponent("Panels/SidekickPanel/SidekickViewToolbar", modules);
   const calls = [];
-  const render = (view, worktrees = true) => SidekickViewToolbar({id:"left",view,worktrees,go:name=>calls.push(name)}).children.children;
+  const render = (view, worktrees = true) => SidekickViewToolbar({id:"left",view,worktrees,running:Object.keys(running).length,go:name=>calls.push(name)}).children.children;
   const names = ["Overview","Plan","Agents","Commands","Changes","Worktrees","Activity","Chat Stats"];
   assert.deepEqual(render("Overview", false).map(b=>b["aria-label"]), names.filter(name=>name!=="Worktrees"));
   const buttons = render("Overview");

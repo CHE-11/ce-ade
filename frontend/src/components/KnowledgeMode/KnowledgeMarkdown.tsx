@@ -200,7 +200,7 @@ function DataviewBlock({ id, result, onOpenPath }: {
       </ul>
     );
   }
-  const columns = result.query.kind === "TASK" ? ["task", "note"] : result.query.columns;
+  const { columns } = result.query;
   return (
     <div id={id} className="my-2 overflow-x-auto">
       <table id={id + "-table"} className="border-collapse text-xs">
@@ -211,15 +211,8 @@ function DataviewBlock({ id, result, onOpenPath }: {
         </thead>
         <tbody id={id + "-body"}>
           {result.rows.map((row, index) => (
-            <tr id={id + "-row-" + index} key={row.note.path + ":" + (row.task?.line ?? index)}>
-              {result.query.kind === "TASK" ? (
-                <>
-                  <td id={id + "-task-" + index} className="border border-zinc-700 px-2 py-1">{row.task?.done ? "[x] " : "[ ] "}{row.task?.text}</td>
-                  <td id={id + "-note-" + index} className="border border-zinc-700 px-2 py-1">
-                    <button id={id + "-note-link-" + index} type="button" className="text-sky-300 hover:underline" onClick={() => onOpenPath(row.note.absolute)}>{row.note.title}</button>
-                  </td>
-                </>
-              ) : columns.map(column => (
+            <tr id={id + "-row-" + index} key={row.note.path + ":" + index}>
+              {columns.map(column => (
                 <td id={id + "-cell-" + index + "-" + column} key={column} className="border border-zinc-700 px-2 py-1">
                   {column === "file.link" || column === "file.name" ? (
                     <button id={id + "-cell-link-" + index + "-" + column} type="button" className="text-sky-300 hover:underline" onClick={() => onOpenPath(row.note.absolute)}>

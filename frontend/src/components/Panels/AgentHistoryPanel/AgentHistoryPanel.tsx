@@ -4,8 +4,8 @@ import { agentTranscripts, transcriptSettings } from "../../../lib/git-client";
 import { useSavedChats, withSavedChats, type ChatListItem } from "../../Agent/SavedTranscripts";
 import { SavedChatRow, useSyncedChat } from "../../Agent/SavedChatRow";
 import { sessionSummary } from "../../../lib/agent/session-summary";
-import { useTaskApprovalChats } from "../../../lib/agent/use-task-approval-chats";
-import { AgentTaskApprovalIcon } from "../../Agent/AgentTaskApprovalIcon";
+import { useApprovalChats } from "../../../lib/agent/use-approval-chats";
+import { AgentApprovalIcon } from "../../Agent/AgentApprovalIcon";
 import { useQuestionChats } from "../../../lib/agent/use-question-chats";
 import { activityKey } from "../../../lib/agent-activity";
 import { AgentQuestionIcon } from "../../Agent/AgentQuestionIcon";
@@ -270,7 +270,7 @@ function ChatRow({
         </div>, document.body,
       )}
       {grouped && hasApproval ? (
-        <AgentTaskApprovalIcon id={`${chatId}-icon`} />
+        <AgentApprovalIcon id={`${chatId}-icon`} />
       ) : grouped && hasQuestion ? (
         <AgentQuestionIcon id={`${chatId}-icon`} />
       ) : grouped && hasPlan ? (
@@ -286,7 +286,7 @@ function ChatRow({
       ) : (
         <Sparkles id={`${chatId}-icon`} size={12} className="shrink-0 text-violet-300" />
       )}
-      {!grouped && hasApproval ? <AgentTaskApprovalIcon id={`${chatId}-approval`} /> :
+      {!grouped && hasApproval ? <AgentApprovalIcon id={`${chatId}-approval`} /> :
         !grouped && hasQuestion ? <AgentQuestionIcon id={`${chatId}-question`} /> :
         !grouped && hasPlan ? <AgentPlanIcon id={`${chatId}-plan`} /> :
         !grouped && running ? <Loader2 id={`${chatId}-running`} size={12} className="shrink-0 animate-spin text-violet-300" /> : null}
@@ -365,7 +365,7 @@ function ChatRow({
 export function AgentHistoryPanel({ project, active }: Props) {
   const questions = useQuestionChats();
   const plans = usePlanChats();
-  const approvals = useTaskApprovalChats();
+  const approvals = useApprovalChats();
   const runtime = useAgents((state) => state.runtime);
   const customAgents = useSettings((state) => state.agents.customAgents);
   const enabledAgents = useSettings((state) => state.agents.enabledAgents);

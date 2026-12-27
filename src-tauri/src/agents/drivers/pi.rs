@@ -45,8 +45,10 @@ struct Turn {
     error: Option<String>,
     input: u64,
     cached: u64,
+    written: u64,
     output: u64,
-    cost: f64,
+    cost: Option<f64>,
+    missing_cost: bool,
     /// Tokens in the last request.
     context: u64,
 }
@@ -274,10 +276,15 @@ impl<W: Wire> Pi<W> {
                 }
                 let usage = &message["usage"];
                 let count = |key: &str| usage[key].as_u64().unwrap_or(0);
-                self.turn.input += count("input") + count("cacheWrite");
+                self.turn.input += count("input");
+                self.turn.written += count("cacheWrite");
                 self.turn.cached += count("cacheRead");
                 self.turn.output += count("output");
-                self.turn.cost += usage["cost"]["total"].as_f64().unwrap_or(0.0);
+                if let Some(cost) = usage["cost"]["total"].as_f64() {
+                    *self.turn.cost.get_or_insert(0.0) += cost;
+                } else {
+                    self.turn.missing_cost = true;
+                }
                 if count("totalTokens") > 0 {
                     self.turn.context = count("totalTokens");
                 }
@@ -309,7 +316,11 @@ impl<W: Wire> Pi<W> {
                 let error = turn.error.filter(|_| !stopped);
                 self.events.push_back(Event::Done(Outcome {
                     stop_reason: if stopped { "cancelled" } else if error.is_some() { "error" } else { "end_turn" }.into(),
-                    usage: json!({"inputTokens": turn.input, "cachedInputTokens": turn.cached, "outputTokens": turn.output, "totalCostUsd": turn.cost}),
+                    usage: json!({
+                        "inputTokens": turn.input, "outputTokens": turn.output,
+                        "cachedInputTokens": turn.cached, "cachedWriteTokens": turn.written,
+                        "totalCostUsd": turn.cost.filter(|_| !turn.missing_cost),
+                    }),
                     error,
                 }));
             }
@@ -471,7 +482,7 @@ mod tests {
         assert!(pi.handle().is_none(), "nothing is saved yet");
         let text = |text: &str| json!({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": text}});
         let end = |more: Value| json!({"type": "message_end", "message": with(&json!({"role": "assistant", "content": [{"type": "text", "text": "Hello"}],
-            "usage": {"input": 2, "cacheRead": 1, "output": 3, "totalTokens": 6}}), more)});
+            "usage": {"input": 2, "cacheRead": 1, "cacheWrite": 2, "output": 1, "totalTokens": 6}}), more)});
         script.push([
             json!({"type": "message_start", "message": {"role": "assistant"}}), text("Hel"), text("lo"), end(json!({"stopReason": "error", "errorMessage": "busy"})),
             json!({"type": "tool_execution_start", "toolCallId": "t", "toolName": "edit", "args": {"path": "a", "edits": [{"oldText": "1", "newText": "2"}]}}),
@@ -484,7 +495,8 @@ mod tests {
         assert_eq!(texts, "HelloHello", "streamed text is shown once, and whole text is not lost");
         assert!(events.iter().any(|event| matches!(event, Event::Update(update) if update["content"][0]["newText"] == "2")));
         assert!(events.iter().any(|event| matches!(event, Event::Update(update) if update["used"] == 6 && update["size"] == 10)));
-        assert!(matches!(events.last(), Some(Event::Done(done)) if done.stop_reason == "end_turn" && done.error.is_none() && done.usage["inputTokens"] == 4));
+        assert!(matches!(events.last(), Some(Event::Done(done)) if done.stop_reason == "end_turn" && done.error.is_none() && done.usage["inputTokens"] == 4
+            && done.usage["cachedWriteTokens"] == 4 && done.usage["totalCostUsd"].is_null()));
         assert_eq!(pi.handle(), Some(json!({"sessionId": "s"})));
         script.push([end(json!({"stopReason": "error", "errorMessage": "No credit"})), json!({"type": "agent_settled"})]);
         assert!(matches!(drain(&mut pi, &script).last(), Some(Event::Done(done)) if done.error.as_deref() == Some("No credit")));

@@ -489,12 +489,26 @@ body:has(#companion-shell) {
   margin: 0;
   white-space: pre-wrap;
 }
+.shell .queueDrawer #queued-provider-hint {
+  color: var(--muted);
+  font-size: 0.8125rem;
+  margin-bottom: 8px;
+}
 .shell .queueDrawer .queuedActions {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
   gap: 8px;
 }
-.shell .queueDrawer .queuedActions button {
+.shell .queueDrawer .queuedActions :is(select, span) {
+  flex: 1 1 9rem;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.shell .queueDrawer .queuedActions :is(button, select) {
   min-height: 36px;
   padding: 6px 10px;
   border: 1px solid var(--line);
@@ -503,7 +517,7 @@ body:has(#companion-shell) {
   color: var(--ink);
   font-size: 0.8125rem;
 }
-.shell .queueDrawer .queuedActions button:disabled {
+.shell .queueDrawer .queuedActions :disabled {
   opacity: 0.5;
 }
 .shell .queueDrawer .queuedActions button.queuedSend {
@@ -615,17 +629,36 @@ body:has(#companion-shell) {
   padding: 0;
 }
 .shell nav { width: 100%; margin: 0; }
-.shell > aside[role="status"] {
-  flex: none;
-  margin: 0;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  color: var(--muted);
-  padding: 6px 18px;
-  font-size: 0.8125rem;
+.shell .connectionNotice {
+  position: absolute;
+  inset: calc(env(safe-area-inset-top) + 12px) env(safe-area-inset-right) auto env(safe-area-inset-left);
+  z-index: 5;
+  margin-inline: auto;
+  width: min(440px, calc(100% - env(safe-area-inset-left) - env(safe-area-inset-right) - 24px));
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  padding: 4px 4px 4px 16px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 6px 24px #0002;
+  font-size: 0.875rem;
   overflow-wrap: anywhere;
-  max-height: 15vh;
-  overflow: auto;
+  animation: connectionIn .16s ease-out;
+}
+.shell .connectionNotice > div {
+  flex: 1;
+  min-width: 0;
+  padding-top: 12px;
+  padding-bottom: 8px;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.shell .connectionNotice > div button { color: var(--accent); }
+@keyframes connectionIn {
+  from { opacity: 0; transform: translateY(-12px); }
 }
 
 /* Shared catalog controls */

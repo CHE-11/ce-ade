@@ -2,20 +2,22 @@ import { onSecond } from "../../../lib/runtime/shared-clock";
 import { BarChart3, Copy, Eraser, Loader2, MoreHorizontal, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { builtinAgentLabel } from "../../../lib/agent-models";
-import { formatCost, formatDuration, formatTokens, hasUsage, projectTotals, totalsOf } from "../../../lib/chat-stats";
-import { cn } from "../../../lib/cn";
+import { builtinAgentLabel, quotesForAdvertised } from "../../../lib/agent-models";
+import { priceChat } from "../../../lib/chat-cost";
+import { useAgentCatalog } from "../../../lib/stores/agent-catalog";
+import { formatCost, formatDuration, formatTokens, hasUsage, totalsOf } from "../../../lib/chat-stats";
 import { sessionKey, useAgents } from "../../../lib/stores/agents";
 import { useChatStats, useChatStatsFor } from "../../../lib/stores/chat-stats";
 import { useSettings } from "../../../lib/stores/settings";
 import { ContextMenu, ContextMenuItem } from "../../ContextMenu";
 import { AgentBrandIcon, hasAgentBrand } from "../../Agent/AgentBrandIcon";
-import { ActivitySection, SourcesSection, TurnsSection } from "../../Agent/ChatStats/ChatStatsActivity";
+import { ActivitySection, TurnsSection } from "../../Agent/ChatStats/ChatStatsActivity";
 import { Section, type Sid } from "../../Agent/ChatStats/ChatStatsParts";
 import { ContextMeter, CostRow, TokenCards } from "../../Agent/ChatStats/ChatStatsUsage";
 
 type Props = {
-  project: string | null;
+  agent: string;
+  name: string;
   /** The panel is on screen. The running clock only ticks then. */
   visible: boolean;
   /** Id prefix so a side panel and an editor tab can show the panel together. */
@@ -41,32 +43,35 @@ function Empty({ sid, id, children }: { sid: Sid; id: string; children: string }
   );
 }
 
-export function ChatStatsPanelView({ project, visible, instance }: Props) {
+export function ChatStatsPanelView({ agent, name, visible, instance }: Props) {
   const sid: Sid = (id) => (instance ? `${instance}-${id}` : id);
-  const active = useAgents(
-    useShallow((state) => ({ agent: state.active.agent, name: state.active.name })),
-  );
   const running = useAgents(
     useShallow((state) => {
-      const current = state.states[sessionKey(state.active.agent, state.active.name)]?.running;
+      const current = state.states[sessionKey(agent, name)]?.running;
       return current ? { startedAt: current.startedAt, cancelling: current.cancelling } : null;
     }),
   );
   const customAgents = useSettings((state) => state.agents.customAgents);
-  const chat = useChatStatsFor(active.agent, active.name);
-  const chats = useChatStats((state) => state.chats);
+  const chat = useChatStatsFor(agent, name);
   const [menu, setMenu] = useState<{ x: number; y: number; right: number } | null>(null);
   useEffect(() => { setMenu(null); }, []);
   const [copied, setCopied] = useState(false);
   const now = useNow(visible && Boolean(running));
 
-  const turns = useMemo(() => chat?.turns ?? [], [chat]);
-  const totals = useMemo(() => totalsOf(turns, chat?.cost ?? null), [turns, chat?.cost]);
-  const projectSummary = useMemo(() => projectTotals(Object.values(chats)), [chats]);
+  const catalog = useAgentCatalog(state => state.catalog);
+  const pricing = useMemo(() => {
+    const turns = chat?.turns ?? [];
+    const models = new Set(turns.flatMap(turn => !turn.cost && turn.model ? [turn.model] : []));
+    const quotes = models.size ? quotesForAdvertised(catalog[agent] ?? [],
+      Array.from(models, id => ({ id, name: id })), agent, catalog) : [];
+    return priceChat(agent, turns, chat?.cost ?? null, quotes);
+  }, [agent, catalog, chat]);
+  const { turns } = pricing;
+  const totals = useMemo(() => ({ ...totalsOf(turns), cost: pricing.total }), [turns, pricing.total]);
   const liveTurn = turns.length > 0 && turns[turns.length - 1].status === null ? turns[turns.length - 1] : null;
   const lastFinished = [...turns].reverse().find((turn) => turn.status !== null) ?? null;
 
-  const agentLabel = customAgents.find((item) => item.name === active.agent)?.label || builtinAgentLabel(active.agent);
+  const agentLabel = customAgents.find((item) => item.name === agent)?.label || builtinAgentLabel(agent);
   const model = liveTurn?.model ?? lastFinished?.model ?? null;
   const thinking = liveTurn?.thinking ?? lastFinished?.thinking ?? null;
   const reportsUsage = turns.some((turn) => hasUsage(turn.usage));
@@ -78,19 +83,9 @@ export function ChatStatsPanelView({ project, visible, instance }: Props) {
     return () => window.clearTimeout(timer);
   }, [copied]);
 
-  if (!project) {
-    return (
-      <div id={sid("chat-stats-panel")} data-text-find="" className="flex min-h-0 flex-1 flex-col">
-        <Empty sid={sid} id="chat-stats-no-project">
-          Open a project to see chat stats.
-        </Empty>
-      </div>
-    );
-  }
-
   const copyJson = () => {
     setMenu(null);
-    const payload = { agent: active.agent, session: active.name, totals, stats: chat };
+    const payload = { agent, session: name, totals, stats: chat };
     void navigator.clipboard.writeText(JSON.stringify(payload, null, 2)).then(() => setCopied(true));
   };
 
@@ -120,8 +115,8 @@ export function ChatStatsPanelView({ project, visible, instance }: Props) {
       </div>
 
       <div id={sid("chat-stats-chat")} className="flex shrink-0 items-center gap-2 px-3 pb-2">
-        {hasAgentBrand(active.agent) ? (
-          <AgentBrandIcon id={sid("chat-stats-agent-icon")} agent={active.agent} className="size-4" />
+        {hasAgentBrand(agent) ? (
+          <AgentBrandIcon id={sid("chat-stats-agent-icon")} agent={agent} className="size-4" />
         ) : (
           <Sparkles id={sid("chat-stats-agent-icon")} size={14} className="shrink-0 text-violet-300" />
         )}
@@ -147,7 +142,7 @@ export function ChatStatsPanelView({ project, visible, instance }: Props) {
         </Empty>
       ) : (
         <div id={sid("chat-stats-scroll")} className="min-h-0 flex-1 overflow-y-auto">
-          <Section sid={sid} id="usage" title="Tokens" aside={totals.cost ? formatCost(totals.cost) : undefined}>
+          <Section sid={sid} id="usage" title="Tokens" aside={pricing.total ? (pricing.total.partial ? "Partial " : pricing.total.estimated ? "Est. " : "") + formatCost(pricing.total) : undefined}>
             {totals.usage.total != null && <div id={sid("chat-stats-total")} className="mb-2 text-xl font-medium tracking-tight text-zinc-100 tabular-nums">{formatTokens(totals.usage.total)}</div>}
             {!reportsUsage && finishedCount > 0 ? (
               <p id={sid("chat-stats-no-usage")} className="mb-2 rounded-md border border-zinc-800 bg-zinc-900/60 px-2 py-1.5 text-[11px] leading-4 text-zinc-400">
@@ -156,7 +151,7 @@ export function ChatStatsPanelView({ project, visible, instance }: Props) {
             ) : null}
             {reportsUsage && <>
             <TokenCards sid={sid} usage={totals.usage} live={liveTurn?.usage ?? null} agentLabel={agentLabel} />
-            <CostRow sid={sid} total={totals.cost} last={liveTurn?.cost ?? lastFinished?.cost ?? null} />
+            <CostRow sid={sid} pricing={pricing} />
             </>}
           </Section>
 
@@ -168,35 +163,11 @@ export function ChatStatsPanelView({ project, visible, instance }: Props) {
             <ActivitySection sid={sid} totals={totals} />
           </Section>
 
-          <Section sid={sid} id="sources" title="Sources" aside={String(totals.sources.length)}>
-            <SourcesSection sid={sid} sources={totals.sources} />
-          </Section>
-
-          <Section sid={sid} id="turns" title="Turns" aside={String(turns.length)} defaultOpen={false}>
+          <Section sid={sid} id="turns" title="Turns" aside={String(turns.length)}>
             <TurnsSection sid={sid} turns={turns} now={now} />
           </Section>
         </div>
       )}
-
-      <footer id={sid("chat-stats-project")} className={cn("shrink-0 border-t border-zinc-800 px-3 py-1.5 text-[10px] text-zinc-500", turns.length === 0 && "mt-auto")}>
-        <div id={sid("chat-stats-project-row")} className="flex items-center gap-2 tabular-nums">
-          <span id={sid("chat-stats-project-label")} className="font-semibold tracking-wide uppercase">
-            Project
-          </span>
-          <span id={sid("chat-stats-project-chats")}>
-            {projectSummary.chats} {projectSummary.chats === 1 ? "chat" : "chats"}
-          </span>
-          <span id={sid("chat-stats-project-turns")}>{projectSummary.turns} turns</span>
-          <span id={sid("chat-stats-project-tokens")} title="Tokens in and out across every chat in this project">
-            {formatTokens(projectSummary.usage.input)} in · {formatTokens(projectSummary.usage.output)} out
-          </span>
-          {projectSummary.cost ? (
-            <span id={sid("chat-stats-project-cost")} className="ml-auto text-zinc-300">
-              {formatCost(projectSummary.cost)}
-            </span>
-          ) : null}
-        </div>
-      </footer>
 
       {menu ? (
         <ContextMenu id={sid("chat-stats-menu")} label="Chat stats actions" x={menu.x} y={menu.y} anchorRight={menu.right} onClose={() => {setMenu(null); document.getElementById(sid("chat-stats-menu-button"))?.focus();}}>
@@ -209,7 +180,7 @@ export function ChatStatsPanelView({ project, visible, instance }: Props) {
             disabled={!chat || finishedCount === 0}
             onClick={() => {
               setMenu(null);
-              useChatStats.getState().resetChat(active.agent, active.name);
+              useChatStats.getState().resetChat(agent, name);
             }}
           />
         </ContextMenu>

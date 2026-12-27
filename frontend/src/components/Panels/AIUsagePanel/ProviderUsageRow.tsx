@@ -12,8 +12,8 @@ const links = new Map([
   ["copilot", "https://github.com/settings/copilot"],
 ]);
 
-export function ProviderUsageRow({ id, name, label, localSessions, turns, weekTokens, localTokens, reading, now, remaining, refresh }: {
-  id: string; name: string; label: string; localSessions: boolean; turns: number; weekTokens: number | null; localTokens: number | null; reading?: Reading; now: number; remaining: boolean; refresh: () => void;
+export function ProviderUsageRow({ id, name, label, turns, weekTokens, localTokens, reading, now, remaining, refresh }: {
+  id: string; name: string; label: string; turns: number; weekTokens: number | null; localTokens: number | null; reading?: Reading; now: number; remaining: boolean; refresh: () => void;
 }) {
   const data = reading?.data;
   const [linkError, setLinkError] = useState(false);
@@ -22,7 +22,7 @@ export function ProviderUsageRow({ id, name, label, localSessions, turns, weekTo
   const tokens = data?.todayTokens ?? localTokens;
   const recent = data?.recentTokens;
   const hasActivity = tokens != null || recent != null || turns > 0;
-  const empty = localSessions ? "No recent usage record found." : "Include local sessions to check for recent usage.";
+  const empty = "No recent usage record found.";
   const message = reading?.stale || data?.status === "failed" ? "Refresh failed. Retry when connected."
     : data?.status === "unauthenticated" ? "Sign in with the provider CLI, then refresh."
     : !data && supported.has(name) ? "Checking account…"

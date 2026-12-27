@@ -16,7 +16,21 @@ type Props = {
   submitting: boolean;
   onSubmit: (answers: AgentQuestionAnswer[], note?: string) => void;
   onSkip: () => void;
+  /** Shown inside another card, which supplies the heading and frame. It never takes focus by itself. */
+  embedded?: boolean;
+  tabbable?: boolean;
 };
+
+type SavedAnswer = { step: number; drafts: Record<string, DraftAnswer>; noteOpen: boolean; note: string };
+
+/** Unsent answers by request ID, so one started in the chat or on the Dashboard is not lost when that tab closes. */
+const savedAnswers = new Map<string, SavedAnswer>();
+
+function saveAnswer(requestId: string, answer: SavedAnswer) {
+  savedAnswers.delete(requestId);
+  savedAnswers.set(requestId, answer);
+  if (savedAnswers.size > 50) savedAnswers.delete(savedAnswers.keys().next().value!);
+}
 
 function emptyDraft(item: AgentQuestionItem): DraftAnswer {
   return {
@@ -32,26 +46,32 @@ function isQuestionAnswered(item: AgentQuestionItem, draft: DraftAnswer | undefi
   return draft.selected.length > 0 || (draft.otherActive && draft.otherText.trim().length > 0);
 }
 
-export function AgentQuestionCard({ scope = "", request, submitting, onSubmit, onSkip }: Props) {
+export function AgentQuestionCard({ scope = "", request, submitting, onSubmit, onSkip, embedded = false, tabbable = false }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const questions = request.questions;
-  const [step, setStep] = useState(0);
+  const saved = savedAnswers.get(request.requestId);
+  const [step, setStep] = useState(saved?.step ?? 0);
   const [drafts, setDrafts] = useState<Record<string, DraftAnswer>>(() =>
-    Object.fromEntries(questions.map((item) => [item.id, emptyDraft(item)])),
+    saved?.drafts ?? Object.fromEntries(questions.map((item) => [item.id, emptyDraft(item)])),
   );
-  const [noteOpen, setNoteOpen] = useState(false);
-  const [note, setNote] = useState("");
+  const [noteOpen, setNoteOpen] = useState(saved?.noteOpen ?? false);
+  const [note, setNote] = useState(saved?.note ?? "");
+  useEffect(() => saveAnswer(request.requestId, { step, drafts, noteOpen, note }), [request.requestId, step, drafts, noteOpen, note]);
   const otherInputRef = useRef<HTMLInputElement>(null);
 
   const safeStep = Math.min(step, Math.max(0, questions.length - 1));
   const current = questions[safeStep];
   const draft = current ? (drafts[current.id] ?? emptyDraft(current)) : null;
 
+  const focusKey = `${safeStep}:${draft?.otherActive === true}`;
+  const focusedKey = useRef(embedded ? focusKey : "");
   useEffect(() => {
+    if (focusedKey.current === focusKey) return;
+    focusedKey.current = focusKey;
     if (draft?.otherActive) {
       otherInputRef.current?.focus();
     }
-  }, [safeStep, draft?.otherActive]);
+  }, [focusKey, draft?.otherActive]);
 
   if (!current || !draft) return null;
 
@@ -105,6 +125,13 @@ export function AgentQuestionCard({ scope = "", request, submitting, onSubmit, o
   };
 
   const handleCardKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    if (embedded && event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) handleSubmit();
+      return;
+    }
     if (submitting || event.ctrlKey || event.metaKey || event.altKey) return;
     const target = event.target;
     if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
@@ -124,22 +151,24 @@ export function AgentQuestionCard({ scope = "", request, submitting, onSubmit, o
     <div
       id={sid("agent-question-request")}
       role="group"
-      aria-labelledby={sid("agent-question-title")}
-      tabIndex={-1}
+      aria-label={embedded ? heading : undefined}
+      aria-labelledby={embedded ? undefined : sid("agent-question-title")}
+      tabIndex={tabbable ? 0 : -1}
       onKeyDown={handleCardKeyDown}
-      className="mx-3 mb-2 max-h-[55%] shrink-0 overflow-auto rounded-lg border border-sky-500/40 bg-zinc-950/95 p-3 text-xs text-zinc-200 shadow-lg outline-none"
+      className={cn("text-xs text-zinc-200 outline-none", embedded && "min-w-0 [overflow-wrap:anywhere]",
+        !embedded && "mx-3 mb-2 max-h-[55%] shrink-0 overflow-auto rounded-lg border border-sky-500/40 bg-zinc-950/95 p-3 shadow-lg")}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5">
+      {embedded ? null : <div id={sid("agent-question-header")} className="flex items-center justify-between gap-2">
+        <div id={sid("agent-question-heading")} className="flex min-w-0 items-center gap-1.5">
           <MessageCircleQuestion size={14} className="shrink-0 text-sky-300" />
           <p id={sid("agent-question-title")} role="status" className="truncate font-medium text-sky-200">
             {heading}
           </p>
         </div>
-        <span className="shrink-0 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300 tabular-nums">
+        <span id={sid("agent-question-progress")} className="shrink-0 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300 tabular-nums">
           {questions.length > 1 ? `${safeStep + 1} of ${questions.length}` : "Waiting for your response"}
         </span>
-      </div>
+      </div>}
 
       {questions.length > 1 ? (
         <div id={sid("agent-question-steps")} className="mt-2 flex flex-wrap gap-1">
@@ -148,10 +177,11 @@ export function AgentQuestionCard({ scope = "", request, submitting, onSubmit, o
             const active = index === safeStep;
             return (
               <button
-                key={item.id}
                 id={sid(`agent-question-step-${index}`)}
+                key={item.id}
                 type="button"
                 disabled={submitting}
+                aria-current={active ? "step" : undefined}
                 onClick={() => setStep(index)}
                 className={cn(
                   "flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] transition-colors",
@@ -163,29 +193,29 @@ export function AgentQuestionCard({ scope = "", request, submitting, onSubmit, o
                 )}
               >
                 {answered && !active ? <Check size={10} className="shrink-0" /> : null}
-                <span className="tabular-nums">Q{index + 1}</span>
+                <span id={sid(`agent-question-step-${index}-label`)} className="tabular-nums">Q{index + 1}</span>
               </button>
             );
           })}
         </div>
       ) : null}
 
-      <div className="mt-2.5">
-        <p id={sid("agent-question-prompt")} className="text-[12.5px] leading-snug font-medium text-zinc-100">
+      <div id={sid("agent-question-content")} className={cn(!embedded && "mt-2.5", embedded && questions.length > 1 && "mt-3")}>
+        <p id={sid("agent-question-prompt")} className={cn("leading-snug font-medium text-zinc-100", embedded ? "text-[13px] select-text" : "text-[12.5px]")}>
           {current.question}
         </p>
         {current.multiSelect && totalOptions > 0 ? (
-          <p className="mt-0.5 text-[11px] text-zinc-400">Select all that apply</p>
+          <p id={sid("agent-question-multiple")} className="mt-0.5 text-[11px] text-zinc-400">Select all that apply</p>
         ) : null}
       </div>
 
-      <div id={sid("agent-question-options")} className="mt-2 flex flex-col gap-1.5">
+      <div id={sid("agent-question-options")} className={cn("mt-2 gap-1.5", embedded ? "grid grid-cols-1 items-start @2xl:grid-cols-2" : "flex flex-col")}>
         {current.options.map((option, index) => {
           const picked = draft.selected.includes(option.label);
           return (
             <button
-              key={`${current.id}-opt-${index}`}
               id={sid(`agent-question-option-${index}`)}
+              key={`${current.id}-opt-${index}`}
               type="button"
               disabled={submitting}
               aria-pressed={picked}
@@ -198,6 +228,7 @@ export function AgentQuestionCard({ scope = "", request, submitting, onSubmit, o
               )}
             >
               <span
+                id={sid(`agent-question-option-${index}-indicator`)}
                 className={cn(
                   "mt-0.5 flex size-3.5 shrink-0 items-center justify-center border text-[9px]",
                   current.multiSelect ? "rounded-[3px]" : "rounded-full",
@@ -206,18 +237,18 @@ export function AgentQuestionCard({ scope = "", request, submitting, onSubmit, o
               >
                 {picked ? <Check size={9} strokeWidth={3} /> : null}
               </span>
-              <span className="min-w-0 flex-1">
-                <span className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-mono text-[10.5px] text-zinc-500 tabular-nums">{index + 1}.</span>
-                  <span className="break-words text-zinc-100">{option.label}</span>
+              <span id={sid(`agent-question-option-${index}-body`)} className="min-w-0 flex-1">
+                <span id={sid(`agent-question-option-${index}-heading`)} className="flex flex-wrap items-center gap-1.5">
+                  <span id={sid(`agent-question-option-${index}-number`)} className="text-[10.5px] text-zinc-500 tabular-nums">{index + 1}.</span>
+                  <span id={sid(`agent-question-option-${index}-label`)} className="break-words text-zinc-100">{option.label}</span>
                   {option.recommended ? (
-                    <span className="rounded bg-emerald-500/15 px-1.5 py-0.2 text-[10px] font-medium text-emerald-300">
+                    <span id={sid(`agent-question-option-${index}-recommended`)} className="rounded bg-emerald-500/15 px-1.5 py-0.2 text-[10px] font-medium text-emerald-300">
                       Recommended
                     </span>
                   ) : null}
                 </span>
                 {option.description ? (
-                  <span className="mt-0.5 block text-[11px] leading-snug text-zinc-400">{option.description}</span>
+                  <span id={sid(`agent-question-option-${index}-description`)} className="mt-0.5 block text-[11px] leading-snug text-zinc-400">{option.description}</span>
                 ) : null}
               </span>
             </button>
@@ -226,6 +257,7 @@ export function AgentQuestionCard({ scope = "", request, submitting, onSubmit, o
 
         {totalOptions > 0 ? (
           <div
+            id={sid("agent-question-other")}
             className={cn(
               "flex flex-col gap-1.5 rounded-md border px-2.5 py-1.5 transition-colors",
               draft.otherActive
@@ -242,6 +274,7 @@ export function AgentQuestionCard({ scope = "", request, submitting, onSubmit, o
               className="flex w-full items-center gap-2 text-left"
             >
               <span
+                id={sid("agent-question-other-indicator")}
                 className={cn(
                   "flex size-3.5 shrink-0 items-center justify-center border",
                   current.multiSelect ? "rounded-[3px]" : "rounded-full",
@@ -250,13 +283,14 @@ export function AgentQuestionCard({ scope = "", request, submitting, onSubmit, o
               >
                 {draft.otherActive ? <Check size={9} strokeWidth={3} /> : null}
               </span>
-              <span className="font-mono text-[10.5px] text-zinc-500 tabular-nums">{totalOptions + 1}.</span>
-              <span className="text-zinc-200">Other</span>
+              <span id={sid("agent-question-other-number")} className="font-mono text-[10.5px] text-zinc-500 tabular-nums">{totalOptions + 1}.</span>
+              <span id={sid("agent-question-other-label")} className="text-zinc-200">Other</span>
             </button>
             {draft.otherActive ? (
               <input
-                ref={otherInputRef}
                 id={sid("agent-question-other-input")}
+                ref={otherInputRef}
+                aria-label="Other answer"
                 type="text"
                 disabled={submitting}
                 value={draft.otherText}
@@ -266,8 +300,9 @@ export function AgentQuestionCard({ scope = "", request, submitting, onSubmit, o
                   updateDraft(current.id, (prev) => ({ ...prev, otherActive: true, otherText: value }));
                 }}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.shiftKey) {
+                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !(embedded && (event.ctrlKey || event.metaKey))) {
                     event.preventDefault();
+                    if (event.repeat) return;
                     if (safeStep < questions.length - 1) {
                       setStep(safeStep + 1);
                     } else if (allAnswered) {
@@ -281,8 +316,9 @@ export function AgentQuestionCard({ scope = "", request, submitting, onSubmit, o
           </div>
         ) : (
           <input
-            ref={otherInputRef}
             id={sid("agent-question-other-input")}
+            ref={otherInputRef}
+            aria-labelledby={sid("agent-question-prompt")}
             type="text"
             disabled={submitting}
             value={draft.otherText}
@@ -292,8 +328,9 @@ export function AgentQuestionCard({ scope = "", request, submitting, onSubmit, o
               updateDraft(current.id, (prev) => ({ ...prev, otherActive: true, otherText: value }));
             }}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !(embedded && (event.ctrlKey || event.metaKey))) {
                 event.preventDefault();
+                if (event.repeat) return;
                 if (safeStep < questions.length - 1) {
                   setStep(safeStep + 1);
                 } else if (allAnswered) {
@@ -309,6 +346,7 @@ export function AgentQuestionCard({ scope = "", request, submitting, onSubmit, o
       {noteOpen ? (
         <input
           id={sid("agent-question-note-input")}
+          aria-label="Optional note for the agent"
           type="text"
           disabled={submitting}
           value={note}
@@ -319,7 +357,7 @@ export function AgentQuestionCard({ scope = "", request, submitting, onSubmit, o
       ) : null}
 
       <div id={sid("agent-question-actions")} className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800/80 pt-2">
-        <div className="flex items-center gap-1.5">
+        <div id={sid("agent-question-skip-actions")} className="flex items-center gap-1.5">
           <Button id={sid("agent-question-skip")} size="xs" variant="ghost" disabled={submitting} onClick={onSkip}>
             Skip
           </Button>
@@ -335,7 +373,7 @@ export function AgentQuestionCard({ scope = "", request, submitting, onSubmit, o
             </button>
           ) : null}
         </div>
-        <div className="flex items-center gap-1.5">
+        <div id={sid("agent-question-answer-actions")} className="flex flex-wrap items-center gap-1.5">
           {questions.length > 1 && safeStep > 0 ? (
             <Button id={sid("agent-question-back")} size="xs" variant="ghost" disabled={submitting} onClick={() => setStep(safeStep - 1)}>
               <ChevronLeft size={12} />
@@ -355,7 +393,7 @@ export function AgentQuestionCard({ scope = "", request, submitting, onSubmit, o
             disabled={!allAnswered || submitting}
             onClick={handleSubmit}
           >
-            {submitting ? <Loader2 size={12} className="animate-spin" /> : null}
+            {submitting ? <Loader2 size={12} className="motion-safe:animate-spin" /> : null}
             {questions.length > 1 ? "Submit answers" : "Submit"}
           </Button>
         </div>

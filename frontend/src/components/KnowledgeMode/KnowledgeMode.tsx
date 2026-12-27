@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Baseline, BookOpen, CalendarDays, CheckSquare, Database, Files, FolderOpen, FolderSearch, Ghost, Hash, History, Link2Off, MessageSquare, Network, Plus, Search, Settings, Table2, Trash2 } from "lucide-react";
+import { FolderOpen, PanelRightClose } from "lucide-react";
 import { confirm, open as openFolder } from "@tauri-apps/plugin-dialog";
 import { fileName, joinPath, projectKey, relativeTo } from "@/lib/paths";
 import { pickedFolderPath } from "@/lib/tree";
@@ -14,7 +14,6 @@ import { ChatModeStatusBar } from "../StatusBar/WorkbenchStatusBar";
 import { panes, positions, resize, type Layout } from "@/lib/chat-panes";
 import { eventBinding } from "@/lib/commands";
 import { cn } from "@/lib/cn";
-import { useLayout } from "@/lib/stores/layout";
 import { knowledgeEditor, lineAt, onlyOccurrence, type NoteRange } from "@/lib/knowledge-editors";
 import { editingChat } from "@/lib/stores/knowledge-ai";
 import {
@@ -38,7 +37,6 @@ import {
 import { useFontZoom } from "@/lib/zoom";
 import type { TabDropZone } from "@/lib/tab-drag";
 import {
-  createDailyNote,
   createUniqueVaultNote,
   createVaultNote,
   ensureVault,
@@ -59,17 +57,26 @@ import {
   type SavedQuery,
 } from "@/lib/knowledge-vault-io";
 import {
+  closeKnowledgeRailSide,
   DEFAULT_VAULT_SETTINGS,
   DEFAULT_VAULT_WORKSPACE,
+  KNOWLEDGE_RAIL_VERSION,
+  moveKnowledgeRailItem,
+  openKnowledgeRailPanel,
   parseVaultSettings,
-  type KnowledgeLeftView,
+  toggleKnowledgeRailPanel,
+  type KnowledgePanelView,
+  type KnowledgeRailBand,
+  type KnowledgeRailItem,
+  type KnowledgeRailSide,
+  type KnowledgeRailState,
   type KnowledgeRightView,
   type KnowledgeView,
   type VaultSettings,
   type VaultWorkspace,
 } from "@/lib/knowledge-vault";
 import type { VaultNote } from "@/lib/knowledge-index";
-import { aliasIndex, isVaultNote, linkUnlinkedMention, noteTitle, resolveWikiLink, safeNoteFileName, slashPath, toggleTaskLine, wikiLinkAt } from "@/lib/knowledge-wiki";
+import { aliasIndex, isVaultNote, linkUnlinkedMention, noteTitle, resolveWikiLink, safeNoteFileName, slashPath, wikiLinkAt } from "@/lib/knowledge-wiki";
 import { emptyNav, moveNav, pushNav, type KnowledgeNav } from "@/lib/knowledge-nav";
 import { applyTemplate, uniqueNoteName } from "@/lib/knowledge-templates";
 import { extractSelection, formatMarkdownTable, mergeNotes, noteRenameTargets, rewriteTag, rewriteWikiTargets, splitNoteByHeadings, wikiTargetFor } from "@/lib/knowledge-refactor";
@@ -88,6 +95,7 @@ import { KnowledgeHoverPreview, noteHover, tagHover, type HoverTarget } from "./
 import { KnowledgeChoiceDialog, KnowledgePromptDialog } from "./KnowledgePromptDialog";
 import { KnowledgeProperties } from "./KnowledgeProperties";
 import { KnowledgeChatPanel, type KnowledgeAsk } from "./KnowledgeChatPanel";
+import { KNOWLEDGE_PANEL_TITLES, KnowledgeActivityRail, KnowledgeRailDragGhost } from "./KnowledgeActivityRail";
 import { useVault } from "./useVault";
 import {
   KnowledgeBacklinksView,
@@ -102,7 +110,6 @@ import {
   KnowledgeRecoveryView,
   KnowledgeSearchView,
   KnowledgeTagsView,
-  KnowledgeTasksView,
   KnowledgeTrashView,
 } from "./KnowledgeSideViews";
 
@@ -121,18 +128,6 @@ type Props = {
 
 type PromptKind = "rename" | "tag-from" | "tag-to" | "extract" | "merge";
 
-const rail = "rounded-md p-2 text-zinc-400 hover:bg-zinc-800 hover:text-white";
-const railOn = "rounded-md bg-zinc-800 p-2 text-sky-300";
-const railCaption = "line-clamp-2 w-full min-w-0 px-1 py-0.5 text-center text-[8px] leading-[1.15] [overflow-wrap:anywhere]";
-
-function knowledgeRailButtonClass(labels: boolean, active = false) {
-  if (!labels) return active ? railOn : rail;
-  return cn(
-    "flex min-h-11 w-full min-w-0 cursor-pointer flex-col items-center justify-center gap-0.5 py-1 transition-colors",
-    active ? "bg-zinc-800 text-sky-300" : "text-zinc-400 hover:bg-zinc-800 hover:text-white",
-  );
-}
-
 const ZONE_FRAME: Record<TabDropZone, string> = {
   left: "inset-y-2 left-2 w-[46%]",
   right: "inset-y-2 right-2 w-[46%]",
@@ -149,20 +144,22 @@ const ZONE_LABEL: Record<TabDropZone, string> = {
   center: "Open here",
 };
 
-const LEFT_TITLE: Record<KnowledgeLeftView, string> = {
-  files: "Files",
-  search: "Search",
-  tags: "Tags",
-  graph: "Graph",
-  dataview: "Dataview",
-  bases: "Bases",
-  tasks: "Tasks",
-  broken: "Broken links",
-  orphans: "Orphans",
-  trash: "Trash",
-  recovery: "Recovery",
-  vault: "Vault",
-};
+function defaultRails(): KnowledgeRailState {
+  return {
+    left: {
+      open: DEFAULT_VAULT_WORKSPACE.leftOpen,
+      active: DEFAULT_VAULT_WORKSPACE.leftView === "vault" ? "files" : DEFAULT_VAULT_WORKSPACE.leftView,
+      order: [...DEFAULT_VAULT_WORKSPACE.leftOrder],
+      topCount: DEFAULT_VAULT_WORKSPACE.leftTopCount,
+    },
+    right: {
+      open: DEFAULT_VAULT_WORKSPACE.rightPanelOpen,
+      active: DEFAULT_VAULT_WORKSPACE.rightPanelView,
+      order: [...DEFAULT_VAULT_WORKSPACE.rightOrder],
+      topCount: DEFAULT_VAULT_WORKSPACE.rightTopCount,
+    },
+  };
+}
 
 function KnowledgeZoomKeys() {
   useFontZoom();
@@ -198,15 +195,12 @@ function KnowledgeTabDragGhost() {
 }
 
 export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, workspace, showStatusBar, updates, onOpenEditorSettings, onRootChange }: Props) {
-  const labels = useLayout(state => state.railLabels);
   const [sidebar, setSidebar] = useState(DEFAULT_VAULT_WORKSPACE.sidebar);
   const [rightWidth, setRightWidth] = useState(DEFAULT_VAULT_WORKSPACE.rightWidth);
-  const [leftOpen, setLeftOpen] = useState(true);
+  const [rightPanelWidth, setRightPanelWidth] = useState(DEFAULT_VAULT_WORKSPACE.rightPanelWidth);
+  const [rails, setRails] = useState<KnowledgeRailState>(defaultRails);
   const [rightOpen, setRightOpen] = useState(true);
-  const [leftView, setLeftView] = useState<KnowledgeLeftView>("files");
   const [rightView, setRightView] = useState<KnowledgeRightView>("backlinks");
-  const [chatOpen, setChatOpen] = useState(DEFAULT_VAULT_WORKSPACE.chatOpen);
-  const [chatWidth, setChatWidth] = useState(DEFAULT_VAULT_WORKSPACE.chatWidth);
   const [chatAgent, setChatAgent] = useState(DEFAULT_VAULT_WORKSPACE.chatAgent);
   const [chatModel, setChatModel] = useState(DEFAULT_VAULT_WORKSPACE.chatModel);
   const [chatSession, setChatSession] = useState(DEFAULT_VAULT_WORKSPACE.chatSession);
@@ -276,6 +270,26 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
     return relative ? [slashPath(relative)] : [];
   }), [docs, explorerRoot]);
 
+  const trashShowing = (rails.left.open && rails.left.active === "trash") || (rails.right.open && rails.right.active === "trash");
+  const recoveryShowing = (rails.left.open && rails.left.active === "recovery") || (rails.right.open && rails.right.active === "recovery");
+  const chatShowing = (rails.left.open && rails.left.active === "chat") || (rails.right.open && rails.right.active === "chat");
+
+  function openPanelView(view: KnowledgePanelView) {
+    setRails(current => openKnowledgeRailPanel(current, view));
+  }
+
+  function activateRailItem(item: KnowledgeRailItem) {
+    if (item === "commands") {
+      setPalette("commands");
+      return;
+    }
+    setRails(current => toggleKnowledgeRailPanel(current, item));
+  }
+
+  function moveRailItem(item: KnowledgeRailItem, side: KnowledgeRailSide, index?: number, band?: KnowledgeRailBand) {
+    setRails(current => moveKnowledgeRailItem(current, item, side, index, band));
+  }
+
   /** Tells a running AI edit which notes you changed yourself, so undoing it keeps them. */
   async function markYours(paths: string[]) {
     if (root && paths.length && editingChat(root)) await vaultRunMark(root, paths);
@@ -299,12 +313,23 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       workspaceMtime.current = vault.workspaceMtime;
       setSidebar(vault.workspace.sidebar);
       setRightWidth(vault.workspace.rightWidth);
-      setLeftOpen(vault.workspace.leftOpen);
-      setRightOpen(vault.settings.showBacklinks && vault.workspace.rightOpen);
-      setLeftView(vault.workspace.leftView === "vault" ? "files" : vault.workspace.leftView);
+      setRightPanelWidth(vault.workspace.rightPanelWidth);
+      setRails({
+        left: {
+          open: vault.workspace.leftOpen,
+          active: vault.workspace.leftView === "vault" ? "files" : vault.workspace.leftView,
+          order: [...vault.workspace.leftOrder],
+          topCount: vault.workspace.leftTopCount,
+        },
+        right: {
+          open: vault.workspace.rightPanelOpen,
+          active: vault.workspace.rightPanelView,
+          order: [...vault.workspace.rightOrder],
+          topCount: vault.workspace.rightTopCount,
+        },
+      });
+      setRightOpen(vault.workspace.rightOpen);
       setRightView(vault.workspace.rightView);
-      setChatOpen(vault.workspace.chatOpen);
-      setChatWidth(vault.workspace.chatWidth);
       setChatAgent(vault.workspace.chatAgent);
       setChatModel(vault.workspace.chatModel);
       setChatSession(vault.workspace.chatSession);
@@ -351,15 +376,23 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
         version: 1,
         sidebar,
         rightWidth,
-        leftOpen,
+        leftOpen: rails.left.open,
         rightOpen,
-        leftView,
+        leftView: rails.left.active ?? "files",
         rightView,
+        railVersion: KNOWLEDGE_RAIL_VERSION,
+        leftOrder: rails.left.order,
+        leftTopCount: rails.left.topCount,
+        rightOrder: rails.right.order,
+        rightTopCount: rails.right.topCount,
+        rightPanelOpen: rails.right.open,
+        rightPanelView: rails.right.active,
+        rightPanelWidth,
         focusedPane,
         layout,
         views,
-        chatOpen,
-        chatWidth,
+        chatOpen: chatShowing,
+        chatWidth: rightPanelWidth,
         chatAgent,
         chatModel,
         chatSession,
@@ -369,21 +402,21 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       }).catch(reason => setError(String(reason)));
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [visible, root, sidebar, rightWidth, leftOpen, rightOpen, leftView, rightView, focusedPane, layout, views, chatOpen, chatWidth, chatAgent, chatModel, chatSession]);
+  }, [visible, root, sidebar, rightWidth, rightPanelWidth, rails, rightOpen, rightView, focusedPane, layout, views, chatShowing, chatAgent, chatModel, chatSession]);
 
   useEffect(() => {
-    if (!root || leftView !== "trash") return;
+    if (!root || !trashShowing) return;
     void listTrash(root, settings.trashFolder).then(setTrashItems).catch(reason => setError(String(reason)));
-  }, [root, leftView, settings.trashFolder, notes]);
+  }, [root, trashShowing, settings.trashFolder, notes]);
 
   useEffect(() => {
-    if (!root || leftView !== "recovery" || !currentNote) {
-      if (leftView !== "recovery") return;
+    if (!root || !recoveryShowing || !currentNote) {
+      if (!recoveryShowing) return;
       setRecoveryItems([]);
       return;
     }
     void listNoteSnapshots(root, currentNote.path).then(setRecoveryItems).catch(reason => setError(String(reason)));
-  }, [root, leftView, currentNote]);
+  }, [root, recoveryShowing, currentNote]);
 
   useEffect(() => {
     if (!root || rightView !== "history" || !currentPath) {
@@ -672,20 +705,6 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
     }
   }
 
-  async function openDaily() {
-    if (!root) {
-      setError("Open a vault first.");
-      return;
-    }
-    try {
-      const path = await createDailyNote(root, settingsRef.current.dailyNotesFolder);
-      await open(path);
-      await refreshAbsolute(path);
-    } catch (caught) {
-      setError(String(caught));
-    }
-  }
-
   async function createUnique() {
     await createNote(uniqueNoteName());
   }
@@ -717,9 +736,10 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
 
   function persistSettings(next: VaultSettings) {
     const parsed = parseVaultSettings(next);
+    const showBacklinksChanged = parsed.showBacklinks !== settingsRef.current.showBacklinks;
     setSettings(parsed);
     settingsRef.current = parsed;
-    setRightOpen(open => parsed.showBacklinks ? open : false);
+    if (showBacklinksChanged) setRightOpen(parsed.showBacklinks);
     if (parsed.autoSave === "afterDelay") {
       for (const doc of docsRef.current) {
         if (knowledgeDirty(doc)) scheduleAutoSave(doc.path);
@@ -755,8 +775,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
     }
     if (openNow) {
       setHover(null);
-      setLeftOpen(true);
-      setLeftView("tags");
+      openPanelView("tags");
       return;
     }
     setHover(tagHover(tag, notesRef.current, x, y));
@@ -782,13 +801,13 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
 
   useEffect(() => {
     if (pendingAsk === null) return;
-    if (!chatOpen) {
-      setChatOpen(true);
+    if (!chatShowing) {
+      setRails(current => openKnowledgeRailPanel(current, "chat"));
       return;
     }
     setChatAsk(current => ({ text: pendingAsk, nonce: (current?.nonce ?? 0) + 1 }));
     setPendingAsk(null);
-  }, [pendingAsk, chatOpen]);
+  }, [pendingAsk, chatShowing]);
 
   async function saveChatNote(title: string, text: string) {
     if (!root) return;
@@ -1025,7 +1044,6 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       { id: "new-note", label: "New note", group: "Commands", detail: "Ctrl+N", run: () => void createNote() },
       { id: "unique-note", label: "Create unique note", group: "Commands", run: () => void createUnique() },
       { id: "random-note", label: "Open random note", group: "Commands", run: () => void openRandom() },
-      { id: "daily-note", label: "Open daily note", group: "Commands", detail: "Ctrl+Shift+D", run: () => void openDaily() },
       { id: "insert-template", label: "Insert template", group: "Commands", run: () => void openTemplates() },
       { id: "quick-switcher", label: "Quick switcher", group: "Commands", detail: "Ctrl+O", run: () => setPalette("files") },
       { id: "nav-back", label: "Navigate back", group: "Commands", detail: "Alt+Left", run: () => void goNav(-1) },
@@ -1034,7 +1052,6 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       { id: "split-right", label: "Split right", group: "Commands", detail: "Ctrl+\\", run: () => setLayout(splitLayout(layoutRef.current, focusedRef.current, "right")) },
       { id: "split-down", label: "Split down", group: "Commands", run: () => setLayout(splitLayout(layoutRef.current, focusedRef.current, "down")) },
       { id: "follow-link", label: "Follow wiki link under cursor", group: "Commands", run: () => void followLink() },
-      { id: "toggle-task", label: "Toggle task", group: "Commands", run: () => editLine(toggleTaskLine) },
       { id: "format-table", label: "Format table", group: "Commands", run: () => editLine(formatMarkdownTable) },
       { id: "extract-note", label: "Extract selection to note", group: "Commands", run: () => startExtract() },
       { id: "merge-note", label: "Merge note into current", group: "Commands", run: () => setPrompt({ kind: "merge", title: "Merge note", label: "Note to merge", value: "" }) },
@@ -1042,16 +1059,16 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       { id: "rename-note", label: "Rename note", group: "Commands", run: () => setPrompt({ kind: "rename", title: "Rename note", label: "New name", value: currentNote?.title ?? "" }) },
       { id: "rename-tag", label: "Rename or merge tag", group: "Commands", run: () => setPrompt({ kind: "tag-from", title: "Rename tag", label: "Current tag", value: "" }) },
       { id: "trash-note", label: "Move note to trash", group: "Commands", run: () => void trashCurrent() },
-      { id: "show-search", label: "Search notes", group: "Commands", run: () => { setLeftOpen(true); setLeftView("search"); } },
-      { id: "show-graph", label: "Open graph", group: "Commands", run: () => { setGraphLocal(false); setLeftOpen(true); setLeftView("graph"); } },
-      { id: "show-local-graph", label: "Open local graph", group: "Commands", run: () => { setGraphLocal(true); setLeftOpen(true); setLeftView("graph"); } },
-      { id: "show-dataview", label: "Open Dataview", group: "Commands", run: () => { setLeftOpen(true); setLeftView("dataview"); } },
-      { id: "show-bases", label: "Open Bases", group: "Commands", run: () => { setLeftOpen(true); setLeftView("bases"); } },
-      { id: "show-tasks", label: "Open tasks", group: "Commands", run: () => { setLeftOpen(true); setLeftView("tasks"); } },
-      { id: "show-broken", label: "Show broken links", group: "Commands", run: () => { setLeftOpen(true); setLeftView("broken"); } },
-      { id: "show-orphans", label: "Show orphan notes", group: "Commands", run: () => { setLeftOpen(true); setLeftView("orphans"); } },
-      { id: "show-trash", label: "Open trash", group: "Commands", run: () => { setLeftOpen(true); setLeftView("trash"); } },
-      { id: "show-recovery", label: "Open file recovery", group: "Commands", run: () => { setLeftOpen(true); setLeftView("recovery"); } },
+      { id: "show-search", label: "Search notes", group: "Commands", run: () => openPanelView("search") },
+      { id: "show-graph", label: "Open graph", group: "Commands", run: () => { setGraphLocal(false); openPanelView("graph"); } },
+      { id: "show-local-graph", label: "Open local graph", group: "Commands", run: () => { setGraphLocal(true); openPanelView("graph"); } },
+      { id: "show-dataview", label: "Open Dataview", group: "Commands", run: () => openPanelView("dataview") },
+      { id: "show-bases", label: "Open Bases", group: "Commands", run: () => openPanelView("bases") },
+      { id: "show-broken", label: "Show broken links", group: "Commands", run: () => openPanelView("broken") },
+      { id: "show-orphans", label: "Show orphan notes", group: "Commands", run: () => openPanelView("orphans") },
+      { id: "show-trash", label: "Open trash", group: "Commands", run: () => openPanelView("trash") },
+      { id: "show-recovery", label: "Open file recovery", group: "Commands", run: () => openPanelView("recovery") },
+      { id: "show-agent", label: "Open agent", group: "Commands", run: () => openPanelView("chat") },
       { id: "show-history", label: "Show git history", group: "Commands", run: () => { setRightOpen(true); setRightView("history"); } },
       { id: "open-vault", label: "Open vault", group: "Commands", run: () => void openVault() },
       { id: "vault-settings", label: "Vault settings", group: "Commands", run: () => openKnowledgeSettings() },
@@ -1094,8 +1111,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       else if (pressed === "Mod+N") run(() => void createNote());
       else if (pressed === "Mod+E") run(() => cycleView());
       else if (pressed === "Mod+Backslash") run(() => setLayout(splitLayout(layoutRef.current, focusedRef.current, "right")));
-      else if (pressed === "Mod+Shift+D") run(() => void openDaily());
-      else if (pressed === "Mod+Shift+F") run(() => { setLeftOpen(true); setLeftView("search"); });
+      else if (pressed === "Mod+Shift+F") run(() => openPanelView("search"));
       else if (pressed === "Alt+ArrowLeft" || pressed === "Mod+[") run(() => void goNav(-1));
       else if (pressed === "Alt+ArrowRight" || pressed === "Mod+]") run(() => void goNav(1));
       else if (pressed === "Mod+W") run(() => {
@@ -1153,170 +1169,153 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
   }, [visible]);
 
   const boxes = positions(layout);
-  const leftButtons: { id: KnowledgeLeftView; label: string; icon: typeof Files }[] = [
-    { id: "files", label: "Files", icon: Files },
-    { id: "search", label: "Search", icon: Search },
-    { id: "tags", label: "Tags", icon: Hash },
-    { id: "graph", label: "Graph", icon: Network },
-    { id: "dataview", label: "Dataview", icon: Table2 },
-    { id: "bases", label: "Bases", icon: Database },
-    { id: "tasks", label: "Tasks", icon: CheckSquare },
-    { id: "broken", label: "Broken links", icon: Link2Off },
-    { id: "orphans", label: "Orphans", icon: Ghost },
-    { id: "trash", label: "Trash", icon: Trash2 },
-    { id: "recovery", label: "Recovery", icon: History },
-  ];
+
+  function renderSidePanelContent(side: KnowledgeRailSide, view: KnowledgePanelView) {
+    if (view === "chat") {
+      if (!root) {
+        return (
+          <>
+            <div id={`knowledge-${side}-title`} className="flex h-9 items-center justify-between border-b border-zinc-800 px-3 text-xs text-zinc-400">
+              <span id={`knowledge-${side}-title-text`}>{KNOWLEDGE_PANEL_TITLES[view]}</span>
+            </div>
+            <p id="knowledge-chat-empty-vault" className="p-3 text-xs text-zinc-400">Open a vault folder to chat with your notes.</p>
+          </>
+        );
+      }
+      return (
+        <KnowledgeChatPanel
+          embedded
+          root={root}
+          visible={visible && vaultOpened}
+          paneId={focusedPane}
+          notePath={current?.path ?? null}
+          noteText={current?.draft ?? null}
+          notes={notes}
+          openPaths={openPaths}
+          agent={chatAgent}
+          model={chatModel}
+          session={chatSession}
+          contextLimit={settings.contextLimit}
+          ask={chatAsk}
+          onAgent={setChatAgent}
+          onModel={setChatModel}
+          onSession={setChatSession}
+          onClose={() => setRails(current => closeKnowledgeRailSide(current, side))}
+          onBeforeSend={() => saveDirtyNotesAndWait()}
+          onEdited={paths => { void refreshOpenFromDisk(paths); void refresh(paths); }}
+          onOpen={(path, heading) => void openLinked(path, focusedRef.current, heading)}
+          onSaveNote={(title, text) => void saveChatNote(title, text)}
+        />
+      );
+    }
+    const headerId = side === "left" ? "knowledge-left-title" : "knowledge-right-panel-title";
+    return (
+      <>
+        <div id={headerId} className="flex h-9 items-center justify-between border-b border-zinc-800 px-3 text-xs text-zinc-400">
+          {view === "files" ? (
+            <button id="knowledge-open-vault" type="button" title="Open vault" aria-label="Open vault" className="flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white" onClick={() => void openVault()}>
+              <FolderOpen id="knowledge-open-vault-icon" size={14} strokeWidth={1.75} />
+              <span id="knowledge-open-vault-label">Open vault</span>
+            </button>
+          ) : (
+            <span id={headerId + "-text"}>{KNOWLEDGE_PANEL_TITLES[view]}</span>
+          )}
+          {indexing && <span id={`knowledge-${side}-index-status`} className="text-[11px] text-zinc-500">Indexing</span>}
+        </div>
+        {view === "files" && (explorerRoot ? (
+          <ExplorerPanel
+            instance="knowledge-files"
+            project={explorerRoot}
+            projectName={fileName(explorerRoot) || explorerRoot}
+            workspace={{ ...workspace, diff: null, reportError: setError }}
+            visible={visible}
+            reveal={null}
+            chatFiles={{
+              standalone: true,
+              active: current && relativeTo(explorerRoot, current.path) || undefined,
+              checkClosed,
+              move: async (from, to, replace) => {
+                checkClosed(from);
+                checkClosed(to);
+                await renameProjectPath(explorerRoot, from, to, [], replace);
+                if (isVaultNote(from) && isVaultNote(to)) {
+                  const rename = noteRenameTargets(from, to);
+                  for (const note of notesRef.current) {
+                    const next = rewriteWikiTargets(note.text, rename);
+                    if (next === note.text) continue;
+                    const openDoc = docsRef.current.find(doc => projectKey(doc.path) === projectKey(note.absolute));
+                    if (openDoc) update(openDoc.path, { draft: rewriteWikiTargets(openDoc.draft, rename) });
+                    else {
+                      await markYours([note.path]);
+                      await writeVaultNote(explorerRoot, note.path, next);
+                    }
+                  }
+                  await refresh();
+                }
+              },
+              remove: async relative => {
+                if (settingsRef.current.useTrash && isVaultNote(relative)) await moveNoteToTrash(explorerRoot, relative, settingsRef.current.trashFolder);
+                else await deleteProjectPath(explorerRoot, relative);
+              },
+            }}
+            onOpenFile={name => void open(joinPath(explorerRoot, name))}
+          />
+        ) : (
+          <p id="knowledge-explorer-empty" className="p-3 text-xs text-zinc-400">Open a vault folder to browse notes.</p>
+        ))}
+        {view === "search" && <KnowledgeSearchView root={explorerRoot} notes={notes} unsaved={unsaved} current={currentNote?.path ?? null} revision={revision} onOpen={(path, heading) => void openLinked(path, focusedRef.current, heading)} onAsk={askVault} onHover={hoverNote} />}
+        {view === "tags" && <KnowledgeTagsView notes={notes} onOpen={path => void open(path)} onHoverTag={hoverTag} />}
+        {view === "graph" && <KnowledgeGraphView key={graphLocal ? "local" : "vault"} notes={notes} active={currentPath} localDefault={graphLocal} onOpen={path => void open(path)} />}
+        {view === "dataview" && (
+          <KnowledgeDataviewPanel
+            notes={notes}
+            current={currentNote}
+            saved={savedQueries}
+            onOpen={path => void open(path)}
+            onSaveQuery={(name, query) => {
+              if (!root) return;
+              const next = [...savedQueries.filter(item => item.query !== query), { id: String(Date.now()), name, query }];
+              setSavedQueries(next);
+              void saveSavedQueries(root, next).catch(reason => setError(String(reason)));
+            }}
+          />
+        )}
+        {view === "bases" && <KnowledgeBasesView notes={notes} onOpen={path => void open(path)} onChangeNote={(path, text) => void writeNote(path, text)} />}
+        {view === "broken" && <KnowledgeBrokenView notes={notes} onOpen={path => void open(path)} />}
+        {view === "orphans" && <KnowledgeOrphansView notes={notes} onOpen={path => void open(path)} />}
+        {view === "trash" && <KnowledgeTrashView items={trashItems} onRestore={path => {
+          if (!root) return;
+          void restoreTrashNote(root, path).then(restored => refresh([restored])).catch(reason => setError(String(reason)));
+        }} />}
+        {view === "recovery" && <KnowledgeRecoveryView items={recoveryItems} onRestore={path => {
+          if (!root || !current) return;
+          void readVaultText(root, path).then(text => update(current.path, { draft: text })).catch(reason => setError(String(reason)));
+        }} />}
+      </>
+    );
+  }
 
   return (
     <div id="knowledge-mode" className={visible ? "flex min-h-0 flex-1 flex-col" : "hidden"} inert={!visible}>
       <main id="knowledge-workspace" className="relative flex min-h-0 flex-1">
-        <nav id="knowledge-left-rail" aria-label="Knowledge navigation" className={cn("flex shrink-0 flex-col items-center overflow-x-hidden overflow-y-auto border-r border-zinc-800 bg-chrome py-1", labels ? "w-14 gap-2" : "w-11 gap-1")}>
-          {leftButtons.map(item => {
-            const Icon = item.icon;
-            const active = leftOpen && leftView === item.id;
-            return (
-              <button
-                id={"knowledge-toggle-" + item.id}
-                key={item.id}
-                type="button"
-                title={item.label}
-                aria-label={item.label}
-                aria-pressed={active}
-                aria-controls={item.id === "files" ? "knowledge-explorer" : undefined}
-                className={knowledgeRailButtonClass(labels, active)}
-                onClick={() => { setLeftView(item.id); setLeftOpen(open => leftView === item.id ? !open : true); }}
-              >
-                <Icon id={"knowledge-" + item.id + "-icon"} size={18} />
-                {labels ? <span id={"knowledge-toggle-" + item.id + "-caption"} className={railCaption}>{item.label}</span> : null}
-              </button>
-            );
-          })}
-          <button id="knowledge-new-note" type="button" title="New note" aria-label="New note" className={knowledgeRailButtonClass(labels)} onClick={() => void createNote()}>
-            <Plus id="knowledge-new-note-icon" size={18} />
-            {labels ? <span id="knowledge-new-note-caption" className={railCaption}>New note</span> : null}
-          </button>
-          <button id="knowledge-daily-note" type="button" title="Daily note" aria-label="Daily note" className={knowledgeRailButtonClass(labels)} onClick={() => void openDaily()}>
-            <CalendarDays id="knowledge-daily-note-icon" size={18} />
-            {labels ? <span id="knowledge-daily-note-caption" className={railCaption}>Daily note</span> : null}
-          </button>
-          <button id="knowledge-command-palette" type="button" title="Command palette" aria-label="Command palette" className={knowledgeRailButtonClass(labels)} onClick={() => setPalette("commands")}>
-            <FolderSearch id="knowledge-command-palette-icon" size={18} />
-            {labels ? <span id="knowledge-command-palette-caption" className={railCaption}>Commands</span> : null}
-          </button>
-          <button id="knowledge-toggle-chat" type="button" title="Chat" aria-label="Chat" aria-pressed={chatOpen} className={knowledgeRailButtonClass(labels, chatOpen)} onClick={() => setChatOpen(open => !open)}>
-            <MessageSquare id="knowledge-chat-icon" size={18} />
-            {labels ? <span id="knowledge-chat-caption" className={railCaption}>Chat</span> : null}
-          </button>
-          {visible && <div id="knowledge-settings-slot" className={cn("mt-auto flex flex-col items-center", labels ? "w-full gap-2" : "gap-1")}>
-            <button
-              id="knowledge-rail-labels"
-              type="button"
-              aria-label={labels ? "Hide labels" : "Show labels"}
-              aria-pressed={labels}
-              title={labels ? "Hide labels" : "Show labels"}
-              className={knowledgeRailButtonClass(labels, labels)}
-              onClick={() => useLayout.getState().toggleRailLabels()}
-            >
-              <Baseline id="knowledge-rail-labels-icon" size={20} strokeWidth={1.5} />
-              {labels ? <span id="knowledge-rail-labels-caption" className={railCaption}>Labels</span> : null}
-            </button>
-            <button id="knowledge-vault-settings-button" type="button" aria-label="Vault settings" title="Vault settings" aria-pressed={settingsOpen} className={knowledgeRailButtonClass(labels, settingsOpen)} onClick={() => openKnowledgeSettings()}>
-              <BookOpen id="knowledge-vault-settings-icon" size={18} />
-              {labels ? <span id="knowledge-vault-settings-caption" className={railCaption}>Vault</span> : null}
-            </button>
-            <button id="knowledge-open-settings" type="button" aria-label="Knowledge settings" title="Knowledge settings" aria-pressed={settingsOpen} className={knowledgeRailButtonClass(labels, settingsOpen)} onClick={() => openKnowledgeSettings()}>
-              <Settings id="knowledge-settings-icon" size={20} strokeWidth={1.5} />
-              {labels ? <span id="knowledge-settings-caption" className={railCaption}>Settings</span> : null}
-            </button>
-          </div>}
-        </nav>
-        {leftOpen && (
+        <KnowledgeActivityRail
+          side="left"
+          slot={rails.left}
+          visible={visible}
+          inspectorOpen={rightOpen}
+          settingsOpen={settingsOpen}
+          onActivateItem={activateRailItem}
+          onMoveItem={moveRailItem}
+          onToggleInspector={() => setRightOpen(open => !open)}
+          onOpenSettings={openKnowledgeSettings}
+        />
+        {rails.left.open && rails.left.active && (
           <>
-            <aside id="knowledge-explorer" aria-label="Explorer" style={{ width: sidebar }} className="flex min-w-0 shrink-0 flex-col overflow-hidden bg-chrome">
-              <div id="knowledge-left-title" className="flex h-9 items-center justify-between border-b border-zinc-800 px-3 text-xs text-zinc-400">
-                {leftView === "files" ? (
-                  <button id="knowledge-open-vault" type="button" title="Open vault" aria-label="Open vault" className="flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white" onClick={() => void openVault()}>
-                    <FolderOpen id="knowledge-open-vault-icon" size={14} strokeWidth={1.75} />
-                    <span id="knowledge-open-vault-label">Open vault</span>
-                  </button>
-                ) : (
-                  <span id="knowledge-left-title-text">{LEFT_TITLE[leftView]}</span>
-                )}
-                {indexing && <span id="knowledge-index-status" className="text-[11px] text-zinc-500">Indexing</span>}
-              </div>
-              {leftView === "files" && (explorerRoot ? (
-                <ExplorerPanel
-                  instance="knowledge-files"
-                  project={explorerRoot}
-                  projectName={fileName(explorerRoot) || explorerRoot}
-                  workspace={{ ...workspace, diff: null, reportError: setError }}
-                  visible={visible}
-                  reveal={null}
-                  chatFiles={{
-                    standalone: true,
-                    active: current && relativeTo(explorerRoot, current.path) || undefined,
-                    checkClosed,
-                    move: async (from, to, replace) => {
-                      checkClosed(from);
-                      checkClosed(to);
-                      await renameProjectPath(explorerRoot, from, to, [], replace);
-                      if (isVaultNote(from) && isVaultNote(to)) {
-                        const rename = noteRenameTargets(from, to);
-                        for (const note of notesRef.current) {
-                          const next = rewriteWikiTargets(note.text, rename);
-                          if (next === note.text) continue;
-                          const openDoc = docsRef.current.find(doc => projectKey(doc.path) === projectKey(note.absolute));
-                          if (openDoc) update(openDoc.path, { draft: rewriteWikiTargets(openDoc.draft, rename) });
-                          else {
-                            await markYours([note.path]);
-                            await writeVaultNote(explorerRoot, note.path, next);
-                          }
-                        }
-                        await refresh();
-                      }
-                    },
-                    remove: async relative => {
-                      if (settingsRef.current.useTrash && isVaultNote(relative)) await moveNoteToTrash(explorerRoot, relative, settingsRef.current.trashFolder);
-                      else await deleteProjectPath(explorerRoot, relative);
-                    },
-                  }}
-                  onOpenFile={name => void open(joinPath(explorerRoot, name))}
-                />
-              ) : (
-                <p id="knowledge-explorer-empty" className="p-3 text-xs text-zinc-400">Open a vault folder to browse notes.</p>
-              ))}
-              {leftView === "search" && <KnowledgeSearchView root={explorerRoot} notes={notes} unsaved={unsaved} current={currentNote?.path ?? null} revision={revision} onOpen={(path, heading) => void openLinked(path, focusedRef.current, heading)} onAsk={askVault} onHover={hoverNote} />}
-              {leftView === "tags" && <KnowledgeTagsView notes={notes} onOpen={path => void open(path)} onHoverTag={hoverTag} />}
-              {leftView === "graph" && <KnowledgeGraphView key={graphLocal ? "local" : "vault"} notes={notes} active={currentPath} localDefault={graphLocal} onOpen={path => void open(path)} />}
-              {leftView === "dataview" && (
-                <KnowledgeDataviewPanel
-                  notes={notes}
-                  current={currentNote}
-                  saved={savedQueries}
-                  onOpen={path => void open(path)}
-                  onSaveQuery={(name, query) => {
-                    if (!root) return;
-                    const next = [...savedQueries.filter(item => item.query !== query), { id: String(Date.now()), name, query }];
-                    setSavedQueries(next);
-                    void saveSavedQueries(root, next).catch(reason => setError(String(reason)));
-                  }}
-                />
-              )}
-              {leftView === "bases" && <KnowledgeBasesView notes={notes} onOpen={path => void open(path)} onChangeNote={(path, text) => void writeNote(path, text)} />}
-              {leftView === "tasks" && <KnowledgeTasksView notes={notes} onOpen={path => void open(path)} onToggle={(note, line) => void writeNote(note.absolute, toggleTaskLine(note.text, line))} />}
-              {leftView === "broken" && <KnowledgeBrokenView notes={notes} onOpen={path => void open(path)} />}
-              {leftView === "orphans" && <KnowledgeOrphansView notes={notes} onOpen={path => void open(path)} />}
-              {leftView === "trash" && <KnowledgeTrashView items={trashItems} onRestore={path => {
-                if (!root) return;
-                void restoreTrashNote(root, path).then(restored => refresh([restored])).catch(reason => setError(String(reason)));
-              }} />}
-              {leftView === "recovery" && <KnowledgeRecoveryView items={recoveryItems} onRestore={path => {
-                if (!root || !current) return;
-                void readVaultText(root, path).then(text => update(current.path, { draft: text })).catch(reason => setError(String(reason)));
-              }} />}
+            <aside id="knowledge-explorer" aria-label={KNOWLEDGE_PANEL_TITLES[rails.left.active]} style={{ width: sidebar }} className="flex min-w-0 shrink-0 flex-col overflow-hidden bg-chrome">
+              {renderSidePanelContent("left", rails.left.active)}
             </aside>
-            <Splitter id="knowledge-explorer-resize" orientation="vertical" size={sidebar} min={164} max={420}
-              label="Resize knowledge explorer" onResize={setSidebar} onReset={() => setSidebar(252)} />
+            <Splitter id="knowledge-explorer-resize" orientation="vertical" size={sidebar} min={164} max={640}
+              label="Resize knowledge sidebar" onResize={setSidebar} onReset={() => setSidebar(DEFAULT_VAULT_WORKSPACE.sidebar)} />
           </>
         )}
         <section id="knowledge-editor-pane" className="relative flex min-w-0 flex-1 flex-col">
@@ -1442,17 +1441,32 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
             />
           ))}
         </section>
-        {rightOpen && settings.showBacklinks && (
+        {rightOpen && (
           <>
             <Splitter id="knowledge-right-resize" orientation="vertical" size={rightWidth} min={180} max={420} invert
               label="Resize knowledge inspector" onResize={setRightWidth} onReset={() => setRightWidth(240)} />
             <aside id="knowledge-inspector" aria-label="Note inspector" style={{ width: rightWidth }} className="flex min-w-0 shrink-0 flex-col overflow-hidden border-l border-zinc-800 bg-chrome">
-              <div id="knowledge-right-tabs" className="knowledge-tabs-scroll flex h-9 items-center gap-1 overflow-x-auto overflow-y-hidden border-b border-zinc-800 px-2">
-                {(["backlinks", "outline", "outgoing", "properties", "history"] as KnowledgeRightView[]).map(view => (
-                  <button id={"knowledge-right-" + view} key={view} type="button" className={cn("rounded px-2 py-1 text-xs", rightView === view ? "bg-zinc-800 text-white" : "text-zinc-400 hover:bg-zinc-800")} onClick={() => setRightView(view)}>
-                    {view === "backlinks" ? "Backlinks" : view === "outline" ? "Outline" : view === "outgoing" ? "Outgoing" : view === "properties" ? "Properties" : "History"}
-                  </button>
-                ))}
+              <div id="knowledge-right-header" className="flex h-9 items-center border-b border-zinc-800 pr-1.5 pl-2">
+                <div id="knowledge-right-tabs" className="knowledge-tabs-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden">
+                  {(["backlinks", "outline", "outgoing", "properties", "history"] as KnowledgeRightView[]).map(view => (
+                    <button id={"knowledge-right-" + view} key={view} type="button" className={cn("shrink-0 rounded px-2 py-1 text-xs", rightView === view ? "bg-zinc-800 text-white" : "text-zinc-400 hover:bg-zinc-800")} onClick={() => setRightView(view)}>
+                      {view === "backlinks" ? "Backlinks" : view === "outline" ? "Outline" : view === "outgoing" ? "Outgoing" : view === "properties" ? "Properties" : "History"}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  id="knowledge-inspector-collapse"
+                  type="button"
+                  title="Collapse inspector"
+                  aria-label="Collapse inspector"
+                  className="ml-1 inline-flex size-6 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-400"
+                  onClick={() => {
+                    setRightOpen(false);
+                    requestAnimationFrame(() => document.getElementById("knowledge-toggle-inspector")?.focus());
+                  }}
+                >
+                  <PanelRightClose id="knowledge-inspector-collapse-icon" size={14} aria-hidden="true" />
+                </button>
               </div>
               {rightView === "backlinks" && <KnowledgeBacklinksView notes={notes} path={currentNote?.path ?? ""} onOpen={path => void open(path)} onLinkMention={note => {
                 if (!currentNote) return;
@@ -1472,35 +1486,26 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
             </aside>
           </>
         )}
-        {chatOpen && root && (
+        {rails.right.open && rails.right.active && (
           <>
-            <Splitter id="knowledge-chat-resize" orientation="vertical" size={chatWidth} min={260} max={640} invert
-              label="Resize knowledge chat" onResize={setChatWidth} onReset={() => setChatWidth(DEFAULT_VAULT_WORKSPACE.chatWidth)} />
-            <KnowledgeChatPanel
-              root={root}
-              width={chatWidth}
-              visible={visible && vaultOpened}
-              paneId={focusedPane}
-              notePath={current?.path ?? null}
-              noteText={current?.draft ?? null}
-              notes={notes}
-              openPaths={openPaths}
-              agent={chatAgent}
-              model={chatModel}
-              session={chatSession}
-              contextLimit={settings.contextLimit}
-              ask={chatAsk}
-              onAgent={setChatAgent}
-              onModel={setChatModel}
-              onSession={setChatSession}
-              onClose={() => setChatOpen(false)}
-              onBeforeSend={() => saveDirtyNotesAndWait()}
-              onEdited={paths => { void refreshOpenFromDisk(paths); void refresh(paths); }}
-              onOpen={(path, heading) => void openLinked(path, focusedRef.current, heading)}
-              onSaveNote={(title, text) => void saveChatNote(title, text)}
-            />
+            <Splitter id="knowledge-right-panel-resize" orientation="vertical" size={rightPanelWidth} min={220} max={640} invert
+              label="Resize right sidebar" onResize={setRightPanelWidth} onReset={() => setRightPanelWidth(DEFAULT_VAULT_WORKSPACE.rightPanelWidth)} />
+            <aside id="knowledge-right-panel" aria-label={KNOWLEDGE_PANEL_TITLES[rails.right.active]} style={{ width: rightPanelWidth }} className="flex min-w-0 shrink-0 flex-col overflow-hidden border-l border-zinc-800 bg-chrome">
+              {renderSidePanelContent("right", rails.right.active)}
+            </aside>
           </>
         )}
+        <KnowledgeActivityRail
+          side="right"
+          slot={rails.right}
+          visible={visible}
+          inspectorOpen={rightOpen}
+          settingsOpen={settingsOpen}
+          onActivateItem={activateRailItem}
+          onMoveItem={moveRailItem}
+          onToggleInspector={() => setRightOpen(open => !open)}
+          onOpenSettings={openKnowledgeSettings}
+        />
         {error && (
           <div id="knowledge-mode-error" role="alert" className="absolute inset-x-4 bottom-3 z-30 flex items-center justify-between rounded border border-red-900 bg-zinc-900 p-3 text-xs text-red-300">
             <span id="knowledge-mode-error-text">{error}</span>
@@ -1534,6 +1539,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       />
       {visible && settings.hoverPreview && <KnowledgeHoverPreview target={hover} onOpen={path => { setHover(null); void open(path); }} />}
       {visible && <KnowledgeTabDragGhost />}
+      {visible && <KnowledgeRailDragGhost />}
       {visible && !showStatusBar && <KnowledgeZoomKeys />}
       {visible && showStatusBar && <ChatModeStatusBar updates={updates} onOpenEditorSettings={onOpenEditorSettings} />}
     </div>

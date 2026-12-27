@@ -19,7 +19,7 @@ import {
   type VaultSettings,
   type VaultWorkspace,
 } from "./knowledge-vault";
-import { dailyNoteName, isHiddenVaultPath, isVaultNote, safeNoteFileName, slashPath } from "./knowledge-wiki";
+import { isHiddenVaultPath, isVaultNote, safeNoteFileName, slashPath } from "./knowledge-wiki";
 import { rewriteLayoutPaths } from "./knowledge-layout";
 
 async function ensureFolder(root: string, path: string) {
@@ -231,11 +231,6 @@ export async function createUniqueVaultNote(root: string, name: string, folder: 
   await createFile(root, relative);
   await writeNoteText(root, relative, body);
   return { relative, absolute: joinPath(root, relative) };
-}
-
-export async function createDailyNote(root: string, folder: string) {
-  const name = dailyNoteName();
-  return createVaultNote(root, name, folder, "# " + name + "\n\n");
 }
 
 async function writeNoteText(root: string, relative: string, text: string) {

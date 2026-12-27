@@ -1,5 +1,4 @@
-import { Combobox } from "@/components/Combobox";
-import { ArrowUp, Check, GripVertical, Pencil, X } from "lucide-react";
+import { ArrowUp, Check, GripVertical, Pencil, Sparkles, X } from "lucide-react";
 import { memo, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { displayMentions } from "../../lib/agent-mentions";
 import { cn } from "../../lib/cn";
@@ -7,13 +6,18 @@ import { useAgents, type SessionState } from "../../lib/stores/agents";
 import { useSettings } from "../../lib/stores/settings";
 import { domId } from "../../lib/tree";
 
-import { THINKING_LEVELS, isThinkingLevel, offeredThinking } from "../../lib/agent-models";
+import { THINKING_LEVELS, offeredThinking } from "../../lib/agent-models";
 import { catalogWorkModes, workModeOf } from "../../lib/agent-work-modes";
 import { supportsFast } from "../../lib/fast-mode";
 import { useAgentCatalog } from "../../lib/stores/agent-catalog";
+import { ContextMenu, ContextMenuItem } from "../ContextMenu";
 import { FastToggle } from "../FastToggle";
 import { ModelCombobox } from "../Settings/ModelCombobox";
+import { ThinkingLevelIcon, thinkingLevelColor } from "../ThinkingLevelIcon";
+import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
+import { useChatProviders } from "./useChatProviders";
 import { useAgentComposerModels } from "./useAgentComposerModels";
+import { WorkModeIcon, workModeColor } from "./WorkModeIcon";
 
 type QueueTarget = { agent: string; session: string };
 type QueueProps = {
@@ -45,15 +49,33 @@ type QueueGesture = {
   frame: number;
 };
 
+type QueueMenu = { kind: "provider" | "thinking" | "mode"; turnId: string; trigger: HTMLButtonElement; x: number; y: number; right: number };
+
+const chipClass = "inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-sky-400 disabled:pointer-events-none disabled:opacity-50";
+
+type QueueItem = QueueProps["queue"][number];
+type Configure = (changes: Parameters<ReturnType<typeof useAgents.getState>["configureQueued"]>[1]) => void;
+
+function QueueModel({ row, agent, item, configure }: {
+  row: string; agent: string; item: QueueItem; configure: Configure;
+}) {
+  const { catalog, modelsLoading, resolve } = useAgentComposerModels(agent);
+  const model = resolve(item.model);
+  return <ModelCombobox id={row + "-model"} compact value={model} models={catalog} loading={modelsLoading}
+    disabled={false} allowCustom={false} title={model || "Provider default"}
+    onChange={model => configure({ model })} />;
+}
+
 export const AgentQueue = memo(function AgentQueue({ id, queue, target }: QueueProps) {
   const { agent } = target;
   const advertised = useAgentCatalog(state => state.advertised);
-  const { catalog, modelsLoading, resolve } = useAgentComposerModels(agent);
+  const { agents, labelOf } = useChatProviders();
   const sendKey = useSettings((state) => state.chat.sendKey);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const [menu, setMenu] = useState<QueueMenu | null>(null);
   const editRef = useRef<HTMLTextAreaElement>(null);
   const editingRef = useRef<string | null>(null);
   const skipCommit = useRef(false);
@@ -134,6 +156,35 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target }: QueueP
   const remove = (turnId: string) => {
     if (editingRef.current === turnId) closeEdit();
     useAgents.getState().removeQueued(turnId, target);
+  };
+
+  const openMenu = (kind: QueueMenu["kind"], turnId: string, trigger: HTMLButtonElement) => {
+    const rect = trigger.getBoundingClientRect();
+    setMenu({ kind, turnId, trigger, x: rect.left, y: rect.top, right: rect.right });
+  };
+  const closeMenu = () => {
+    menu?.trigger.focus({ preventScroll: true });
+    setMenu(null);
+  };
+  const menuItem = menu ? queue.find((item) => item.turnId === menu.turnId) : undefined;
+  const menuAgent = menuItem?.queueAgent ?? agent;
+  const { resolve } = useAgentComposerModels(menuAgent);
+  const offered = menuItem && offeredThinking(advertised, menuAgent, resolve(menuItem.model));
+  const pick = (changes: Parameters<ReturnType<typeof useAgents.getState>["configureQueued"]>[1]) => {
+    if (menu) useAgents.getState().configureQueued(menu.turnId, changes, target);
+    closeMenu();
+  };
+  const menuProps = menu && {
+    x: menu.x,
+    y: menu.y,
+    anchorRight: menu.right,
+    above: true,
+    scrollParentId: id,
+    onClose: () => setMenu(null),
+    onEscape: () => {
+      closeMenu();
+      return true;
+    },
   };
 
   // Pointer tracking. WebView2 does not deliver an HTML5 drop for an in-app reorder.
@@ -242,6 +293,7 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target }: QueueP
   };
 
   return (
+    <>
     <ul id={id} ref={listRef} aria-label="Queued messages" className="mb-1.5 flex max-h-40 flex-col gap-1 overflow-y-auto">
       {queue.map((item, index) => {
         const editing = editingId === item.turnId;
@@ -249,6 +301,10 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target }: QueueP
         const configure = (changes: Parameters<ReturnType<typeof useAgents.getState>["configureQueued"]>[1]) =>
           useAgents.getState().configureQueued(item.turnId, changes, target);
         const modeLocked = Boolean(item.modeCommand || item.buildPlan || item.swarm?.resumeFrom || item.isAutoFix || item.handoff);
+        const thinking = THINKING_LEVELS.find((level) => level.id === item.thinking);
+        const work = workModeOf(item.workMode);
+        const provider = item.queueAgent ?? agent;
+        const providerTitle = "Queued provider: " + labelOf(provider) + (item.provider ? "" : " (follow chat)");
         return (
           <li
             id={row}
@@ -379,33 +435,108 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target }: QueueP
                 <X id={domId("agent-queue-remove-icon", item.turnId)} size={11} />
               </button>
             </div>
-            <div id={row + "-options"} className="flex min-w-0 basis-full flex-wrap items-center gap-1 pl-6">
-              <span id={row + "-provider"} className="max-w-28 truncate text-zinc-500" title={agent}>{agent}</span>
-              <Combobox id={row + "-mode"} aria-label="Queued work mode" value={item.workMode} disabled={modeLocked}
-                title={item.modeCommand ? "Edit the slash command to change mode" : workModeOf(item.workMode).label}
-                onValueChange={picked => configure({ workMode: workModeOf(picked).id })}>
-                {catalogWorkModes().map(mode => <option id={row + "-mode-" + mode.id} key={mode.id} value={mode.id}>{mode.label}</option>)}
-              </Combobox>
-              <>
-                {item.workMode === "cheap" && <span id={row + "-cap"} title="Maximum model and thinking level">Max</span>}
-                <ModelCombobox id={row + "-model"} compact value={resolve(item.model)} models={catalog} loading={modelsLoading}
-                  disabled={false} allowCustom={false} title={resolve(item.model) || "Provider default"}
-                  onChange={model => configure({ model })} />
-                <Combobox id={row + "-thinking"} aria-label="Queued thinking level" title="Thinking level" value={item.thinking ?? ""}
-                  onValueChange={value => configure({ thinking: isThinkingLevel(value) ? value : null })}>
-                  <option id={row + "-default"} value="">Auto think</option>
-                  {THINKING_LEVELS.map(level => {
-                    const offered = offeredThinking(advertised, agent, resolve(item.model));
-                    return <option id={row + "-think-" + level.id} key={level.id} value={level.id} disabled={offered != null && !offered.includes(level.id)}>{level.label}</option>;
-                  })}
-                </Combobox>
-                {supportsFast(advertised, agent, resolve(item.model)) &&
-                  <FastToggle id={row + "-fast"} active={item.fast} onChange={fast => configure({ fast })} />}
-              </>
+            <div id={row + "-options"} className="flex min-w-0 basis-full flex-wrap items-center gap-0.5 pl-5">
+              <button id={row + "-provider"} type="button" aria-haspopup="menu"
+                aria-expanded={menu?.kind === "provider" && menu.turnId === item.turnId}
+                aria-label={providerTitle} title={providerTitle}
+                onClick={event => openMenu("provider", item.turnId, event.currentTarget)}
+                className={cn(chipClass, item.provider ? "bg-zinc-800 text-zinc-100" : "text-zinc-300")}>
+                {hasAgentBrand(provider) ? (
+                  <AgentBrandIcon id={row + "-provider-brand"} agent={provider} />
+                ) : (
+                  <Sparkles id={row + "-provider-brand"} size={14} className="shrink-0 text-violet-300" />
+                )}
+                {(item.provider || !hasAgentBrand(provider)) &&
+                  <span id={row + "-provider-label"} className="max-w-24 truncate">{labelOf(provider)}</span>}
+              </button>
+              {item.workMode === "cheap" && <span id={row + "-cap"} className="text-[10px] text-zinc-400" title="Maximum model and thinking level">Max</span>}
+              <QueueModel row={row} agent={provider} item={item} configure={configure} />
+              <button id={row + "-thinking"} type="button" aria-haspopup="menu"
+                aria-expanded={menu?.kind === "thinking" && menu.turnId === item.turnId}
+                aria-label={`Queued thinking level: ${thinking?.label ?? "Default"}`}
+                title={thinking ? `${thinking.label} thinking` : `Default thinking is left to ${labelOf(provider)}`}
+                onClick={event => openMenu("thinking", item.turnId, event.currentTarget)}
+                className={cn(chipClass, thinkingLevelColor(thinking?.id))}>
+                <ThinkingLevelIcon id={row + "-thinking-icon"} level={thinking?.id} size={14} />
+                <span id={row + "-thinking-label"}>{thinking?.label ?? "Default"}</span>
+              </button>
+              <button id={row + "-mode"} type="button" aria-haspopup="menu" disabled={modeLocked}
+                aria-expanded={menu?.kind === "mode" && menu.turnId === item.turnId}
+                aria-label={`Queued work mode: ${work.label}`}
+                title={item.modeCommand ? "Edit the slash command to change mode" : `${work.label} mode. ${work.hint}`}
+                onClick={event => openMenu("mode", item.turnId, event.currentTarget)}
+                className={cn(chipClass, workModeColor(work.id))}>
+                <WorkModeIcon id={row + "-mode-icon"} mode={work.id} className="size-3.5" />
+                <span id={row + "-mode-label"}>{work.label}</span>
+              </button>
+              {supportsFast(advertised, provider, item.model) &&
+                <FastToggle id={row + "-fast"} active={item.fast} onChange={fast => configure({ fast })} />}
             </div>
           </li>
         );
       })}
     </ul>
+    {menu?.kind === "provider" && menuItem && menuProps ? (
+      <ContextMenu id={id + "-provider-menu"} label="Queued provider" {...menuProps}>
+        <ContextMenuItem id={id + "-provider-follow"} label="Follow chat"
+          title="Use the provider in effect when this message runs."
+          trailing={!menuItem.provider ? <Check id={id + "-follow-check"} className="size-3.5" /> : null}
+          onClick={() => pick({ provider: null })} />
+        {agents.map(name => (
+          <ContextMenuItem id={domId(id + "-provider-choice", name)} key={name}
+            icon={hasAgentBrand(name) ? <AgentBrandIcon id={domId(id + "-provider-icon", name)} agent={name} /> : <Sparkles />}
+            label={labelOf(name)}
+            title={"Continue the chat on " + labelOf(name) + " from this message, sharing recent chat text."}
+            trailing={menuItem.provider === name ? <Check id={id + "-provider-check"} className="size-3.5" /> : null}
+            onClick={() => pick({ provider: name })} />
+        ))}
+      </ContextMenu>
+    ) : null}
+    {menu?.kind === "thinking" && menuItem && menuProps ? (
+      <ContextMenu id={id + "-thinking-menu"} label="Thinking" {...menuProps}>
+        <ContextMenuItem
+          id={id + "-thinking-default"}
+          icon={<ThinkingLevelIcon id={id + "-thinking-default-glyph"} />}
+          labelClassName={thinkingLevelColor(undefined)}
+          label="Default"
+          title={`Leave the thinking level to ${labelOf(menuAgent)}.`}
+          trailing={!menuItem.thinking ? <Check id={id + "-thinking-default-check"} className="size-3.5 text-zinc-300" /> : null}
+          onClick={() => pick({ thinking: null })}
+        />
+        {THINKING_LEVELS.map((level) => {
+          const unavailable = offered != null && !offered.includes(level.id);
+          return (
+            <ContextMenuItem
+              id={id + "-thinking-" + level.id}
+              key={level.id}
+              icon={<ThinkingLevelIcon id={id + "-thinking-" + level.id + "-glyph"} level={level.id} />}
+              labelClassName={thinkingLevelColor(level.id)}
+              label={level.label}
+              disabled={unavailable}
+              title={unavailable ? `${level.label} is not available for this model.` : undefined}
+              trailing={level.id === menuItem.thinking && !unavailable ? <Check id={id + "-thinking-" + level.id + "-check"} className="size-3.5 text-zinc-300" /> : null}
+              onClick={() => pick({ thinking: level.id })}
+            />
+          );
+        })}
+      </ContextMenu>
+    ) : null}
+    {menu?.kind === "mode" && menuItem && menuProps ? (
+      <ContextMenu id={id + "-mode-menu"} label="Work mode" {...menuProps}>
+        {catalogWorkModes().map((mode) => (
+          <ContextMenuItem
+            id={id + "-mode-" + mode.id}
+            key={mode.id}
+            icon={<WorkModeIcon id={id + "-mode-" + mode.id + "-glyph"} mode={mode.id} className={workModeColor(mode.id)} />}
+            labelClassName={workModeColor(mode.id)}
+            label={mode.label}
+            title={mode.hint}
+            trailing={mode.id === menuItem.workMode ? <Check id={id + "-mode-" + mode.id + "-check"} className="size-3.5 text-zinc-300" /> : null}
+            onClick={() => pick({ workMode: mode.id })}
+          />
+        ))}
+      </ContextMenu>
+    ) : null}
+    </>
   );
 });

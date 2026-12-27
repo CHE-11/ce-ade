@@ -77,7 +77,7 @@ import { dismissToast, showToast } from "../lib/stores/toasts";
 import { useTerminals } from "../lib/stores/terminals";
 import { equalSettings, refreshQueue, withPreferences } from "../lib/settings-sync";
 import { appSettings, newWindow, setWindowMode, stopProjectRuntime, takeCliOpen } from "../lib/git-client";
-import { addProjectFolders, bindProjectState, openCommandFolders, openSavedProject } from "../lib/open-project";
+import { addProjectFolders, bindProjectState, openCommandFolders, openDashboard, openSavedProject } from "../lib/open-project";
 import { messageOf, missingFolderError } from "../lib/tree";
 import { useAppUpdate } from "../lib/use-app-update";
 import { useOnline } from "../lib/use-online";
@@ -226,7 +226,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   const editorProject = useEditor((state) => state.project);
   const idleGroup = useEditor((state) => (projectPath ? "" : state.activeGroup));
   const agentProject = useAgents((state) => state.project);
-  const utilityOpen = useEditor((state) => !projectPath && Object.values(state.tabs).some((tab) => tab.kind === "view"));
+  const utilityOpen = useEditor((state) => !projectPath && Object.values(state.tabs).some((tab) => tab.kind === "view" || tab.kind === "dashboard"));
   const agentCommand = useAgents(
     useShallow((state) => {
       const session = state.states[sessionKey(state.active.agent, state.active.name)];
@@ -978,6 +978,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     { id: "show-usage", label: "Show resource usage in Logs", group: "View", keywords: "cpu gpu memory performance lag diagnostics resources", run: () => { const layout = useLayout.getState(); layout.update({ logsTab: "usage" }); layout.showTool("logs"); } },
     { id: "show-ai-usage", label: "Show AI Usage", group: "View", keywords: "providers quotas limits credits tokens costs reset weekly", run: () => useLayout.getState().toggleTool("usage") },
     { id: "show-models", label: "Show Models", group: "View", keywords: "models.dev catalog llm pricing context enabled", run: () => useLayout.getState().toggleTool("models") },
+    { id: "show-dashboard", label: "Open Dashboard", group: "View", keywords: "projects overview board chats tab", run: openDashboard },
     { id: "show-modes", label: "Open Modes", group: "View", keywords: "work mode builder flowchart prompt instruction pipeline window", run: () => useEditor.getState().openModes() },
     { id: "settings-shortcuts", label: "Keyboard shortcuts", group: "View", keywords: "keybindings hotkeys settings shortcuts", run: () => useEditor.getState().openShortcuts() },
     { id: "reveal-active", label: "Reveal active file in Explorer", group: "View", disabled: !hasTabs, run: () => {

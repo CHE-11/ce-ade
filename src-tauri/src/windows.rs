@@ -95,6 +95,9 @@ fn pick_existing_window(
 #[tauri::command]
 pub fn set_window_mode(window: tauri::Window, mode: crate::cli::Mode) {
     window_modes().insert(window.label().to_owned(), mode);
+    if let Err(error) = crate::window_identity::apply(&window, Some(mode)) {
+        eprintln!("ce-ade could not update the window icon for {}: {error}", window.label());
+    }
 }
 
 pub fn target(app: &AppHandle) -> Option<tauri::Window> {
@@ -104,16 +107,58 @@ pub fn target(app: &AppHandle) -> Option<tauri::Window> {
         .or_else(|| windows.values().find(|w| !is_aux(w))).cloned()
 }
 
+/// The window that last ran a task or an agent turn, by project.
+static TASK_WINDOWS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+
+pub fn note_task_window(project: &str, label: &str) {
+    TASK_WINDOWS.lock().unwrap_or_else(|e| e.into_inner())
+        .insert(crate::project_ade::project_key(project), label.to_owned());
+}
+
+/// The one window that opens terminals for this project's tasks. Every workbench window can
+/// open them, including Knowledge windows, where the terminal panel is mounted but hidden.
+pub fn task_window(app: &AppHandle, project: &str) -> Option<String> {
+    let main_mode = app.try_state::<MainMode>().and_then(|state| state.0);
+    let windows = app.windows();
+    let noted = TASK_WINDOWS.lock().unwrap_or_else(|e| e.into_inner())
+        .get(&crate::project_ade::project_key(project)).cloned();
+    let focused = windows.values().find(|w| w.is_focused().unwrap_or(false)).map(|w| w.label().to_owned());
+    let tracked = window_modes();
+    let open: Vec<(&str, Option<crate::cli::Mode>)> = windows.keys()
+        .map(|label| (label.as_str(), resolve_mode(label, main_mode, &tracked)))
+        .collect();
+    pick_task_window(noted.as_deref(), focused.as_deref(), &open)
+}
+
+fn pick_task_window(
+    noted: Option<&str>,
+    focused: Option<&str>,
+    open: &[(&str, Option<crate::cli::Mode>)],
+) -> Option<String> {
+    use crate::cli::Mode;
+    open.iter()
+        .filter_map(|(label, mode)| {
+            let hidden = match mode {
+                Some(Mode::Agent | Mode::Chat) => false,
+                Some(Mode::Knowledge) => true,
+                Some(Mode::Dumb) | None => return None,
+            };
+            Some((hidden, noted != Some(*label), focused != Some(*label), *mode != Some(Mode::Agent), window_rank(label)))
+        })
+        .min()
+        .map(|(.., (_, _, label))| label.to_owned())
+}
+
 pub fn configure(window: &WebviewWindow) -> tauri::Result<()> {
-    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?;
-    #[cfg(debug_assertions)]
-    let icon = super::dev_taskbar_icon(&icon);
-    window.set_icon(icon)?;
+    let host = window.as_ref().window();
+    crate::window_identity::set_icon(&host, crate::window_identity::DEFAULT_ICON)?;
     #[cfg(windows)]
     super::disable_webview_find(window);
     #[cfg(all(debug_assertions, not(windows)))]
     window.set_title("ce-ade (DEV MODE)")?;
-    Ok(())
+    let main_mode = window.try_state::<MainMode>().and_then(|state| state.0);
+    let mode = resolve_mode(window.label(), main_mode, &window_modes());
+    crate::window_identity::apply(&host, mode)
 }
 
 #[tauri::command]
@@ -286,6 +331,7 @@ pub fn conversation_access(window: Webview, key: Conversation, action: String, d
 
 pub fn release(label: &str) {
     window_modes().remove(label);
+    crate::window_identity::release(label);
     let mut map = writers();
     for owner in map.values().filter(|o| o.label == label) {
         if let Some(turn) = &owner.turn { crate::ai_chat::abandon(turn); }
@@ -431,6 +477,28 @@ fn mode_tab_reuses_existing_agent_or_chat_window_from_dumb_or_knowledge() {
         pick_existing_window(Some(Mode::Dumb), Mode::Knowledge, &windows),
         Some(ExistingTarget { label: "workspace-knowledge-1".into(), switch_mode: false }),
     );
+}
+
+#[test]
+fn tasks_open_in_one_window_that_can_show_them() {
+    use crate::cli::Mode;
+    let pick = pick_task_window;
+    let open = [
+        ("workspace-knowledge-1", Some(Mode::Knowledge)),
+        ("main", Some(Mode::Agent)),
+        ("workspace-agent-2", Some(Mode::Agent)),
+        ("workspace-dumb-3", Some(Mode::Dumb)),
+        ("modes-main", None),
+    ];
+    // The window that started the run wins, even after focus moves elsewhere.
+    assert_eq!(pick(Some("workspace-agent-2"), Some("main"), &open).as_deref(), Some("workspace-agent-2"));
+    // A Knowledge window hides its terminals, so it never wins over a visible workspace.
+    assert_eq!(pick(Some("workspace-knowledge-1"), Some("workspace-knowledge-1"), &open).as_deref(), Some("main"));
+    // A closed window is skipped.
+    assert_eq!(pick(Some("workspace-agent-9"), Some("workspace-agent-2"), &open).as_deref(), Some("workspace-agent-2"));
+    assert_eq!(pick(None, None, &open).as_deref(), Some("main"));
+    assert_eq!(pick(None, None, &open[..1]).as_deref(), Some("workspace-knowledge-1"));
+    assert_eq!(pick(None, Some("workspace-dumb-3"), &open[3..]), None);
 }
 
 static TURNS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);

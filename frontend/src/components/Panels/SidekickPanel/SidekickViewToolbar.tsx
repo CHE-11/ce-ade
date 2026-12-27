@@ -2,7 +2,6 @@ import { useState } from "react";
 import { Activity, Bot, ChartNoAxesColumn, Files, GitBranch, ListChecks, PanelsTopLeft, SquareTerminal } from "lucide-react";
 import { cn } from "../../../lib/cn";
 import { groups, type SidekickView } from "../../../lib/sidekick-navigation";
-import { useCommands } from "../../../lib/stores/commands";
 
 const icons = {
   Overview: PanelsTopLeft, Plan: ListChecks, Agents: Bot, Commands: SquareTerminal,
@@ -10,20 +9,14 @@ const icons = {
 };
 const allViews = Object.values(groups).flat();
 
-function useRunningCount() {
-  return useCommands(state => Object.keys(state.running).length);
-}
-
-export function RunningCount({ id }: { id: string }) {
-  const count = useRunningCount();
+export function RunningCount({ id, count }: { id: string; count: number }) {
   return count ? <span id={id} className="text-[11px] text-sky-400 tabular-nums">{count} running</span> : null;
 }
 
-type Props = { worktrees: boolean; id: string; view: SidekickView; go: (view: SidekickView) => void };
+type Props = { running: number; worktrees: boolean; id: string; view: SidekickView; go: (view: SidekickView) => void };
 
-export function SidekickViewToolbar({ id, view, go, worktrees }: Props) {
+export function SidekickViewToolbar({ id, view, go, worktrees, running }: Props) {
   const views = allViews.filter(name => name !== "Worktrees" || worktrees);
-  const running = useRunningCount();
   const [focused, setFocused] = useState<SidekickView | null>(null);
   return (
     <div id={id} className="@container mx-2 shrink-0 pb-1">

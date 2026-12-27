@@ -100,6 +100,9 @@ async function setup() {
   const mocks = {
     "../workspace-state": {readState:(k,fallback)=>stored.get(k)??fallback,writeState:(k,v)=>stored.set(k,v)},
     "../../../../companion/src/lib/catalog": await load("../../../../companion/src/lib/catalog.ts"),
+    "./provider-chain": await load("./provider-chain.ts", {
+      "../workspace-state": {readState:(k,fallback)=>stored.get(k)??fallback,writeState:(k,v)=>stored.set(k,v)},
+    }),
     "../stores/agents": {
       savedChatOptions: () => ({model:"one",thinking:"low"}),
       savedWorkMode: () => "agent",
@@ -581,13 +584,31 @@ test("catalog publishes queued messages from the live session", async () => {
   const next = await run();
   const updated = next.chats.find((c) => c.id === chat.id);
   assert.deepEqual(updated.queue, [
-    { id: "q1", text: "Follow up on the failing test" },
-    { id: "q2", text: "notes.md" },
+    { id: "q1", provider: null, text: "Follow up on the failing test" },
+    { id: "q2", provider: null, text: "notes.md" },
   ]);
   state.projectSessions = () => ({
     "": { recordId: "other", queue: [{ turnId: "q3", text: "Stale queue", media: [] }] },
   });
   assert.equal((await run()).chats.find((c) => c.id === chat.id).queue, undefined);
+});
+test("queued provider changes require a live turn, enabled provider and switch access", async () => {
+  const { state, run, catalog, calls } = await setup();
+  const chat = catalog.chats.find(c => c.project === catalog.projects[1].id);
+  state.runtime.builtinAgents.push("Other");
+  state.projectSessions = path => path === "two" ? { "": {
+    recordId: "rectwo", queue: [{ turnId: "q", text: "Continue" }],
+  }} : undefined;
+  state.configureQueued = (...args) => calls.push(args);
+  const cmd = { kind: "queue", id: chat.id, segment: chat.segment, item: "q", action: "provider", provider: "Other" };
+  assert.equal(await run(cmd, { ...access, create: false }), false);
+  assert.equal(await run(cmd, { ...access, send: false }), false);
+  assert.equal(await run({ ...cmd, item: "gone" }), false);
+  assert.equal(await run({ ...cmd, provider: "disabled" }), false);
+  assert.equal(await run(cmd), true);
+  assert.equal(await run({ ...cmd, provider: null }), true);
+  assert.deepEqual(calls, ["Other", null].map(provider =>
+    ["q", { provider }, { agent: "Agent", session: "chat" }, "two"]));
 });
 test("queue cancel and send now require send access and the live queued turn", async () => {
   const { state, run, catalog, calls } = await setup();

@@ -25,7 +25,9 @@ export type ApprovalAsk = {
   error?: string;
 };
 export type Message = { role: string; text: string };
-export type QueuedMessage = { id: string; text: string };
+// Missing on older desktops. Null follows the previous queued provider.
+export type QueuedMessage = { id: string; text: string; provider?: string | null };
+export type QueueAction = { action: "send" | "cancel" } | { action: "provider"; provider: string | null };
 export type Inference = { model: string; thinking: string | null };
 export type Provider = {
   id: string;
@@ -82,7 +84,7 @@ export type Request =
   | { kind: "createProject"; name: string }
   | { kind: "worktree"; id: string; segment?: string; project: string; worktree: WorktreeChoice | null }
   | { kind: "stop"; id: string; turn: string }
-  | { kind: "queue"; id: string; segment?: string; item: string; action: "cancel" | "send" }
+  | ({ kind: "queue"; id: string; segment?: string; item: string } & QueueAction)
   | { kind: "archive"; id: string; segment: string }
   | { kind: "read"; id: string; limit: number }
   // `draft` is the desktop draft the text came from. The desktop clears it only if it is unchanged.
@@ -114,7 +116,8 @@ export function needsAttention(chat: Chat) {
 export function permitted(access: Access, command: Request) {
   if (command.kind === "worktree" || command.kind === "switchProvider" || command.kind === "createProject")
     return access.create === true && access.send === true;
-  if (command.kind === "queue") return access.send === true && (command.action === "cancel" || command.action === "send");
+  if (command.kind === "queue") return access.send === true &&
+    (command.action === "cancel" || command.action === "send" || (command.action === "provider" && access.create === true));
   if (command.kind === "askApproval") return access.decide === true;
   return (
     command.kind === "read" ||

@@ -60,22 +60,31 @@ impl Drop for Scope {
         }
     }
 }
-pub fn enter(app: &tauri::AppHandle, r: &agents::PromptRequest, quiet: bool) -> Option<Scope> {
-    let epoch = EPOCH.load(SeqCst);
-    if quiet
-        || DISABLED.load(SeqCst)
+pub fn allowed(app: &tauri::AppHandle, r: &agents::PromptRequest) -> Mode {
+    if DISABLED.load(SeqCst)
         || r.policy_override.is_some()
         || r.always_ask
             .iter()
             .any(|a| !app_settings::default_always_ask().contains(a))
     {
+        return Mode::Off;
+    }
+    app_settings::app_settings(app)
+        .ok()
+        .map(|settings| {
+            settings
+                .agents
+                .code_mode
+                .effective(r.work_mode.as_deref(), &r.permission_mode)
+        })
+        .unwrap_or(Mode::Off)
+}
+pub fn enter(app: &tauri::AppHandle, r: &agents::PromptRequest, quiet: bool) -> Option<Scope> {
+    let epoch = EPOCH.load(SeqCst);
+    if quiet {
         return None;
     }
-    let mode = app_settings::app_settings(app)
-        .ok()?
-        .agents
-        .code_mode
-        .effective(r.work_mode.as_deref(), &r.permission_mode);
+    let mode = allowed(app, r);
     if mode == Mode::Off {
         return None;
     }

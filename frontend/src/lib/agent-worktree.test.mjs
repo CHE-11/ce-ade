@@ -61,6 +61,7 @@ test("the composer captures one intent, protects duplicates and leaves other sen
     ensureState: (_, name) => name, attachmentsFor: key => drafts[key], attachmentOf: x => x,
     patchSession: (key, change) => Object.assign(states[key], change(states[key])),
     patchAttachments: (key, patch) => Object.assign(drafts[key], patch),
+    isSimpleMode: mode => mode === "simple", resolveQueue: (_, queue) => queue,
     profiling: false, queueOptions: () => ({}), preferences: () => ({}), newId: () => "turn", runNext() {},
   };
   const actions = new Function(...Object.keys(mocks), compiled + "\nreturn actions;")(...Object.values(mocks));

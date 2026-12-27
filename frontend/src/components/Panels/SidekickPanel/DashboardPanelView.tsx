@@ -9,56 +9,38 @@ import { activityKey } from "../../../lib/agent-activity";
 import { chatLabel } from "../../../lib/agent-summary";
 import { useWorkspace } from "../../../lib/stores/workspace";
 import { planDetails } from "../../../lib/agent-plan";
-import { projectOwner, filePath, sameProject } from "../../../lib/paths";
+import { filePath, sameProject } from "../../../lib/paths";
 import { latestTurnItem, savedPlans, sessionKey, useAgents, type SessionState } from "../../../lib/stores/agents";
 import { useEditor } from "../../../lib/stores/editor";
-import { useTasks, taskRunKey } from "../../../lib/stores/tasks";
-import { useProjectDiagnostics } from "../../../lib/agent/diagnostics-store";
 import { useRuns } from "../../../lib/stores/swarm";
 import { SwarmRunCard } from "../../Agent/SwarmRunCard";
 import { WorktreesPanelView } from "./WorktreesPanelView";
 import { PlanPanelView, action } from "./PlanPanelView";
 import { delegated, ownsRequest, uniqueActivity } from "./sidekick-model";
+import { codeModeCalls } from "../../../lib/code-mode";
+import { toolLabel } from "../../../lib/agent-transcript-rows";
 import { cn } from "../../../lib/cn";
 
 type Props = { worktrees?:boolean; project:string; agent:string; name:string; id:string };
-export function DashboardPanelView({worktrees,project,agent,name,id,view,go,all}:Props & {view:View;go:(v:View)=>void;all:boolean}) {
+export function DashboardPanelView({worktrees,project,agent,name,id,view,go,runningCount}:Props & {view:View;go:(v:View)=>void;runningCount:number}) {
   const key = sessionKey(agent,name);
-  const position = all ? project : key;
-  const summary = view==="Overview" || view==="Agents" || view==="Plan" || view==="Activity";
-  const keys = useAgents(useShallow(s=>summary && all ? Object.keys(s.states) : [key]));
-  const cached = useAgents(s=>all && summary ? s.activePlanKeys : null);
-  const listing = useAgents(s=>s.sessions);
-  const chats = new Map<string,{agent:string;name:string}>();
-  for(const k of keys) {
-    const session=useAgents.getState().states[k];
-    if(session) chats.set(k,{agent:session.agent,name:session.name});
-  }
-  if(!all) chats.set(key,{agent,name});
-  for(const item of cached??[]) {
-    const [p,a,n]=item.split("\0");
-    if(p===projectOwner(project) && a && n) chats.set(sessionKey(a,n),{agent:a,name:n});
-  }
-  return <>
+  const listed = useAgents(s => s.active.agent === agent ? s.sessions.find(row => row.name === name) : undefined);
+  const title = useAgents(s => s.states[key]?.synced?.title) || chatLabel(listed ?? { name });
+  return (
     <div id={id+"-body"} className="min-h-0 flex-1 overflow-auto border-t border-zinc-800 px-3 text-xs text-zinc-300">
-      {(view==="Worktrees" || view==="Changes") && <WorktreesPanelView key={position} project={project} id={id+"-git"} changes={view==="Changes"} all={all} chat={key}/>}
-      {view==="Activity" && <Timeline id={id+"-events"} project={project} keys={keys}/>}
-
-      {summary && view!=="Activity" && [...chats].map(([k,c],i)=>{
-        const listed=c.agent===agent ? listing.find(x=>x.name===c.name) : null;
-        return <Chat worktrees={worktrees} key={k} id={id+"-chat-"+i} project={project} agent={c.agent} name={c.name} title={chatLabel(listed??c)} last={listed?.lastUsedAt} view={view} go={go} all={all}/>;
-      })}
-      {view==="Overview" && <>
+      {(view==="Worktrees" || view==="Changes") && <WorktreesPanelView project={project} id={id+"-git"} changes={view==="Changes"} chat={key} cwd={listed?.cwd}/>}
+      {view==="Activity" && <Timeline id={id+"-events"} project={project} chat={key}/>}
+      {(view==="Overview" || view==="Plan" || view==="Agents") &&
+        <Chat worktrees={worktrees} id={id+"-chat-0"} project={project} agent={agent} name={name} title={title} last={listed?.lastUsedAt} view={view} go={go}/>}
+      {view==="Overview" && (
         <div id={id+"-links"} className="grid gap-0.5 border-b border-zinc-800 py-2">
-          <button id={id+"-commands"} className={link} onClick={()=>go("Commands")}>All commands <RunningCount id={id+"-count"}/></button>
-          {!all && <Usage id={id+"-usage"} project={project} agent={agent} name={name} go={go}/>}
+          <button id={id+"-commands"} className={link} onClick={()=>go("Commands")}>Commands <RunningCount id={id+"-count"} count={runningCount}/></button>
+          <Usage id={id+"-usage"} project={project} agent={agent} name={name} go={go}/>
           <button id={id+"-activity"} className={link} onClick={()=>go("Activity")}>Recent activity</button>
         </div>
-        <Status id={id+"-health"} project={project}/>
-      </>}
-      {all && view==="Plan" && ![...chats.values()].some(c=>savedPlans(project,c.agent,c.name).active || useAgents.getState().states[sessionKey(c.agent,c.name)]?.plan) && <p id={id+"-empty"} className="py-3">No saved plans in this project.</p>}
+      )}
     </div>
-  </>;
+  );
 }
 
 const link = "flex h-7 items-center justify-between rounded px-1 text-left hover:bg-zinc-800";
@@ -72,9 +54,9 @@ function Usage({id,project,agent,name,go}:Props & {go:(view:View)=>void}) {
   </button>;
 }
 
-function Chat({worktrees,project,agent,name,id,title,last,view,go,all}:Props&{title:string;last?:string|null;view:View;go:(v:View)=>void;all:boolean}) {
+function Chat({worktrees,project,agent,name,id,title,last,view,go}:Props&{title:string;last?:string|null;view:View;go:(v:View)=>void}) {
   const key=sessionKey(agent,name);
-  const {running,plan,error,model,items,count,status,latest,attention,queued}=useAgents(useShallow(s=>{
+  const {running,plan,error,model,items,count,status,latest,attention,queued,codeMode}=useAgents(useShallow(s=>{
     const c=s.states[key];
     const tool=latestTurnItem(c,"tool");
     const request=[...Object.values(s.pendingPermissions),...Object.values(s.pendingQuestions)].find(r=>
@@ -82,7 +64,7 @@ function Chat({worktrees,project,agent,name,id,title,last,view,go,all}:Props&{ti
     return {running:c?.running,plan:c?.plan??savedPlans(project,agent,name).active,error:c?.error,model:c?.model,
       attention:request && ("questions" in request ? request.title || "Answer a question" : "Review permission request"),queued:c?.queue.length,
       items:view==="Agents"?c?.items:null,count:Object.keys(c?.changed??{}).length,status:s.activity[activityKey(project,agent,name)]?.activity,
-      latest:tool?.kind==="tool"?tool.title:null};
+      latest:tool?.kind==="tool"?toolLabel(tool):null,codeMode:view==="Overview"?codeModeCalls(c?.items??[]).length:0};
   }));
   const turns=new Set(items?.flatMap(i=>i.kind==="user" ? [i.swarmId??i.turnId] : []));
   if(running) turns.add(running.turnId);
@@ -90,10 +72,9 @@ function Chat({worktrees,project,agent,name,id,title,last,view,go,all}:Props&{ti
   const workers=delegated(items??[],running?.turnId);
   const verification=useWorkspace(s=>s.verifications[key]);
   const info=view==="Overview" && plan && planDetails(plan.markdown);
-  if(view==="Plan" && all && !plan) return null;
   function open() { useEditor.getState().openAgent(agent,name); useAgents.getState().select(agent,name); }
   return <section id={id} className="flow-root border-b border-zinc-800 py-3 break-words">
-    {all ? <button id={id+"-title"} className="block w-full truncate text-left font-medium hover:text-sky-400" title={title+" · Open chat"} onClick={open}>{title}</button> : <button id={id+"-open"} className="float-right rounded px-1 py-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100" onClick={open}>Open chat</button>}
+    <h3 id={id+"-title"} className="truncate font-medium text-zinc-200" title={title}>{title}</h3>
     {attention && <button id={id+"-attention"} className={action+" text-amber-400"} onClick={open}>{attention} →</button>}
     {!!queued && <span id={id+"-queued"}>{queued} queued</span>}
     <p id={id+"-status"} className={cn("py-1 text-zinc-400",running && "text-sky-400",error && "text-red-400")}>{agent} · {running ? running.cancelling?"Stopping":"Running" : status?.label??"Idle"} {model} {last && " · "+new Date(last).toLocaleString()}</p>
@@ -106,6 +87,7 @@ function Chat({worktrees,project,agent,name,id,title,last,view,go,all}:Props&{ti
         {info.next && <span id={id+"-next"} className="mt-1 line-clamp-2 text-zinc-400">Next · {info.next}</span>}
       </button>}
       <button id={id+"-agents"} className={action} onClick={()=>go("Agents")}>Agents</button>
+      {codeMode > 0 && <button id={id+"-code-mode"} className={action} onClick={open}>Code Mode · {codeMode} {codeMode === 1 ? "call" : "calls"}</button>}
       <button id={id+"-files"} className={action} onClick={()=>go("Changes")}>{count} edits</button>
       {worktrees && <button id={id+"-trees"} className={action} onClick={()=>go("Worktrees")}>Worktrees</button>}
     </>}
@@ -137,17 +119,6 @@ function WorkerTree({id,workers}:{id:string;workers:ReturnType<typeof delegated>
   return <>{workers.map((worker,i)=>workers.some(parent=>parent.id===worker.parent && parent.turn===worker.turn)?null:render(worker,i))}{workers.map(render)}</>;
 }
 
-function Status({project,id}:{project:string;id:string}) {
-  const diagnostics=useProjectDiagnostics(project);
-  const prefix=taskRunKey(project,"");
-  const runs=useTasks(s=>s.runs);
-  return <section id={id} className="border-b border-zinc-800 py-2">
-    <p id={id+"-checks"} className="px-1.5 py-1">Checks · {diagnostics.filter(d=>d.severity==="error").length} errors · {diagnostics.filter(d=>d.severity==="warning").length} warnings</p>
-    {diagnostics.slice(0,3).map((d,i)=><button id={id+"-issue-"+i} key={i} title={d.path} className="block w-full truncate text-left text-amber-400" onClick={()=>useEditor.getState().openFile(filePath(project,d.path))}>{d.message}</button>)}
-    {Object.entries(runs).filter(([k])=>k.startsWith(prefix)).map(([k,r],i)=><button id={id+"-task-"+i} key={k} className={action+" block"} onClick={()=>useTasks.getState().show(project,k.slice(prefix.length))}>{k.slice(prefix.length)} · {r.ready && r.running?"Ready":r.state}</button>)}
-  </section>;
-}
-
 type EventRow={key:string;at:number;kind:string;text:string;open:()=>void};
 function chatEvents(chat:SessionState,project:string):EventRow[] {
   const open=()=>useEditor.getState().openAgent(chat.agent,chat.name);
@@ -158,13 +129,13 @@ function chatEvents(chat:SessionState,project:string):EventRow[] {
     if(item.kind==="message" || item.kind==="thought") continue;
     if(item.kind==="result") at+=item.durationMs;
     const kind=item.kind==="plan"?"Plans":item.kind==="result" && item.result.status!=="done"?"Errors":"Agents";
-    const label=item.kind==="user"?"Started · "+item.text.slice(0,90):item.kind==="result"?item.result.status:item.kind==="plan"?"Plan revised":item.title;
+    const label=item.kind==="user"?"Started · "+item.text.slice(0,90):item.kind==="result"?item.result.status:item.kind==="plan"?"Plan revised":item.kind==="tool"?toolLabel(item):item.title;
     rows.push({key:chat.key+item.turnId+item.id,at,kind,text:chat.name+" · "+label,open});
   }
   for(const [path,time] of Object.entries(chat.changed)) rows.push({key:chat.key+path,at:time,kind:"Files",text:chat.name+" · "+path,open:()=>useEditor.getState().openFile(filePath(project,path))});
   return rows;
 }
-function Timeline({project,id,keys}:{project:string;id:string;keys:string[]}) {
+function Timeline({project,id,chat}:{project:string;id:string;chat:string}) {
   const [search,setSearch]=useState("");
   const [filter,setFilter]=useState("All");
   const [limit,setLimit]=useState(60);
@@ -172,33 +143,27 @@ function Timeline({project,id,keys}:{project:string;id:string;keys:string[]}) {
   const [rows,setRows]=useState<EventRow[]>([]);
   const list=useRef<HTMLDivElement>(null);
   useEffect(()=>{
-    const prefix=taskRunKey(project,"");
     let timer:number|undefined;
     function update(){
       timer=undefined;
       const s=useAgents.getState();
       if(!s.project || !sameProject(s.project,project)) return;
-      const next=keys.flatMap(k=>s.states[k]?chatEvents(s.states[k],project):[]);
-      for(const k of keys) {
-        const v=useWorkspace.getState().verifications[k];
-        const c=s.states[k];
-        if(c && v?.project && sameProject(v.project,project)) next.push({key:v.runId,at:v.startedAt,kind:v.status==="failed"?"Errors":"Tasks",text:c.name+" · Checks · "+v.status+" · "+v.summary,open:()=>useEditor.getState().openAgent(c.agent,c.name)});
-      }
-      for(const [k,r] of Object.entries(useTasks.getState().runs)) if(k.startsWith(prefix)){
-        const name=k.slice(prefix.length);
-        next.push({key:k+r.generation,at:r.startedAtMs??0,kind:r.error?"Errors":"Tasks",text:name+" · "+r.state,open:()=>useTasks.getState().show(project,name)});
-      }
-      for(const r of Object.values(useRuns.getState())) if(r.project && sameProject(r.project,project)){
-        const c=keys.map(k=>s.states[k]).find(c=>c?.running?.turnId===r.turnId || c?.items.some(i=>i.turnId===r.turnId || i.kind==="user" && i.swarmId===r.turnId));
-        if(c) for(const w of r.workers) next.push({key:r.turnId+w.id,at:r.ended??r.started,kind:w.branch?"Git":"Agents",text:c.name+" · "+w.task.role+" · "+w.state+" "+(w.branch?.name??""),open:()=>useEditor.getState().openAgent(c.agent,c.name)});
+      const c=s.states[chat];
+      const next=c ? chatEvents(c,project) : [];
+      const v=useWorkspace.getState().verifications[chat];
+      if(c && v?.project && sameProject(v.project,project)) next.push({key:v.runId,at:v.startedAt,kind:v.status==="failed"?"Errors":"Tasks",text:c.name+" · Checks · "+v.status+" · "+v.summary,open:()=>useEditor.getState().openAgent(c.agent,c.name)});
+      if(c) for(const r of Object.values(useRuns.getState())) {
+        if(!r.project || !sameProject(r.project,project)) continue;
+        if(c.running?.turnId!==r.turnId && !c.items.some(i=>i.turnId===r.turnId || i.kind==="user" && i.swarmId===r.turnId)) continue;
+        for(const w of r.workers) next.push({key:r.turnId+w.id,at:r.ended??r.started,kind:w.branch?"Git":"Agents",text:c.name+" · "+w.task.role+" · "+w.state+" "+(w.branch?.name??""),open:()=>useEditor.getState().openAgent(c.agent,c.name)});
       }
       setRows(uniqueActivity(next).slice(0,1000));
     }
     const schedule=()=>{timer??=window.setTimeout(update,300);};
-    const stops=[useAgents.subscribe(schedule),useTasks.subscribe(schedule),useRuns.subscribe(schedule),useWorkspace.subscribe(schedule)];
+    const stops=[useAgents.subscribe(schedule),useRuns.subscribe(schedule),useWorkspace.subscribe(schedule)];
     update();
     return ()=>{stops.forEach(stop=>stop());window.clearTimeout(timer);};
-  },[project,keys]);
+  },[project,chat]);
   const visible=(paused??rows).filter(r=>(filter==="All"||r.kind===filter)&&r.text.toLowerCase().includes(search.toLowerCase()));
   return <section id={id} className="flex h-full flex-col gap-2 py-2">
     <input id={id+"-search"} type="search" aria-label="Search activity" placeholder="Search activity" value={search} onChange={e=>setSearch(e.target.value)} className="h-7 min-w-0 rounded bg-zinc-900 px-2"/>

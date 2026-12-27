@@ -21,12 +21,21 @@ test("Plugins drag reaches a rail child outside the nav and a panel on the oppos
     "activity-rail-right": element(968,1000),
     "side-panel-container-right": element(700,968),
   };
-  const layout = {railPreferences:{hidden:[],actions:['labels','shortcuts','help','settings']},left:{},right:{},moveTool:(...args)=>moves.push(args)};
+  const layout = {railPreferences:{hidden:[],actions:['shortcuts','help','settings']},left:{},right:{},moveTool:(...args)=>moves.push(args)};
   const jsx = (type,props)=>({type,props});
   const bindings = {
     jsx, jsxs:jsx,
     useRef:current=>({current}), useState:value=>[menu ?? value,next=>{menu=next}], useEffect:()=>{},
     useLayout:Object.assign(select=>select ? select(layout) : layout,{getState:()=>layout}),
+    isToolId: tool => tool === "plugins",
+    railBandItems(state, side, band) {
+      const {order, topCount} = state[side];
+      const items = band === "top" ? order.slice(0, topCount) : order.slice(topCount);
+      if (state.bottomInRail && state.bottomDock.side === side && state.bottomDock.band === band) {
+        items.splice(state.bottomDock.index, 0, "bottom-panel");
+      }
+      return items;
+    },
     useRailDrag:()=>drag, getRailDrag:()=>drag, setRailDrag:value=>{drag=value},
     editorDropAt:()=>null, dropRailTool:()=>assert.fail("unexpected editor drop"),
     isEditorTool: tool => tool === "plugins", TOOL_ICONS:{}, TOOL_LABELS:{}, toolIsShowing:()=>false,
@@ -51,16 +60,16 @@ test("Plugins drag reaches a rail child outside the nav and a panel on the oppos
   assert.equal(moveBottom.label, "Move to bottom panel");
   moveBottom.onClick();
   assert.equal(moves.pop(), "plugins");
-  const utilities = ["rail-bottom-panel", "rail-labels", "rail-shortcuts", "rail-help", "rail-settings"];
+  const utilities = ["rail-bottom-panel", "rail-shortcuts", "rail-help", "rail-settings", "rail-labels"];
   function utilityIds(side) {
     const rail = exports.ActivityRail({side, changedFiles: 0, onOpenDocs() {}, onOpenSettings() {}});
     return Array.from(rail.props.children.flat(), child => child?.props?.id).filter(id => utilities.includes(id));
   }
   assert.deepEqual(utilityIds("left"), utilities.slice(1));
-  layout.railPreferences = {hidden:["help","plugins"],actions:["settings","labels","help","shortcuts"]};
-  assert.deepEqual(utilityIds("left"), ["rail-settings","rail-labels","rail-shortcuts"]);
+  layout.railPreferences = {hidden:["help","plugins"],actions:["settings","help","shortcuts"]};
+  assert.deepEqual(utilityIds("left"), ["rail-settings","rail-shortcuts","rail-labels"]);
   assert.equal(find(exports.ActivityRail({side:"right",changedFiles:0})), undefined);
-  layout.railPreferences = {hidden:[],actions:["labels","shortcuts","help","settings"]};
+  layout.railPreferences = {hidden:[],actions:["shortcuts","help","settings"]};
   layout.bottomInRail = true;
   layout.bottomDock = {side:"right", band:"bottom", index:0};
   assert.deepEqual(utilityIds("left"), utilities.slice(1));
@@ -75,7 +84,7 @@ test("Plugins drag reaches a rail child outside the nav and a panel on the oppos
   assert.equal(moves.pop(), "plugins");
   layout.moveRailAction = (...args) => moves.push(args);
   find(options, "rail-option-settings").onKeyDown({altKey:true,key:"ArrowUp",preventDefault(){}});
-  assert.deepEqual(moves.pop(), ["settings",2]);
+  assert.deepEqual(moves.pop(), ["settings",1]);
   hit = {dataset:{railGroup:"1"},querySelectorAll:()=>[]};
   find(options, "rail-grip-plugins").onPointerUp({currentTarget:{hasPointerCapture:()=>true}});
   assert.deepEqual(moves.pop(), ["plugins","left",0,"bottom"]);

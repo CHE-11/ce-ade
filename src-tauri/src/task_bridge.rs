@@ -325,7 +325,8 @@ fn dismiss(app: &AppHandle, project: &str, name: &str, id: u64, terminal: Option
     let listener = app.once(reply.clone(), move |event| {
         let _ = tx.send(event.payload() == "true");
     });
-    let target = crate::windows::target(app).map(|w| w.label().to_owned()).unwrap_or_default();
+    let target = crate::tasks::terminal_window(project, name, id)
+        .or_else(|| crate::windows::task_window(app, project)).unwrap_or_default();
     let sent = app.emit_to(target, "task-dismiss", json!({
         "project": project, "name": name, "runId": id, "terminalId": terminal, "reply": reply
     }));

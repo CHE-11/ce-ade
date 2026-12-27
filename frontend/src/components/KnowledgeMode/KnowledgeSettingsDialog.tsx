@@ -55,7 +55,7 @@ export function KnowledgeSettingsDialog({ open, settings, onChange, onClose }: P
     onChange({ ...settings, ...next });
   }
 
-  function folder(id: string, label: string, value: string, key: "newNoteFolder" | "dailyNotesFolder" | "attachmentFolder" | "templatesFolder" | "trashFolder") {
+  function folder(id: string, label: string, value: string, key: "newNoteFolder" | "attachmentFolder" | "templatesFolder" | "trashFolder") {
     return (
       <div id={id}>
         <label id={id + "-label"} htmlFor={id + "-input"} className={labelClass}>{label}</label>
@@ -118,7 +118,6 @@ export function KnowledgeSettingsDialog({ open, settings, onChange, onClose }: P
 
         <Section id="knowledge-settings-files" title="Files and links">
           {folder("knowledge-settings-new-folder", "New note folder", settings.newNoteFolder, "newNoteFolder")}
-          {folder("knowledge-settings-daily-folder", "Daily notes folder", settings.dailyNotesFolder, "dailyNotesFolder")}
           {folder("knowledge-settings-attachment-folder", "Attachment folder", settings.attachmentFolder, "attachmentFolder")}
           <Toggle id="knowledge-settings-missing" label="Create notes from unresolved links" checked={settings.createMissingNotes} onChange={createMissingNotes => patch({ createMissingNotes })} />
           <Toggle id="knowledge-settings-new-pane" label="Open links in a new pane" checked={settings.openLinksInNewPane} onChange={openLinksInNewPane => patch({ openLinksInNewPane })} />

@@ -59,6 +59,7 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
     }),
     "../agent-models": await import("./agent-models.ts"),
     "../agent-work-modes": { workModeOf: () => ({ id: "agent" }) },
+    "../agent-modes": { isSimpleMode: mode => mode === "simple" },
     "../agent-activity": { activityKey: (...parts) => parts.join("/") },
     "../tree": { messageOf: error => error.message },
     "./toasts": { toastError: (...args) => errors.push(args) },
@@ -155,6 +156,12 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
   assert.equal(last.agent, "other");
   assert.match(agents.useAgents.getState().states[agents.sessionKey("other", last.session)].continuedContext, /earlier/);
   assert.equal(agents.useAgents.getState().attachments[agents.sessionKey("other", last.session)], files);
+
+  editor.useEditor.getState().activate(file, group().id);
+  editor.useEditor.getState().followQueuedProvider("p", "other", last.session, "codex", "queued");
+  assert.equal(group().active, file);
+  assert.ok(editor.agentTabFor(editor.useEditor.getState().tabs, "codex", "queued"));
+  assert.equal(editor.agentTabFor(editor.useEditor.getState().tabs, "other", last.session), null);
 });
 
 test("Editor tab actions move only matching, untouched tabs in the requested pane", async () => {

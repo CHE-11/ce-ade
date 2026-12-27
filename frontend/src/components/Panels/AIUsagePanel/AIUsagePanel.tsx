@@ -2,15 +2,14 @@ import { Gauge, RefreshCw } from "lucide-react";
 import { memo, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { BUILTIN_AGENTS, builtinAgentLabel, runtimeAgents, selectableAgents } from "../../../lib/agent-models";
 import { cn } from "../../../lib/cn";
-import { providerUsage } from "../../../lib/git-client";
-import { createUsageStore, supported } from "../../../lib/provider-usage";
+import { supported } from "../../../lib/provider-usage";
+import { usageStore as store } from "../../../lib/provider-usage-store";
 import { useAgents } from "../../../lib/stores/agents";
 import { useSettings } from "../../../lib/stores/settings";
 import { reportedTokens } from "../../../lib/local-provider-usage";
 import { LocalUsageView, useLocalTurns } from "./LocalUsageView";
 import { ProviderUsageRow } from "./ProviderUsageRow";
 
-const store = createUsageStore(providerUsage);
 // These run other providers' models and have no account limits of their own.
 const unlisted = new Set(["opencode", "pi"]);
 
@@ -31,7 +30,6 @@ export const AIUsagePanel = memo(function AIUsagePanel({ visible, instance, sett
   const [remaining, setRemaining] = useState(false);
   const [now, setNow] = useState(Date.now);
   const [awake, setAwake] = useState(!document.hidden);
-  const localSessions = useSyncExternalStore(store.subscribe, store.localSessions);
   const readings = useSyncExternalStore(store.subscribe, store.snapshot);
   useEffect(() => {
     const change = () => setAwake(!document.hidden);
@@ -68,15 +66,8 @@ export const AIUsagePanel = memo(function AIUsagePanel({ visible, instance, sett
     </header>
     <div id={id + "-body"} className="min-h-0 flex-1 overflow-auto">
       {!ready ? <p id={id + "-loading"} className="p-3">Loading providers…</p> : names.length ? <>
-        {names.some(name => supported.has(name) && name !== "codex") &&
-          <label id={id + "-local-toggle"} className="flex cursor-pointer items-center gap-2 border-b border-zinc-800 px-3 py-2 text-zinc-300"
-            title="Check recent provider session files on this device when account limits are unavailable. Only counts and report times are returned for local history.">
-            <input id={id + "-include-local"} type="checkbox" checked={localSessions}
-              onChange={event => store.setLocalSessions(event.target.checked)} />
-            Include local sessions
-          </label>}
         {names.map(name => <ProviderUsageRow id={id + "-" + encodeURIComponent(name)} key={name}
-          name={name} label={label(name)} localSessions={localSessions}
+          name={name} label={label(name)}
           weekTokens={reportedTokens(week?.get(name) ?? [])} turns={week?.get(name)?.length ?? 0}
           localTokens={reportedTokens(today?.get(name) ?? [])} reading={readings.get(name)} now={now} remaining={remaining} refresh={() => store.refresh(name)} />)}
         <LocalUsageView id={id + "-local"} names={names} label={label} day={day} today={today} />

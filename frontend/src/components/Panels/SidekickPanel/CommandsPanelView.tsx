@@ -1,11 +1,10 @@
 import { Combobox } from "@/components/Combobox";
 import { memo, useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
 import { CheckCircle2, CircleAlert, Clock3, Loader2 } from "lucide-react";
-import { isRunTask, matchesLiveRun, outputText, commandClipboard, commandDetails, commandStatus, commandStatusLabel, formatCommandPreview, selectCommand, type Command, type CommandSelection } from "../../../lib/agent-commands";
+import { isRunTask, matchesLiveRun, outputText, commandClipboard, commandDetails, commandStatus, commandStatusLabel, formatCommandPreview, selectCommand, type Command, type CommandOwner, type CommandSelection } from "../../../lib/agent-commands";
 import { formatDuration } from "../../../lib/chat-stats";
 import { cn } from "../../../lib/cn";
-import { fileName, sameProject } from "../../../lib/paths";
-import { useActiveProject } from "../../../lib/stores/projects";
+import { sameProject } from "../../../lib/paths";
 import { taskProgressFrom } from "../../../lib/agent-task-progress";
 import { taskRunKey, useTasks } from "../../../lib/stores/tasks";
 import { stopTask } from "../../../lib/workbench-client";
@@ -20,7 +19,7 @@ const CommandRow = memo(function CommandRow({ command, task, id, now, selected, 
   command: Command; task?: { name: string; runId: number }; id: string; now: number; selected: boolean;
   onSelect: (key: string, event: MouseEvent) => void;
 }) {
-  const { tool, title, session, project, startedAt, key } = command;
+  const { tool, project, startedAt, key } = command;
   const { summary, command: full } = commandDetails(tool);
   const preview = useMemo(() => full === summary ? formatCommandPreview(summary) : summary, [full, summary]);
   const live = !!task;
@@ -57,10 +56,6 @@ const CommandRow = memo(function CommandRow({ command, task, id, now, selected, 
         : <CircleAlert size={16} className={cn("mt-0.5 shrink-0", tool.status === "failed" ? "text-red-400" : "text-amber-400")} />}
       <span id={`${id}-info`} className="min-w-0 flex-1">
         <span id={`${id}-text`} className="line-clamp-2 font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere text-zinc-200">{preview}</span>
-        <span id={`${id}-owner`} className="mt-1 flex gap-2 text-xs text-zinc-400">
-          <span id={`${id}-project`} className="max-w-1/2 shrink-0 truncate text-sky-300" title={project}>{fileName(project) || project}</span>
-          <span id={`${id}-chat`} className="truncate" title={session}>{title ? `${title} · ` : ""}{session}</span>
-        </span>
         {error && action && <span id={`${id}-stop-error`} role="alert" className="block text-sm wrap-anywhere text-amber-400">{error}</span>}
       </span>
       <span id={`${id}-status`} className="shrink-0 text-right text-[11px] text-zinc-400 tabular-nums">
@@ -78,11 +73,14 @@ const CommandRow = memo(function CommandRow({ command, task, id, now, selected, 
   );
 });
 
-const CURRENT_PROJECT = ":current-project:";
+export function isChatCommand(command: CommandOwner, chat: CommandOwner) {
+  return command.agent === chat.agent && command.session === chat.session && sameProject(command.project, chat.project);
+}
+
 const control = "min-w-0 rounded border border-zinc-700 bg-zinc-900 px-2 h-7 py-1 text-xs text-zinc-200 focus-visible:outline-sky-500";
 const emptySelection: CommandSelection = { keys: new Set(), anchor: null };
 
-export function CommandsPanelView({ visible, instance }: { visible: boolean; instance?: string }) {
+export function CommandsPanelView({ chat, visible, instance }: { chat: CommandOwner; visible: boolean; instance?: string }) {
   useEffect(() => {
     if (visible) reconcileCommands();
   }, [visible]);
@@ -90,22 +88,20 @@ export function CommandsPanelView({ visible, instance }: { visible: boolean; ins
   const history = useCommands(state => visible ? state.history : null);
   const storageError = useCommands(state => state.storageError);
   const [query, setQuery] = useState("");
-  const [project, setProject] = useState("");
-  const activeProject = useActiveProject();
-  const projectPath = project === CURRENT_PROJECT ? activeProject?.path : project;
   const [status, setStatus] = useState("");
   const [menu, setMenu] = useState<{x:number;y:number;anchorRight:number} | null>(null);
   const [confirm, setConfirm] = useState(false);
   useEffect(() => {
     setMenu(null);
     setConfirm(false);
-  }, [activeProject?.path, project, query, status]);
+  }, [query, status]);
   const [selection, setSelection] = useState(emptySelection);
   const [feedback, setFeedback] = useState("");
   const all = useMemo(() => [
     ...Object.values(running ?? {}).reverse(),
     ...Object.values(history ?? {}).reverse(),
-  ], [running, history]);
+  ].filter(command => isChatCommand(command, chat)), [running, history, chat]);
+  const finished = useMemo(() => all.filter(row => row.endedAt != null).map(row => row.key), [all]);
   // A run_task call can finish while its background task keeps running.
   const runs = useTasks(state => visible ? state.runs : null);
   const tasks = useMemo(() => all.flatMap(row => {
@@ -116,18 +112,16 @@ export function CommandsPanelView({ visible, instance }: { visible: boolean; ins
   const liveTasks = useMemo(() => new Map(tasks.filter(({ row, name, runId }) =>
     matchesLiveRun(row, runId, runs?.[taskRunKey(row.project, name)])
   ).map(task => [task.row.key, task])), [tasks, runs]);
-  const projects = useMemo(() => [...new Set(all.map(item => item.project))].sort(), [all]);
   const rows = useMemo(() => {
     const term = query.trim().toLowerCase();
     return all.filter(item => {
-      if (projectPath !== "" && (!projectPath || !sameProject(item.project, projectPath))) return false;
       if (status && (liveTasks.has(item.key) ? "in_progress" : commandStatus(item)) !== status) return false;
       if (!term) return true;
       const { summary, command, purpose } = commandDetails(item.tool);
-      return [item.project, item.session, item.title, item.tool.title, summary, command, purpose]
+      return [item.tool.title, summary, command, purpose]
         .some(value => value?.toLowerCase().includes(term));
     });
-  }, [all, projectPath, status, query, liveTasks]);
+  }, [all, status, query, liveTasks]);
   const selected = useMemo(() => rows.filter(row => selection.keys.has(row.key)), [rows, selection]);
   useEffect(() => {
     if (selected.length !== selection.keys.size || (selection.anchor && !rows.some(row => row.key === selection.anchor))) {
@@ -171,29 +165,20 @@ export function CommandsPanelView({ visible, instance }: { visible: boolean; ins
             setMenu({x:rect.left,y:rect.bottom+4,anchorRight:rect.right});
           }}><MoreHorizontal size={16}/></button>
         {menu && <ContextMenu id={id+"-menu"} label="Command actions" {...menu} onClose={()=>{setMenu(null); document.getElementById(id+"-actions")?.focus();}}>
-          <ContextMenuItem id={id+"-clear-history"} label="Clear history..." danger disabled={!Object.keys(history ?? {}).length}
+          <ContextMenuItem id={id+"-clear-history"} label="Clear history..." danger disabled={!finished.length}
             onClick={()=>{setMenu(null); setConfirm(true);}}/>
         </ContextMenu>}
-        {confirm && <button id={id+"-clear"} disabled={!Object.keys(history ?? {}).length}
-          title="Clear finished commands from all projects" className="text-red-400 hover:underline disabled:opacity-40"
+        {confirm && <button id={id+"-clear"} disabled={!finished.length}
+          title="Clear finished commands from this chat" className="text-red-400 hover:underline disabled:opacity-40"
           onClick={() => {
-
-            useCommands.getState().clearHistory();
-            if (project !== CURRENT_PROJECT) setProject("");
+            useCommands.getState().clearHistory(finished);
             setConfirm(false);
-          }}>Clear finished commands from all projects?</button>}
+          }}>Clear finished commands from this chat?</button>}
       </div>
       {storageError && <div id={`${id}-error`} role="alert" className="px-3 pb-2 text-sm text-amber-400">Could not sync command history with local storage.</div>}
       <div id={`${id}-filters`} className="flex flex-wrap gap-1.5 px-3 pb-2">
-        <input id={`${id}-search`} type="search" aria-label="Search commands, projects or chats" placeholder="Search command, project or chat"
+        <input id={`${id}-search`} type="search" aria-label="Search commands" placeholder="Search commands"
           className={cn(control, "w-full basis-full")} value={query} onChange={event => setQuery(event.target.value)} />
-        <Combobox id={`${id}-project`} aria-label="Project" className="flex-1 basis-24"
-          title={projectPath || undefined} value={project} onValueChange={setProject}>
-          <option id={`${id}-all-projects`} value="">All projects</option>
-          <option id={`${id}-current-project`} value={CURRENT_PROJECT}>Current Selected Project</option>
-          {[...new Set([...projects, project === CURRENT_PROJECT ? "" : project])].filter(Boolean).map((path, index) =>
-            <option id={`${id}-project-${index}`} key={path} value={path} title={path}>{fileName(path) || path}</option>)}
-        </Combobox>
         <Combobox id={`${id}-status`} aria-label="Status" className="grow basis-24"
           value={status} onValueChange={setStatus}>
           <option id={`${id}-all`} value="">All statuses</option>
@@ -225,7 +210,7 @@ export function CommandsPanelView({ visible, instance }: { visible: boolean; ins
             id={`${id}-row-${encodeURIComponent(command.key)}`} />)}
         </div>
       ) : (
-        <div id={`${id}-empty`} className="m-auto px-4 text-sm text-zinc-500">{project === CURRENT_PROJECT && !projectPath ? "Select a project in the Projects tree" : all.length ? "No matching commands" : "No commands yet"}</div>
+        <div id={`${id}-empty`} className="m-auto px-4 text-sm text-zinc-500">{all.length ? "No matching commands" : "No commands yet"}</div>
       )}
     </div>
   );

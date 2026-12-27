@@ -1,5 +1,5 @@
 import { Brain, Boxes, Cpu } from "lucide-react";
-import type { Catalog, Inference, Provider, QueuedMessage } from "../lib/catalog";
+import type { Catalog, Inference, Provider, QueueAction, QueuedMessage } from "../lib/catalog";
 import { Combobox } from "./Combobox";
 import { QueueDrawer, visibleQueue } from "./QueueDrawer";
 
@@ -26,6 +26,7 @@ export function ChatOptions({
   disabled,
   existing,
   queue,
+  queueAgent = agent,
   queueAct,
   queueBusy = false,
   settings = true,
@@ -39,7 +40,8 @@ export function ChatOptions({
   disabled: boolean;
   existing: boolean;
   queue?: QueuedMessage[];
-  queueAct?: (item: string, action: "cancel" | "send") => void;
+  queueAgent?: string;
+  queueAct?: (item: string, action: QueueAction) => void;
   queueBusy?: boolean;
   settings?: boolean;
 }) {
@@ -118,7 +120,9 @@ export function ChatOptions({
           )}
         </>
       )}
-      {queued.length > 0 && <QueueDrawer queue={queued} act={queueAct} busy={queueBusy} />}
+      {queued.length > 0 && <QueueDrawer queue={queued} act={queueAct} busy={queueBusy}
+        agent={queueAgent} providers={agents.map(id => ({ id, label: catalog.providers?.find(p => p.id === id)?.label ?? id }))}
+        canSwitch={catalog.access.create && catalog.access.send} />}
     </div>
   );
 }

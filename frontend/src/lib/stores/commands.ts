@@ -8,7 +8,7 @@ type State = {
   running: Record<string, Command>;
   history: Record<string, Command>;
   storageError: boolean;
-  clearHistory: () => void;
+  clearHistory: (keys?: string[]) => void;
   clearInterrupted: (keys: string[]) => void;
   selected: Command | null;
   inspect: (key: string | null) => void;
@@ -30,14 +30,12 @@ export const useCommands = create<State>((set, get) => ({
   running: {},
   history: {},
   storageError: false,
-  clearHistory: () => set(state => ({
-    history: {}, selected: state.selected?.endedAt == null ? state.selected : null,
-  })),
-  clearInterrupted: keys => set(state => {
+  clearInterrupted: keys => get().clearHistory(keys.filter(key => get().history[key]?.tool.status === "interrupted")),
+  clearHistory: keys => set(state => {
     const history = { ...state.history };
     let selected = state.selected;
-    for (const key of keys) {
-      if (history[key]?.tool.status !== "interrupted") continue;
+    for (const key of keys ?? Object.keys(history)) {
+      if (!history[key]) continue;
       delete history[key];
       if (selected?.key === key) selected = null;
     }

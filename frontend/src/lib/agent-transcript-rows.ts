@@ -1,5 +1,6 @@
 import type { TranscriptItem } from "./stores/agents";
 import { isAskQuestionTool } from "./agent-questions-match.mjs";
+import { codeModeLabel } from "./code-mode";
 
 export const TRANSCRIPT_VIRTUAL_THRESHOLD = 40;
 export const TRANSCRIPT_OVERSCAN = 6;
@@ -276,6 +277,8 @@ export function toolLabel(item: Extract<TranscriptItem, { kind: "tool" }>) {
     const count = Array.isArray(input.questions) ? input.questions.length : 0;
     return count === 1 ? "Clarifying question" : "Clarifying questions";
   }
+  const codeMode = codeModeLabel(item);
+  if (codeMode) return codeMode;
   const title = item.title.trim();
   const name = title && !/^tool( call)?$/i.test(title)
     ? title

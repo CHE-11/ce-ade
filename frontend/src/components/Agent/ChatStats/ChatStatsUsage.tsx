@@ -1,5 +1,6 @@
 import { Gauge } from "lucide-react";
-import type { ChatCost, ContextWindow, TokenUsage } from "../../../../../types/agents";
+import type { priceChat } from "../../../lib/chat-cost";
+import type { ContextWindow, TokenUsage } from "../../../../../types/agents";
 import { cn } from "../../../lib/cn";
 import { formatCost, formatExact, formatTokens, type TokenField } from "../../../lib/chat-stats";
 import type { Sid } from "./ChatStatsParts";
@@ -44,25 +45,47 @@ export function TokenCards({ sid, usage, live, agentLabel }: { sid: Sid; usage: 
   );
 }
 
-export function CostRow({ sid, total, last }: { sid: Sid; total: ChatCost | null; last: ChatCost | null }) {
+export function CostRow({ sid, pricing }: { sid: Sid; pricing: ReturnType<typeof priceChat> }) {
+  const { total, turns, breakdown, estimates } = pricing;
+  const latest = turns.at(-1);
+  const last = latest?.cost;
   return (
-    <div id={sid("chat-stats-cost")} className="mt-2 flex items-center gap-3 rounded-md border border-zinc-800 bg-zinc-900/60 px-2 py-1.5 text-xs">
-      <div id={sid("chat-stats-cost-total")} className="flex min-w-0 flex-1 flex-col">
-        <span id={sid("chat-stats-cost-total-label")} className="text-[10px] tracking-wide text-zinc-500 uppercase">
-          Chat cost
+    <div id={sid("chat-stats-cost")} className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 rounded-md border border-zinc-800 bg-zinc-900/60 px-2 py-1.5 text-xs">
+      <div id={sid("chat-stats-cost-total")} className="flex min-w-0 flex-col">
+        <span id={sid("chat-stats-cost-total-label")} className="text-[10px] tracking-wide text-zinc-400 uppercase">
+          {total?.estimated ? "Est. chat cost" : "Chat cost"}
         </span>
-        <span id={sid("chat-stats-cost-total-value")} className={cn("font-semibold tabular-nums", total ? "text-zinc-100" : "text-zinc-500")}>
+        <span id={sid("chat-stats-cost-total-value")} className="font-semibold text-zinc-100 tabular-nums">
           {formatCost(total)}
         </span>
       </div>
-      <div id={sid("chat-stats-cost-last")} className="flex min-w-0 flex-1 flex-col">
-        <span id={sid("chat-stats-cost-last-label")} className="text-[10px] tracking-wide text-zinc-500 uppercase">
-          Last turn
+      <div id={sid("chat-stats-cost-last")} className="flex min-w-0 flex-col">
+        <span id={sid("chat-stats-cost-last-label")} className="text-[10px] tracking-wide text-zinc-400 uppercase">
+          {last?.estimated && "Est. "}{latest?.status === null ? "Current turn" : "Last turn"}
         </span>
-        <span id={sid("chat-stats-cost-last-value")} className={cn("tabular-nums", last ? "text-zinc-300" : "text-zinc-500")}>
-          {formatCost(last)}
+        <span id={sid("chat-stats-cost-last-value")} className="text-zinc-300 tabular-nums">
+          {formatCost(last ?? null)}
         </span>
       </div>
+      {(!total || total.partial) && <p id={sid("chat-stats-cost-note")} className="col-span-2 text-[11px] text-zinc-400">
+        {total ? "Partial total. Some turns lack matching prices or usage." : "Waiting for usage and matching model prices."}
+      </p>}
+      {breakdown && <details id={sid("chat-stats-cost-details")} className="col-span-2 text-[11px] text-zinc-400">
+        <summary id={sid("chat-stats-cost-summary")} className="cursor-pointer py-0.5 hover:text-zinc-200 focus-visible:outline-sky-500">
+          API estimate for {estimates} {estimates === 1 ? "turn" : "turns"}
+        </summary>
+        {(["input", "read", "write", "output"] as const).map((field, index) => (
+          <div id={sid("chat-stats-cost-" + field)} key={field} className="flex justify-between gap-1 py-0.5">
+            {["Uncached input", "Cache reads", "Cache writes", "Output"][index]}
+            <span id={sid("chat-stats-cost-" + field + "-value")} className="text-zinc-300 tabular-nums">
+              {formatCost({ amount: breakdown[field], currency: "USD" })}
+            </span>
+          </div>
+        ))}
+        <p id={sid("chat-stats-cost-rates")} className="mt-1">
+          Current models.dev rates in USD. Provider-reported costs take precedence. Subscription billing may differ.
+        </p>
+      </details>}
     </div>
   );
 }

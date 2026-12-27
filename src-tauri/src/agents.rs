@@ -690,9 +690,6 @@ static CACHE_CHAT_PAGES: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 pub(crate) fn configure_performance(settings: &crate::app_settings::AgentSettings) {
     CODEX_IDLE_SECS.store(settings.codex_idle_secs.clamp(10, 600), Ordering::Relaxed);
     native::configure();
-    crate::agent_cli::configure_catalog(if settings.keep_codex_catalog_warm {
-        settings.codex_idle_secs.clamp(10, 600)
-    } else { 0 });
     CACHE_CHAT_PAGES.store(settings.cache_chat_pages, Ordering::Relaxed);
     host::remember_custom(&settings.custom_agents);
 }
@@ -1610,7 +1607,7 @@ pub(crate) fn task_caller(project: &str, session: &str) -> Option<std::sync::Wea
 /// A project with tasks also gets the generated `tasks` server, and the browser server is always added
 /// so the agent can open editor tabs. The daemon reads this file for the turn.
 /// A loopback HTTP or SSE server is included only while its port accepts connections.
-fn mcp_args(app: &AppHandle, project: &str, agent: &str, session: &str) -> Result<Vec<String>, String> {
+fn mcp_args(app: &AppHandle, project: &str, agent: &str, session: &str, turn: Option<&PromptRequest>) -> Result<Vec<String>, String> {
     let settings = crate::app_settings::app_settings(app)?;
     let mut project_servers = Vec::new();
     for root in crate::all_projects::workspace_roots(project) {
@@ -1663,7 +1660,10 @@ fn mcp_args(app: &AppHandle, project: &str, agent: &str, session: &str) -> Resul
             servers.push(computer);
         }
     }
-    crate::codemode::register(&mut servers, settings.agents.code_mode, project, &session_key);
+    let mode = turn
+        .map(|request| crate::codemode::allowed(app, request))
+        .unwrap_or(settings.agents.code_mode);
+    crate::codemode::register(&mut servers, mode, project, &session_key);
     servers.retain(|server| !recently_offline(server) && mcp_endpoint_open(server));
     for server in &mut servers {
         if server.transport == "stdio" {

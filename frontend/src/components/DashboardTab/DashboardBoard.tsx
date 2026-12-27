@@ -1,31 +1,29 @@
 import { useState } from "react";
-import { AgentBrandIcon, hasAgentBrand } from "../../Agent/AgentBrandIcon";
-import { cn } from "../../../lib/cn";
-import { cardStatusLabel, groupBoardCards, type ProjectsTabCard } from "./projects-board";
-import type { ProjectsBoardGroup } from "./projects-tab-view";
-import { ProjectsTabActions } from "./ProjectsTabActions";
-import { ProjectsTabStatusIcon } from "./ProjectsTabStatusIcon";
+import { AgentBrandIcon, hasAgentBrand } from "../Agent/AgentBrandIcon";
+import { cn } from "../../lib/cn";
+import { cardStatusLabel, groupBoardCards, type DashboardCard } from "./dashboard-cards";
+import type { DashboardBoardGroup } from "./dashboard-view";
+import { DashboardCardActions } from "./DashboardCardActions";
+import { DashboardStatusIcon } from "./DashboardStatusIcon";
 
 type Props = {
   id: string;
   loading: boolean;
-  error: string | null;
-  group: ProjectsBoardGroup;
-  cards: ProjectsTabCard[];
+  group: DashboardBoardGroup;
+  cards: DashboardCard[];
   projects: { id: string; name: string }[];
-  onOpenChat: (card: ProjectsTabCard) => void;
-  onAllow: (card: ProjectsTabCard) => Promise<void> | void;
-  onDeny: (card: ProjectsTabCard) => Promise<void> | void;
-  onStop: (card: ProjectsTabCard) => Promise<void> | void;
+  onOpenChat: (card: DashboardCard) => void;
+  onReview: (id: string) => void;
+  onStop: (card: DashboardCard) => Promise<void> | void;
 };
 
-export function ProjectsBoardPanelView({
-  id, loading, error, group, cards, projects, onOpenChat, onAllow, onDeny, onStop,
+export function DashboardBoard({
+  id, loading, group, cards, projects, onOpenChat, onReview, onStop,
 }: Props) {
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const columns = groupBoardCards(cards, group, projects);
 
-  const run = async (card: ProjectsTabCard, action: (card: ProjectsTabCard) => Promise<void> | void) => {
+  const run = async (card: DashboardCard, action: (card: DashboardCard) => Promise<void> | void) => {
     if (busy[card.key]) return;
     setBusy((current) => ({ ...current, [card.key]: true }));
     try {
@@ -43,18 +41,17 @@ export function ProjectsBoardPanelView({
     return <p id={`${id}-loading`} className="px-4 py-3 text-xs text-zinc-500">Loading chats...</p>;
   }
   if (group === "provider" && columns.length === 0) {
-    return <p id={`${id}-empty`} className="px-4 py-3 text-xs text-zinc-600">No agent chats to place on the board.</p>;
+    return <p id={`${id}-empty`} className="px-4 py-3 text-xs text-zinc-400">No agent chats to place on the board.</p>;
   }
 
   return (
     <div id={id} className="flex min-h-0 min-w-0 flex-1 flex-col">
-      {error ? <p id={`${id}-error`} className="px-4 py-1 text-xs text-red-400">{error}</p> : null}
       <div id={`${id}-columns`} className="flex min-h-0 min-w-0 flex-1 overflow-x-auto">
         {columns.map((column) => (
           <section
             id={`${id}-column-${column.id}`}
             key={column.id}
-            className="flex min-h-0 w-72 shrink-0 flex-col border-r border-zinc-800"
+            className="flex min-h-0 w-80 max-w-[94%] shrink-0 grow flex-col border-r border-zinc-800 last:border-r-0"
           >
             <header id={`${id}-column-${column.id}-header`} className="flex h-9 shrink-0 items-center gap-2 px-3">
               <span
@@ -76,20 +73,21 @@ export function ProjectsBoardPanelView({
                 <div
                   id={`${id}-card-${card.key}`}
                   key={card.key}
-                  className="group mb-0.5 rounded-md px-2 py-1.5 hover:bg-zinc-900"
+                  className="group mb-2 rounded-lg border border-zinc-800 px-2.5 py-2.5 hover:bg-zinc-900 focus-within:bg-zinc-900"
                 >
                   <div id={`${id}-card-${card.key}-row`} className="flex items-start gap-1.5">
                     <button
                       id={`${id}-card-${card.key}-open`}
                       type="button"
+                      title={`${card.title}\n${card.projectPath}\n${card.agentLabel} · ${cardStatusLabel(card)}`}
                       onClick={() => onOpenChat(card)}
-                      className="flex min-w-0 flex-1 flex-col gap-1 text-left focus-visible:outline-1 focus-visible:outline-sky-500"
+                      className="flex min-w-0 flex-1 flex-col gap-1.5 text-left focus-visible:outline-1 focus-visible:outline-sky-500"
                     >
-                      <span id={`${id}-card-${card.key}-title-row`} className="flex min-w-0 items-center gap-1.5">
-                        <ProjectsTabStatusIcon id={`${id}-card-${card.key}-status-icon`} card={card} />
+                      <span id={`${id}-card-${card.key}-title-row`} className="flex w-full min-w-0 items-center gap-1.5">
+                        <DashboardStatusIcon id={`${id}-card-${card.key}-status-icon`} card={card} />
                         <span id={`${id}-card-${card.key}-title`} className="truncate text-[13px] text-zinc-100">{card.title}</span>
                       </span>
-                      <span id={`${id}-card-${card.key}-meta`} className="flex min-w-0 items-center gap-1 pl-5 text-[11px] text-zinc-500">
+                      <span id={`${id}-card-${card.key}-meta`} className="flex w-full min-w-0 items-center gap-1 pl-5 text-[11px] text-zinc-500">
                         {hasAgentBrand(card.agent) ? (
                           <AgentBrandIcon id={`${id}-card-${card.key}-icon`} agent={card.agent} className="size-3" />
                         ) : (
@@ -104,7 +102,7 @@ export function ProjectsBoardPanelView({
                         <span
                           id={`${id}-card-${card.key}-status`}
                           className={cn(
-                            "truncate pl-5 text-[11px]",
+                            "w-full truncate pl-5 text-xs",
                             card.approval || card.question || card.plan || card.kind === "attention" ? "text-amber-300"
                               : card.kind === "running" ? "text-sky-300"
                                 : card.kind === "failure" ? "text-red-400" : "text-zinc-500",
@@ -116,13 +114,12 @@ export function ProjectsBoardPanelView({
                         <span id={`${id}-card-${card.key}-status`} className="sr-only">{cardStatusLabel(card)}</span>
                       )}
                     </button>
-                    <ProjectsTabActions
+                    <DashboardCardActions
                       id={`${id}-card-${card.key}-actions`}
                       card={card}
                       busy={Boolean(busy[card.key])}
                       onOpen={() => onOpenChat(card)}
-                      onAllow={() => { void run(card, onAllow); }}
-                      onDeny={() => { void run(card, onDeny); }}
+                      onReview={() => { if (card.reviewId) onReview(card.reviewId); }}
                       onStop={() => { void run(card, onStop); }}
                     />
                   </div>

@@ -611,7 +611,6 @@ pub struct AgentSettings {
     /// Zero means no `--timeout`.
     pub timeout_secs: u32,
     pub codex_idle_secs: u32,
-    pub keep_codex_catalog_warm: bool,
     pub cache_chat_pages: bool,
     pub suggest_worktree_names: bool,
     pub worktree_name_model: String,
@@ -725,7 +724,6 @@ impl Default for AgentSettings {
             always_ask: default_always_ask(),
             timeout_secs: 0,
             codex_idle_secs: 30,
-            keep_codex_catalog_warm: false,
             cache_chat_pages: false,
             suggest_worktree_names: false,
             worktree_name_model: String::new(),
@@ -4646,18 +4644,17 @@ mod tests {
 
     #[test]
     fn chat_cache_and_idle_settings_preserve_existing_values() {
-        let old: super::AgentSettings = serde_json::from_str(r#"{"timeoutSecs":91}"#).unwrap();
+        let old: super::AgentSettings = serde_json::from_str(r#"{"timeoutSecs":91,"keepCodexCatalogWarm":true}"#).unwrap();
         assert_eq!((old.timeout_secs, old.codex_idle_secs, old.cache_chat_pages), (91,30,false));
-        assert!(!old.keep_codex_catalog_warm);
         assert!(!old.suggest_worktree_names && old.worktree_name_model.is_empty());
         assert!(!old.auto_continue);
         assert!(old.approval_ask_model.is_empty() && old.approval_ask_thinking.is_empty());
         let mut configured = super::AgentSettings { suggest_worktree_names: true,
-            worktree_name_model: "provider/model".into(), codex_idle_secs: 300, cache_chat_pages: true, keep_codex_catalog_warm: true, ..old };
+            worktree_name_model: "provider/model".into(), codex_idle_secs: 300, cache_chat_pages: true, ..old };
         super::normalize_agent_settings(&mut configured);
         let saved = serde_json::to_value(&configured).unwrap();
         assert_eq!(saved["codexIdleSecs"],300);
-        assert_eq!(saved["keepCodexCatalogWarm"],true);
+        assert!(saved.get("keepCodexCatalogWarm").is_none());
         assert_eq!(saved["cacheChatPages"],true);
         assert_eq!(saved["suggestWorktreeNames"], true);
         assert_eq!(saved["worktreeNameModel"], "provider/model");

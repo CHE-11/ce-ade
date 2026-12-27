@@ -9,11 +9,12 @@ import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMem
 import { useChatRename } from "./useChatRename";
 import { useShallow } from "zustand/react/shallow";
 import { agentSettingsWithDefaultProvider, defaultChoiceMenuLabel } from "../../lib/agent-defaults";
-import { BUILTIN_AGENTS, builtinAgentLabel, selectableAgents } from "../../lib/agent-models";
+import { useChatProviders } from "./useChatProviders";
 import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
 import { cn } from "../../lib/cn";
-import { sessionKey, useSessionSlice, useAgents, type AgentPermissionRequest, type TranscriptItem } from "../../lib/stores/agents";
+import { sessionKey, useSessionSlice, useAgents, type TranscriptItem } from "../../lib/stores/agents";
 import { CodeModeCard } from "./CodeMode/CodeModeCard";
+import { lastTurnId } from "../../lib/code-mode";
 import { useEditor } from "../../lib/stores/editor";
 import { openNewAgentChat, switchAgentProvider } from "../../lib/reuse-editor-tab";
 import { capturedFileDiff, turnProjectPath, useTurns } from "../../lib/turn-changes";
@@ -41,6 +42,7 @@ import { AgentTranscript } from "./AgentTranscript";
 import { AgentValidationBanner } from "./AgentValidationBanner";
 import { transcriptSelection } from "../../lib/agent/selected-markdown";
 import { permissionForSession } from "../../lib/agent-permissions";
+import { permissionPreview } from "../../lib/permission-preview";
 import { questionForSession } from "../../lib/agent-questions";
 import { AgentFileChange } from "./AgentFileChange";
 import { AgentApprovalAsk } from "./AgentApprovalAsk";
@@ -104,50 +106,6 @@ async function openRules(project: string | null) {
   }
 }
 
-function permissionPreview(request: AgentPermissionRequest) {
-  const call = request.toolCall;
-  const raw = call?.rawInput;
-  const input = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
-  const command = input.command ?? input.cmd ?? input.script ?? input.commandLine ?? input.command_line;
-  const path = input.path ?? input.file_path ?? input.filePath ?? input.directory ?? input.folder;
-  const cwd = input.cwd ?? input.workdir ?? input.workingDirectory ?? input.working_directory;
-  const isTask = request.source === "task";
-  const execute = isTask || command != null || call?.kind === "execute";
-  const kind = execute ? "execute" : call?.kind === "edit" ? "edit" : call?.kind === "read" || call?.kind === "search" ? "read" : "other";
-  const question = isTask ? "Run this command in the built-in terminal?"
-    : execute ? "Can I run this command?"
-    : kind === "edit" ? "Can I edit this file?"
-    : kind === "read" ? "Can I read this location?"
-    : "Allow this action?";
-  const kindLabel = isTask ? "Terminal Task"
-    : execute ? "Command Execution"
-    : kind === "edit" ? "File Edit"
-    : kind === "read" ? "Read Access"
-    : "Tool Permission";
-  const value = command ?? path ?? raw;
-  const detail = typeof value === "string" ? value : value == null ? "" : JSON.stringify(value, null, 2);
-  const taskName = isTask && typeof input.taskName === "string" && input.taskName.trim() ? `Task: ${input.taskName.trim()}` : undefined;
-  return {
-    kind,
-    kindLabel,
-    question,
-    detail: detail || request.prompt || call?.title,
-    cwd: typeof cwd === "string" ? cwd : undefined,
-    reason: request.reason?.trim() || taskName || (typeof input.justification === "string" ? input.justification : call?.title),
-    full: raw != null && value !== raw ? JSON.stringify(raw, null, 2) : undefined,
-  };
-}
-
-function useChatProviders() {
-  const runtime = useAgents((state) => state.runtime);
-  const customAgents = useSettings((state) => state.agents.customAgents);
-  const enabledAgents = useSettings((state) => state.agents.enabledAgents);
-  const agentOrder = useSettings((state) => state.agents.agentOrder);
-  const knownAgents = [...new Set([...(runtime?.builtinAgents.length ? runtime.builtinAgents : BUILTIN_AGENTS), ...customAgents.map((item) => item.name)])];
-  const agents = selectableAgents(knownAgents, enabledAgents, agentOrder);
-  const labelOf = (name: string) => customAgents.find((item) => item.name === name)?.label || builtinAgentLabel(name);
-  return { agents, labelOf };
-}
 
 export const AgentChat = memo(function AgentChat({ project, repos, agent, sessionName, focusNonce, scope = "", groupId, visible = true, onOpenDiff, onOpenSettings }: Props) {
   useViewMetrics("agent", visible);
@@ -903,8 +861,16 @@ const ChatBody = memo(function ChatBody({
           ) : null}
         </div>
       ) : null}
-      {access.writable && session?.running && (
-        <CodeModeCard key={session.running.turnId} turnId={session.running.turnId} project={project} />
+      {session && project && lastTurnId(session) && (
+        <CodeModeCard
+          key={lastTurnId(session)!}
+          id={sid("agent-code-mode")}
+          turnId={lastTurnId(session)!}
+          project={project}
+          items={session.items}
+          writable={access.writable}
+          running={!!session.running}
+        />
       )}
       {access.writable && session?.allowAllApprovals ? (
         <div id={sid("agent-permission-allow-all-chat")} className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-100">

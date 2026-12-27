@@ -26,13 +26,10 @@ test("TABLE queries filter folder, tag and frontmatter", () => {
   assert.equal(result.rows[0].values.status, "open");
 });
 
-test("LIST, TASK and bad queries report useful results", () => {
+test("LIST and unsupported queries report useful results", () => {
   const listed = runDataviewQuery("LIST\nFROM #work\nLIMIT 1", notes());
   assert.equal(listed.rows.length, 1);
-  const tasks = runDataviewQuery("TASK\nFROM \"Projects\"\nWHERE completed = \"false\"", notes());
-  assert.deepEqual(tasks.rows.map(row => row.task?.text), ["Write draft"]);
-  const bad = runDataviewQuery("SELECT *", notes());
-  assert.match(bad.error ?? "", /LIST, TABLE, or TASK/);
+  for (const query of ["SELECT *", "TASK"]) assert.match(runDataviewQuery(query, notes()).error ?? "", /LIST or TABLE/);
 });
 
 test("OR, FLATTEN, GROUP BY and nested fields work", () => {

@@ -3,7 +3,6 @@ import {
   extractBlocks,
   extractHeadings,
   extractTags,
-  extractTasks,
   extractWikiLinks,
   isHiddenVaultPath,
   isVaultNote,
@@ -15,7 +14,6 @@ import {
   type Frontmatter,
   type Heading,
   type NoteBlock,
-  type NoteTask,
   type WikiLink,
 } from "./knowledge-wiki";
 import { searchVault, type SearchHit } from "./knowledge-search";
@@ -34,7 +32,6 @@ export type VaultNote = {
   inlinks: string[];
   headings: Heading[];
   blocks: NoteBlock[];
-  tasks: NoteTask[];
 };
 
 export function buildNote(path: string, absolute: string, text: string, mtimeMs: number): VaultNote {
@@ -54,7 +51,6 @@ export function buildNote(path: string, absolute: string, text: string, mtimeMs:
     inlinks: [],
     headings: extractHeadings(text),
     blocks: extractBlocks(text),
-    tasks: extractTasks(text),
   };
 }
 

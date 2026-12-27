@@ -11,7 +11,8 @@ import { knowledgeEditor } from "@/lib/knowledge-editors";
 import { tagIndex, type VaultNote } from "@/lib/knowledge-index";
 import { mentionedKnowledgePaths, mentionedKnowledgeSkills, pathsNamed, type KnowledgePath } from "@/lib/knowledge-mentions";
 import { VAULT_RULES_DIR, VAULT_SKILLS_DIR } from "@/lib/knowledge-vault";
-import { aliasIndex, dailyNoteName, slashPath, wikiResolver } from "@/lib/knowledge-wiki";
+import { ymd } from "@/lib/knowledge-templates";
+import { aliasIndex, slashPath, wikiResolver } from "@/lib/knowledge-wiki";
 import { fileName, filePath, isAbsolutePath, joinPath, relativeTo } from "@/lib/paths";
 import { indexProject, mentionSearch, readTextFile, statPath } from "@/lib/workbench-client";
 import { currentAgentPermissions, useSettings } from "@/lib/stores/settings";
@@ -31,7 +32,8 @@ export type KnowledgeAsk = { text: string; nonce: number };
 
 type Props = {
   root: string;
-  width: number;
+  width?: number;
+  embedded?: boolean;
   visible: boolean;
   paneId: string;
   notePath: string | null;
@@ -172,7 +174,7 @@ function Chip({ id, label, title, onRemove }: { id: string; label: string; title
   );
 }
 
-export function KnowledgeChatPanel({ root, width, visible, paneId, notePath, noteText, notes, openPaths, agent, model, session, contextLimit, ask, onAgent, onModel, onSession, onClose, onBeforeSend, onEdited, onOpen, onSaveNote }: Props) {
+export function KnowledgeChatPanel({ root, width, embedded = false, visible, paneId, notePath, noteText, notes, openPaths, agent, model, session, contextLimit, ask, onAgent, onModel, onSession, onClose, onBeforeSend, onEdited, onOpen, onSaveNote }: Props) {
   const runtime = useAgents(state => state.runtime);
   const customAgents = useSettings(state => state.agents.customAgents);
   const enabledAgents = useSettings(state => state.agents.enabledAgents);
@@ -332,7 +334,7 @@ export function KnowledgeChatPanel({ root, width, visible, paneId, notePath, not
     const item = items[index];
     if (item.kind !== "message") return;
     const asked = items.slice(0, index).reverse().find(row => row.kind === "user");
-    const note = answerNote(asked?.kind === "user" ? asked.text : "", item.text, dailyNoteName());
+    const note = answerNote(asked?.kind === "user" ? asked.text : "", item.text, ymd());
     onSaveNote(note.title, note.text);
   }
 
@@ -342,7 +344,15 @@ export function KnowledgeChatPanel({ root, width, visible, paneId, notePath, not
   const freeTags = [...tagged.keys()].filter(tag => !tags.includes(tag));
 
   return (
-    <aside id="knowledge-chat" aria-label="Knowledge chat" style={{ width }} className="flex min-w-0 shrink-0 flex-col overflow-hidden border-l border-zinc-800 bg-chrome">
+    <aside
+      id="knowledge-chat"
+      aria-label="Knowledge chat"
+      style={embedded ? undefined : { width }}
+      className={cn(
+        "flex min-w-0 flex-col overflow-hidden bg-chrome",
+        embedded ? "min-h-0 flex-1" : "shrink-0 border-l border-zinc-800",
+      )}
+    >
       <div id="knowledge-chat-header" className="flex h-9 items-center gap-1 border-b border-zinc-800 px-2">
         <select id="knowledge-chat-list" aria-label="Chat" title={titleOf(currentRow)} className="h-6 min-w-0 flex-1 truncate rounded bg-transparent text-xs text-zinc-200 hover:bg-zinc-800" value={session} onChange={event => onSession(event.target.value)}>
           <option id="knowledge-chat-list-current" value={session}>{titleOf(currentRow)}</option>

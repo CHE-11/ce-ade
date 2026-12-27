@@ -4,7 +4,124 @@ use serde_json::{Value, json};
 use std::{path::Path, sync::Mutex, time::Duration};
 
 static LIVE: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+static RECENT: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 static MUTATION: Mutex<()> = Mutex::new(());
+fn now_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+}
+fn archive(mut row: Value) {
+    row["live"] = json!(false);
+    row["finished"] = json!(now_ms());
+    row["preview"] = Value::Null;
+    row["request"] = json!("");
+    if let Ok(mut recent) = RECENT.lock() {
+        recent.retain(|item| item["id"] != row["id"]);
+        recent.push(row);
+        if recent.len() > 40 {
+            let extra = recent.len() - 40;
+            recent.drain(0..extra);
+        }
+    }
+}
+fn finished_record(id: &str, turn_id: &str, data: &Value, count: usize) -> Value {
+    let live = LIVE
+        .lock()
+        .ok()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == id).cloned());
+    let operations = live
+        .as_ref()
+        .and_then(|row| row["operations"].as_array().cloned())
+        .unwrap_or_else(|| {
+            data["steps"]
+                .as_array()
+                .map(|steps| {
+                    steps
+                        .iter()
+                        .filter_map(|step| step["call"]["name"].as_str().map(|name| json!(name)))
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+    json!({
+        "count": count,
+        "code": live
+            .as_ref()
+            .and_then(|row| row["code"].as_str())
+            .or_else(|| data["code"].as_str())
+            .unwrap_or(""),
+        "operations": operations,
+        "turnId": live
+            .as_ref()
+            .and_then(|row| row["turnId"].as_str())
+            .unwrap_or(turn_id),
+        "mode": data["mode"],
+    })
+}
+fn persist_finished(id: &str, key: &str, state: &str, payload: &Value) -> Result<(), String> {
+    let raw = payload.to_string();
+    if raw.len() > 10 * 1024 * 1024 {
+        return Err("Journal limit exceeded".into());
+    }
+    db()?.execute(
+        "INSERT OR REPLACE INTO runs_v1 VALUES(?,?,?,?,unixepoch())",
+        params![id, key, state, raw],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+fn journal_progress(turn_id: &str) -> Vec<Value> {
+    let Ok(db) = db() else {
+        return Vec::new();
+    };
+    let Ok(mut query) = db.prepare(
+        "SELECT id, payload, updated FROM runs_v1 WHERE state IN ('done','failed') ORDER BY updated DESC LIMIT 40",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(rows) = query.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    }) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for row in rows.flatten() {
+        let (id, raw, updated) = row;
+        let Ok(payload) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        if payload["turnId"] != turn_id {
+            continue;
+        }
+        let finished = (updated.max(0) as u128).saturating_mul(1000);
+        found.push(json!({
+            "id": id,
+            "turnId": turn_id,
+            "code": payload["code"].as_str().unwrap_or(""),
+            "operations": payload["operations"].as_array().cloned().unwrap_or_default(),
+            "request": "",
+            "started": finished,
+            "live": false,
+            "finished": finished,
+        }));
+    }
+    found
+}
+#[test]
+fn finished_journal_keeps_source_and_operations() {
+    let data = json!({"code":"async () => git.status()","mode":"full","steps":[{"call":{"name":"git.status"}}]});
+    let payload = finished_record("run-1", "turn-1", &data, 1);
+    assert_eq!(payload["count"], 1);
+    assert_eq!(payload["code"], "async () => git.status()");
+    assert_eq!(payload["turnId"], "turn-1");
+    assert_eq!(payload["operations"], json!(["git.status"]));
+}
 fn db() -> Result<Connection, String> {
     let dir = crate::app_storage::local();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -24,13 +141,35 @@ fn db() -> Result<Connection, String> {
 #[tauri::command]
 pub fn code_progress(window: tauri::Webview, turn_id: String) -> Result<Vec<Value>, String> {
     crate::windows::verify_turn(window.label(), &turn_id)?;
-    Ok(LIVE
+    let mut rows: Vec<Value> = LIVE
         .lock()
         .map_err(|_| "Unavailable")?
         .iter()
         .filter(|r| r["turnId"] == turn_id)
         .cloned()
-        .collect())
+        .collect();
+    let live: std::collections::HashSet<String> = rows
+        .iter()
+        .filter_map(|r| r["id"].as_str().map(str::to_owned))
+        .collect();
+    if let Ok(recent) = RECENT.lock() {
+        rows.extend(
+            recent
+                .iter()
+                .filter(|r| r["turnId"] == turn_id && r["id"].as_str().is_none_or(|id| !live.contains(id)))
+                .cloned(),
+        );
+    }
+    let seen: std::collections::HashSet<String> = rows
+        .iter()
+        .filter_map(|r| r["id"].as_str().map(str::to_owned))
+        .collect();
+    rows.extend(
+        journal_progress(&turn_id)
+            .into_iter()
+            .filter(|r| r["id"].as_str().is_none_or(|id| !seen.contains(id))),
+    );
+    Ok(rows)
 }
 #[tauri::command]
 pub fn code_decide(
@@ -60,8 +199,13 @@ pub fn code_decide(
 struct Live(String);
 impl Drop for Live {
     fn drop(&mut self) {
-        if let Ok(mut l) = LIVE.lock() {
-            l.retain(|r| r["id"] != self.0);
+        let archived = LIVE.lock().ok().and_then(|mut live| {
+            let row = live.iter().find(|r| r["id"] == self.0).cloned();
+            live.retain(|r| r["id"] != self.0);
+            row
+        });
+        if let Some(row) = archived {
+            archive(row);
         }
     }
 }
@@ -147,7 +291,7 @@ pub fn run(
         {
             return Err("Execution already running".into());
         }
-        l.push(json!({"token":token,"id":id,"turnId":owner.turn_id,"operations":[],"code":code,"request":"","started":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()}));
+        l.push(json!({"token":token,"id":id,"turnId":owner.turn_id,"operations":[],"code":code,"request":"","started":now_ms(),"live":true}));
     }
     let _guard = Live(id.clone());
     let save = |state: &str, data: &Value| -> Result<(), String> {
@@ -356,10 +500,13 @@ pub fn run(
             } else {
                 result
             };
-            save(
-                if result.is_ok() { "done" } else { "failed" },
-                &json!({"count":pos}),
-            )?;
+            let state = if result.is_ok() { "done" } else { "failed" };
+            let payload = finished_record(&id, &owner.turn_id, &data, pos);
+            if db.is_some() {
+                save(state, &payload)?;
+            } else {
+                let _ = persist_finished(&id, &key, state, &payload);
+            }
             check()?;
             return result.map(|v|json!({"executionId":id,"operations":pos,"elapsedMs":elapsed.as_millis(),"result":v,
                 "_timing":{"workers":workers,"connectorMs":connector_time.as_secs_f64()*1000.0,"approvalMs":approval_wait.as_secs_f64()*1000.0}}));
@@ -378,7 +525,12 @@ pub fn run(
         }
         loop {
             if let Err(e) = check() {
-                save("failed", &json!({"count":pos}))?;
+                let payload = finished_record(&id, &owner.turn_id, &data, pos);
+                if db.is_some() {
+                    save("failed", &payload)?;
+                } else {
+                    let _ = persist_finished(&id, &key, "failed", &payload);
+                }
                 return Err(e);
             }
             if LIVE
@@ -428,7 +580,12 @@ pub fn run(
             Ok(())
         }) {
             // Intent was durable, but no side effect has been dispatched yet.
-            save("failed", &json!({"count":pos}))?;
+            let payload = finished_record(&id, &owner.turn_id, &data, pos);
+            if db.is_some() {
+                save("failed", &payload)?;
+            } else {
+                let _ = persist_finished(&id, &key, "failed", &payload);
+            }
             return Err(error);
         }
         let value = changes::apply(root, &call, &preview)
