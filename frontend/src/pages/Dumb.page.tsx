@@ -78,6 +78,7 @@ export function DumbPage({ launches }: { launches: CliOpen[] }) {
   const active = useFiles(s => s.active);
   const docs = useFiles(s => s.docs);
   const started = useRef(false);
+  const openingMode = useRef(false);
   const report = (reason: unknown) => setError(String(reason));
   const launch = (mode: WindowMode, request?: CliOpen) => void newWindow(mode, request).catch(report);
 
@@ -145,7 +146,15 @@ export function DumbPage({ launches }: { launches: CliOpen[] }) {
   }
 
   return <div id="app-shell" className="flex h-full flex-col bg-zinc-950 text-zinc-100">
-    <TopBar mode="dumb" onModeChange={mode => { if (mode !== "dumb") launch(mode); }} onNewWindow={() => launch("dumb")} />
+    <TopBar
+      mode="dumb"
+      onModeChange={mode => {
+        if (mode === "dumb" || openingMode.current) return;
+        openingMode.current = true;
+        void newWindow(mode).catch(report).finally(() => { openingMode.current = false; });
+      }}
+      onNewWindow={() => launch("dumb")}
+    />
     {error && <div id="dumb-error" role="alert" className="flex items-center justify-between gap-2 bg-amber-950/50 px-3 py-1 text-xs text-amber-200">
       {error}<button id="dumb-dismiss" className={action} onClick={() => setError("")}>Dismiss</button>
     </div>}

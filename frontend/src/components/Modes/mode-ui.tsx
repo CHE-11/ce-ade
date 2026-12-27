@@ -15,10 +15,10 @@ import {
   Workflow,
   Zap,
 } from "lucide-react";
-import type { ModeDefinition, ModeEdgeWhen, ModeNodeKind } from "../../../../../types/git";
-import { engineOf } from "../../../lib/agent-modes";
-import { cn } from "../../../lib/cn";
-import { AgentBrandIcon, hasAgentBrand } from "../../Agent/AgentBrandIcon";
+import type { ModeDefinition, ModeEdgeWhen, ModeNodeKind } from "../../../../types/git";
+import { engineOf } from "../../lib/agent-modes";
+import { cn } from "../../lib/cn";
+import { AgentBrandIcon, hasAgentBrand } from "../Agent/AgentBrandIcon";
 
 export type NodeKindMeta = {
   kind: ModeNodeKind;

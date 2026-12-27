@@ -1,0 +1,54 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import test from "node:test";
+
+const state = "data:text/javascript," + encodeURIComponent(`
+  const saved = new Map();
+  export const readState = (name, fallback) => saved.get(name) ?? fallback;
+  export const writeState = (name, value) => saved.set(name, structuredClone(value));
+  export const flushWorkspaceState = async () => {};
+`);
+const hooks = registerHooks({
+  resolve(name, context, next) {
+    if (name === "../sidekick-navigation") return next(name + ".ts", context);
+    if (name === "../workspace-state") return { shortCircuit: true, url: state };
+    return next(name, context);
+  },
+});
+const { writeState } = await import(state);
+const { isEditorTool, isToolId, railBandItems, savedLayout, useLayout } = await import("./layout.ts");
+hooks.deregister();
+
+test("Modes is a rail window launcher, not a dockable panel or editor tab", () => {
+  assert.equal(isToolId("modes"), false);
+  assert.equal(isEditorTool("modes"), false);
+  const fresh = savedLayout();
+  assert.equal(fresh.right.order.includes("modes"), false);
+  assert.equal(fresh.left.order.includes("modes"), false);
+  assert.deepEqual(fresh.modesDock, { side: "right", band: "top", index: fresh.right.topCount });
+  const rightTop = railBandItems(fresh, "right", "top");
+  assert.equal(rightTop[rightTop.length - 1], "modes");
+});
+
+test("legacy saved layouts migrate modes from side order to modesDock without stranding active panel", () => {
+  writeState("layout", {
+    left: { order: ["projects", "modes", "explorer"], topCount: 3, active: "modes", open: true },
+    right: { order: ["skills", "models"], topCount: 2, active: "skills", open: false },
+  });
+  const migrated = savedLayout();
+  assert.equal(migrated.left.order.includes("modes"), false);
+  assert.equal(migrated.left.active, "projects");
+  assert.deepEqual(migrated.modesDock, { side: "left", band: "top", index: 1 });
+  assert.deepEqual(railBandItems(migrated, "left", "top").slice(0, 3), ["projects", "modes", "explorer"]);
+});
+
+test("moving modes across rails updates modesDock without opening a side panel", () => {
+  writeState("layout", null);
+  useLayout.setState({ ...savedLayout(), left: { ...savedLayout().left, open: false }, right: { ...savedLayout().right, open: false } });
+  useLayout.getState().moveTool("modes", "left", 0, "bottom");
+  const moved = useLayout.getState();
+  assert.deepEqual(moved.modesDock, { side: "left", band: "bottom", index: 0 });
+  assert.equal(moved.left.open, false);
+  assert.equal(moved.right.open, false);
+  assert.equal(railBandItems(moved, "left", "bottom")[0], "modes");
+});

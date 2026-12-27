@@ -13,16 +13,16 @@ import {
   Workflow,
 } from "lucide-react";
 import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import type { ModeDefinition, ModeGraph, ModeNode } from "../../../../../types/git";
-import { cn } from "../../../lib/cn";
+import type { ModeDefinition, ModeGraph, ModeNode } from "../../../../types/git";
+import { cn } from "../../lib/cn";
 import {
   fitModeGraphZoom,
   layoutModeGraph,
   nodeHeight,
   nodeWidth,
   stepModeGraphZoom,
-} from "../../../lib/mode-graph";
-import { ThinkingLevelIcon } from "../../ThinkingLevelIcon";
+} from "../../lib/mode-graph";
+import { ThinkingLevelIcon } from "../ThinkingLevelIcon";
 import {
   NODE_KIND_META,
   NodeKindIcon,

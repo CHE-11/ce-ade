@@ -3,12 +3,12 @@ import { create } from "zustand";
 import { flushWorkspaceState, readState, writeState } from "../workspace-state";
 
 export type ToolId = EditorToolId | typeof BOTTOM_DEFAULT[number];
-export type EditorToolId = "codeGraph" | "projects" | "explorer" | "search" | "scm" | "pullRequests" | "issues" | "tasks" | "skills" | "plugins" | "history" | "sidekick" | "logs" | "usage" | "models" | "modes" | "endpointer" | "connect";
+export type EditorToolId = "codeGraph" | "projects" | "explorer" | "search" | "scm" | "pullRequests" | "issues" | "tasks" | "skills" | "plugins" | "history" | "sidekick" | "logs" | "usage" | "models" | "endpointer" | "connect";
 export type LogsTab = "completion" | "focus" | "worktree" | "daemon" | "daemonTest" | "sessions" | "usage" | "processes";
 export type SideId = "left" | "right";
 /** Where an activity-rail icon sits on its side. */
 export type RailBand = "top" | "bottom";
-export type RailItem = ToolId | "bottom-panel";
+export type RailItem = ToolId | "bottom-panel" | "modes";
 export const RAIL_ACTIONS = ["labels", "shortcuts", "help", "settings"] as const;
 export type RailAction = typeof RAIL_ACTIONS[number];
 export type RailEntry = RailItem | RailAction;
@@ -20,11 +20,11 @@ function readRailPreferences(): RailPreferences {
   const hidden = Array.isArray(raw?.hidden) ? raw.hidden : [];
   return {
     actions: [...new Set([...actions, ...RAIL_ACTIONS])],
-    hidden: hidden.filter(id => isTool(id) || id === "bottom-panel" || RAIL_ACTIONS.some(action => action === id)),
+    hidden: hidden.filter(id => isTool(id) || id === "bottom-panel" || id === "modes" || RAIL_ACTIONS.some(action => action === id)),
   };
 }
 
-type BottomDock = { side: SideId; band: RailBand; index: number };
+export type RailDock = { side: SideId; band: RailBand; index: number };
 
 export type SideState = {
   open: boolean;
@@ -46,7 +46,8 @@ export type LayoutState = {
   projectsExplorerSync: boolean;
   bottomOpen: boolean;
   bottomInRail: boolean;
-  bottomDock: BottomDock;
+  bottomDock: RailDock;
+  modesDock: RailDock;
   /** Header stays visible; the body is hidden and the panel shrinks to the tab bar. */
   bottomCollapsed: boolean;
   bottomHeight: number;
@@ -63,7 +64,7 @@ const RAIL_LABELS_KEY = "railLabels";
 const LEFT_TOP: ToolId[] = ["projects", "explorer", "search", "codeGraph", "scm", "pullRequests", "issues", "tasks", "endpointer"];
 const LEFT_BOTTOM: ToolId[] = ["connect"];
 const LEFT_DEFAULT = [...LEFT_TOP, ...LEFT_BOTTOM];
-const RIGHT_TOP: ToolId[] = ["skills", "plugins", "history", "sidekick", "usage", "models", "modes"];
+const RIGHT_TOP: ToolId[] = ["skills", "plugins", "history", "sidekick", "usage", "models"];
 const RIGHT_BOTTOM: ToolId[] = ["logs"];
 const RIGHT_DEFAULT = [...RIGHT_TOP, ...RIGHT_BOTTOM];
 const BOTTOM_DEFAULT = ["terminal", "errors"] as const;
@@ -89,7 +90,6 @@ export const TOOL_LABELS: Record<ToolId, string> = {
   sidekick: "Sidekick",
   usage: "AI Usage",
   models: "Models",
-  modes: "Modes",
   endpointer: "Endpointer",
 };
 
@@ -110,6 +110,7 @@ const DEFAULTS: LayoutState = {
   bottomOpen: false,
   bottomInRail: false,
   bottomDock: { side: "right", band: "bottom", index: 0 },
+  modesDock: { side: "right", band: "top", index: RIGHT_TOP.length },
   bottomCollapsed: false,
   bottomHeight: LAYOUT_LIMITS.bottom.initial,
   bottomTab: "terminal",
@@ -236,7 +237,8 @@ type RawLayout = {
   agentWidth?: unknown;
   bottomOpen?: unknown;
   bottomInRail?: unknown;
-  bottomDock?: Partial<BottomDock>;
+  bottomDock?: Partial<RailDock>;
+  modesDock?: Partial<RailDock>;
   bottomCollapsed?: unknown;
   bottomHeight?: unknown;
   bottomTab?: unknown;
@@ -278,9 +280,35 @@ function migrateLogs(raw: RawLayout): LogsTab {
   return tab;
 }
 
+function legacyModesDock(raw: RawLayout): RailDock | null {
+  for (const side of ["left", "right"] as const) {
+    const order = raw[side]?.order;
+    if (!Array.isArray(order)) continue;
+    const pos = order.indexOf("modes");
+    if (pos < 0) continue;
+    const boundary = clampTopCount(raw[side]?.topCount, order.length);
+    const band: RailBand = pos < boundary ? "top" : "bottom";
+    const before = band === "top"
+      ? order.slice(0, pos).filter(isTool).length
+      : order.slice(boundary, pos).filter(isTool).length;
+    return { side, band, index: before };
+  }
+  return null;
+}
+
+function readDock(raw: Partial<RailDock> | undefined, fallback: RailDock): RailDock {
+  if (!raw || typeof raw !== "object") return { ...fallback };
+  return {
+    side: raw.side === "left" ? "left" : raw.side === "right" ? "right" : fallback.side,
+    band: raw.band === "top" ? "top" : raw.band === "bottom" ? "bottom" : fallback.band,
+    index: typeof raw.index === "number" && Number.isFinite(raw.index) ? Math.max(0, Math.trunc(raw.index)) : fallback.index,
+  };
+}
+
 /** Reads the shared layout. Older files that stored one side and a separate agent panel are mapped onto the two sides. Per-project copies are left in the file and ignored. */
 export function savedLayout(): LayoutState {
   const raw: RawLayout = migrateSidekick(readState<RawLayout | null>(KEY, null) ?? {});
+  const migratedModesDock = raw.modesDock ? null : legacyModesDock(raw);
   if (raw.left === undefined && raw.right === undefined) {
     raw.left = { open: raw.sideOpen, width: raw.sideWidth, active: isTool(raw.sideView) ? raw.sideView : DEFAULTS.left.active };
     raw.right = { open: raw.agentOpen, width: raw.agentWidth };
@@ -313,11 +341,8 @@ export function savedLayout(): LayoutState {
     projectsExplorerSync: typeof raw.projectsExplorerSync === "boolean" ? raw.projectsExplorerSync : DEFAULTS.projectsExplorerSync,
     bottomOpen: typeof raw.bottomOpen === "boolean" ? raw.bottomOpen : DEFAULTS.bottomOpen,
     bottomInRail: raw.bottomInRail === true,
-    bottomDock: {
-      side: raw.bottomDock?.side === "left" ? "left" : "right",
-      band: raw.bottomDock?.band === "top" ? "top" : "bottom",
-      index: Math.max(0, Math.trunc(Number(raw.bottomDock?.index) || 0)),
-    },
+    bottomDock: readDock(raw.bottomDock, DEFAULTS.bottomDock),
+    modesDock: raw.modesDock ? readDock(raw.modesDock, DEFAULTS.modesDock) : (migratedModesDock ?? { ...DEFAULTS.modesDock }),
     bottomCollapsed: typeof raw.bottomCollapsed === "boolean" ? raw.bottomCollapsed : DEFAULTS.bottomCollapsed,
     bottomHeight: clamp(raw.bottomHeight, LAYOUT_LIMITS.bottom),
     bottomTools,
@@ -377,6 +402,7 @@ function save(state: LayoutState) {
     bottomOpen: state.bottomOpen,
     bottomInRail: state.bottomInRail,
     bottomDock: state.bottomDock,
+    modesDock: state.modesDock,
     bottomCollapsed: state.bottomCollapsed,
     bottomHeight: state.bottomHeight,
     bottomTab: state.bottomTab,
@@ -388,6 +414,41 @@ function save(state: LayoutState) {
 function railBands(order: ToolId[], topCount: number) {
   const count = clampTopCount(topCount, order.length);
   return { top: order.slice(0, count), bottom: order.slice(count) };
+}
+
+export function railBandItems(
+  state: Pick<LayoutState, "left" | "right" | "bottomInRail" | "bottomDock" | "modesDock">,
+  side: SideId,
+  band: RailBand,
+): RailItem[] {
+  const bands = railBands(state[side].order, state[side].topCount);
+  const items: RailItem[] = [...bands[band]];
+  const docked: { item: "bottom-panel" | "modes"; index: number }[] = [];
+  if (state.modesDock.side === side && state.modesDock.band === band) {
+    docked.push({ item: "modes", index: state.modesDock.index });
+  }
+  if (state.bottomInRail && state.bottomDock.side === side && state.bottomDock.band === band) {
+    docked.push({ item: "bottom-panel", index: state.bottomDock.index });
+  }
+  docked.sort((a, b) => a.index - b.index);
+  for (const entry of docked) {
+    items.splice(Math.max(0, Math.min(entry.index, items.length)), 0, entry.item);
+  }
+  return items;
+}
+
+function sameDock(left: RailDock, right: RailDock) {
+  return left.side === right.side && left.band === right.band && left.index === right.index;
+}
+
+function findDocked(bands: Record<SideId, Record<RailBand, RailItem[]>>, item: "bottom-panel" | "modes"): RailDock | null {
+  for (const side of ["left", "right"] as const) {
+    for (const band of ["top", "bottom"] as const) {
+      const index = bands[side][band].indexOf(item);
+      if (index >= 0) return { side, band, index };
+    }
+  }
+  return null;
 }
 
 function place<T extends string>(order: T[], tool: T, index: number) {
@@ -504,13 +565,18 @@ export const useLayout = create<LayoutStore>((set, get) => {
       const slot = state[from];
       const index = slot.order.indexOf(tool);
       const order = slot.order.filter(id => id !== tool);
-      const dock = state.bottomDock;
-      const band = index < slot.topCount ? "top" : "bottom";
-      const beforeDock = dock.side === from && dock.band === band && (band === "top" ? index : index - slot.topCount) < dock.index;
+      const band: RailBand = index < slot.topCount ? "top" : "bottom";
+      const visual = railBandItems(state, from, band);
+      const visualPos = visual.indexOf(tool);
+      const adjustDock = (dock: RailDock) =>
+        dock.side === from && dock.band === band && visualPos >= 0 && visualPos < dock.index
+          ? { ...dock, index: dock.index - 1 }
+          : dock;
       update({
         [from]: { ...slot, order, topCount: slot.topCount - Number(band === "top"),
           active: slot.active === tool ? order[0] ?? null : slot.active, open: slot.open && order.length > 0 },
-        bottomDock: beforeDock ? { ...dock, index: dock.index - 1 } : dock,
+        bottomDock: adjustDock(state.bottomDock),
+        modesDock: adjustDock(state.modesDock),
         bottomTools: place(state.bottomTools, tool, bottomIndex ?? state.bottomTools.length),
         bottomTab: tool, bottomInRail: false,
         bottomOpen: true, bottomCollapsed: false, zen: false,
@@ -519,74 +585,103 @@ export const useLayout = create<LayoutStore>((set, get) => {
     },
     moveTool: (tool, side, index, band) => {
       const state = get();
-      // Drop indices include the panel icon. Tool orders exclude it because it has its own tabs.
-      const dock = state.bottomDock;
-      const dockItems = railBands(state[dock.side].order, state[dock.side].topCount)[dock.band];
-      const dockIndex = Math.min(dock.index, dockItems.length);
-      const sameBand = state.bottomInRail && side === dock.side && band === dock.band;
-      const insertedBefore = sameBand && index !== undefined && index <= dockIndex;
-      if (sameBand && index !== undefined && index > dockIndex) index--;
+      const bands: Record<SideId, Record<RailBand, RailItem[]>> = {
+        left: {
+          top: railBandItems(state, "left", "top"),
+          bottom: railBandItems(state, "left", "bottom"),
+        },
+        right: {
+          top: railBandItems(state, "right", "top"),
+          bottom: railBandItems(state, "right", "bottom"),
+        },
+      };
+      let fromSide: SideId | null = null;
+      let fromBand: RailBand | null = null;
+      for (const s of ["left", "right"] as const) {
+        for (const b of ["top", "bottom"] as const) {
+          if (bands[s][b].includes(tool)) {
+            fromSide = s;
+            fromBand = b;
+          }
+        }
+      }
+      const targetBand: RailBand = band ?? fromBand ?? (tool === "bottom-panel" ? "bottom" : "top");
+      if (fromSide === side && fromBand === targetBand) {
+        bands[side][targetBand] = place(bands[side][targetBand], tool, index ?? bands[side][targetBand].length);
+      } else {
+        if (fromSide && fromBand) {
+          bands[fromSide][fromBand] = bands[fromSide][fromBand].filter((item) => item !== tool);
+        }
+        const dest = bands[side][targetBand];
+        const at = Math.max(0, Math.min(index ?? dest.length, dest.length));
+        dest.splice(at, 0, tool);
+      }
+      const bottomDock = findDocked(bands, "bottom-panel") ?? state.bottomDock;
+      const modesDock = findDocked(bands, "modes") ?? state.modesDock;
       if (tool === "bottom-panel") {
         update({
-          bottomDock: { side, band: band ?? "bottom", index: index ?? 0 },
-          bottomInRail: true, bottomOpen: true, bottomCollapsed: false, zen: false,
+          bottomDock,
+          modesDock,
+          bottomInRail: true,
+          bottomOpen: true,
+          bottomCollapsed: false,
+          zen: false,
         });
         void flushWorkspaceState();
         return;
       }
-      const from = sideOf(state, tool);
-      if (!from) {
-        const slot = state[side];
-        const targetBand = band ?? "top";
-        const bands = railBands(slot.order, slot.topCount);
-        const items = bands[targetBand];
-        bands[targetBand] = place(items, tool, index ?? items.length);
-        const order = [...bands.top, ...bands.bottom];
+      if (tool === "modes") {
+        if (sameDock(modesDock, state.modesDock) && sameDock(bottomDock, state.bottomDock)) return;
+        update({ modesDock, bottomDock });
+        void flushWorkspaceState();
+        return;
+      }
+      const sideOrder = (s: SideId) => {
+        const top = bands[s].top.filter(isTool);
+        const bottom = bands[s].bottom.filter(isTool);
+        return { order: [...top, ...bottom], topCount: top.length };
+      };
+      const nextDest = sideOrder(side);
+      if (!fromSide) {
         const bottomTools = state.bottomTools.filter(id => id !== tool);
         update({
-          [side]: { ...slot, order, topCount: bands.top.length, active: tool, open: true },
-          bottomDock: insertedBefore ? { ...dock, index: dockIndex + 1 } : dock,
-          bottomTools, bottomTab: activeOf(bottomTools, state.bottomTab),
-          bottomOpen: state.bottomOpen && bottomTools.length > 0, zen: false,
+          [side]: { ...state[side], ...nextDest, active: tool, open: true },
+          bottomDock,
+          modesDock,
+          bottomTools,
+          bottomTab: activeOf(bottomTools, state.bottomTab),
+          bottomOpen: state.bottomOpen && bottomTools.length > 0,
+          zen: false,
         });
         void flushWorkspaceState();
         return;
       }
-      const source = railBands(state[from].order, state[from].topCount);
-      const targetBand: RailBand = band ?? (source.bottom.includes(tool) ? "bottom" : "top");
-      const oldIndex = dockItems.indexOf(tool);
-      const removedBefore = oldIndex >= 0 && oldIndex < dockIndex;
-      const bottomDock = { ...dock, index: dockIndex + Number(insertedBefore) - Number(removedBefore) };
-      const sourceTop = source.top.filter((item) => item !== tool);
-      const sourceBottom = source.bottom.filter((item) => item !== tool);
-      if (from === side) {
-        const top = targetBand === "top" ? place(source.top, tool, index ?? source.top.length) : sourceTop;
-        const bottom = targetBand === "bottom" ? place(source.bottom, tool, index ?? source.bottom.length) : sourceBottom;
-        const order = [...top, ...bottom];
-        if (bottomDock.index === dock.index && sameTools(order, state[side].order) && top.length === source.top.length && sameTools(top, source.top) && sameTools(bottom, source.bottom)) return;
-        update({ bottomDock, [side]: { ...state[side], order, topCount: top.length } });
+      if (fromSide === side) {
+        if (
+          sameDock(bottomDock, state.bottomDock)
+          && sameDock(modesDock, state.modesDock)
+          && sameTools(nextDest.order, state[side].order)
+          && nextDest.topCount === state[side].topCount
+        ) return;
+        update({ bottomDock, modesDock, [side]: { ...state[side], ...nextDest } });
         void flushWorkspaceState();
         return;
       }
-      const dest = railBands(state[side].order, state[side].topCount);
-      const top = targetBand === "top" ? place(dest.top, tool, index ?? dest.top.length) : dest.top;
-      const bottom = targetBand === "bottom" ? place(dest.bottom, tool, index ?? dest.bottom.length) : dest.bottom;
-      const sourceOrder = [...sourceTop, ...sourceBottom];
+      const nextSource = sideOrder(fromSide);
       const limits = side === "left" ? LAYOUT_LIMITS.side : LAYOUT_LIMITS.right;
       update({
         zen: false,
         bottomDock,
-        [from]: {
-          ...state[from],
-          order: sourceOrder,
-          topCount: sourceTop.length,
-          open: sourceOrder.length > 0 ? state[from].open : false,
-          active: state[from].active === tool ? (sourceOrder[0] ?? null) : state[from].active,
+        modesDock,
+        [fromSide]: {
+          ...state[fromSide],
+          ...nextSource,
+          open: nextSource.order.length > 0 ? state[fromSide].open : false,
+          active: state[fromSide].active === tool ? (nextSource.order[0] ?? null) : state[fromSide].active,
         },
         [side]: {
           ...state[side],
-          order: [...top, ...bottom],
-          topCount: top.length,
+          ...nextDest,
           open: true,
           active: tool,
           width: clamp(state[side].width, limits),

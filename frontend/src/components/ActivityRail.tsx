@@ -1,5 +1,5 @@
 import { sessionSummary } from "../lib/agent/session-summary";
-import { AppWindow, ArrowLeftRight, Check, GripVertical, Baseline, CircleHelp, Keyboard, PanelBottom, Settings, type LucideIcon } from "lucide-react";
+import { AppWindow, ArrowLeftRight, Check, GripVertical, Baseline, CircleHelp, Keyboard, PanelBottom, Settings, Workflow, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { cn } from "../lib/cn";
 import { keybindingLabel } from "../lib/commands";
@@ -7,7 +7,7 @@ import { dropRailTool, editorDropAt, getRailDrag, setRailDrag, useRailDrag, type
 import { shortcutBinding } from "../lib/shortcuts";
 import { useAgents } from "../lib/stores/agents";
 import { useEditor } from "../lib/stores/editor";
-import { isEditorTool, otherSide, TOOL_LABELS, toolIsShowing, useLayout, type RailAction, type RailEntry, type RailBand, type RailItem, type SideId, type ToolId } from "../lib/stores/layout";
+import { isEditorTool, isToolId, otherSide, railBandItems, TOOL_LABELS, toolIsShowing, useLayout, type RailAction, type RailEntry, type RailBand, type RailItem, type SideId, type ToolId } from "../lib/stores/layout";
 import { useActiveProject } from "../lib/stores/projects";
 import { useSettings } from "../lib/stores/settings";
 import { useSentSkillCount } from "../lib/stores/skills";
@@ -37,7 +37,6 @@ const BINDING_IDS: Partial<Record<ToolId, string>> = {
   logs: "show-logs",
   usage: "show-ai-usage",
   models: "show-models",
-  modes: "show-modes",
   connect: "show-connect",
   endpointer: "show-endpointer",
 };
@@ -209,7 +208,7 @@ export function usePanelDrag(source: "rail" | "bottom", onMoved?: (tool: RailIte
       const { clientX: x, clientY: y } = pointer;
       const hit = document.elementFromPoint(x, y);
       const overSource = source === "bottom" && hit?.closest("#bottom-panel");
-      const bottomIndex = source === "bottom" || tool === "bottom-panel" ? null : bottomDropIndex(hit, x);
+      const bottomIndex = source === "bottom" || tool === "bottom-panel" || tool === "modes" ? null : bottomDropIndex(hit, x);
       const editor = source === "rail" && bottomIndex === null && isEditorTool(tool) ? editorDropAt(x, y) : null;
       setRailDrag({
         tool, x, y, bottomIndex, editor,
@@ -225,7 +224,7 @@ export function usePanelDrag(source: "rail" | "bottom", onMoved?: (tool: RailIte
       window.setTimeout(() => {
         suppressClick.current = false;
       }, 0);
-      if (current.bottomIndex !== null && current.tool !== "bottom-panel") {
+      if (current.bottomIndex !== null && isToolId(current.tool)) {
         moveToBottom(current.tool, current.bottomIndex);
         return;
       }
@@ -236,7 +235,7 @@ export function usePanelDrag(source: "rail" | "bottom", onMoved?: (tool: RailIte
       if (current.hover) {
         const state = useLayout.getState();
         const { side, band, index } = current.hover;
-        const items = railItems(state[side], side, band, state.bottomInRail ? state.bottomDock : null);
+        const items = railBandItems(state, side, band);
         const visible = items.filter(id => !state.railPreferences.hidden.includes(id));
         const target = index === 0 ? 0 : index < visible.length ? items.indexOf(visible[index]) : items.length;
         state.moveTool(current.tool, side, target, band);
@@ -275,17 +274,21 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
   const open = useLayout((state) => state[side].open);
   const labels = useLayout((state) => state.railLabels);
   const drag = useRailDrag();
-  const [menu, setMenu] = useState<{ tool?: ToolId; band?: RailBand; x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ tool?: ToolId | "modes"; band?: RailBand; x: number; y: number } | null>(null);
   const { onPointerDown, suppressClick } = usePanelDrag("rail");
   const settingsBinding = shortcutBinding("settings", keybindings);
   const shortcutsBinding = shortcutBinding("settings-shortcuts", keybindings);
+  const modesBinding = shortcutBinding("show-modes", keybindings);
   const { hidden, actions } = useLayout(state => state.railPreferences);
-  const dock = useLayout(state => state.bottomInRail ? state.bottomDock : null);
+  const bottomInRail = useLayout(state => state.bottomInRail);
+  const bottomDock = useLayout(state => state.bottomDock);
+  const modesDock = useLayout(state => state.modesDock);
   const bottomShowing = useLayout(state => state.bottomOpen && !state.zen);
   const bottomBinding = shortcutBinding("toggle-bottom", keybindings);
   const hover = drag?.hover?.side === side ? drag.hover : null;
-  const visibleTop = railItems(slot, side, "top", dock).filter(id => !hidden.includes(id));
-  const visibleBottom = railItems(slot, side, "bottom", dock).filter(id => !hidden.includes(id));
+  const railSnapshot = { left: side === "left" ? slot : useLayout.getState().left, right: side === "right" ? slot : useLayout.getState().right, bottomInRail, bottomDock, modesDock };
+  const visibleTop = railBandItems(railSnapshot, side, "top").filter(id => !hidden.includes(id));
+  const visibleBottom = railBandItems(railSnapshot, side, "bottom").filter(id => !hidden.includes(id));
 
   const renderTool = (tool: RailItem, index: number, band: RailBand, bandCount: number) => {
     const showBefore = hover?.band === band && hover.index === index;
@@ -307,6 +310,32 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
           <PanelBottom id="rail-bottom-panel-icon" size={20} strokeWidth={1.5} />
           {labels ? <RailCaption id="rail-bottom-panel-caption" text="Bottom panel" /> : null}
         </button>
+    );
+    if (tool === "modes") return (
+      <button
+        id="rail-modes"
+        key={tool}
+        type="button"
+        aria-label="Modes"
+        title={modesBinding ? `Modes (${keybindingLabel(modesBinding)})` : "Modes"}
+        onPointerDown={(event) => onPointerDown(event, tool)}
+        onClick={() => {
+          if (suppressClick.current) return;
+          useEditor.getState().openModes();
+        }}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          setMenu({ tool, band, x: event.clientX, y: event.clientY });
+        }}
+        className={cn(railButtonClass(labels), drag?.tool === tool && "opacity-40")}
+      >
+        {showBefore ? <DropLine id={`rail-drop-${side}-${band}-${tool}`} edge="top" /> : null}
+        {showAfter ? <DropLine id={`rail-drop-${side}-bottom-end`} edge="bottom" /> : null}
+        <span id="rail-modes-glyph" className="relative flex size-5 shrink-0 items-center justify-center">
+          <Workflow id="rail-modes-icon" size={20} strokeWidth={1.5} />
+        </span>
+        {labels ? <RailCaption id="rail-modes-caption" text="Modes" /> : null}
+      </button>
     );
     const Icon = TOOL_ICONS[tool];
     const showing = toolIsShowing({ open, active }, tool);
@@ -480,15 +509,17 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
                 useLayout.getState().moveTool(tool, otherSide(side), undefined, band);
               }}
             />
-            <ContextMenuItem
-              id={`rail-menu-bottom-${selected}`}
-              icon={<PanelBottom />}
-              label="Move to bottom panel"
-              onClick={() => {
-                setMenu(null);
-                moveToBottom(selected);
-              }}
-            />
+            {isToolId(selected) ? (
+              <ContextMenuItem
+                id={`rail-menu-bottom-${selected}`}
+                icon={<PanelBottom />}
+                label="Move to bottom panel"
+                onClick={() => {
+                  setMenu(null);
+                  moveToBottom(selected);
+                }}
+              />
+            ) : null}
           </>}
           <RailOptions />
         </ContextMenu>
@@ -497,16 +528,8 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
   );
 }
 
-type Layout = ReturnType<typeof useLayout.getState>;
-
-function railItems({ order, topCount }: Layout[SideId], side: SideId, band: RailBand, dock: Layout["bottomDock"] | null) {
-  const items: RailItem[] = band === "top" ? order.slice(0, topCount) : order.slice(topCount);
-  if (dock?.side === side && dock.band === band) items.splice(dock.index, 0, "bottom-panel");
-  return items;
-}
-
 const entryLabels: Record<RailEntry, string> = {
-  ...TOOL_LABELS, "bottom-panel": "Bottom panel", labels: "Labels", shortcuts: "Shortcuts", help: "Docs", settings: "Settings",
+  ...TOOL_LABELS, "bottom-panel": "Bottom panel", modes: "Modes", labels: "Labels", shortcuts: "Shortcuts", help: "Docs", settings: "Settings",
 };
 
 type RailGroup = { title: string; items: RailEntry[]; side?: SideId; band?: RailBand };
@@ -517,7 +540,7 @@ function RailOptions() {
   const groups: RailGroup[] = [];
   for (const side of ["left", "right"] as const) {
     for (const band of ["top", "bottom"] as const) {
-      groups.push({ title: (side === "left" ? "Left" : "Right") + " / " + band, side, band, items: railItems(state[side], side, band, state.bottomInRail ? state.bottomDock : null) });
+      groups.push({ title: (side === "left" ? "Left" : "Right") + " / " + band, side, band, items: railBandItems(state, side, band) });
     }
   }
   groups.push({ title: "Left / actions", items: actions });
@@ -641,7 +664,7 @@ export function RailDragGhost() {
       style={{ left: drag.x + 10, top: drag.y + 14 }}
     >
       <span id="rail-drag-ghost-title" className="truncate">
-        {drag.tool === "bottom-panel" ? "Bottom panel" : TOOL_LABELS[drag.tool]}
+        {drag.tool === "bottom-panel" ? "Bottom panel" : drag.tool === "modes" ? "Modes" : TOOL_LABELS[drag.tool]}
       </span>
     </div>
   );

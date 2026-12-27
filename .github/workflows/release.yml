@@ -1,4 +1,4 @@
-name: Windows and Linux release
+name: Windows release
 
 on:
   push:
@@ -115,43 +115,44 @@ jobs:
           uploadUpdaterSignatures: true
           uploadUpdaterJson: true
 
-  linux:
-    needs: windows
-    runs-on: ubuntu-22.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '24'
-      - uses: pnpm/action-setup@v4
-        with:
-          version: '11.27.1'
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
-            librsvg2-dev libssl-dev libxdo-dev libfuse2 patchelf build-essential file
-      - run: pnpm install --frozen-lockfile
-
-      - name: Build signed Linux AppImage
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          if [ -z "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then
-            unset TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-          fi
-          pnpm tauri build --bundles appimage
-
-      - name: Attach AppImage and signature to the Windows job's release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.windows.outputs.tag }}
-        run: |
-          cd src-tauri/target/release/bundle/appimage
-          gh release upload "$TAG" *.AppImage *.AppImage.sig --clobber
+  # Linux release build is disabled for now.
+  # linux:
+  #   needs: windows
+  #   runs-on: ubuntu-22.04
+  #   permissions:
+  #     contents: write
+  #   steps:
+  #     - uses: actions/checkout@v5
+  #       with:
+  #         persist-credentials: false
+  #     - uses: actions/setup-node@v5
+  #       with:
+  #         node-version: '24'
+  #     - uses: pnpm/action-setup@v4
+  #       with:
+  #         version: '11.27.1'
+  #     - uses: dtolnay/rust-toolchain@stable
+  #     - name: Install Linux build dependencies
+  #       run: |
+  #         sudo apt-get update
+  #         sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+  #           librsvg2-dev libssl-dev libxdo-dev libfuse2 patchelf build-essential file
+  #     - run: pnpm install --frozen-lockfile
+  #
+  #     - name: Build signed Linux AppImage
+  #       env:
+  #         TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+  #         TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+  #       run: |
+  #         if [ -z "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then
+  #           unset TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+  #         fi
+  #         pnpm tauri build --bundles appimage
+  #
+  #     - name: Attach AppImage and signature to the Windows job's release
+  #       env:
+  #         GH_TOKEN: ${{ github.token }}
+  #         TAG: ${{ needs.windows.outputs.tag }}
+  #       run: |
+  #         cd src-tauri/target/release/bundle/appimage
+  #         gh release upload "$TAG" *.AppImage *.AppImage.sig --clobber

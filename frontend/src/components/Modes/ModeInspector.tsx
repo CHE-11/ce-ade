@@ -22,16 +22,16 @@ import type {
   ModeNodeKind,
   ModePermission,
   ThinkingMode,
-} from "../../../../../types/git";
-import { MODE_TOOLS, engineOf, isBuiltinModified, slugModeId } from "../../../lib/agent-modes";
-import { THINKING_LEVELS, offeredThinking } from "../../../lib/agent-models";
-import { AGENT_PERMISSIONS } from "../../../lib/agent-security";
-import { cn } from "../../../lib/cn";
-import { canAddEdge } from "../../../lib/mode-graph";
-import { useAgentCatalog } from "../../../lib/stores/agent-catalog";
-import { Combobox } from "../../Combobox";
-import { ModelCombobox } from "../../Settings/ModelCombobox";
-import { ThinkingLevelIcon } from "../../ThinkingLevelIcon";
+} from "../../../../types/git";
+import { MODE_TOOLS, engineOf, isBuiltinModified, slugModeId } from "../../lib/agent-modes";
+import { THINKING_LEVELS, offeredThinking } from "../../lib/agent-models";
+import { AGENT_PERMISSIONS } from "../../lib/agent-security";
+import { cn } from "../../lib/cn";
+import { canAddEdge } from "../../lib/mode-graph";
+import { useAgentCatalog } from "../../lib/stores/agent-catalog";
+import { Combobox } from "../Combobox";
+import { ModelCombobox } from "../Settings/ModelCombobox";
+import { ThinkingLevelIcon } from "../ThinkingLevelIcon";
 import {
   EDGE_CONDITIONS,
   EDITABLE_NODE_KINDS,

@@ -1,0 +1,6 @@
+{
+  "identifier": "modes-window",
+  "description": "Reveal Modes after its first render",
+  "webviews": ["modes-*"],
+  "permissions": ["core:window:allow-show"]
+}

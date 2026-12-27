@@ -97,7 +97,6 @@ ce-ade copies older history and plugin files when safe and leaves originals in p
 - `pnpm tauri dev` runs the app in development mode.
 - `pnpm build:exe` builds the Windows installer.
 - `pnpm build:app` builds the macOS app.
-- `pnpm build:linux` builds the Linux app.
 
 ## Live Swarm test
 

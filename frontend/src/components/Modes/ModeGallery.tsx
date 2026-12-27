@@ -1,8 +1,8 @@
 import { EyeOff, PanelLeftClose, Plus, Search, X } from "lucide-react";
 import { memo, useMemo, useRef, useState } from "react";
-import type { ModeDefinition } from "../../../../../types/git";
-import { engineOf, isBuiltinModified, isSimpleMode, modeProviders } from "../../../lib/agent-modes";
-import { cn } from "../../../lib/cn";
+import type { ModeDefinition } from "../../../../types/git";
+import { engineOf, isBuiltinModified, isSimpleMode, modeProviders } from "../../lib/agent-modes";
+import { cn } from "../../lib/cn";
 import { ModeGlyph, ProviderGlyph, executableStepCount } from "./mode-ui";
 
 type Filter = "all" | "custom" | "pipeline";

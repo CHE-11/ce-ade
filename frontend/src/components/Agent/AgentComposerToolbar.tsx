@@ -410,7 +410,7 @@ export function AgentComposerToolbar({
               label="Edit modes"
               title="Open the Modes builder"
               onClick={() => {
-                useEditor.getState().openView("modes");
+                useEditor.getState().openModes(work.id);
                 closeMenu();
               }}
             />

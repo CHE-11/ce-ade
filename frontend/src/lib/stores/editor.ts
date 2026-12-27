@@ -50,6 +50,7 @@ export type SettingsRequest =
   | { kind: "settings"; section: SettingsSection }
   | { kind: "docs"; section: DocsSection }
   | { kind: "shortcuts" };
+export type ModesRequest = { modeId?: string; nonce: number };
 export type DocsEditorTab = TabBase & { kind: "docs"; section: DocsSection };
 export type ShortcutsEditorTab = TabBase & { kind: "shortcuts" };
 export type PlanEditorTab = TabBase & { kind: "plan"; agent: string; session: string };
@@ -147,6 +148,8 @@ type EditorStore = {
   openSettings: (section: SettingsSection) => void;
   openDocs: (section: DocsSection) => void;
   openShortcuts: () => void;
+  modesRequest: ModesRequest | null;
+  openModes: (modeId?: string) => void;
   /** Focuses the tab for a file under the settings skills folder, or opens one. */
   openSkillFile: (root: string, path: string) => string;
   /** Points skill file tabs at `to` after `from` (a file or folder) was renamed or moved. */
@@ -963,6 +966,8 @@ export const useEditor = create<EditorStore>((set, get) => {
     openSettings: (section) => set({ settingsRequest: { kind: "settings", section: section === "agent-providers" ? "agents" : section } }),
     openDocs: (section) => set({ settingsRequest: { kind: "docs", section } }),
     openShortcuts: () => set({ settingsRequest: { kind: "shortcuts" } }),
+    modesRequest: null,
+    openModes: (modeId) => set((state) => ({ modesRequest: { modeId, nonce: (state.modesRequest?.nonce ?? 0) + 1 } })),
 
     openSkillFile: (root, path) => open({ kind: "skill", root, path }),
     renameSkillFiles: (root, from, to, toRoot = root) => {

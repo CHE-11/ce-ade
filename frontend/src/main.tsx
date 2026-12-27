@@ -25,6 +25,7 @@ installProfiler(resourceSnapshot);
 const label = getCurrentWindow().label;
 const floating = label.startsWith("float-browser-");
 const settings = label.startsWith("settings-");
+const modes = label.startsWith("modes-");
 const deferredDumb = label.startsWith("workspace-dumb-") || "__ceDumbMain" in window;
 const deferredWorkspace = label.startsWith("workspace-") || deferredDumb;
 
@@ -77,6 +78,11 @@ async function startWindow() {
     app.render(<SettingsWindow />);
     return;
   }
+  if (modes) {
+    const { ModesWindow } = await import("./components/Modes/ModesWindow");
+    app.render(<ModesWindow />);
+    return;
+  }
   if (floating) {
     const { BrowserWindow } = await import("./components/Editor/BrowserWindow");
     app.render(<BrowserWindow />);
@@ -116,6 +122,6 @@ async function startWindow() {
 void startWindow().catch(error => {
   app.render(<>
     <p id="startup-error">{String(error)}</p>
-    {(settings || deferredWorkspace) && <RevealWindow />}
+    {(settings || modes || deferredWorkspace) && <RevealWindow />}
   </>);
 });

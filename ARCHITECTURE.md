@@ -234,6 +234,6 @@ A Next.js phone app and WebSocket relay, deployed separately.
 | Step | How |
 | --- | --- |
 | Development | `pnpm tauri dev` starts Vite on port 1421 and the native app |
-| Release | A version change in `package.json` on `main` triggers the GitHub Actions build for Windows and Linux |
+| Release | A version change in `package.json` on `main` triggers the GitHub Actions build for Windows |
 | macOS | `pnpm build:app` |
 | Updates | The Tauri updater reads signed releases from GitHub |

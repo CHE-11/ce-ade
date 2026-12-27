@@ -21,7 +21,6 @@ import { PullRequestsPanel } from "../Panels/PullRequestsPanel/PullRequestsPanel
 import { TasksPanel } from "../Panels/TasksPanel/TasksPanel";
 import { AIUsagePanel } from "../Panels/AIUsagePanel/AIUsagePanel"
 import { ModelsPanel } from "../Panels/ModelsPanel/ModelsPanel";
-import { ModesPanel } from "../Panels/ModesPanel/ModesPanel";
 
 type Props = {
   id: string;
@@ -75,9 +74,6 @@ export function ViewTab({ id, tabId, sidekickView, tool, project, projectName, w
       break;
     case "models":
       body = <ModelsPanel instance={id} visible={active} />;
-      break;
-    case "modes":
-      body = <ModesPanel instance={id} visible={active} />;
       break;
     case "logs":
       body = <LogsPanel project={root} instance={id} visible={active} />;

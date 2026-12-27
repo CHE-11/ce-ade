@@ -52,6 +52,7 @@ export type ConversationKey =
   | { kind: "chat"; folder: string | null; id: string };
 export type WriterAction = "open" | "take" | "release";
 export type SettingsWindowLabel = `settings-${string}`;
+export type ModesWindowLabel = `modes-${string}`;
 export type WindowMode = "agent" | "chat" | "knowledge" | "dumb";
 export type TreeNodeKind = "folder" | "repo";
 

@@ -15,7 +15,7 @@ export function conversationAccess(key: ConversationKey, action: WriterAction, d
   return invoke<boolean>("conversation_access", { key, action, dirty });
 }
 
-import type { SettingsWindowLabel, StopProjectRuntime, WindowActivity, WindowMode } from "../../../types/git";
+import type { ModesWindowLabel, SettingsWindowLabel, StopProjectRuntime, WindowActivity, WindowMode } from "../../../types/git";
 
 export function stopProjectRuntime(project: string) {
   return invoke<void>("stop_project_runtime", { project } satisfies StopProjectRuntime);
@@ -29,8 +29,16 @@ export function openSettingsWindow() {
   return invoke<SettingsWindowLabel>("open_settings_window");
 }
 
+export function openModesWindow() {
+  return invoke<ModesWindowLabel>("open_modes_window");
+}
+
 export function newWindow(mode: WindowMode, launch?: CliOpen) {
   return invoke<string>("new_window", { mode, launch });
+}
+
+export function setWindowMode(mode: WindowMode) {
+  return invoke<void>("set_window_mode", { mode });
 }
 
 import { getVersion } from "@tauri-apps/api/app";

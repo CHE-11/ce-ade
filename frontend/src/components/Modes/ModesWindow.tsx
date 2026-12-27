@@ -1,3 +1,5 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { ask } from "@tauri-apps/plugin-dialog";
 import {
   Check,
   ChevronDown,
@@ -23,7 +25,7 @@ import type {
   ModeEdgeWhen,
   ModeNode,
   ModeNodeKind,
-} from "../../../../../types/git";
+} from "../../../../types/git";
 import {
   blankTurnMode,
   cloneAsCustom,
@@ -39,7 +41,7 @@ import {
   slugModeId,
   validateMode,
   multiProviderMode,
-} from "../../../lib/agent-modes";
+} from "../../lib/agent-modes";
 import {
   BUILTIN_AGENTS,
   builtinAgentLabel,
@@ -47,8 +49,9 @@ import {
   providerModels,
   runtimeAgents,
   selectableAgents,
-} from "../../../lib/agent-models";
-import { cn } from "../../../lib/cn";
+} from "../../lib/agent-models";
+import { COLOR_MODE_KEY, THEME_KEY, applyAppearance, readAppearance } from "../../lib/appearance";
+import { cn } from "../../lib/cn";
 import {
   addEdge,
   addNodeWithId,
@@ -57,17 +60,23 @@ import {
   removeEdge,
   removeNode,
   updateEdge,
-} from "../../../lib/mode-graph";
-import { currentCatalog, deleteMode, resetMode, saveMode } from "../../../lib/mode-store";
-import { useAgentCatalog } from "../../../lib/stores/agent-catalog";
-import { useAgents } from "../../../lib/stores/agents";
-import { useSettings } from "../../../lib/stores/settings";
-import { useOnline } from "../../../lib/use-online";
-import { readState, writeState } from "../../../lib/workspace-state";
-import { Combobox } from "../../Combobox";
-import { ActionConfirmDialog } from "../../Dialogs/ActionConfirmDialog";
-import { ModelCombobox } from "../../Settings/ModelCombobox";
-import { Splitter } from "../../Splitter";
+} from "../../lib/mode-graph";
+import { currentCatalog, deleteMode, resetMode, saveMode } from "../../lib/mode-store";
+import type { ModesAction, ModesHostMessage } from "../../lib/modes-window";
+import { useAgentCatalog, watchModelUpdates } from "../../lib/stores/agent-catalog";
+import { useAgents } from "../../lib/stores/agents";
+import { useSettings } from "../../lib/stores/settings";
+import { messageOf } from "../../lib/tree";
+import { useOnline } from "../../lib/use-online";
+import { readState, writeState } from "../../lib/workspace-state";
+import { BASE_FONT_KEY, ZOOM_KEY, applyZoom, readBaseFont, readZoom } from "../../lib/zoom";
+import { AppLogo } from "../AppLogo";
+import { Combobox } from "../Combobox";
+import { DevModeChip } from "../DevModeChip";
+import { ActionConfirmDialog } from "../Dialogs/ActionConfirmDialog";
+import { ModelCombobox } from "../Settings/ModelCombobox";
+import { Splitter } from "../Splitter";
+import { WindowControls } from "../WindowControls";
 import { ModeGallery } from "./ModeGallery";
 import { ModeInspector, type InspectorTab } from "./ModeInspector";
 import { ModesFlow } from "./ModesFlow";
@@ -122,12 +131,12 @@ const CREATE_TEMPLATES: { id: CreateTemplate; label: string; hint: string }[] = 
 const toolbarButton = "inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-500 disabled:opacity-40";
 const field = "w-full rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-sky-500";
 
-function layoutKey(instance?: string) {
-  return instance ? `modesPanel:layout:${instance}` : "modesPanel:layout";
-}
+const LAYOUT_KEY = "modesWindow:layout";
+const LEGACY_LAYOUT_KEY = "modesPanel:layout";
 
-function readLayout(instance?: string): SavedLayout {
-  const stored = readState<Partial<SavedLayout>>(layoutKey(instance), {});
+function readLayout(): SavedLayout {
+  const stored = readState<Partial<SavedLayout> | null>(LAYOUT_KEY, null)
+    ?? readState<Partial<SavedLayout>>(LEGACY_LAYOUT_KEY, {});
   return {
     galleryWidth: clamp(stored.galleryWidth ?? DEFAULT_LAYOUT.galleryWidth, GALLERY_MIN, GALLERY_MAX),
     inspectorWidth: clamp(stored.inspectorWidth ?? DEFAULT_LAYOUT.inspectorWidth, INSPECTOR_MIN, INSPECTOR_MAX),
@@ -148,8 +157,157 @@ function suggestNodeTitle(kind: ModeNodeKind, provider: string, providerLabel: (
   return `${providerLabel(provider)} ${short.toLowerCase()}`;
 }
 
-export const ModesPanel = memo(function ModesPanel({ instance, visible = true }: { instance?: string; visible?: boolean }) {
-  const sid = useCallback((id: string) => (instance ? `${instance}-${id}` : id), [instance]);
+export function ModesWindow() {
+  const channelRef = useRef<BroadcastChannel | null>(null);
+  const lastNavigation = useRef<number | null>(null);
+  const dirtyRef = useRef(false);
+  const escapeGuardRef = useRef<() => boolean>(() => false);
+  const [loaded, setLoaded] = useState(false);
+  const [loadFailure, setLoadFailure] = useState<string | null>(null);
+  const [requestedMode, setRequestedMode] = useState<{ modeId: string; navigation: number } | null>(null);
+
+  const send = useCallback((action: ModesAction) => {
+    channelRef.current?.postMessage(action);
+  }, []);
+
+  useEffect(() => {
+    document.title = "Modes — ce-ade";
+    const host = getCurrentWindow();
+    const channel = new BroadcastChannel(host.label);
+    channelRef.current = channel;
+    const stopWatching = watchModelUpdates(send);
+
+    channel.onmessage = ({ data }: MessageEvent<ModesHostMessage>) => {
+      if (data.kind === "refresh") {
+        void useSettings.getState().load().catch(() => undefined);
+        return;
+      }
+      if (lastNavigation.current === data.context.navigation) return;
+      lastNavigation.current = data.context.navigation;
+      if (data.context.modeId) {
+        setRequestedMode({ modeId: data.context.modeId, navigation: data.context.navigation });
+      }
+    };
+
+    send({ kind: "ready" });
+    void useSettings.getState().load()
+      .then(() => {
+        setLoaded(true);
+        void useAgents.getState().refreshRuntime();
+      })
+      .catch((caught) => setLoadFailure(messageOf(caught)));
+
+    void host.show().then(() => host.setFocus()).catch((caught) => console.warn("Could not focus Modes", caught));
+
+    return () => {
+      stopWatching();
+      channelRef.current = null;
+      channel.close();
+    };
+  }, [send]);
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === THEME_KEY || event.key === COLOR_MODE_KEY) {
+        const next = readAppearance();
+        applyAppearance(next.theme, next.colorMode);
+      } else if (event.key === ZOOM_KEY || event.key === BASE_FONT_KEY) {
+        applyZoom(readZoom(), readBaseFont());
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
+  useEffect(() => {
+    const host = getCurrentWindow();
+    let closing = false;
+    const stop = host.onCloseRequested(async (event) => {
+      event.preventDefault();
+      if (closing) return;
+      closing = true;
+      try {
+        if (dirtyRef.current && !(await ask("You have unsaved changes to this mode. Discard them and close Modes?", {
+          title: "Unsaved changes",
+          kind: "warning",
+          okLabel: "Discard",
+          cancelLabel: "Keep editing",
+        }))) {
+          return;
+        }
+        await host.destroy();
+      } finally {
+        closing = false;
+      }
+    });
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (escapeGuardRef.current()) return;
+      void host.close();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      void stop.then((unlisten) => unlisten());
+    };
+  }, []);
+
+  const handleSaved = useCallback(() => {
+    send({ kind: "saved" });
+  }, [send]);
+
+  return (
+    <main id="modes-window" className="flex h-full min-w-0 flex-col bg-zinc-950 text-zinc-100">
+      <header
+        id="modes-title-bar"
+        data-tauri-drag-region
+        className="grid h-10 shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-zinc-800 bg-chrome select-none"
+      >
+        <div id="modes-title-leading" data-tauri-drag-region className="flex h-full items-center pl-2">
+          <AppLogo id="modes-title-logo" className="pointer-events-none size-5 shrink-0" />
+          <DevModeChip id="modes-title-dev-mode" />
+        </div>
+        <div id="modes-title-center" data-tauri-drag-region className="pointer-events-none flex items-center gap-1.5 text-xs font-medium text-zinc-200">
+          <Workflow id="modes-title-icon" size={14} className="text-sky-400" aria-hidden="true" />
+          <span id="modes-title-label">Modes</span>
+        </div>
+        <div id="modes-title-trailing" data-tauri-drag-region className="flex h-full justify-end [&_button]:max-w-[46px]">
+          <WindowControls />
+        </div>
+      </header>
+      {loadFailure ? (
+        <div id="modes-load-error" role="alert" className="p-4 text-sm text-zinc-200">
+          {loadFailure}
+          <button id="modes-retry" type="button" className="ml-3 underline" onClick={() => location.reload()}>
+            Retry
+          </button>
+        </div>
+      ) : loaded ? (
+        <ModesEditor
+          requestedMode={requestedMode}
+          onDirtyChange={(dirty) => { dirtyRef.current = dirty; }}
+          onEscapeGuard={(guard) => { escapeGuardRef.current = guard; }}
+          onSaved={handleSaved}
+        />
+      ) : (
+        <div id="modes-loading" role="status" className="p-4 text-sm text-zinc-400">
+          Loading modes…
+        </div>
+      )}
+    </main>
+  );
+}
+
+type ModesEditorProps = {
+  requestedMode: { modeId: string; navigation: number } | null;
+  onDirtyChange: (dirty: boolean) => void;
+  onEscapeGuard: (guard: () => boolean) => void;
+  onSaved: () => void;
+};
+
+const ModesEditor = memo(function ModesEditor({ requestedMode, onDirtyChange, onEscapeGuard, onSaved }: ModesEditorProps) {
+  const sid = useCallback((id: string) => id, []);
   const rootRef = useRef<HTMLDivElement>(null);
   const createInputRef = useRef<HTMLInputElement>(null);
   const addNodeTitleRef = useRef<HTMLInputElement>(null);
@@ -210,11 +368,17 @@ export const ModesPanel = memo(function ModesPanel({ instance, visible = true }:
   );
 
   const catalog = useMemo(() => currentCatalog(), [saved]);
-  const [selectedId, setSelectedId] = useState(() => catalog[1]?.id ?? catalog[0]?.id ?? "agent");
+  const [selectedId, setSelectedId] = useState(() => {
+    if (requestedMode?.modeId && catalog.some((mode) => mode.id === requestedMode.modeId)) {
+      return requestedMode.modeId;
+    }
+    return catalog[1]?.id ?? catalog[0]?.id ?? "agent";
+  });
   const selected = useMemo(
     () => catalog.find((mode) => mode.id === selectedId) ?? catalog[0],
     [catalog, selectedId],
   );
+  const selectedSnapshot = useMemo(() => JSON.stringify(selected), [selected]);
 
   const [draft, setDraft] = useState<ModeDefinition>(() => cloneMode(selected));
   const [nodeId, setNodeId] = useState<string | null>(() => selected.graph.nodes[0]?.id ?? null);
@@ -222,9 +386,9 @@ export const ModesPanel = memo(function ModesPanel({ instance, visible = true }:
   const [compactTab, setCompactTab] = useState<CompactTab>("flow");
   const [previewTab, setPreviewTab] = useState<PreviewTab>("plan");
 
-  const [layout, setLayout] = useState<SavedLayout>(() => readLayout(instance));
+  const [layout, setLayout] = useState<SavedLayout>(() => readLayout());
   const [containerWidth, setContainerWidth] = useState(() =>
-    instance === "left" || instance === "right" ? 360 : 1100,
+    typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1200,
   );
 
   const [creating, setCreating] = useState<CreateTemplate | null>(null);
@@ -251,8 +415,8 @@ export const ModesPanel = memo(function ModesPanel({ instance, visible = true }:
   selectedRef.current = selected;
 
   useEffect(() => {
-    if (visible && ready && providers.length) ensureLoaded(providers, online);
-  }, [visible, ready, providers, online, ensureLoaded]);
+    if (ready && providers.length) ensureLoaded(providers, online);
+  }, [ready, providers, online, ensureLoaded]);
 
   useEffect(() => {
     const el = rootRef.current;
@@ -262,16 +426,16 @@ export const ModesPanel = memo(function ModesPanel({ instance, visible = true }:
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [visible]);
+  }, []);
 
   useEffect(() => {
-    const next = catalog.find((mode) => mode.id === selectedId) ?? catalog[0];
+    const next = selectedRef.current;
     if (!next) return;
     setDraft(cloneMode(next));
     setNodeId(next.graph.nodes[0]?.id ?? null);
     setError(null);
     setAddingNode(null);
-  }, [catalog, selectedId]);
+  }, [selectedSnapshot, selectedId]);
 
   useEffect(() => {
     if (!statusMessage) return;
@@ -287,7 +451,26 @@ export const ModesPanel = memo(function ModesPanel({ instance, visible = true }:
     if (addingNode) addNodeTitleRef.current?.focus();
   }, [addingNode !== null]);
 
-  const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(selected), [draft, selected]);
+  const dirty = useMemo(() => JSON.stringify(draft) !== selectedSnapshot, [draft, selectedSnapshot]);
+
+  useEffect(() => {
+    onDirtyChange(dirty);
+  }, [dirty, onDirtyChange]);
+
+  useEffect(() => {
+    onEscapeGuard(() => {
+      if (creating) {
+        setCreating(null);
+        return true;
+      }
+      if (addingNode) {
+        setAddingNode(null);
+        return true;
+      }
+      return false;
+    });
+  }, [addingNode, creating, onEscapeGuard]);
+
   const node = useMemo(
     () => draft.graph.nodes.find((item) => item.id === nodeId) ?? draft.graph.nodes[0] ?? null,
     [draft.graph.nodes, nodeId],
@@ -297,8 +480,8 @@ export const ModesPanel = memo(function ModesPanel({ instance, visible = true }:
   const builtinModified = useMemo(() => isBuiltinModified(selected), [selected]);
 
   const persistLayout = useCallback((next: SavedLayout) => {
-    writeState(layoutKey(instance), next);
-  }, [instance]);
+    writeState(LAYOUT_KEY, next);
+  }, []);
 
   const updateLayout = useCallback((patchValue: Partial<SavedLayout>, commit = true) => {
     setLayout((current) => {
@@ -340,26 +523,24 @@ export const ModesPanel = memo(function ModesPanel({ instance, visible = true }:
       setSelectedId(draft.id);
       setError(null);
       setStatusMessage("Saved");
+      onSaved();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setSaving(false);
     }
-  }, [catalog, draft]);
+  }, [catalog, draft, onSaved]);
 
   useEffect(() => {
-    if (!visible) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
-        const panel = rootRef.current;
-        if (!panel || !panel.contains(document.activeElement)) return;
         event.preventDefault();
         if (dirty && !saving) void persist();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [visible, dirty, saving, persist]);
+  }, [dirty, saving, persist]);
 
   const requestSelectMode = useCallback((nextId: string) => {
     if (nextId === selectedId) {
@@ -373,6 +554,15 @@ export const ModesPanel = memo(function ModesPanel({ instance, visible = true }:
     setSelectedId(nextId);
     setCompactTab("flow");
   }, [dirty, selectedId]);
+
+  const appliedNavigationRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!requestedMode || appliedNavigationRef.current === requestedMode.navigation) return;
+    appliedNavigationRef.current = requestedMode.navigation;
+    if (catalog.some((mode) => mode.id === requestedMode.modeId)) {
+      requestSelectMode(requestedMode.modeId);
+    }
+  }, [catalog, requestSelectMode, requestedMode]);
 
   const openCreateBar = useCallback((template: CreateTemplate = "council", initialName = "") => {
     setAddingNode(null);
@@ -410,6 +600,7 @@ export const ModesPanel = memo(function ModesPanel({ instance, visible = true }:
       setError(null);
       setStatusMessage(`Created "${mode.label}"`);
       setCompactTab("flow");
+      onSaved();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     }
@@ -512,6 +703,7 @@ export const ModesPanel = memo(function ModesPanel({ instance, visible = true }:
         setStatusMessage("Mode deleted");
       }
       setError(null);
+      onSaved();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     }
@@ -522,8 +714,6 @@ export const ModesPanel = memo(function ModesPanel({ instance, visible = true }:
     () => (addingNode ? modelsForProvider(addNodeProviderForModels) : []),
     [addingNode, addNodeProviderForModels, modelsForProvider],
   );
-
-  if (!visible) return <div id={sid("modes-panel")} className="hidden" />;
 
   const compact = containerWidth < 760;
 
@@ -1159,7 +1349,7 @@ export const ModesPanel = memo(function ModesPanel({ instance, visible = true }:
 
   return (
     <div
-      id={sid("modes-panel")}
+      id={sid("modes-editor")}
       ref={rootRef}
       className={cn("flex min-h-0 min-w-0 flex-1 bg-zinc-950 text-xs text-zinc-300", compact ? "flex-col" : "flex-row")}
     >

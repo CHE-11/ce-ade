@@ -1,7 +1,7 @@
 {
   "name": "ce-ade",
   "private": true,
-  "version": "1.0.114",
+  "version": "1.0.115",
   "scripts": {
     "dev": "pnpm --dir frontend dev",
     "check:encoding": "node --test frontend/src/lib/ui-encoding.test.mjs",
@@ -13,7 +13,6 @@
     "build:exe": "node scripts/build-exe.mjs",
     "publish:exe": "node scripts/publish-exe.mjs",
     "build:app": "node scripts/build-macos.mjs",
-    "build:linux": "node scripts/build-linux.mjs",
     "install:exe": "node scripts/install.mjs",
     "tauri": "tauri"
   },

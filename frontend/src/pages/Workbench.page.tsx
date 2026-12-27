@@ -57,6 +57,7 @@ import {
 import { disposeDocument, documentsChangedOnDisk } from "../lib/monaco/documents";
 import { watchMonacoTheme } from "../lib/monaco/theme";
 import { fileName, filePath, joinPath, projectKey, relativeTo, repoForPath, sameProject } from "../lib/paths";
+import { useModesWindow } from "../lib/modes-window";
 import { useSettingsWindow } from "../lib/settings-window";
 import { sessionKey, startAgentEventPump, stopProjectAgents, useAgents } from "../lib/stores/agents";
 import { installWindowClose, newWindowCommand } from "../lib/window-lifecycle";
@@ -75,7 +76,7 @@ import { toggleFileWrap } from "../lib/word-wrap";
 import { dismissToast, showToast } from "../lib/stores/toasts";
 import { useTerminals } from "../lib/stores/terminals";
 import { equalSettings, refreshQueue, withPreferences } from "../lib/settings-sync";
-import { appSettings, newWindow, stopProjectRuntime, takeCliOpen } from "../lib/git-client";
+import { appSettings, newWindow, setWindowMode, stopProjectRuntime, takeCliOpen } from "../lib/git-client";
 import { addProjectFolders, bindProjectState, openCommandFolders, openSavedProject } from "../lib/open-project";
 import { messageOf, missingFolderError } from "../lib/tree";
 import { useAppUpdate } from "../lib/use-app-update";
@@ -190,6 +191,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   const pendingLaunches = useRef(launches);
   const openingDumb = useRef(false);
   const openingKnowledge = useRef(false);
+  const openingWorkspace = useRef(false);
   const boot = useBootstrap();
   const active = useActiveProject();
   const projects = useProjects((state) => state.projects);
@@ -242,6 +244,9 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   const chatMode = mode === "chat";
   const knowledgeMode = mode === "knowledge";
   const modeRef = useRef(mode);
+  useEffect(() => {
+    void setWindowMode(mode).catch(() => {});
+  }, [mode]);
   const [localRoot, setLocalRoot] = useState<string>();
   const localRootRef = useRef<string | undefined>(undefined);
   const [localFileScope, setLocalFileScope] = useState<string>();
@@ -821,6 +826,13 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     onInstallUpdate: updates.install,
     report: workspace.reportError,
   });
+  useModesWindow({
+    onSaved(settings) {
+      void workspace.applyAppSettings(settings);
+      useSettings.getState().apply(settings);
+    },
+    report: workspace.reportError,
+  });
   const handleOpenAgentSettings = useCallback(() => {
     uiRef.current.openSettings("agents");
   }, []);
@@ -966,8 +978,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     { id: "show-usage", label: "Show resource usage in Logs", group: "View", keywords: "cpu gpu memory performance lag diagnostics resources", run: () => { const layout = useLayout.getState(); layout.update({ logsTab: "usage" }); layout.showTool("logs"); } },
     { id: "show-ai-usage", label: "Show AI Usage", group: "View", keywords: "providers quotas limits credits tokens costs reset weekly", run: () => useLayout.getState().toggleTool("usage") },
     { id: "show-models", label: "Show Models", group: "View", keywords: "models.dev catalog llm pricing context enabled", run: () => useLayout.getState().toggleTool("models") },
-    { id: "show-modes", label: "Show Modes", group: "View", keywords: "work mode builder flowchart prompt instruction pipeline", run: () => useLayout.getState().toggleTool("modes") },
-    { id: "open-modes-page", label: "Open Modes as page", group: "View", keywords: "mode builder editor tab flowchart", run: () => useEditor.getState().openView("modes") },
+    { id: "show-modes", label: "Open Modes", group: "View", keywords: "work mode builder flowchart prompt instruction pipeline window", run: () => useEditor.getState().openModes() },
     { id: "settings-shortcuts", label: "Keyboard shortcuts", group: "View", keywords: "keybindings hotkeys settings shortcuts", run: () => useEditor.getState().openShortcuts() },
     { id: "reveal-active", label: "Reveal active file in Explorer", group: "View", disabled: !hasTabs, run: () => {
       const tab = activeTabOf(useEditor.getState());
@@ -1206,7 +1217,10 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
             return;
           }
           if (modeRef.current === "knowledge") {
-            void newWindow(next).catch(error => workspace.reportError(messageOf(error)));
+            if (openingWorkspace.current) return;
+            openingWorkspace.current = true;
+            void newWindow(next).catch(error => workspace.reportError(messageOf(error)))
+              .finally(() => { openingWorkspace.current = false; });
             return;
           }
           if (next === "chat") setChatStarted(true);

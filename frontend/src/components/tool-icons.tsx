@@ -1,5 +1,5 @@
 import { CircleAlert, Logs, PanelRightOpen, CircleDot, GitPullRequest, Route, QrCode } from "lucide-react";
-import { Boxes, Gauge, SquareTerminal, Files, Folders, GitBranch, History, Puzzle, Library, ListTodo, Search, Workflow, type LucideIcon } from "lucide-react";
+import { Boxes, Gauge, SquareTerminal, Files, Folders, GitBranch, History, Puzzle, Library, ListTodo, Search, type LucideIcon } from "lucide-react";
 import type { ToolId } from "../lib/stores/layout";
 
 export const TOOL_ICONS: Record<ToolId, LucideIcon> = {
@@ -21,7 +21,6 @@ export const TOOL_ICONS: Record<ToolId, LucideIcon> = {
   connect: QrCode,
   usage: Gauge,
   models: Boxes,
-  modes: Workflow,
   endpointer: Route,
 };
 import { Network as GraphIcon } from "lucide-react";

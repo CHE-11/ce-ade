@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "sidebar": 252,
+  "rightWidth": 374,
+  "leftOpen": true,
+  "rightOpen": true,
+  "leftView": "files",
+  "rightView": "backlinks",
+  "focusedPane": "knowledge-pane",
+  "layout": {
+    "kind": "pane",
+    "id": "knowledge-pane",
+    "tabs": [],
+    "active": ""
+  },
+  "views": {},
+  "chatOpen": true,
+  "chatWidth": 340,
+  "chatAgent": "codex",
+  "chatModel": "",
+  "chatSession": "knowledge-vault"
+}

@@ -2959,6 +2959,9 @@ pub fn run() {
                 if let Some(settings) = window.app_handle().get_webview_window(&format!("settings-{label}")) {
                     let _ = settings.close();
                 }
+                if let Some(modes) = window.app_handle().get_webview_window(&format!("modes-{label}")) {
+                    let _ = modes.close();
+                }
                 cli::take(&label);
                 windows::release(&label);
                 browser::release_window(&label);
@@ -3005,7 +3008,9 @@ pub fn run() {
             save_workspace_state,
             standalone_document,
             windows::open_settings_window,
+            windows::open_modes_window,
             windows::new_window,
+            windows::set_window_mode,
             windows::window_activity,
             windows::conversation_access,
             take_cli_open,
