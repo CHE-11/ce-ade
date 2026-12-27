@@ -570,7 +570,6 @@ function SettingsContent({
   const [mcpBaseline, setMcpBaseline] = useState(() => JSON.stringify(mcpDraftFrom(useSettings.getState().agents.mcpServers)));
   const [mcpDraft, setMcpDraft] = useState<McpServerDraft[]>(() => mcpDraftFrom(useSettings.getState().agents.mcpServers));
   const [mcpError, setMcpError] = useState<string | null>(null);
-  const singleProjectOpen = useSettings((state) => state.singleProjectOpen);
   const iconOnlyTabs = useSettings((state) => state.iconOnlyTabs);
   const tabStyle = useSettings(state => state.tabStyle);
 
@@ -1969,7 +1968,6 @@ function SettingsContent({
     () =>
       changedSettingIds({
         folder,
-        singleProjectOpen,
         iconOnlyTabs,
         tabStyle,
         baseFont,
@@ -1994,7 +1992,6 @@ function SettingsContent({
       }),
     [
       folder,
-      singleProjectOpen,
       iconOnlyTabs,
       tabStyle,
       baseFont,
@@ -2473,19 +2470,6 @@ function SettingsContent({
                       onCheckForUpdates={onCheckForUpdates}
                       lastCheck={lastCheck}
                       checkingUpdates={checkingUpdates}
-                      singleProjectOpen={singleProjectOpen}
-                      onSingleProjectOpenChange={(next) => {
-                        setAppError(null);
-                        setStatus("saving");
-                        void useSettings
-                          .getState()
-                          .saveSingleProjectOpen(next)
-                          .then(() => { send({ kind: "saved" }); setStatus("saved"); })
-                          .catch((caught) => {
-                            ifMounted(() => setAppError(messageOf(caught)));
-                            setStatus("error");
-                          });
-                      }}
                       onBrowse={() => void browse()}
                       onClearFolder={() => {
                         setFolder("");

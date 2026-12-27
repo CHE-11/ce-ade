@@ -92,7 +92,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     id: "app",
     group: "general",
     label: "Application",
-    description: "Settings file location, updates, project tree behavior, indexing exclusions, and shortcuts.",
+    description: "Settings file location, updates, new project folder, indexing exclusions, and shortcuts.",
     keywords: "app ce-ade updates folder shortcuts",
     preambleIds: ["app-settings-intro"],
     sections: [
@@ -103,12 +103,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
       {
         id: "app-settings-projects",
         label: "Projects",
-        keywords: "single project open collapse tree pinned running all projects chat details",
-        controls: [
-          { id: "app-settings-single-project-label", label: "Keep one project open at a time", keywords: "single project collapse" },
-          { id: "app-settings-running-first-label", label: "Show running chats first", keywords: "running active sort" },
-          { id: "app-settings-chat-details-label", label: "Wrap long chat titles", keywords: "chat details multiline" },
-        ],
+        keywords: "default new project folder create",
       },
       { id: "app-settings-indexing", label: "Indexing", keywords: "index ignore .indexignore index.ignore file gitignore patterns exclude search" },
       { id: "app-settings-shortcuts", label: "Keyboard shortcuts", keywords: "keybindings hotkeys remapping shortcuts" },

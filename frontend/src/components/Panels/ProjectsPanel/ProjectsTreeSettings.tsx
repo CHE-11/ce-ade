@@ -166,6 +166,12 @@ export function ProjectsTreeSettings({ triggerId = "projects-tree-settings", anc
           onChange={onSingleOpen}
         />
         <Toggle
+          id="projects-tree-settings-running-first"
+          label="Show running chats first"
+          checked={view.runningFirst}
+          onChange={() => onView({ runningFirst: !view.runningFirst })}
+        />
+        <Toggle
           id="projects-tree-settings-details"
           label="More chat details"
           checked={view.chatDetails}

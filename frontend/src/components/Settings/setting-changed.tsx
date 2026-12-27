@@ -36,7 +36,6 @@ export function ChangedMark({ id }: { id: string }) {
 
 type ChangedInput = {
   folder: string;
-  singleProjectOpen: boolean;
   baseFont: number;
   zoom: number;
   theme: ThemeId;
@@ -72,8 +71,6 @@ export function changedSettingIds(input: ChangedInput) {
 
   mark("app-settings-folder-field", input.folder.trim() !== "");
   section("app-settings-location", "app-settings-folder-field");
-  mark("app-settings-single-project-label", input.singleProjectOpen);
-  section("app-settings-projects", "app-settings-single-project-label");
 
   mark("app-settings-base-font-block", input.baseFont !== DEFAULT_BASE_FONT);
   mark("app-settings-zoom-block", input.zoom !== DEFAULT_ZOOM);

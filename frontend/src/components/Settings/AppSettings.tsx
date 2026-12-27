@@ -11,8 +11,6 @@ import { ExternalLink, FileJson, FolderOpen, FolderSearch, Keyboard, Loader2, Re
 import { memo, useEffect, useState, type ReactNode } from "react";
 import { Button } from "../Button";
 import { indexIgnore, saveIndexIgnore } from "../../lib/workbench-client";
-import { writeProjectsTreeView as updateTreeView } from "../Panels/ProjectsPanel/projects-tree-view";
-import { useProjectsTreeView } from "../Panels/ProjectsPanel/useProjectsTreeView";
 import { ChangedMark, useChangedClass } from "./setting-changed";
 import { TimeZoneCombobox } from "./TimeZoneCombobox";
 
@@ -35,12 +33,10 @@ type AppSettingsProps = {
   onRevealFolder: (folder: string) => void;
   onCheckForUpdates: () => void;
   checkingUpdates: boolean;
-  singleProjectOpen: boolean;
   savedFolder: string;
   pendingFolder: boolean;
   keybindingCount: number;
   onOpenShortcuts: () => void;
-  onSingleProjectOpenChange: (singleProjectOpen: boolean) => void;
   onSubmit: () => void;
 };
 
@@ -62,12 +58,10 @@ export const AppSettings = memo(function AppSettings({
   onRevealFolder,
   onCheckForUpdates,
   checkingUpdates,
-  singleProjectOpen,
   savedFolder,
   pendingFolder,
   keybindingCount,
   onOpenShortcuts,
-  onSingleProjectOpenChange,
   onSubmit,
 }: AppSettingsProps) {
   const activeFolder = folder.trim() || defaultFolder;
@@ -83,7 +77,6 @@ export const AppSettings = memo(function AppSettings({
   };
   const settingsFile = settingsFilePath(activeFolder);
   const revealLabel = fileManagerLabel();
-  const treeView = useProjectsTreeView();
   const [backupBusy, setBackupBusy] = useState(false);
   const [savingZone, setSavingZone] = useState<string | null>(null);
   const zone = useSettings(state => state.settings?.backupTimeZone ?? "UTC");
