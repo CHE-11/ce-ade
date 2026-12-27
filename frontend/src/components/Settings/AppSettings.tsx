@@ -83,7 +83,6 @@ export const AppSettings = memo(function AppSettings({
   };
   const settingsFile = settingsFilePath(activeFolder);
   const revealLabel = fileManagerLabel();
-  const send = useContext(SettingsActions);
   const treeView = useProjectsTreeView();
   const [backupBusy, setBackupBusy] = useState(false);
   const [savingZone, setSavingZone] = useState<string | null>(null);
