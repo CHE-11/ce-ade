@@ -306,6 +306,48 @@ body:has(#companion-shell) {
 .shell .chatRow svg {
   color: var(--muted);
 }
+.shell .notificationSetting {
+  position: relative;
+}
+.shell .notificationSetting summary {
+  margin-right: 56px;
+}
+.shell .notificationSetting [role="switch"] {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: 44px;
+}
+.shell .notificationSetting [role="switch"]:focus-visible {
+  outline-offset: 2px;
+}
+.shell .notificationSetting [role="switch"]:enabled:hover {
+  background: var(--bg);
+}
+.shell .notificationSetting [role="switch"]::before {
+  content: "";
+  width: 40px;
+  height: 24px;
+  border-radius: 12px;
+  background: var(--muted);
+}
+.shell .notificationSetting [role="switch"]::after {
+  content: "";
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--surface);
+  transform: translateX(-8px);
+  transition: transform .14s;
+}
+.shell .notificationSetting [aria-checked="true"]::before {
+  background: var(--fill);
+}
+.shell .notificationSetting [aria-checked="true"]::after {
+  background: var(--on);
+  transform: translateX(8px);
+}
 .shell .choices button {
   flex: 1;
   text-transform: capitalize;

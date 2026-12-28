@@ -103,7 +103,7 @@ export function KnowledgePalette({ open, mode, items, loadingFiles, onClose, onC
               onClick={event => accept(index, event.ctrlKey || event.metaKey || event.shiftKey)}
             >
               <span id={"knowledge-palette-label-" + index} className="min-w-0 flex-1 truncate">{row.label}</span>
-              {row.detail && <span id={"knowledge-palette-detail-" + index} className="truncate text-[11px] text-zinc-500">{row.detail}</span>}
+              {row.detail && <span id={"knowledge-palette-detail-" + index} className="max-w-1/2 shrink-0 truncate text-[11px] text-zinc-500">{row.detail}</span>}
             </button>
           ))}
           {!rows.length && <p id="knowledge-palette-empty" role="status" className="px-3 py-2 text-xs text-zinc-500">{loadingFiles && !commandMode ? "Searching files…" : "No matches."}</p>}

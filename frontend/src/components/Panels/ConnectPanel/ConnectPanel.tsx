@@ -4,6 +4,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Bell, ChevronRight, LoaderCircle, Monitor, QrCode, Smartphone, Unplug } from "lucide-react";
 import { alertChatId, sharesAlert, type CompanionAlert } from "@/lib/companion/desktop";
 import { cn } from "@/lib/cn";
+import { useRelayStatus } from "@/lib/stores/relay-status";
+import { dismissToast, showToast } from "@/lib/stores/toasts";
 import { Hosted, type Grant } from "../../../../../companion/src/components/Hosted";
 import { identity, relayClient, type Identity, type Phone } from "../../../../../companion/src/lib/relay";
 import { bridge, connectSources, observe, SharingControls, sharingSummary } from "./SharingControls";
@@ -96,6 +98,7 @@ export function ConnectRuntime() {
   const [self, setIdentity] = useState<Identity>();
   const [relay, setRelay] = useState<ReturnType<typeof relayClient>>();
   const [relayUrl, setRelayUrl] = useState("");
+  const [startupOrigin, setStartupOrigin] = useState("");
   const [label, setLabel] = useState("My desktop");
   const [phones, setPhones] = useState<Phone[]>([]);
   const [alerts, setAlerts] = useState(true);
@@ -115,10 +118,22 @@ export function ConnectRuntime() {
       const saved: (Phone & { link?: string })[] = JSON.parse(localStorage.getItem("relay.devices") ?? "[]");
       const approved = saved.filter(phone => !phone.link);
       setPhones(approved);
+      setStartupOrigin(savedOrigin);
       if (approved.length !== saved.length) setNotice("Pair previously linked phones again to use the relay.");
     } catch { setError("Could not read relay devices."); }
-    void identity("desktop").then(setIdentity, () => setError("Relay identity storage unavailable."));
+    let active = true;
+    void identity("desktop").then(
+      keys => { if (active) setIdentity(keys); },
+      () => { if (active) setError("Relay identity storage unavailable."); },
+    );
+    return () => { active = false; };
   }, [main]);
+  // Consume the saved address once so Stop and edits never trigger another automatic start.
+  useEffect(() => {
+    if (!self || !startupOrigin) return;
+    setStartupOrigin("");
+    if (relayUrl === startupOrigin) startRelay();
+  }, [self, startupOrigin, relayUrl]);
   function savePhones(next: Phone[]) {
     localStorage.setItem("relay.devices", JSON.stringify(next));
     setPhones([...next]);
@@ -179,10 +194,21 @@ export function ConnectRuntime() {
   const state = relay?.state;
   const ready = state?.ready;
   const notification = useNotificationTest(ready && phones.length ? relay : undefined, phones);
-  const connecting = state?.status === "Connecting…";
+  const connecting = state?.status === "Connecting…" || (!!startupOrigin && !error);
   const reconnecting = state?.status.includes("Reconnecting") || state?.status.startsWith("Waiting");
   const failed = relay && !ready && !connecting && !reconnecting;
-  const status = ready ? "Connected" : state?.status || (relayUrl ? "Relay stopped" : "Set up connection");
+  const status = ready ? "Connected" : connecting ? "Connecting…" : state?.status || (relayUrl ? "Relay stopped" : "Set up connection");
+  const phase = ready ? "connected" : reconnecting ? "reconnecting" : connecting ? "connecting"
+    : failed || error ? "failed" : relayUrl ? "stopped" : "setup";
+  const detail = error || state?.status || "";
+  useEffect(() => {
+    if (main) useRelayStatus.setState({ phase, detail });
+  }, [main, phase, detail]);
+  useEffect(() => {
+    if (!ready) return;
+    const id = showToast({ id: "relay-connected", tone: "success", message: "Connected to Relay!" });
+    return () => dismissToast(id);
+  }, [ready]);
   const pending = state?.match;
   const offer = state?.offer;
   const [waiting, setWaiting] = useState(false);

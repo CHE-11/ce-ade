@@ -23,27 +23,38 @@ function NotificationSettings({ owner }: { owner: string }) {
   }, [owner]);
   const unsupported = permission === "unsupported" || !("PushManager" in window);
   return (
-    <details id="companion-notifications" open>
-      <summary id="companion-notifications-title">Notifications</summary>
-      <p id="companion-notifications-status" role="status">
-        {unsupported ? "Notifications unavailable. On iPhone, open this app from your Home Screen."
-          : permission === "denied" ? "Allow notifications in your browser or device settings."
-          : failed ? "Could not update notifications. Reconnect and try again."
-          : settings.enabled ? "Chat alerts are on for this desktop. Keep the desktop connected to the relay."
-          : !settings.connected ? "Connect to an updated desktop to enable alerts."
-          : "Get alerts when shared chats finish, fail, or need your attention."}
-      </p>
-      {(settings.enabled || (!unsupported && permission !== "denied")) &&
-        <button id="companion-enable-notifications" disabled={busy || (!settings.enabled && !settings.connected)}
-          onClick={async () => {
-            setBusy(true);
-            try {
-              await setPush(owner, !settings.enabled);
-              setFailed(false);
-            } catch { setFailed(true); }
-            finally { setPermission(notificationPermission()); setBusy(false); }
-          }}>{busy ? "Updating…" : settings.enabled ? "Disable notifications" : "Enable notifications"}</button>}
-    </details>
+    <div className="notificationSetting">
+      <details id="companion-notifications" open>
+        <summary id="companion-notifications-title">Notifications</summary>
+        <p id="companion-notifications-status" role="status">
+          {busy ? "Updating notifications…"
+            : unsupported ? "Notifications unavailable. On iPhone, open this app from your Home Screen."
+            : permission === "denied" ? "Allow notifications in your browser or device settings."
+            : failed ? "Could not update notifications. Reconnect and try again."
+            : settings.enabled ? "Chat alerts are on for this desktop. Keep the desktop connected to the relay."
+            : !settings.connected ? "Connect to an updated desktop to enable alerts."
+            : "Get alerts when shared chats finish, fail, or need your attention."}
+        </p>
+      </details>
+      <button
+        id="companion-enable-notifications"
+        type="button"
+        role="switch"
+        aria-labelledby="companion-notifications-title"
+        aria-describedby="companion-notifications-status"
+        aria-checked={settings.enabled}
+        aria-busy={busy}
+        disabled={busy || (!settings.enabled && (unsupported || permission === "denied" || !settings.connected))}
+        onClick={async () => {
+          setBusy(true);
+          try {
+            await setPush(owner, !settings.enabled);
+            setFailed(false);
+          } catch { setFailed(true); }
+          finally { setPermission(notificationPermission()); setBusy(false); }
+        }}
+      />
+    </div>
   );
 }
 export function SettingsView({ me }: { me: string }) {

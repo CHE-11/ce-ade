@@ -703,7 +703,7 @@ test("reconnection checks the new grant before acting on a previously shared cha
 });
 
 
-test("Connect uses only the relay, keeps independent approvals and stays running when hidden", async () => {
+test("Connect auto-starts a saved relay, keeps independent approvals and stays running when hidden", async () => {
   const source = await readFile(new URL("../../components/Panels/ConnectPanel/ConnectPanel.tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, { compilerOptions: {
     jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
@@ -713,8 +713,9 @@ test("Connect uses only the relay, keeps independent approvals and stays running
     ["relay.devices", JSON.stringify([{key:"paired"}, {key:"linked",link:"old"}])],
     ["connect.sharing.v2", JSON.stringify({thread:"projects"})],
   ]);
-  const slots = [], controls = new Map(), starts = [];
-  let i, mount, panel, sharing, stops=0;
+  const slots = [], controls = new Map(), starts = [], toasts = [];
+  let i, panel, sharing, phase, stops=0;
+  const state = {ready:false,status:"Connecting…",connected:[]};
   const client = {};
   function jsx(type, props) {
     if (props.id) controls.set(props.id, props);
@@ -725,24 +726,31 @@ test("Connect uses only the relay, keeps independent approvals and stays running
   const mocks = {
     react: {
       useLayoutEffect(fn) { panel = fn; },
-      useEffect(fn) { mount ??= fn; },
+      useEffect(fn, deps) {
+        const key = i++, old = slots[key];
+        if (old && deps.every((value, j) => value === old.deps[j])) return;
+        old?.cleanup?.();
+        slots[key] = { deps, cleanup: fn() };
+      },
       useRef(value) { return { current: value }; },
       useMemo(fn) { return fn(); },
       useState(value) {
         const key = i++;
         if (!(key in slots)) slots[key] = value;
-        return [slots[key], next => { slots[key] = next; }];
+        return [slots[key], next => { slots[key] = typeof next === "function" ? next(slots[key]) : next; }];
       },
     },
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "react-dom": { createPortal: view => view },
     "@tauri-apps/api/window": { getCurrentWindow: () => ({ label: "main" }) },
     "@/lib/cn": { cn: () => "" },
+    "@/lib/stores/relay-status": { useRelayStatus: { setState: status => { phase = status.phase; } } },
+    "@/lib/stores/toasts": { showToast: toast => toasts.push(toast), dismissToast() {} },
     "../../../../../companion/src/lib/relay": {
       identity: async () => ({id:"desktop"}),
       relayClient(config) {
         starts.push(config);
-        return {client, stopRelay(){stops++;}, state:{ready:true,status:"Connected to relay",connected:[]}};
+        return {client, stopRelay(){stops++;}, state};
       },
     },
     "./NotificationTest": { useNotificationTest: () => ({}) },
@@ -756,7 +764,7 @@ test("Connect uses only the relay, keeps independent approvals and stays running
   const root={};
   let locate;
   const document = {createElement:()=>root,querySelectorAll: () => visible ? hosts : []};
-  const window = {addEventListener(_,fn){locate=fn;}, removeEventListener(){}};
+  const window = {addEventListener(name,fn){if(name==="connect-panel")locate=fn;}, removeEventListener(){}};
   const localStorage = {getItem:key=>storage.get(key), setItem:(key,value)=>storage.set(key,value)};
   new Function("require","exports","localStorage","document","window",outputText)(
     name=>mocks[name] ?? {},exports,localStorage,document,window);
@@ -765,21 +773,27 @@ test("Connect uses only the relay, keeps independent approvals and stays running
     exports.ConnectRuntime();
   }
   render();
-  panel();
-  mount();
+  assert.equal(starts.length,0);
   await new Promise(resolve=>setImmediate(resolve));
   render();
-  assert.equal(starts.length,0);
-  assert.equal(controls.get("settings").open,false);
-  assert.ok(controls.has("connect-quick-start"));
-  assert.ok(!controls.has("connect-mode-direct") && !controls.has("connect-start"));
-  controls.get("connect-quick-start").onClick();
+  assert.equal(starts.length,1);
   render();
+  assert.equal(phase,"connecting");
+  assert.equal(toasts.length,0);
+  assert.equal(controls.get("settings").open,false);
+  assert.ok(!controls.has("connect-quick-start"));
+  assert.ok(!controls.has("connect-mode-direct") && !controls.has("connect-start"));
+  Object.assign(state,{ready:true,status:"Connected to relay"});
+  render();
+  render();
+  assert.equal(phase,"connected");
+  assert.deepEqual(toasts.map(t=>[t.tone,t.message]),[["success","Connected to Relay!"]]);
   assert.equal(starts.length,1);
   assert.deepEqual(starts[0].phones,[{key:"paired"}]);
   assert.equal(starts[0].origin,"https://relay.test");
   assert.equal(sharing.grant.thread,"projects");
   assert.ok(controls.has("connect-invite"));
+  panel();
   hosts.push(editor);
   locate();
   assert.equal(slots[0],editor);
@@ -803,11 +817,31 @@ test("Connect uses only the relay, keeps independent approvals and stays running
   render();
   assert.equal(controls.get("settings").running,true);
   assert.equal(stops,0);
+  Object.assign(state,{ready:false,status:"Relay offline. Reconnecting…"});
+  render();
+  assert.equal(phase,"reconnecting");
+  assert.equal(toasts.length,1);
+  Object.assign(state,{ready:true,status:"Connected to relay"});
+  render();
+  assert.equal(toasts.length,2);
   controls.get("settings").stop();
   assert.equal(stops,1);
   render();
   assert.equal(sharing,undefined);
+  assert.equal(phase,"stopped");
   assert.equal(starts.length,1);
+  controls.get("connect-quick-start").onClick();
+  assert.equal(starts.length,2);
+
+  // A fresh profile should still land in setup without creating a transport.
+  storage.clear();
+  slots.length=0;
+  render();
+  await new Promise(resolve=>setImmediate(resolve));
+  render();
+  assert.equal(phase,"setup");
+  assert.equal(controls.get("settings").open,true);
+  assert.equal(starts.length,2);
 });
 
 async function panelFixture(name, fetchMock) {

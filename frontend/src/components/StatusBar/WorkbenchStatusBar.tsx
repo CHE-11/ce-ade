@@ -3,7 +3,7 @@ import { applyFoldLevel, foldCommands, visibleLevels } from "../../lib/fold-leve
 import { focusedCodeEditor } from "../Editor/CodeEditor";
 import { onSecond } from "../../lib/runtime/shared-clock";
 import { listen } from "@tauri-apps/api/event";
-import { Braces, CheckCircle2, Database, GitBranch, Loader2, Minus, Plus, Sparkles, TriangleAlert, WifiOff } from "lucide-react";
+import { Braces, CheckCircle2, Database, GitBranch, Loader2, Minus, Plus, Sparkles, TriangleAlert, Unplug, WifiOff } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { IndexStatus } from "../../../../types/workbench";
@@ -14,6 +14,7 @@ import { indexingLabel, useProjectIndex } from "../../lib/stores/project-index";
 import { useActiveProject, useProjects } from "../../lib/stores/projects";
 import { activeTabOf, useEditor } from "../../lib/stores/editor";
 import { lspKey, useLsp } from "../../lib/stores/lsp";
+import { useRelayStatus } from "../../lib/stores/relay-status";
 import { useSettings } from "../../lib/stores/settings";
 import { useFontZoom } from "../../lib/zoom";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
@@ -410,6 +411,30 @@ function StatusBar({ id, className, children }: { id: string; className: string;
   );
 }
 
+const relayIndicators = {
+  setup: { label: "Set up relay", Icon: Unplug, color: "" },
+  stopped: { label: "Relay stopped", Icon: Unplug, color: "" },
+  connecting: { label: "Relay connecting…", Icon: Loader2, color: "motion-safe:animate-spin" },
+  reconnecting: { label: "Relay reconnecting…", Icon: Loader2, color: "motion-safe:animate-spin text-amber-400" },
+  connected: { label: "Relay connected", Icon: CheckCircle2, color: "text-emerald-400" },
+  failed: { label: "Relay failed", Icon: TriangleAlert, color: "text-amber-400" },
+};
+
+function RelayStatusItem() {
+  const status = useRelayStatus();
+  if (!status) return null;
+  const { label, Icon, color } = relayIndicators[status.phase];
+  return (
+    <Item id="status-relay" title={`${status.detail || label} — Open Connect`}
+      onClick={() => useLayout.getState().showTool("connect")}
+      className="focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-500">
+      <Icon id="status-relay-icon" aria-hidden="true" className={cn("size-[1.1em]", color)} />
+      <span id="status-relay-label" className="sr-only lg:not-sr-only">{label}</span>
+      <span id="status-relay-action" className="sr-only">. Open Connect</span>
+    </Item>
+  );
+}
+
 type StatusControlsProps = { updates: AppUpdates; onOpenEditorSettings: () => void };
 
 function StatusControls({ updates, onOpenEditorSettings }: StatusControlsProps) {
@@ -604,6 +629,7 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
             </Item>
           </Group>
         ) : null}
+        <RelayStatusItem />
         <StatusControls updates={updates} onOpenEditorSettings={() => useEditor.getState().openSettings("editor")} />
       </div>
     </StatusBar>

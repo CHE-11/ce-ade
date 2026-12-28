@@ -268,7 +268,11 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   const [localFileScope, setLocalFileScope] = useState<string>();
   const localFileScopeRef = useRef(localFileScope);
   localFileScopeRef.current = localFileScope;
-  const [knowledgeRoot, setKnowledgeRoot] = useState<string | undefined>(() => launches[0]?.mode === "knowledge" ? launches[0].folders[0] : undefined);
+  const [knowledgeRoot, setKnowledgeRoot] = useState<string | undefined>(() => {
+    const launch = launches[0];
+    // Without a root, Knowledge mode opens the last vault, so a launch with only a file needs its folder here.
+    return launch?.mode === "knowledge" ? launch.folders[0] ?? launch.files[0]?.replace(/[\\/][^\\/]+$/, "") : undefined;
+  });
   const knowledgeRootRef = useRef(knowledgeRoot);
   knowledgeRootRef.current = knowledgeRoot;
   const [knowledgeFiles, setKnowledgeFiles] = useState<string[]>([]);

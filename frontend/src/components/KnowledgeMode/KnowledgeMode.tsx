@@ -1,10 +1,11 @@
 import { Activity, useEffect, useMemo, useRef, useState } from "react";
-import { FolderOpen, PanelRightClose } from "lucide-react";
+import { ArrowUpRight, FolderOpen, History, Link2, ListTree, PanelRightClose, SlidersHorizontal, type LucideIcon } from "lucide-react";
 import { confirm, open as openFolder } from "@tauri-apps/plugin-dialog";
 import { fileName, joinPath, projectKey, relativeTo } from "@/lib/paths";
 import { pickedFolderPath } from "@/lib/tree";
 import { acquireProjectWatch } from "@/lib/project-watch";
-import { deleteProjectPath, indexedFiles, indexProject, renameProjectPath } from "@/lib/workbench-client";
+import { deleteProjectPath, foldersPresent, indexedFiles, indexProject, renameProjectPath } from "@/lib/workbench-client";
+import { readRecentVaults, rememberVault, vaultName } from "@/lib/knowledge-recent";
 import { fileCommitPatch, fileHistory, vaultRunMark } from "@/lib/git-client";
 import type { FileCommit } from "../../../../types/git";
 import type { AppUpdates, Workspace } from "@/lib/use-git-ui";
@@ -198,6 +199,18 @@ function KnowledgeTabDragGhost() {
   );
 }
 
+/** Recent vaults to offer in the empty pane and the command palette. */
+const RECENT_SHOWN = 5;
+
+/** All five labels need about 21rem, so the tabs show icons in a narrower inspector. */
+const INSPECTOR_VIEWS: { view: KnowledgeRightView; label: string; icon: LucideIcon }[] = [
+  { view: "backlinks", label: "Backlinks", icon: Link2 },
+  { view: "outline", label: "Outline", icon: ListTree },
+  { view: "outgoing", label: "Outgoing", icon: ArrowUpRight },
+  { view: "properties", label: "Properties", icon: SlidersHorizontal },
+  { view: "history", label: "History", icon: History },
+];
+
 export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, workspace, showStatusBar, updates, onOpenEditorSettings, onRootChange }: Props) {
   const [sidebar, setSidebar] = useState(DEFAULT_VAULT_WORKSPACE.sidebar);
   const [rightWidth, setRightWidth] = useState(DEFAULT_VAULT_WORKSPACE.rightWidth);
@@ -216,6 +229,10 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
   const [views, setViews] = useState<Record<string, KnowledgeView>>({});
   const [settings, setSettings] = useState<VaultSettings>(DEFAULT_VAULT_SETTINGS);
   const [error, setError] = useState("");
+  const [recentVaults, setRecentVaults] = useState(readRecentVaults);
+  /** True until the last vault has been checked, so the pane does not ask for a folder first. */
+  const [restoring, setRestoring] = useState(recentVaults.length > 0);
+  const [missingVault, setMissingVault] = useState("");
   const [palette, setPalette] = useState<"files" | "commands" | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [headingJump, setHeadingJump] = useState<{ pane: string; heading: string } | null>(null);
@@ -317,6 +334,27 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
     if (root && paths.length && editingChat(root)) await vaultRunMark(root, paths);
   }
 
+  // Opens the last vault again when Knowledge mode starts without a folder.
+  useEffect(() => {
+    if (!visible || root || !restoring) return;
+    let currentCheck = true;
+    const [last, ...older] = readRecentVaults();
+    void (async () => {
+      if (!last) return;
+      const [found] = await foldersPresent([last]);
+      if (!currentCheck) return;
+      if (found) return onRootChange?.(last);
+      setMissingVault(last);
+      const present = await foldersPresent(older);
+      if (currentCheck) setRecentVaults(older.filter((_, index) => present[index]));
+    })().catch(reason => {
+      if (currentCheck) setError(String(reason));
+    }).finally(() => {
+      if (currentCheck) setRestoring(false);
+    });
+    return () => { currentCheck = false; };
+  }, [visible, root, restoring]);
+
   useEffect(() => {
     if (!visible || !root) return;
     const watch = acquireProjectWatch(root);
@@ -374,6 +412,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       setLayout(layout);
       vaultReady.current = true;
       setVaultOpened(true);
+      setRecentVaults(rememberVault(root));
       setError("");
       setNav(emptyNav());
       setSavedQueries(await loadSavedQueries(root));
@@ -692,8 +731,26 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
     }
   }
 
+  async function confirmVaultChange() {
+    return !docsRef.current.some(knowledgeDirty) || await confirm("Discard unsaved notes and open another vault?");
+  }
+
+  async function openRecentVault(path: string) {
+    try {
+      const [found] = await foldersPresent([path]);
+      if (!found) {
+        setRecentVaults(current => current.filter(item => item !== path));
+        setError("Could not find the vault folder " + path + ".");
+        return;
+      }
+      if (await confirmVaultChange()) onRootChange?.(path);
+    } catch (caught) {
+      setError(String(caught));
+    }
+  }
+
   async function openVault() {
-    if (docsRef.current.some(knowledgeDirty) && !await confirm("Discard unsaved notes and open another vault?")) return;
+    if (!await confirmVaultChange()) return;
     try {
       const picked = await openFolder({
         directory: true,
@@ -1119,6 +1176,9 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       { id: "show-agent", label: "Open agent", group: "Commands", run: () => openPanelView("chat") },
       { id: "show-history", label: "Show git history", group: "Commands", run: () => { setRightOpen(true); setRightView("history"); } },
       { id: "open-vault", label: "Open vault", group: "Commands", run: () => void openVault() },
+      ...recentVaults.filter(path => projectKey(path) !== projectKey(root ?? "")).slice(0, RECENT_SHOWN).map(path => ({
+        id: "open-recent-vault:" + path, label: "Open recent vault: " + vaultName(path), group: "Commands", detail: path, run: () => void openRecentVault(path),
+      })),
       { id: "vault-settings", label: "Vault settings", group: "Commands", run: () => openKnowledgeSettings() },
       { id: "save-note", label: "Save note", group: "Commands", detail: "Ctrl+S", run: () => {
         const path = paneById(layoutRef.current, focusedRef.current).active;
@@ -1137,7 +1197,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       for (const path of extraFiles.paths) files.push(fileItem(path, joinPath(root, path), fileName(path)));
     }
     return [...files, ...commands];
-  }, [notes, settings.showAliases, currentNote, root, extraFiles, palette]);
+  }, [notes, settings.showAliases, currentNote, root, extraFiles, palette, recentVaults]);
 
   function cycleView() {
     const pane = paneById(layoutRef.current, focusedRef.current);
@@ -1456,9 +1516,13 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
                     onBack={() => void goNav(-1)}
                     onForward={() => void goNav(1)}
                   />
+                ) : !root && restoring ? (
+                  <p id={"knowledge-vault-restoring-" + pane.id} role="status" className="m-auto px-4 text-sm text-zinc-400">Opening vault…</p>
                 ) : !root ? (
-                  <div id={"knowledge-vault-empty-" + pane.id} className="m-auto flex flex-col items-center gap-3 px-4 text-center">
-                    <p id={"knowledge-vault-empty-text-" + pane.id} className="text-sm text-zinc-400">Open a vault folder to browse and edit notes.</p>
+                  <div id={"knowledge-vault-empty-" + pane.id} className="m-auto flex max-w-full flex-col items-center gap-3 px-4 text-center">
+                    <p id={"knowledge-vault-empty-text-" + pane.id} className="max-w-full text-sm wrap-anywhere text-zinc-400">
+                      {missingVault ? "Could not find your last vault, " + missingVault + ". Open another folder to continue." : "Open a vault folder to browse and edit notes."}
+                    </p>
                     <button
                       id={"knowledge-vault-empty-open-" + pane.id}
                       type="button"
@@ -1468,6 +1532,24 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
                       <FolderOpen id={"knowledge-vault-empty-open-icon-" + pane.id} size={14} strokeWidth={1.75} />
                       <span id={"knowledge-vault-empty-open-label-" + pane.id}>Open vault</span>
                     </button>
+                    {recentVaults.length > 0 && (
+                      <div id={"knowledge-vault-recent-" + pane.id} role="group" aria-labelledby={"knowledge-vault-recent-title-" + pane.id} className="mt-2 flex w-72 max-w-full flex-col text-left">
+                        <span id={"knowledge-vault-recent-title-" + pane.id} className="px-2 pb-1 text-xs font-medium text-zinc-400">Recent vaults</span>
+                        {recentVaults.slice(0, RECENT_SHOWN).map((path, index) => (
+                          <button
+                            id={"knowledge-vault-recent-" + pane.id + "-" + index}
+                            key={path}
+                            type="button"
+                            title={path}
+                            className="flex min-w-0 flex-col rounded px-2 py-1 text-left hover:bg-zinc-800 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-500"
+                            onClick={() => void openRecentVault(path)}
+                          >
+                            <span id={"knowledge-vault-recent-name-" + pane.id + "-" + index} className="truncate text-xs text-zinc-100">{vaultName(path)}</span>
+                            <span id={"knowledge-vault-recent-path-" + pane.id + "-" + index} className="truncate text-xs text-zinc-400">{path}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <p id={"knowledge-editor-empty-" + pane.id} className="m-auto text-sm text-zinc-400">Press Ctrl+P to search vault files.</p>
@@ -1512,10 +1594,16 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
               label="Resize knowledge inspector" onResize={setRightWidth} onReset={() => setRightWidth(240)} />
             <aside id="knowledge-inspector" aria-label="Note inspector" style={{ width: rightWidth }} className="flex min-w-0 shrink-0 flex-col overflow-hidden border-l border-zinc-800 bg-chrome">
               <div id="knowledge-right-header" className="flex h-9 items-center border-b border-zinc-800 pr-1.5 pl-2">
-                <div id="knowledge-right-tabs" className="knowledge-tabs-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden">
-                  {(["backlinks", "outline", "outgoing", "properties", "history"] as KnowledgeRightView[]).map(view => (
-                    <button id={"knowledge-right-" + view} key={view} type="button" className={cn("shrink-0 rounded px-2 py-1 text-xs", rightView === view ? "bg-zinc-800 text-white" : "text-zinc-400 hover:bg-zinc-800")} onClick={() => setRightView(view)}>
-                      {view === "backlinks" ? "Backlinks" : view === "outline" ? "Outline" : view === "outgoing" ? "Outgoing" : view === "properties" ? "Properties" : "History"}
+                <div id="knowledge-right-tabs" className="@container knowledge-tabs-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden">
+                  {INSPECTOR_VIEWS.map(({ view, label, icon: Icon }) => (
+                    <button id={"knowledge-right-" + view} key={view} type="button" title={label} aria-label={label} aria-pressed={rightView === view}
+                      className={cn(
+                        "inline-flex size-6 shrink-0 items-center justify-center rounded text-xs focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-400 @min-[21.5rem]:w-auto @min-[21.5rem]:px-2",
+                        rightView === view ? "bg-zinc-800 text-white" : "text-zinc-400 hover:bg-zinc-800",
+                      )}
+                      onClick={() => setRightView(view)}>
+                      <Icon id={"knowledge-right-" + view + "-icon"} size={14} aria-hidden="true" className="shrink-0 @min-[21.5rem]:hidden" />
+                      <span id={"knowledge-right-" + view + "-label"} className="hidden @min-[21.5rem]:inline">{label}</span>
                     </button>
                   ))}
                 </div>
