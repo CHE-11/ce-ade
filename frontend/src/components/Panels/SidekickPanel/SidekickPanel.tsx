@@ -1,7 +1,7 @@
 import { Activity, Fragment, useState, useLayoutEffect, type ReactNode } from "react";
 import { useLayout } from "../../../lib/stores/layout";
 import { useChatStats } from "../../../lib/stores/chat-stats";
-import type { SidekickView } from "../../../lib/sidekick-navigation";
+import { DEFAULT_SIDEKICK_VIEW, type SidekickView } from "../../../lib/sidekick-navigation";
 import { RunningCount, SidekickViewToolbar } from "./SidekickViewToolbar";
 import { ChatStatsPanelView } from "./ChatStatsPanelView";
 import { CommandsPanelView, isChatCommand } from "./CommandsPanelView";
@@ -26,7 +26,7 @@ export function SidekickPanel(props: Props) {
   return <Retained active={props.visible}><Shell {...props}/></Retained>;
 }
 
-function Shell({ project, scope, view: requested = "Overview", tabId }: Props) {
+function Shell({ project, scope, view: requested = DEFAULT_SIDEKICK_VIEW, tabId }: Props) {
   const current = useAgents(state => state.project);
   const tab = useEditor(state => {
     if (!project || !state.project || !sameProject(project, state.project)) return null;
@@ -40,7 +40,7 @@ function Shell({ project, scope, view: requested = "Overview", tabId }: Props) {
     ? Object.values(state.running).filter(command => isChatCommand(command, chat)).length
     : 0);
   const worktrees = useWorktreeProject(chat?.project ?? null);
-  const view = requested === "Worktrees" && !worktrees ? "Overview" : requested;
+  const view = requested === "Worktrees" && !worktrees ? DEFAULT_SIDEKICK_VIEW : requested;
   const stats = useChatStats(state => state.project);
   const go = (next: SidekickView) => {
     if (tabId) useEditor.getState().selectSidekick(tabId, next);
@@ -59,10 +59,10 @@ function Shell({ project, scope, view: requested = "Overview", tabId }: Props) {
       {stats && sameProject(stats, chat.project) ? <Retained active={view === "Chat Stats"}>
         <ChatStatsPanelView agent={chat.agent} name={chat.session} visible instance={scope}/>
       </Retained> : view === "Chat Stats" && <p id={scope+"-loading"} className="p-3">Loading chat stats...</p>}
-      {(["Overview","Plan","Agents","Changes","Worktrees","Activity"] as const).map(item =>
+      {(["Plan","Agents","Changes","Worktrees","Activity"] as const).map(item =>
         <Retained key={item} active={view === item}>
-          <DashboardPanelView worktrees={worktrees} project={chat.project} agent={chat.agent} name={chat.session}
-            view={item} runningCount={running} go={go} id={scope+"-dashboard-"+item}/>
+          <DashboardPanelView project={chat.project} agent={chat.agent} name={chat.session}
+            view={item} id={scope+"-dashboard-"+item}/>
         </Retained>)}
     </Fragment> : <p id={scope+"-empty"} className="m-auto px-4 py-6 text-center text-zinc-400">Select a Chat to Use the Sidekick</p>}
   </section>;

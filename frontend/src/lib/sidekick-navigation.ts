@@ -1,11 +1,12 @@
 export const groups = {
-  Workspace: ["Overview", "Plan", "Agents"],
+  Workspace: ["Plan", "Agents"],
   Execution: ["Commands", "Changes", "Worktrees"],
   Insights: ["Activity", "Chat Stats"],
 } as const;
 export type SidekickView = typeof groups[keyof typeof groups][number];
+export const DEFAULT_SIDEKICK_VIEW: SidekickView = "Changes";
 export function sidekickView(value: unknown): SidekickView {
-  return Object.values(groups).flat().find(name => name === value) ?? "Overview";
+  return Object.values(groups).flat().find(name => name === value) ?? DEFAULT_SIDEKICK_VIEW;
 }
 
 function legacy(tool: unknown) {

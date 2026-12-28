@@ -13,6 +13,7 @@ type Props = {
   oldText?: string | null;
   newText?: string | null;
   source?: FileReview["source"];
+  compactSource?: boolean;
   loading?: boolean;
   error?: string;
   onReview?: () => void;
@@ -20,7 +21,7 @@ type Props = {
   onCancel?: () => Promise<void>;
 };
 
-export function FileChangeCard({ id, path, oldText, newText, source, loading, error, onReview, onKeep, onCancel }: Props) {
+export function FileChangeCard({ id, path, oldText, newText, source, compactSource, loading, error, onReview, onKeep, onCancel }: Props) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const name = fileName(path);
@@ -73,7 +74,12 @@ export function FileChangeCard({ id, path, oldText, newText, source, loading, er
             ) : null}
           </span>
         ) : null}
-        {source === "head" || source === "untracked" ? (
+        {source === "untracked" && compactSource ? (
+          <span id={`${id}-source`} className="shrink-0 font-mono text-xs leading-4 text-zinc-400 tabular-nums" title="No HEAD version">
+            <span id={`${id}-source-value`} aria-hidden="true">0</span>
+            <span id={`${id}-source-description`} className="sr-only">No HEAD version</span>
+          </span>
+        ) : source === "head" || source === "untracked" ? (
           <span id={`${id}-source`} className="shrink-0 text-[10px] text-zinc-400" title="Working file compared with Git HEAD. May include earlier edits.">
             {source === "head" ? "vs HEAD" : "No HEAD version"}
           </span>

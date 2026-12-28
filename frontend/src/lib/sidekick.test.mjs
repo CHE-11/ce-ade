@@ -33,7 +33,7 @@ test("timeline replaces replayed events and sorts recent first",()=>{
   assert.deepEqual(uniqueActivity([{key:"a",at:0},{key:"b",at:1},{key:"a",at:2}]),[{key:"a",at:2},{key:"b",at:1}]);
 });
 
-import { groups, sidekickView, migrateSidekick, migrateViewTab } from "./sidekick-navigation.ts";
+import { DEFAULT_SIDEKICK_VIEW, groups, sidekickView, migrateSidekick, migrateViewTab } from "./sidekick-navigation.ts";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import * as React from "react";
@@ -58,7 +58,7 @@ test("restored Sidekick editor tabs have distinct host, panel and toolbar IDs", 
   const modules = {
     react: React, "react/jsx-runtime": jsxRuntime, "lucide-react": icons,
     "../../../lib/cn": {cn: (...parts) => parts.join(" ")},
-    "../../../lib/sidekick-navigation": {groups},
+    "../../../lib/sidekick-navigation": {groups, DEFAULT_SIDEKICK_VIEW},
     "../../../lib/use-worktree-project": {useWorktreeProject: () => false},
     "../../../lib/stores/commands": {useCommands: select => select({running:{}})},
     "../../../lib/stores/editor": {useEditor: select => select({project:null}), activeTabOf: () => null},
@@ -103,7 +103,7 @@ test("all Sidekick views follow editor focus even when the agent store remembers
   const modules = {
     react: React, "react/jsx-runtime": jsxRuntime, "lucide-react": icons,
     "../../../lib/cn": {cn: (...parts) => parts.join(" ")},
-    "../../../lib/sidekick-navigation": {groups},
+    "../../../lib/sidekick-navigation": {groups, DEFAULT_SIDEKICK_VIEW},
     "../../../lib/use-worktree-project": {useWorktreeProject: () => true},
     "../../../lib/paths": {sameProject: (a,b) => a === b},
     "../../../lib/stores/editor": {useEditor: select => select(editor), activeTabOf: state => state.active},
@@ -123,6 +123,11 @@ test("all Sidekick views follow editor focus even when the agent store remembers
   }
   const {SidekickPanel} = loadComponent("Panels/SidekickPanel/SidekickPanel", modules);
   const render = view => renderToStaticMarkup(React.createElement(SidekickPanel, {project,scope:"left",visible:true,view}));
+  assert.match(render(), /id="left-views-Changes"[^>]*aria-pressed="true"/);
+  assert.doesNotMatch(render(), /left-views-Overview/);
+  modules["../../../lib/use-worktree-project"].useWorktreeProject = () => false;
+  assert.match(render("Worktrees"), /id="left-views-Changes"[^>]*aria-pressed="true"/);
+  modules["../../../lib/use-worktree-project"].useWorktreeProject = () => true;
   for (const view of Object.values(groups).flat()) {
     editor.active = tab;
     const html = render(view);
@@ -143,7 +148,7 @@ test("all Sidekick views follow editor focus even when the agent store remembers
   assert.match(render("Commands"), /Select a Chat to Use the Sidekick/);
   editor.project = project;
   agents.project = "/elsewhere";
-  assert.match(render("Overview"), /Select a Chat to Use the Sidekick/);
+  assert.match(render("Changes"), /Select a Chat to Use the Sidekick/);
 });
 
 test("Chat Stats opens Turns, keeps individual disclosures and displays the cache estimate", () => {
@@ -181,7 +186,7 @@ test("Chat Stats opens Turns, keeps individual disclosures and displays the cach
   assert.match(html,/id="chat-stats-cost-read-value"[^>]*>0\.2</);
 });
 
-test("Sidekick exposes eight direct buttons with one selection and keyboard focus movement", () => {
+test("Sidekick exposes seven direct buttons with one selection and keyboard focus movement", () => {
   const jsx = (type, props) => ({type, ...props});
   const running = {};
   const modules = {
@@ -194,9 +199,9 @@ test("Sidekick exposes eight direct buttons with one selection and keyboard focu
   const {SidekickViewToolbar} = loadComponent("Panels/SidekickPanel/SidekickViewToolbar", modules);
   const calls = [];
   const render = (view, worktrees = true) => SidekickViewToolbar({id:"left",view,worktrees,running:Object.keys(running).length,go:name=>calls.push(name)}).children.children;
-  const names = ["Overview","Plan","Agents","Commands","Changes","Worktrees","Activity","Chat Stats"];
-  assert.deepEqual(render("Overview", false).map(b=>b["aria-label"]), names.filter(name=>name!=="Worktrees"));
-  const buttons = render("Overview");
+  const names = ["Plan","Agents","Commands","Changes","Worktrees","Activity","Chat Stats"];
+  assert.deepEqual(render("Changes", false).map(b=>b["aria-label"]), names.filter(name=>name!=="Worktrees"));
+  const buttons = render("Changes");
   assert.deepEqual(buttons.map(b=>b["aria-label"]), names);
   for (const button of buttons) {
     assert.equal(button.type, "button");
@@ -209,21 +214,24 @@ test("Sidekick exposes eight direct buttons with one selection and keyboard focu
   }
   assert.deepEqual(calls, names);
   running.first = {};
-  assert.equal(render("Plan")[3].title, "Commands (1 running)");
+  assert.equal(render("Plan")[2].title, "Commands (1 running)");
   const focus = [];
   const targets = buttons.map((_,i)=>({offsetTop:0,focus:()=>focus.push(i)}));
   const press = key => buttons[0].onKeyDown({key,preventDefault(){},currentTarget:{parentElement:{querySelectorAll:()=>targets}}});
   for (const key of ["ArrowLeft","ArrowRight","Home","End"]) press(key);
   targets[4].offsetTop = 32;
   press("ArrowDown");
-  assert.deepEqual(focus, [7,1,0,7,4]);
+  assert.deepEqual(focus, [6,1,0,6,4]);
 });
 
-test("eight distinct views and a safe default", () => {
+test("seven distinct views and a safe default", () => {
   const views = Object.values(groups).flat();
-  assert.equal(new Set(views).size, 8);
+  assert.equal(new Set(views).size, 7);
   for (const view of views) assert.equal(sidekickView(view), view);
-  assert.equal(sidekickView("retired"), "Overview");
+  assert.equal(sidekickView("retired"), "Changes");
+  assert.equal(migrateSidekick({}).sidekickView, "Changes");
+  assert.equal(migrateSidekick({sidekickView:"Overview"}).sidekickView, "Changes");
+  assert.equal(migrateViewTab({kind:"view",tool:"sidekick",sidekickView:"Overview"}).sidekickView, "Changes");
 });
 
 test("saved views preserve independent editor identities and destinations", () => {

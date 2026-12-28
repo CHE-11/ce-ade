@@ -1,5 +1,5 @@
 import { visualGroupIds } from "../editor-group-order";
-import { migrateViewTab, type SidekickView } from "../sidekick-navigation";
+import { DEFAULT_SIDEKICK_VIEW, migrateViewTab, type SidekickView } from "../sidekick-navigation";
 import { migrateSkillTab } from "../skills-library";
 import { create } from "zustand";
 import { useCallback, useSyncExternalStore } from "react";
@@ -267,7 +267,7 @@ export function tabTitle(tab: Tab) {
     case "plan":
       return planFileName(tab.session);
     case "view":
-      return tab.tool === "sidekick" ? "Sidekick / " + (tab.sidekickView ?? "Overview") : TOOL_LABELS[tab.tool];
+      return tab.tool === "sidekick" ? "Sidekick / " + (tab.sidekickView ?? DEFAULT_SIDEKICK_VIEW) : TOOL_LABELS[tab.tool];
     case "skill": {
       const parts = tab.path.split("/");
       const name = parts[parts.length - 1] ?? tab.path;

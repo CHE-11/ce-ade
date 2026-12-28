@@ -110,7 +110,7 @@ export function WorktreesPanelView({project,id,changes,cwd,chat}:Props) {
     {errors.map((e,i)=><p id={id+"-error-"+i} key={i} role="alert" className="text-amber-400">{e}</p>)}
     {changes ? <>
       <p id={id+"-tracked"}>Chat edits awaiting review · {Object.keys(session?.changed??{}).length}</p>
-      {session && Object.entries(session.changed).filter(([path])=>matches(path)).slice(0,limit).map(([path,at],i)=><AgentFileChange key={path} id={id+"-edit-"+i} project={project} repos={paths} agent={session.agent} session={session.name} path={path} changedAt={at} running={!!session.running}/>)}
+      {session && Object.entries(session.changed).filter(([path])=>matches(path)).slice(0,limit).map(([path,at],i)=><AgentFileChange key={path} id={id+"-edit-"+i} project={project} repos={paths} agent={session.agent} session={session.name} path={path} changedAt={at} running={!!session.running} compactSource/>)}
     </> : groups.map(({repo,rows},g)=>{
       const prefix=id+"-group-"+g;
       return <section id={prefix} key={repo}>

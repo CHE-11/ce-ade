@@ -16,10 +16,11 @@ type Props = {
   path: string;
   changedAt: number;
   running: boolean;
+  compactSource?: boolean;
   diff?: { oldText: string | null; newText?: string };
 };
 
-export function AgentFileChange({ id, project, repos, agent, session, path, changedAt, running, diff }: Props) {
+export function AgentFileChange({ id, project, repos, agent, session, path, changedAt, running, diff, compactSource }: Props) {
   const location = repoForPath(repos, project, path);
   const repo = location?.repo;
   const relative = location?.path;
@@ -67,6 +68,7 @@ export function AgentFileChange({ id, project, repos, agent, session, path, chan
         oldText={review?.oldText}
         newText={review?.newText}
         source={review?.source}
+        compactSource={compactSource}
         loading={!current}
         error={current?.error}
         onKeep={() => useAgents.getState().clearChanged(target, path)}

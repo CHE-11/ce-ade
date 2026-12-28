@@ -2,27 +2,22 @@ import { Combobox } from "@/components/Combobox";
 import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { SidekickView as View } from "../../../lib/sidekick-navigation";
-import { useChatStatsFor, useChatStats } from "../../../lib/stores/chat-stats";
-import { formatTokens, totalsOf } from "../../../lib/chat-stats";
-import { RunningCount } from "./SidekickViewToolbar";
 import { activityKey } from "../../../lib/agent-activity";
 import { chatLabel } from "../../../lib/agent-summary";
 import { useWorkspace } from "../../../lib/stores/workspace";
-import { planDetails } from "../../../lib/agent-plan";
 import { filePath, sameProject } from "../../../lib/paths";
-import { latestTurnItem, savedPlans, sessionKey, useAgents, type SessionState } from "../../../lib/stores/agents";
+import { latestTurnItem, sessionKey, useAgents, type SessionState } from "../../../lib/stores/agents";
 import { useEditor } from "../../../lib/stores/editor";
 import { useRuns } from "../../../lib/stores/swarm";
 import { SwarmRunCard } from "../../Agent/SwarmRunCard";
 import { WorktreesPanelView } from "./WorktreesPanelView";
 import { PlanPanelView, action } from "./PlanPanelView";
 import { delegated, ownsRequest, uniqueActivity } from "./sidekick-model";
-import { codeModeCalls } from "../../../lib/code-mode";
 import { toolLabel } from "../../../lib/agent-transcript-rows";
 import { cn } from "../../../lib/cn";
 
-type Props = { worktrees?:boolean; project:string; agent:string; name:string; id:string };
-export function DashboardPanelView({worktrees,project,agent,name,id,view,go,runningCount}:Props & {view:View;go:(v:View)=>void;runningCount:number}) {
+type Props = { project:string; agent:string; name:string; id:string };
+export function DashboardPanelView({project,agent,name,id,view}:Props & {view:View}) {
   const key = sessionKey(agent,name);
   const listed = useAgents(s => s.active.agent === agent ? s.sessions.find(row => row.name === name) : undefined);
   const title = useAgents(s => s.states[key]?.synced?.title) || chatLabel(listed ?? { name });
@@ -30,48 +25,28 @@ export function DashboardPanelView({worktrees,project,agent,name,id,view,go,runn
     <div id={id+"-body"} className="min-h-0 flex-1 overflow-auto border-t border-zinc-800 px-3 text-xs text-zinc-300">
       {(view==="Worktrees" || view==="Changes") && <WorktreesPanelView project={project} id={id+"-git"} changes={view==="Changes"} chat={key} cwd={listed?.cwd}/>}
       {view==="Activity" && <Timeline id={id+"-events"} project={project} chat={key}/>}
-      {(view==="Overview" || view==="Plan" || view==="Agents") &&
-        <Chat worktrees={worktrees} id={id+"-chat-0"} project={project} agent={agent} name={name} title={title} last={listed?.lastUsedAt} view={view} go={go}/>}
-      {view==="Overview" && (
-        <div id={id+"-links"} className="grid gap-0.5 border-b border-zinc-800 py-2">
-          <button id={id+"-commands"} className={link} onClick={()=>go("Commands")}>Commands <RunningCount id={id+"-count"} count={runningCount}/></button>
-          <Usage id={id+"-usage"} project={project} agent={agent} name={name} go={go}/>
-          <button id={id+"-activity"} className={link} onClick={()=>go("Activity")}>Recent activity</button>
-        </div>
-      )}
+      {(view==="Plan" || view==="Agents") &&
+        <Chat id={id+"-chat-0"} project={project} agent={agent} name={name} title={title} last={listed?.lastUsedAt} view={view}/>}
     </div>
   );
 }
 
-const link = "flex h-7 items-center justify-between rounded px-1 text-left hover:bg-zinc-800";
-function Usage({id,project,agent,name,go}:Props & {go:(view:View)=>void}) {
-  const chat = useChatStatsFor(agent,name);
-  const root = useChatStats(s=>s.project);
-  if (!chat || !root || !sameProject(project,root)) return null;
-  const total = totalsOf(chat.turns).usage.total;
-  return total == null ? null : <button id={id} className={link} onClick={()=>go("Chat Stats")}>
-    Chat tokens <span id={id+"-total"} className="text-zinc-400 tabular-nums">{formatTokens(total)}</span>
-  </button>;
-}
-
-function Chat({worktrees,project,agent,name,id,title,last,view,go}:Props&{title:string;last?:string|null;view:View;go:(v:View)=>void}) {
+function Chat({project,agent,name,id,title,last,view}:Props&{title:string;last?:string|null;view:View}) {
   const key=sessionKey(agent,name);
-  const {running,plan,error,model,items,count,status,latest,attention,queued,codeMode}=useAgents(useShallow(s=>{
+  const {running,error,model,items,status,latest,attention,queued}=useAgents(useShallow(s=>{
     const c=s.states[key];
     const tool=latestTurnItem(c,"tool");
     const request=[...Object.values(s.pendingPermissions),...Object.values(s.pendingQuestions)].find(r=>
       (!r.project || sameProject(r.project,project)) && ownsRequest(r,agent,name,c?.running?.turnId));
-    return {running:c?.running,plan:c?.plan??savedPlans(project,agent,name).active,error:c?.error,model:c?.model,
+    return {running:c?.running,error:c?.error,model:c?.model,
       attention:request && ("questions" in request ? request.title || "Answer a question" : "Review permission request"),queued:c?.queue.length,
-      items:view==="Agents"?c?.items:null,count:Object.keys(c?.changed??{}).length,status:s.activity[activityKey(project,agent,name)]?.activity,
-      latest:tool?.kind==="tool"?toolLabel(tool):null,codeMode:view==="Overview"?codeModeCalls(c?.items??[]).length:0};
+      items:view==="Agents"?c?.items:null,status:s.activity[activityKey(project,agent,name)]?.activity,
+      latest:tool?.kind==="tool"?toolLabel(tool):null};
   }));
   const turns=new Set(items?.flatMap(i=>i.kind==="user" ? [i.swarmId??i.turnId] : []));
   if(running) turns.add(running.turnId);
   const swarms=useRuns(useShallow(s=>view==="Agents"?[...turns].filter(t=>s[t]?.project && sameProject(s[t].project!,project) || items?.some(i=>i.kind==="user" && i.swarmId===t)):[]));
   const workers=delegated(items??[],running?.turnId);
-  const verification=useWorkspace(s=>s.verifications[key]);
-  const info=view==="Overview" && plan && planDetails(plan.markdown);
   function open() { useEditor.getState().openAgent(agent,name); useAgents.getState().select(agent,name); }
   return <section id={id} className="flow-root border-b border-zinc-800 py-3 break-words">
     <h3 id={id+"-title"} className="truncate font-medium text-zinc-200" title={title}>{title}</h3>
@@ -79,18 +54,6 @@ function Chat({worktrees,project,agent,name,id,title,last,view,go}:Props&{title:
     {!!queued && <span id={id+"-queued"}>{queued} queued</span>}
     <p id={id+"-status"} className={cn("py-1 text-zinc-400",running && "text-sky-400",error && "text-red-400")}>{agent} · {running ? running.cancelling?"Stopping":"Running" : status?.label??"Idle"} {model} {last && " · "+new Date(last).toLocaleString()}</p>
     {(error||latest||status?.detail) && <p id={id+"-operation"} className="line-clamp-3">{error||latest||status?.detail}</p>}
-    {view==="Overview" && <>
-      {verification?.project && sameProject(project,verification.project) && <button id={id+"-validation"} className={action} title={verification.summary} onClick={open}>Checks · {verification.status}</button>}
-      {info && <button id={id+"-progress"} className="my-1 block w-full text-left" onClick={()=>go("Plan")}>
-        {info.name} · {info.done}/{info.total}
-        {!!info.total && <progress id={id+"-bar"} className="block h-1 w-full accent-sky-500" max={info.total} value={info.done}/>}
-        {info.next && <span id={id+"-next"} className="mt-1 line-clamp-2 text-zinc-400">Next · {info.next}</span>}
-      </button>}
-      <button id={id+"-agents"} className={action} onClick={()=>go("Agents")}>Agents</button>
-      {codeMode > 0 && <button id={id+"-code-mode"} className={action} onClick={open}>Code Mode · {codeMode} {codeMode === 1 ? "call" : "calls"}</button>}
-      <button id={id+"-files"} className={action} onClick={()=>go("Changes")}>{count} edits</button>
-      {worktrees && <button id={id+"-trees"} className={action} onClick={()=>go("Worktrees")}>Worktrees</button>}
-    </>}
     {view==="Plan" && <PlanPanelView id={id+"-plan"} project={project} agent={agent} name={name} title={title}/>}
     {view==="Agents" && <details id={id+"-lead"} open>
       <summary id={id+"-lead-title"} className="cursor-pointer py-1">Lead · {agent} · {swarms.length} Swarms · {workers.length} reported workers</summary>

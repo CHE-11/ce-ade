@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { Activity, Bot, ChartNoAxesColumn, Files, GitBranch, ListChecks, PanelsTopLeft, SquareTerminal } from "lucide-react";
+import { Activity, Bot, ChartNoAxesColumn, Files, GitBranch, ListChecks, SquareTerminal } from "lucide-react";
 import { cn } from "../../../lib/cn";
 import { groups, type SidekickView } from "../../../lib/sidekick-navigation";
 
 const icons = {
-  Overview: PanelsTopLeft, Plan: ListChecks, Agents: Bot, Commands: SquareTerminal,
+  Plan: ListChecks, Agents: Bot, Commands: SquareTerminal,
   Changes: Files, Worktrees: GitBranch, Activity, "Chat Stats": ChartNoAxesColumn,
 };
 const allViews = Object.values(groups).flat();
