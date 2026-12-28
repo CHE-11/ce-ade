@@ -5,6 +5,19 @@ const MAX_KNOWLEDGE_PANES = 4;
 
 // A non-file tab must survive workspace path conversion without reaching file I/O.
 export const GRAPH_TAB = "knowledge://graph";
+const TAG_PREFIX = "knowledge://tag/";
+
+export function tagTab(tag: string) {
+  return TAG_PREFIX + tag;
+}
+
+export function tabTag(path: string) {
+  return path.startsWith(TAG_PREFIX) ? path.slice(TAG_PREFIX.length) : "";
+}
+
+export function isVirtualTab(path: string) {
+  return path === GRAPH_TAB || !!tabTag(path);
+}
 
 export function paneById(tree: Layout, id: string) {
   return panes(tree).find(pane => pane.id === id) ?? panes(tree)[0];
@@ -23,6 +36,13 @@ export function openInLayout(tree: Layout, paneId: string, path: string): Layout
     if (pane.id !== target.id) return pane;
     const tabs = pane.tabs.includes(path) ? pane.tabs : [...pane.tabs, path];
     return { ...pane, tabs, active: path };
+  });
+}
+
+export function replaceActiveTab(tree: Layout, paneId: string, path: string): Layout {
+  return mapLayout(tree, pane => {
+    if (pane.id !== paneId || !pane.active || pane.tabs.includes(path)) return pane;
+    return { ...pane, active: path, tabs: pane.tabs.map(tab => tab === pane.active ? path : tab) };
   });
 }
 
@@ -63,7 +83,7 @@ function collapseEmpty(tree: Layout): Layout {
 
 export function splitLayout(tree: Layout, paneId: string, direction: "right" | "down"): Layout {
   const target = paneById(tree, paneId);
-  if (!target.active || target.active === GRAPH_TAB) return tree;
+  if (!target.active || isVirtualTab(target.active)) return tree;
   const fresh: Pane = { kind: "pane", id: crypto.randomUUID(), tabs: [target.active], active: target.active };
   return mapSplit(tree, target.id, pane => ({
     kind: "split",
@@ -83,12 +103,12 @@ function mapSplit(tree: Layout, id: string, update: (pane: Pane) => Layout): Lay
 }
 
 export function layoutPaths(tree: Layout) {
-  return [...new Set(panes(tree).flatMap(pane => pane.tabs).filter(path => path !== GRAPH_TAB))];
+  return [...new Set(panes(tree).flatMap(pane => pane.tabs).filter(path => !isVirtualTab(path)))];
 }
 
 export function rewriteLayoutPaths(tree: Layout, map: (path: string) => string | null): Layout {
   return collapseEmpty(mapLayout(tree, pane => {
-    const rewrite = (path: string) => path === GRAPH_TAB ? path : map(path);
+    const rewrite = (path: string) => isVirtualTab(path) ? path : map(path);
     const tabs = pane.tabs.map(rewrite).filter((path): path is string => Boolean(path));
     const active = pane.active ? rewrite(pane.active) : "";
     return { ...pane, tabs, active: active && tabs.includes(active) ? active : tabs[0] ?? "" };

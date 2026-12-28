@@ -22,9 +22,9 @@ import { listNoteSnapshots, readVaultText, type NoteSnapshot, type SavedQuery } 
 import { DataviewHelp } from "./DataviewHelp";
 import { highlightedText, KnowledgeSearchFields } from "./KnowledgeSearchFields";
 import { KnowledgeGraphCanvas } from "./KnowledgeGraphCanvas";
+import type { HoverHandler } from "./KnowledgeHoverPreview";
 
 type Open = (path: string) => void;
-type HoverNote = (note: VaultNote | null, x: number, y: number, open?: boolean) => void;
 
 export function KnowledgeSearchView({ root, notes, unsaved, current, revision, onOpen, onAsk, onHover }: {
   root: string;
@@ -37,7 +37,7 @@ export function KnowledgeSearchView({ root, notes, unsaved, current, revision, o
   revision: number;
   onOpen: (path: string, heading?: string) => void;
   onAsk: (question: string) => void;
-  onHover?: HoverNote;
+  onHover?: HoverHandler;
 }) {
   const [query, setQuery] = useState("");
   const [options, setOptions] = useState<SearchOptions>({ caseSensitive: false, wholeWord: false, regex: false, include: "", exclude: "" });
@@ -129,13 +129,8 @@ export function KnowledgeSearchView({ root, notes, unsaved, current, revision, o
             type="button"
             title={hit.note.path}
             className="block w-full px-3 py-1.5 text-left hover:bg-zinc-800 focus-visible:outline focus-visible:-outline-offset-1 focus-visible:outline-sky-400"
-            onMouseEnter={event => onHover?.(hit.note, event.clientX, event.clientY, event.ctrlKey || event.metaKey)}
-            onMouseMove={event => (event.ctrlKey || event.metaKey) && onHover?.(hit.note, event.clientX, event.clientY, true)}
-            onMouseLeave={() => onHover?.(null, 0, 0)}
-            onClick={event => {
-              if (event.ctrlKey || event.metaKey) onHover?.(hit.note, event.clientX, event.clientY, true);
-              onOpen(hit.note.absolute, hit.heading || undefined);
-            }}
+            onMouseEnter={event => onHover?.(hit.note, event)}
+            onClick={() => onOpen(hit.note.absolute, hit.heading || undefined)}
           >
             <span id={"knowledge-search-title-" + index} className="block truncate text-xs text-zinc-100">
               {highlightedText("knowledge-search-title-" + index, hit.note.title, hit.highlights.title)}
@@ -156,10 +151,18 @@ export function KnowledgeSearchView({ root, notes, unsaved, current, revision, o
   );
 }
 
-export function KnowledgeTagsView({ notes, onOpen, onHoverTag }: { notes: VaultNote[]; onOpen: Open; onHoverTag?: (tag: string | null, x: number, y: number, open?: boolean) => void }) {
+export function KnowledgeTagsView({ notes, active, onSelect, onOpen, onHover }: {
+  notes: VaultNote[];
+  active: string;
+  onSelect: (tag: string) => void;
+  onOpen: Open;
+  onHover?: HoverHandler;
+}) {
   const tags = useMemo(() => tagIndex(notes), [notes]);
-  const [active, setActive] = useState("");
   const tagged = notes.filter(note => note.tags.includes(active));
+  useEffect(() => {
+    if (active) document.querySelector("#knowledge-tags-view [aria-pressed=true]")?.scrollIntoView({ block: "nearest" });
+  }, [active]);
   return (
     <div id="knowledge-tags-view" className="flex min-h-0 flex-1 flex-col overflow-auto">
       {tags.map(([tag, paths], index) => (
@@ -168,13 +171,9 @@ export function KnowledgeTagsView({ notes, onOpen, onHoverTag }: { notes: VaultN
           key={tag}
           type="button"
           className={cn("flex items-center justify-between px-3 py-1 text-left text-xs", active === tag ? "bg-zinc-800 text-white" : "text-zinc-300 hover:bg-zinc-800")}
-          onMouseEnter={event => onHoverTag?.(tag, event.clientX, event.clientY, event.ctrlKey || event.metaKey)}
-          onMouseMove={event => (event.ctrlKey || event.metaKey) && onHoverTag?.(tag, event.clientX, event.clientY, true)}
-          onMouseLeave={() => onHoverTag?.(null, 0, 0)}
-          onClick={event => {
-            if (event.ctrlKey || event.metaKey) onHoverTag?.(tag, event.clientX, event.clientY, true);
-            setActive(tag);
-          }}
+          aria-pressed={active === tag}
+          onMouseEnter={event => onHover?.(tag, event)}
+          onClick={() => onSelect(tag)}
         >
           <span id={"knowledge-tag-name-" + index}>#{tag}</span>
           <span id={"knowledge-tag-count-" + index} className="text-zinc-500">{paths.length}</span>
@@ -185,6 +184,36 @@ export function KnowledgeTagsView({ notes, onOpen, onHoverTag }: { notes: VaultN
         <button id={"knowledge-tag-note-" + index} key={note.path} type="button" className="px-5 py-1 text-left text-xs text-sky-300 hover:underline" onClick={() => onOpen(note.absolute)}>{note.title}</button>
       ))}
     </div>
+  );
+}
+
+export function KnowledgeTagResults({ id, tag, notes, onOpen, onHover }: {
+  id: string;
+  tag: string;
+  notes: VaultNote[];
+  onOpen: (path: string, newTab: boolean) => void;
+  onHover?: HoverHandler;
+}) {
+  const matches = notes.filter(note => note.tags.includes(tag));
+  return (
+    <section id={id} className="min-h-0 flex-1 overflow-auto px-4 py-3">
+      <h2 id={id + "-title"} className="mb-2 text-sm font-medium break-words text-zinc-100">#{tag}</h2>
+      {!matches.length && <p id={id + "-empty"} className="text-xs text-zinc-400">No notes with this tag.</p>}
+      {matches.map((note, index) => (
+        <button
+          id={id + "-note-" + index}
+          key={note.path}
+          type="button"
+          title={note.path}
+          className="flex w-full items-baseline gap-3 rounded py-1 text-left text-xs hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-sky-400"
+          onMouseEnter={event => onHover?.(note, event)}
+          onClick={event => onOpen(note.absolute, event.ctrlKey || event.metaKey)}
+        >
+          <span id={id + "-name-" + index} className="max-w-full truncate text-sky-300">{note.title}</span>
+          <span id={id + "-path-" + index} className="min-w-0 truncate text-zinc-400">{note.path}</span>
+        </button>
+      ))}
+    </section>
   );
 }
 

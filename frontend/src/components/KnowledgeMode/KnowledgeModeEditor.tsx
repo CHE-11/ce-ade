@@ -20,7 +20,7 @@ import { readState, writeState } from "@/lib/workspace-state";
 import { readBinaryFile } from "@/lib/workbench-client";
 import { useSettings } from "@/lib/stores/settings";
 import { readZoom, useZoomLevel } from "@/lib/zoom";
-import { GRAPH_TAB } from "@/lib/knowledge-layout";
+import { GRAPH_TAB, isVirtualTab, tabTag } from "@/lib/knowledge-layout";
 import { syncKnowledgeScroll } from "@/lib/knowledge-scroll";
 import { knowledgeShortcutLabel } from "@/lib/knowledge-shortcuts";
 import { startKnowledgeTabGesture, useKnowledgeStripDrop, useKnowledgeTabDragging } from "@/lib/knowledge-tab-drag";
@@ -33,7 +33,7 @@ import { KnowledgeNoteActions } from "./KnowledgeNoteActions";
 import { KnowledgePreview } from "./KnowledgePreview";
 import { KnowledgeProperties } from "./KnowledgeProperties";
 import { parseFrontmatter } from "@/lib/knowledge-wiki";
-import type { VaultNote as HoverNote } from "@/lib/knowledge-index";
+import type { HoverHandler } from "./KnowledgeHoverPreview";
 
 export type KnowledgeDocument = StandaloneDocument & {
   draft: string;
@@ -307,7 +307,7 @@ function EditorBody({ paneId, maxWidth, flipped, children: [source, preview] }: 
   );
 }
 
-export function KnowledgeModeEditor({ paneId, doc, view, notes, heading, settings, root, onView, onChange, onReload, onSave, onClose, onOpenPath, onCreateNote, onError, onSplit, onFollowLink, onHoverNote, onHoverTag, onPasteFiles, onInsertTemplate, onRename, onDelete, onBack, onForward }: {
+export function KnowledgeModeEditor({ paneId, doc, view, notes, heading, settings, root, onView, onChange, onReload, onSave, onClose, onOpenPath, onCreateNote, onError, onSplit, onFollowLink, onHover, onOpenTag, onPasteFiles, onInsertTemplate, onRename, onDelete, onBack, onForward }: {
   paneId: string;
   doc: KnowledgeDocument;
   view: KnowledgeView;
@@ -320,13 +320,13 @@ export function KnowledgeModeEditor({ paneId, doc, view, notes, heading, setting
   onReload: () => void;
   onSave: () => void;
   onClose: () => void;
-  onOpenPath: (path: string, heading?: string) => void;
+  onOpenPath: (path: string, heading?: string, newTab?: boolean) => void;
   onCreateNote: (name: string) => void;
   onError: (message: string) => void;
   onSplit: (direction: "right" | "down") => void;
   onFollowLink: () => void;
-  onHoverNote?: (note: HoverNote | null, x: number, y: number, open?: boolean) => void;
-  onHoverTag?: (tag: string | null, x: number, y: number, open?: boolean) => void;
+  onHover?: HoverHandler;
+  onOpenTag?: (tag: string, newTab: boolean) => void;
   onPasteFiles?: (files: File[]) => void;
   onInsertTemplate?: () => void;
   onRename?: () => void;
@@ -462,8 +462,8 @@ export function KnowledgeModeEditor({ paneId, doc, view, notes, heading, setting
               onOpenPath={onOpenPath}
               onCreateNote={onCreateNote}
               onError={onError}
-              onHoverNote={onHoverNote}
-              onHoverTag={onHoverTag}
+              onHover={onHover}
+              onOpenTag={onOpenTag}
               onInsertTemplate={onInsertTemplate}
             />
           )}
@@ -651,7 +651,7 @@ export function KnowledgeModeTabs({ settings, paneId, paths, docs, active, root,
             setMenu(null);
             onCloseMany(paths);
           }} />
-          {menu.path !== GRAPH_TAB && <>
+          {!isVirtualTab(menu.path) && <>
             <ContextMenuSeparator id={"knowledge-tab-menu-separator-" + paneId} />
             <ContextMenuItem id={"knowledge-tab-menu-split-right-" + paneId} icon={<Columns2 />} label="Split right" onClick={() => {
               setMenu(null);
@@ -696,7 +696,8 @@ function KnowledgeTab({ tabStyle, paneId, index, path, doc, active, selected, dr
   onOpenMenu: (path: string, x: number, y: number) => void;
 }) {
   const graph = path === GRAPH_TAB;
-  const title = graph ? "Graph" : fileName(path);
+  const tag = tabTag(path);
+  const title = graph ? "Graph" : tag ? "#" + tag : fileName(path);
   const tab = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (active) tab.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -708,8 +709,8 @@ function KnowledgeTab({ tabStyle, paneId, index, path, doc, active, selected, dr
       ref={tab}
       role="tab"
       data-knowledge-tab={path}
-      title={graph ? title : path}
-      aria-label={graph ? title : path}
+      title={graph || tag ? title : path}
+      aria-label={graph || tag ? title : path}
       aria-selected={active || selected}
       tabIndex={0}
       style={{

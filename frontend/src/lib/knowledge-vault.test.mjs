@@ -26,7 +26,7 @@ const {
 const { panes } = await import("./chat-panes.ts");
 const { movedPaths, removedPaths } = await import("./paths.ts");
 const { rewriteNavPaths } = await import("./knowledge-nav.ts");
-const { GRAPH_TAB, activateInLayout, layoutPaths, openGraphInLayout, rewriteLayoutPaths, applyKnowledgeTabDrop, closeInLayout, closeTabsInLayout, keepLiveLayout, moveTabInLayout, openInLayout, splitLayout } = await import("./knowledge-layout.ts");
+const { GRAPH_TAB, replaceActiveTab, tabTag, tagTab, activateInLayout, layoutPaths, openGraphInLayout, rewriteLayoutPaths, applyKnowledgeTabDrop, closeInLayout, closeTabsInLayout, keepLiveLayout, moveTabInLayout, openInLayout, splitLayout } = await import("./knowledge-layout.ts");
 hooks.deregister();
 
 test("knowledge settings search spans sections and clearing returns to the selected section", () => {
@@ -182,6 +182,27 @@ test("Knowledge deletion closes every view of a folder and keeps unrelated tabs"
   assert.deepEqual(layoutPaths(next), ["/vault/ab/n.md"]);
   assert.equal(panes(next)[0].active, "/vault/ab/n.md");
   assert.deepEqual(layoutPaths(rewriteLayoutPaths(next, removedPaths("/vault/ab/n.md"))), []);
+});
+
+test("knowledge links replace the active tab or preserve it when opening a new tab", () => {
+  const pane = { kind: "pane", id: "left", tabs: ["A.md", "B.md"], active: "A.md" };
+  const replaced = replaceActiveTab(pane, pane.id, "C.md");
+  assert.deepEqual(replaced.tabs, ["C.md", "B.md"]);
+  assert.equal(replaced.active, "C.md");
+  const opened = openInLayout(pane, pane.id, "C.md");
+  assert.deepEqual(opened.tabs, ["A.md", "B.md", "C.md"]);
+  assert.equal(opened.active, "C.md");
+});
+
+test("nested tag results survive workspace restoration without becoming files", () => {
+  const pane = { kind: "pane", id: "left", tabs: ["A.md"], active: "A.md" };
+  const path = tagTab("topic/subtopic");
+  const layout = openInLayout(pane, pane.id, path);
+  const saved = parseVaultWorkspace({ layout }).layout;
+  const restored = keepLiveLayout(rewriteLayoutPaths(saved, name => "vault/" + name), ["vault/A.md"]);
+  assert.equal(tabTag(restored.active), "topic/subtopic");
+  assert.deepEqual(layoutPaths(restored), ["vault/A.md"]);
+  assert.equal(closeInLayout(restored, pane.id, path).active, "vault/A.md");
 });
 
 test("Graph opens once, follows tab moves and stays out of file operations", () => {

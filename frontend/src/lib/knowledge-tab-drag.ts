@@ -1,4 +1,4 @@
-import { GRAPH_TAB } from "./knowledge-layout";
+import { isVirtualTab } from "./knowledge-layout";
 import { useSyncExternalStore } from "react";
 import { zoneAt, type TabDropZone } from "./tab-drag";
 
@@ -101,7 +101,7 @@ function placeAt(x: number, y: number, path: string): Pick<KnowledgeTabDrag, "ta
   const el = document.elementFromPoint(x, y);
   if (!(el instanceof Element)) return empty;
   const composer = el.closest<HTMLElement>("[data-agent-composer]");
-  if (composer?.id) return path === GRAPH_TAB ? empty : { ...empty, composerId: composer.id };
+  if (composer?.id) return isVirtualTab(path) ? empty : { ...empty, composerId: composer.id };
   const strip = el.closest<HTMLElement>("[data-knowledge-strip]");
   if (strip?.dataset.knowledgeStrip) {
     return { ...empty, stripPaneId: strip.dataset.knowledgeStrip, dropIndex: indexInStrip(strip, x) };

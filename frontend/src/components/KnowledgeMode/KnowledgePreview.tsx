@@ -4,6 +4,7 @@ import { scaledPx, useZoomLevel } from "@/lib/zoom";
 import { findHeading } from "@/lib/markdown-links";
 import { OpenKnowledgeLink } from "./KnowledgeLinkDialog";
 import type { VaultNote } from "@/lib/knowledge-index";
+import type { HoverHandler } from "./KnowledgeHoverPreview";
 import type { VaultSettings } from "@/lib/knowledge-vault";
 import { joinPath, projectKey } from "@/lib/paths";
 import { aliasIndex, resolveNoteLink, slashPath, toggleTaskLine } from "@/lib/knowledge-wiki";
@@ -25,15 +26,15 @@ type Props = {
   heading?: string;
   settings: Pick<VaultSettings, "showFrontmatter" | "showUnresolvedLinks" | "foldHeadings" | "createMissingNotes" | "hoverPreview" | "showProperties" | "fontFamily">;
   onChange?: (text: string) => void;
-  onOpenPath: (path: string, heading?: string) => void;
+  onOpenPath: (path: string, heading?: string, newTab?: boolean) => void;
   onCreateNote: (name: string) => void;
   onError?: (message: string) => void;
-  onHoverNote?: (note: VaultNote | null, x: number, y: number, open?: boolean) => void;
-  onHoverTag?: (tag: string | null, x: number, y: number, open?: boolean) => void;
+  onHover?: HoverHandler;
+  onOpenTag?: (tag: string, newTab: boolean) => void;
   onInsertTemplate?: () => void;
 };
 
-export function KnowledgePreview({ root, id, paneId, path, text, notes, fontSize, live, heading, settings, onChange, onOpenPath, onCreateNote, onError, onHoverNote, onHoverTag, onInsertTemplate }: Props) {
+export function KnowledgePreview({ root, id, paneId, path, text, notes, fontSize, live, heading, settings, onChange, onOpenPath, onCreateNote, onError, onHover, onOpenTag, onInsertTemplate }: Props) {
   const [folded, setFolded] = useState<ReadonlySet<number>>(() => new Set());
   const relative = notes.find(note => projectKey(note.absolute) === projectKey(path))?.path ?? slashPath(path);
   const files = useContext(VaultFiles);
@@ -49,7 +50,7 @@ export function KnowledgePreview({ root, id, paneId, path, text, notes, fontSize
     onCreateNote(name);
   }
 
-  function openHref(href: string) {
+  function openHref(href: string, newTab = false) {
     const link = resolveNoteLink(relative, href, catalog, aliases);
     if (!link) {
       onError?.("Invalid or unsupported note link: " + href);
@@ -60,13 +61,13 @@ export function KnowledgePreview({ root, id, paneId, path, text, notes, fontSize
       return;
     }
     if (link.kind === "heading") {
-      onOpenPath(path, link.heading);
+      onOpenPath(path, link.heading, newTab);
       return;
     }
     if (link.path) {
       const note = notes.find(item => item.path === link.path);
-      if (note) onOpenPath(note.absolute, link.heading);
-      else if (files.root && files.paths.includes(link.path)) onOpenPath(joinPath(files.root, link.path));
+      if (note) onOpenPath(note.absolute, link.heading, newTab);
+      else if (files.root && files.paths.includes(link.path)) onOpenPath(joinPath(files.root, link.path), undefined, newTab);
       return;
     }
     if (!settings.createMissingNotes) {
@@ -113,8 +114,8 @@ export function KnowledgePreview({ root, id, paneId, path, text, notes, fontSize
           onOpenUrl={openHref}
           onOpenPath={onOpenPath}
           onCreateNote={createNote}
-          onHoverNote={onHoverNote}
-          onHoverTag={onHoverTag}
+          onHover={onHover}
+          onOpenTag={onOpenTag}
           onInsertTemplate={onInsertTemplate}
         />
       </div>
@@ -140,8 +141,8 @@ export function KnowledgePreview({ root, id, paneId, path, text, notes, fontSize
           onOpenPath={onOpenPath}
           onCreateNote={createNote}
           onToggleTask={onChange ? toggleTask : undefined}
-          onHoverNote={onHoverNote}
-          onHoverTag={onHoverTag}
+          onHover={onHover}
+          onOpenTag={onOpenTag}
         />
       </MarkdownFolds.Provider>
       {!text.trim() && <p id={id + "-empty"} className="text-zinc-500">This note is empty.</p>}

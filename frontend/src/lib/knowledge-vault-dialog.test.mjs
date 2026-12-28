@@ -19,18 +19,78 @@ for (const name of ["knowledge-vault", "knowledge-layout", "knowledge-shortcuts"
 }
 hooks.deregister();
 
-async function component(name, mocks = {}, exportName = name) {
+async function component(name, mocks = {}, exportName = name, globals = {}) {
   const source = await readFile(new URL("../components/KnowledgeMode/" + name + ".tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source + "\nexport { " + exportName + " as TestedComponent };", {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   });
   const exports = {};
   vm.runInNewContext(outputText, {
+    ...globals,
     exports,
     require: id => mocks[id] ?? libraries[id] ?? (id.startsWith(".") || id.startsWith("@") ? {} : require(id)),
   });
   return exports.TestedComponent;
 }
+
+test("Knowledge previews require Ctrl and track the cursor even when Ctrl is pressed after entry", async () => {
+  const window = new EventTarget();
+  const element = Object.assign(new EventTarget(), { isConnected: true });
+  let cursor, cleanup, dismissed = false;
+  const Preview = await component("KnowledgeHoverPreview", {
+    react: {
+      useState: () => [null, value => { cursor = value; }],
+      useLayoutEffect: effect => { cleanup = effect(); },
+      useMemo: read => read(),
+    },
+  }, "KnowledgeHoverPreview", { window, AbortController });
+  const target = { item: "topic", element, x: 20, y: 30, modified: false };
+  const render = () => Preview({ target, notes: [], onDismiss: () => { dismissed = true; } });
+  const send = (type, fields) => window.dispatchEvent(Object.assign(new Event(type), fields));
+  render();
+  assert.equal(cursor, null);
+  send("mousemove", { clientX: 40, clientY: 50, ctrlKey: false });
+  assert.equal(cursor, null);
+  send("keydown", { ctrlKey: true });
+  assert.deepEqual({ ...cursor }, { x: 40, y: 50 });
+  send("mousemove", { clientX: 60, clientY: 70, ctrlKey: true });
+  assert.deepEqual({ ...cursor }, { x: 60, y: 70 });
+  send("keyup", { ctrlKey: false });
+  assert.equal(cursor, null);
+  element.dispatchEvent(new Event("mouseleave"));
+  assert.ok(dismissed);
+  send("keydown", { ctrlKey: true });
+  assert.equal(cursor, null);
+  cleanup();
+  target.modified = true;
+  render();
+  assert.deepEqual({ ...cursor }, { x: 20, y: 30 });
+  cleanup();
+});
+
+test("Knowledge links and tags navigate only on click and forward new-tab intent", async () => {
+  const note = { path: "Note.md" };
+  const opened = [], hovered = [];
+  const context = {
+    id: "test", notes: [note], hoverPreview: true,
+    onHover: item => hovered.push(item),
+    onOpenUrl: (...args) => opened.push(args),
+    onOpenTag: (...args) => opened.push(args),
+  };
+  const components = await component("KnowledgeMarkdown", {
+    react: { createContext, useContext: () => context },
+    "@/lib/knowledge-wiki": { resolveNoteLink: () => ({ kind: "note", path: note.path }) },
+  }, "components");
+  const link = components.a({ href: "Note.md" });
+  const tag = components.span({ node: { properties: { dataWikiTag: "topic" } } });
+  for (const item of [link, tag]) item.props.onMouseEnter({ ctrlKey: true });
+  assert.deepEqual(hovered, [note, "topic"]);
+  assert.deepEqual(opened, []);
+  for (const item of [link, tag]) {
+    for (const ctrlKey of [false, true]) item.props.onClick({ ctrlKey, metaKey: false, preventDefault() {} });
+  }
+  assert.deepEqual(opened, [["Note.md", false], ["Note.md", true], ["topic", false], ["topic", true]]);
+});
 
 test("Knowledge chat uses compact provider, thinking and access menus and locks them while running", async () => {
   const Controls = await component("KnowledgeChatControls", {

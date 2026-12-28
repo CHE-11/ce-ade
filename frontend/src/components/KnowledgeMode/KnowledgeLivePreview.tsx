@@ -4,6 +4,7 @@ import { findHeading } from "@/lib/markdown-links";
 import { mapPreviewPoint, mapPreviewRange } from "@/lib/markdown-preview-selection";
 import { extendSelection, selectionWindow, type TextSpan } from "@/lib/markdown-selection";
 import type { VaultNote } from "@/lib/knowledge-index";
+import type { HoverHandler } from "./KnowledgeHoverPreview";
 import { knowledgeSelectionChanged, registerKnowledgeEditor, type KnowledgeEditorHandle } from "@/lib/knowledge-editors";
 import { SLASH_COMMANDS } from "@/lib/knowledge-templates";
 import { toggleTaskLine } from "@/lib/knowledge-wiki";
@@ -23,11 +24,11 @@ type Props = {
   foldHeadings: boolean;
   hoverPreview?: boolean;
   onChange: (text: string) => void;
-  onOpenUrl: (href: string) => void;
-  onOpenPath: (path: string, heading?: string) => void;
+  onOpenUrl: (href: string, newTab?: boolean) => void;
+  onOpenPath: (path: string, heading?: string, newTab?: boolean) => void;
   onCreateNote: (name: string) => void;
-  onHoverNote?: (note: VaultNote | null, x: number, y: number, open?: boolean) => void;
-  onHoverTag?: (tag: string | null, x: number, y: number, open?: boolean) => void;
+  onHover?: HoverHandler;
+  onOpenTag?: (tag: string, newTab: boolean) => void;
   onInsertTemplate?: () => void;
 };
 
@@ -57,7 +58,7 @@ function lineEnd(source: string, line: number) {
   return next < 0 ? source.length : next;
 }
 
-export function KnowledgeLivePreview({ id, paneId, path, text, notes, heading, showFrontmatter, showUnresolvedLinks, foldHeadings, hoverPreview = true, onChange, onOpenUrl, onOpenPath, onCreateNote, onHoverNote, onHoverTag, onInsertTemplate }: Props) {
+export function KnowledgeLivePreview({ id, paneId, path, text, notes, heading, showFrontmatter, showUnresolvedLinks, foldHeadings, hoverPreview = true, onChange, onOpenUrl, onOpenPath, onCreateNote, onHover, onOpenTag, onInsertTemplate }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const suppressClick = useRef(false);
@@ -227,8 +228,8 @@ export function KnowledgeLivePreview({ id, paneId, path, text, notes, heading, s
         if (!replacement) root.current?.focus({ preventScroll: true });
         surface.current.replaceRange({ start: offset + start, end: offset + end }, replacement);
       }}
-      onHoverNote={onHoverNote}
-      onHoverTag={onHoverTag}
+      onHover={onHover}
+      onOpenTag={onOpenTag}
     />
   );
 

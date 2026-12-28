@@ -27,6 +27,10 @@ import {
   closeInLayout,
   closeTabsInLayout,
   GRAPH_TAB,
+  isVirtualTab,
+  replaceActiveTab,
+  tabTag,
+  tagTab,
   layoutPaths,
   openGraphInLayout,
   openInLayout,
@@ -83,7 +87,7 @@ import {
   type VaultSettings,
   type VaultWorkspace,
 } from "@/lib/knowledge-vault";
-import { otherVaultFiles, type VaultNote } from "@/lib/knowledge-index";
+import { otherVaultFiles } from "@/lib/knowledge-index";
 import type { KnowledgePath } from "@/lib/knowledge-mentions";
 import { aliasIndex, isVaultNote, linkUnlinkedMention, noteTitle, parseFrontmatter, resolveWikiLink, safeNoteFileName, slashPath, wikiLinkAt } from "@/lib/knowledge-wiki";
 import { bindKnowledgeMouseNav, emptyNav, moveNav, pushNav, rewriteNavPaths, type KnowledgeNav } from "@/lib/knowledge-nav";
@@ -104,7 +108,7 @@ import { KnowledgePalette, type KnowledgePaletteMode, type PaletteItem } from ".
 import { KnowledgeSettingsDialog } from "./KnowledgeSettingsDialog";
 import { KnowledgeVaultDialog } from "./KnowledgeVaultDialog";
 import { KnowledgeLinkDialog, OpenKnowledgeLink } from "./KnowledgeLinkDialog";
-import { KnowledgeHoverPreview, noteHover, tagHover, type HoverTarget } from "./KnowledgeHoverPreview";
+import { KnowledgeHoverPreview, type HoverHandler, type HoverTarget } from "./KnowledgeHoverPreview";
 import { KnowledgeChoiceDialog, KnowledgePromptDialog } from "./KnowledgePromptDialog";
 import { KnowledgeProperties } from "./KnowledgeProperties";
 import { KnowledgeChatPanel, type KnowledgeAsk } from "./KnowledgeChatPanel";
@@ -121,6 +125,7 @@ import {
   KnowledgeRecoveryView,
   KnowledgeSearchView,
   KnowledgeTagsView,
+  KnowledgeTagResults,
   KnowledgeTrashView,
 } from "./KnowledgeSideViews";
 
@@ -246,6 +251,7 @@ export function KnowledgeMode({ confirmChange, visible, root, files, fileNonce, 
   }, [settings.externalLinkTarget]);
   const editorPane = useRef<HTMLElement>(null);
   const [hover, setHover] = useState<HoverTarget | null>(null);
+  const [activeTag, setActiveTag] = useState("");
   const [nav, setNav] = useState<KnowledgeNav>(emptyNav);
   const [savedQueries, setSavedQueries] = useState<SavedQuery[]>([]);
   const [trashItems, setTrashItems] = useState<{ name: string; path: string }[]>([]);
@@ -295,7 +301,7 @@ export function KnowledgeMode({ confirmChange, visible, root, files, fileNonce, 
 
   const currentPane = paneById(layout, focusedPane);
   const graphActive = currentPane.active === GRAPH_TAB;
-  const currentPath = graphActive ? "" : currentPane.active;
+  const currentPath = isVirtualTab(currentPane.active) ? "" : currentPane.active;
   const current = docs.find(doc => doc.path === currentPath);
   const currentNote = notes.find(note => projectKey(note.absolute) === projectKey(currentPath)) ?? null;
   const graphNote = useRef("");
@@ -320,7 +326,7 @@ export function KnowledgeMode({ confirmChange, visible, root, files, fileNonce, 
   function openGraph(local?: boolean, paneId = focusedRef.current) {
     const tree = layoutRef.current;
     const previous = paneById(tree, paneId).active;
-    if (previous && previous !== GRAPH_TAB && settingsRef.current.autoSave === "onFocusChange") void save(previous);
+    if (previous && !isVirtualTab(previous) && settingsRef.current.autoSave === "onFocusChange") void save(previous);
     const target = openGraphInLayout(tree, paneId);
     if (local !== undefined) setGraphLocal(local);
     layoutRef.current = target.layout;
@@ -413,6 +419,8 @@ export function KnowledgeMode({ confirmChange, visible, root, files, fileNonce, 
       setPendingAsk(null);
       graphNote.current = layoutPaths(vault.workspace.layout).find(isVaultNote) ?? "";
       setGraphLocal(false);
+      setActiveTag("");
+      setHover(null);
       setLayout(vault.workspace.layout);
       setFocusedPane(vault.workspace.focusedPane);
       setViews(vault.workspace.views);
@@ -504,29 +512,40 @@ export function KnowledgeMode({ confirmChange, visible, root, files, fileNonce, 
     if (scroller) scroller.scrollTop = location.scrollTop;
   }, [location, currentPane.id, currentPane.active, active]);
 
-  async function openLinked(path: string, paneId: string, heading?: string) {
+  async function openLinked(path: string, paneId: string, heading?: string, newTab?: boolean) {
+    if (newTab) return open(path, layoutRef.current, paneId, heading, "new");
     let targetPane = paneId;
     let tree = layoutRef.current;
     if (settingsRef.current.openLinksInNewPane && paneById(tree, paneId).active !== path) {
       tree = splitLayout(tree, paneId, "right");
-      targetPane = panes(tree).find(pane => pane.id !== paneId)?.id ?? paneId;
+      targetPane = panes(tree).find(pane => !panes(layoutRef.current).some(old => old.id === pane.id))?.id ?? paneId;
       layoutRef.current = tree;
       setLayout(tree);
     }
-    await open(path, tree, targetPane, heading);
+    await open(path, tree, targetPane, heading, newTab === false ? "current" : "reuse");
   }
 
-  async function open(path: string, tree = layoutRef.current, paneId = focusedRef.current, heading?: string) {
+  async function open(path: string, tree = layoutRef.current, paneId = focusedRef.current, heading?: string, mode: "current" | "new" | "reuse" = "reuse") {
     const revision = fileChange.current.revision;
     if (fileChange.current.running) return setError("Wait for the file operation to finish.");
     const existing = docsRef.current.find(doc => projectKey(doc.path) === projectKey(path));
     try {
       const doc = existing ?? await loadKnowledgeDocument(path);
       if (revision !== fileChange.current.revision) return;
-      if (!existing) setDocs(currentDocs => currentDocs.some(item => projectKey(item.path) === projectKey(doc.path)) ? currentDocs : [...currentDocs, doc]);
-      const base = tree === layoutRef.current ? layoutRef.current : tree;
-      const found = activateInLayout(base, doc.path, paneId);
-      const next = found?.layout ?? openInLayout(base, paneId, doc.path);
+      const base = layoutRef.current;
+      const source = paneById(tree, paneId).active;
+      if (mode !== "reuse" && !panes(base).some(pane => pane.id === paneId && pane.active === source)) return;
+      const found = mode === "new" ? null : activateInLayout(base, doc.path, paneId);
+      const previous = docsRef.current.find(item => item.path === source);
+      // Keep drafts and pending saves open even when following a link in place.
+      const replace = mode === "current" && !found && !!source && (!previous || (!previous.saving && !knowledgeDirty(previous)));
+      const next = found?.layout ?? (replace ? replaceActiveTab(base, paneId, doc.path) : openInLayout(base, paneId, doc.path));
+      const removeSource = replace && !layoutPaths(next).includes(source);
+      if (removeSource) cancelAutoSave(source);
+      setDocs(currentDocs => {
+        const kept = removeSource ? currentDocs.filter(item => item.path !== source) : currentDocs;
+        return kept.some(item => projectKey(item.path) === projectKey(doc.path)) ? kept : [...kept, doc];
+      });
       layoutRef.current = next;
       setLayout(next);
       const nextPane = found?.paneId ?? paneById(next, paneId).id;
@@ -558,6 +577,7 @@ export function KnowledgeMode({ confirmChange, visible, root, files, fileNonce, 
     skipNav.current = true;
     try {
       if (moved.entry.path === GRAPH_TAB) openGraph(undefined, moved.entry.paneId);
+      else if (tabTag(moved.entry.path)) openTag(tabTag(moved.entry.path), moved.entry.paneId, true);
       else await open(moved.entry.path, layoutRef.current, moved.entry.paneId, moved.entry.heading);
     } finally {
       skipNav.current = false;
@@ -877,32 +897,23 @@ export function KnowledgeMode({ confirmChange, visible, root, files, fileNonce, 
     });
   }
 
-  function hoverNote(note: VaultNote | null, x: number, y: number, openNow = false) {
+  const hoverItem: HoverHandler = (item, event) => {
     if (!settingsRef.current.hoverPreview) return;
-    if (!note) {
-      setHover(null);
-      return;
-    }
-    if (openNow) {
-      setHover(null);
-      void open(note.absolute);
-      return;
-    }
-    setHover(noteHover(note, x, y));
-  }
+    setHover({ item, element: event.currentTarget, x: event.clientX, y: event.clientY, modified: event.ctrlKey || event.metaKey });
+  };
 
-  function hoverTag(tag: string | null, x: number, y: number, openNow = false) {
-    if (!settingsRef.current.hoverPreview) return;
-    if (!tag) {
-      setHover(null);
-      return;
-    }
-    if (openNow) {
-      setHover(null);
+  function openTag(tag: string, paneId: string, newTab: boolean) {
+    if (!newTab) {
+      setActiveTag(tag);
       openPanelView("tags");
       return;
     }
-    setHover(tagHover(tag, notesRef.current, x, y));
+    const path = tagTab(tag);
+    const next = openInLayout(layoutRef.current, paneId, path);
+    layoutRef.current = next;
+    setLayout(next);
+    setFocusedPane(paneById(next, paneId).id);
+    recordNav(paneId, path);
   }
 
   async function pasteFiles(paneId: string, doc: KnowledgeDocument, files: File[]) {
@@ -1119,7 +1130,7 @@ export function KnowledgeMode({ confirmChange, visible, root, files, fileNonce, 
   async function deleteCurrentFile() {
     const path = paneById(layoutRef.current, focusedRef.current).active;
     const relative = root && relativeTo(root, path);
-    if (!root || !relative || path === GRAPH_TAB || confirmingDelete.current) return;
+    if (!root || !relative || isVirtualTab(path) || confirmingDelete.current) return;
     const doc = docsRef.current.find(item => item.path === path);
     if (!doc) return;
     confirmingDelete.current = true;
@@ -1512,8 +1523,8 @@ export function KnowledgeMode({ confirmChange, visible, root, files, fileNonce, 
         ) : (
           <p id="knowledge-explorer-empty" className="p-3 text-xs text-zinc-400">Open a vault folder to browse notes.</p>
         ))}
-        {view === "search" && <KnowledgeSearchView root={explorerRoot} notes={notes} unsaved={unsaved} current={currentNote?.path ?? null} revision={revision} onOpen={(path, heading) => void openLinked(path, focusedRef.current, heading)} onAsk={askVault} onHover={hoverNote} />}
-        {view === "tags" && <KnowledgeTagsView notes={notes} onOpen={path => void open(path)} onHoverTag={hoverTag} />}
+        {view === "search" && <KnowledgeSearchView root={explorerRoot} notes={notes} unsaved={unsaved} current={currentNote?.path ?? null} revision={revision} onOpen={(path, heading) => void openLinked(path, focusedRef.current, heading)} onAsk={askVault} onHover={hoverItem} />}
+        {view === "tags" && <KnowledgeTagsView notes={notes} active={activeTag} onSelect={setActiveTag} onOpen={path => void open(path)} onHover={hoverItem} />}
         {view === "dataview" && (
           <KnowledgeDataviewPanel
             notes={notes}
@@ -1592,6 +1603,7 @@ export function KnowledgeMode({ confirmChange, visible, root, files, fileNonce, 
           {[...boxes.groups.entries()].map(([pane, box]) => {
             const paneDoc = docs.find(doc => doc.path === pane.active);
             const showingGraph = pane.active === GRAPH_TAB;
+            const tag = tabTag(pane.active);
             const view = views[pane.id] ?? (paneDoc && isVaultNote(paneDoc.path) ? settings.defaultView : "source");
             return (
               <div
@@ -1646,7 +1658,15 @@ export function KnowledgeMode({ confirmChange, visible, root, files, fileNonce, 
                     />
                   </Activity>
                 )}
-                {showingGraph ? null : paneDoc ? (
+                {showingGraph ? null : tag ? (
+                  <KnowledgeTagResults
+                    id={"knowledge-tag-results-" + pane.id}
+                    tag={tag}
+                    notes={notes}
+                    onOpen={(path, newTab) => void openLinked(path, pane.id, undefined, newTab)}
+                    onHover={hoverItem}
+                  />
+                ) : paneDoc ? (
                   <KnowledgeModeEditor
                     paneId={pane.id}
                     doc={paneDoc}
@@ -1660,7 +1680,7 @@ export function KnowledgeMode({ confirmChange, visible, root, files, fileNonce, 
                     onReload={() => void reload(paneDoc.path)}
                     onSave={() => void save(paneDoc.path)}
                     onClose={() => void close(pane.id, paneDoc.path)}
-                    onOpenPath={(path, heading) => { void openLinked(path, pane.id, heading); }}
+                    onOpenPath={(path, heading, newTab) => void openLinked(path, pane.id, heading, newTab)}
                     onCreateNote={name => void createNote(name)}
                     onError={message => setError(message)}
                     onSplit={direction => {
@@ -1674,8 +1694,8 @@ export function KnowledgeMode({ confirmChange, visible, root, files, fileNonce, 
                       setFocusedPane(pane.id);
                       void followLink();
                     }}
-                    onHoverNote={hoverNote}
-                    onHoverTag={hoverTag}
+                    onHover={hoverItem}
+                    onOpenTag={(tag, newTab) => openTag(tag, pane.id, newTab)}
                     onPasteFiles={files => void pasteFiles(pane.id, paneDoc, files)}
                     onInsertTemplate={() => void openTemplates()}
                     onRename={currentPane.id === pane.id && currentNote ? startRename : undefined}
@@ -1788,7 +1808,7 @@ export function KnowledgeMode({ confirmChange, visible, root, files, fileNonce, 
         onPick={path => void insertTemplate(path)}
         onClose={() => setTemplateOpen(false)}
       />
-      {visible && settings.hoverPreview && <KnowledgeHoverPreview target={hover} onOpen={path => { setHover(null); void open(path); }} />}
+      {visible && settings.hoverPreview && hover && <KnowledgeHoverPreview target={hover} notes={notes} onDismiss={setHover} />}
       {visible && <KnowledgeTabDragGhost />}
       {visible && <KnowledgeRailDragGhost />}
       {visible && !showStatusBar && <KnowledgeZoomKeys />}

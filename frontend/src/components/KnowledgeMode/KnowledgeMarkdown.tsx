@@ -9,9 +9,10 @@ import { MarkdownFolds, MarkdownSection } from "../Editor/MarkdownSection";
 import { knowledgeToc, noteToc, revealTocHeading } from "@/lib/knowledge-toc";
 import { fieldValue, runDataviewQuery } from "@/lib/knowledge-dataview";
 import type { VaultNote } from "@/lib/knowledge-index";
+import type { HoverHandler } from "./KnowledgeHoverPreview";
 import { remarkCallouts, remarkWikiLinks, replaceInlineQueries } from "@/lib/knowledge-markdown";
 import { joinPath, projectKey, relativeTo } from "@/lib/paths";
-import { aliasIndex, extractTasks, resolveWikiLink, slashPath, splitFrontmatter } from "@/lib/knowledge-wiki";
+import { aliasIndex, extractTasks, resolveNoteLink, resolveWikiLink, slashPath, splitFrontmatter } from "@/lib/knowledge-wiki";
 import { cn } from "@/lib/cn";
 
 type Props = {
@@ -25,13 +26,13 @@ type Props = {
   draft?: string;
   finishEdit?: () => void;
   hoverPreview?: boolean;
-  onOpenUrl: (href: string) => void;
-  onOpenPath: (path: string, heading?: string) => void;
+  onOpenUrl: (href: string, newTab?: boolean) => void;
+  onOpenPath: (path: string, heading?: string, newTab?: boolean) => void;
   onCreateNote: (name: string) => void;
   onToggleTask?: (line: number) => void;
   onEditImage?: EditImage;
-  onHoverNote?: (note: VaultNote | null, x: number, y: number, open?: boolean) => void;
-  onHoverTag?: (tag: string | null, x: number, y: number, open?: boolean) => void;
+  onHover?: HoverHandler;
+  onOpenTag?: (tag: string, newTab: boolean) => void;
 };
 
 function useMarkdownDocument(props: Props) {
@@ -60,7 +61,7 @@ const MarkdownDocument = createContext<ReturnType<typeof useMarkdownDocument> | 
 const components: Components = {
   img: KnowledgeImage,
   a: function KnowledgeLink({ node, href, children, ...props }) {
-    const { id, relative, catalog, aliases, notes, showUnresolvedLinks, hoverPreview, onHoverNote, onOpenUrl, finishEdit, root, folds } = useContext(MarkdownDocument)!;
+    const { id, relative, catalog, aliases, notes, showUnresolvedLinks, hoverPreview, onHover, onOpenUrl, finishEdit, root, folds } = useContext(MarkdownDocument)!;
     const target = node?.properties["data-toc-target"];
     if (typeof target === "string") {
       return (
@@ -76,7 +77,8 @@ const components: Components = {
           }}>{children}</a>
       );
     }
-    const missing = Boolean(href?.startsWith("knowledge-wiki:") && !resolveWikiLink(relative, new URLSearchParams(href.slice("knowledge-wiki:".length)).get("target") ?? "", catalog, aliases));
+    const link = href && resolveNoteLink(relative, href, catalog, aliases);
+    const missing = href?.startsWith("knowledge-wiki:") && (!link || link.kind !== "note" || !link.path);
     if (missing && !showUnresolvedLinks) return <span id={id + "-plain-link"}>{children}</span>;
     return (
       <a
@@ -85,21 +87,13 @@ const components: Components = {
         href={href}
         className={cn("hover:underline", missing ? "text-amber-300" : "text-sky-400 hover:text-sky-300")}
         onMouseEnter={event => {
-          if (!hoverPreview || !href?.startsWith("knowledge-wiki:")) return;
-          const target = new URLSearchParams(href.slice("knowledge-wiki:".length)).get("target") ?? "";
-          const resolved = resolveWikiLink(relative, target, catalog, aliases);
-          onHoverNote?.(notes.find(note => note.path === resolved) ?? null, event.clientX, event.clientY, event.ctrlKey || event.metaKey);
+          if (!hoverPreview || !link || link.kind !== "note" || !link.path) return;
+          const note = notes.find(note => note.path === link.path);
+          if (note) onHover?.(note, event);
         }}
-        onMouseMove={event => {
-          if (!hoverPreview || !(event.ctrlKey || event.metaKey) || !href?.startsWith("knowledge-wiki:")) return;
-          const target = new URLSearchParams(href.slice("knowledge-wiki:".length)).get("target") ?? "";
-          const resolved = resolveWikiLink(relative, target, catalog, aliases);
-          onHoverNote?.(notes.find(note => note.path === resolved) ?? null, event.clientX, event.clientY, true);
-        }}
-        onMouseLeave={() => onHoverNote?.(null, 0, 0)}
         onClick={event => {
           event.preventDefault();
-          if (href) onOpenUrl(href);
+          if (href) onOpenUrl(href, event.ctrlKey || event.metaKey);
         }}
       >
         {children}
@@ -107,26 +101,22 @@ const components: Components = {
     );
   },
   span: function KnowledgeSpan({ node, children, ...props }) {
-    const { id, preview, hoverPreview, onHoverTag } = useContext(MarkdownDocument)!;
+    const { id, preview, hoverPreview, onHover, onOpenTag } = useContext(MarkdownDocument)!;
     const index = node?.properties?.dataVaultComponent;
     const component = typeof index === "string" ? preview.tags[Number(index)] : undefined;
     if (component) return <VaultComponent id={id + "-component-" + index} tag={component} />;
-    const tag = node?.properties?.dataWikiTag;
+    const tag = node?.properties?.dataWikiTag ?? node?.properties?.["data-wiki-tag"];
     if (typeof tag !== "string") return <span {...props}>{children}</span>;
     return (
-      <span
-        {...props}
+      <button
         id={id + "-tag-" + tag}
-        className="cursor-pointer text-sky-300 hover:underline"
-        onMouseEnter={event => hoverPreview && onHoverTag?.(tag, event.clientX, event.clientY, event.ctrlKey || event.metaKey)}
-        onMouseMove={event => hoverPreview && (event.ctrlKey || event.metaKey) && onHoverTag?.(tag, event.clientX, event.clientY, true)}
-        onMouseLeave={() => onHoverTag?.(null, 0, 0)}
-        onClick={event => {
-          if (event.ctrlKey || event.metaKey) onHoverTag?.(tag, event.clientX, event.clientY, true);
-        }}
+        type="button"
+        className="cursor-pointer text-sky-300 hover:underline focus-visible:outline-1 focus-visible:outline-sky-400"
+        onMouseEnter={event => hoverPreview && onHover?.(tag, event)}
+        onClick={event => onOpenTag?.(tag, event.ctrlKey || event.metaKey)}
       >
         {children}
-      </span>
+      </button>
     );
   },
   blockquote: function KnowledgeBlockquote({ node: _node, children, ...props }) {
@@ -161,7 +151,7 @@ const components: Components = {
     );
   },
   div: function KnowledgeEmbed({ node, children, ...props }) {
-    const { id, files, relative, catalog, aliases, notes, onOpenPath, onCreateNote, showUnresolvedLinks, hoverPreview, onOpenUrl, onToggleTask, onHoverNote, onHoverTag } = useContext(MarkdownDocument)!;
+    const { id, files, relative, catalog, aliases, notes, onOpenPath, onCreateNote, showUnresolvedLinks, hoverPreview, onOpenUrl, onToggleTask, onHover, onOpenTag } = useContext(MarkdownDocument)!;
     const target = node?.properties?.dataWikiEmbed;
     if (typeof target !== "string") return <div {...props}>{children}</div>;
     const heading = typeof node?.properties?.dataWikiHeading === "string" ? node.properties.dataWikiHeading : "";
@@ -180,10 +170,10 @@ const components: Components = {
     }
     return (
       <section id={embedId} className="my-3 rounded border border-zinc-800 bg-zinc-950/40 p-3">
-        <button id={embedId + "-title"} type="button" className="mb-2 text-xs text-sky-300 hover:underline" onClick={() => onOpenPath(note.absolute, heading)}>
+        <button id={embedId + "-title"} type="button" className="mb-2 text-xs text-sky-300 hover:underline" onMouseEnter={event => hoverPreview && onHover?.(note, event)} onClick={event => onOpenPath(note.absolute, heading, event.ctrlKey || event.metaKey)}>
           {note.title}
         </button>
-        <KnowledgeMarkdown id={embedId + "-body"} path={note.absolute} text={note.text} notes={notes} showFrontmatter={false} showUnresolvedLinks={showUnresolvedLinks} documentStart hoverPreview={hoverPreview} onOpenUrl={onOpenUrl} onOpenPath={onOpenPath} onCreateNote={onCreateNote} onToggleTask={onToggleTask} onHoverNote={onHoverNote} onHoverTag={onHoverTag} />
+        <KnowledgeMarkdown id={embedId + "-body"} path={note.absolute} text={note.text} notes={notes} showFrontmatter={false} showUnresolvedLinks={showUnresolvedLinks} documentStart hoverPreview={hoverPreview} onOpenUrl={onOpenUrl} onOpenPath={onOpenPath} onCreateNote={onCreateNote} onToggleTask={onToggleTask} onHover={onHover} onOpenTag={onOpenTag} />
       </section>
     );
   },
