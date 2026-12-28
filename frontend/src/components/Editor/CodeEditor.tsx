@@ -3,6 +3,7 @@ import { useViewMetrics } from "../../lib/performance/resource-tracker";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { editor } from "monaco-editor";
 import { attachToAgent } from "../../lib/agent-context";
+import { copyDraft } from "../../lib/composer-transfer";
 import { runWhenIdle } from "../../lib/input-gate";
 import { GitGutter } from "../../lib/monaco/git-gutter";
 import { SUPPORTED_IMPORT_LANGUAGES } from "../../lib/import-edits";
@@ -21,8 +22,9 @@ import { readViewState, writeViewState } from "../../lib/monaco/view-state";
 import { repoForPath } from "../../lib/paths";
 import { useEditor, type FileTab } from "../../lib/stores/editor";
 import { useSettings } from "../../lib/stores/settings";
+import { showToast } from "../../lib/stores/toasts";
 import { useZoomLevel } from "../../lib/zoom";
-import { domId } from "../../lib/tree";
+import { domId, messageOf } from "../../lib/tree";
 import { headFile } from "../../lib/workbench-client";
 
 let lastFocused: editor.ICodeEditor | null = null;
@@ -207,6 +209,37 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rea
       updateImportAtCursor();
       multiple.set(paths.size + names.size > 1);
     };
+    const selectionContext = (current: editor.ICodeEditor) => {
+      const model = current.getModel();
+      const selections = current.getSelections();
+      const activeTab = tabRef.current;
+      const project = projectRef.current;
+      if (!model || !selections?.length || !activeTab || !project || attachedRef.current?.project !== project || attachedRef.current.tabId !== activeTab.id) return;
+      const markers = monaco.editor.getModelMarkers({ resource: model.uri });
+      const contexts = selections.map((selection) => {
+        const { startLineNumber, endLineNumber, endColumn } = selection;
+        const endLine = endColumn === 1 && endLineNumber > startLineNumber ? endLineNumber - 1 : endLineNumber;
+        const range = selection.isEmpty()
+          ? new monaco.Range(startLineNumber, 1, startLineNumber, model.getLineMaxColumn(startLineNumber))
+          : selection;
+        const diagnostics = markers
+          .filter((marker) => marker.startLineNumber <= endLine && marker.endLineNumber >= startLineNumber)
+          .map((marker) => {
+            const code = typeof marker.code === "object" ? marker.code.value : marker.code;
+            const label = [monaco.MarkerSeverity[marker.severity], marker.source, code].filter(Boolean).join(" ");
+            return `${marker.startLineNumber}:${marker.startColumn} ${label}: ${marker.message}`;
+          });
+        return {
+          path: activeTab.path,
+          startLine: startLineNumber,
+          endLine,
+          text: model.getValueInRange(range),
+          language: model.getLanguageId(),
+          diagnostics: [...new Set(diagnostics)],
+        };
+      });
+      return { project, contexts };
+    };
     const disposables = [
       installEndpointer(instance),
       installAutoCloseTag(instance),
@@ -279,35 +312,29 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rea
         contextMenuGroupId: "navigation",
         contextMenuOrder: 0,
         run: (current) => {
-          const model = current.getModel();
-          const selections = current.getSelections();
-          const activeTab = tabRef.current;
-          const project = projectRef.current;
-          if (!model || !selections?.length || !activeTab || !project || attachedRef.current?.tabId !== activeTab.id) return;
-          const markers = monaco.editor.getModelMarkers({ resource: model.uri });
-          const contexts = selections.map((selection) => {
-            const { startLineNumber, endLineNumber, endColumn } = selection;
-            const endLine = endColumn === 1 && endLineNumber > startLineNumber ? endLineNumber - 1 : endLineNumber;
-            const range = selection.isEmpty()
-              ? new monaco.Range(startLineNumber, 1, startLineNumber, model.getLineMaxColumn(startLineNumber))
-              : selection;
-            const diagnostics = markers
-              .filter((marker) => marker.startLineNumber <= endLine && marker.endLineNumber >= startLineNumber)
-              .map((marker) => {
-                const code = typeof marker.code === "object" ? marker.code.value : marker.code;
-                const label = [monaco.MarkerSeverity[marker.severity], marker.source, code].filter(Boolean).join(" ");
-                return `${marker.startLineNumber}:${marker.startColumn} ${label}: ${marker.message}`;
-              });
-            return {
-              path: activeTab.path,
-              startLine: startLineNumber,
-              endLine,
-              text: model.getValueInRange(range),
-              language: model.getLanguageId(),
-              diagnostics: [...new Set(diagnostics)],
-            };
-          });
-          attachToAgent(contexts, project);
+          const selected = selectionContext(current);
+          if (selected) attachToAgent(selected.contexts, selected.project);
+        },
+      }),
+      instance.addAction({
+        id: "ce-ade.copySelectReference",
+        label: "Copy Select Reference",
+        precondition: "editorHasSelection",
+        contextMenuGroupId: "navigation",
+        contextMenuOrder: 0.75,
+        run: async (current) => {
+          const selected = selectionContext(current);
+          if (!selected) return;
+          try {
+            await copyDraft(selected.project, {
+              text: "",
+              context: selected.contexts.map(item => ({ ...item, id: crypto.randomUUID() })),
+              media: [],
+            });
+            showToast({ tone: "success", message: "Copied code reference", duration: 2500 });
+          } catch (error) {
+            showToast({ tone: "error", title: "Could not copy code reference", message: messageOf(error) });
+          }
         },
       }),
       instance.addAction({
