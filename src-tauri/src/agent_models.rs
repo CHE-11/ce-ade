@@ -29,6 +29,8 @@ pub struct AgentModelQuote {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_modalities: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<bool>,
     /// USD per million input tokens.
     pub input_per_million: f64,
     /// USD per million output tokens.
@@ -346,7 +348,7 @@ pub(crate) fn routing_quotes<'a>(agent: &str, ids: impl Iterator<Item = &'a str>
     ids.filter_map(|id| {
         let rate = lookup_rate(&cache.prices, provider, id)?;
         Some(AgentModelQuote {
-            id: id.into(), name: id.into(), input_modalities: None,
+            id: id.into(), name: id.into(), input_modalities: None, reasoning: None,
             input_per_million: rate.input, output_per_million: rate.output,
             cache_read_per_million: None,
             cache_write_per_million: None,
@@ -508,6 +510,7 @@ fn catalog_quote(key: &str, model: &Value, missing_price: Option<f64>) -> Option
         id: id.to_string(),
         name: name.to_string(),
         input_modalities: input_modalities(model),
+        reasoning: model.get("reasoning").and_then(Value::as_bool),
         release_date: dates.release_date,
         last_updated: dates.last_updated,
         input_per_million: input,

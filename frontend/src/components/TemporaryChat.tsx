@@ -133,7 +133,7 @@ export function TemporaryChat({ root, close, width, active, attachments, setAtta
   const thinkingButton = useRef<HTMLButtonElement>(null);
   const level = THINKING_LEVELS.find(item => item.id === thinking)?.label ?? "Default";
   const catalog = useMemo(() => models.map(item => ({
-    id: item.id, name: item.name || item.id,
+    ...item, name: item.name || item.id,
     inputPerMillion: item.inputPerMillion ?? Number.NaN,
     outputPerMillion: item.outputPerMillion ?? Number.NaN,
   })), [models]);

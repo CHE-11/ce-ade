@@ -39,6 +39,33 @@ export function normalizeThinkingEffort(value: string): ThinkingMode | null {
   return isThinkingLevel(key) ? key : null;
 }
 
+export type Intelligence = "low" | "medium" | "high";
+export type ModelFilters = { files: boolean; images: boolean; intelligence: Intelligence | null };
+
+export function attachmentSupport(model: AiChatModel) {
+  const inputs = modelInputs(model)?.filter(input => input !== "text") ?? [];
+  if (model.fileInput || inputs.some(input => ["pdf", "document", "file"].includes(input)) || new Set(inputs).size > 1) return "files";
+  if (inputs.includes("image")) return "images";
+}
+
+/** Estimate from the highest advertised capability, independent of the user's thinking setting. */
+export function modelIntelligence(model: AiChatModel): Intelligence | undefined {
+  const efforts = knownEfforts(model.reasoningEfforts);
+  if (efforts?.some(level => level === "high" || level === "xhigh" || level === "max")) return "high";
+  if (model.reasoning || efforts?.some(level => level !== "none")) return "medium";
+  if (model.reasoning === false || efforts?.includes("none")) return "low";
+}
+
+export function filterPickerModels(models: readonly AgentModelQuote[], needle: string, filters: ModelFilters) {
+  return models.filter(model => {
+    if (needle && !model.id.toLowerCase().includes(needle) && !model.name.toLowerCase().includes(needle)) return false;
+    if (filters.intelligence && modelIntelligence(model) !== filters.intelligence) return false;
+    if (!filters.files && !filters.images) return true;
+    const support = attachmentSupport(model);
+    return support != null && filters[support];
+  });
+}
+
 function knownEfforts(values: readonly string[] | undefined): ThinkingMode[] | undefined {
   if (!values) return undefined;
   const next: ThinkingMode[] = [];
@@ -436,24 +463,34 @@ export function quotesForAdvertised(catalog: readonly AgentModelQuote[], adverti
   const sources = { ...catalogs, [agent]: catalog };
   return advertised.map((model) => {
     const exact = byId.get(model.id);
-    // Only an exact catalog ID can fill in missing inputs. Price estimates
+    // Only an exact catalog ID can fill in missing capabilities. Price estimates
     // may describe a different model or version.
     const inputModalities = model.inputModalities ?? exact?.inputModalities;
+    const reasoningEfforts = model.efforts ?? exact?.reasoningEfforts;
     if (exact?.releaseDate && exact.lastUpdated && Number.isFinite(exact.inputPerMillion) && Number.isFinite(exact.outputPerMillion)) {
-      return inputModalities === exact.inputModalities ? exact : { ...exact, inputModalities };
+      return inputModalities === exact.inputModalities && reasoningEfforts === exact.reasoningEfforts
+        ? exact : { ...exact, inputModalities, reasoningEfforts };
     }
     const match = catalogMetadata(model, sources, agent);
     if (exact) return {
       ...exact,
       inputModalities,
+      reasoningEfforts,
       estimatedFrom: exact.estimatedFrom ?? match?.estimatedFrom,
       inputPerMillion: Number.isFinite(exact.inputPerMillion) ? exact.inputPerMillion : match?.inputPerMillion ?? Number.NaN,
       outputPerMillion: Number.isFinite(exact.outputPerMillion) ? exact.outputPerMillion : match?.outputPerMillion ?? Number.NaN,
       releaseDate: exact.releaseDate ?? match?.releaseDate,
       lastUpdated: exact.lastUpdated ?? match?.lastUpdated,
     };
-    if (match) return { ...match, inputModalities: inputModalities ?? (match.id === model.id ? match.inputModalities : undefined), id: model.id, name: model.name };
-    return { id: model.id, name: model.name || model.id, inputModalities, inputPerMillion: Number.NaN, outputPerMillion: Number.NaN };
+    const sameModel = match?.id === model.id ? match : undefined;
+    return {
+      inputPerMillion: Number.NaN, outputPerMillion: Number.NaN,
+      ...match, id: model.id, name: model.name || model.id,
+      inputModalities: inputModalities ?? sameModel?.inputModalities,
+      reasoningEfforts: reasoningEfforts ?? sameModel?.reasoningEfforts,
+      reasoning: sameModel?.reasoning,
+      fileInput: sameModel?.fileInput,
+    };
   });
 }
 

@@ -1,8 +1,37 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { attachmentSupport, filterPickerModels, modelIntelligence } from "./agent-models.ts";
 import { rejectsImages, tokenPrice, composerModels, providerModels, sortModels, gatewayMetadata, orderAgents, DAEMON_AGENTS, reorderShown, runtimeAgents, BUILTIN_AGENTS, advertisedModelsFor, antigravityEffort, offeredThinking, clampThinking } from "./agent-models.ts";
 
 const model = id => ({ id, name: id });
+
+test("file and image filters combine with each other, search and intelligence", () => {
+  const files = { ...model("doc"), inputModalities: ["text", "image", "pdf"], reasoning: true };
+  const images = { ...model("camera"), inputModalities: ["image", "text"], reasoning: false };
+  const rows = [files, images, model("unknown"), { ...model("plain"), inputModalities: ["text"] }];
+  assert.equal(attachmentSupport({ ...images, fileInput: true }), "files");
+  assert.equal(attachmentSupport({ ...images, inputModalities: ["image", "video"] }), "files");
+  const both = { files: true, images: true, intelligence: null };
+  assert.deepEqual(filterPickerModels(rows, "", both), [files, images]);
+  assert.deepEqual(filterPickerModels(rows, "", { ...both, files: false }), [images]);
+  assert.deepEqual(filterPickerModels(rows, "", { ...both, images: false }), [files]);
+  assert.deepEqual(filterPickerModels(rows, "cam", { ...both, intelligence: "medium" }), []);
+  assert.deepEqual(filterPickerModels(rows, "cam", { ...both, intelligence: "low" }), [images]);
+  assert.deepEqual(filterPickerModels(rows, "", { files: false, images: false, intelligence: null }), rows);
+});
+
+test("intelligence uses reasoning support and provider efforts, never price or missing metadata", () => {
+  assert.equal(modelIntelligence({ ...model("unknown"), outputPerMillion: 100 }), undefined);
+  assert.equal(modelIntelligence({ reasoning: false }), "low");
+  assert.equal(modelIntelligence({ reasoning: true }), "medium");
+  assert.equal(modelIntelligence({ reasoningEfforts: ["low", "medium"] }), "medium");
+  for (const effort of ["high", "xhigh", "extra-high", "max"]) {
+    assert.equal(modelIntelligence({ reasoningEfforts: ["none", effort] }), "high");
+  }
+  const quote = { ...model("a"), inputPerMillion: 1, outputPerMillion: 2, lastUpdated: "today", releaseDate: "today" };
+  const probe = { agent: "pi", models: [{ ...model("a"), efforts: ["high"] }, { ...model("b"), efforts: ["low"] }] };
+  assert.deepEqual(providerModels("pi", "", [quote], [probe]).rows.map(modelIntelligence), ["high", "medium"]);
+});
 
 test("image support follows the selected model, with provider data ahead of catalog prices", () => {
   const text = { ...model("plain"), inputModalities: ["text"] };

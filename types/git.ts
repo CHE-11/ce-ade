@@ -369,8 +369,14 @@ export interface ModelDates {
   lastUpdated?: string | null;
 }
 
-export interface AgentModelQuote extends ModelDates {
+interface ModelCapabilities {
   inputModalities?: string[];
+  fileInput?: boolean;
+  reasoning?: boolean;
+  reasoningEfforts?: string[];
+}
+
+export interface AgentModelQuote extends ModelDates, ModelCapabilities {
   id: string;
   name: string;
   inputPerMillion: number;
@@ -1283,8 +1289,7 @@ export interface AiChatStatus {
   keys: AiChatKeyState[];
 }
 
-export interface AiChatModel extends ModelDates {
-  inputModalities?: string[];
+export interface AiChatModel extends ModelDates, ModelCapabilities {
   id: string;
   name: string;
   /** Vercel advertises Fast routing on this model in its /v1/models catalog. */

@@ -76,6 +76,11 @@ pub struct AiChatModel {
     pub priority: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_modalities: Option<Vec<String>>,
+    pub file_input: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_efforts: Vec<String>,
     /// USD per million input tokens, when the gateway or catalog reports a price.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_per_million: Option<f64>,
@@ -338,12 +343,16 @@ pub async fn list_models(app: AppHandle, provider: Option<String>) -> Result<Vec
                 .trim()
                 .to_string();
             let price = gateway_token_price(item);
+            let (reasoning, reasoning_efforts) = gateway_reasoning(item);
             models.push(AiChatModel {
                 id: id.to_string(),
                 name: if name.is_empty() { id.to_string() } else { name },
                 fast: gateway_has_fast(item),
                 priority: gateway_has_priority(item),
                 input_modalities: crate::agent_models::input_modalities(item),
+                file_input: gateway_has_tag(item, "file-input"),
+                reasoning,
+                reasoning_efforts,
                 input_per_million: price.map(|value| value.0),
                 output_per_million: price.map(|value| value.1),
             });
@@ -367,11 +376,30 @@ pub async fn list_models(app: AppHandle, provider: Option<String>) -> Result<Vec
     Ok(models)
 }
 
+fn gateway_has_tag(item: &Value, name: &str) -> bool {
+    item.get("tags").and_then(Value::as_array)
+        .is_some_and(|tags| tags.iter().any(|tag| tag.as_str() == Some(name)))
+}
+
+fn gateway_reasoning(item: &Value) -> (Option<bool>, Vec<String>) {
+    let options = item.get("reasoning_options").and_then(Value::as_array);
+    let efforts = options.into_iter().flatten()
+        .filter(|option| option.get("type").and_then(Value::as_str) == Some("effort"))
+        .filter_map(|option| option.get("values").and_then(Value::as_array))
+        .flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    let supported = gateway_has_tag(item, "reasoning")
+        || options.is_some_and(|rows| rows.iter().any(|row| row.get("type").is_some_and(Value::is_string)))
+        || item.get("supported_parameters").and_then(Value::as_array)
+            .is_some_and(|params| params.iter().any(|param| param.as_str() == Some("reasoning")));
+    // Missing metadata is different from a catalog listing without reasoning.
+    let known = supported || item.get("tags").is_some_and(Value::is_array);
+    (known.then_some(supported), efforts)
+}
+
 // Some base models (including Kimi) expose Fast pricing without a fast tag.
 fn gateway_has_fast(item: &Value) -> bool {
     item.pointer("/pricing/fast").is_some_and(Value::is_object)
-        || item.get("tags").and_then(Value::as_array)
-            .is_some_and(|tags| tags.iter().any(|tag| tag.as_str() == Some("fast")))
+        || gateway_has_tag(item, "fast")
 }
 
 fn gateway_has_priority(item: &Value) -> bool {
@@ -1642,6 +1670,19 @@ fn watcher_slot() -> &'static Mutex<Option<(PathBuf, ChatWatcher)>> {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn gateway_input_tags_and_reasoning_options() {
+        let model = serde_json::json!({
+            "tags": ["vision", "file-input"],
+            "reasoning_options": [{"type":"toggle"}, {"type":"effort","values":["low","xhigh"]}]
+        });
+        assert!(gateway_has_tag(&model, "file-input"));
+        assert_eq!(gateway_reasoning(&model), (Some(true), vec!["low".into(), "xhigh".into()]));
+        assert_eq!(gateway_reasoning(&serde_json::json!({"tags":["reasoning"]})).0, Some(true));
+        assert_eq!(gateway_reasoning(&serde_json::json!({"tags":["vision"]})).0, Some(false));
+        assert_eq!(gateway_reasoning(&serde_json::json!({"tags":null,"reasoning_options":{}})).0, None);
+    }
 
     #[test]
     fn managed_chat_edit_snapshots_only_include_complete_referenced_text() {

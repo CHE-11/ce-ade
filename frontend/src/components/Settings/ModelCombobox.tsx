@@ -1,12 +1,77 @@
-import { ChevronDown, Cpu } from "lucide-react";
+import { ChevronDown, Cpu, Files, Image } from "lucide-react";
 import { useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
 import type { AgentModelQuote } from "../../../../types/git";
-import { priceTone, tokenPrice } from "../../lib/agent-models";
+import { attachmentSupport, filterPickerModels, modelInputs, modelIntelligence, priceTone, tokenPrice, type ModelFilters } from "../../lib/agent-models";
 import { cn } from "../../lib/cn";
+import { ThinkingLevelIcon } from "../ThinkingLevelIcon";
 
-/** Search row plus the tallest list. Used to decide whether the menu opens upward. */
-const MENU_HEIGHT = 360;
+/** Search and pinned filters plus the tallest list. */
+const MENU_HEIGHT = 416;
+const NO_FILTERS: ModelFilters = { files: false, images: false, intelligence: null };
+const INPUTS = {
+  files: { icon: Files, label: "Accepts files", hint: "File input, documents or multiple media types" },
+  images: { icon: Image, label: "Images only", hint: "Images are the only supported attachment type" },
+};
+const TIERS = {
+  low: { label: "Low", hint: "No reasoning support advertised" },
+  medium: { label: "Med", hint: "Reasoning supported without advertised high effort" },
+  high: { label: "High", hint: "High or greater reasoning effort supported" },
+};
+
+function filterStyle(active: boolean) {
+  return cn("flex h-6 flex-1 items-center justify-center gap-1 rounded border px-1 outline-none focus-visible:ring-2 focus-visible:ring-sky-400",
+    active ? "border-sky-500/50 bg-sky-500/10 text-sky-300" : "border-zinc-800 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100");
+}
+
+function ModelFilterBar({ id, filters, onChange }: { id: string; filters: ModelFilters; onChange: (next: ModelFilters) => void }) {
+  return (
+    <div id={id + "-filters"} className="mt-2 flex flex-col gap-1 text-xs">
+      <div id={id + "-inputs"} role="group" aria-label="Attachment support" className="flex gap-1">
+        {(["files", "images"] as const).map(key => {
+          const { icon: Icon, label, hint } = INPUTS[key];
+          return (
+            <button id={id + "-" + key} key={key} type="button" title={hint} aria-pressed={filters[key]}
+              className={filterStyle(filters[key])} onClick={() => onChange({ ...filters, [key]: !filters[key] })}>
+              <Icon id={id + "-" + key + "-icon"} size={13} aria-hidden="true" />{label}
+            </button>
+          );
+        })}
+      </div>
+      <div id={id + "-intelligence"} role="group" aria-label="Estimated intelligence" className="flex items-center gap-1">
+        <span id={id + "-intelligence-label"} title="Estimated from reasoning support" className="pr-1 text-zinc-400">Intelligence</span>
+        {(["low", "medium", "high"] as const).map(level => {
+          const active = filters.intelligence === level;
+          return (
+            <button id={id + "-" + level} key={level} type="button" title={TIERS[level].hint} aria-pressed={active}
+              className={filterStyle(active)} onClick={() => onChange({ ...filters, intelligence: active ? null : level })}>
+              <ThinkingLevelIcon id={id + "-" + level + "-icon"} level={level} size={14} />{TIERS[level].label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function ModelIcons({ id, model }: { id: string; model: AgentModelQuote }) {
+  const support = attachmentSupport(model);
+  const level = modelIntelligence(model);
+  const input = support && INPUTS[support];
+  const formats = modelInputs(model)?.filter(value => value !== "text").join(", ");
+  const description = input && (formats ? input.label + " (" + formats + ")" : input.label);
+  const estimate = level && `Estimated intelligence ${TIERS[level].label} · ${TIERS[level].hint}`;
+  return (
+    <>
+      {input && <span id={id + "-input"} role="img" aria-label={description} title={description} className="shrink-0 text-zinc-400">
+        <input.icon id={id + "-input-icon"} size={14} aria-hidden="true" />
+      </span>}
+      {level && <span id={id + "-tier"} role="img" aria-label={estimate} title={estimate} className="shrink-0">
+        <ThinkingLevelIcon id={id + "-tier-icon"} level={level} size={16} />
+      </span>}
+    </>
+  );
+}
 
 const TONE = {
   emerald: { text: "text-emerald-300", dot: "bg-emerald-400", row: "bg-emerald-500/10" },
@@ -37,53 +102,55 @@ type ModelComboboxProps = {
   onDefaultMenu?: (event: ReactMouseEvent<HTMLButtonElement>, model: string) => void;
 };
 
-type Anchor = { left: number; width: number } & ({ top: number } | { bottom: number });
+type Anchor = { left: number; width: number; maxHeight: number } & ({ top: number } | { bottom: number });
 
 export function ModelCombobox({ id, value, models, loading, disabled, onChange, compact = false, title, className, allowCustom = true, emptyLabel, dense = false, onDefaultMenu }: ModelComboboxProps) {
   const listId = useId();
   const [box, setBox] = useState<Anchor | null>(null);
   const open = box !== null;
   const [query, setQuery] = useState("");
+  const [filters, setFilters] = useState(NO_FILTERS);
   const [highlight, setHighlight] = useState<string | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const selected = models.find((model) => model.id === value);
   const needle = query.trim().toLowerCase();
-  const matches = useMemo(() => {
-    if (!needle) return models;
-    return models.filter((model) => model.id.toLowerCase().includes(needle) || model.name.toLowerCase().includes(needle));
-  }, [models, needle]);
+  const filtered = filters.files || filters.images || filters.intelligence !== null;
+  const matches = useMemo(() => !needle && !filtered ? models : filterPickerModels(models, needle, filters), [models, needle, filters, filtered]);
   const typed = query.trim();
-  const showCustom = allowCustom && typed.length > 0 && !models.some((model) => model.id.toLowerCase() === typed.toLowerCase());
-  const options = ["", ...matches.map((model) => model.id)];
+  // Custom IDs and the default have no guaranteed capabilities.
+  const showCustom = !filtered && allowCustom && typed.length > 0 && !models.some((model) => model.id.toLowerCase() === needle);
+  const options = matches.map((model) => model.id);
+  if (!filtered) options.unshift("");
   if (showCustom) options.push(typed);
   const preferred = showCustom && !matches[0]?.id.toLowerCase().includes(needle) ? typed : matches[0]?.id;
   const current = highlight !== null && options.includes(highlight)
     ? highlight
-    : needle ? preferred : selected?.id ?? "";
+    : needle || filtered ? preferred : selected?.id ?? "";
   const index = current === undefined ? -1 : options.indexOf(current);
-  const activeId = index < 0 ? undefined : index === 0 ? `${id}-default`
-    : index > matches.length ? `${id}-custom` : `${id}-option-${index - 1}`;
+  const rowIndex = filtered ? index : index - 1;
+  const activeId = index < 0 ? undefined : current === "" ? `${id}-default`
+    : rowIndex >= matches.length ? `${id}-custom` : `${id}-option-${rowIndex}`;
   const highlightStyle = "ring-1 ring-inset ring-sky-400";
 
   useLayoutEffect(() => {
     if (open && activeId) document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
-  }, [open, activeId, query]);
+  }, [open, activeId, query, filters]);
 
   const place = () => {
     const rect = buttonRef.current?.getBoundingClientRect();
     if (!rect) return;
-    const width = Math.min(Math.max(rect.width, 320), window.innerWidth - 16);
+    const width = Math.min(Math.max(rect.width, 384), window.innerWidth - 16);
     let left = rect.left;
     if (left + width > window.innerWidth - 8) left = rect.right - width;
     left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
     const spaceBelow = window.innerHeight - rect.bottom;
     const spaceAbove = rect.top;
     if (spaceBelow < MENU_HEIGHT && spaceAbove > spaceBelow) {
-      setBox({ left, width, bottom: window.innerHeight - rect.top + 4 });
+      setBox({ left, width, bottom: window.innerHeight - rect.top + 4, maxHeight: spaceAbove - 12 });
       return;
     }
-    setBox({ left, width, top: rect.bottom + 4 });
+    setBox({ left, width, top: rect.bottom + 4, maxHeight: spaceBelow - 12 });
   };
 
   useLayoutEffect(() => {
@@ -159,6 +226,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
         }}
         onClick={() => {
           setQuery("");
+          setFilters(NO_FILTERS);
           setHighlight(null);
           if (open) setBox(null);
           else place();
@@ -184,9 +252,9 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
             <div
               id={`${id}-menu`}
               style={{ position: "fixed", ...box }}
-              className="z-50 overflow-hidden rounded-md border border-zinc-700 bg-zinc-950 shadow-xl"
+              className="z-50 flex flex-col overflow-hidden rounded-md border border-zinc-700 bg-zinc-950 shadow-xl"
             >
-              <div id={`${id}-search-row`} className="border-b border-zinc-800 p-2">
+              <div id={`${id}-search-row`} className="shrink-0 border-b border-zinc-800 p-2">
                 <input
                   id={`${id}-search`}
                   ref={searchRef}
@@ -213,14 +281,20 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                       if (current !== undefined) choose(current);
                       return;
                     }
+                    if (!options.length) return;
                     const step = event.key === "ArrowDown" ? 1 : -1;
                     setHighlight(options[(index + step + options.length) % options.length]);
                   }}
                   className="h-8 w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 text-sm text-zinc-100 outline-none focus:border-sky-500"
                 />
+                <ModelFilterBar id={id} filters={filters} onChange={next => {
+                  setFilters(next);
+                  setHighlight(null);
+                  searchRef.current?.focus({ preventScroll: true });
+                }} />
               </div>
               <ul id={listId} role="listbox" aria-label="Models" className="max-h-72 overflow-auto py-1">
-                <li id={`${id}-default-row`} role="presentation">
+                {!filtered && <li id={`${id}-default-row`} role="presentation">
                   <button
                     id={`${id}-default`}
                     type="button"
@@ -232,7 +306,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                   >
                     {emptyLabel ?? "Default"}
                   </button>
-                </li>
+                </li>}
                 {matches.map((model, index) => {
                   const priced = Number.isFinite(model.outputPerMillion);
                   const tone = priced ? TONE[priceTone(model.outputPerMillion)] : null;
@@ -244,6 +318,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                         type="button"
                         role="option"
                         aria-selected={active}
+                        title={model.name + " · " + model.id}
                         onClick={() => choose(model.id)}
                         onContextMenu={(event) => openDefaultMenu(event, model.id)}
                         className={cn("flex w-full items-center gap-2 px-2.5 py-1.5 text-left", active && tone ? tone.row : "hover:bg-zinc-800", active && !tone && "bg-zinc-800", current === model.id && highlightStyle)}
@@ -257,6 +332,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                             {model.id}
                           </span>
                         </span>
+                        <ModelIcons id={`${id}-option-${index}`} model={model} />
                         <ModelPrice id={`${id}-option-${index}`} model={model} />
                       </button>
                     </li>

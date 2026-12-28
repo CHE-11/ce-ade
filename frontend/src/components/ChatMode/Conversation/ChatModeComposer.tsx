@@ -310,7 +310,7 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena }
   const catalog = useMemo<AgentModelQuote[]>(
     () =>
       shownModels.map((item) => ({
-        id: item.id,
+        ...item,
         name: item.name || item.id,
         inputPerMillion: item.inputPerMillion ?? Number.NaN,
         outputPerMillion: item.outputPerMillion ?? Number.NaN,
