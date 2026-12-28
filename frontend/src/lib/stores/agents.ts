@@ -2380,30 +2380,29 @@ const agentStore = () => create<AgentStore>((set, get) => {
     closeSession: async (agent, name) => {
       const project = get().project;
       if (!project) return;
-      try {
-        await pendingSession.get(activityKey(project, agent, name));
-        const record = sessionsFor(project)?.[sessionKey(agent,name)]?.recordId;
-        await closeAgentSession(project, agent, name);
-        saveChatProjects(scopeKey(project, agent, name), []);
-        if (record) void saveTranscript(transcriptDestination(), project, agent, record);
-      } catch (caught) {
-        const key = sessionKey(agent, name);
-        patchOwnedSession(project, key, () => ({ error: messageOf(caught) }));
-        return;
-      }
-      noteClosed(project, agent, [name]);
+      const { error } = await get().closeChats(project, agent, [name]);
+      if (error) patchOwnedSession(project, sessionKey(agent, name), () => ({ error }));
     },
     closeChats: async (project, agent, names, records) => {
       const closed: string[] = [];
       let error: string | null = null;
+      let listed: AgentSession[] | undefined;
       for (const name of names) {
         try {
           await pendingSession.get(activityKey(project, agent, name));
+          // History and background tabs can archive a chat without loading its messages.
+          // Resolve the ID while the session is still in the open list.
+          const current = get();
+          let record = records?.get(name) || sessionsFor(project)?.[sessionKey(agent, name)]?.recordId
+            || (current.project === project && current.active.agent === agent
+              ? current.sessions.find(item => item.name === name)?.recordId : undefined);
+          if (!record) {
+            listed ??= await agentSessions(project, agent).catch(() => []);
+            record = listed.find(item => item.name === name)?.recordId;
+          }
           await closeAgentSession(project, agent, name);
           saveChatProjects(scopeKey(project, agent, name), []);
-          const state = sessionsFor(project)?.[sessionKey(agent, name)];
-          const record = state?.recordId ?? records?.get(name) ?? (get().project===project && get().active.agent===agent ? get().sessions.find(item=>item.name===name)?.recordId : null);
-          if (record) void saveTranscript(transcriptDestination(),project,agent,record);
+          if (record) void saveTranscript(transcriptDestination(), project, agent, record);
           closed.push(name);
         } catch (caught) {
           error ??= messageOf(caught);

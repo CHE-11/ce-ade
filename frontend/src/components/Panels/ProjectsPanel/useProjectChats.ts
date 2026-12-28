@@ -27,7 +27,7 @@ import { messageOf } from "../../../lib/tree";
 import { discardAbandonedChats, isAbandoned, isDraft } from "../../../lib/unused-chats";
 import { foldersPresent } from "../../../lib/workbench-client";
 import { readState, writeState } from "../../../lib/workspace-state";
-import { loadSavedChats, useSavedChats, withSavedChats } from "../../Agent/SavedTranscripts";
+import { loadSavedChats, watchSavedChats, withSavedChats } from "../../Agent/SavedTranscripts";
 import { orderProjectChats } from "./project-chat-order";
 import { useProjectsTreeView } from "./useProjectsTreeView";
 
@@ -95,7 +95,6 @@ function useRunningTurns(visible: boolean) {
 }
 
 export type AgentChats = { closedRecords?: string[]; name: string; sessions: AgentSession[]; error: string | null };
-const EMPTY_AGENTS: AgentChats[] = [];
 
 type ChatCache = {
   saved?: Awaited<ReturnType<typeof loadSavedChats>>;
@@ -330,6 +329,40 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
     return !listed || listed.recordId === turn.recordId;
   }, []);
 
+  // Initial loads and sync notifications share one snapshot per project. A slow
+  // read from before an archive must not overwrite a newer listing.
+  const savedLoads = useRef(new WeakMap<AgentChats[], symbol>());
+  const refreshSaved = useCallback(async (project: Project, agents: AgentChats[]) => {
+    const key = projectKey(project.path);
+    const request = Symbol();
+    savedLoads.current.set(agents, request);
+    let result: Partial<ChatCache>;
+    try {
+      result = { saved: await loadSavedChats(project.path, agents, true), error: null };
+    } catch (reason) {
+      result = { error: messageOf(reason) };
+    }
+    if (savedLoads.current.get(agents) !== request) return;
+    savedLoads.current.delete(agents);
+    setChats(current => current[key]?.agents === agents
+      ? { ...current, [key]: { ...current[key], ...result } }
+      : current);
+  }, []);
+
+  const folder = useSettings(state => state.settings?.settingsFolder);
+  useEffect(() => {
+    if (!visible || !expanded) return;
+    return watchSavedChats(() => {
+      for (const project of ordered) {
+        const key = projectKey(project.path);
+        const cache = chatsRef.current[key];
+        if (expanded[key] && onDisk[key] && cache && !cache.loading && project.id !== ALL_PROJECTS_ID) {
+          void refreshSaved(project, cache.agents);
+        }
+      }
+    });
+  }, [visible, expanded, ordered, onDisk, refreshSaved]);
+
   const loadProject = useCallback((project: Project) => {
     const key = projectKey(project.path);
     const ticket = (loads.current[key] ?? 0) + 1;
@@ -395,16 +428,9 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
       // Deleting any updates `summaryStamp`, which loads this project again.
       void discardAbandonedChats(project.path, agents);
       if (project.id === ALL_PROJECTS_ID) return;
-      try {
-        const saved = await loadSavedChats(project.path, agents, true);
-        if (loads.current[key] !== ticket) return;
-        setChats(current => ({ ...current, [key]: { ...current[key], saved } }));
-      } catch (reason) {
-        if (loads.current[key] !== ticket) return;
-        setChats(current => ({ ...current, [key]: { ...current[key], error: messageOf(reason) } }));
-      }
+      void refreshSaved(project, agents);
     })();
-  }, [agentNames, onDisk, runtime?.message, hasWork]);
+  }, [agentNames, onDisk, runtime?.message, hasWork, refreshSaved, folder]);
 
   useEffect(() => {
     const paths = projects.filter((project) => project.localPath).map((project) => project.path);
@@ -519,9 +545,6 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
       action: { label: "Undo", onClick: () => changeHidden(projectId, ids => ids.filter(value => value !== id)) },
     });
   }
-  const liveCache = liveProject ? chats[projectKey(liveProject)] : undefined;
-  const liveSaved = useSavedChats(visible && liveProject && expanded?.[projectKey(liveProject)] && liveCache ? liveProject : null,
-    liveCache?.agents ?? EMPTY_AGENTS, true);
 
   const displayedChats = (project: Project, saved: ChatCache["saved"] = []) => {
     const local = withSavedChats(chats[projectKey(project.path)]?.agents ?? [], saved, true);
@@ -575,8 +598,7 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
         notice("Could not verify this saved chat. Try again later.");
         return;
       }
-      const live = Boolean(liveProject && liveProject === project.path);
-      const saved = (live && liveSaved.items) || chats[projectKey(project.path)]?.saved;
+      const saved = chats[projectKey(project.path)]?.saved;
       const treeChats = displayedChats(project, saved).flatChats
         .filter((row) => !row.session.transcript)
         .map((row) => ({ agent: row.agentName, session: row.session.name }));
@@ -593,6 +615,6 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
     customAgents, agentNames, chats, setChats, chatsRef, turnsRef, closing, pendingOpens, onDisk,
     setOnDisk, gitStatuses, editorProject, tabStamp, savedRevision, compareProjects, ordered, plans,
     attentionIds, dirtyProjectIds, visibleProjects, loadProject, statusFor, hiddenChats, changeHidden,
-    hideChat, liveSaved, displayedChats, openTab, openChat,
+    hideChat, displayedChats, openTab, openChat,
   };
 }

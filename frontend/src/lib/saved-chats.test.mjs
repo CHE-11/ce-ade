@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 
 const require = createRequire(import.meta.url);
-async function component(name, overrides = {}) {
+async function component(name, overrides = {}, globals = {}) {
   const source = await readFile(new URL("../components/Agent/" + name + ".tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
@@ -20,7 +20,7 @@ async function component(name, overrides = {}) {
     "./AgentMarkdown": {},
     "./AgentBrandIcon": { hasAgentBrand: () => false },
   };
-  vm.runInNewContext(outputText, { exports, require: id => mocks[id] ?? (id.startsWith("@/") ? {} : require(id)) });
+  vm.runInNewContext(outputText, { ...globals, exports, require: id => mocks[id] ?? (id.startsWith("@/") ? {} : require(id)) });
   return exports;
 }
 
@@ -68,6 +68,46 @@ test("synced archives hide matching open records only in Projects", async () => 
   const saved = [{ ...item, archived: true, localRecord: "match" }];
   assert.deepEqual(Array.from(withSavedChats(local, saved, true)[0].sessions, s => s.recordId), ["keep"]);
   assert.equal(withSavedChats(local, saved)[0].sessions.length, 2);
+});
+
+test("archiving unloaded chats publishes the correct records for History and bulk closes", async () => {
+  const store = await readFile(new URL("./stores/agents.ts", import.meta.url), "utf8");
+  const actions = store.slice(store.indexOf("    closeSession: async"), store.indexOf("    deleteDraftChats: async"));
+  const code = ts.transpileModule("({" + actions + "})", { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
+  const saved = [];
+  const state = { project: "A", active: { agent: "other" }, sessions: [] };
+  const noop = () => {};
+  Object.assign(state, vm.runInNewContext(code.outputText, {
+    get: () => state, pendingSession: new Map(), activityKey: noop, sessionsFor: noop, sessionKey: noop,
+    agentSessions: async project => [{ name: "chat", recordId: project + "-record" }],
+    closeAgentSession: noop, saveChatProjects: noop, scopeKey: noop, noteClosed: noop,
+    transcriptDestination: noop, saveTranscript: (_, project, agent, record) => saved.push([project, agent, record]),
+  }));
+  await state.closeSession("codex", "chat");
+  await state.closeChats("B", "codex", ["chat"]);
+  assert.deepEqual(saved, [["A", "codex", "A-record"], ["B", "codex", "B-record"]]);
+});
+
+test("an archive received while a project is expanded leaves only the History row", async () => {
+  const events = new EventTarget();
+  const { watchSavedChats, withSavedChats } = await component("SavedTranscripts", {
+    "@tauri-apps/api/event": { listen: async (event, fn) => {
+      events.addEventListener(event, fn);
+      return () => events.removeEventListener(event, fn);
+    } },
+  }, { window: events, setInterval, clearInterval });
+  let saved = [item];
+  let archived = false;
+  const stop = watchSavedChats(() => { saved = [{ ...item, archived }]; });
+  try {
+    assert.equal(withSavedChats([], saved, true).length, 1);
+    archived = true;
+    events.dispatchEvent(new Event("agent-transcripts-changed"));
+    assert.equal(withSavedChats([], saved, true).length, 0);
+    assert.equal(withSavedChats([], saved)[0].sessions[0].transcript.id, item.id);
+  } finally {
+    stop();
+  }
 });
 
 test("a continued chat replaces only its local ancestor", async () => {

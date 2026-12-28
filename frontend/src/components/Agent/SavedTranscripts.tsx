@@ -40,6 +40,19 @@ export function withSavedChats(groups: Group[], items: PortableTranscript[], pro
   return [...merged.values()];
 }
 
+export function watchSavedChats(update: () => void) {
+  const stop = listen("agent-transcripts-changed", update).catch(() => undefined);
+  const timer = setInterval(update, 30000);
+  window.addEventListener("focus", update);
+  window.addEventListener("online", update);
+  return () => {
+    void stop.then(off => off?.());
+    clearInterval(timer);
+    window.removeEventListener("focus", update);
+    window.removeEventListener("online", update);
+  };
+}
+
 export function useSavedChats(project: string | null, local: Group[], projectTree = false) {
   const folder = useSettings(state => state.settings?.settingsFolder);
   const [result, setResult] = useState<{ project: string; items: PortableTranscript[]; error?: string }>();
@@ -59,16 +72,10 @@ export function useSavedChats(project: string | null, local: Group[], projectTre
       }
     };
     void update();
-    const stop = listen("agent-transcripts-changed", update).catch(() => undefined);
-    const timer = setInterval(update, 30000);
-    window.addEventListener("focus", update);
-    window.addEventListener("online", update);
+    const stop = watchSavedChats(update);
     return () => {
       disposed = true;
-      void stop.then(off => off?.());
-      clearInterval(timer);
-      window.removeEventListener("focus", update);
-      window.removeEventListener("online", update);
+      stop();
     };
   }, [project, local, folder, revision, projectTree]);
   const current = result?.project === project ? result : undefined;

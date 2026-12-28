@@ -238,7 +238,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
     projects, activeId, runtime, liveProject, questions, approvals, activity, liveRunning, turns,
     agentNames, chats, setChats, chatsRef, turnsRef, closing, pendingOpens, onDisk, setOnDisk, gitStatuses,
     editorProject, tabStamp, savedRevision, compareProjects, ordered, plans, attentionIds, dirtyProjectIds,
-    visibleProjects, loadProject, statusFor, hiddenChats, changeHidden, hideChat, liveSaved, displayedChats,
+    visibleProjects, loadProject, statusFor, hiddenChats, changeHidden, hideChat, displayedChats,
     openTab, openChat,
   } = useProjectChats({ visible, treeVisible, activityVisible, expanded });
   const groups = useProjects((state) => state.groups);
@@ -1745,7 +1745,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
               const cache = chats[key];
               const current = activeId === project.id;
               const live = current && liveProject === project.path && !absent;
-              const { shown, flatChats } = displayedChats(project, (live && liveSaved.items) || cache?.saved);
+              const { shown, flatChats } = displayedChats(project, cache?.saved);
               const selected = selection?.has(project.id) ?? current;
               const sessions = flatChats.filter(row => !row.session.transcript).map((row) => ({ agent: row.agentName, session: row.session.name, recordId: row.session.recordId }));
               const summary = rollupActivity(projectChatStatuses(project.path, sessions, activity, turns, liveProject, liveRunning));
@@ -1756,9 +1756,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
               const terminals = projectTerminals?.panel ?? [];
               const showTabs = !view.agentsOnly && tabs.length > 0;
               const showTerminals = !view.hideTerminals && (editorTerminals.length > 0 || terminals.length > 0);
-              const savedError = live && liveSaved.error;
               const hasChildren = showTabs || showTerminals || flatChats.length > 0
-                || Boolean(savedError)
                 || Boolean(cache?.error && !absent)
                 || shown.some(agent => agent.error && (view.agents === "provider" || !absent));
               const terminalSummary = projectTerminals && summarizeTerminals(projectTerminals.statuses);
@@ -1834,17 +1832,18 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                 const item = session.transcript;
                 if (item) return (
                   <div id={domId("project-saved-row", project.id + item.id)} key={item.id}
-                    className={cn("flex items-center gap-1", view.alternatingRows ? chatRowBackground : plainChatRowBackground)} style={projectsRowStyle(depth, view.chatDetails)}>
+                    className={cn("grid grid-cols-[minmax(0,1fr)_1rem_14px] items-center gap-x-1 [&>button>span]:mr-5", view.alternatingRows ? chatRowBackground : plainChatRowBackground)} style={projectsRowStyle(depth, view.chatDetails)}>
                     <SavedChatRow id={domId("project-saved", project.id + item.id)}
                       item={item} grouped={false} wrap={view.chatDetails}
-                      style={{ minWidth: 0, alignSelf: "stretch" }}
+                      style={{ minWidth: 0, alignSelf: "stretch", gridColumn: "1 / -1", gridRow: 1 }}
                       onOpen={details => conversation.open({
                         details,
                         project: project.path, item, enabled: !absent && agentNames.includes(item.agent),
                         activate: live ? undefined : () => openSavedProject(project.id),
-                        onDelete: live ? () => { liveSaved.refresh(); loadProject(project); } : undefined,
+                        onDelete: live ? () => loadProject(project) : undefined,
                       })} />
                     <RowAction id={domId("project-saved-hide", project.id + item.id)} label="Hide synced chat"
+                      className="col-start-2 row-start-1"
                       onClick={() => hideChat(project.id, item.id)}>
                       <X id={domId("project-saved-hide-icon", project.id + item.id)} size={12} />
                     </RowAction>
@@ -2220,7 +2219,6 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                           {cache.error}
                         </p>
                       ) : null}
-                      {savedError && <p id="tree-saved-error" role="alert" className="px-3 text-xs text-red-300">{savedError}</p>}
                       {view.agents === "provider" ? shown.map((agent) => {
                         const agentKey = `${project.id}:${agent.name}`;
                         const agentOpen = !collapsedAgents[agentKey];
