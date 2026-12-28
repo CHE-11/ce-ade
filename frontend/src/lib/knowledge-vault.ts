@@ -31,15 +31,12 @@ export const DEFAULT_KNOWLEDGE_LEFT_TOP: readonly KnowledgeRailItem[] = [
   "graph",
   "dataview",
   "bases",
-  "trash",
-  "recovery",
   "commands",
 ];
 export const DEFAULT_KNOWLEDGE_LEFT_BOTTOM: readonly KnowledgeRailItem[] = [];
 export const DEFAULT_KNOWLEDGE_RIGHT_TOP: readonly KnowledgeRailItem[] = ["search", "chat"];
-export const DEFAULT_KNOWLEDGE_RIGHT_BOTTOM: readonly KnowledgeRailItem[] = ["broken", "orphans"];
-/** Layouts saved before version 2 kept Search on the left. It moves to the right once, and later moves are kept. */
-export const KNOWLEDGE_RAIL_VERSION = 2;
+export const DEFAULT_KNOWLEDGE_RIGHT_BOTTOM: readonly KnowledgeRailItem[] = ["broken", "orphans", "trash", "recovery"];
+export const KNOWLEDGE_RAIL_VERSION = 3;
 
 export const KNOWLEDGE_PANEL_VIEWS: readonly KnowledgePanelView[] = [
   "files",
@@ -77,6 +74,8 @@ export type VaultSettings = {
   version: 1;
   defaultView: KnowledgeView;
   newNoteFolder: string;
+  hideHiddenFiles: boolean;
+  hiddenFileGlobs: string;
   attachmentFolder: string;
   showBacklinks: boolean;
   readableLineLength: boolean;
@@ -141,6 +140,8 @@ export const DEFAULT_VAULT_SETTINGS: VaultSettings = {
   version: 1,
   defaultView: "live",
   newNoteFolder: "",
+  hideHiddenFiles: true,
+  hiddenFileGlobs: ".trash\n.obsidian",
   attachmentFolder: "attachments",
   showBacklinks: true,
   readableLineLength: true,
@@ -428,6 +429,8 @@ export function parseVaultSettings(raw: unknown): VaultSettings {
   return {
     version: 1,
     defaultView: asView(data.defaultView, DEFAULT_VAULT_SETTINGS.defaultView),
+    hideHiddenFiles: asBool(data.hideHiddenFiles, DEFAULT_VAULT_SETTINGS.hideHiddenFiles),
+    hiddenFileGlobs: asString(data.hiddenFileGlobs, DEFAULT_VAULT_SETTINGS.hiddenFileGlobs),
     newNoteFolder: slashPath(asString(data.newNoteFolder, DEFAULT_VAULT_SETTINGS.newNoteFolder)).replace(/^\/+|\/+$/g, ""),
     attachmentFolder: slashPath(asString(data.attachmentFolder, DEFAULT_VAULT_SETTINGS.attachmentFolder)).replace(/^\/+|\/+$/g, "") || "attachments",
     showBacklinks: asBool(data.showBacklinks, DEFAULT_VAULT_SETTINGS.showBacklinks),
@@ -494,7 +497,8 @@ export function parseVaultWorkspace(raw: unknown): VaultWorkspace {
   const rightDefaultOrder = [...DEFAULT_KNOWLEDGE_RIGHT_TOP, ...DEFAULT_KNOWLEDGE_RIGHT_BOTTOM];
   const leftRead = readRailOrder(data.leftOrder, data.leftTopCount, leftDefaultOrder, DEFAULT_KNOWLEDGE_LEFT_TOP.length);
   const rightRead = readRailOrder(data.rightOrder, data.rightTopCount, rightDefaultOrder, DEFAULT_KNOWLEDGE_RIGHT_TOP.length);
-  if (asNumber(data.railVersion, 1, 1, KNOWLEDGE_RAIL_VERSION) < KNOWLEDGE_RAIL_VERSION) {
+  const railVersion = asNumber(data.railVersion, 1, 1, KNOWLEDGE_RAIL_VERSION);
+  if (railVersion < 2) {
     const at = leftRead.order.indexOf("search");
     if (at >= 0) {
       leftRead.order.splice(at, 1);
@@ -504,6 +508,17 @@ export function parseVaultWorkspace(raw: unknown): VaultWorkspace {
         rightRead.topCount += 1;
       }
     }
+  }
+  // Only upgrade the old default. Keep custom orders and any later moves back to the left.
+  if (
+    railVersion < 3 &&
+    leftRead.topCount === 8 && leftRead.order.join() === "files,tags,graph,dataview,bases,trash,recovery,commands" &&
+    rightRead.topCount === 2 && rightRead.order.join() === "search,chat,broken,orphans"
+  ) {
+    leftRead.order = leftDefaultOrder;
+    leftRead.topCount = DEFAULT_KNOWLEDGE_LEFT_TOP.length;
+    rightRead.order = rightDefaultOrder;
+    rightRead.topCount = DEFAULT_KNOWLEDGE_RIGHT_TOP.length;
   }
   const assigned = assignKnowledgeRailItems(leftRead.order, rightRead.order, leftRead.topCount, rightRead.topCount);
   const chatOpen = asBool(data.chatOpen, DEFAULT_VAULT_WORKSPACE.chatOpen);

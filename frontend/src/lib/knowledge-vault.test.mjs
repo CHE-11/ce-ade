@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
 import { visibleKnowledgeSettings } from "../components/KnowledgeMode/knowledge-settings.ts";
+import { hiddenFileMatcher } from "./file-globs.ts";
 
 const hooks = registerHooks({
   resolve(name, context, next) {
@@ -17,6 +18,7 @@ const {
   openKnowledgeRailPanel,
   parseVaultSettings,
   parseVaultWorkspace,
+  serializeVaultFile,
   toggleKnowledgeRailPanel,
 } = await import("./knowledge-vault.ts");
 const { panes } = await import("./chat-panes.ts");
@@ -33,8 +35,33 @@ test("knowledge settings search spans sections and clearing returns to the selec
   assert.deepEqual(keys("external browser"), ["externalLinkTarget"]);
   assert.deepEqual(keys("modal"), ["externalLinkTarget"]);
   assert.deepEqual(keys("auto save delay"), ["autoSave", "autoSaveDelay"]);
+  assert.deepEqual(keys("hidden files glob"), ["hiddenFileGlobs"]);
   assert.deepEqual(search("no such setting"), []);
   assert.deepEqual(search("   "), search(""));
+});
+
+test("vaults hide only the configured explorer paths by default and preserve overrides", () => {
+  const settings = parseVaultSettings({ defaultView: "preview" });
+  assert.equal(settings.hideHiddenFiles, true);
+  assert.equal(settings.hiddenFileGlobs, ".trash\n.obsidian");
+  const hidden = hiddenFileMatcher(settings.hiddenFileGlobs);
+  const paths = [".trash", ".trash/a.md", ".obsidian", ".obsidian/plugins/p.json", "old\\.trash\\a.md", ".trashcan", "a.obsidian", ".notes", "a.md"];
+  assert.deepEqual(paths.filter(path => !hidden(path)), [".trashcan", "a.obsidian", ".notes", "a.md"]);
+  for (const hiddenFileGlobs of ["", "*.tmp\nnotes/**/draft?.md"]) {
+    const custom = { ...settings, hiddenFileGlobs, hideHiddenFiles: false };
+    assert.deepEqual(parseVaultSettings(JSON.parse(serializeVaultFile(custom))), custom);
+  }
+  assert.equal(hiddenFileMatcher(" \n "), undefined);
+});
+
+test("explorer globs match names at any depth and paths relative to the vault", () => {
+  const hidden = hiddenFileMatcher(" *.tmp \r\nnotes/**/draft?.md\nprivate/**\n/root.md\nimages/*/cache");
+  for (const path of ["a/b/X.TMP", "notes/draft1.md", "notes/a/b/draft2.md", "private", "private/a.md", "root.md", "images/a/cache/file"]) {
+    assert.equal(hidden(path), true, path);
+  }
+  for (const path of [".trash", "notes/draft12.md", "x/notes/draft2.md", "x/private/a.md", "x/root.md", "images/a/b/cache"]) {
+    assert.equal(hidden(path), false, path);
+  }
 });
 
 test("external link choices persist independently of note pane settings", () => {
@@ -165,12 +192,14 @@ test("tab drag reorders a pane and can split without closing the same note elsew
   assert.deepEqual(closed.tabs, []);
 });
 
-test("knowledge rail defaults place Search and Agent at top right and Broken links and Orphans at bottom right", () => {
+test("knowledge rail defaults place Trash and Recovery below Broken links and Orphans on the right", () => {
   const workspace = parseVaultWorkspace({});
   const leftBands = knowledgeRailBands(workspace.leftOrder, workspace.leftTopCount);
   const rightBands = knowledgeRailBands(workspace.rightOrder, workspace.rightTopCount);
   assert.deepEqual(rightBands.top, ["search", "chat"]);
-  assert.deepEqual(rightBands.bottom, ["broken", "orphans"]);
+  assert.deepEqual(rightBands.bottom, ["broken", "orphans", "trash", "recovery"]);
+  assert.equal(workspace.leftOrder.includes("trash"), false);
+  assert.equal(workspace.leftOrder.includes("recovery"), false);
   assert.equal(leftBands.top.includes("files"), true);
   assert.equal(leftBands.top.includes("broken"), false);
   assert.equal(leftBands.top.includes("orphans"), false);
@@ -185,7 +214,26 @@ test("knowledge rail defaults place Search and Agent at top right and Broken lin
   assert.equal(legacy.rightPanelOpen, false);
   assert.equal(legacy.rightPanelWidth, 420);
   assert.equal(legacy.leftView, "files");
-  assert.deepEqual(knowledgeRailBands(legacy.rightOrder, legacy.rightTopCount).bottom, ["broken", "orphans"]);
+  assert.deepEqual(knowledgeRailBands(legacy.rightOrder, legacy.rightTopCount).bottom, rightBands.bottom);
+});
+
+test("only the previous default layout moves Trash and Recovery on upgrade", () => {
+  const previous = {
+    railVersion: 2,
+    leftOrder: ["files", "tags", "graph", "dataview", "bases", "trash", "recovery", "commands"],
+    leftTopCount: 8,
+    rightOrder: ["search", "chat", "broken", "orphans"],
+    rightTopCount: 2,
+  };
+  const upgraded = parseVaultWorkspace(previous);
+  assert.deepEqual(upgraded.leftOrder, DEFAULT_VAULT_WORKSPACE.leftOrder);
+  assert.deepEqual(knowledgeRailBands(upgraded.rightOrder, upgraded.rightTopCount).bottom, ["broken", "orphans", "trash", "recovery"]);
+  assert.deepEqual(parseVaultWorkspace(upgraded), upgraded);
+
+  const custom = parseVaultWorkspace({ ...previous, leftTopCount: 5 });
+  assert.deepEqual(knowledgeRailBands(custom.leftOrder, custom.leftTopCount).bottom, ["trash", "recovery", "commands"]);
+  const movedBack = parseVaultWorkspace({ ...previous, railVersion: upgraded.railVersion });
+  assert.deepEqual(movedBack.leftOrder, previous.leftOrder);
 });
 
 test("saved rails drop retired items and move Search to the right once", () => {
@@ -201,7 +249,7 @@ test("saved rails drop retired items and move Search to the right once", () => {
   assert.deepEqual(left.top.slice(0, 3), ["files", "tags", "commands"]);
   assert.deepEqual(left.bottom, ["graph"]);
   for (const item of ["tasks", "newNote", "dailyNote", "search"]) assert.equal(saved.leftOrder.includes(item), false);
-  assert.deepEqual(knowledgeRailBands(saved.rightOrder, saved.rightTopCount), { top: ["search", "chat"], bottom: ["broken", "orphans"] });
+  assert.deepEqual(knowledgeRailBands(saved.rightOrder, saved.rightTopCount), { top: ["search", "chat"], bottom: ["broken", "orphans", "trash", "recovery"] });
   assert.equal(saved.leftView, "files");
   assert.equal(saved.rightPanelView, "chat");
   assert.deepEqual(parseVaultWorkspace(saved), saved);
@@ -229,7 +277,7 @@ test("knowledge rail items reorder within a band and move across bands and sides
 
   // Reorder within bottom right band.
   rails = moveKnowledgeRailItem(rails, "orphans", "right", 0, "bottom");
-  assert.deepEqual(knowledgeRailBands(rails.right.order, rails.right.topCount).bottom, ["orphans", "broken"]);
+  assert.deepEqual(knowledgeRailBands(rails.right.order, rails.right.topCount).bottom, ["orphans", "broken", "trash", "recovery"]);
 
   // Move broken from bottom right to top left; opens broken on the left side.
   rails = moveKnowledgeRailItem(rails, "broken", "left", 1, "top");
@@ -242,13 +290,15 @@ test("knowledge rail items reorder within a band and move across bands and sides
   rails = moveKnowledgeRailItem(rails, "search", "left", 0, "top");
   assert.equal(rails.right.active, "chat");
 
-  // Move chat from top right to bottom left; right active switches to remaining right panel (orphans).
+  // Move chat to bottom left. The first remaining right panel becomes active.
   rails = moveKnowledgeRailItem(rails, "chat", "left", 0, "bottom");
   assert.deepEqual(knowledgeRailBands(rails.left.order, rails.left.topCount).bottom, ["chat"]);
   assert.equal(rails.left.active, "chat");
   assert.equal(rails.right.active, "orphans");
 
   // Move last panel off right rail; right rail closes cleanly.
+  rails = moveKnowledgeRailItem(rails, "trash", "left", 0, "bottom");
+  rails = moveKnowledgeRailItem(rails, "recovery", "left", 0, "bottom");
   rails = moveKnowledgeRailItem(rails, "orphans", "left", 0, "bottom");
   assert.equal(rails.right.open, false);
   assert.equal(rails.right.active, null);

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fuzzyScore } from "@/lib/commands";
 import { cn } from "@/lib/cn";
 
@@ -10,9 +10,11 @@ export type PaletteItem = {
   run: (options?: { newPane?: boolean }) => void;
 };
 
+export type KnowledgePaletteMode = "files" | "commands";
+
 type Props = {
   open: boolean;
-  mode: "files" | "commands";
+  mode: KnowledgePaletteMode;
   items: PaletteItem[];
   loadingFiles: boolean;
   onClose: () => void;
@@ -26,12 +28,19 @@ export function KnowledgePalette({ open, mode, items, loadingFiles, onClose, onC
   const [selected, setSelected] = useState(0);
   const input = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!open) return;
+    const previous = document.activeElement;
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, [open]);
+
+  useLayoutEffect(() => {
     if (!open) return;
     setQuery(mode === "commands" ? ">" : "");
     setSelected(0);
-    const timer = window.setTimeout(() => input.current?.focus(), 0);
-    return () => window.clearTimeout(timer);
+    input.current?.focus();
   }, [open, mode]);
 
   const commandMode = query.startsWith(">");

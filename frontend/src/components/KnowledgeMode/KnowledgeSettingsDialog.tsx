@@ -20,7 +20,7 @@ type Props = {
 
 function SettingRow({ field, settings, onChange }: Pick<Props, "settings" | "onChange"> & { field: KnowledgeSetting }) {
   const id = "knowledge-settings-" + field.id;
-  const wide = "folder" in field || "options" in field;
+  const wide = "folder" in field || "options" in field || "globs" in field;
   const inputId = wide ? id + "-input" : id;
   const update = (value: VaultSettings[typeof field.key]) => onChange({ ...settings, [field.key]: value });
 
@@ -36,6 +36,21 @@ function SettingRow({ field, settings, onChange }: Pick<Props, "settings" | "onC
             <option id={"knowledge-settings-" + option.id} key={option.value} value={option.value}>{option.label}</option>
           ))}
         </select>
+      ) : "globs" in field ? (
+        <div id={id + "-editor"} className="min-w-0 sm:w-60">
+          <textarea
+            id={inputId}
+            aria-describedby={id + "-hint"}
+            rows={3}
+            value={settings[field.key]}
+            onChange={event => update(event.target.value)}
+            spellCheck={false}
+            className={cn(fieldClass, "block h-auto min-h-16 w-full resize-y py-1.5 font-mono text-xs")}
+          />
+          <p id={id + "-hint"} className="mt-1 text-xs text-zinc-400">
+            One glob per line. Use *.tmp for file names or drafts/** for a folder. Toggle visibility in the explorer.
+          </p>
+        </div>
       ) : "folder" in field ? (
         <input id={inputId} value={settings[field.key]} spellCheck={false} className={cn(fieldClass, "sm:w-60")} onChange={event => update(event.target.value)} />
       ) : "min" in field ? (

@@ -1,12 +1,12 @@
 import { Activity, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { browserAddress } from "@/lib/browser-address";
 import { openAppLink } from "@/lib/open-link";
-import { ArrowUpRight, FolderOpen, History, Link2, ListTree, PanelRightClose, SlidersHorizontal, type LucideIcon } from "lucide-react";
+import { ArrowUpRight, Eye, EyeOff, FolderOpen, History, Link2, ListTree, PanelRightClose, SlidersHorizontal, type LucideIcon } from "lucide-react";
 import { confirm, open as openFolder } from "@tauri-apps/plugin-dialog";
 import { fileName, joinPath, projectKey, relativeTo } from "@/lib/paths";
 import { pickedFolderPath } from "@/lib/tree";
 import { acquireProjectWatch } from "@/lib/project-watch";
-import { deleteProjectPath, foldersPresent, indexedFiles, indexProject, renameProjectPath } from "@/lib/workbench-client";
+import { createFolder, deleteProjectPath, foldersPresent, indexedFiles, indexProject, renameProjectPath } from "@/lib/workbench-client";
 import { readRecentVaults, rememberVault, vaultName } from "@/lib/knowledge-recent";
 import { fileCommitPatch, fileHistory, vaultRunMark } from "@/lib/git-client";
 import type { FileCommit } from "../../../../types/git";
@@ -96,8 +96,9 @@ import {
 } from "./KnowledgeModeEditor";
 import { VaultFiles } from "./VaultFiles";
 import { wikiFiles } from "@/lib/knowledge-completion";
-import { KnowledgePalette, type PaletteItem } from "./KnowledgePalette";
+import { KnowledgePalette, type KnowledgePaletteMode, type PaletteItem } from "./KnowledgePalette";
 import { KnowledgeSettingsDialog } from "./KnowledgeSettingsDialog";
+import { KnowledgeVaultDialog } from "./KnowledgeVaultDialog";
 import { KnowledgeLinkDialog, OpenKnowledgeLink } from "./KnowledgeLinkDialog";
 import { KnowledgeHoverPreview, noteHover, tagHover, type HoverTarget } from "./KnowledgeHoverPreview";
 import { KnowledgeChoiceDialog, KnowledgePromptDialog } from "./KnowledgePromptDialog";
@@ -126,12 +127,13 @@ type Props = {
   root?: string | null;
   files?: string[];
   fileNonce?: number;
-  commandNonce?: number;
+  palette: KnowledgePaletteMode | null;
+  setPalette: (mode: KnowledgePaletteMode | null) => void;
   workspace: Workspace;
   showStatusBar: boolean;
   updates: AppUpdates;
   onOpenEditorSettings: () => void;
-  onRootChange?: (root: string) => void;
+  onRootChange: (root: string | undefined) => void;
 };
 
 type PromptKind = "rename" | "tag-from" | "tag-to" | "extract" | "merge";
@@ -202,7 +204,7 @@ function KnowledgeTabDragGhost() {
   );
 }
 
-/** Recent vaults to offer in the empty pane and the command palette. */
+/** Recent vaults to offer in the vault picker and the command palette. */
 const RECENT_SHOWN = 5;
 
 /** All five labels need about 21rem, so the tabs show icons in a narrower inspector. */
@@ -214,7 +216,7 @@ const INSPECTOR_VIEWS: { view: KnowledgeRightView; label: string; icon: LucideIc
   { view: "history", label: "History", icon: History },
 ];
 
-export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, workspace, showStatusBar, updates, onOpenEditorSettings, onRootChange }: Props) {
+export function KnowledgeMode({ visible, root, files, fileNonce, palette, setPalette, workspace, showStatusBar, updates, onOpenEditorSettings, onRootChange }: Props) {
   const [sidebar, setSidebar] = useState(DEFAULT_VAULT_WORKSPACE.sidebar);
   const [rightWidth, setRightWidth] = useState(DEFAULT_VAULT_WORKSPACE.rightWidth);
   const [rightPanelWidth, setRightPanelWidth] = useState(DEFAULT_VAULT_WORKSPACE.rightPanelWidth);
@@ -233,10 +235,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
   const [settings, setSettings] = useState<VaultSettings>(DEFAULT_VAULT_SETTINGS);
   const [error, setError] = useState("");
   const [recentVaults, setRecentVaults] = useState(readRecentVaults);
-  /** True until the last vault has been checked, so the pane does not ask for a folder first. */
-  const [restoring, setRestoring] = useState(recentVaults.length > 0);
-  const [missingVault, setMissingVault] = useState("");
-  const [palette, setPalette] = useState<"files" | "commands" | null>(null);
+  const [restoring, setRestoring] = useState(!root && recentVaults.length > 0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState<string | null>(null);
   useEffect(() => { setLinkUrl(null); }, [root, visible]);
@@ -266,13 +265,14 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
   const viewsRef = useRef(views);
   const navRef = useRef(nav);
   const vaultReady = useRef(false);
-  const [vaultOpened, setVaultOpened] = useState(false);
-  const settingsMtime = useRef<number | null>(null);
+  const [openedRoot, setOpenedRoot] = useState<string | null>(null);
+  const vaultOpened = !!root && openedRoot === root;
+  const active = visible && vaultOpened;
+  const settingsWrites = useRef({ mtime: null as number | null, pending: Promise.resolve() });
   const workspaceMtime = useRef<number | null>(null);
   const autoSaveTimers = useRef(new Map<string, number>());
   const queuedSaves = useRef(new Set<string>());
   const opened = useRef(0);
-  const commandsOpened = useRef(0);
   const skipNav = useRef(false);
   const extracting = useRef<{ range: NoteRange; draft: string } | null>(null);
   docsRef.current = docs;
@@ -283,7 +283,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
   navRef.current = nav;
   const { notes, notesRef, indexing, revision, refresh } = useVault({
     root,
-    visible,
+    visible: active,
     docs,
     hidden: () => [settingsRef.current.trashFolder],
     onError: setError,
@@ -354,8 +354,8 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       if (!last) return;
       const [found] = await foldersPresent([last]);
       if (!currentCheck) return;
-      if (found) return onRootChange?.(last);
-      setMissingVault(last);
+      if (found) return onRootChange(last);
+      setError("Could not find your last vault, " + last + ". Choose another folder.");
       const present = await foldersPresent(older);
       if (currentCheck) setRecentVaults(older.filter((_, index) => present[index]));
     })().catch(reason => {
@@ -371,7 +371,8 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
     const watch = acquireProjectWatch(root);
     let currentWatch = true;
     vaultReady.current = false;
-    setVaultOpened(false);
+    setOpenedRoot(null);
+    setRestoring(false);
     setError("");
     void watch.ready.then(async () => {
       if (!currentWatch) return;
@@ -380,7 +381,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       if (!currentWatch) return;
       setSettings(vault.settings);
       settingsRef.current = vault.settings;
-      settingsMtime.current = vault.settingsMtime;
+      settingsWrites.current = { mtime: vault.settingsMtime, pending: Promise.resolve() };
       workspaceMtime.current = vault.workspaceMtime;
       setSidebar(vault.workspace.sidebar);
       setRightWidth(vault.workspace.rightWidth);
@@ -422,13 +423,17 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       layoutRef.current = layout;
       setLayout(layout);
       vaultReady.current = true;
-      setVaultOpened(true);
+      setOpenedRoot(root);
       setRecentVaults(rememberVault(root));
       setError("");
       setNav(emptyNav());
       setSavedQueries(await loadSavedQueries(root));
       await refresh();
-    }).catch(reason => { if (currentWatch) setError(String(reason)); });
+    }).catch(reason => {
+      if (!currentWatch) return;
+      if (!vaultReady.current) onRootChange(undefined);
+      setError(String(reason));
+    });
     return () => { currentWatch = false; watch.release(); };
   }, [root, visible]);
 
@@ -479,21 +484,21 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
   }, [visible, root, sidebar, rightWidth, rightPanelWidth, rails, rightOpen, rightView, focusedPane, layout, views, chatShowing, chatAgent, chatModel, chatSession]);
 
   useEffect(() => {
-    if (!root || !trashShowing) return;
+    if (!active || !root || !trashShowing) return;
     void listTrash(root, settings.trashFolder).then(setTrashItems).catch(reason => setError(String(reason)));
-  }, [root, trashShowing, settings.trashFolder, notes]);
+  }, [active, root, trashShowing, settings.trashFolder, notes]);
 
   useEffect(() => {
-    if (!root || !recoveryShowing || !currentNote) {
+    if (!active || !root || !recoveryShowing || !currentNote) {
       if (!recoveryShowing) return;
       setRecoveryItems([]);
       return;
     }
     void listNoteSnapshots(root, currentNote.path).then(setRecoveryItems).catch(reason => setError(String(reason)));
-  }, [root, recoveryShowing, currentNote]);
+  }, [active, root, recoveryShowing, currentNote]);
 
   useEffect(() => {
-    if (!root || rightView !== "history" || !currentPath) {
+    if (!active || !root || rightView !== "history" || !currentPath) {
       setHistoryItems([]);
       setHistoryPatch("");
       return;
@@ -504,7 +509,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       .then(items => { if (currentLoad) setHistoryItems(items); })
       .catch(reason => { if (currentLoad) setError(String(reason)); });
     return () => { currentLoad = false; };
-  }, [root, rightView, currentPath]);
+  }, [active, root, rightView, currentPath]);
 
   function recordNav(paneId: string, path: string) {
     if (skipNav.current || !path) return;
@@ -569,18 +574,12 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
   }
 
   useEffect(() => {
-    if (!visible || !files?.length || fileNonce === opened.current) return;
+    if (!active || !files?.length || fileNonce === opened.current) return;
     opened.current = fileNonce ?? 0;
     void (async () => {
       for (const path of files) await open(path);
     })();
-  }, [visible, files, fileNonce]);
-
-  useEffect(() => {
-    if (!visible || !commandNonce || commandNonce === commandsOpened.current) return;
-    commandsOpened.current = commandNonce;
-    setPalette("commands");
-  }, [visible, commandNonce]);
+  }, [active, files, fileNonce]);
 
   function cancelAutoSave(path: string) {
     const timer = autoSaveTimers.current.get(path);
@@ -754,25 +753,29 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
         setError("Could not find the vault folder " + path + ".");
         return;
       }
-      if (await confirmVaultChange()) onRootChange?.(path);
+      if (await confirmVaultChange()) onRootChange(path);
     } catch (caught) {
       setError(String(caught));
     }
   }
 
-  async function openVault() {
-    if (!await confirmVaultChange()) return;
+  async function openVault(newName?: string) {
     try {
+      if (!await confirmVaultChange()) return;
       const picked = await openFolder({
         directory: true,
         multiple: false,
-        title: "Open vault",
+        title: newName ? "Choose where to create " + newName : "Open vault",
         defaultPath: root || undefined,
       });
       const path = pickedFolderPath(picked);
       if (!path) return;
-      if (root && projectKey(path) === projectKey(root)) return;
-      onRootChange?.(path);
+      if (newName) {
+        await createFolder(path, newName);
+        onRootChange(joinPath(path, newName));
+      } else if (!root || projectKey(path) !== projectKey(root)) {
+        onRootChange(path);
+      }
     } catch (caught) {
       setError(String(caught));
     }
@@ -842,9 +845,13 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       for (const path of [...autoSaveTimers.current.keys()]) cancelAutoSave(path);
     }
     if (!root) return;
-    void saveVaultSettings(root, parsed, settingsMtime.current).then(result => {
-      settingsMtime.current = result.mtimeMs;
-    }).catch(reason => setError(String(reason)));
+    // Rapid edits must use the modification time from the previous write to this vault.
+    const writes = settingsWrites.current;
+    writes.pending = writes.pending.then(async () => {
+      writes.mtime = (await saveVaultSettings(root, parsed, writes.mtime)).mtimeMs;
+    }).catch(reason => {
+      if (writes === settingsWrites.current) setError(String(reason));
+    });
   }
 
   function hoverNote(note: VaultNote | null, x: number, y: number, openNow = false) {
@@ -1219,7 +1226,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
   }
 
   useEffect(() => {
-    if (!visible) return;
+    if (!active) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || settingsOpen || linkUrl) return;
       const pressed = eventBinding(event);
@@ -1247,10 +1254,10 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [visible, palette, settingsOpen, linkUrl, vaultFiles.paths]);
+  }, [active, palette, settingsOpen, linkUrl, vaultFiles.paths]);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!active) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || linkUrl) return;
       if (eventBinding(event) !== "Mod+S") return;
@@ -1261,9 +1268,10 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [visible, linkUrl]);
+  }, [active, linkUrl]);
 
   useEffect(() => {
+    if (!vaultOpened) return;
     if (!visible) {
       if (settingsRef.current.autoSave === "onFocusChange") saveDirtyNotes();
       return;
@@ -1273,7 +1281,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
     };
     window.addEventListener("blur", onBlur);
     return () => window.removeEventListener("blur", onBlur);
-  }, [visible]);
+  }, [visible, vaultOpened]);
 
   useEffect(() => {
     return () => {
@@ -1283,13 +1291,26 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
   }, []);
 
   useEffect(() => {
-    if (!visible) {
+    if (!active) {
       setKnowledgeTabDropHandler(null);
       return;
     }
     setKnowledgeTabDropHandler(applyTabDrop);
     return () => setKnowledgeTabDropHandler(null);
-  }, [visible]);
+  }, [active]);
+
+  if (!vaultOpened) {
+    return visible ? (
+      <KnowledgeVaultDialog
+        opening={restoring || !!root}
+        error={error}
+        onClearError={() => setError("")}
+        recent={recentVaults.slice(0, RECENT_SHOWN)}
+        onOpen={openVault}
+        onRecent={openRecentVault}
+      />
+    ) : null;
+  }
 
   const boxes = positions(layout);
 
@@ -1332,18 +1353,32 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
       );
     }
     const headerId = side === "left" ? "knowledge-left-title" : "knowledge-right-panel-title";
+    const hiddenLabel = settings.hideHiddenFiles ? "Show hidden files" : "Hide hidden files";
+    const HiddenIcon = settings.hideHiddenFiles ? Eye : EyeOff;
     return (
       <>
-        <div id={headerId} className="flex h-9 items-center justify-between border-b border-zinc-800 px-3 text-xs text-zinc-400">
+        <div id={headerId} className="flex h-9 shrink-0 items-center justify-between gap-1 border-b border-zinc-800 px-3 text-xs text-zinc-400">
           {view === "files" ? (
-            <button id="knowledge-open-vault" type="button" title="Open vault" aria-label="Open vault" className="flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white" onClick={() => void openVault()}>
+            <button id="knowledge-open-vault" type="button" title="Open vault" aria-label="Open vault" className="flex h-6 shrink-0 items-center gap-1.5 rounded px-1 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white focus-visible:outline-2 focus-visible:outline-sky-500" onClick={() => void openVault()}>
               <FolderOpen id="knowledge-open-vault-icon" size={14} strokeWidth={1.75} />
               <span id="knowledge-open-vault-label">Open vault</span>
             </button>
           ) : (
             <span id={headerId + "-text"}>{KNOWLEDGE_PANEL_TITLES[view]}</span>
           )}
-          {indexing && <span id={`knowledge-${side}-index-status`} className="text-[11px] text-zinc-500">Indexing</span>}
+          {indexing && <span id={`knowledge-${side}-index-status`} className="min-w-0 truncate text-[11px] text-zinc-500">Indexing</span>}
+          {view === "files" && (
+            <button
+              id="knowledge-toggle-hidden-files"
+              type="button"
+              title={hiddenLabel}
+              aria-label={hiddenLabel}
+              className="ml-auto inline-flex size-6 shrink-0 items-center justify-center rounded hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-500"
+              onClick={() => persistSettings({ ...settings, hideHiddenFiles: !settings.hideHiddenFiles })}
+            >
+              <HiddenIcon id="knowledge-hidden-files-icon" size={14} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          )}
         </div>
         {view === "files" && (explorerRoot ? (
           <ExplorerPanel
@@ -1355,6 +1390,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
             reveal={null}
             chatFiles={{
               standalone: true,
+              hiddenFileGlobs: settings.hideHiddenFiles ? settings.hiddenFileGlobs : undefined,
               active: current && relativeTo(explorerRoot, current.path) || undefined,
               checkClosed,
               move: async (from, to, replace) => {
@@ -1528,41 +1564,6 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
                     onBack={() => void goNav(-1)}
                     onForward={() => void goNav(1)}
                   />
-                ) : !root && restoring ? (
-                  <p id={"knowledge-vault-restoring-" + pane.id} role="status" className="m-auto px-4 text-sm text-zinc-400">Opening vault…</p>
-                ) : !root ? (
-                  <div id={"knowledge-vault-empty-" + pane.id} className="m-auto flex max-w-full flex-col items-center gap-3 px-4 text-center">
-                    <p id={"knowledge-vault-empty-text-" + pane.id} className="max-w-full text-sm wrap-anywhere text-zinc-400">
-                      {missingVault ? "Could not find your last vault, " + missingVault + ". Open another folder to continue." : "Open a vault folder to browse and edit notes."}
-                    </p>
-                    <button
-                      id={"knowledge-vault-empty-open-" + pane.id}
-                      type="button"
-                      className="flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-sky-500"
-                      onClick={() => void openVault()}
-                    >
-                      <FolderOpen id={"knowledge-vault-empty-open-icon-" + pane.id} size={14} strokeWidth={1.75} />
-                      <span id={"knowledge-vault-empty-open-label-" + pane.id}>Open vault</span>
-                    </button>
-                    {recentVaults.length > 0 && (
-                      <div id={"knowledge-vault-recent-" + pane.id} role="group" aria-labelledby={"knowledge-vault-recent-title-" + pane.id} className="mt-2 flex w-72 max-w-full flex-col text-left">
-                        <span id={"knowledge-vault-recent-title-" + pane.id} className="px-2 pb-1 text-xs font-medium text-zinc-400">Recent vaults</span>
-                        {recentVaults.slice(0, RECENT_SHOWN).map((path, index) => (
-                          <button
-                            id={"knowledge-vault-recent-" + pane.id + "-" + index}
-                            key={path}
-                            type="button"
-                            title={path}
-                            className="flex min-w-0 flex-col rounded px-2 py-1 text-left hover:bg-zinc-800 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-500"
-                            onClick={() => void openRecentVault(path)}
-                          >
-                            <span id={"knowledge-vault-recent-name-" + pane.id + "-" + index} className="truncate text-xs text-zinc-100">{vaultName(path)}</span>
-                            <span id={"knowledge-vault-recent-path-" + pane.id + "-" + index} className="truncate text-xs text-zinc-400">{path}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
                 ) : (
                   <p id={"knowledge-editor-empty-" + pane.id} className="m-auto text-sm text-zinc-400">Press Ctrl+P to search vault files.</p>
                 )}

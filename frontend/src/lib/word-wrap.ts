@@ -1,34 +1,13 @@
 import type { EditorSettings } from "../../../types/git";
+import { matches, patterns } from "./file-globs";
 
 type WrapSettings = Pick<EditorSettings, "wordWrap" | "wrapGlobs" | "noWrapGlobs">;
-
-function patterns(value: string) {
-  return value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-}
 
 function fileRule(path: string) {
   const name = path.split(/[\\/]/).pop()!.toLowerCase();
   const dot = name.lastIndexOf(".");
   const rule = dot > 0 && dot < name.length - 1 ? "*" + name.slice(dot) : name;
   return { name, rule };
-}
-
-// Match filename wildcards without interpreting user input as a regular expression.
-function matches(pattern: string, name: string) {
-  let i = 0, j = 0, star = -1, retry = 0;
-  while (j < name.length) {
-    if (pattern[i] === "*") {
-      star = i++;
-      retry = j;
-    } else if (pattern[i] === "?" || pattern[i] === name[j]) {
-      i++;
-      j++;
-    } else if (star >= 0) {
-      i = star + 1;
-      j = ++retry;
-    } else return false;
-  }
-  return /^\**$/.test(pattern.slice(i));
 }
 
 export function wrapsFile(settings: WrapSettings, path: string) {

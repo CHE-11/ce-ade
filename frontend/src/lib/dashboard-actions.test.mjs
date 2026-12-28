@@ -56,17 +56,33 @@ function key(key, more = {}) {
     nativeEvent: {}, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {}, ...more };
 }
 
-test("the Dashboard segment selects a workspace and carries the waiting count and shortcut", async () => {
-  let mode = "agent";
+async function loadTopBar() {
+  const layout = { left: { open: false }, right: { open: false }, bottomOpen: false, railLabels: false };
   const { TopBar } = await load("../components/TopBar.tsx", {
     "../lib/cn": { cn: (...classes) => classes.filter(Boolean).join(" ") },
     "../lib/agent/waiting-requests": { useWaitingCount: () => 2 },
     "../lib/stores/settings": { useSettings: () => ({}) },
-    "../lib/stores/layout": { useLayout: () => false },
-    "../lib/shortcuts": { shortcutLabel: id => id === "show-dashboard" ? "Ctrl+D" : "" },
+    "../lib/stores/layout": { useLayout: select => select(layout) },
+    "../lib/shortcuts": { shortcutLabel: id => ({ "show-dashboard": "Ctrl+D", "quick-open": "Ctrl+P", "command-palette": "Ctrl+Shift+P" })[id] },
     "lucide-react": icons,
   });
+  return { TopBar, layout };
+}
+
+test("the Dashboard segment selects a workspace and carries the waiting count and shortcut", async () => {
+  let mode = "agent";
+  const { TopBar, layout } = await loadTopBar();
   const render = () => TopBar({ mode, onModeChange: next => { mode = next; } });
+  const iconsOnly = render();
+  layout.railLabels = true;
+  const labeled = render();
+  for (const mode of ["dashboard", "agent", "chat", "knowledge", "dumb"]) {
+    const id = `top-bar-mode-${mode}`;
+    assert.ok(find(iconsOnly, id + "-icon"));
+    assert.ok(find(iconsOnly, id)["aria-label"]);
+    assert.equal(find(iconsOnly, id + "-label"), undefined);
+    assert.ok(find(labeled, id + "-label"));
+  }
   const button = find(render(), "top-bar-mode-dashboard");
   assert.equal(button["aria-pressed"], false);
   assert.match(button.title, /Dashboard.*2 requests waiting.*Ctrl\+D/);
@@ -78,6 +94,40 @@ test("the Dashboard segment selects a workspace and carries the waiting count an
   assert.equal(find(render(), "top-bar-quick-open"), undefined);
   find(render(), "top-bar-mode-agent").onClick();
   assert.ok(find(render(), "top-bar-quick-open"));
+});
+
+test("Knowledge top bar offers file search and commands with a vault and no Agent project", async () => {
+  const { TopBar } = await loadTopBar();
+  const { KnowledgePalette } = await load("../components/KnowledgeMode/KnowledgePalette.tsx", {
+    react: React, "@/lib/cn": { cn: () => "" }, "@/lib/commands": { fuzzyScore: () => 1 },
+  });
+  const renderPalette = mode => renderToStaticMarkup(React.createElement(KnowledgePalette, {
+    open: true, mode, loadingFiles: false, items: [
+      { id: "file", group: "Files", label: "Diary.md" },
+      { id: "command", group: "Commands", label: "Open graph" },
+    ],
+  }));
+  const render = hasVault => TopBar({
+    mode: "knowledge", hasVault, active: null,
+    onQuickOpen: () => renderPalette("files"), onCommands: () => renderPalette("commands"),
+  });
+  const bar = render(true);
+  const search = find(bar, "top-bar-knowledge-quick-open");
+  const commands = find(bar, "top-bar-knowledge-commands");
+  assert.equal(search.disabled, false);
+  assert.equal(commands.disabled, false);
+  assert.match(search.title, /Search files.*Ctrl\+P/);
+  assert.match(commands.title, /Ctrl\+Shift\+P/);
+  assert.equal(find(bar, "top-bar-deep-search"), undefined);
+  const files = search.onClick();
+  assert.match(files, /Diary\.md/);
+  assert.doesNotMatch(files, /Open graph/);
+  const actions = commands.onClick();
+  assert.match(actions, /Open graph/);
+  assert.doesNotMatch(actions, /Diary\.md/);
+  assert.equal(find(render(false), search.id).disabled, true);
+  assert.equal(find(render(false), commands.id).disabled, true);
+  assert.ok(find(TopBar({ mode: "agent" }), "top-bar-deep-search"));
 });
 
 test("the Dashboard reveals Agent only after a project or chat opens successfully", async () => {

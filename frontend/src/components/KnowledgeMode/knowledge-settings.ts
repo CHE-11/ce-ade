@@ -35,6 +35,7 @@ export const knowledgeSettingsSections = [
       { id: "new-folder", key: "newNoteFolder", label: "New note folder", folder: true },
       { id: "attachment-folder", key: "attachmentFolder", label: "Attachment folder", folder: true },
       { id: "templates-folder", key: "templatesFolder", label: "Templates folder", folder: true },
+      { id: "hidden-file-globs", key: "hiddenFileGlobs", label: "Hidden file globs", globs: true },
       { id: "aliases", key: "showAliases", label: "Show aliases in titles" },
     ],
   },

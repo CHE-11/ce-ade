@@ -55,6 +55,7 @@ import {
   type ExplorerSearchItem,
   type ExplorerSearchOptions,
 } from "../../../lib/explorer-view";
+import { hiddenFileMatcher } from "../../../lib/file-globs";
 import { statusMark } from "../../../lib/file-status";
 import { clipboardFilePaths, copyFilePaths, listDirectory } from "../../../lib/git-client";
 import { NEW_FILE_EVENT } from "../../../lib/editor-actions";
@@ -89,6 +90,7 @@ type Props = {
   workspace: Pick<Workspace, "activePath" | "diff" | "diffLoading" | "reportError" | "openChange" | "revealChange" | "revealInExplorer"> & Partial<Pick<Workspace, "openInTerminal">>;
   chatFiles?: {
     active?: string;
+    hiddenFileGlobs?: string;
     standalone?: boolean;
     attach?: (path: string, folder: boolean) => void;
     checkClosed: (path: string) => void;
@@ -158,6 +160,15 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     : projectKey(project);
   const stateKey = `explorer:${currentProjectKey}`;
   const [entries, setEntries] = useState<Record<string, DirEntry[]>>(() => readExplorerCache(currentProjectKey) ?? {});
+  const globs = chatFiles?.hiddenFileGlobs;
+  const isHidden = useMemo(() => globs ? hiddenFileMatcher(globs) : undefined, [globs]);
+  // Keep the shared directory cache intact so toggling visibility needs no disk reads.
+  const visibleEntries = useMemo(() => {
+    if (!isHidden) return entries;
+    return Object.fromEntries(Object.entries(entries).map(([dir, items]) => [
+      dir, items.filter(item => !isHidden(item.relativePath)),
+    ]));
+  }, [entries, isHidden]);
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
   const prevProjectKeyRef = useRef(currentProjectKey);
@@ -169,6 +180,12 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [batch, setBatch] = useState<BatchFile[] | null>(null);
   const selectionAnchorRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isHidden) return;
+    setSelected(path => path && isHidden(path) ? null : path);
+    setSelectedPaths(paths => paths.filter(path => !isHidden(path)));
+    if (selectionAnchorRef.current && isHidden(selectionAnchorRef.current)) selectionAnchorRef.current = null;
+  }, [isHidden]);
   const [menu, setMenu] = useState<{ path: string; folder: boolean; x: number; y: number } | null>(null);
   const [filterMenu, setFilterMenu] = useState<{ x: number; y: number; right: number } | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -194,7 +211,9 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     };
   }, [currentProjectKey, visible]);
   const [moving, setMoving] = useState(false);
-  const [flatFiles, setFlatFiles] = useState<string[] | null>(null);
+  const [indexedPaths, setFlatFiles] = useState<string[] | null>(null);
+  const flatFiles = useMemo(() => isHidden && indexedPaths
+    ? indexedPaths.filter(path => !isHidden(path)) : indexedPaths, [indexedPaths, isHidden]);
   const [flatReady, setFlatReady] = useState(false);
   const [flatTruncated, setFlatTruncated] = useState(false);
   const [flatError, setFlatError] = useState<string | null>(null);
@@ -510,18 +529,18 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         add(path, "file");
         for (const parent of parentFolders(path)) add(parent, "folder");
       }
-      for (const list of Object.values(entries)) {
+      for (const list of Object.values(visibleEntries)) {
         for (const entry of list) add(entry.relativePath, entry.kind === "folder" ? "folder" : "file");
       }
     }
     return [...items.values()];
-  }, [searchOpen, changedOnly, filterMarks, flatFiles, entries]);
+  }, [searchOpen, changedOnly, filterMarks, flatFiles, visibleEntries]);
   const rows = useMemo(() => {
     if (searching) return explorerSearchRows(searchItems, searchNeedle, flat, searchOptions);
     if (flat && changedOnly) return flatChangedRows(filterMarks.marks);
     if (flat) return flatFileRows(flatFiles ?? []);
-    return treeRows(entries, expanded, changedOnly, filterMarks.marks, filterMarks.folders, collapsedWhileFiltered.current);
-  }, [searching, searchItems, searchNeedle, searchOptions, flat, changedOnly, entries, expanded, flatFiles, filterMarks]);
+    return treeRows(visibleEntries, expanded, changedOnly, filterMarks.marks, filterMarks.folders, collapsedWhileFiltered.current);
+  }, [searching, searchItems, searchNeedle, searchOptions, flat, changedOnly, visibleEntries, expanded, flatFiles, filterMarks]);
 
   useEffect(() => {
     if (!changedOnly) {
@@ -1027,7 +1046,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   };
 
   const activeRowPath = useMemo(() => {
-    if (chatFiles) return chatFiles.active ?? null;
+    if (chatFiles) return chatFiles.active && !isHidden?.(chatFiles.active) ? chatFiles.active : null;
     if (!activePath) return null;
     if (roots) {
       for (const item of roots) {
@@ -1045,7 +1064,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
       : editorProject && sameProject(editorProject, project)
         ? activePath
         : null;
-  }, [activePath, editorProject, project, roots, chatFiles]);
+  }, [activePath, editorProject, project, roots, chatFiles, isHidden]);
 
   useEffect(() => {
     if (!visible || !activeRowPath) return;
@@ -1344,7 +1363,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   };
 
   const renderDir = (dir: string, depth: number): ReactNode => {
-    const children = childEntries(dir, entries[dir], changedOnly, gitMarks.marks, gitMarks.folders);
+    const children = childEntries(dir, visibleEntries[dir], changedOnly, gitMarks.marks, gitMarks.folders);
     return (
       <>
         {draftRow(dir, depth)}

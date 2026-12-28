@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { toggleFileWrap, wrapsFile } from "./word-wrap.ts";
+import { registerHooks } from "node:module";
+
+const hooks = registerHooks({
+  resolve: (name, context, next) => next(name === "./file-globs" ? "./file-globs.ts" : name, context),
+});
+const { toggleFileWrap, wrapsFile } = await import("./word-wrap.ts");
+hooks.deregister();
 
 const defaults = { wordWrap: false, wrapGlobs: "", noWrapGlobs: "" };
 

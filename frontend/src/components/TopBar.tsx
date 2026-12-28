@@ -25,6 +25,7 @@ type Props = {
   mode: WorkspaceMode;
   onModeChange: (mode: WorkspaceMode) => void;
   active?: Project | null;
+  hasVault?: boolean;
   onQuickOpen?: () => void;
   onDeepSearch?: () => void;
   canDeepSearch?: boolean;
@@ -32,15 +33,20 @@ type Props = {
 };
 
 const toggleClass = "flex size-7 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200";
-export function TopBar({ onNewWindow, mode, onModeChange, active, onQuickOpen, onDeepSearch, canDeepSearch, onCommands }: Props) {
+export function TopBar({ onNewWindow, mode, onModeChange, active, hasVault, onQuickOpen, onDeepSearch, canDeepSearch, onCommands }: Props) {
   const keybindings = useSettings((state) => state.keybindings);
   const waiting = useWaitingCount();
   const dashboardShortcut = shortcutLabel("show-dashboard", keybindings);
-  const quickOpenLabel = shortcutLabel("quick-open", keybindings);
-  const commandsLabel = shortcutLabel("command-palette", keybindings);
+  const knowledge = mode === "knowledge";
+  const prefix = knowledge ? "top-bar-knowledge" : "top-bar";
+  const searchLabel = knowledge ? "Search files" : active ? `Search ${active.name}` : "Open a project to search";
+  const commandTitle = knowledge ? "Knowledge command palette" : "Command palette";
+  const quickOpenLabel = shortcutLabel("quick-open", knowledge ? undefined : keybindings);
+  const commandsLabel = shortcutLabel("command-palette", knowledge ? undefined : keybindings);
   const sideLabel = shortcutLabel("toggle-side", keybindings);
   const bottomLabel = shortcutLabel("toggle-bottom", keybindings);
   const rightLabel = shortcutLabel("toggle-right", keybindings);
+  const railLabels = useLayout((state) => state.railLabels);
   const sideOpen = useLayout((state) => state.left.open && state.left.order.length > 0);
   const bottomOpen = useLayout((state) => state.bottomOpen);
   const rightOpen = useLayout((state) => state.right.open && state.right.order.length > 0);
@@ -73,7 +79,9 @@ export function TopBar({ onNewWindow, mode, onModeChange, active, onQuickOpen, o
                 )}
               >
                 <Icon id={`top-bar-mode-${id}-icon`} size={14} strokeWidth={1.75} aria-hidden="true" />
-                <span id={`top-bar-mode-${id}-label`} className={cn(id !== "dashboard" && "max-[1160px]:hidden")}>{label}</span>
+                {railLabels && (
+                  <span id={`top-bar-mode-${id}-label`} className={cn(id !== "dashboard" && "max-[1160px]:hidden")}>{label}</span>
+                )}
                 {badge > 0 && (
                   <span id="top-bar-dashboard-badge" aria-hidden="true"
                     className="min-w-4 rounded-full bg-amber-600 px-1 text-center text-[10px] leading-4 font-medium text-white tabular-nums">
@@ -90,74 +98,60 @@ export function TopBar({ onNewWindow, mode, onModeChange, active, onQuickOpen, o
         <DevModeChip id="tab-strip-dev-mode" />
       </div>
       <div id="top-bar-drag-left" data-tauri-drag-region className="h-full min-w-2 flex-1" />
-      {mode === "knowledge" && <>
-        <div id="top-bar-knowledge-center" className="flex shrink-0 items-center gap-1">
+      {(knowledge || mode === "agent") && <>
+        <div id={prefix + "-center"} className="flex min-w-0 items-center gap-1">
           <button
-            id="top-bar-knowledge-commands"
+            id={prefix + "-quick-open"}
             type="button"
-            title="Knowledge command palette"
-            aria-label="Knowledge command palette"
-            onClick={onCommands}
-            className="flex h-7 items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900 px-2 text-zinc-500 hover:border-zinc-700 hover:text-zinc-300"
+            onClick={onQuickOpen}
+            disabled={knowledge ? !hasVault : !active}
+            title={quickOpenLabel ? `${searchLabel} (${quickOpenLabel})` : searchLabel}
+            aria-label={searchLabel}
+            className="@container flex h-7 w-56 min-w-10 items-center gap-2 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-500 hover:border-zinc-700 hover:text-zinc-300 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-sky-500"
           >
-            <Command id="top-bar-knowledge-commands-icon" size={14} strokeWidth={1.75} className="shrink-0" />
-            <span id="top-bar-knowledge-commands-label" className="text-xs">Commands</span>
+            <Search id={prefix + "-quick-open-icon"} size={13} className="shrink-0" />
+            <span id={prefix + "-quick-open-label"} className="min-w-0 flex-1 truncate text-left">
+              {searchLabel}
+            </span>
+            {quickOpenLabel ? (
+              <kbd id={prefix + "-quick-open-kbd"} className="hidden shrink-0 @[12rem]:block rounded border border-zinc-700 px-1 font-sans text-[10px] text-zinc-500">
+                {quickOpenLabel}
+              </kbd>
+            ) : null}
+          </button>
+          {!knowledge && (
+            <button
+              id="top-bar-deep-search"
+              type="button"
+              title="Deep Search"
+              aria-label="Deep Search"
+              onClick={onDeepSearch}
+              disabled={!canDeepSearch}
+              className="flex h-7 items-center rounded-md border border-zinc-800 bg-zinc-900 px-2 text-zinc-500 hover:border-zinc-700 hover:text-zinc-300 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-sky-500"
+            >
+              <FolderSearch id="top-bar-deep-search-icon" size={14} strokeWidth={1.75} className="shrink-0" />
+            </button>
+          )}
+          <button
+            id={prefix + "-commands"}
+            type="button"
+            title={commandsLabel ? `${commandTitle} (${commandsLabel})` : commandTitle}
+            aria-label={commandTitle}
+            disabled={knowledge && !hasVault}
+            onClick={onCommands}
+            className="flex h-7 items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900 px-2 text-zinc-500 hover:border-zinc-700 hover:text-zinc-300 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-sky-500"
+          >
+            <Command id={prefix + "-commands-icon"} size={14} strokeWidth={1.75} className="shrink-0" />
             {commandsLabel ? (
-              <kbd id="top-bar-knowledge-commands-kbd" className="shrink-0 rounded border border-zinc-700 px-1 font-sans text-[10px] text-zinc-500">
+              <kbd id={prefix + "-commands-kbd"} className="hidden shrink-0 lg:block rounded border border-zinc-700 px-1 font-sans text-[10px] text-zinc-500">
                 {commandsLabel}
               </kbd>
             ) : null}
           </button>
         </div>
-        <div id="top-bar-knowledge-drag-right" data-tauri-drag-region className="h-full min-w-2 flex-1" />
+        <div id={prefix + "-drag-right"} data-tauri-drag-region className="h-full min-w-2 flex-1" />
       </>}
-      {mode === "agent" && <><div id="top-bar-center" className="flex min-w-0 items-center gap-1">
-        <button
-          id="top-bar-quick-open"
-          type="button"
-          onClick={onQuickOpen}
-          disabled={!active}
-          className="@container flex h-7 w-56 min-w-10 items-center gap-2 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-500 hover:border-zinc-700 hover:text-zinc-300 disabled:opacity-40"
-        >
-          <Search id="top-bar-quick-open-icon" size={13} className="shrink-0" />
-          <span id="top-bar-quick-open-label" className="min-w-0 flex-1 truncate text-left">
-            {active ? `Search ${active.name}` : "Open a project to search"}
-          </span>
-          {quickOpenLabel ? (
-            <kbd id="top-bar-quick-open-kbd" className="hidden shrink-0 @[12rem]:block rounded border border-zinc-700 px-1 font-sans text-[10px] text-zinc-500">
-              {quickOpenLabel}
-            </kbd>
-          ) : null}
-        </button>
-        <button
-          id="top-bar-deep-search"
-          type="button"
-          title="Deep Search"
-          aria-label="Deep Search"
-          onClick={onDeepSearch}
-          disabled={!canDeepSearch}
-          className="flex h-7 items-center rounded-md border border-zinc-800 bg-zinc-900 px-2 text-zinc-500 hover:border-zinc-700 hover:text-zinc-300 disabled:opacity-40"
-        >
-          <FolderSearch id="top-bar-deep-search-icon" size={14} strokeWidth={1.75} className="shrink-0" />
-        </button>
-        <button
-          id="top-bar-commands"
-          type="button"
-          title="Command palette"
-          aria-label="Command palette"
-          onClick={onCommands}
-          className="flex h-7 items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900 px-2 text-zinc-500 hover:border-zinc-700 hover:text-zinc-300"
-        >
-          <Command id="top-bar-commands-icon" size={14} strokeWidth={1.75} className="shrink-0" />
-          {commandsLabel ? (
-            <kbd id="top-bar-commands-kbd" className="hidden shrink-0 lg:block rounded border border-zinc-700 px-1 font-sans text-[10px] text-zinc-500">
-              {commandsLabel}
-            </kbd>
-          ) : null}
-        </button>
-      </div>
-      <div id="top-bar-drag-right" data-tauri-drag-region className="h-full min-w-2 flex-1" />
-      <div id="top-bar-actions" className="flex shrink-0 items-center gap-0.5 pr-1">
+      {mode === "agent" && <div id="top-bar-actions" className="flex shrink-0 items-center gap-0.5 pr-1">
         <button
           id="top-bar-toggle-side"
           type="button"
@@ -191,8 +185,7 @@ export function TopBar({ onNewWindow, mode, onModeChange, active, onQuickOpen, o
         >
           <PanelRight id="top-bar-toggle-agent-icon" size={15} strokeWidth={1.75} />
         </button>
-      </div>
-      </>}
+      </div>}
       <button id="top-bar-new-window" type="button" onClick={onNewWindow}
         aria-label="New Window" title={`New Window ${shortcutLabel("new-window", keybindings)}`}
         className={cn(toggleClass, "h-7 w-auto shrink-0 px-3 focus-visible:outline-2 focus-visible:outline-sky-500")}>

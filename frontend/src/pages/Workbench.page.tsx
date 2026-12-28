@@ -4,6 +4,7 @@ import { LocalFileEditor } from "../components/ChatMode/LocalFileEditor";
 import type { ExplorerChat } from "@/lib/explorer-selection";
 import { ChatMode } from "../components/ChatMode/ChatMode";
 import { KnowledgeMode } from "../components/KnowledgeMode/KnowledgeMode";
+import type { KnowledgePaletteMode } from "../components/KnowledgeMode/KnowledgePalette";
 import { CommandViewer } from "../components/Agent/CommandViewer";
 import { taskConfigChanged } from "../lib/runtime/task-config";
 import { listen } from "@tauri-apps/api/event";
@@ -277,7 +278,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   knowledgeRootRef.current = knowledgeRoot;
   const [knowledgeFiles, setKnowledgeFiles] = useState<string[]>([]);
   const [knowledgeFileNonce, setKnowledgeFileNonce] = useState(0);
-  const [knowledgeCommandNonce, setKnowledgeCommandNonce] = useState(0);
+  const [knowledgePalette, setKnowledgePalette] = useState<KnowledgePaletteMode | null>(null);
   const settingsFolder = useSettings(state => state.settings?.settingsFolder);
   useTranscriptSync(active?.localPath && active.path === agentProject ? active.path : null, settingsFolder);
   const [knowledgeStarted, setKnowledgeStarted] = useState(knowledgeMode);
@@ -1237,17 +1238,19 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
           showWorkspace(next);
         }}
         active={active ?? (multiProject && projectPath ? { id: group?.id ?? "all-projects", name: projectName, path: projectPath, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 } : null)}
-        onQuickOpen={() => openQuick("")}
+        hasVault={!!knowledgeRoot}
+        onQuickOpen={() => knowledgeMode ? setKnowledgePalette("files") : openQuick("")}
         onDeepSearch={() => openQuick("", "deep-search")}
         canDeepSearch={projects.some((item) => item.localPath && item.path)}
-        onCommands={() => knowledgeMode ? setKnowledgeCommandNonce(nonce => nonce + 1) : openQuick(">")}
+        onCommands={() => knowledgeMode ? setKnowledgePalette("commands") : openQuick(">")}
       />
       {dashboardMode && <Dashboard onAddProject={handleAddProject} onShowAgent={() => showWorkspace("agent")} />}
       {chatStarted && <ChatMode key={settingsFolder} folder={settingsFolder} visible={chatMode} workspace={workspace}
         explorerChat={explorerChat} localRoot={localRoot} localFileScope={localFileScope} localPath={standalone || undefined}
         showStatusBar={!zen} updates={updates} onOpenEditorSettings={() => ui.openSettings("editor")} />}
       {knowledgeStarted && <KnowledgeMode visible={knowledgeMode} root={knowledgeRoot} files={knowledgeFiles}
-        fileNonce={knowledgeFileNonce} commandNonce={knowledgeCommandNonce} workspace={workspace} showStatusBar={!zen} updates={updates}
+        fileNonce={knowledgeFileNonce} palette={knowledgePalette} setPalette={setKnowledgePalette}
+        workspace={workspace} showStatusBar={!zen} updates={updates}
         onOpenEditorSettings={() => ui.openSettings("editor")}
         onRootChange={folder => { knowledgeRootRef.current = folder; setKnowledgeRoot(folder); setKnowledgeFiles([]); }} />}
       <ProjectFocusVisible value={!dashboardMode}>
