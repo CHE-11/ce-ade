@@ -1,6 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "../../../lib/cn";
+import { usePrompts } from "../../../lib/editor-actions";
+import { patchAppSettings } from "../../../lib/git-client";
+import { publishProjectsMetrics, useProjectsMetrics } from "../../../lib/projects-metrics";
+import { messageOf } from "../../../lib/tree";
 import { Check, ChevronRight } from "lucide-react";
 import { clampMenuToViewport } from "../../ContextMenu";
 import type { ProjectsTreeView } from "./projects-tree-view";
@@ -9,7 +13,7 @@ const panelWidth = 290;
 const rowClass =
   "flex min-h-8 w-full items-center justify-between gap-2 rounded-md px-2.5 py-1 text-left hover:bg-zinc-800 focus-visible:bg-zinc-800 focus-visible:outline-none disabled:opacity-40 disabled:hover:bg-transparent";
 
-type Anchor = { y: number; right: number };
+type Anchor = { x: number; y: number };
 
 type Props = {
   /** The button that opens this popover. It takes focus back on Escape. */
@@ -25,14 +29,14 @@ type Props = {
 export function ProjectsTreeSettings({ triggerId = "projects-tree-settings", anchor, view, singleOpen, onClose, onView, onSingleOpen }: Props) {
   const panelRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [point, setPoint] = useState(() => clampMenuToViewport(anchor.right - panelWidth, anchor.y, panelWidth, 420));
+  const [point, setPoint] = useState(() => clampMenuToViewport(anchor.x - panelWidth / 2, anchor.y, panelWidth, 420));
 
   useLayoutEffect(() => {
     const panel = panelRef.current;
     if (!panel) return;
     const position = () => {
       const { width, height } = panel.getBoundingClientRect();
-      setPoint(clampMenuToViewport(anchor.right - width, anchor.y, width, height));
+      setPoint(clampMenuToViewport(anchor.x - width / 2, anchor.y, width, height));
     };
     position();
     panel.focus();
@@ -184,8 +188,67 @@ export function ProjectsTreeSettings({ triggerId = "projects-tree-settings", anc
           onChange={() => onView({ alternatingRows: !view.alternatingRows })}
         />
       </div>
+      <ProjectBottomPadding />
     </div>,
     document.body,
+  );
+}
+
+const paddingOptions = [
+  { label: "None", value: 0 },
+  { label: "Small", value: 10 },
+  { label: "Medium", value: 20 },
+  { label: "Large", value: 40 },
+] as const;
+
+// Keep rapid arrow-key changes in order, even if the popover closes.
+let paddingSave = Promise.resolve();
+function saveBottomPadding(bottomPadding: number) {
+  paddingSave = paddingSave.then(async () => {
+    const metrics = useProjectsMetrics.getState();
+    publishProjectsMetrics({ ...metrics, bottomPadding });
+    try {
+      await patchAppSettings({ projectsBottomPadding: bottomPadding });
+    } catch (error) {
+      const current = useProjectsMetrics.getState();
+      if (current.bottomPadding === bottomPadding) {
+        publishProjectsMetrics({ ...current, bottomPadding: metrics.bottomPadding });
+      }
+      usePrompts.getState().setNotice(messageOf(error));
+    }
+  });
+}
+
+function ProjectBottomPadding() {
+  const padding = useProjectsMetrics((metrics) => metrics.bottomPadding);
+  const id = "projects-tree-settings-bottom-padding";
+  return (
+    <fieldset id={id} className="mt-1 min-w-0 px-2.5 pb-2">
+      <legend id={`${id}-label`} className="mb-1.5 w-full">
+        Project Bottom Padding
+        <span id={`${id}-value`} className="float-right text-zinc-400 tabular-nums">{padding}px</span>
+      </legend>
+      <div id={`${id}-options`} className="grid grid-cols-4 rounded-md bg-zinc-950 p-0.5">
+        {paddingOptions.map(({ label, value }) => (
+          <label
+            id={`${id}-${value}-label`}
+            key={value}
+            title={`${value}px`}
+            className="relative flex h-7 cursor-pointer items-center justify-center rounded text-xs text-zinc-400 hover:text-zinc-100 has-checked:bg-zinc-800 has-checked:font-medium has-checked:text-zinc-100 has-focus-visible:outline-1 has-focus-visible:outline-sky-500"
+          >
+            <input
+              id={`${id}-${value}`}
+              className="sr-only"
+              type="radio"
+              name={id}
+              checked={padding === value}
+              onChange={() => saveBottomPadding(value)}
+            />
+            {label}
+          </label>
+        ))}
+      </div>
+    </fieldset>
   );
 }
 

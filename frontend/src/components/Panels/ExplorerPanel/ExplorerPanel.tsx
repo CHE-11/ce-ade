@@ -169,7 +169,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const [entries, setEntries] = useState<Record<string, DirEntry[]>>(() => readExplorerCache(currentProjectKey) ?? {});
   const appearance = chatFiles?.appearance;
   const rowHeight = appearance?.rowHeight;
-  const iconSize = appearance?.iconSize;
+  const iconSize = appearance?.iconSize ?? "1.08em";
   const globs = chatFiles?.hiddenFileGlobs;
   const isHidden = useMemo(() => globs ? hiddenFileMatcher(globs) : undefined, [globs]);
   // Keep the shared directory cache intact so toggling visibility needs no disk reads.
@@ -1199,7 +1199,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const draftRow = (parent: string, depth: number) =>
     draft && draft.mode !== "rename" && (flat ? parent === "" : draft.parent === parent) ? (
       <div id={sid("explorer-draft-row")} className="flex items-center gap-1" style={explorerRowStyle(depth)}>
-        {flat ? null : <span id={sid("explorer-draft-spacer")} style={{ width: iconSize }} className="w-3.5 shrink-0" />}
+        {flat ? null : <span id={sid("explorer-draft-spacer")} style={{ width: iconSize }} className="shrink-0" />}
         <FileIcon id={sid("explorer-draft-icon")} size={iconSize} path={draft.value || "new"} folder={draft.mode === "folder"} />
         <DraftInput id={sid("explorer-draft-input")} draft={draft} onChange={(value) => setDraft({ ...draft, value })} onCommit={() => void commitDraft()} onCancel={() => setDraft(null)} />
       </div>
@@ -1307,14 +1307,14 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
           title={isRootFolder ? nodeLoc.rootProject : fileName(path) === path ? undefined : (roots ? `${rootMap.get(nodeLoc.rootId ?? "")?.name ?? ""}/${nodeLoc.relativePath}` : path)}
         >
           {showPath ? null : (
-            <span id={domId("explorer-chevron", path)} style={{ width: iconSize }} className="flex w-3.5 shrink-0 items-center justify-center text-zinc-500">
+            <span id={domId("explorer-chevron", path)} style={{ width: iconSize }} className="flex shrink-0 items-center justify-center text-zinc-500">
               {folder ? (
                 loading[path] ? (
-                  <Loader2 size={appearance?.fontSize ?? 12} className="animate-spin" />
+                  <Loader2 size="0.92em" className="animate-spin" />
                 ) : isOpen ? (
-                  <ChevronDown size={appearance?.fontSize ?? 13} />
+                  <ChevronDown size="1em" />
                 ) : (
-                  <ChevronRight size={appearance?.fontSize ?? 13} />
+                  <ChevronRight size="1em" />
                 )
               ) : null}
             </span>
@@ -1341,22 +1341,22 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
             </span>
           )}
           {(agentTouched || (!renaming && (ignored || mark))) && (
-            <span id={domId("explorer-indicators", path)} className="grid shrink-0 grid-cols-[14px_14px_11px_12px] place-items-center gap-x-1">
+            <span id={domId("explorer-indicators", path)} className="grid shrink-0 grid-cols-[1.08em_1.08em_0.85em_0.92em] place-items-center gap-x-1">
               {ignored?.agent && !renaming && (
                 <span id={domId("explorer-agent-ignored", path)} className="col-start-1 row-start-1 text-violet-400" title="Ignored by the agent (.agentignore)">
-                  <BotOff id={domId("explorer-agent-ignored-icon", path)} size={14} role="img" aria-label="Ignored by the agent" />
+                  <BotOff id={domId("explorer-agent-ignored-icon", path)} size="1.08em" role="img" aria-label="Ignored by the agent" />
                 </span>
               )}
               {ignored?.suggestion && !renaming && (
                 <span id={domId("explorer-suggestion-ignored", path)} className="col-start-2 row-start-1 text-amber-400" title="Inline AI suggestions disabled by ignore rules">
-                  <LightbulbOff id={domId("explorer-suggestion-ignored-icon", path)} size={14} role="img" aria-label="Ignored for inline AI suggestions" />
+                  <LightbulbOff id={domId("explorer-suggestion-ignored-icon", path)} size="1.08em" role="img" aria-label="Ignored for inline AI suggestions" />
                 </span>
               )}
               {agentTouched && (
-                <Sparkles id={domId("explorer-agent", path)} size={11} className="col-start-3 row-start-1 text-violet-300" aria-label="Changed by the agent" />
+                <Sparkles id={domId("explorer-agent", path)} size="0.85em" className="col-start-3 row-start-1 text-violet-300" aria-label="Changed by the agent" />
               )}
               {mark && !renaming && (folder ? (
-                <span id={domId("explorer-dot", path)} className={cn("col-start-4 row-start-1 size-1.5 rounded-full bg-current", mark.className)} />
+                <span id={domId("explorer-dot", path)} className={cn("col-start-4 row-start-1 size-[0.46em] rounded-full bg-current", mark.className)} />
               ) : (
                 <span id={domId("explorer-mark", path)} className={cn("col-start-4 row-start-1 text-[10px] font-semibold", mark.className)} title={mark.label}>
                   {mark.letter}

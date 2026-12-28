@@ -29,24 +29,27 @@ export function MarkdownSection({ node, children, ...props }: ComponentPropsWith
   const label = (collapsed ? "Expand " : "Collapse ") + (node?.properties["data-md-title"] || "section");
 
   return (
-    <section id={id} className="relative mt-3 first:mt-0 [&:not(:first-child):has(>h1,>h2)]:mt-4">
-      {heading}
-      {canFold ? (
-        <button
-          id={id + "-toggle"}
-          type="button"
-          title={label}
-          aria-label={label}
-          aria-expanded={!collapsed}
-          aria-controls={id + "-body"}
-          className={cn("absolute -left-5 -translate-x-[2px] flex size-5 cursor-pointer items-center justify-center rounded hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-1 focus-visible:outline-sky-400",
-            isLargeHeading ? "top-1" : "top-0",
-            collapsed ? "text-zinc-200" : "text-zinc-500")}
-          onClick={() => context.toggle(line)}
-        >
-          <ChevronRight id={id + "-icon"} aria-hidden size={14} className={cn(!collapsed && "rotate-90")} />
-        </button>
-      ) : null}
+    <section id={id} className={cn("first:mt-0", isLargeHeading ? "mt-4" : "mt-3")}>
+      <div id={id + "-heading"} className="relative">
+        {heading}
+        {canFold ? (
+          <button
+            id={id + "-toggle"}
+            type="button"
+            title={label}
+            aria-label={label}
+            aria-expanded={!collapsed}
+            aria-controls={id + "-body"}
+            className={cn("absolute top-0 -left-5 my-auto -translate-x-[2px] flex size-5 cursor-pointer items-center justify-center rounded hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-1 focus-visible:outline-sky-400",
+              // Exclude the padding and underline below H1 and H2 from the centering area.
+              isLargeHeading ? "bottom-[calc(var(--spacing)+1px)]" : "bottom-0",
+              collapsed ? "text-zinc-200" : "text-zinc-500")}
+            onClick={() => context.toggle(line)}
+          >
+            <ChevronRight id={id + "-icon"} aria-hidden size={14} className={cn(!collapsed && "rotate-90")} />
+          </button>
+        ) : null}
+      </div>
       <div id={id + "-body"} data-md-body={line} hidden={collapsed}>{body}</div>
     </section>
   );

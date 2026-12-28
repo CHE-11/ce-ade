@@ -222,6 +222,7 @@ export function ChatModeTabs({ state, titles, sessions, savedModels, activate, c
           }}
           onClick={event => pick(event, key, tab.kind === "chat")}
           className={cn("relative flex shrink-0 touch-none cursor-pointer select-none items-center gap-2 border-r border-zinc-800 px-3 text-xs text-zinc-400 hover:bg-zinc-900",
+            tabStyle.showTitle && "[&_svg]:size-[1.1em]",
             dragging && "cursor-grabbing",
             dragging && press.current?.keys.includes(key) && "bg-sky-500/15",
             current && "bg-zinc-950 text-white shadow-[inset_0_2px_#38bdf8]",

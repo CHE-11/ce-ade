@@ -72,8 +72,8 @@ export function SavedChatRow({ id, item, grouped, style, wrap, compactMetadata, 
   onMenu?: (x: number, y: number) => void;
 }) {
   const brand = hasAgentBrand(item.agent)
-    ? <AgentBrandIcon id={id + "-icon"} agent={item.agent} className="size-3" />
-    : <Sparkles id={id + "-icon"} size={12} className="shrink-0 text-violet-300" />;
+    ? <AgentBrandIcon id={id + "-icon"} agent={item.agent} className="size-[0.92em]" />
+    : <Sparkles id={id + "-icon"} size="0.92em" className="shrink-0 text-violet-300" />;
   const title = item.title.trim() || "Untitled chat";
   const hint = [title, "Synced", item.runningOn?.length && "Running on " + item.runningOn.join(", "), "Right-click for sharing details", item.sourceDevice, item.updatedAt && absoluteTime(item.updatedAt)].filter(Boolean).join(" · ");
   return (
@@ -88,15 +88,15 @@ export function SavedChatRow({ id, item, grouped, style, wrap, compactMetadata, 
       className={cn("flex w-full cursor-pointer items-center text-left select-none hover:bg-zinc-800/60 hover:text-zinc-200 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-400",
         item.archived ? "text-zinc-500" : "text-zinc-400",
         style ? "gap-1" : "h-[22px] gap-1.5 pr-3", !style && (grouped ? "pl-7" : "pl-2"), wrap && "py-1")}>
-      {style ? !grouped && brand : (grouped ? <MessageSquare id={id + "-icon"} size={12} className="shrink-0 text-zinc-500" /> : brand)}
+      {style ? !grouped && brand : (grouped ? <MessageSquare id={id + "-icon"} size="0.92em" className="shrink-0 text-zinc-500" /> : brand)}
       <span id={id + "-name"} className={cn("min-w-0 flex-1", wrap ? "break-all whitespace-normal" : "truncate")}>{title}</span>
       {item.archived && (compactMetadata ? (
-        <CircleX id={id + "-closed"} size={12} role="img" aria-label="Closed" className="shrink-0 text-zinc-500" />
+        <CircleX id={id + "-closed"} size="0.92em" role="img" aria-label="Closed" className="shrink-0 text-zinc-500" />
       ) : (
         <span id={id + "-closed"} className={cn("shrink-0 text-zinc-600", style && "text-[10px]")}>Closed</span>
       ))}
       {!style && item.updatedAt && <span id={id + "-time"} className="shrink-0 text-zinc-600">{relativeTime(item.updatedAt, compactMetadata)}</span>}
-      <Cloud id={id + "-synced"} size={14} className="shrink-0 text-sky-400" />
+      <Cloud id={id + "-synced"} size="1.08em" className="shrink-0 text-sky-400" />
     </button>
   );
 }

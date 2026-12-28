@@ -66,7 +66,7 @@ export function Dashboard({ onAddProject, onShowAgent }: { onAddProject: () => v
   const visible = filterDashboard(data, filters);
   const questions = useDashboardQuestions(data, filters);
   const singleOpen = useSettings((state) => state.singleProjectOpen);
-  const [settingsMenu, setSettingsMenu] = useState<{ y: number; right: number } | null>(null);
+  const [settingsMenu, setSettingsMenu] = useState<{ x: number; y: number } | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [briefOpen, setBriefOpen] = useState(() => useDashboardState.getState().brief.status !== "idle");
   const [target, setTarget] = useState<BriefRow["target"] | null>(null);
@@ -216,7 +216,7 @@ export function Dashboard({ onAddProject, onShowAgent }: { onAddProject: () => v
           <ContextMenuItem id="dashboard-menu-group" icon={<Group id="dashboard-menu-group-icon" />} label="New group"
             onClick={() => { closeMenu(); void addGroup(showAgent); }} />
           <ContextMenuItem id="dashboard-settings" icon={<SlidersHorizontal id="dashboard-settings-icon" />} label="Project tree settings"
-            onClick={() => { closeMenu(); setSettingsMenu({ y: menu.y, right: menu.x }); }} />
+            onClick={() => { closeMenu(); setSettingsMenu(menu); }} />
         </ContextMenu>
       ) : null}
     </div>

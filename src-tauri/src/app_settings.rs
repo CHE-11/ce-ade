@@ -1059,6 +1059,7 @@ pub struct AppSettingsPatch {
     pub last_opened_repo: Option<String>,
     pub keybindings: Option<BTreeMap<String, String>>,
     pub single_project_open: Option<bool>,
+    pub projects_bottom_padding: Option<u32>,
     pub icon_only_tabs: Option<bool>,
     pub show_icon_names_on_hover: Option<bool>,
     pub tab_style: Option<TabStyle>,
@@ -1090,6 +1091,7 @@ impl Default for AppSettingsPatch {
             last_opened_repo: None,
             keybindings: None,
             single_project_open: None,
+            projects_bottom_padding: None,
             icon_only_tabs: None,
             show_icon_names_on_hover: None,
             tab_style: None,
@@ -1563,6 +1565,9 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
         }
         if let Some(single) = patch.single_project_open {
             file.single_project_open = single;
+        }
+        if let Some(padding) = patch.projects_bottom_padding {
+            file.projects_bottom_padding = padding;
         }
         if let Some(enabled) = patch.icon_only_tabs {
             file.icon_only_tabs = enabled;
@@ -4658,6 +4663,11 @@ mod tests {
         let patch: super::AppSettingsPatch = serde_json::from_str(r#"{"theme":"nord"}"#).unwrap();
         assert_eq!(patch.theme.as_deref(), Some("nord"));
         assert!(patch.color_mode.is_none());
+        assert!(patch.projects_bottom_padding.is_none());
+        let patch: super::AppSettingsPatch =
+            serde_json::from_str(r#"{"projectsBottomPadding":0}"#).unwrap();
+        assert_eq!(patch.projects_bottom_padding, Some(0));
+        assert!(serde_json::from_str::<super::AppSettingsPatch>(r#"{"projectsBottomPadding":-1}"#).is_err());
         assert!(serde_json::from_str::<super::AppSettingsPatch>(r#"{"theme":false}"#).is_err());
     }
 

@@ -1,3 +1,4 @@
+import { create } from "zustand";
 import { scaledPx, subscribeZoom } from "./zoom";
 
 export const PROJECTS_METRICS_KEY = "ce-ade.projects-metrics";
@@ -30,12 +31,6 @@ export const DEFAULT_PROJECTS_METRICS: ProjectsMetrics = {
   textSize: DEFAULT_PROJECTS_TEXT_SIZE,
 };
 
-/** Nested rows step in by the chevron and the gap before it, before zoom. */
-const PROJECTS_INDENT = 20;
-/** Chevron, gap, icon, and gap, so a note starts where that row's label starts. */
-const PROJECTS_LABEL_OFFSET = 38;
-
-let applied: ProjectsMetrics = { ...DEFAULT_PROJECTS_METRICS };
 
 function paintProjectsMetrics(metrics: ProjectsMetrics, zoom?: number) {
   const root = document.documentElement;
@@ -43,8 +38,6 @@ function paintProjectsMetrics(metrics: ProjectsMetrics, zoom?: number) {
   root.style.setProperty("--projects-bottom-padding", scaledPx(metrics.bottomPadding, zoom));
   root.style.setProperty("--projects-padding", scaledPx(metrics.padding, zoom));
   root.style.setProperty("--projects-text-size", scaledPx(metrics.textSize, zoom));
-  root.style.setProperty("--projects-indent", scaledPx(PROJECTS_INDENT, zoom));
-  root.style.setProperty("--projects-label-offset", scaledPx(PROJECTS_LABEL_OFFSET, zoom));
 }
 
 function clampMetric(value: unknown, min: number, max: number, fallback: number) {
@@ -78,14 +71,14 @@ export function readProjectsMetrics(): ProjectsMetrics {
 
 export function applyProjectsMetrics(metrics: Partial<ProjectsMetrics> | null | undefined) {
   const next = projectsMetricsFrom(metrics);
-  applied = next;
+  useProjectsMetrics.setState(next);
   paintProjectsMetrics(next);
   return next;
 }
 
-applied = readProjectsMetrics();
-paintProjectsMetrics(applied);
-subscribeZoom((zoom) => paintProjectsMetrics(applied, zoom));
+export const useProjectsMetrics = create<ProjectsMetrics>(() => readProjectsMetrics());
+paintProjectsMetrics(useProjectsMetrics.getState());
+subscribeZoom((zoom) => paintProjectsMetrics(useProjectsMetrics.getState(), zoom));
 
 export function publishProjectsMetrics(metrics: Partial<ProjectsMetrics> | null | undefined) {
   const next = applyProjectsMetrics(metrics);

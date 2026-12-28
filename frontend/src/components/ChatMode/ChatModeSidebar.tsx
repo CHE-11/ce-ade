@@ -185,7 +185,7 @@ export function ChatModeSidebar({ visible, history, query = "", search, matches,
             if (!event.detail || !press.current?.moved) click(event, chat);
             press.current = null;
           }}>
-          <MessageSquare id={`chat-icon-${chat.id}`} size={12} className="ml-2 shrink-0 text-zinc-500" />
+          <MessageSquare id={`chat-icon-${chat.id}`} size="0.92em" className="ml-2 shrink-0 text-zinc-500" />
           <span id={`history-content-${chat.id}`} className={cn("min-w-0", details && "py-1")}>
             <span id={`history-title-${chat.id}`} className="block truncate">{chat.draft && <span id={`draft-${chat.id}`} className="mr-1 text-amber-400">Draft</span>}{chat.title}</span>
             {info && <span id={`history-details-${chat.id}`} className="block truncate text-[0.9em] text-zinc-400">{info}</span>}
@@ -193,12 +193,12 @@ export function ChatModeSidebar({ visible, history, query = "", search, matches,
         </button>
         {(["rename", "delete"] as const).map(kind => {
           const Icon = kind === "rename" ? Pencil : Trash2;
-          return <button id={`history-${kind}-${chat.id}`} key={kind} aria-label={`${kind} ${chat.title}`} className={cn(tool, "opacity-0 group-hover:opacity-100 focus:opacity-100")} onClick={() => act({ kind, id: chat.id, name: chat.title })}><Icon id={`history-icon-${kind}-${chat.id}`} size={12} /></button>;
+          return <button id={`history-${kind}-${chat.id}`} key={kind} aria-label={`${kind} ${chat.title}`} className={cn(tool, "opacity-0 group-hover:opacity-100 focus:opacity-100")} onClick={() => act({ kind, id: chat.id, name: chat.title })}><Icon id={`history-icon-${kind}-${chat.id}`} size="0.92em" /></button>;
         })}
         {closeTab && (
           <button id={`history-close-${chat.id}`} aria-label={`Close tab for ${chat.title}`} title="Close tab"
             className={cn(tool, "text-zinc-400")} onClick={closeTab}>
-            <X id={`history-close-icon-${chat.id}`} size={12} />
+            <X id={`history-close-icon-${chat.id}`} size="0.92em" />
           </button>
         )}
       </div>;
@@ -256,12 +256,12 @@ export function ChatModeSidebar({ visible, history, query = "", search, matches,
           ])}>
           <button id={`sidebar-open-${tab.id}`} title={title} aria-label={`${tab.kind} ${title}`} aria-pressed={current}
             className="flex min-h-[var(--chat-row-height)] min-w-0 flex-1 items-center gap-1 text-left" onClick={activate}>
-            <Icon id={`sidebar-icon-${tab.id}`} size={12} className="ml-2 shrink-0 text-zinc-500" />
+            <Icon id={`sidebar-icon-${tab.id}`} size="0.92em" className="ml-2 shrink-0 text-zinc-500" />
             <span id={`sidebar-title-${tab.id}`} className="truncate">{tab.kind === "file" && tab.dirty && "● "}{title}</span>
           </button>
           <button id={`sidebar-close-${tab.id}`} aria-label={`Close tab for ${title}`} title="Close tab"
             className={cn(tool, "text-zinc-400")} onClick={dismiss}>
-            <X id={`sidebar-close-icon-${tab.id}`} size={12} />
+            <X id={`sidebar-close-icon-${tab.id}`} size="0.92em" />
           </button>
         </div>;
       })}

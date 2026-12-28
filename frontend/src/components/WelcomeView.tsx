@@ -52,7 +52,7 @@ export function WelcomeView({ project, onOpenProject, onAddProject, onCloneProje
               {project ? project.name : "ce-ade"}
             </h1>
             <p id="welcome-subtitle" title={project?.path} className="truncate text-sm text-zinc-400">
-              {project ? project.path : "Agentic development environment"}
+              {project ? project.path : "Agentic Development Environment"}
             </p>
           </div>
         </div>

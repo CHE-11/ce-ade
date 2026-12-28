@@ -99,8 +99,9 @@ details[open] > summary:not(.list-none, .flex)::before {
   --projects-row-height: 22px;
   --projects-padding: 8px;
   --projects-text-size: 13px;
-  --projects-indent: 20px;
-  --projects-label-offset: 38px;
+  --projects-icon-slot: max(1rem, 1.23em);
+  --projects-indent: calc(var(--projects-icon-slot) + 0.25rem);
+  --projects-label-offset: calc(var(--projects-indent) + 1.08em + 0.25rem);
   --explorer-row-height: 22px;
   --explorer-padding: 8px;
   --explorer-text-size: 13px;

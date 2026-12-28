@@ -1512,6 +1512,7 @@ export type DecisionKeyRequest = { action: "status" | "remove" } | { action: "sa
 export interface AppSettingsPatch {
   theme?: AppSettings["theme"];
   colorMode?: AppSettings["colorMode"];
+  projectsBottomPadding?: number;
   tabStyle?: TabStyle;
   defaultProjectsFolder?: string;
 }

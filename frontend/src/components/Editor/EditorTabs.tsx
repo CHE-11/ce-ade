@@ -315,7 +315,7 @@ const EditorTabItem = memo(function EditorTabItem({
       }}
       className={cn(
         "editor-tab group relative flex max-w-56 min-w-0 shrink-0 cursor-pointer items-center border-r border-zinc-800/80 text-xs select-none",
-        iconOnly ? "min-w-10 justify-center gap-1" : "gap-1.5",
+        iconOnly ? "min-w-10 justify-center gap-1" : "gap-1.5 [&>svg]:size-[1.1em] [&>button.relative>svg]:size-[1em]",
         iconOnly && revealNamesOnHover && "editor-tab-hover-names hover:justify-start hover:gap-1.5 focus-within:justify-start focus-within:gap-1.5",
         active ? "editor-tab-active bg-zinc-900 text-zinc-100" : "text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-200",
         selected && "bg-sky-500/15 text-zinc-100 ring-1 ring-inset ring-sky-400/35",

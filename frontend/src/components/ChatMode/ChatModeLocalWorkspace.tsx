@@ -187,7 +187,7 @@ export function ChatModeLocalWorkspace({ explorerChat, onShowChat, visible, root
           return <button id={`chat-local-entry-${index}`} key={entry.relativePath} title={entry.name}
             className="flex min-h-[var(--chat-row-height)] w-full items-center gap-2 text-left hover:bg-zinc-800"
             onClick={() => entry.kind === "folder" ? setDirectory(entry.relativePath) : void openFiles([joinPath(root, entry.relativePath)])}>
-            <Icon id={`chat-local-entry-icon-${index}`} size={14} className="shrink-0" />
+            <Icon id={`chat-local-entry-icon-${index}`} size="1.08em" className="shrink-0" />
             <span id={`chat-local-entry-name-${index}`} className="truncate">{entry.name}</span>
           </button>;
         })}

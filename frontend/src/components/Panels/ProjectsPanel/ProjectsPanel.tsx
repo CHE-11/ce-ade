@@ -249,7 +249,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
   const [collapsedAgents, setCollapsedAgents] = useState<Record<string, boolean>>({});
   const [focusedGroupId, setFocusedGroupId] = useState<string | null>(null);
   const [focusedProjectId, setFocusedProjectId] = useState<string | null>(null);
-  const [settingsMenu, setSettingsMenu] = useState<{ y: number; right: number } | null>(null);
+  const [settingsMenu, setSettingsMenu] = useState<{ x: number; y: number } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [projectQuery, setProjectQuery] = useState("");
   const [worktrees, setWorktrees] = useState<LinkedWorktreeNames>({});
@@ -1693,7 +1693,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
           aria-expanded={settingsMenu !== null}
           onClick={(event) => {
             const rect = event.currentTarget.getBoundingClientRect();
-            setSettingsMenu((current) => (current ? null : { y: rect.bottom + 4, right: rect.right }));
+            setSettingsMenu((current) => (current ? null : { x: rect.left + rect.width / 2, y: rect.bottom + 4 }));
           }}
           className={cn(
             "flex size-6 items-center justify-center rounded",
@@ -1792,13 +1792,13 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                     style={projectsRowStyle(depth)}
                   >
                     {iconPath ? (
-                      <FileIcon id={domId("project-tab-icon", tabKey)} path={iconPath} size={12} />
+                      <FileIcon id={domId("project-tab-icon", tabKey)} path={iconPath} size="0.92em" />
                     ) : browser ? (
-                      <Globe id={domId("project-tab-icon", tabKey)} size={12} className="shrink-0 text-sky-300" />
+                      <Globe id={domId("project-tab-icon", tabKey)} size="0.92em" className="shrink-0 text-sky-300" />
                     ) : tab.kind === "terminal" ? (
-                      <SquareTerminal id={domId("project-tab-icon", tabKey)} size={12} className="shrink-0" />
+                      <SquareTerminal id={domId("project-tab-icon", tabKey)} size="0.92em" className="shrink-0" />
                     ) : (
-                      <Files id={domId("project-tab-icon", tabKey)} size={12} className="shrink-0 text-zinc-500" />
+                      <Files id={domId("project-tab-icon", tabKey)} size="0.92em" className="shrink-0 text-zinc-500" />
                     )}
                     <span id={domId("project-tab-name", tabKey)} className={cn("min-w-0 flex-1 truncate", focused && "underline decoration-zinc-100 underline-offset-2")}>
                       {tabTitle(tab)}
@@ -1822,7 +1822,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                       />
                     ) : (
                       <RowAction id={domId("project-tab-close", tabKey)} label="Close tab" onClick={() => void closeProjectTabs(project.path, [tab])}>
-                        <CloseIcon id={domId("project-tab-close-icon", tabKey)} size={12} />
+                        <CloseIcon id={domId("project-tab-close-icon", tabKey)} size="0.92em" />
                       </RowAction>
                     )}
                   </div>
@@ -1832,7 +1832,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                 const item = session.transcript;
                 if (item) return (
                   <div id={domId("project-saved-row", project.id + item.id)} key={item.id}
-                    className={cn("grid grid-cols-[minmax(0,1fr)_1rem_14px] items-center gap-x-1 [&>button>span]:mr-5", view.alternatingRows ? chatRowBackground : plainChatRowBackground)} style={projectsRowStyle(depth, view.chatDetails)}>
+                    className={cn("grid grid-cols-[minmax(0,1fr)_var(--projects-icon-slot)_1.08em] items-center gap-x-1 [&>button>span]:mr-(--projects-indent)", view.alternatingRows ? chatRowBackground : plainChatRowBackground)} style={projectsRowStyle(depth, view.chatDetails)}>
                     <SavedChatRow id={domId("project-saved", project.id + item.id)}
                       item={item} grouped={false} wrap={view.chatDetails}
                       style={{ minWidth: 0, alignSelf: "stretch", gridColumn: "1 / -1", gridRow: 1 }}
@@ -1845,7 +1845,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                     <RowAction id={domId("project-saved-hide", project.id + item.id)} label="Hide synced chat"
                       className="col-start-2 row-start-1"
                       onClick={() => hideChat(project.id, item.id)}>
-                      <X id={domId("project-saved-hide-icon", project.id + item.id)} size={12} />
+                      <X id={domId("project-saved-hide-icon", project.id + item.id)} size="0.92em" />
                     </RowAction>
                   </div>
                 );
@@ -1889,9 +1889,9 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                     style={projectsRowStyle(depth, view.chatDetails)}
                   >
                     {hasAgentBrand(agentName) ? (
-                      <AgentBrandIcon id={domId("project-chat-icon", chatKey)} agent={agentName} className="size-3 shrink-0" />
+                      <AgentBrandIcon id={domId("project-chat-icon", chatKey)} agent={agentName} className="size-[0.92em] shrink-0" />
                     ) : (
-                      <Sparkles id={domId("project-chat-icon", chatKey)} size={12} className="shrink-0 text-violet-300" />
+                      <Sparkles id={domId("project-chat-icon", chatKey)} size="0.92em" className="shrink-0 text-violet-300" />
                     )}
                     {editing ? (
                       <input
@@ -1948,7 +1948,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                     {worktree && (
                       <span id={domId("project-chat-worktree", chatKey)} title={worktree}
                         role="img" aria-label={`Worktree: ${worktree}`} className="shrink-0 text-zinc-400">
-                        <TreePine id={domId("project-chat-worktree-icon", chatKey)} size={13} aria-hidden="true" />
+                        <TreePine id={domId("project-chat-worktree-icon", chatKey)} size="1em" aria-hidden="true" />
                       </span>
                     )}
                     {extras.length > 0 && <span id={domId("project-chat-projects", chatKey)}
@@ -1962,18 +1962,18 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                           <>
                             {session.recordId && (
                               <RowAction id={domId("project-chat-rename", chatKey)} label="Rename chat" onClick={() => startRename(chatKey, session)}>
-                                <Pencil id={domId("project-chat-rename-icon", chatKey)} size={12} />
+                                <Pencil id={domId("project-chat-rename-icon", chatKey)} size="0.92em" />
                               </RowAction>
                             )}
                             <RowAction id={domId("project-chat-close", chatKey)} label={isDraftChat(session) ? "Delete draft" : "Archive chat"} danger={isDraftChat(session)} onClick={() => removeChat(project, agentName, session)}>
                               {isDraftChat(session)
-                                ? <Trash2 id={domId("project-chat-close-icon", chatKey)} size={12} />
-                                : <Archive id={domId("project-chat-close-icon", chatKey)} size={12} />}
+                                ? <Trash2 id={domId("project-chat-close-icon", chatKey)} size="0.92em" />
+                                : <Archive id={domId("project-chat-close-icon", chatKey)} size="0.92em" />}
                             </RowAction>
                           </>
                         )}
                       </div>
-                      <span id={domId("project-chat-status-slot", chatKey)} className="grid size-4 place-items-center">
+                      <span id={domId("project-chat-status-slot", chatKey)} className="grid size-(--projects-icon-slot) place-items-center">
                         {editing || (!status && !hasApproval && !hasQuestion && !hasPlan) ? null : (
                           <StatusMark
                             id={domId("project-chat-status", chatKey)}
@@ -2041,12 +2041,12 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                         }}
                       />
                     ) : (
-                      <span id={domId("project-indent", project.id)} className="size-4 shrink-0" aria-hidden />
+                      <span id={domId("project-indent", project.id)} className="size-(--projects-icon-slot) shrink-0" aria-hidden />
                     )}
                     {hasChildren && open ? (
-                      <FolderOpen id={domId("project-icon", project.id)} size={14} className="shrink-0 text-sky-400" />
+                      <FolderOpen id={domId("project-icon", project.id)} size="1.08em" className="shrink-0 text-sky-400" />
                     ) : (
-                      <Folder id={domId("project-icon-closed", project.id)} size={14} className="shrink-0 text-sky-400" />
+                      <Folder id={domId("project-icon-closed", project.id)} size="1.08em" className="shrink-0 text-sky-400" />
                     )}
                     <span
                       id={domId("project-name", project.id)}
@@ -2066,7 +2066,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                     >
                       {project.name || fileName(project.path)}
                     </span>
-                    {open && cache?.loading ? <Loader2 id={domId("project-loading", project.id)} size={12} className="shrink-0 animate-spin text-zinc-500" /> : null}
+                    {open && cache?.loading ? <Loader2 id={domId("project-loading", project.id)} size="0.92em" className="shrink-0 animate-spin text-zinc-500" /> : null}
                     {terminalSummary && <TerminalStatusIcon id={domId("project-terminal-summary", project.id)} {...terminalSummary} />}
                     <RowIcons id={domId("project-icons", project.id)}>
                       <span id={domId("project-status-slot", project.id)} className="grid place-items-center">
@@ -2074,7 +2074,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                           hasApproval={projectHasApproval(project.path)} hasQuestion={projectHasQuestion(project.path)} hasPlan={projectHasPlan(project.path)} />
                       </span>
                       <span id={domId("project-badge-slot", project.id)} className="grid place-items-center">
-                        {gitStatuses[key]?.dirty ? <GitBranch id={domId("project-git-dirty", project.id)} size={12} className="shrink-0 text-red-400" aria-label="Uncommitted Git changes" /> : null}
+                        {gitStatuses[key]?.dirty ? <GitBranch id={domId("project-git-dirty", project.id)} size="0.92em" className="shrink-0 text-red-400" aria-label="Uncommitted Git changes" /> : null}
                       </span>
                       <button
                         id={domId("project-focus", project.id)}
@@ -2088,13 +2088,13 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                           setFocusedProjectId((current) => (current === project.id ? null : project.id));
                         }}
                         className={cn(
-                          "relative z-10 flex size-4 shrink-0 items-center justify-center rounded transition-opacity",
+                          "relative z-10 flex size-(--projects-icon-slot) shrink-0 items-center justify-center rounded transition-opacity",
                           focusedProjectId === project.id
                             ? "bg-sky-500/20 text-sky-300 opacity-100"
                             : "text-zinc-500 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-zinc-800 hover:text-zinc-200",
                         )}
                       >
-                        <Focus id={domId("project-focus-icon", project.id)} size={12} />
+                        <Focus id={domId("project-focus-icon", project.id)} size="0.92em" />
                       </button>
                       <button
                         id={domId("project-files", project.id)}
@@ -2110,13 +2110,13 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                         }}
                         onContextMenu={(event) => showMenu(event, { kind: "files", project, x: event.clientX, y: event.clientY })}
                         className={cn(
-                          "relative z-10 flex size-4 shrink-0 items-center justify-center rounded transition-opacity",
+                          "relative z-10 flex size-(--projects-icon-slot) shrink-0 items-center justify-center rounded transition-opacity",
                           filesProjectId === project.id
                             ? "bg-sky-500/20 text-sky-300 opacity-100"
                             : "text-zinc-500 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-zinc-800 hover:text-zinc-200",
                         )}
                       >
-                        <Files id={domId("project-files-icon", project.id)} size={13} />
+                        <Files id={domId("project-files-icon", project.id)} size="1em" />
                       </button>
                     </RowIcons>
                   </div>
@@ -2141,12 +2141,12 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                                 setCollapsedAgents((current) => ({ ...current, [tabsKey]: tabsOpen }));
                               }}
                             />
-                            <Files id={domId("project-tabs-icon", project.id)} size={13} className="shrink-0 text-zinc-400" />
+                            <Files id={domId("project-tabs-icon", project.id)} size="1em" className="shrink-0 text-zinc-400" />
                             <span id={domId("project-tabs-name", project.id)} className="min-w-0 flex-1 truncate">
                               Open tabs
                             </span>
                             <RowAction id={domId("project-tabs-close", project.id)} label="Close tabs" onClick={() => void closeProjectTabs(project.path, tabs)}>
-                              <X id={domId("project-tabs-close-icon", project.id)} size={12} />
+                              <X id={domId("project-tabs-close-icon", project.id)} size="0.92em" />
                             </RowAction>
                           </div>
                           {tabsOpen ? (
@@ -2172,9 +2172,9 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                             style={projectsRowStyle(depth + 1)}
                           >
                             {terminalsOpen
-                              ? <ChevronDown id={domId("project-terminals-chevron", project.id)} size={13} className="w-4 text-zinc-500" />
-                              : <ChevronRight id={domId("project-terminals-chevron", project.id)} size={13} className="w-4 text-zinc-500" />}
-                            <SquareTerminal id={domId("project-terminals-icon", project.id)} size={13} className="text-zinc-400" />
+                              ? <ChevronDown id={domId("project-terminals-chevron", project.id)} size="1em" className="w-(--projects-icon-slot) shrink-0 text-zinc-500" />
+                              : <ChevronRight id={domId("project-terminals-chevron", project.id)} size="1em" className="w-(--projects-icon-slot) shrink-0 text-zinc-500" />}
+                            <SquareTerminal id={domId("project-terminals-icon", project.id)} size="1em" className="text-zinc-400" />
                             Terminals
                           </button>
                           {terminalsOpen && (
@@ -2197,7 +2197,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                                   className="flex w-full cursor-pointer items-center gap-1 text-left text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200"
                                   style={projectsRowStyle(depth + 2)}
                                 >
-                                  <SquareTerminal id={domId("project-terminal-icon", tab.key)} size={12} className="shrink-0" />
+                                  <SquareTerminal id={domId("project-terminal-icon", tab.key)} size="0.92em" className="shrink-0" />
                                   <span id={domId("project-terminal-name", tab.key)} className="min-w-0 flex-1 truncate">{terminalLabel(tab)}</span>
                                   <TerminalStatusIcon id={domId("project-terminal-status", tab.key)} status={terminalStatus(tab)} />
                                   <TerminalActions
@@ -2253,9 +2253,9 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                                 }}
                               />
                               {hasAgentBrand(agent.name) ? (
-                                <AgentBrandIcon id={domId("project-agent-icon", agentKey)} agent={agent.name} className="size-[13px]" />
+                                <AgentBrandIcon id={domId("project-agent-icon", agentKey)} agent={agent.name} className="size-[1em]" />
                               ) : (
-                                <Sparkles id={domId("project-agent-icon", agentKey)} size={13} className="shrink-0 text-violet-300" />
+                                <Sparkles id={domId("project-agent-icon", agentKey)} size="1em" className="shrink-0 text-violet-300" />
                               )}
                               <span id={domId("project-agent-name", agentKey)} className="min-w-0 flex-1 truncate">
                                 {agent.name}
@@ -2282,7 +2282,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                                   label={`New ${agent.name} chat`}
                                   onClick={() => startAgentChat(project, agent.name)}
                                 >
-                                  <MessageSquarePlus id={domId("project-agent-new-chat-icon", agentKey)} size={12} />
+                                  <MessageSquarePlus id={domId("project-agent-new-chat-icon", agentKey)} size="0.92em" />
                                 </RowAction>
                               </RowIcons>
                             </div>
@@ -2412,7 +2412,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                             setOpen(groupKey, !open);
                           }}
                         />
-                        <Group id={domId("project-group-icon", group.id)} size={14} className="shrink-0 text-amber-300" />
+                        <Group id={domId("project-group-icon", group.id)} size="1.08em" className="shrink-0 text-amber-300" />
                         <span
                           id={domId("project-group-count", group.id)}
                           title={`${members.length} ${members.length === 1 ? "project" : "projects"}`}
@@ -2468,7 +2468,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                           </span>
                           <span id={domId("project-group-badge-slot", group.id)} className="grid place-items-center">
                             {group.projectIds.some(id => dirtyProjectIds.has(id)) ? (
-                              <GitBranch id={domId("project-group-git-dirty", group.id)} size={12} className="shrink-0 text-red-400" aria-label="At least one project has uncommitted Git changes" />
+                              <GitBranch id={domId("project-group-git-dirty", group.id)} size="0.92em" className="shrink-0 text-red-400" aria-label="At least one project has uncommitted Git changes" />
                             ) : null}
                           </span>
                           {editing ? null : (
@@ -2481,7 +2481,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                                 setFocusedGroupId(group.id);
                               }}
                             >
-                              <Focus id={domId("project-group-focus-icon", group.id)} size={12} />
+                              <Focus id={domId("project-group-focus-icon", group.id)} size="0.92em" />
                             </RowAction>
                           )}
                           {editing ? null : (
@@ -2497,13 +2497,13 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                                 useLayout.getState().toggleProjectsExplorer(group.id);
                               }}
                               className={cn(
-                                "relative z-10 flex size-4 shrink-0 items-center justify-center rounded transition-opacity",
+                                "relative z-10 flex size-(--projects-icon-slot) shrink-0 items-center justify-center rounded transition-opacity",
                                 filesProjectId === group.id
                                   ? "bg-sky-500/20 text-sky-300 opacity-100"
                                   : "text-zinc-500 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-zinc-800 hover:text-zinc-200",
                               )}
                             >
-                              <Files id={domId("project-group-files-icon", group.id)} size={13} />
+                              <Files id={domId("project-group-files-icon", group.id)} size="1em" />
                             </button>
                           )}
                         </RowIcons>
@@ -2622,7 +2622,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
 
 function RowIcons({ id, children }: { id: string; children: ReactNode }) {
   return (
-    <div id={id} className="grid shrink-0 grid-cols-[repeat(4,1rem)] place-items-center gap-1">
+    <div id={id} className="grid shrink-0 grid-cols-[repeat(4,var(--projects-icon-slot))] place-items-center gap-1">
       {children}
     </div>
   );
@@ -2642,9 +2642,9 @@ type StatusMarkProps = {
 };
 
 function StatusMark({ id, status, count, hasApproval, hasQuestion, hasPlan, onStop, stopLabel, stopping }: StatusMarkProps) {
-  if (hasApproval && (!onStop || status?.kind !== "running")) return <AgentApprovalIcon id={id} />;
-  if (hasQuestion && (!onStop || status?.kind !== "running")) return <AgentQuestionIcon id={id} />;
-  if (hasPlan && (!onStop || status?.kind !== "running")) return <AgentPlanIcon id={id} />;
+  if (hasApproval && (!onStop || status?.kind !== "running")) return <AgentApprovalIcon id={id} className="size-[0.92em]" />;
+  if (hasQuestion && (!onStop || status?.kind !== "running")) return <AgentQuestionIcon id={id} className="size-[0.92em]" />;
+  if (hasPlan && (!onStop || status?.kind !== "running")) return <AgentPlanIcon id={id} className="size-[0.92em]" />;
   if (!status) return null;
   const title = count && count > 1 ? `${count} chats · ${status.label}` : status.detail ? `${status.label} · ${status.detail}` : status.label;
   const { Icon, tone } = statusIcon(status.kind);
@@ -2662,19 +2662,19 @@ function StatusMark({ id, status, count, hasApproval, hasQuestion, hasPlan, onSt
           if (!stopping) onStop();
         }}
         onKeyDown={(event) => event.stopPropagation()}
-        className={cn("group/stop relative z-10 flex size-4 shrink-0 items-center justify-center rounded", stopping ? "text-zinc-500" : cn(tone, "hover:bg-zinc-800 hover:text-red-300"))}
+        className={cn("group/stop relative z-10 flex size-(--projects-icon-slot) shrink-0 items-center justify-center rounded", stopping ? "text-zinc-500" : cn(tone, "hover:bg-zinc-800 hover:text-red-300"))}
       >
-        {hasApproval && !stopping ? <AgentApprovalIcon id={`${id}-icon`} className="group-hover/stop:hidden" /> :
-          hasQuestion && !stopping ? <AgentQuestionIcon id={`${id}-icon`} className="group-hover/stop:hidden" /> :
-            hasPlan && !stopping ? <AgentPlanIcon id={`${id}-icon`} className="group-hover/stop:hidden" /> :
-              <Loader2 id={`${id}-icon`} size={12} className={cn("animate-spin", !stopping && "group-hover/stop:hidden")} />}
-        {stopping ? null : <Square id={`${id}-stop-icon`} size={9} className="hidden fill-current group-hover/stop:block" />}
+        {hasApproval && !stopping ? <AgentApprovalIcon id={`${id}-icon`} className="size-[0.92em] group-hover/stop:hidden" /> :
+          hasQuestion && !stopping ? <AgentQuestionIcon id={`${id}-icon`} className="size-[0.92em] group-hover/stop:hidden" /> :
+            hasPlan && !stopping ? <AgentPlanIcon id={`${id}-icon`} className="size-[0.92em] group-hover/stop:hidden" /> :
+              <Loader2 id={`${id}-icon`} size="0.92em" className={cn("animate-spin", !stopping && "group-hover/stop:hidden")} />}
+        {stopping ? null : <Square id={`${id}-stop-icon`} size="0.7em" className="hidden fill-current group-hover/stop:block" />}
       </button>
     );
   }
   return (
     <span id={id} role="img" title={title} aria-label={title} className={cn("flex shrink-0 items-center", tone)}>
-      <Icon id={`${id}-icon`} size={12} className={cn(status.kind === "running" && "animate-spin")} />
+      <Icon id={`${id}-icon`} size="0.92em" className={cn(status.kind === "running" && "animate-spin")} />
     </span>
   );
 }
@@ -2711,17 +2711,17 @@ function TerminalStatusIcon({ id, status, label = status }: { id: string; status
       title={label}
       aria-label={label}
       className={cn(
-        "flex size-4 shrink-0 items-center justify-center",
+        "flex size-(--projects-icon-slot) shrink-0 items-center justify-center",
         running || status === "Complete" ? "text-emerald-400" : status.startsWith("Failed") ? "text-red-400" : "text-zinc-400",
       )}
     >
       {running ? (
-        <svg id={`${id}-icon`} aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+        <svg id={`${id}-icon`} aria-hidden="true" width="1.23em" height="1.23em" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
           <circle id={`${id}-head`} cx="16" cy="4" r="2.5" fill="currentColor" stroke="none" />
           <path id={`${id}-body`} d="M5 10 8 6.5 13.5 8 17 12h4M13.5 8l-4 6 6 2.5L14 22M10 14l-3 4H2" />
         </svg>
       ) : (
-        <Icon id={`${id}-icon`} size={14} aria-hidden="true" className={cn(status === "Starting" && "animate-spin")} />
+        <Icon id={`${id}-icon`} size="1.08em" aria-hidden="true" className={cn(status === "Starting" && "animate-spin")} />
       )}
     </span>
   );
@@ -2736,10 +2736,10 @@ function TerminalActions({ id, saved, onRestart, onKill }: {
   return (
     <>
       <RowAction id={domId("project-terminal-restart", id)} label={saved ? "Open saved terminal" : "Restart terminal"} onClick={onRestart}>
-        <RotateCcw id={domId("project-terminal-restart-icon", id)} size={12} />
+        <RotateCcw id={domId("project-terminal-restart-icon", id)} size="0.92em" />
       </RowAction>
       <RowAction id={domId("project-terminal-kill", id)} label={saved ? "Close saved terminal" : "Kill terminal"} danger onClick={onKill}>
-        <X id={domId("project-terminal-kill-icon", id)} size={12} />
+        <X id={domId("project-terminal-kill-icon", id)} size="0.92em" />
       </RowAction>
     </>
   );
@@ -2757,7 +2757,7 @@ function RowAction({ id, label, danger, className, onClick, children }: { id: st
         onClick();
       }}
       className={cn(
-        "flex size-4 shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800",
+        "flex size-(--projects-icon-slot) shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800",
         danger ? "hover:text-red-300" : "hover:text-zinc-200",
         className,
       )}
@@ -2788,8 +2788,8 @@ function projectsNoteStyle(depth: number): CSSProperties {
 function Chevron({ id, open, onClick }: { id: string; open: boolean; onClick: (event: MouseEvent) => void }) {
   const Icon = open ? ChevronDown : ChevronRight;
   return (
-    <button id={id} type="button" aria-label={open ? "Collapse" : "Expand"} onClick={onClick} className="flex size-4 shrink-0 items-center justify-center text-zinc-500 hover:text-zinc-200">
-      <Icon id={`${id}-icon`} size={13} />
+    <button id={id} type="button" aria-label={open ? "Collapse" : "Expand"} onClick={onClick} className="flex size-(--projects-icon-slot) shrink-0 items-center justify-center text-zinc-500 hover:text-zinc-200">
+      <Icon id={`${id}-icon`} size="1em" />
     </button>
   );
 }

@@ -22,7 +22,7 @@ export function AgentComposerAttachments({ sid, project, context, media, compact
     if (!project || !isAbsolutePath(path)) return null;
     const key = projectKey(path);
     if (roots.some((root) => key === root || key.startsWith(`${root}/`))) return null;
-    return <ExternalLink id={id} aria-label="Outside project" size={11} className="shrink-0 text-amber-400" />;
+    return <ExternalLink id={id} aria-label="Outside project" size="0.92em" className="shrink-0 text-amber-400" />;
   }
 
   return (
@@ -32,11 +32,11 @@ export function AgentComposerAttachments({ sid, project, context, media, compact
       {context.map((item) => (
         <span id={domId(sid("agent-context-chip"), item.id)} key={item.id} data-attachment-id={item.id} title={item.chat || item.page ? undefined : item.path} className="flex max-w-full items-center gap-1 rounded bg-zinc-800 py-0.5 pr-0.5 pl-1.5 text-[length:var(--chat-text-size)] text-zinc-300">
           {item.chat ? (
-            <MessageCircle id={domId("agent-context-icon", item.id)} size={11} className="shrink-0 text-sky-300" />
+            <MessageCircle id={domId("agent-context-icon", item.id)} size="0.92em" className="shrink-0 text-sky-300" />
           ) : item.page ? (
-            <MousePointerClick id={domId("agent-context-icon", item.id)} size={11} className="shrink-0 text-sky-300" />
+            <MousePointerClick id={domId("agent-context-icon", item.id)} size="0.92em" className="shrink-0 text-sky-300" />
           ) : (
-            <FileIcon id={domId("agent-context-icon", item.id)} path={item.path} folder={item.folder} size={11} />
+            <FileIcon id={domId("agent-context-icon", item.id)} path={item.path} folder={item.folder} size="0.92em" />
           )}
           {!item.chat && !item.page && externalIcon(domId(sid("agent-context-external"), item.id), item.path)}
           <span
@@ -71,7 +71,7 @@ export function AgentComposerAttachments({ sid, project, context, media, compact
             onClick={() => onRemoveContext(item.id)}
             className="rounded p-0.5 text-zinc-500 hover:bg-zinc-700 hover:text-zinc-100"
           >
-            <X id={domId("agent-context-remove-icon", item.id)} size={10} />
+            <X id={domId("agent-context-remove-icon", item.id)} size="0.83em" />
           </button>
         </span>
       ))}
@@ -80,9 +80,9 @@ export function AgentComposerAttachments({ sid, project, context, media, compact
           {item.previewUrl ? (
             <img id={domId(sid("agent-media-preview"), item.id)} src={item.previewUrl} alt="" className="size-4 rounded-sm object-cover" />
           ) : item.kind === "video" ? (
-            <Film id={domId(sid("agent-media-icon"), item.id)} size={11} className="shrink-0 text-sky-300" />
+            <Film id={domId(sid("agent-media-icon"), item.id)} size="0.92em" className="shrink-0 text-sky-300" />
           ) : (
-            <FileIcon id={domId(sid("agent-media-icon"), item.id)} path={item.name} size={11} />
+            <FileIcon id={domId(sid("agent-media-icon"), item.id)} path={item.name} size="0.92em" />
           )}
           {externalIcon(domId(sid("agent-media-external"), item.id), item.path)}
           <span id={domId(sid("agent-media-label"), item.id)} className="truncate font-mono">
@@ -96,7 +96,7 @@ export function AgentComposerAttachments({ sid, project, context, media, compact
             onClick={() => onRemoveMedia(item.id)}
             className="rounded p-0.5 text-zinc-500 hover:bg-zinc-700 hover:text-zinc-100"
           >
-            <X id={domId(sid("agent-media-remove-icon"), item.id)} size={10} />
+            <X id={domId(sid("agent-media-remove-icon"), item.id)} size="0.83em" />
           </button>
         </span>
       ))}

@@ -111,7 +111,7 @@ export function fileIconSpec(path: string): IconSpec {
   return BY_EXTENSION[extension(path)] ?? { icon: File, color: "text-zinc-400" };
 }
 
-export function FileIcon({ id, path, folder, open, size = 14, className }: { id: string; path: string; folder?: boolean; open?: boolean; size?: number; className?: string }) {
+export function FileIcon({ id, path, folder, open, size = 14, className }: { id: string; path: string; folder?: boolean; open?: boolean; size?: number | string; className?: string }) {
   if (folder) {
     const Icon = open ? FolderOpen : Folder;
     return <Icon id={id} size={size} strokeWidth={1.75} className={cn("shrink-0 text-sky-300/80", className)} />;

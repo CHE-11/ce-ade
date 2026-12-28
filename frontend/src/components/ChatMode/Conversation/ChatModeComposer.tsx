@@ -946,7 +946,7 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena }
                 addAttachment({ path: item.path, folder: false, selection: null });
                 fieldRef.current?.focus();
               }}>
-              <Paperclip id={sid(`ai-chat-reattach-icon-${index}`)} size={11} />
+              <Paperclip id={sid(`ai-chat-reattach-icon-${index}`)} size="0.92em" />
               <span id={sid(`ai-chat-reattach-label-${index}`)} className="truncate">Reattach {fileName(item.path)}</span>
             </button>
           ))}
@@ -968,7 +968,7 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena }
                   onClick={() => setPreview(item)}
                   className="flex min-w-0 cursor-pointer items-center gap-1 rounded hover:text-sky-300 focus-visible:outline-sky-400"
                 >
-                  <FileIcon id={sid(`ai-chat-attachment-${index}-icon`)} path={item.path} folder={item.folder} size={11} />
+                  <FileIcon id={sid(`ai-chat-attachment-${index}-icon`)} path={item.path} folder={item.folder} size="0.92em" />
                   <span id={sid(`ai-chat-attachment-${index}-label`)} className="truncate font-mono">
                     {item.selection ? `Selection · ${fileName(item.path)}` : `${fileName(item.path)}${item.folder ? "/" : ""}`}
                   </span>
@@ -981,7 +981,7 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena }
                   onClick={() => removeAttachment(item.path, item.selection)}
                   className="rounded p-0.5 text-zinc-500 hover:bg-zinc-700 hover:text-zinc-100"
                 >
-                  <X id={sid(`ai-chat-attachment-${index}-remove-icon`)} size={10} />
+                  <X id={sid(`ai-chat-attachment-${index}-remove-icon`)} size="0.83em" />
                 </button>
               </span>
             ))}
