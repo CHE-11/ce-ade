@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const FRAME: u64 = 256 * 1024 * 1024;
 const HELLO_WAIT: Duration = Duration::from_secs(5);
@@ -75,6 +75,23 @@ impl Client {
 
     pub fn alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst)
+    }
+
+    /// Stop every turn and wait for the daemon to exit. A delayed update confirmation
+    /// must never stop a different daemon that has since taken over this profile.
+    pub fn stop(&self, expected_epoch: Option<&str>, wait: Duration) -> Result<(), String> {
+        if expected_epoch.is_some_and(|epoch| epoch.is_empty() || epoch != self.hello.epoch) {
+            return Err("The daemon changed. Check its status before updating.".into());
+        }
+        self.call(json!({"op": "shutdown", "force": true}), wait)?;
+        let end = Instant::now() + Duration::from_secs(25);
+        while self.alive() {
+            if Instant::now() >= end {
+                return Err("The agents did not stop in time.".into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
     }
 
     pub fn call(&self, mut message: Value, wait: Duration) -> Result<Value, String> {

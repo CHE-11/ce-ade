@@ -13,6 +13,8 @@ Setting up an agent takes two steps: install and sign in to the agent's CLI, the
 
 Chats run in ce-ade's background agent service. The service ships with the app. **Settings → Agents → Agent runtime** shows whether it is ready, and **Check** refreshes that status. **Keep agents running after closing ce-ade** lets a running turn continue, and approval requests wait until you return. Off stops every agent with the window. After the last window closes and no turn is running, an unused service stops after 60 seconds. While the service is running it shows a tray icon titled **ce-ade daemon**. Right-click **Kill daemon** to stop the service and every agent in it.
 
+After an app update, ce-ade asks whether to update a daemon still running a different version. **Stop and update** stops all running agents and restarts the daemon with the new version. Interrupted turns do not resume automatically. Choose **Not now** to leave the agents running. You can update later in **Settings → Agents → Agent runtime → Update**.
+
 Debug builds keep a separate `ce-ade-dev` service. Live chats are stored in `state/chats/`, or `state-dev/chats/` in a debug build. An older chat that still has messages is copied into the service the next time it is opened.
 
 ## AI Usage

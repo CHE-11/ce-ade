@@ -19,6 +19,11 @@ pub fn build_id(exe: &Path) -> Result<String, String> {
     Ok(format!("{}-{:x}-{:x}", env!("CARGO_PKG_VERSION"), meta.len(), changed.as_millis()))
 }
 
+/// Strip the size and timestamp from a build ID, preserving any prerelease suffix.
+pub fn build_version(build: &str) -> &str {
+    build.rsplitn(3, '-').nth(2).unwrap_or(build)
+}
+
 /// Copies the executable into a folder of its own. Windows locks a running program, so a daemon
 /// that ran from the original would block every update and rebuild.
 fn install(home: &Path, exe: &Path, build: &str) -> Result<PathBuf, String> {

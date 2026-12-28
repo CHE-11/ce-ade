@@ -9,6 +9,7 @@ import { CloneRepoDialog } from "../../Dialogs/CloneRepoDialog";
 import { CreateGistDialog } from "../../Dialogs/CreateGistDialog";
 import { CreatePullRequestDialog } from "../../Dialogs/CreatePullRequestDialog";
 import { CreateRepoDialog } from "../../Dialogs/CreateRepoDialog";
+import { DaemonUpdateDialog } from "../../Dialogs/DaemonUpdateDialog";
 import { DirtyWorkDialog } from "../../Dialogs/DirtyWorkDialog";
 import { GitPullConfirmationDialog } from "../../Dialogs/GitPullConfirmationDialog";
 import { GitPushConfirmationDialog } from "../../Dialogs/GitPushConfirmationDialog";
@@ -32,6 +33,9 @@ export function GitDialogs({ workspace, ui, updates, defaultParent }: GitDialogs
 
   return (
     <>
+      {updates.daemonUpdate && (
+        <DaemonUpdateDialog {...updates.daemonUpdate} onClose={updates.dismissDaemonUpdate} />
+      )}
       <UpdateDialog
         open={updates.open}
         mode={updates.mode}

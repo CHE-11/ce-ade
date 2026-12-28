@@ -336,6 +336,34 @@ fn an_unused_daemon_leaves_and_a_busy_one_does_not() {
 }
 
 #[test]
+fn build_versions_ignore_executable_metadata_and_keep_prerelease_tags() {
+    assert_eq!(launch::build_version("1.2.3-abc-123"), "1.2.3");
+    assert_eq!(launch::build_version("1.2.3-beta-1-abc-123"), "1.2.3-beta-1");
+}
+
+#[test]
+fn a_daemon_update_stops_only_the_confirmed_daemon_and_its_turns() {
+    let (_dir, home) = home();
+    let old = open(&home);
+    old.follow(0);
+    old.prompt(&home, "a", "t1", "ask build").unwrap();
+    old.until(|event| event["event"] == "permission");
+    old.prompt(&home, "b", "t2", "ask test").unwrap();
+    old.until(|event| event["event"] == "permission");
+    let epoch = &old.client.hello().epoch;
+    assert!(old.client.stop(Some(""), WAIT).is_err());
+    assert_eq!(old.call(json!({"op": "status"})).unwrap()["turns"].as_array().unwrap().len(), 2);
+    old.client.stop(Some(epoch), WAIT).unwrap();
+    assert!(!old.client.alive());
+    let next = open(&home);
+    assert_ne!(next.client.hello().epoch, *epoch);
+    assert!(next.client.stop(Some(epoch), WAIT).is_err());
+    assert_eq!(next.call(json!({"op": "status"})).unwrap()["turns"], json!([]));
+    assert!(!home.join("ran.txt").exists());
+    next.client.stop(None, WAIT).unwrap();
+}
+
+#[test]
 fn windows_that_open_together_share_one_daemon() {
     let (_dir, home) = home();
     let opened: Vec<_> = (0..4).map(|_| {

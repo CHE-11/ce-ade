@@ -152,6 +152,11 @@ export function stopAgentService() {
   return invoke<AgentServiceStatus>("agent_service_stop");
 }
 
+/** Stop the confirmed daemon and its turns, then run this app's build. */
+export function updateAgentService(epoch: string) {
+  return invoke<AgentServiceStatus>("agent_service_update", { epoch });
+}
+
 /** Records whether this close should leave the daemon running. */
 export function prepareAgentClose(keep: boolean) {
   return invoke<void>("agent_service_close_keep", { keep });

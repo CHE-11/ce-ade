@@ -9,9 +9,10 @@ const { outputText } = ts.transpileModule(source.replaceAll("import.meta.env.DEV
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 });
 
-function updater(check) {
+function updater(check, startup) {
   const slots = [];
   let index = 0;
+  let mounted = false;
   const modules = {
     react: {
       useState(initial) {
@@ -22,21 +23,65 @@ function updater(check) {
       useRef: current => slots[index++] ??= { current },
       useMemo: fn => fn(),
       useCallback: fn => fn,
-      useEffect() {},
+      useEffect(effect) { if (startup && !mounted) effect(); },
     },
     "@tauri-apps/plugin-store": { LazyStore: class { async get() { return "1"; } } },
     "@tauri-apps/plugin-updater": { check },
+    "./agent-client": { agentServiceStatus: async () => startup.service },
+    "./workspace-state": { secondaryWindow: () => startup.secondary },
     "./git-client": { appVersion: async () => "1" },
     "./tree": { messageOf: error => error.message },
-    "./use-online": { isOnline: () => true },
+    "./use-online": { isOnline: () => !startup || startup.online, subscribeOnline() {} },
   };
   const exports = {};
   vm.runInNewContext(outputText, { exports, require: id => modules[id] });
   return () => {
     index = 0;
-    return exports.useAppUpdate();
+    const state = exports.useAppUpdate();
+    mounted = true;
+    return state;
   };
 }
+
+const previous = { running: true, outdated: true, version: "0", epoch: "old", turns: 2 };
+
+test("an older running daemon prompts once on launch, even offline and idle", async () => {
+  for (const turns of [0, 2]) {
+    const service = { ...previous, turns };
+    const render = updater(() => assert.fail("offline"), { service });
+    render();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(render().daemonUpdate.service, service);
+    assert.equal(render().daemonUpdate.target, "1");
+    render().dismissDaemonUpdate();
+    assert.equal(render().daemonUpdate, null);
+  }
+});
+
+test("secondary windows, idle services without a process, and same-version builds skip the prompt", async () => {
+  for (const startup of [
+    { service: previous, secondary: true },
+    { service: { ...previous, running: false } },
+    { service: { ...previous, version: "1" } },
+    { service: { ...previous, outdated: false } },
+    { service: { ...previous, epoch: null } },
+  ]) {
+    const render = updater(null, startup);
+    render();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(render().daemonUpdate, null);
+  }
+});
+
+test("an app update waits for the daemon choice instead of stacking dialogs", async () => {
+  const render = updater(async () => ({ version: "2" }), { service: previous, online: true });
+  render();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(render().availableVersion, "2");
+  assert.equal(render().open, false);
+  render().dismissDaemonUpdate();
+  assert.equal(render().open, true);
+});
 
 test("a manual update result opens only in the requesting window", async () => {
   const render = updater(async () => null);

@@ -13,8 +13,9 @@ export interface RunningAgentTurn {
 /** ce-ade's own agent process. It keeps turns running while the window is closed. */
 export interface AgentServiceStatus {
   running: boolean;
-  /** From another build. It is replaced once it has nothing to do. */
+  /** From another build of ce-ade. */
   outdated: boolean;
+  epoch: string | null;
   version: string | null;
   pid: number | null;
   turns: number;

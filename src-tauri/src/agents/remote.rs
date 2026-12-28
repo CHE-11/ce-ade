@@ -131,14 +131,18 @@ fn connect(start: bool) -> Result<Client, String> {
     Ok(client)
 }
 
-/// Connects, replacing a daemon of another build when it has nothing to do.
+fn current_client() -> Option<Arc<Client>> {
+    with_link(|link| link.client.clone().filter(|client| client.alive()))
+}
+
+/// Rebuilds of the same release can refresh when idle. A version change requires
+/// confirmation, even if a background warm-up connects before the UI is ready.
 fn client(start: bool) -> Result<Arc<Client>, String> {
-    let current = || with_link(|link| link.client.clone().filter(|client| client.alive()));
-    if let Some(client) = current() {
+    if let Some(client) = current_client() {
         return Ok(client);
     }
     let _connecting = CONNECTING.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(client) = current() {
+    if let Some(client) = current_client() {
         return Ok(client);
     }
     if CLOSING.load(Ordering::SeqCst) {
@@ -146,7 +150,9 @@ fn client(start: bool) -> Result<Arc<Client>, String> {
     }
     let mut client = connect(start)?;
     let build = std::env::current_exe().map_err(|error| error.to_string()).and_then(|exe| launch::build_id(&exe))?;
-    if start && client.hello().build != build {
+    if start && client.hello().build != build
+        && launch::build_version(&client.hello().build) == launch::build_version(&build)
+    {
         // Refused while a turn runs. The old daemon then stays until the next idle connection.
         if client.call(json!({"op": "shutdown"}), CALL_WAIT).is_ok() {
             let end = Instant::now() + Duration::from_secs(25);
@@ -157,9 +163,13 @@ fn client(start: bool) -> Result<Arc<Client>, String> {
             client = connect(true)?;
         }
     }
+    subscribe(client)
+}
+
+fn subscribe(client: Client) -> Result<Arc<Client>, String> {
     let hello = client.hello().clone();
     if hello.protocol != PROTOCOL {
-        return Err("Agents from another version of ce-ade are still working. Wait for them, or stop them in Settings > Agents.".into());
+        return Err("This daemon is incompatible with ce-ade. Update it in Settings > Agents > Agent runtime.".into());
     }
     let client = Arc::new(client);
     let after = with_link(|link| {
@@ -196,8 +206,10 @@ fn warm() {
 #[serde(rename_all = "camelCase")]
 pub struct ServiceStatus {
     running: bool,
-    /// Its build differs from this window's. It is replaced once it has nothing to do.
+    /// Its build differs from this window's.
     outdated: bool,
+    /// Identifies the daemon the user was asked to stop, even if a PID is reused.
+    epoch: Option<String>,
     version: Option<String>,
     pid: Option<u32>,
     turns: usize,
@@ -208,11 +220,10 @@ pub struct ServiceStatus {
 
 pub fn status() -> ServiceStatus {
     let mut found = ServiceStatus {
-        running: false, outdated: false, version: None, pid: None, turns: 0, error: None,
+        running: false, outdated: false, epoch: None, version: None, pid: None, turns: 0, error: None,
         log: home().join("daemon-error.txt").display().to_string(), agents: host::AGENTS,
     };
-    let current = with_link(|link| link.client.clone().filter(|client| client.alive()));
-    let answer = match current {
+    let answer = match current_client() {
         Some(client) => client.call(json!({"op": "status"}), CALL_WAIT),
         // Looking must not start the daemon, and must not claim its events.
         None => Client::connect(&home(), |_| {}).and_then(|client| client.call(json!({"op": "status"}), CALL_WAIT)),
@@ -220,8 +231,9 @@ pub fn status() -> ServiceStatus {
     if let Ok(answer) = answer {
         let build = answer["hello"]["build"].as_str().unwrap_or_default();
         found.running = true;
+        found.epoch = answer["hello"]["epoch"].as_str().map(str::to_owned);
         found.outdated = std::env::current_exe().ok().and_then(|exe| launch::build_id(&exe).ok()).is_some_and(|own| own != build);
-        found.version = build.split('-').next().map(str::to_owned);
+        found.version = Some(launch::build_version(build).to_owned());
         found.pid = answer["hello"]["pid"].as_u64().map(|pid| pid as u32);
         found.turns = answer["turns"].as_array().map_or(0, Vec::len);
     } else {
@@ -230,24 +242,49 @@ pub fn status() -> ServiceStatus {
     found
 }
 
+/// A control connection can stop even a daemon with an incompatible protocol.
+fn control_client() -> Option<Arc<Client>> {
+    current_client().or_else(|| Client::connect(&home(), |_| {}).ok().map(Arc::new))
+}
+
 /// Ends the daemon and every agent in it. The next message starts a new one.
 pub fn stop() -> Result<(), String> {
-    let client = match with_link(|link| link.client.clone().filter(|client| client.alive())) {
-        Some(client) => client,
-        None => match Client::connect(&home(), |_| {}) {
-            Ok(client) => Arc::new(client),
-            Err(_) => return Ok(()),
-        },
-    };
-    client.call(json!({"op": "shutdown", "force": true}), CALL_WAIT)?;
-    let end = Instant::now() + Duration::from_secs(25);
-    while client.alive() {
-        if Instant::now() >= end {
-            return Err("The agents did not stop in time.".into());
-        }
-        std::thread::sleep(Duration::from_millis(50));
+    if let Some(client) = control_client() {
+        client.stop(None, CALL_WAIT)?;
     }
     Ok(())
+}
+
+/// Replace only the daemon the user confirmed. Serialize with normal launches and
+/// reconnects so followers cannot subscribe to a half-finished restart.
+pub fn update_service(epoch: &str) -> Result<ServiceStatus, String> {
+    let _connecting = CONNECTING.lock().unwrap_or_else(|e| e.into_inner());
+    if CLOSING.load(Ordering::SeqCst) {
+        return Err("ce-ade is closing.".into());
+    }
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let build = launch::build_id(&exe)?;
+    if let Some(old) = control_client()
+        && old.hello().build != build
+    {
+        old.stop(Some(epoch), CALL_WAIT)?;
+    }
+    if CLOSING.load(Ordering::SeqCst) {
+        return Err("ce-ade is closing.".into());
+    }
+    // Another window may have already updated and subscribed to this build.
+    if current_client().is_none() {
+        let next = connect(true)?;
+        if next.hello().build != build {
+            return Err("A different daemon is running. Check its status before updating.".into());
+        }
+        subscribe(next)?;
+    }
+    let result = status();
+    if !result.running || result.outdated {
+        return Err(result.error.unwrap_or_else(|| "Could not verify the updated daemon. Check its status in Settings > Agents.".into()));
+    }
+    Ok(result)
 }
 
 static CLOSE_KEEP: Mutex<Option<bool>> = Mutex::new(None);
@@ -1022,6 +1059,7 @@ pub fn diagnostics(_app: &AppHandle) -> ServiceDiagnostics {
     let mut found_status = ServiceStatus {
         running: false,
         outdated: false,
+        epoch: None,
         version: None,
         pid: None,
         turns: 0,
@@ -1046,8 +1084,9 @@ pub fn diagnostics(_app: &AppHandle) -> ServiceDiagnostics {
             ping_ms = Some(started.elapsed().as_millis() as u64);
             let build = answer["hello"]["build"].as_str().unwrap_or(&daemon_hello.build);
             found_status.running = true;
+            found_status.epoch = Some(daemon_hello.epoch.clone());
             found_status.outdated = current_build.as_deref().is_some_and(|own| own != build);
-            found_status.version = build.split('-').next().map(str::to_owned);
+            found_status.version = Some(launch::build_version(build).to_owned());
             found_status.pid = answer["hello"]["pid"].as_u64().map(|pid| pid as u32).or(Some(daemon_hello.pid));
             active_turns = parse_status_turns(&answer);
             found_status.turns = active_turns.len();

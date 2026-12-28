@@ -71,7 +71,7 @@ export const LogsPanel = memo(function LogsPanel({ project, instance, visible = 
           Logs
         </h2>
         <div id={id + "-tabs"} role="tablist" aria-labelledby={id + "-title"}
-          className="flex min-w-0 overflow-x-auto px-1">
+          className="editor-tabs-scroll flex min-w-0 overflow-x-auto px-1">
           {tabs.map((item, index) => (
             <button id={id + "-tab-" + item} key={item} type="button" role="tab"
               aria-selected={tab === item} aria-controls={id + "-view-" + item} tabIndex={tab === item ? 0 : -1}

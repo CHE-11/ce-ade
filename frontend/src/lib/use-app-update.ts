@@ -2,9 +2,12 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { LazyStore } from "@tauri-apps/plugin-store";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { AgentServiceStatus } from "../../../types/agents";
+import { agentServiceStatus } from "./agent-client";
 import { appRelease, appVersion } from "./git-client";
 import { messageOf } from "./tree";
 import { isOnline, subscribeOnline } from "./use-online";
+import { secondaryWindow } from "./workspace-state";
 
 const settingsStore = new LazyStore("settings.json");
 
@@ -29,6 +32,7 @@ export type UpdateCheck = { at: Date; available?: string; error?: string };
 export function useAppUpdate() {
   const [lastCheck, setLastCheck] = useState<UpdateCheck | null>(null);
   const [dialogOwner, setDialogOwner] = useState<string | null>(null);
+  const [daemonUpdate, setDaemonUpdate] = useState<{ service: AgentServiceStatus; target: string } | null>(null);
   const [mode, setMode] = useState<UpdateDialogMode>("update");
   const [version, setVersion] = useState("");
   const [notes, setNotes] = useState("");
@@ -41,6 +45,20 @@ export function useAppUpdate() {
   const checkingRef = useRef(false);
   const installingRef = useRef(false);
   const checkedOnlineRef = useRef(false);
+
+  // The daemon ships with the app. Check locally even when the release feed is offline.
+  useEffect(() => {
+    if (secondaryWindow()) return;
+    let disposed = false;
+    void agentServiceStatus().then(async service => {
+      if (disposed || !service.running || !service.outdated || !service.epoch) return;
+      const target = releaseVersion(await appVersion());
+      if (!disposed && !installingRef.current && service.version !== target) {
+        setDaemonUpdate({ service, target });
+      }
+    }).catch(reason => console.warn("Could not check the agent daemon", messageOf(reason)));
+    return () => { disposed = true; };
+  }, []);
 
   const closeUpdate = useCallback(() => {
     const pending = updateRef.current;
@@ -225,7 +243,9 @@ export function useAppUpdate() {
     : null, [dialogOwner, mode, version, notes, progress, error]);
 
   return {
-    open: dialogOwner === "main",
+    open: dialogOwner === "main" && !daemonUpdate,
+    daemonUpdate,
+    dismissDaemonUpdate: () => setDaemonUpdate(null),
     settingsDialog,
     mode,
     version,

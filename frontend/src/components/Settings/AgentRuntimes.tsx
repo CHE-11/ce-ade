@@ -6,6 +6,7 @@ import { builtinAgentLabel, DAEMON_AGENTS } from "../../lib/agent-models";
 import { cn } from "../../lib/cn";
 import { SettingsActions } from "../../lib/settings-window";
 import { Button } from "../Button";
+import { DaemonUpdateDialog } from "../Dialogs/DaemonUpdateDialog";
 import { SettingsSwitch } from "./SettingsSwitch";
 
 function describeService(status: AgentServiceStatus | null) {
@@ -26,6 +27,7 @@ export function AgentRuntimes({ keepRunning, disabled, onKeepRunning }: {
   const [service, setService] = useState<AgentServiceStatus | null>(null);
   const [error, setError] = useState("");
   const [confirmingStop, setConfirmingStop] = useState(false);
+  const [confirmingUpdate, setConfirmingUpdate] = useState(false);
   const [busy, setBusy] = useState<"checkingService" | "stoppingService" | null>("checkingService");
 
   async function run(step: NonNullable<typeof busy>, action: () => Promise<void>) {
@@ -78,13 +80,13 @@ export function AgentRuntimes({ keepRunning, disabled, onKeepRunning }: {
               {daemonAgentText}.
               {service?.outdated ? (
                 <span id="agent-runtime-daemon-outdated" className="ml-1.5 text-amber-300">
-                  From another build. Updates when idle, or stop it.
+                  Daemon update available.
                 </span>
               ) : null}
             </span>
           </span>
         </div>
-        <div id="agent-runtime-daemon-actions" className="flex shrink-0 items-center gap-1.5">
+        <div id="agent-runtime-daemon-actions" className="flex flex-wrap items-center gap-1.5">
           <Button id="agent-runtime-daemon-test" size="xs" variant="outline" type="button" title="Open the ce-ade runtime testing and diagnostics panel" onClick={openTester}>
             <FlaskConical id="agent-runtime-daemon-test-icon" size={12} />
             Test
@@ -93,6 +95,11 @@ export function AgentRuntimes({ keepRunning, disabled, onKeepRunning }: {
             {busy === "checkingService" ? <Loader2 id="agent-runtime-daemon-refresh-spinner" size={12} className="animate-spin" /> : <RefreshCw id="agent-runtime-daemon-refresh-icon" size={12} />}
             Check
           </Button>
+          {service?.outdated && service.epoch && (
+            <Button id="agent-runtime-daemon-update" size="xs" disabled={busy !== null} onClick={() => setConfirmingUpdate(true)}>
+              Update
+            </Button>
+          )}
           {service?.running && (
             <Button
               id="agent-runtime-daemon-stop"
@@ -107,6 +114,17 @@ export function AgentRuntimes({ keepRunning, disabled, onKeepRunning }: {
           )}
         </div>
       </div>
+      {confirmingUpdate && service && (
+        <DaemonUpdateDialog service={service} onClose={updated => {
+          setConfirmingUpdate(false);
+          if (updated) setService(updated);
+          const refreshed = updated ? Promise.resolve() : checkService();
+          void refreshed.then(() => requestAnimationFrame(() => {
+            const action = document.getElementById("agent-runtime-daemon-update") ?? document.getElementById("agent-runtime-daemon-refresh");
+            if (document.activeElement === document.body) action?.focus();
+          }));
+        }} />
+      )}
       <label id="agent-service-keep" htmlFor="agent-service-keep-switch" className="flex cursor-pointer items-start gap-2 border-t border-zinc-800 px-3 py-2.5">
         <SettingsSwitch id="agent-service-keep-switch" className="mt-0.5" disabled={disabled} checked={keepRunning} onChange={event => onKeepRunning(event.target.checked)} />
         <span id="agent-service-keep-text" className="flex flex-col gap-0.5">
