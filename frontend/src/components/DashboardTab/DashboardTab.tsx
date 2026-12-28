@@ -1,4 +1,4 @@
-import { FolderPlus, Group, Loader2, MoreHorizontal, Plus, SlidersHorizontal } from "lucide-react";
+import { FolderPlus, Group, Loader2, Plus, SlidersHorizontal } from "lucide-react";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "../../lib/cn";
 import { usePrompts } from "../../lib/editor-actions";
@@ -24,7 +24,7 @@ import { DashboardBrief } from "./DashboardBrief";
 import { DashboardFilters } from "./DashboardFilters";
 import { DashboardInsights } from "./DashboardInsights";
 import { DashboardOverview } from "./DashboardOverview";
-import { IconButton, TextButton } from "./DashboardParts";
+import { TextButton } from "./DashboardParts";
 import { DashboardTasks } from "./DashboardTasks";
 import { DashboardToolbar } from "./DashboardToolbar";
 import { focusCard } from "./focus-row";
@@ -65,7 +65,7 @@ export function Dashboard({ onAddProject, onShowAgent }: { onAddProject: () => v
   const visible = filterDashboard(data, filters);
   const singleOpen = useSettings((state) => state.singleProjectOpen);
   const [settingsMenu, setSettingsMenu] = useState<{ y: number; right: number } | null>(null);
-  const [menu, setMenu] = useState<{ x: number; y: number; right?: number } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [briefOpen, setBriefOpen] = useState(() => useDashboardState.getState().brief.status !== "idle");
   const [target, setTarget] = useState<BriefRow["target"] | null>(null);
   const pageRef = useRef<HTMLDivElement>(null);
@@ -73,8 +73,8 @@ export function Dashboard({ onAddProject, onShowAgent }: { onAddProject: () => v
   const closeSettings = useCallback(() => setSettingsMenu(null), []);
   const closeMenu = useCallback(() => {
     setMenu(null);
-    document.getElementById("dashboard-more")?.focus({ preventScroll: true });
-  }, []);
+    document.getElementById("dashboard-toolbar-view-" + view)?.focus({ preventScroll: true });
+  }, [view]);
   const showAll = () => useDashboardState.setState(clearFilters);
   const review = (id = data.reviews[0]?.id) => {
     if (!id) return;
@@ -158,11 +158,6 @@ export function Dashboard({ onAddProject, onShowAgent }: { onAddProject: () => v
           <>
             {data.loading ? <Loader2 id="dashboard-refreshing" size={13} aria-label="Refreshing chats" className="shrink-0 text-zinc-400 motion-safe:animate-spin" /> : null}
             <DashboardTasks places={data.places} onShowAgent={showAgent} />
-            <IconButton id="dashboard-more" icon={MoreHorizontal} label="Project actions" aria-haspopup="menu" aria-expanded={Boolean(menu)}
-              onClick={(event) => {
-                const rect = event.currentTarget.getBoundingClientRect();
-                setMenu({ x: rect.right, y: rect.bottom + 4, right: rect.right });
-              }} />
           </>
         }
       />
@@ -201,7 +196,7 @@ export function Dashboard({ onAddProject, onShowAgent }: { onAddProject: () => v
       {tree.showFocus && <ProjectsPanel focusOnly onFocusOpen={showAgent} onAddProject={onAddProject} />}
       {settingsMenu ? (
         <ProjectsTreeSettings
-          triggerId="dashboard-more"
+          triggerId={"dashboard-toolbar-view-" + view}
           anchor={settingsMenu}
           view={tree}
           singleOpen={singleOpen}
@@ -211,7 +206,7 @@ export function Dashboard({ onAddProject, onShowAgent }: { onAddProject: () => v
         />
       ) : null}
       {menu ? (
-        <ContextMenu id="dashboard-menu" label="Dashboard" x={menu.x} y={menu.y} anchorRight={menu.right} alignRight={menu.right !== undefined} onClose={closeMenu}>
+        <ContextMenu id="dashboard-menu" label="Dashboard" x={menu.x} y={menu.y} onClose={closeMenu}>
           <ContextMenuItem id="dashboard-menu-new-project" icon={<Plus id="dashboard-menu-new-icon" />} label="New project"
             onClick={() => { closeMenu(); useNewProjectDialog.getState().openDialog(); }} />
           <ContextMenuItem id="dashboard-menu-add" icon={<FolderPlus id="dashboard-menu-add-icon" />} label="Add project"

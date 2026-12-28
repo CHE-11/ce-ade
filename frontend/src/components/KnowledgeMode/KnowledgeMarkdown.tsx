@@ -170,6 +170,7 @@ export function KnowledgeMarkdown({ id, path, text, notes, showFrontmatter, show
       {preview.error && <p id={id + "-component-error"} role="alert" className="my-2 text-sm text-amber-400">MDX preview: {preview.error}</p>}
       <PullRequestMarkdown
         id={id + "-markdown"}
+        className="text-[length:inherit] leading-[inherit]"
         source={preview.markdown}
         followLinks
         wikiLinks

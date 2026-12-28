@@ -44,7 +44,11 @@ export const knowledgeSettingsSections = [
     fields: [
       { id: "backlinks", key: "showBacklinks", label: "Show backlinks pane" },
       { id: "missing", key: "createMissingNotes", label: "Create notes from unresolved links" },
-      { id: "new-pane", key: "openLinksInNewPane", label: "Open links in a new pane" },
+      { id: "new-pane", key: "openLinksInNewPane", label: "Open note links in a new pane" },
+      { id: "external-links", key: "externalLinkTarget", label: "External links", options: [
+        { id: "external-default", value: "default", label: "Default browser" },
+        { id: "external-modal", value: "modal", label: "Open in modal" },
+      ] },
       { id: "unresolved", key: "showUnresolvedLinks", label: "Show unresolved links" },
       { id: "hover", key: "hoverPreview", label: "Hover preview" },
     ],

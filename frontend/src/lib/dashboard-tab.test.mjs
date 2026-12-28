@@ -33,11 +33,11 @@ test("dashboard view defaults to the overview, keeps a saved board and ignores t
   view.writeDashboardView({ view: "board", boardGroup: "provider" });
   assert.equal(view.readDashboardView().view, "board");
   assert.equal(view.readDashboardView().boardGroup, "provider");
-  assert.equal(view.readDashboardView().showLimits, false);
-  view.writeDashboardView({ view: "insights", period: 30, measure: "cost", showLimits: true });
+  assert.equal(view.readDashboardView().showLimits, true);
+  view.writeDashboardView({ view: "insights", period: 30, measure: "cost", showLimits: false });
   const insights = view.readDashboardView();
   assert.deepEqual([insights.view, insights.boardGroup, insights.period, insights.measure, insights.showLimits],
-    ["insights", "provider", 30, "cost", true]);
+    ["insights", "provider", 30, "cost", false]);
   assert.equal(view.readDashboardView({ ...saved, measure: "unknown" }).measure, "turns");
   assert.equal(view.readDashboardView({ ...saved, period: 0 }).period, 7);
 });

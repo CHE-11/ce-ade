@@ -30,9 +30,24 @@ test("knowledge settings search spans sections and clearing returns to the selec
   assert.deepEqual(keys("  FONT   size "), ["fontSize", "editorFontSize"]);
   assert.deepEqual(keys("editor font"), ["editorFontSize"]);
   assert.deepEqual(keys("reading"), ["defaultView"]);
+  assert.deepEqual(keys("external browser"), ["externalLinkTarget"]);
+  assert.deepEqual(keys("modal"), ["externalLinkTarget"]);
   assert.deepEqual(keys("auto save delay"), ["autoSave", "autoSaveDelay"]);
   assert.deepEqual(search("no such setting"), []);
   assert.deepEqual(search("   "), search(""));
+});
+
+test("external link choices persist independently of note pane settings", () => {
+  assert.equal(parseVaultSettings({}).externalLinkTarget, "default");
+  assert.equal(parseVaultSettings({ externalLinkTarget: "unknown" }).externalLinkTarget, "default");
+  const field = visibleKnowledgeSettings("links", "")[0].fields.find(item => item.key === "externalLinkTarget");
+  assert.deepEqual(field.options.map(option => option.value), ["default", "modal"]);
+  for (const { value } of field.options) {
+    const settings = parseVaultSettings({ externalLinkTarget: value, openLinksInNewPane: true });
+    assert.equal(settings.externalLinkTarget, value);
+    assert.equal(settings.openLinksInNewPane, true);
+    assert.deepEqual(parseVaultSettings(JSON.parse(JSON.stringify(settings))), settings);
+  }
 });
 
 test("Graph opens once, follows tab moves and stays out of file operations", () => {

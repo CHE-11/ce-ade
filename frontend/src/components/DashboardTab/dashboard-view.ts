@@ -29,7 +29,7 @@ const DEFAULT_DASHBOARD_VIEW: DashboardView = {
   boardGroup: "status",
   period: 7,
   measure: "turns",
-  showLimits: false,
+  showLimits: true,
   layoutVersion: LAYOUT_VERSION,
 };
 
@@ -45,7 +45,7 @@ export function readDashboardView(saved = dashboardSnapshot()): DashboardView {
     boardGroup: known(saved.boardGroup, GROUPS, DEFAULT_DASHBOARD_VIEW.boardGroup),
     period: known(saved.period, PERIODS, DEFAULT_DASHBOARD_VIEW.period),
     measure: known(saved.measure, MEASURES, DEFAULT_DASHBOARD_VIEW.measure),
-    showLimits: saved.showLimits === true,
+    showLimits: typeof saved.showLimits === "boolean" ? saved.showLimits : DEFAULT_DASHBOARD_VIEW.showLimits,
     layoutVersion: chosen ? LAYOUT_VERSION : saved.layoutVersion,
   };
 }

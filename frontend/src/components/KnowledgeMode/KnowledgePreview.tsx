@@ -2,7 +2,7 @@ import { VaultFiles } from "./VaultFiles";
 import { useContext, useEffect, useRef } from "react";
 import { cn } from "@/lib/cn";
 import { findHeading } from "@/lib/markdown-links";
-import { openAppLink } from "@/lib/open-link";
+import { OpenKnowledgeLink } from "./KnowledgeLinkDialog";
 import type { VaultNote } from "@/lib/knowledge-index";
 import type { VaultSettings } from "@/lib/knowledge-vault";
 import { joinPath, projectKey } from "@/lib/paths";
@@ -37,6 +37,7 @@ export function KnowledgePreview({ id, paneId, path, text, notes, readable, font
   const [folded, setFolded] = useState<ReadonlySet<number>>(() => new Set());
   const relative = notes.find(note => projectKey(note.absolute) === projectKey(path))?.path ?? slashPath(path);
   const files = useContext(VaultFiles);
+  const openExternalLink = useContext(OpenKnowledgeLink);
   const catalog = [...notes.map(note => note.path), ...files.paths];
   const aliases = aliasIndex(notes);
 
@@ -55,7 +56,7 @@ export function KnowledgePreview({ id, paneId, path, text, notes, readable, font
       return;
     }
     if (link.kind === "external") {
-      void openAppLink(link.href).catch(error => onError?.(String(error)));
+      void openExternalLink(link.href).catch(error => onError?.(String(error)));
       return;
     }
     if (link.kind === "heading") {
@@ -90,9 +91,11 @@ export function KnowledgePreview({ id, paneId, path, text, notes, readable, font
     }
   }, [heading, text]);
 
+  // The default 14 maps to text-sm (0.875rem), so note text follows app zoom.
+  const noteStyle = fontSize ? { fontSize: `${fontSize / 16}rem` } : undefined;
   if (live && onChange) {
     return (
-      <div id={id} ref={root} className="flex min-h-0 flex-1 flex-col">
+      <div id={id} ref={root} className="flex min-h-0 flex-1 flex-col text-sm" style={noteStyle}>
         <KnowledgeLivePreview
           id={id + "-live"}
           paneId={paneId}
@@ -100,7 +103,6 @@ export function KnowledgePreview({ id, paneId, path, text, notes, readable, font
           text={text}
           notes={notes}
           readable={readable}
-          fontSize={fontSize}
           heading={heading}
           showFrontmatter={settings.showFrontmatter}
           showUnresolvedLinks={settings.showUnresolvedLinks}
@@ -119,7 +121,7 @@ export function KnowledgePreview({ id, paneId, path, text, notes, readable, font
   }
 
   return (
-    <div id={id} ref={root} className={cn("min-h-0 flex-1 overflow-auto px-6 py-4", readable && "mx-auto w-full max-w-3xl")} style={fontSize ? { fontSize } : undefined}>
+    <div id={id} ref={root} className={cn("min-h-0 flex-1 overflow-auto px-6 py-4 text-sm", readable && "mx-auto w-full max-w-3xl")} style={noteStyle}>
       <MarkdownFolds.Provider value={settings.foldHeadings ? { id, folded, toggle: line => setFolded(current => {
         const next = new Set(current);
         if (!next.delete(line)) next.add(line);

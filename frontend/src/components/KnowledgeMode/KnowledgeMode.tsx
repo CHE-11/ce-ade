@@ -1,4 +1,6 @@
-import { Activity, useEffect, useMemo, useRef, useState } from "react";
+import { Activity, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { browserAddress } from "@/lib/browser-address";
+import { openAppLink } from "@/lib/open-link";
 import { ArrowUpRight, FolderOpen, History, Link2, ListTree, PanelRightClose, SlidersHorizontal, type LucideIcon } from "lucide-react";
 import { confirm, open as openFolder } from "@tauri-apps/plugin-dialog";
 import { fileName, joinPath, projectKey, relativeTo } from "@/lib/paths";
@@ -96,6 +98,7 @@ import { VaultFiles } from "./VaultFiles";
 import { wikiFiles } from "@/lib/knowledge-completion";
 import { KnowledgePalette, type PaletteItem } from "./KnowledgePalette";
 import { KnowledgeSettingsDialog } from "./KnowledgeSettingsDialog";
+import { KnowledgeLinkDialog, OpenKnowledgeLink } from "./KnowledgeLinkDialog";
 import { KnowledgeHoverPreview, noteHover, tagHover, type HoverTarget } from "./KnowledgeHoverPreview";
 import { KnowledgeChoiceDialog, KnowledgePromptDialog } from "./KnowledgePromptDialog";
 import { KnowledgeProperties } from "./KnowledgeProperties";
@@ -235,6 +238,14 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
   const [missingVault, setMissingVault] = useState("");
   const [palette, setPalette] = useState<"files" | "commands" | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [linkUrl, setLinkUrl] = useState<string | null>(null);
+  useEffect(() => { setLinkUrl(null); }, [root, visible]);
+  const openExternalLink = useCallback(async (href: string) => {
+    const url = /^https?:\/\//i.test(href) && browserAddress(href);
+    if (!url) throw new Error("Invalid or unsupported web link.");
+    if (settings.externalLinkTarget === "modal") setLinkUrl(url);
+    else await openAppLink(url, "default");
+  }, [settings.externalLinkTarget]);
   const [headingJump, setHeadingJump] = useState<{ pane: string; heading: string } | null>(null);
   const [hover, setHover] = useState<HoverTarget | null>(null);
   const [nav, setNav] = useState<KnowledgeNav>(emptyNav);
@@ -1210,7 +1221,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
   useEffect(() => {
     if (!visible) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || settingsOpen) return;
+      if (event.defaultPrevented || event.isComposing || settingsOpen || linkUrl) return;
       const pressed = eventBinding(event);
       const run = (action: () => void) => { event.preventDefault(); event.stopPropagation(); action(); };
       if (!pressed) {
@@ -1236,12 +1247,12 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [visible, palette, settingsOpen, vaultFiles.paths]);
+  }, [visible, palette, settingsOpen, linkUrl, vaultFiles.paths]);
 
   useEffect(() => {
     if (!visible) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
+      if (event.defaultPrevented || event.isComposing || linkUrl) return;
       if (eventBinding(event) !== "Mod+S") return;
       event.preventDefault();
       event.stopPropagation();
@@ -1250,7 +1261,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [visible]);
+  }, [visible, linkUrl]);
 
   useEffect(() => {
     if (!visible) {
@@ -1408,6 +1419,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
 
   return (
     <div id="knowledge-mode" className={visible ? "flex min-h-0 flex-1 flex-col" : "hidden"} inert={!visible}>
+      <OpenKnowledgeLink.Provider value={openExternalLink}>
       <VaultFiles.Provider value={vaultFiles}>
       <main id="knowledge-workspace" className="relative flex min-h-0 flex-1">
         <KnowledgeActivityRail
@@ -1668,6 +1680,8 @@ export function KnowledgeMode({ visible, root, files, fileNonce, commandNonce, w
         )}
       </main>
       </VaultFiles.Provider>
+      </OpenKnowledgeLink.Provider>
+      {visible && linkUrl && <KnowledgeLinkDialog url={linkUrl} onClose={() => setLinkUrl(null)} />}
       <KnowledgePalette
         open={Boolean(palette) && visible}
         mode={palette ?? "files"}

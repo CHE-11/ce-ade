@@ -89,7 +89,7 @@ export function WeekActivity({ id, data, projectId }: Props) {
   );
 }
 
-/** Subscribe to the same account readings as AI Usage only when the user expands this section. */
+/** Share account readings with AI Usage while this section is expanded. */
 function ProviderLimits({ id }: { id: string }) {
   const { agents, labelOf } = useChatProviders();
   const names = agents.filter((name) => supported.has(name));
@@ -112,7 +112,7 @@ function ProviderLimits({ id }: { id: string }) {
         const turns = week?.get(name) ?? [];
         return <ProviderUsageRow id={id + "-" + name} key={name} name={name} label={labelOf(name)} turns={turns.length}
           weekTokens={reportedTokens(turns)} localTokens={reportedTokens(turns.filter((turn) => turn.startedAt >= today))} reading={readings.get(name)}
-          now={now} remaining refresh={() => usageStore.refresh(name)} />;
+          now={now} remaining={false} refresh={() => usageStore.refresh(name)} />;
       })}
       {!names.length ? <p id={id + "-empty"}>No enabled providers report account limits.</p> : null}
     </div>
@@ -200,7 +200,7 @@ export function DashboardInsights({ id, data, projectId, settings }: Props & { s
       <p id={view("note")} className="text-xs text-zinc-400">Based on up to 200 saved turns per chat. Times can overlap. Token and cost totals include reported values only{totals.costTurns ? `, with costs in ${currency}` : ""}.</p>
       <div id={view("accounts")} className="border-t border-zinc-800 pt-3">
         <button id={view("limits-toggle")} type="button" aria-expanded={showLimits}
-          title="Read remaining account limits using the enabled provider CLIs"
+          title="Read account usage using the enabled provider CLIs"
           onClick={() => writeDashboardView({ showLimits: !showLimits })}
           className="flex w-full items-center gap-2 rounded py-1 text-[13px] font-medium text-zinc-200 hover:text-zinc-50 focus-visible:outline-1 focus-visible:outline-sky-500">
           <Gauge id={view("gauge")} size={15} /> Provider limits

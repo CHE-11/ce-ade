@@ -18,7 +18,6 @@ type Props = {
   text: string;
   notes: VaultNote[];
   readable: boolean;
-  fontSize?: number;
   heading?: string;
   showFrontmatter: boolean;
   showUnresolvedLinks: boolean;
@@ -59,7 +58,7 @@ function lineEnd(source: string, line: number) {
   return next < 0 ? source.length : next;
 }
 
-export function KnowledgeLivePreview({ id, paneId, path, text, notes, readable, fontSize, heading, showFrontmatter, showUnresolvedLinks, foldHeadings, hoverPreview = true, onChange, onOpenUrl, onOpenPath, onCreateNote, onHoverNote, onHoverTag, onInsertTemplate }: Props) {
+export function KnowledgeLivePreview({ id, paneId, path, text, notes, readable, heading, showFrontmatter, showUnresolvedLinks, foldHeadings, hoverPreview = true, onChange, onOpenUrl, onOpenPath, onCreateNote, onHoverNote, onHoverTag, onInsertTemplate }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const suppressClick = useRef(false);
@@ -232,7 +231,6 @@ export function KnowledgeLivePreview({ id, paneId, path, text, notes, readable, 
       ref={root}
       tabIndex={0}
       className={cn("min-h-0 flex-1 overflow-auto px-6 py-4 select-text [&_[data-md-start]]:cursor-text", readable && "mx-auto w-full max-w-3xl")}
-      style={fontSize ? { fontSize } : undefined}
       onMouseDownCapture={event => {
         suppressClick.current = false;
         fromPreview.current = true;
@@ -278,7 +276,7 @@ export function KnowledgeLivePreview({ id, paneId, path, text, notes, readable, 
         }
       }}
     >
-      <div id={id + "-body"} className={cn("leading-6 text-zinc-200", !fontSize && "text-sm")} style={fontSize ? { fontSize } : undefined}>
+      <div id={id + "-body"} className="text-zinc-200">
         <MarkdownFolds.Provider value={prefixFolds}>
           {render(before, id + "-before", true)}
         </MarkdownFolds.Provider>
@@ -291,8 +289,11 @@ export function KnowledgeLivePreview({ id, paneId, path, text, notes, readable, 
             data-md-start={startLine}
             data-md-end={endLine}
             rows={1}
-            className="my-2 block w-full resize-none border-0 bg-transparent p-0 leading-6 text-zinc-100 outline-none [field-sizing:content]"
-            style={fontSize ? { fontSize } : undefined}
+            className={cn(
+              "block w-full resize-none border-0 bg-transparent p-0 outline-none [field-sizing:content]",
+              before.trim() && "mt-2",
+              after.trim() && "mb-2",
+            )}
             value={value}
             onSelect={knowledgeSelectionChanged}
             onChange={event => {

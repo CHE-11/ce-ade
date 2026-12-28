@@ -83,6 +83,7 @@ export type VaultSettings = {
   showFrontmatter: boolean;
   createMissingNotes: boolean;
   openLinksInNewPane: boolean;
+  externalLinkTarget: "default" | "modal";
   showUnresolvedLinks: boolean;
   foldHeadings: boolean;
   fontSize: number;
@@ -146,6 +147,7 @@ export const DEFAULT_VAULT_SETTINGS: VaultSettings = {
   showFrontmatter: false,
   createMissingNotes: true,
   openLinksInNewPane: false,
+  externalLinkTarget: "default",
   showUnresolvedLinks: true,
   foldHeadings: true,
   fontSize: 14,
@@ -433,6 +435,7 @@ export function parseVaultSettings(raw: unknown): VaultSettings {
     showFrontmatter: asBool(data.showFrontmatter, DEFAULT_VAULT_SETTINGS.showFrontmatter),
     createMissingNotes: asBool(data.createMissingNotes, DEFAULT_VAULT_SETTINGS.createMissingNotes),
     openLinksInNewPane: asBool(data.openLinksInNewPane, DEFAULT_VAULT_SETTINGS.openLinksInNewPane),
+    externalLinkTarget: data.externalLinkTarget === "modal" ? "modal" : DEFAULT_VAULT_SETTINGS.externalLinkTarget,
     showUnresolvedLinks: asBool(data.showUnresolvedLinks, DEFAULT_VAULT_SETTINGS.showUnresolvedLinks),
     foldHeadings: asBool(data.foldHeadings, DEFAULT_VAULT_SETTINGS.foldHeadings),
     fontSize: asNumber(data.fontSize, DEFAULT_VAULT_SETTINGS.fontSize, 10, 32),

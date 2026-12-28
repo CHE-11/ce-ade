@@ -1,10 +1,10 @@
-import { memo, useMemo } from "react";
+import { memo, useContext, useMemo } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { checkCitation } from "@/lib/knowledge-context";
 import { knowledgeUrlTransform, remarkWikiLinks } from "@/lib/knowledge-markdown";
 import { parseWikiHref } from "@/lib/knowledge-wiki";
-import { openAppLink } from "@/lib/open-link";
+import { OpenKnowledgeLink } from "./KnowledgeLinkDialog";
 
 /** Looks up what an answer cites. */
 export type VaultLinks = {
@@ -17,13 +17,14 @@ type Props = { id: string; text: string; links: VaultLinks; onError: (message: s
 
 /** Assistant text whose `[[path#heading]]` citations open the note, or say that they do not exist. */
 export const KnowledgeAnswer = memo(function KnowledgeAnswer({ id, text, links, onError }: Props) {
+  const openExternalLink = useContext(OpenKnowledgeLink);
   const components = useMemo<Components>(() => ({
     a: ({ node: _node, href, children, ...props }) => {
       const wiki = href ? parseWikiHref(href) : null;
       if (!wiki) {
         return <a {...props} id={`${id}-link-${href ?? ""}`.slice(0, 120)} href={href} title={href} className="text-sky-400 hover:underline" onClick={event => {
           event.preventDefault();
-          if (href) void openAppLink(href).catch(reason => onError(String(reason)));
+          if (href) void openExternalLink(href).catch(reason => onError(String(reason)));
         }}>{children}</a>;
       }
       const cited = checkCitation(wiki.target, wiki.heading, links.resolve, links.headings);
@@ -39,7 +40,7 @@ export const KnowledgeAnswer = memo(function KnowledgeAnswer({ id, text, links, 
         </button>
       );
     },
-  }), [id, links, onError]);
+  }), [id, links, onError, openExternalLink]);
   // An embed would put a whole note inside the answer. A link to it is enough.
   const source = text.replaceAll("![[", "[[");
   return (
