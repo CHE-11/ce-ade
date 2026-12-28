@@ -33,7 +33,7 @@ async function component(name, mocks = {}) {
 }
 
 const KnowledgeVaultDialog = await component("KnowledgeVaultDialog");
-let picker, dialog, picked;
+let picker, picked;
 const roots = [];
 const created = [];
 const KnowledgeMode = await component("KnowledgeMode", {
@@ -50,8 +50,7 @@ const KnowledgeMode = await component("KnowledgeMode", {
   "./KnowledgeVaultDialog": {
     KnowledgeVaultDialog(props) {
       picker = props;
-      dialog = KnowledgeVaultDialog(props);
-      return dialog;
+      return KnowledgeVaultDialog(props);
     },
   },
 });
@@ -60,17 +59,15 @@ function render(props) {
   return renderToStaticMarkup(createElement(KnowledgeMode, { visible: true, onRootChange: root => roots.push(root), ...props }));
 }
 
-test("only the required vault dialog renders until the workspace opens", () => {
+test("the vault picker stays inside the workspace so the mode buttons remain accessible", () => {
   assert.equal(render({ visible: false }), "");
   const html = render();
-  assert.match(html, /^<dialog .*aria-modal="true"/);
+  assert.match(html, /^<main .*aria-labelledby="knowledge-vault-title"/);
+  assert.doesNotMatch(html, /<dialog|aria-modal/);
   assert.match(html, /Select a vault/);
   assert.match(html, /Open vault/);
   assert.match(html, /Create vault/);
   assert.doesNotMatch(html, /knowledge-mode|knowledge-left-rail|Close|Cancel/);
-  const cancel = new Event("cancel", { cancelable: true });
-  dialog.props.onCancel(cancel);
-  assert.equal(cancel.defaultPrevented, true);
   const opening = render({ root: "/notes" });
   assert.match(opening, /Opening vault/);
   assert.doesNotMatch(opening, /<button|knowledge-mode/);

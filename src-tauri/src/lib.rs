@@ -381,7 +381,6 @@ fn take_cli_open(window: tauri::Webview) -> Vec<cli::CliOpen> {
 }
 
 mod windows;
-mod window_identity;
 mod window_registry;
 
 fn reveal_main(window: &tauri::Window) -> tauri::Result<()> {
@@ -2870,14 +2869,6 @@ pub fn run() {
     }
 
     let main_mode = cli::accept_current("main");
-    // Build a visible-requested Dumb launch ourselves so it can paint before showing.
-    // Leave intentionally hidden debug launches under the normal Tauri configuration.
-    let deferred_main = context.config_mut().app.windows.iter_mut()
-        .find(|window| window.label == "main" && window.visible && main_mode == Some(cli::Mode::Dumb))
-        .map(|window| {
-            window.create = false;
-            window.clone()
-        });
     let mut builder = tauri::Builder::default();
     // Registered first so a second launch exits before the other plugins start.
     // Its folder arguments are delivered to this window.
@@ -2933,13 +2924,6 @@ pub fn run() {
         .setup(move |app| {
             app.manage(windows::MainMode(main_mode));
             code_graph::Service::start(app.handle())?;
-            if let Some(config) = deferred_main {
-                tauri::WebviewWindowBuilder::from_config(app, &config)?
-                    .visible(false)
-                    .focused(false)
-                    .initialization_script("window.__ceDumbMain = true;")
-                    .build()?;
-            }
             let _ = app_settings::with_settings_lock(|| app_storage::migrate(app.handle(),"",""));
             settings_backup::start(app.handle().clone());
             browser::install(app.handle());

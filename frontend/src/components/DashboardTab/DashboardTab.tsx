@@ -24,6 +24,7 @@ import { DashboardBrief } from "./DashboardBrief";
 import { DashboardFilters } from "./DashboardFilters";
 import { DashboardInsights } from "./DashboardInsights";
 import { DashboardOverview } from "./DashboardOverview";
+import { useDashboardQuestions } from "./DashboardQuestions";
 import { TextButton } from "./DashboardParts";
 import { DashboardTasks } from "./DashboardTasks";
 import { DashboardToolbar } from "./DashboardToolbar";
@@ -63,6 +64,7 @@ export function Dashboard({ onAddProject, onShowAgent }: { onAddProject: () => v
   const filters = { query, projectId, filter };
   const filtered = Boolean(query.trim() || projectId || filter !== "all");
   const visible = filterDashboard(data, filters);
+  const questions = useDashboardQuestions(data, filters);
   const singleOpen = useSettings((state) => state.singleProjectOpen);
   const [settingsMenu, setSettingsMenu] = useState<{ y: number; right: number } | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
@@ -186,7 +188,7 @@ export function Dashboard({ onAddProject, onShowAgent }: { onAddProject: () => v
                   document.getElementById("dashboard-brief-toggle")?.focus();
                 }} /> : null}
                 {loadState}
-                <DashboardOverview id="dashboard-overview" data={data} visible={visible} projectId={projectId}
+                <DashboardOverview id="dashboard-overview" data={data} visible={visible} questions={questions} projectId={projectId}
                   filtered={filtered} onAddProject={onAddProject} onShowAll={showAll} />
               </>
             )}

@@ -25,9 +25,10 @@ type Props = {
   instance?: string;
   focusOnReady?: () => void;
   onOpenSettings: () => void;
+  onRunArena: () => void;
 };
 
-export function ChatModePanel({ project, visible, instance, onOpenSettings, focusOnReady }: Props) {
+export function ChatModePanel({ project, visible, instance, onOpenSettings, onRunArena, focusOnReady }: Props) {
   const { useAiChat, chatFolder } = useChatSession();
   const sid = (id: string) => (instance ? `${instance}-${id}` : id);
   const status = useAiChat((state) => state.status);
@@ -194,7 +195,7 @@ export function ChatModePanel({ project, visible, instance, onOpenSettings, focu
               </p>
             ) : null}
             <WriterNotice id={sid("chat-writer")} access={access} />
-            <ChatModeComposer sid={sid} project={chatFolder || project?.startsWith("standalone:") ? null : project} disabled={!access.writable || !configured || offlineBlocked} visible={visible} />
+            <ChatModeComposer sid={sid} onRunArena={onRunArena} project={chatFolder || project?.startsWith("standalone:") ? null : project} disabled={!access.writable || !configured || offlineBlocked} visible={visible} />
             {historyOpen ? (
               <button
                 id={sid("ai-chat-history-backdrop")}

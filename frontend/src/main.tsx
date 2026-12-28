@@ -26,8 +26,7 @@ const label = getCurrentWindow().label;
 const floating = label.startsWith("float-browser-");
 const settings = label.startsWith("settings-");
 const modes = label.startsWith("modes-");
-const deferredDumb = label.startsWith("workspace-dumb-") || "__ceDumbMain" in window;
-const deferredWorkspace = label.startsWith("workspace-") || deferredDumb;
+const deferredWorkspace = label.startsWith("workspace-");
 
 if (import.meta.env.DEV) {
   installDevConsole();
@@ -88,19 +87,7 @@ async function startWindow() {
     app.render(<BrowserWindow />);
     return;
   }
-  // Decide before mounting any project, session or history restoration hooks.
   const launches = await takeCliOpen();
-  if (deferredDumb || launches[0]?.mode === "dumb") {
-    // A cold launch owns the main label but must use the same in-memory state as secondary windows.
-    Object.assign(window, { __ceSecondary: true });
-    const { DumbPage } = await import("./pages/Dumb.page");
-    app.render(<StrictMode>
-      <DumbPage launches={launches} />
-      <DaemonCloseHost />
-      {deferredWorkspace && <RevealWindow />}
-    </StrictMode>);
-    return;
-  }
   const [{ WorkbenchPage }, { installBrowserWindows }] = await Promise.all([
     import("./pages/Workbench.page"),
     import("./components/Editor/BrowserWindow"),

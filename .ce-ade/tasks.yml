@@ -70,6 +70,16 @@
     cwd: "src-tauri"
   color: "#16c498"
 
+"Sandbox Tests":
+  command: "cargo test --manifest-path src-tauri/Cargo.toml --test sandbox -- --nocapture"
+  group: test
+  showInStatusBar: false
+
+"Sandbox Benchmark":
+  command: "cargo test --manifest-path src-tauri/Cargo.toml --test sandbox -- --ignored --exact windows_worker::measure_windows --nocapture"
+  group: test
+  showInStatusBar: false
+
 "Provider Gate":
   command: "node scripts/provider-gate.mjs"
   detail: "Checks every installed agent CLI against ce-ade's rules. Uses your sign-ins and small models, about 3 minutes."

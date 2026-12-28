@@ -13,88 +13,110 @@ type Session = StandaloneDocument & {
   proposal?: { text: string; snapshot: string; conversation: string };
 };
 type Files = { agentPath: string; active: string; recent: string[]; docs: Map<string, Session>; openNonce: number };
-export const useFiles = create<Files>(() => ({ agentPath: "", active: "", recent: [], docs: new Map(), openNonce: 0 }));
 const key = "standalone-files";
-let sequence = 0;
-
-function select(active: string, recent = useFiles.getState().recent, agentPath = "") {
-  writeState(key, { active, recent });
-  useFiles.setState(state => ({ active, recent, agentPath, openNonce: active ? state.openNonce + 1 : state.openNonce }));
-}
-export function leaveFile() {
-  sequence++;
-  select("");
-}
-export function updateFile(path: string, change: Partial<Session>) {
-  const docs = new Map(useFiles.getState().docs);
-  const doc = docs.get(path);
-  if (!doc) return;
-  docs.set(path, { ...doc, ...change });
-  useFiles.setState({ docs });
-}
 export function dirtyFile(doc: Session) {
   return doc.draft !== doc.file.text;
 }
+
+// Temporary files have their own selection, pending reads and drafts, even for a path also open in Chat.
+function createFileSession(persist: boolean) {
+  const useFiles = create<Files>(() => ({ agentPath: "", active: "", recent: [], docs: new Map(), openNonce: 0 }));
+  let sequence = 0;
+
+  function select(active: string, recent = useFiles.getState().recent, agentPath = "") {
+    if (persist) writeState(key, { active, recent });
+    useFiles.setState(state => ({ active, recent, agentPath, openNonce: active ? state.openNonce + 1 : state.openNonce }));
+  }
+  function leaveFile() {
+    sequence++;
+    select("");
+  }
+  function updateFile(path: string, change: Partial<Session>) {
+    const docs = new Map(useFiles.getState().docs);
+    const doc = docs.get(path);
+    if (!doc) return;
+    docs.set(path, { ...doc, ...change });
+    useFiles.setState({ docs });
+  }
+  async function saveFile(path: string) {
+    const doc = useFiles.getState().docs.get(path);
+    if (!doc || doc.saving || !dirtyFile(doc)) return;
+    updateFile(path, { saving: true });
+    try {
+      const saved = await standaloneDocument(path, { previous: doc.file.text, mtimeMs: doc.file.mtimeMs, text: doc.draft });
+      const current = useFiles.getState().docs.get(path);
+      updateFile(path, { ...saved, draft: current?.draft === doc.draft ? saved.file.text : current?.draft ?? saved.file.text, error: undefined });
+    } catch (e) {
+      updateFile(path, { error: String(e) });
+    } finally {
+      updateFile(path, { saving: false });
+    }
+  }
+  async function refreshFile(path: string, discard = false) {
+    const doc = useFiles.getState().docs.get(path);
+    if (!doc || doc.saving) return;
+    if (discard && dirtyFile(doc) && !await confirm("Discard edits and reload from disk?")) return;
+    try {
+      const next = await standaloneDocument(path);
+      if (useFiles.getState().docs.get(path) !== doc) return;
+      if (path !== next.path) throw Error("The file target changed. Reopen the file.");
+      if (!discard && dirtyFile(doc)) {
+        if (doc.file.mtimeMs !== next.file.mtimeMs || doc.file.text !== next.file.text) throw Error("File changed on disk. Copy your edits before reloading.");
+        return;
+      }
+      updateFile(path, { ...next, draft: next.file.text, error: undefined });
+    } catch (e) {
+      if (useFiles.getState().docs.get(path) === doc) updateFile(path, { error: String(e) });
+    }
+  }
+  function closeAgentFile() {
+    useFiles.setState({ agentPath: "" });
+  }
+
+  async function openFiles(paths: string[], mode: "agent" | "chat" = "chat", onOpened?: () => void) {
+    const ticket = ++sequence;
+    for (const input of paths) {
+      try {
+        const result = await standaloneDocument(input);
+        if (ticket !== sequence) return;
+        const { recent, docs } = useFiles.getState();
+        const path = result.path;
+        if (!docs.has(path)) {
+          useFiles.setState({ docs: new Map(docs).set(path, { ...result, draft: result.file.text }) });
+        } else void refreshFile(path);
+        const next = [path, ...recent.filter(p => !sameProject(p, path))];
+        if (mode === "agent") select("", next, path);
+        else select(path, next);
+        onOpened?.();
+      } catch (e) {
+        if (ticket === sequence) await message(String(e), { kind: "error", title: "Open File" });
+      }
+    }
+  }
+  async function closeLocalFile(path: string, forget = false) {
+    const doc = useFiles.getState().docs.get(path);
+    if (doc?.saving || (doc && dirtyFile(doc) && !await confirm("Discard edits to " + fileName(path) + "?"))) return false;
+    const { docs, active, recent, agentPath } = useFiles.getState();
+    if (doc !== docs.get(path)) return false;
+    const next = new Map(docs);
+    next.delete(path);
+    if (forget || active === path || agentPath === path) select(active === path ? "" : active, forget ? recent.filter(p => p !== path) : recent, agentPath === path ? "" : agentPath);
+    useFiles.setState({ docs: next });
+    return true;
+  }
+  return { useFiles, leaveFile, updateFile, saveFile, refreshFile, closeAgentFile, openFiles, closeLocalFile };
+}
+
+export const workspaceFiles = createFileSession(true);
+export const temporaryFiles = createFileSession(false);
+export const { useFiles, leaveFile, updateFile, saveFile, refreshFile, closeAgentFile, openFiles, closeLocalFile } = workspaceFiles;
+
 export async function confirmFileExit() {
-  const docs = [...useFiles.getState().docs.values()];
+  const docs = [...useFiles.getState().docs.values(), ...temporaryFiles.useFiles.getState().docs.values()];
   if (docs.some(doc => doc.saving)) return false;
   return !docs.some(dirtyFile) || confirm("Discard unsaved standalone file changes and quit?", { kind: "warning" });
 }
-export async function saveFile(path: string) {
-  const doc = useFiles.getState().docs.get(path);
-  if (!doc || doc.saving || !dirtyFile(doc)) return;
-  updateFile(path, { saving: true });
-  try {
-    const saved = await standaloneDocument(path, { previous: doc.file.text, mtimeMs: doc.file.mtimeMs, text: doc.draft });
-    const current = useFiles.getState().docs.get(path);
-    updateFile(path, { ...saved, draft: current?.draft === doc.draft ? saved.file.text : current?.draft ?? saved.file.text, error: undefined });
-  } catch (e) {
-    updateFile(path, { error: String(e) });
-  } finally {
-    updateFile(path, { saving: false });
-  }
-}
-export async function refreshFile(path: string, discard = false) {
-  const doc = useFiles.getState().docs.get(path);
-  if (!doc || doc.saving) return;
-  if (discard && dirtyFile(doc) && !await confirm("Discard edits and reload from disk?")) return;
-  try {
-    const next = await standaloneDocument(path);
-    if (useFiles.getState().docs.get(path) !== doc) return;
-    if (path !== next.path) throw Error("The file target changed. Reopen the file.");
-    if (!discard && dirtyFile(doc)) {
-      if (doc.file.mtimeMs !== next.file.mtimeMs || doc.file.text !== next.file.text) throw Error("File changed on disk. Copy your edits before reloading.");
-      return;
-    }
-    updateFile(path, { ...next, draft: next.file.text, error: undefined });
-  } catch (e) {
-    if (useFiles.getState().docs.get(path) === doc) updateFile(path, { error: String(e) });
-  }
-}
-export function closeAgentFile() {
-  useFiles.setState({ agentPath: "" });
-}
 
-export async function openFiles(paths: string[], mode: "agent" | "chat" = "chat", onOpened?: () => void) {
-  const ticket = ++sequence;
-  for (const input of paths) {
-    try {
-      const result = await standaloneDocument(input);
-      if (ticket !== sequence) return;
-      const { recent, docs } = useFiles.getState();
-      const path = result.path;
-      if (!docs.has(path)) {
-        useFiles.setState({ docs: new Map(docs).set(path, { ...result, draft: result.file.text }) });
-      } else void refreshFile(path);
-      const next = [path, ...recent.filter(p => !sameProject(p, path))];
-      if (mode === "agent") select("", next, path);
-      else select(path, next);
-      onOpened?.();
-    } catch (e) {
-      if (ticket === sequence) await message(String(e), { kind: "error", title: "Open File" });
-    }
-  }
-}
 export async function chooseFile() {
   try {
     const picked = await open({ directory: false, multiple: false, title: "Open File" });
@@ -110,17 +132,6 @@ export function restoreFiles() {
 }
 export async function forgetFile(path: string) {
   await closeLocalFile(path, true);
-}
-export async function closeLocalFile(path: string, forget = false) {
-  const doc = useFiles.getState().docs.get(path);
-  if (doc?.saving || (doc && dirtyFile(doc) && !await confirm("Discard edits to " + fileName(path) + "?"))) return false;
-  const { docs, active, recent, agentPath } = useFiles.getState();
-  if (doc !== docs.get(path)) return false;
-  const next = new Map(docs);
-  next.delete(path);
-  if (forget || active === path || agentPath === path) select(active === path ? "" : active, forget ? recent.filter(p => p !== path) : recent, agentPath === path ? "" : agentPath);
-  useFiles.setState({ docs: next });
-  return true;
 }
 export async function standaloneAttachments(project: string, extras: {path: string; folder: boolean}[]) {
   const path = project.slice("standalone:".length);

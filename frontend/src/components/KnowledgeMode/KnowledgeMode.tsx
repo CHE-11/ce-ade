@@ -1,4 +1,4 @@
-import { Activity, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Activity, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { browserAddress } from "@/lib/browser-address";
 import { openAppLink } from "@/lib/open-link";
 import { ArrowUpRight, Eye, EyeOff, FolderOpen, History, Link2, ListTree, PanelRightClose, SlidersHorizontal, type LucideIcon } from "lucide-react";
@@ -123,6 +123,7 @@ import {
 } from "./KnowledgeSideViews";
 
 type Props = {
+  confirmChange: React.Ref<() => Promise<boolean>>;
   visible: boolean;
   root?: string | null;
   files?: string[];
@@ -216,7 +217,7 @@ const INSPECTOR_VIEWS: { view: KnowledgeRightView; label: string; icon: LucideIc
   { view: "history", label: "History", icon: History },
 ];
 
-export function KnowledgeMode({ visible, root, files, fileNonce, palette, setPalette, workspace, showStatusBar, updates, onOpenEditorSettings, onRootChange }: Props) {
+export function KnowledgeMode({ confirmChange, visible, root, files, fileNonce, palette, setPalette, workspace, showStatusBar, updates, onOpenEditorSettings, onRootChange }: Props) {
   const [sidebar, setSidebar] = useState(DEFAULT_VAULT_WORKSPACE.sidebar);
   const [rightWidth, setRightWidth] = useState(DEFAULT_VAULT_WORKSPACE.rightWidth);
   const [rightPanelWidth, setRightPanelWidth] = useState(DEFAULT_VAULT_WORKSPACE.rightPanelWidth);
@@ -283,7 +284,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, palette, setPal
   navRef.current = nav;
   const { notes, notesRef, indexing, revision, refresh } = useVault({
     root,
-    visible: active,
+    visible: vaultOpened,
     docs,
     hidden: () => [settingsRef.current.trashFolder],
     onError: setError,
@@ -367,7 +368,8 @@ export function KnowledgeMode({ visible, root, files, fileNonce, palette, setPal
   }, [visible, root, restoring]);
 
   useEffect(() => {
-    if (!visible || !root) return;
+    // Keep the live documents when another mode covers the vault.
+    if (!root) return;
     const watch = acquireProjectWatch(root);
     let currentWatch = true;
     vaultReady.current = false;
@@ -435,7 +437,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, palette, setPal
       setError(String(reason));
     });
     return () => { currentWatch = false; watch.release(); };
-  }, [root, visible]);
+  }, [root]);
 
   useEffect(() => {
     const check = (event: Event) => {
@@ -449,7 +451,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, palette, setPal
   }, []);
 
   useEffect(() => {
-    if (!visible || !root || !vaultReady.current) return;
+    if (!root || !vaultOpened || !vaultReady.current) return;
     const timer = window.setTimeout(() => {
       const workspaceState: VaultWorkspace = {
         version: 1,
@@ -481,7 +483,7 @@ export function KnowledgeMode({ visible, root, files, fileNonce, palette, setPal
       }).catch(reason => setError(String(reason)));
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [visible, root, sidebar, rightWidth, rightPanelWidth, rails, rightOpen, rightView, focusedPane, layout, views, chatShowing, chatAgent, chatModel, chatSession]);
+  }, [vaultOpened, root, sidebar, rightWidth, rightPanelWidth, rails, rightOpen, rightView, focusedPane, layout, views, chatShowing, chatAgent, chatModel, chatSession]);
 
   useEffect(() => {
     if (!active || !root || !trashShowing) return;
@@ -741,7 +743,12 @@ export function KnowledgeMode({ visible, root, files, fileNonce, palette, setPal
     }
   }
 
+  useImperativeHandle(confirmChange, () => confirmVaultChange, []);
   async function confirmVaultChange() {
+    if (docsRef.current.some(doc => doc.saving)) {
+      setError("Wait for notes to finish saving before changing vaults.");
+      return false;
+    }
     return !docsRef.current.some(knowledgeDirty) || await confirm("Discard unsaved notes and open another vault?");
   }
 

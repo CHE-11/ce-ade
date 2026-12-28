@@ -8,9 +8,7 @@ fn main() {
         println!("cargo:rustc-link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'");
         println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
     }
-    // Pinned Knowledge and Dumb taskbar buttons load their icon from the executable.
-    // Keep these IDs in step with window_identity.rs, and above Tauri's 32512: Explorer
-    // shows the lowest one as the app's own icon.
+    // Keep icon resources available for existing pinned shortcuts.
     let root = std::env::var("CARGO_MANIFEST_DIR").unwrap().replace('\\', "/");
     let mut windows = tauri_build::WindowsAttributes::new();
     for (id, name) in [(32601, "knowledge"), (32602, "dumb")] {

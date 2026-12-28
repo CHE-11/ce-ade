@@ -5,7 +5,8 @@ import { fileName, projectKey } from "./paths";
 import { activeTabOf, useEditor, type Tab } from "./stores/editor";
 import { useProjectIndex } from "./stores/project-index";
 import { useProjects } from "./stores/projects";
-import { mentionSearch, mentionSearchProjects } from "./workbench-client";
+import { acquireProjectWatch } from "./project-watch";
+import { indexProject, mentionSearch, mentionSearchProjects } from "./workbench-client";
 
 export type OpenMention = { kind: "file"; key: string; path: string; focused: boolean };
 
@@ -60,12 +61,41 @@ function mentionSearchKind(mention: ParsedMention): MentionKind | null {
 
 const empty: MentionHit[] = [];
 
-export function useMentionSearch(project: string | null, mention: ParsedMention | null, visible: boolean) {
+// Chat roots have their own native indexes, independent of the active editor project.
+function useChatIndex(root: string | null, searching: boolean) {
+  const [result, setResult] = useState<{ root: string; ready: boolean } | null>(null);
+  useEffect(() => {
+    if (!root) {
+      setResult(null);
+      return;
+    }
+    // Releasing the last watcher invalidates the index. Keep it between mentions
+    // while this composer is visible, but only build the index on demand.
+    const watch = acquireProjectWatch(root);
+    if (!searching) {
+      setResult(null);
+      return watch.release;
+    }
+    let current = true;
+    void watch.ready.then(async () => {
+      if (!current) return;
+      const { ready } = await indexProject(root);
+      if (current) setResult({ root, ready });
+    }).catch(() => { if (current) setResult({ root, ready: false }); });
+    return () => { current = false; watch.release(); };
+  }, [root, searching]);
+  return result?.root === root ? result : null;
+}
+
+export function useMentionSearch(project: string | null, mention: ParsedMention | null, visible: boolean,
+  scope: "editor" | "chat" | "local" = "editor") {
   const active = visible ? mention : null;
-  const searchKind = active ? mentionSearchKind(active) : null;
-  const query = active?.query ?? "";
+  const kind = active ? mentionSearchKind(active) : null;
+  const searchKind = scope === "chat" && kind ? "files" : kind;
+  const raw = active?.query ?? "";
+  const query = scope === "chat" ? raw.replace(/^files[\\/]/i, "") : raw;
   const media = active?.filter === "image";
-  const includeOpen = Boolean(active && (!active.filter || active.filter === "open"));
+  const includeOpen = Boolean(scope !== "chat" && active && (!active.filter || active.filter === "open"));
   const tabs = useEditor(state => includeOpen ? state.tabs : null);
   const groups = useEditor(state => includeOpen ? state.groups : null);
   const group = useEditor(state => includeOpen ? state.activeGroup : null);
@@ -79,16 +109,17 @@ export function useMentionSearch(project: string | null, mention: ParsedMention 
 
   const key = project && searchKind ? projectKey(project) : null;
   const indexForProject = useProjectIndex(state => key && state.status?.project === key ? state.status : null);
-  const indexReady = Boolean(indexForProject?.ready);
+  const chatIndex = useChatIndex(scope !== "editor" && visible ? project : null, scope !== "editor" && Boolean(searchKind));
+  const indexReady = scope === "editor" ? Boolean(indexForProject?.ready) : Boolean(chatIndex?.ready);
   const projectPath = project ? projectKey(project) : null;
-  const multiProject = useProjects(state => Boolean(projectPath && (
+  const multiProject = useProjects(state => Boolean(scope === "editor" && projectPath && (
     (state.allProjectsPath && projectKey(state.allProjectsPath) === projectPath) ||
     state.groups.some(group => state.groupPaths[group.id] && projectKey(state.groupPaths[group.id]) === projectPath)
   )));
   const request = useMemo(() => project && indexReady && searchKind
-    ? { project, query, kind: searchKind, media, multi: multiProject } : null,
-    [project, indexReady, searchKind, query, media, multiProject]);
-  const [result, setResult] = useState<{ request: typeof request; hits: MentionHit[] } | null>(null);
+    ? { project, query, kind: searchKind, media, multi: multiProject, scope } : null,
+    [project, indexReady, searchKind, query, media, multiProject, scope]);
+  const [result, setResult] = useState<{ request: typeof request; hits: MentionHit[]; failed?: boolean } | null>(null);
   useEffect(() => {
     if (!request) {
       setResult(null);
@@ -99,11 +130,16 @@ export function useMentionSearch(project: string | null, mention: ParsedMention 
       const { project, query, kind, media, multi } = request;
       const limit = media ? 500 : MENTION_LIMIT;
       const search = multi ? mentionSearchProjects(project, query, kind, limit)
-        : mentionSearch(project, query, kind, limit, useEditor.getState().recent.slice(0, 20));
+        : mentionSearch(project, query, kind, limit, scope === "editor" ? useEditor.getState().recent.slice(0, 20) : []);
       void search.then(hits => {
-        if (!cancelled) setResult({ request, hits: media ? mediaHits(hits, MENTION_LIMIT) : hits });
+        if (cancelled) return;
+        const matches = media ? mediaHits(hits, MENTION_LIMIT) : hits;
+        const prefix = "files/";
+        setResult({ request, hits: scope === "chat" ? matches.filter(hit => !hit.folder).map(hit => ({
+          ...hit, path: prefix + hit.path, indices: hit.indices.map(i => i + prefix.length),
+        })) : matches });
       }).catch(() => {
-        if (!cancelled) setResult(null);
+        if (!cancelled) setResult({ request, hits: empty, failed: true });
       });
     }, request.query ? 40 : 0);
     return () => {
@@ -113,6 +149,8 @@ export function useMentionSearch(project: string | null, mention: ParsedMention 
   }, [request]);
 
   // Ignore old hits immediately, including the render before effect cleanup.
-  const hits = result && result.request === request ? result.hits : empty;
-  return { openMentions, openFiles, hits, searchKind, indexReady, indexForProject, multiProject };
+  const current = result?.request === request ? result : null;
+  const failed = chatIndex?.ready === false || Boolean(current?.failed);
+  const pending = Boolean(project && searchKind && !failed && !current);
+  return { openMentions, openFiles, hits: current?.hits ?? empty, searchKind, indexReady, indexForProject, multiProject, pending, failed };
 }

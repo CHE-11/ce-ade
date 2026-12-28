@@ -69,6 +69,90 @@ async function loadTopBar() {
   return { TopBar, layout };
 }
 
+test("all five top bar controls switch the current workbench and keep its editors mounted", async () => {
+  const hooks = renderHooks();
+  const { initialMode, useWorkspaceMode } = await load("./window-state.ts", {
+    react: { ...hooks, useRef: hooks.useRef.bind(hooks) },
+  });
+  const { TopBar } = await loadTopBar();
+  const render = () => hooks.render(useWorkspaceMode, initialMode("workspace-dumb-7"));
+  let state = render();
+  assert.equal(state.mode, "dumb");
+  for (const mode of ["agent", "knowledge", "chat", "dumb", "dashboard", "knowledge", "agent"]) {
+    const bar = TopBar({ mode: state.mode, onModeChange: state.showWorkspace });
+    find(bar, "top-bar-mode-" + mode).onClick();
+    state = render();
+    assert.equal(state.mode, mode);
+    assert.equal(state.modeRef.current, mode);
+  }
+  for (const mode of ["chat", "knowledge", "dumb"]) assert.ok(state.started.has(mode));
+});
+
+test("Dumb keeps temporary edits out of Chat and file history", async () => {
+  const writes = [];
+  const { temporaryFiles, useFiles, openFiles, updateFile, confirmFileExit } = await load("./standalone.ts", {
+    zustand: await import("zustand"),
+    "./paths": { sameProject: (a, b) => a === b },
+    "./workspace-state": { writeState: (_, state) => writes.push(state) },
+    "./git-client": { standaloneDocument: async path => ({ path, file: { text: "original" } }) },
+    "@tauri-apps/plugin-dialog": { confirm: async () => false },
+  });
+  await openFiles(["shared.md"]);
+  updateFile("shared.md", { draft: "chat" });
+  const chat = useFiles.getState();
+  await temporaryFiles.openFiles(["shared.md", "private.md"]);
+  temporaryFiles.updateFile("shared.md", { draft: "temporary" });
+  assert.equal(temporaryFiles.useFiles.getState().active, "private.md");
+  assert.equal(temporaryFiles.useFiles.getState().docs.get("shared.md").draft, "temporary");
+  assert.equal(useFiles.getState(), chat);
+  assert.equal(chat.docs.get("shared.md").draft, "chat");
+  assert.equal(writes.length, 1);
+  updateFile("shared.md", { draft: "original" });
+  assert.equal(await confirmFileExit(), false);
+});
+
+test("Chat questions follow open tabs from running to unread and disappear after viewing", async () => {
+  const cleanup = [], opened = [];
+  const paths = await load("./paths.ts", { "./tree": { normalizePath: path => path } });
+  const { useChatQuestions, usePublishChatQuestions } = await load("../components/ChatMode/useChatQuestions.ts", {
+    react: { useRef: current => ({ current }), useLayoutEffect: run => cleanup.push(run()) },
+    zustand: { create: createStore }, "@/lib/paths": paths,
+  });
+  const { DashboardQuestions, useDashboardQuestions } = await load("../components/DashboardTab/DashboardQuestions.tsx", {
+    "../ChatMode/useChatQuestions": { useChatQuestions: useChatQuestions.getState },
+    "./dashboard-cards": await load("../components/DashboardTab/dashboard-cards.ts"),
+    "./DashboardParts": { Section: ({ children }) => children },
+    "@/lib/paths": paths, "@/lib/cn": { cn: (...args) => args.join(" ") }, "lucide-react": icons,
+  });
+  const local = createStore(() => ({ phase: "preparing", sendingDraft: "Follow-up?", draft: "Private draft", tabOptions: {} }));
+  const managed = createStore(() => ({ phase: "idle", draft: "Unsent" }));
+  usePublishChatQuestions("local", [{ key: "one", project: "repo" }], new Map([["one", { useAiChat: local }]]),
+    () => opened.push("local"), key => opened.push(key));
+  usePublishChatQuestions("managed", [{ key: "two", project: "a" }, { key: "three", project: "a", id: "saved" }],
+    new Map([["two", { useAiChat: managed }]]), () => opened.push("managed"), key => opened.push(key),
+    { a: [{ id: "closed", unread: true }, { id: "saved", title: "Restored", unread: true }] });
+  const rows = filters => useDashboardQuestions({ projects: [{ id: "p", path: "repo" }] }, { query: "", ...filters });
+  assert.deepEqual(Array.from(rows(), row => row.prompt), ["Restored", "Follow-up?"]);
+  assert.equal(rows({ filter: "attention" }).length, 1);
+  assert.equal(rows({ projectId: "p" })[0].status, "Running");
+  const view = () => DashboardQuestions({ rows: rows() });
+  find(view(), "dashboard-question-managed-three").onClick();
+  assert.deepEqual(opened, ["three", "managed"]);
+  const conversation = { messages: [], model: "model", unread: true };
+  local.setState({ phase: "idle", replyOutcome: "done", conversation });
+  assert.equal(rows({ query: "FOLLOW" })[0].status, "Finished");
+  const markup = renderToStaticMarkup(view());
+  assert.match(markup, /Finished.*Unread/);
+  assert.doesNotMatch(markup, /Private draft|Unsent/);
+  find(view(), "dashboard-question-local-one").onClick();
+  assert.deepEqual(opened, ["three", "managed", "one", "local"]);
+  local.setState({ conversation: { ...conversation, unread: false } });
+  assert.equal(rows({ projectId: "p" }).length, 0);
+  cleanup.forEach(stop => stop?.());
+  local.setState({ phase: "waiting" });
+  assert.equal(view(), null);
+});
+
 test("the Dashboard segment selects a workspace and carries the waiting count and shortcut", async () => {
   let mode = "agent";
   const { TopBar, layout } = await loadTopBar();

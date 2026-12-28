@@ -1,4 +1,4 @@
-import type { AiChatModel, AiChatSettings } from "../../../types/git";
+import type { AiChatModel, AiChatSettings, ChatTabOptions } from "../../../types/git";
 
 export function hiddenAiChatModels(settings: Pick<AiChatSettings, "hiddenModels" | "provider">, provider = settings.provider) {
   return settings.hiddenModels?.[provider] ?? [];
@@ -19,6 +19,19 @@ export function chosenAiChatModel(
   if (selected && shown.some((item) => item.id === selected)) return selected;
   if (selected && shown.length === 0 && models.length === 0) return selected;
   return shown[0]?.id || selected || models[0]?.id || "";
+}
+
+// A tab may contain a custom gateway ID that isn't in the catalog. Only the
+// global fallback needs to be resolved against the available models.
+export function chatTabSelection(
+  settings: AiChatSettings, models: readonly AiChatModel[], options: ChatTabOptions = {}, savedModel?: string,
+) {
+  const selected = options.model ?? savedModel;
+  return {
+    model: selected || chosenAiChatModel(models, hiddenAiChatModels(settings, "vercel"), settings.models.vercel || ""),
+    thinking: options.thinking ?? settings.thinking ?? "",
+    fast: options.fast ?? settings.fast,
+  };
 }
 
 export function aiChatModelDomId(provider: string, id: string) {

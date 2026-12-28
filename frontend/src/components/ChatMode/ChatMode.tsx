@@ -24,6 +24,8 @@ import { browserLabel } from "@/lib/browser-address";
 import { browserReference } from "@/lib/git-client";
 import { blankTab, tabReference } from "@/lib/stores/chat-mode";
 import { useNewChat } from "./useNewChat";
+import { useChatArena } from "./useChatArena";
+import { usePublishChatQuestions } from "./useChatQuestions";
 import { ChatModeSidebar, type Action } from "./ChatModeSidebar";
 import { ChatModeToolTabs, useChatToolTabs } from "./ChatModeToolTabs";
 import { ChatModeLocalWorkspace } from "./ChatModeLocalWorkspace";
@@ -31,6 +33,7 @@ import { ChatModeEditReview } from "./ChatModeEditReview";
 
 type Props = { folder: string; visible: boolean };
 type LayoutProps = {
+  onShowChat?: () => void;
   explorerChat?: import("@/lib/explorer-selection").ExplorerChat;
   workspace: Workspace;
   visible: boolean;
@@ -45,7 +48,8 @@ type LayoutProps = {
 type Session = ReturnType<typeof createChatSession>;
 const labels = { rename: "Rename chat", delete: "Delete chat" };
 
-function Conversation({ folder, tab, session, visible, settings, apply, error, focusOnReady }: Props & {
+function Conversation({ folder, tab, session, visible, settings, apply, error, focusOnReady, onRunArena }: Props & {
+  onRunArena: () => void;
   focusOnReady?: () => void;
   tab: ChatModeTab; session: Session; settings: () => void; apply: (edit: ChatFileEdit) => Promise<void>; error: (message: string) => void;
 }) {
@@ -55,34 +59,36 @@ function Conversation({ folder, tab, session, visible, settings, apply, error, f
     if (tab.id && !chat.conversation && !chat.openingId) void chat.openConversation(tab.id);
   }, [tab.id, useAiChat]);
   return <ChatModeSession.Provider value={session}>
-    <ChatModePanel project={tab.project} instance={`mode-${tab.key}`} visible={visible && folder === session.chatFolder} onOpenSettings={settings} focusOnReady={focusOnReady} />
+    <ChatModePanel onRunArena={onRunArena} project={tab.project} instance={`mode-${tab.key}`} visible={visible && folder === session.chatFolder} onOpenSettings={settings} focusOnReady={focusOnReady} />
     <ChatModeEditReview apply={apply} error={error} />
   </ChatModeSession.Provider>;
 }
 
-export function ChatMode({ explorerChat, visible, folder, workspace, localRoot, localFileScope, localPath, showStatusBar, updates, onOpenEditorSettings }: LayoutProps) {
-  const [managedFor, setManagedFor] = useState<typeof explorerChat>();
-  const showExplorer = explorerChat && managedFor !== explorerChat;
-  const local = Boolean(localRoot || localFileScope || showExplorer);
+export function ChatMode({ explorerChat, onShowChat, visible, folder, workspace, localRoot, localFileScope, localPath, showStatusBar, updates, onOpenEditorSettings }: LayoutProps) {
+  const localSource = localRoot || localFileScope || explorerChat;
+  const [managedFor, setManagedFor] = useState<typeof localSource>();
+  const local = Boolean(localSource && managedFor !== localSource);
   const [managedStarted, setManagedStarted] = useState(!local);
   useEffect(() => {
     if (visible && !local) setManagedStarted(true);
   }, [visible, local]);
   return <div id="chat-mode" className={visible ? "flex min-h-0 flex-1 flex-col" : "hidden"} inert={!visible}>
-    {explorerChat && !localRoot && !localFileScope && folder && (
+    {localSource && folder && (managedStarted || localSource === explorerChat) && (
       <button id="chat-switch-local" type="button" className="self-start px-3 py-1 text-xs text-zinc-400 hover:text-zinc-100"
-        onClick={() => setManagedFor(showExplorer ? explorerChat : undefined)}>
-        {showExplorer ? "Show managed chats" : "Show local chats"}
+        onClick={() => setManagedFor(local ? localSource : undefined)}>
+        {local ? "Show managed chats" : "Show local chats"}
       </button>
     )}
-    {managedStarted && folder && <ChatModeManagedWorkspace visible={visible && !local} folder={folder} workspace={workspace} />}
-    {(localRoot || localFileScope || explorerChat) && <ChatModeLocalWorkspace explorerChat={explorerChat} visible={visible && local} root={localRoot} fileScope={localFileScope} path={localPath} />}
+    {managedStarted && folder && <ChatModeManagedWorkspace visible={visible && !local} folder={folder} workspace={workspace}
+      onShowChat={onShowChat && (() => { setManagedFor(localSource); onShowChat(); })} />}
+    {localSource && <ChatModeLocalWorkspace explorerChat={explorerChat} visible={visible && local} root={localRoot} fileScope={localFileScope} path={localPath}
+      onShowChat={onShowChat && (() => { setManagedFor(undefined); onShowChat(); })} />}
     {!folder && !local && <p id="chat-folder-error" role="alert" className="flex-1">Settings folder unavailable.</p>}
     {visible && showStatusBar && <ChatModeStatusBar updates={updates} onOpenEditorSettings={onOpenEditorSettings} />}
   </div>;
 }
 
-function ChatModeManagedWorkspace({ visible, folder, workspace }: Props & { workspace: Workspace }) {
+function ChatModeManagedWorkspace({ visible, folder, workspace, onShowChat }: Props & { workspace: Workspace; onShowChat?: () => void }) {
   const [projects, setProjects] = useState<ChatProject[]>([]);
   const [state, set] = useState<ChatModeState>(() => restoreTabs([]));
   const tools = useChatToolTabs();
@@ -96,7 +102,7 @@ function ChatModeManagedWorkspace({ visible, folder, workspace }: Props & { work
   const [skills, setSkills] = useState<Skill[]>([]);
   const [catalogVersion, reloadSkills] = useState(0);
   const [sidebar, showSidebar] = useState<"chats" | "files" | null>("chats");
-  const documents = useChatFiles(folder, visible && sidebar === "files", tools, setError);
+  const documents = useChatFiles(folder, visible, tools, setError);
   const [history, setHistory] = useState<Record<string, AiChatSummary[]>>({});
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<string[]>();
@@ -207,7 +213,7 @@ function ChatModeManagedWorkspace({ visible, folder, workspace }: Props & { work
     for (const tab of state.tabs) {
       if (sessions.current.has(tab.key) || (tab.key !== state.active && !shown.includes(tab.key))) continue;
       const session = createChatSession(folder, false, documents.openDraft);
-      session.useAiChat.setState({ project: tab.project, draft: tab.draft, attachments: tab.attachments });
+      session.useAiChat.setState({ project: tab.project, draft: tab.draft, attachments: tab.attachments, tabOptions: tab.options ?? {} });
       sessions.current.set(tab.key, session);
       created = true;
     }
@@ -225,13 +231,14 @@ function ChatModeManagedWorkspace({ visible, folder, workspace }: Props & { work
           });
         }
         const draftChanged = next.draft !== prev.draft || next.attachments !== prev.attachments;
+        const optionsChanged = next.tabOptions !== prev.tabOptions;
         const id = next.conversation?.id;
-        if (draftChanged || (id && id !== prev.conversation?.id)) {
+        if (draftChanged || optionsChanged || (id && id !== prev.conversation?.id)) {
           const editedAt = draftChanged ? Date.now() : undefined;
           set(old => {
             const tab = old.tabs.find(t => t.key === key);
-            if (!tab || (!draftChanged && id === tab.id)) return old;
-            const updated = { ...tab, id: id ?? tab.id, draft: next.draft, attachments: next.attachments,
+            if (!tab || (!draftChanged && !optionsChanged && id === tab.id)) return old;
+            const updated = { ...tab, options: next.tabOptions, id: id ?? tab.id, draft: next.draft, attachments: next.attachments,
               editedAt: editedAt ?? tab.editedAt };
             return { ...old, tabs: old.tabs.map(t => t === tab ? updated : t) };
           });
@@ -240,6 +247,9 @@ function ChatModeManagedWorkspace({ visible, folder, workspace }: Props & { work
     }
     return () => stops.forEach(stop => stop());
   }, [folder, tabKeys, state.active, shown]);
+  const runArena = useChatArena(state, set, sessions.current, tools.select, documents.openDraft);
+  const activate = (active: string) => { tools.select(null); set(s => ({ ...s, active })); };
+  usePublishChatQuestions("managed", state.tabs, sessions.current, onShowChat, activate, history);
 
   useEffect(() => {
     setMatches(undefined);
@@ -255,7 +265,11 @@ function ChatModeManagedWorkspace({ visible, folder, workspace }: Props & { work
 
   const rows = chatRows(state, history);
   const titles: Record<string, string> = {};
-  for (const chat of rows) titles[chat.id] = chat.title;
+  const savedModels: Record<string, string> = {};
+  for (const chat of rows) {
+    titles[chat.id] = chat.title;
+    if (chat.model) savedModels[chat.id] = chat.model;
+  }
 
   const { newChat, focusOnReady } = useNewChat(visible && loaded && !action, state.active, () => {
     setQuery("");
@@ -501,7 +515,7 @@ function ChatModeManagedWorkspace({ visible, folder, workspace }: Props & { work
       <Splitter id="chat-sidebar-resize" orientation="vertical" size={state.sidebar} min={164} max={420}
         label="Resize chat sidebar" onResize={sidebar => set(s => ({ ...s, sidebar }))} />
     </>}
-    <ChatModePanes state={state} titles={titles} busy={busy} create={newChat} onShown={setShown}
+    <ChatModePanes state={state} titles={titles} sessions={sessions.current} savedModels={savedModels} create={newChat} onShown={setShown}
       blank={() => {
         const tab = blankTab(UNFILED);
         set(s => ({ ...s, tabs: [...s.tabs, tab] }));
@@ -511,7 +525,7 @@ function ChatModeManagedWorkspace({ visible, folder, workspace }: Props & { work
       reorder={order => { tools.reorder(order); set(s => reorderChatTabs(s, order)); }}
       files={documents.tabs} tools={{ ...tools, close: documents.close }}
       actions={{ canOpenTerminal: loaded, openBrowser: tools.openBrowser, openTerminal: shell => void openTerminal(shell) }}
-      activate={active => { tools.select(null); set(s => ({ ...s, active })); }} close={close}
+      activate={activate} close={close}
       content={(key, displayed, primary) => {
         const tool = tools.tabs.find(t => t.id === key);
         if (tool) return <ChatModeToolTabs tools={{ ...tools, tabs: [tool], active: key }} visible={visible && displayed}
@@ -531,8 +545,9 @@ function ChatModeManagedWorkspace({ visible, folder, workspace }: Props & { work
           style={state.appearance && { maxWidth: state.appearance.width, "--chat-text-size": state.appearance.size + "px",
             "--chat-line-height": state.appearance.spacing } as React.CSSProperties}>
           {!loaded ? <p id="chat-loading" className="m-auto text-sm text-zinc-400">Opening Chat Mode…</p>
-            : session && <ChatModeResources.Provider value={{ skills, filesRoot: documents.root, files: files[tab.project] ?? [], imported: () => refresh(n => n + 1) }}>
-              <Conversation folder={folder} tab={tab} session={session} focusOnReady={key === state.active ? focusOnReady : undefined}
+            : session && <ChatModeResources.Provider value={{ skills, filesRoot: documents.root,
+              openFiles: documents.docs.map(doc => "files/" + doc.name), files: files[tab.project] ?? [], imported: () => refresh(n => n + 1) }}>
+              <Conversation folder={folder} tab={tab} session={session} onRunArena={() => runArena(key)} focusOnReady={key === state.active ? focusOnReady : undefined}
                 visible={visible} settings={() => showTool("models")}
                 apply={edit => applyFileEdit(tab, edit)} error={setError} />
             </ChatModeResources.Provider>}

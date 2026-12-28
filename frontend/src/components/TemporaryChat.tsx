@@ -3,7 +3,7 @@ import { standaloneDocument } from "@/lib/git-client";
 import { mentionedKnowledgePaths, type KnowledgePath } from "@/lib/knowledge-mentions";
 import { usePathDragComposer } from "@/lib/path-drag";
 import { indexProject, mentionSearch, readBinaryFile, statPath } from "@/lib/workbench-client";
-import { useFiles } from "@/lib/standalone";
+import { temporaryFiles } from "@/lib/standalone";
 import { fileName, isAbsolutePath, isImagePath, isPdfPath, joinPath, relativeTo, sameProject } from "@/lib/paths";
 import { temporaryQuestion, type TemporaryAttachment, type TemporaryMention } from "@/lib/temporary-attachments";
 import { ArrowUp, Check, Copy, Loader2, Paperclip, Square, SquarePen, X } from "lucide-react";
@@ -126,7 +126,7 @@ export function TemporaryChat({ root, close, width, active, attachments, setAtta
   const input = useRef<TemporaryComposerHandle>(null);
   const panel = useRef<HTMLElement>(null);
   const dropping = usePathDragComposer() === CHAT_ID;
-  const docs = useFiles(state => state.docs);
+  const docs = temporaryFiles.useFiles(state => state.docs);
   const openKey = [...docs.keys()].flatMap(path => relativeTo(root, path) || []).join("\n");
   const openPaths = useMemo(() => openKey ? openKey.split("\n") : [], [openKey]);
   const thinkingButton = useRef<HTMLButtonElement>(null);
@@ -215,7 +215,7 @@ export function TemporaryChat({ root, close, width, active, attachments, setAtta
     if (!draft || request.current) return;
     const controller = new AbortController();
     request.current = controller;
-    const docs = [...useFiles.getState().docs.values()];
+    const docs = [...temporaryFiles.useFiles.getState().docs.values()];
     let question: Message | undefined;
     let partial = "";
     follow.current = true;

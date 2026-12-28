@@ -190,6 +190,8 @@ test("mention queries exclude chats and discard stale index results", async () =
   tabs.file = { kind: "file", path: "chat.ts" };
   const editor = { tabs, groups: [{ tabs: Object.keys(tabs) }], activeGroup: "one", recent: [] };
   const requests = [];
+  const indexed = [];
+  const searches = [];
   const { useMentionSearch } = await load("use-mention-search", {
     window: { setTimeout(fn) { timer = fn; }, clearTimeout() { timer = null; } },
   }, {
@@ -200,7 +202,14 @@ test("mention queries exclude chats and discard stale index results", async () =
     "./stores/editor": { activeTabOf: () => null, useEditor: Object.assign(select => select(editor), { getState: () => editor }) },
     "./stores/project-index": { useProjectIndex: select => select({ status: { project: "p", ready: true } }) },
     "./stores/projects": { useProjects: select => select({ groups: [] }) },
-    "./workbench-client": { mentionSearch: () => new Promise(resolve => requests.push(resolve)) },
+    "./project-watch": { acquireProjectWatch: () => ({ ready: Promise.resolve(), release() {} }) },
+    "./workbench-client": {
+      indexProject: async root => { indexed.push(root); return { ready: true }; },
+      mentionSearch: (...args) => {
+        searches.push(args);
+        return new Promise(resolve => requests.push(resolve));
+      },
+    },
   });
   const render = (query, filter = null, visible = true) => {
     cursor = 0;
@@ -221,6 +230,23 @@ test("mention queries exclude chats and discard stale index results", async () =
   assert.equal(timer, null);
   render("", null, false);
   assert.equal(timer, null);
+
+  const chat = root => {
+    cursor = 0;
+    return useMentionSearch(root, { query: "notes", filter: null }, true, "chat");
+  };
+  assert.equal(chat("shared").openMentions.length, 0);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(indexed, ["shared"]);
+  chat("shared");
+  timer();
+  assert.deepEqual(Array.from(searches.at(-1).slice(0, 3)), ["shared", "notes", "files"]);
+  requests.at(-1)([{ path: "one/notes.md", folder: false, indices: [4] }]);
+  await Promise.resolve();
+  const hit = chat("shared").hits[0];
+  assert.equal(hit.path, "files/one/notes.md");
+  assert.equal(hit.indices[0], 10);
+  assert.equal(chat("other").hits.length, 0);
 });
 
 async function panelRows(react) {

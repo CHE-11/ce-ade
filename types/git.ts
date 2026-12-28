@@ -1335,8 +1335,22 @@ export interface AiChatConversation {
 }
 
 export interface ChatProject { id: string; name: string }
+export interface ChatModelChoice {
+  model: string;
+  thinking: string;
+}
+
+export interface ChatTabOptions {
+  model?: string;
+  thinking?: string;
+  fast?: boolean;
+  arena?: ChatModelChoice[];
+}
+
 export interface ChatModeTab {
   key: string;
+  options?: ChatTabOptions;
+  arenaLabel?: string;
   draftTitle?: string;
   editedAt?: number;
   project: string;

@@ -1,6 +1,8 @@
+import { ChatModeArena } from "./ChatModeArena";
+import { arenaProblem } from "../useChatArena";
 import { ChatModeFastToggle } from "./ChatModeFastToggle";
 import { ChatModeAttachmentDialog } from "./ChatModeAttachmentDialog";
-import { Check, Clipboard, Copy, Scissors } from "lucide-react";
+import { Check, Clipboard, Columns3, Copy, Scissors } from "lucide-react";
 import { aiChatChip, aiChatDraft, aiChatPaste } from "@/lib/ai-chat-transfer";
 import { captureEdit, editHasSelection, restoreEdit, type SavedEdit } from "@/lib/composer-edit";
 import { copyDraft, hasInput, pastedDraft, readDraftClipboard, type ComposerTransfer } from "@/lib/composer-transfer";
@@ -25,7 +27,7 @@ import {
 } from "@/lib/agent-mentions";
 import { THINKING_LEVELS } from "@/lib/agent-models";
 import { filterSlashCommands, skillMentionCommands, slashCommands, type SlashCommand } from "@/lib/agent-slash";
-import { chosenAiChatModel, hiddenAiChatModels, shownAiChatModels } from "@/lib/ai-chat-models";
+import { chatTabSelection, hiddenAiChatModels, shownAiChatModels } from "@/lib/ai-chat-models";
 import { cn } from "@/lib/cn";
 import { backspaceEmptyListMarker, continueListOnEnter, indentListOnTab, toggleListOnLine } from "@/lib/composer-lists";
 import { fileName, isAbsolutePath, joinPath, relativeTo, sameProject } from "@/lib/paths";
@@ -51,9 +53,11 @@ import { ModelCombobox } from "../../Settings/ModelCombobox";
 const CHAT_MODES = [
   { id: "ask", label: "Ask", icon: MessageCircle, color: "text-green-400", hint: "Ask questions without changing files." },
   { id: "agent", label: "Agent", icon: Bot, color: "text-purple-400", hint: "Review edits to text files attached to this message only." },
+  { id: "arena", label: "Arena", icon: Columns3, color: "text-sky-300", hint: "Compare models in separate Ask tabs." },
 ] as const;
 
 type Props = {
+  onRunArena: () => void;
   sid: (id: string) => string;
   project: string | null;
   disabled: boolean;
@@ -229,7 +233,7 @@ const AiChatComposerField = memo(function AiChatComposerField({
   );
 });
 
-export function ChatModeComposer({ sid, project, disabled, visible }: Props) {
+export function ChatModeComposer({ sid, project, disabled, visible, onRunArena }: Props) {
   const { useAiChat, chatFolder } = useChatSession();
   const resources = useChatResources();
   const importing = useAiChat(state => state.importing);
@@ -257,7 +261,11 @@ export function ChatModeComposer({ sid, project, disabled, visible }: Props) {
   });
   const reattach = previousFiles?.filter(item => !item.absolute && !item.folder && item.selection == null &&
     !item.path.includes(":") && !attachments.some(attached => attached.path === item.path));
-  const mode = CHAT_MODES[editFiles ? 1 : 0];
+  const tabOptions = useAiChat(state => state.tabOptions);
+  const savedModel = useAiChat(state => state.conversation?.model);
+  const arena = tabOptions.arena;
+  const problem = arena ? arenaProblem(arena) : null;
+  const mode = CHAT_MODES[arena ? 2 : editFiles ? 1 : 0];
   const ModeIcon = mode.icon;
   const preparing = useAiChat((state) => state.phase === "preparing");
   const models = useAiChat((state) => state.models);
@@ -291,12 +299,13 @@ export function ChatModeComposer({ sid, project, disabled, visible }: Props) {
   const [over, setOver] = useState(false);
   const [menu, setMenu] = useState<{ kind: "thinking" | "list" | "mode"; x: number; y: number; right: number } | null>(null);
   useEffect(() => {
-    if (!visible || running || !chatFolder) setMenu(current => current?.kind === "mode" ? null : current);
-  }, [visible, running, chatFolder]);
-  const hidden = hiddenAiChatModels(settings);
+    if (!visible || running) setMenu(current => current?.kind === "mode" ? null : current);
+  }, [visible, running]);
+  const hidden = hiddenAiChatModels(settings, "vercel");
   const shownModels = shownAiChatModels(models, hidden);
-  const model = chosenAiChatModel(models, hidden, settings.models.vercel || "");
-  const thinking = THINKING_LEVELS.find((level) => level.id === settings.thinking);
+  const selection = chatTabSelection(settings, models, tabOptions, savedModel);
+  const { model } = selection;
+  const thinking = THINKING_LEVELS.find((level) => level.id === selection.thinking);
   const catalog = useMemo<AgentModelQuote[]>(
     () =>
       shownModels.map((item) => ({
@@ -307,7 +316,7 @@ export function ChatModeComposer({ sid, project, disabled, visible }: Props) {
       })),
     [shownModels],
   );
-  const canSend = !importing && !disabled && !running && (hasText || attachments.length > 0);
+  const canSend = !problem && !importing && !disabled && !running && (hasText || attachments.length > 0);
   const composerId = sid("ai-chat-composer");
   const wasRunning = useRef(false);
   const skills = useSkills((state) => state.skills);
@@ -319,15 +328,23 @@ export function ChatModeComposer({ sid, project, disabled, visible }: Props) {
   const slashQuery = slash?.query ?? null;
   const slashHits = useMemo(() => (slashQuery == null ? [] : filterSlashCommands(allSlashCommands, slashQuery)), [allSlashCommands, slashQuery]);
   const slashScroll = useSuggestionScroll(selected, slashHits);
-  const { openMentions, openFiles, hits, searchKind, indexReady, indexForProject } = useMentionSearch(project, mention, visible && !chatFolder);
+  const mentionRoot = chatFolder ? resources.filesRoot ?? null : project;
+  const { openMentions, openFiles, hits, indexReady, indexForProject, pending, failed } =
+    useMentionSearch(mentionRoot, mention, visible, chatFolder ? "chat" : "local");
   useEffect(() => { setSelected(0); }, [hits]);
   const mentionItems = useMemo<MentionItem[]>(() => {
     if (!mention) return [];
     const filters: MentionItem[] = mention.filter ? [] : suggestFilters(mention.query).map((filter) => ({ kind: "filter", key: `filter:${filter.id}`, filter }));
     if (chatFolder && mention.filter !== "skill") {
-      const choices = filters.filter(item => item.kind === "filter" && ["skill", "image", "file"].includes(item.filter.id));
+      if (mention.filter === "open") return rankPaths(resources.openFiles, mention.query, MENTION_LIMIT).map(pathItem);
+      const choices = filters.filter(item => item.kind === "filter" && ["skill", "image", "file", "open"].includes(item.filter.id));
       const paths = mention.filter === "image" ? resources.files.filter(path => mediaInfo(path)) : resources.files;
-      return [...choices, ...rankPaths(paths, mention.query, MENTION_LIMIT).map(pathItem)];
+      const imports = rankPaths(paths, mention.query, MENTION_LIMIT);
+      // Keep both sources reachable even when either has a full page of matches.
+      const matches = hits.flatMap((hit, i) => imports[i] ? [hit, imports[i]] : [hit]);
+      matches.push(...imports.slice(hits.length));
+      const files = matches.slice(0, MENTION_LIMIT).map(pathItem);
+      return mention.query ? [...files, ...choices] : [...choices, ...files];
     }
     if (mention.filter === "open") return openMentions.map(openMentionItem);
     if (mention.filter === "recent") return rankPaths(useEditor.getState().recent, mention.query, MENTION_LIMIT).map(pathItem);
@@ -349,9 +366,7 @@ export function ChatModeComposer({ sid, project, disabled, visible }: Props) {
     const files = hits.filter((hit) => !hit.folder && !openFiles.has(hit.path)).map(pathItem);
     const folders = hits.filter((hit) => hit.folder).map(pathItem);
     return [...openItems, ...files, ...folders, ...filters];
-  }, [mention, hits, openMentions, openFiles, allSlashCommands, chatFolder, resources.files]);
-  const mentionIndexing = Boolean(mention && searchKind && project && !indexReady);
-  const mentionLocal = Boolean(mention && !searchKind);
+  }, [mention, hits, openMentions, openFiles, allSlashCommands, chatFolder, resources.files, resources.openFiles]);
   const pathOver = usePathDragComposer() === composerId;
   const tabOver = useTabComposerOver(composerId);
 
@@ -690,7 +705,9 @@ export function ChatModeComposer({ sid, project, disabled, visible }: Props) {
     const text = fieldRef.current?.syncText() ?? draftRef.current;
     draftRef.current = text;
     useAiChat.setState({ draft: text });
-    void send();
+    if (disabled || running || importing || problem || !visible) return;
+    if (arena) onRunArena();
+    else void send();
   };
 
   const noteDraft = (value: string, caret: number) => {
@@ -775,7 +792,11 @@ export function ChatModeComposer({ sid, project, disabled, visible }: Props) {
         }, 100);
       }
       const mentionOpen = Boolean(mention && mentionItems.length > 0);
-      const indexingMention = mentionIndexing || mentionLocal;
+      const picking = event.key === "Enter" || (event.key === "Tab" && !event.shiftKey);
+      if (picking && pending && (!mentionOpen || mention?.query)) {
+        event.preventDefault();
+        return;
+      }
       const slashOpen = Boolean(slash && slashHits.length > 0 && !mention);
       if (mentionOpen || slashOpen) {
         const count = mentionOpen ? mentionItems.length : slashHits.length;
@@ -784,7 +805,7 @@ export function ChatModeComposer({ sid, project, disabled, visible }: Props) {
           setSelected((current) => (current + (event.key === "ArrowDown" ? 1 : count - 1)) % count);
           return;
         }
-        if (event.key === "Enter" || (event.key === "Tab" && !event.shiftKey)) {
+        if (picking) {
           event.preventDefault();
           if (mentionOpen) {
             const item = mentionItems[selected % count] ?? mentionItems[0];
@@ -804,7 +825,7 @@ export function ChatModeComposer({ sid, project, disabled, visible }: Props) {
           return;
         }
       }
-      if (mention && indexingMention && event.key === "Escape") {
+      if (mention && event.key === "Escape") {
         event.preventDefault();
         mentionRef.current = null;
         setMention(null);
@@ -970,15 +991,16 @@ export function ChatModeComposer({ sid, project, disabled, visible }: Props) {
           id={sid("ai-chat-input")}
           disabled={disabled}
           spellCheck={chat.spellCheck}
-          placeholder={chatFolder ? "Ask anything…  @ files · / skills" : project ? "Ask AI Chat… (@ file, @dir:, @skill:, Ctrl+L selection, paste or drop files)" : "Ask AI Chat… (@skill:, paste or drop files)"}
+          placeholder={arena ? "Ask all selected models…" : chatFolder ? "Ask anything…  @ files · / skills" : project ? "Ask AI Chat… (@ file, @dir:, @skill:, Ctrl+L selection, paste or drop files)" : "Ask AI Chat… (@skill:, paste or drop files)"}
           nonce={draftNonce}
           apiRef={fieldRef}
           handlersRef={handlersRef}
         />
-        {mention && (mentionItems.length > 0 || mentionIndexing || mentionLocal) ? (
+        {mention ? (
           <MentionPopover
             id={sid("ai-chat-mentions")}
-            indexing={mentionIndexing ? indexingLabel(indexForProject) : null}
+            indexing={pending ? indexReady ? "Searching files…" : indexingLabel(indexForProject) : null}
+            failed={failed}
             filter={mention.filter ? mentionFilter(mention.filter) : null}
             items={mentionItems}
             selected={mentionItems.length > 0 ? selected % mentionItems.length : 0}
@@ -1019,8 +1041,10 @@ export function ChatModeComposer({ sid, project, disabled, visible }: Props) {
             </ul>
           </div>
         ) : null}
+        {arena && <ChatModeArena id={sid("ai-chat-arena")} choices={arena} models={catalog} loading={modelsLoading}
+          problem={problem} onChange={choices => useAiChat.setState({ tabOptions: { ...tabOptions, arena: choices } })} />}
         <div id={sid("ai-chat-composer-actions")} className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">
-          <ModelCombobox
+          {!arena && <ModelCombobox
             id={sid("ai-chat-model")}
             value={model}
             models={catalog}
@@ -1030,14 +1054,13 @@ export function ChatModeComposer({ sid, project, disabled, visible }: Props) {
             allowCustom
             title="Model"
             onChange={chooseModel}
-          />
+          />}
           {modelsLoading && (
             <span id={sid("ai-chat-models-loading")} className="flex items-center text-zinc-500" title="Loading models" role="status">
               <Loader2 id={sid("ai-chat-models-loading-icon")} size={12} className="animate-spin" />
             </span>
           )}
           <div id={sid("ai-chat-composer-mode-thinking")} className="inline-flex shrink-0 items-center gap-0.5">
-            {chatFolder && (
               <button
                 id={sid("ai-chat-mode")}
                 type="button"
@@ -1055,9 +1078,9 @@ export function ChatModeComposer({ sid, project, disabled, visible }: Props) {
                 <ModeIcon id={sid("ai-chat-mode-icon")} size={14} />
                 <span id={sid("ai-chat-mode-label")}>{mode.label}</span>
               </button>
-            )}
-            <button
+            {!arena && <button
               id={sid("ai-chat-thinking")}
+              disabled={running}
               type="button"
               aria-label={`Thinking level: ${thinking?.label ?? "Default"}`}
               aria-haspopup="menu"
@@ -1070,10 +1093,10 @@ export function ChatModeComposer({ sid, project, disabled, visible }: Props) {
               className="inline-flex size-6 shrink-0 items-center justify-center rounded hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-sky-400"
             >
               <ThinkingLevelIcon id={sid("ai-chat-thinking-icon")} level={thinking?.id} size={14} />
-            </button>
+            </button>}
           </div>
-          <ChatModeFastToggle id={sid("ai-chat-fast")} model={model} models={shownModels}
-            active={settings.fast} onChange={chooseFast} />
+          {!arena && <ChatModeFastToggle id={sid("ai-chat-fast")} model={model} models={shownModels}
+            active={selection.fast} onChange={chooseFast} />}
           <div id={sid("ai-chat-composer-spacer")} className="flex-1" />
           {!chatFolder && <button
             id={sid("ai-chat-skills")}
@@ -1135,12 +1158,14 @@ export function ChatModeComposer({ sid, project, disabled, visible }: Props) {
             <button
               id={sid("ai-chat-send")}
               type="button"
-              title={chat.sendKey === "ctrl-enter" ? "Send (Ctrl+Enter)" : "Send (Enter)"}
-              aria-label="Send"
+              title={problem ?? `${arena ? "Run Arena" : "Send"} (${chat.sendKey === "ctrl-enter" ? "Ctrl+Enter" : "Enter"})`}
+              aria-label={arena ? `Run Arena in ${arena.length} new Ask tabs` : "Send"}
               disabled={!canSend}
               onClick={() => submit()}
-              className="flex size-7 items-center justify-center rounded-md bg-sky-600 text-white hover:bg-sky-500 disabled:bg-zinc-800 disabled:text-zinc-600"
+              className={cn("flex h-7 items-center justify-center rounded-md bg-sky-600 text-white hover:bg-sky-500 disabled:bg-zinc-800 disabled:text-zinc-600",
+                arena ? "gap-1 px-2 text-xs font-medium" : "w-7")}
             >
+              {arena && `Run ${arena.length}`}
               <ArrowUp id={sid("ai-chat-send-icon")} size={14} />
             </button>
           )}
@@ -1160,19 +1185,23 @@ export function ChatModeComposer({ sid, project, disabled, visible }: Props) {
           )}
         </ContextMenu>
       )}
-      {visible && chatFolder && !running && menu?.kind === "mode" && (
+      {visible && !running && menu?.kind === "mode" && (
         <ContextMenu id={sid("ai-chat-mode-menu")} label="Chat mode" x={menu.x} y={menu.y} anchorRight={menu.right} above
           onClose={() => setMenu(null)} onEscape={() => {
             fieldRef.current?.focus();
             return false;
           }}>
-          {CHAT_MODES.map(({ id, label, icon: Icon, color, hint }) => (
+          {CHAT_MODES.filter(item => chatFolder || item.id !== "agent").map(({ id, label, icon: Icon, color, hint }) => (
             <ContextMenuItem id={sid(`ai-chat-mode-${id}`)} key={id}
               icon={<Icon id={sid(`ai-chat-mode-${id}-glyph`)} className={color} />}
               label={label} labelClassName={color} title={hint}
               trailing={mode.id === id ? <Check id={sid(`ai-chat-mode-${id}-check`)} className="size-3.5 text-zinc-300" /> : null}
               onClick={() => {
-                if (mode.id !== id) useAiChat.setState({ editFiles: id === "agent", fileEdits: [] });
+                if (mode.id !== id) useAiChat.setState({
+                  editFiles: id === "agent", fileEdits: [],
+                  tabOptions: { ...tabOptions, arena: id === "arena"
+                    ? [{ model, thinking: selection.thinking }, { model: "", thinking: "" }] : undefined },
+                });
                 setMenu(null);
                 fieldRef.current?.focus();
               }}
@@ -1185,7 +1214,7 @@ export function ChatModeComposer({ sid, project, disabled, visible }: Props) {
           <ContextMenuItem
             id={sid("ai-chat-thinking-default")}
             icon={<ThinkingLevelIcon id={sid("ai-chat-thinking-default-glyph")} />}
-            trailing={!settings.thinking ? <Check id={sid("ai-chat-thinking-default-check")} className="text-zinc-300" /> : null}
+            trailing={!selection.thinking ? <Check id={sid("ai-chat-thinking-default-check")} className="text-zinc-300" /> : null}
             label="Default"
             title="Leave the thinking level to the provider."
             onClick={() => {
@@ -1198,7 +1227,7 @@ export function ChatModeComposer({ sid, project, disabled, visible }: Props) {
               id={sid(`ai-chat-thinking-${level.id}`)}
               key={level.id}
               icon={<ThinkingLevelIcon id={sid(`ai-chat-thinking-${level.id}-glyph`)} level={level.id} />}
-              trailing={level.id === settings.thinking ? <Check id={sid(`ai-chat-thinking-${level.id}-check`)} className="text-zinc-300" /> : null}
+              trailing={level.id === selection.thinking ? <Check id={sid(`ai-chat-thinking-${level.id}-check`)} className="text-zinc-300" /> : null}
               label={level.label}
               onClick={() => {
                 chooseThinking(level.id);
@@ -1222,6 +1251,7 @@ export function ChatModeComposer({ sid, project, disabled, visible }: Props) {
 function MentionPopover({
   id,
   indexing,
+  failed,
   filter,
   items,
   selected,
@@ -1230,13 +1260,14 @@ function MentionPopover({
 }: {
   id: string;
   indexing: string | null;
+  failed: boolean;
   filter: MentionFilter | null;
   items: MentionItem[];
   selected: number;
   onPick: (item: MentionItem, descendFolder?: boolean) => void;
   onHover: (index: number) => void;
 }) {
-  const empty = filter ? EMPTY_FILTER_LABEL[filter.id] : undefined;
+  const empty = (filter && EMPTY_FILTER_LABEL[filter.id]) || "No matching files";
   const { popupRef, selectedRef } = useSuggestionScroll(selected, items, filter, indexing);
   return (
     <div id={id} ref={popupRef} className="absolute right-0 bottom-full left-0 z-30 mb-1 max-h-64 overflow-auto rounded-md border border-zinc-700 bg-zinc-900 shadow-2xl">
@@ -1279,7 +1310,10 @@ function MentionPopover({
           <span id={`${id}-indexing-label`}>{indexing}</span>
         </div>
       ) : null}
-      {!indexing && items.length === 0 && empty ? (
+      {failed && <div id={`${id}-error`} role="status" className="px-2 py-2 text-xs text-amber-300">
+        Explorer search failed. Press Esc and type @ to retry.
+      </div>}
+      {!indexing && !failed && items.length === 0 ? (
         <div id={`${id}-empty`} className="px-2 py-2 text-xs text-zinc-500">
           {empty}
         </div>
@@ -1321,7 +1355,7 @@ function MentionRow({ id, item }: { id: string; item: MentionItem }) {
   return (
     <>
       <FileIcon id={`${id}-icon`} path={hit.path} folder={hit.folder} size={12} />
-      <span id={`${id}-name`} className="shrink-0">
+      <span id={`${id}-name`} title={hit.path} className="max-w-[60%] truncate">
         <MarkedText id={`${id}-name-text`} text={name} indices={hit.indices} offset={nameOffset} />
         {hit.folder ? "/" : ""}
       </span>

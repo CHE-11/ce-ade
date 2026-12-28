@@ -1,32 +1,30 @@
 import { Search } from "lucide-react";
 import type { SearchHit } from "../../../types/workbench";
 import { SearchPanel } from "@/components/Panels/SearchPanel/SearchPanel";
-import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CliOpen, WindowMode } from "../../../types/git";
 import { LocalFileEditor } from "@/components/ChatMode/LocalFileEditor";
 import { ExplorerPanel } from "@/components/Panels/ExplorerPanel/ExplorerPanel";
 import { Splitter } from "@/components/Splitter";
 import { TemporaryChat, type TemporaryAttachment } from "@/components/TemporaryChat";
-import { TopBar } from "@/components/TopBar";
 import { cn } from "@/lib/cn";
-import { useDevFeedback } from "@/lib/dev-feedback";
 import type { KnowledgePath } from "@/lib/knowledge-mentions";
-import { newWindow, openChange, revealChange, revealInExplorer, takeCliOpen } from "@/lib/git-client";
+import { openChange, revealChange, revealInExplorer } from "@/lib/git-client";
 import { fileName, joinPath, projectKey, relativeTo, sameProject } from "@/lib/paths";
 import { acquireProjectWatch } from "@/lib/project-watch";
-import { closeLocalFile, confirmFileExit, dirtyFile, openFiles, useFiles } from "@/lib/standalone";
-import { installWindowClose } from "@/lib/window-lifecycle";
+import { dirtyFile, temporaryFiles } from "@/lib/standalone";
 import { indexProject, renameProjectPath } from "@/lib/workbench-client";
 
 const action = "shrink-0 rounded px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800 focus-visible:outline-sky-500";
 
-export function DumbPage({ launches }: { launches: CliOpen[] }) {
-  const initial = launches[0];
-  const [root, setRoot] = useState(initial?.folders[0] ?? initial?.files[0]?.replace(/[^\\/]+$/, "") ?? "");
-  const [error, setError] = useState(initial?.errors.join(" ") ?? "");
+const { useFiles, openFiles, closeLocalFile } = temporaryFiles;
+
+export function DumbPage({ visible, root, setRoot }: {
+  visible: boolean;
+  root: string;
+  setRoot: (path: string) => void;
+}) {
+  const [error, setError] = useState("");
   const [chat, setChat] = useState(false);
   const [attachments, setAttachments] = useState<TemporaryAttachment[]>([]);
   const [mentions, setMentions] = useState<KnowledgePath[]>([]);
@@ -39,6 +37,7 @@ export function DumbPage({ launches }: { launches: CliOpen[] }) {
     setSearch({ text: "", nonce: Date.now() });
   }
   useEffect(() => {
+    if (!visible) return;
     function shortcut(event: KeyboardEvent) {
       if (root && (event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "f") {
         event.preventDefault();
@@ -47,7 +46,7 @@ export function DumbPage({ launches }: { launches: CliOpen[] }) {
     }
     window.addEventListener("keydown", shortcut, true);
     return () => window.removeEventListener("keydown", shortcut, true);
-  }, [root]);
+  }, [visible, root]);
   async function openResult(relative: string, hit?: SearchHit) {
     const path = joinPath(root, relative);
     await openFiles([path]);
@@ -77,21 +76,8 @@ export function DumbPage({ launches }: { launches: CliOpen[] }) {
   }
   const active = useFiles(s => s.active);
   const docs = useFiles(s => s.docs);
-  const started = useRef(false);
-  const openingMode = useRef(false);
   const report = (reason: unknown) => setError(String(reason));
-  const launch = (mode: WindowMode, request?: CliOpen) => void newWindow(mode, request).catch(report);
 
-  useDevFeedback({
-    rootPaths: root ? [root] : [], repoCount: 0, selectedPaths: active ? [active] : [], activePath: active || null,
-    activeStatus: null, statuses: {}, busyAction: null, error: error || null, discovering: false,
-    statusLoading: false, diffLoading: false, gitReady: false, diffFiles: [], diffTruncated: false, logs: [], dialogs: {},
-  });
-
-  useEffect(() => {
-    document.title = (fileName(active || root) || "Dumb") + " — ce-ade";
-  }, [active, root]);
-  useEffect(() => installWindowClose(() => false, confirmFileExit, setError), []);
   useEffect(() => {
     if (!root) return;
     const watch = acquireProjectWatch(root);
@@ -99,27 +85,6 @@ export function DumbPage({ launches }: { launches: CliOpen[] }) {
     void watch.ready.then(async () => { if (current) await indexProject(root); }).catch(reason => { if (current) setError(String(reason)); });
     return () => { current = false; watch.release(); };
   }, [root]);
-
-  useEffect(() => {
-    function forward(request: CliOpen) {
-      launch(request.mode ?? (request.folders.length ? "agent" : "chat"), request);
-    }
-    if (!started.current) {
-      started.current = true;
-      if (initial?.files.length) void openFiles(initial.files);
-      for (const folder of initial?.folders.slice(1) ?? []) {
-        launch("dumb", { mode: "dumb", folders: [folder], files: [], errors: [], forwarded: false });
-      }
-      launches.slice(1).forEach(forward);
-    }
-    let disposed = false;
-    const drain = async () => {
-      if (!disposed) (await takeCliOpen()).forEach(forward);
-    };
-    const stop = listen("cli-open", () => void drain().catch(report), { target: getCurrentWindow().label });
-    void stop.then(drain).catch(report);
-    return () => { disposed = true; void stop.then(unlisten => unlisten()); };
-  }, [launches, initial]);
 
   async function pick(directory: boolean) {
     const path = await open({ directory, multiple: false });
@@ -145,16 +110,7 @@ export function DumbPage({ launches }: { launches: CliOpen[] }) {
     if (next && !useFiles.getState().active) await openFiles([next]);
   }
 
-  return <div id="app-shell" className="flex h-full flex-col bg-zinc-950 text-zinc-100">
-    <TopBar
-      mode="dumb"
-      onModeChange={mode => {
-        if (mode === "dumb" || openingMode.current) return;
-        openingMode.current = true;
-        void newWindow(mode).catch(report).finally(() => { openingMode.current = false; });
-      }}
-      onNewWindow={() => launch("dumb")}
-    />
+  return <div id="dumb-mode" className={visible ? "flex min-h-0 flex-1 flex-col" : "hidden"} inert={!visible}>
     {error && <div id="dumb-error" role="alert" className="flex items-center justify-between gap-2 bg-amber-950/50 px-3 py-1 text-xs text-amber-200">
       {error}<button id="dumb-dismiss" className={action} onClick={() => setError("")}>Dismiss</button>
     </div>}
@@ -171,10 +127,10 @@ export function DumbPage({ launches }: { launches: CliOpen[] }) {
           </button>
         </div>
         {root && <div id="dumb-search-panel" className={cn("flex min-h-0 flex-1 flex-col", !search && "hidden")}>
-          <SearchPanel key={root} project={root} projects={[]} seed={search} active={!!search} onOpenLocal={openResult} />
+          <SearchPanel key={root} project={root} projects={[]} seed={search} active={visible && !!search} onOpenLocal={openResult} />
         </div>}
         <div id="dumb-tree" className={cn("flex min-h-0 flex-1 flex-col", search && "hidden")}>
-        {root && <ExplorerPanel visible={!search} key={root} project={root} projectName={fileName(root) || root} reveal={null}
+        {root && <ExplorerPanel visible={visible && !search} key={root} project={root} projectName={fileName(root) || root} reveal={null}
           workspace={{
             diff: null, activePath: null, diffLoading: false, reportError: setError,
             revealChange: async (repo, path) => { await revealChange(repo, path).catch(report); },

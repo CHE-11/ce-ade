@@ -53,61 +53,17 @@ fn window_rank(label: &str) -> (u8, u64, &str) {
     (1, id, label)
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct ExistingTarget {
-    label: String,
-    switch_mode: bool,
-}
-
-fn pick_existing_window(
-    caller_mode: Option<crate::cli::Mode>,
-    target_mode: crate::cli::Mode,
-    open_windows: &[(&str, Option<crate::cli::Mode>)],
-) -> Option<ExistingTarget> {
-    use crate::cli::Mode;
-    match target_mode {
-        Mode::Dumb | Mode::Knowledge => {
-            if caller_mode == Some(target_mode) {
-                return None;
-            }
-            open_windows
-                .iter()
-                .filter(|(_, mode)| *mode == Some(target_mode))
-                .min_by_key(|(label, _)| window_rank(label))
-                .map(|(label, _)| ExistingTarget { label: (*label).to_owned(), switch_mode: false })
-        }
-        Mode::Agent | Mode::Chat | Mode::Dashboard => {
-            if !matches!(caller_mode, Some(Mode::Dumb | Mode::Knowledge)) {
-                return None;
-            }
-            open_windows
-                .iter()
-                .filter_map(|(label, mode)| match mode {
-                    Some(current @ (Mode::Agent | Mode::Chat | Mode::Dashboard)) => Some((*label, *current)),
-                    _ => None,
-                })
-                .min_by_key(|(label, current)| (*current != target_mode, window_rank(label)))
-                .map(|(label, current)| ExistingTarget {
-                    label: label.to_owned(),
-                    switch_mode: current != target_mode,
-                })
-        }
-    }
-}
-
 #[tauri::command]
 pub fn set_window_mode(window: tauri::Window, mode: crate::cli::Mode) {
     window_modes().insert(window.label().to_owned(), mode);
-    if let Err(error) = crate::window_identity::apply(&window, Some(mode)) {
-        eprintln!("ce-ade could not update the window icon for {}: {error}", window.label());
-    }
 }
 
 pub fn target(app: &AppHandle) -> Option<tauri::Window> {
     let windows = app.windows();
-    let is_aux = |w: &&tauri::Window| w.label().starts_with("settings-") || w.label().starts_with("modes-");
-    windows.values().filter(|w| !is_aux(w)).find(|w| w.is_focused().unwrap_or(false)).or_else(|| windows.get("main"))
-        .or_else(|| windows.values().find(|w| !is_aux(w))).cloned()
+    windows.values()
+        .filter(|window| infer_mode(window.label(), None).is_some())
+        .min_by_key(|window| (!window.is_focused().unwrap_or(false), window_rank(window.label())))
+        .cloned()
 }
 
 /// The window that last ran a task or an agent turn, by project.
@@ -141,27 +97,23 @@ fn pick_task_window(
     use crate::cli::Mode;
     open.iter()
         .filter_map(|(label, mode)| {
-            let hidden = match mode {
-                Some(Mode::Agent | Mode::Chat | Mode::Dashboard) => false,
-                Some(Mode::Knowledge) => true,
-                Some(Mode::Dumb) | None => return None,
-            };
-            Some((hidden, noted != Some(*label), focused != Some(*label), *mode != Some(Mode::Agent), window_rank(label)))
+            let current = (*mode)?;
+            Some((noted != Some(*label), focused != Some(*label), current != Mode::Agent, window_rank(label)))
         })
         .min()
         .map(|(.., (_, _, label))| label.to_owned())
 }
 
 pub fn configure(window: &WebviewWindow) -> tauri::Result<()> {
-    let host = window.as_ref().window();
-    crate::window_identity::set_icon(&host, crate::window_identity::DEFAULT_ICON)?;
+    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?;
+    #[cfg(debug_assertions)]
+    let icon = crate::dev_taskbar_icon(&icon);
+    window.set_icon(icon)?;
     #[cfg(windows)]
     super::disable_webview_find(window);
     #[cfg(all(debug_assertions, not(windows)))]
     window.set_title("ce-ade (DEV MODE)")?;
-    let main_mode = window.try_state::<MainMode>().and_then(|state| state.0);
-    let mode = resolve_mode(window.label(), main_mode, &window_modes());
-    crate::window_identity::apply(&host, mode)
+    Ok(())
 }
 
 #[tauri::command]
@@ -212,38 +164,6 @@ pub async fn open_modes_window(app: AppHandle, window: tauri::Window) -> Result<
 
 #[tauri::command]
 pub async fn new_window(app: AppHandle, window: tauri::Window, mode: String, launch: Option<crate::cli::CliOpen>) -> Result<String, String> {
-    // A mode-chip activation has no payload. Explicit CLI launches and New Window
-    // must still be able to create independent windows.
-    if launch.is_none() && let Some(target_mode) = parse_mode(&mode) {
-        let main_mode = app.try_state::<MainMode>().and_then(|state| state.0);
-        let windows = app.windows();
-        let existing_target = {
-            let tracked = window_modes();
-            let caller_mode = resolve_mode(window.label(), main_mode, &tracked);
-            let candidates: Vec<(&str, Option<crate::cli::Mode>)> = windows
-                .keys()
-                .map(|label| (label.as_str(), resolve_mode(label, main_mode, &tracked)))
-                .collect();
-            pick_existing_window(caller_mode, target_mode, &candidates)
-        };
-        if let Some(target) = existing_target
-            && let Some(existing) = windows.get(&target.label)
-        {
-            if target.switch_mode {
-                window_modes().insert(target.label.clone(), target_mode);
-                crate::cli::enqueue(&target.label, crate::cli::CliOpen {
-                    mode: Some(target_mode),
-                    ..Default::default()
-                });
-                let _ = app.emit_to(&target.label, "cli-open", ());
-            }
-            // A second click during startup must not reveal an unpainted webview.
-            if existing.is_visible().map_err(|e| e.to_string())? {
-                crate::reveal_main(existing).map_err(|e| e.to_string())?;
-            }
-            return Ok(target.label);
-        }
-    }
     create_workspace(app, Some(&window), mode, launch)
 }
 
@@ -251,17 +171,14 @@ pub fn open_from_tray(app: AppHandle, mode: String) -> Result<(), String> {
     // Serialize lookup and creation so rapid clicks see the window just built.
     static OPEN: Mutex<()> = Mutex::new(());
     let _guard = OPEN.lock().unwrap_or_else(|e| e.into_inner());
-    let target = parse_mode(&mode).ok_or("Unknown tray mode")?;
-    let main_mode = app.try_state::<MainMode>().and_then(|state| state.0);
-    let windows = app.windows();
-    let existing = {
-        let tracked = window_modes();
-        windows.values()
-            .filter(|window| resolve_mode(window.label(), main_mode, &tracked) == Some(target))
-            .min_by_key(|window| window_rank(window.label()))
-    };
-    if let Some(window) = existing {
-        return crate::reveal_main(window).map_err(|e| e.to_string());
+    let requested = parse_mode(&mode).ok_or("Unknown tray mode")?;
+    if let Some(window) = target(&app) {
+        crate::cli::enqueue(window.label(), crate::cli::CliOpen {
+            mode: Some(requested),
+            ..Default::default()
+        });
+        app.emit_to(window.label(), "cli-open", ()).map_err(|e| e.to_string())?;
+        return crate::reveal_main(&window).map_err(|e| e.to_string());
     }
     create_workspace(app, None, mode, None).map(drop)
 }
@@ -358,7 +275,6 @@ pub fn conversation_access(window: Webview, key: Conversation, action: String, d
 
 pub fn release(label: &str) {
     window_modes().remove(label);
-    crate::window_identity::release(label);
     let mut map = writers();
     for owner in map.values().filter(|o| o.label == label) {
         if let Some(turn) = &owner.turn { crate::ai_chat::abandon(turn); }
@@ -430,98 +346,17 @@ fn writer_transfer_is_exclusive() {
 }
 
 #[test]
-fn dashboard_uses_the_shared_workspace() {
+fn all_modes_share_the_workbench() {
     use crate::cli::Mode;
-    assert_eq!(parse_mode("dashboard"), Some(Mode::Dashboard));
-    assert_eq!(infer_mode("workspace-dashboard-1", None), Some(Mode::Dashboard));
-    let main = ("main", Some(Mode::Agent));
-    let dashboard = ("workspace-dashboard-1", Some(Mode::Dashboard));
-    assert_eq!(
-        pick_existing_window(Some(Mode::Knowledge), Mode::Dashboard, &[main]),
-        Some(ExistingTarget { label: "main".into(), switch_mode: true }),
-    );
-    assert_eq!(
-        pick_existing_window(Some(Mode::Dumb), Mode::Dashboard, &[main, dashboard]),
-        Some(ExistingTarget { label: dashboard.0.into(), switch_mode: false }),
-    );
-    assert_eq!(pick_existing_window(Some(Mode::Dashboard), Mode::Dashboard, &[dashboard]), None);
-}
-
-#[test]
-fn mode_tab_reuses_existing_agent_or_chat_window_from_dumb_or_knowledge() {
-    use crate::cli::Mode;
-    let windows = [
-        ("main", Some(Mode::Agent)),
-        ("workspace-knowledge-1", Some(Mode::Knowledge)),
-        ("workspace-dumb-2", Some(Mode::Dumb)),
-        ("settings-main", None),
-    ];
-
-    // Knowledge or Dumb clicking Agent reuses main without switching mode.
-    assert_eq!(
-        pick_existing_window(Some(Mode::Knowledge), Mode::Agent, &windows),
-        Some(ExistingTarget { label: "main".into(), switch_mode: false }),
-    );
-    assert_eq!(
-        pick_existing_window(Some(Mode::Dumb), Mode::Agent, &windows),
-        Some(ExistingTarget { label: "main".into(), switch_mode: false }),
-    );
-
-    // Knowledge or Dumb clicking Chat reuses main and switches it to Chat.
-    assert_eq!(
-        pick_existing_window(Some(Mode::Knowledge), Mode::Chat, &windows),
-        Some(ExistingTarget { label: "main".into(), switch_mode: true }),
-    );
-    assert_eq!(
-        pick_existing_window(Some(Mode::Dumb), Mode::Chat, &windows),
-        Some(ExistingTarget { label: "main".into(), switch_mode: true }),
-    );
-
-    // If both an Agent window and a Chat window exist, prefer the one already on that tab.
-    let multi = [
-        ("main", Some(Mode::Agent)),
-        ("workspace-chat-1", Some(Mode::Chat)),
-        ("workspace-knowledge-2", Some(Mode::Knowledge)),
-    ];
-    assert_eq!(
-        pick_existing_window(Some(Mode::Knowledge), Mode::Chat, &multi),
-        Some(ExistingTarget { label: "workspace-chat-1".into(), switch_mode: false }),
-    );
-    assert_eq!(
-        pick_existing_window(Some(Mode::Knowledge), Mode::Agent, &multi),
-        Some(ExistingTarget { label: "main".into(), switch_mode: false }),
-    );
-
-    // When no Agent/Chat window exists, return None so a new window is opened.
-    let only_dedicated = [
-        ("main", Some(Mode::Knowledge)),
-        ("workspace-dumb-1", Some(Mode::Dumb)),
-        ("settings-main", None),
-    ];
-    assert_eq!(pick_existing_window(Some(Mode::Knowledge), Mode::Agent, &only_dedicated), None);
-    assert_eq!(pick_existing_window(Some(Mode::Knowledge), Mode::Chat, &only_dedicated), None);
-    assert_eq!(pick_existing_window(Some(Mode::Dumb), Mode::Agent, &only_dedicated), None);
-    assert_eq!(pick_existing_window(Some(Mode::Dumb), Mode::Chat, &only_dedicated), None);
-
-    // New Window from an Agent or Chat window must still open a new window.
-    assert_eq!(pick_existing_window(Some(Mode::Agent), Mode::Agent, &windows), None);
-    assert_eq!(pick_existing_window(Some(Mode::Agent), Mode::Chat, &windows), None);
-    assert_eq!(pick_existing_window(Some(Mode::Chat), Mode::Chat, &multi), None);
-    assert_eq!(pick_existing_window(Some(Mode::Chat), Mode::Agent, &multi), None);
-
-    // New Window from Knowledge or Dumb into the same mode still opens a new window.
-    assert_eq!(pick_existing_window(Some(Mode::Knowledge), Mode::Knowledge, &windows), None);
-    assert_eq!(pick_existing_window(Some(Mode::Dumb), Mode::Dumb, &windows), None);
-
-    // Cross-mode Knowledge <-> Dumb still reuses existing windows.
-    assert_eq!(
-        pick_existing_window(Some(Mode::Knowledge), Mode::Dumb, &windows),
-        Some(ExistingTarget { label: "workspace-dumb-2".into(), switch_mode: false }),
-    );
-    assert_eq!(
-        pick_existing_window(Some(Mode::Dumb), Mode::Knowledge, &windows),
-        Some(ExistingTarget { label: "workspace-knowledge-1".into(), switch_mode: false }),
-    );
+    for name in ["agent", "dashboard", "chat", "knowledge", "dumb"] {
+        let mode = parse_mode(name).unwrap();
+        assert_eq!(infer_mode(&format!("workspace-{name}-1"), None), Some(mode));
+        let tracked = HashMap::from([("main".to_owned(), mode)]);
+        assert_eq!(resolve_mode("main", Some(Mode::Agent), &tracked), Some(mode));
+    }
+    for label in ["settings-main", "modes-main", "float-browser-1"] {
+        assert_eq!(infer_mode(label, None), None);
+    }
 }
 
 #[test]
@@ -537,13 +372,13 @@ fn tasks_open_in_one_window_that_can_show_them() {
     ];
     // The window that started the run wins, even after focus moves elsewhere.
     assert_eq!(pick(Some("workspace-agent-2"), Some("main"), &open).as_deref(), Some("workspace-agent-2"));
-    // A Knowledge window hides its terminals, so it never wins over a visible workspace.
-    assert_eq!(pick(Some("workspace-knowledge-1"), Some("workspace-knowledge-1"), &open).as_deref(), Some("main"));
+    // Switching modes keeps the project terminal in the workbench that started it.
+    assert_eq!(pick(Some("workspace-knowledge-1"), Some("main"), &open).as_deref(), Some("workspace-knowledge-1"));
     // A closed window is skipped.
     assert_eq!(pick(Some("workspace-agent-9"), Some("workspace-agent-2"), &open).as_deref(), Some("workspace-agent-2"));
     assert_eq!(pick(None, None, &open).as_deref(), Some("main"));
     assert_eq!(pick(None, None, &open[..1]).as_deref(), Some("workspace-knowledge-1"));
-    assert_eq!(pick(None, Some("workspace-dumb-3"), &open[3..]), None);
+    assert_eq!(pick(None, Some("workspace-dumb-3"), &open[3..]).as_deref(), Some("workspace-dumb-3"));
 }
 
 static TURNS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);

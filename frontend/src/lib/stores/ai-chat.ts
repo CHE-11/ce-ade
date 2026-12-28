@@ -1,6 +1,6 @@
 import { gatewayFast } from "../fast-mode";
 import { create } from "zustand";
-import type { AiChatAttachment, AiChatConversation, AiChatEvent, AiChatModel, AiChatPrepared, AiChatStatus, AiChatSummary, ChatFileEdit } from "../../../../types/git";
+import type { AiChatAttachment, AiChatConversation, AiChatEvent, AiChatModel, AiChatPrepared, AiChatStatus, AiChatSummary, ChatFileEdit, ChatTabOptions } from "../../../../types/git";
 import { alertSuppressed, playAgentSound, sendAgentNotification } from "../agent-alerts";
 import { gatewayErrorText, isAbort, listGatewayModels, streamGatewayReply } from "../ai-chat-gateway";
 import {
@@ -20,7 +20,7 @@ import { ownsTurn, proposedText } from "../standalone-context";
 import { useFiles, updateFile, standaloneAttachments } from "../standalone";
 import { attachmentsForChatSend } from "../ai-chat-mentions";
 import { parseChatFileEdits } from "../chat-file-edits";
-import { chosenAiChatModel, hiddenAiChatModels } from "../ai-chat-models";
+import { chatTabSelection } from "../ai-chat-models";
 import { readState, writeState } from "../workspace-state";
 import { useSettings } from "./settings";
 import { isOnline } from "../use-online";
@@ -31,6 +31,7 @@ type AiChatStore = {
   project: string;
   status: AiChatStatus | null;
   models: AiChatModel[];
+  tabOptions: ChatTabOptions;
   modelsLoading: boolean;
   history: AiChatSummary[];
   historyLoading: boolean;
@@ -48,6 +49,7 @@ type AiChatStore = {
   streaming: string;
   reasoning: string;
   phase: AiChatPhase;
+  replyOutcome: Exclude<AiChatEvent["kind"], "delta"> | null;
   startedAt: number | null;
   turnId: string | null;
   turnConversationId: string | null;
@@ -66,7 +68,7 @@ type AiChatStore = {
   reloadModels: () => Promise<void>;
   openConversation: (id: string) => Promise<void>;
   newConversation: () => void;
-  send: () => Promise<void>;
+  send: (options?: { askOnly?: boolean }) => Promise<void>;
   sendText: (text: string) => Promise<void>;
   rewinding: boolean;
   rewind: (id: string, mode: "edit" | "revert") => Promise<boolean>;
@@ -284,7 +286,10 @@ function applyEvent(event: AiChatEvent) {
   const title = state.conversation?.title ?? "AI Chat";
   const watching = state.visible;
   const viewing = state.conversation?.id === event.conversationId;
-  useAiChat.setState({ streaming: "", reasoning: "", turnId: null, turnConversationId: null, phase: "idle", startedAt: null });
+  useAiChat.setState({ streaming: "", reasoning: "", turnId: null, turnConversationId: null, phase: "idle", startedAt: null,
+    replyOutcome: viewing ? event.kind : null,
+    ...(scoped && viewing && state.conversation ? { conversation: { ...state.conversation, unread: !watching } } : {}),
+  });
   if (viewing) {
     void state.openConversation(event.conversationId).then(() => {
       if (watching) void aiChatMarkRead(event.conversationId, chatFolder).then(() => useAiChat.getState().refresh());
@@ -302,6 +307,7 @@ const useAiChat = create<AiChatStore>((set, get) => ({
   project: "",
   status: null,
   models: [],
+  tabOptions: {},
   modelsLoading: false,
   history: [],
   historyLoading: false,
@@ -317,6 +323,7 @@ const useAiChat = create<AiChatStore>((set, get) => ({
   streaming: "",
   reasoning: "",
   phase: "idle",
+  replyOutcome: null,
   startedAt: null,
   turnId: null,
   turnConversationId: null,
@@ -334,7 +341,7 @@ const useAiChat = create<AiChatStore>((set, get) => ({
       if (turnId) void aiChatCancel(turnId).catch(() => undefined);
     }
     clearStreamQueue();
-    set({ project: next, history: [], openingId: null, sendingDraft: "", conversation: null, draft: "", draftNonce: get().draftNonce + 1, attachments: [], fileEdits: [], streaming: "", reasoning: "", phase: "idle", startedAt: null, turnId: null, turnConversationId: null, error: null });
+    set({ project: next, history: [], openingId: null, sendingDraft: "", conversation: null, replyOutcome: null, draft: "", draftNonce: get().draftNonce + 1, attachments: [], fileEdits: [], streaming: "", reasoning: "", phase: "idle", startedAt: null, turnId: null, turnConversationId: null, error: null });
     void get().refresh();
   },
   setVisible: (panelId, shown) => {
@@ -343,9 +350,10 @@ const useAiChat = create<AiChatStore>((set, get) => ({
     else delete visibleIds[panelId];
     const visible = Object.values(visibleIds).some(Boolean);
     set({ visibleIds, visible });
-    const id = get().conversation?.id;
-    if (visible && id && get().conversation?.unread) {
-      void aiChatMarkRead(id, chatFolder).then(() => get().refresh());
+    const conversation = get().conversation;
+    if (visible && conversation?.unread) {
+      if (scoped) set({ conversation: { ...conversation, unread: false } });
+      void aiChatMarkRead(conversation.id, chatFolder).then(() => get().refresh()).catch(() => undefined);
     }
   },
   setDraft: (draft) => set({ draft }),
@@ -432,17 +440,20 @@ const useAiChat = create<AiChatStore>((set, get) => ({
       const conversation = await aiChatLoad(id, chatFolder);
       if (get().project !== project || get().openingId !== id) return;
       if (scoped && conversation.project !== project) throw new Error("Conversation belongs to a different project.");
-      const keepDraft = !!chatFolder || get().conversation?.id === id;
+      const current = get().conversation;
+      const keepDraft = !!chatFolder || current?.id === id;
+      // Transcripts omit the device-local read marker. Keep the tab's decision through the reply reload.
+      if (scoped && current?.id === id) conversation.unread = current.unread;
       set({
         conversation,
         openingId: null,
-        ...(get().conversation?.id === id ? {} : { fileEdits: [] }),
+        ...(get().conversation?.id === id ? {} : { fileEdits: [], replyOutcome: null }),
         draft: keepDraft ? get().draft : "",
         ...(keepDraft ? {} : { attachments: [], draftNonce: get().draftNonce + 1 }),
         error: null,
       });
       if (!scoped) writeState(stateKey(get().project), id);
-      if (get().visible && !chatFolder) {
+      if (get().visible && (!chatFolder || current?.id !== id)) {
         await aiChatMarkRead(id, chatFolder).catch(() => undefined);
         if (get().project !== project || get().conversation !== conversation) return;
         set({
@@ -459,6 +470,7 @@ const useAiChat = create<AiChatStore>((set, get) => ({
     const running = get().phase !== "idle" || Boolean(get().turnId);
     set({
       conversation: null,
+      replyOutcome: null,
       draft: "",
       draftNonce: get().draftNonce + 1,
       attachments: [],
@@ -468,16 +480,18 @@ const useAiChat = create<AiChatStore>((set, get) => ({
     });
     if (!scoped) writeState(stateKey(get().project), "");
   },
-  send: async () => {
+  send: async ({ askOnly = false } = {}) => {
     const state = get();
     if (state.importing || state.openingId || state.rewinding || state.turnId || state.phase !== "idle") return;
     const text = state.draft.trim();
     if (!text && state.attachments.length === 0) return;
+    const editFiles = !askOnly && Boolean(chatFolder) && state.editFiles;
     const submitted = state.draft;
-    set({ sendingDraft: submitted, fileEdits: [] });
+    set({ sendingDraft: submitted, fileEdits: [], replyOutcome: null });
     const settings = useSettings.getState().aiChat;
-    const model = chosenAiChatModel(state.models, hiddenAiChatModels(settings, "vercel"), settings.models.vercel || "");
-    const mode = settings.fast ? gatewayFast(model, state.models) : undefined;
+    const { model, thinking, fast } = chatTabSelection(settings, state.models, state.tabOptions,
+      scoped ? state.conversation?.model : undefined);
+    const mode = fast ? gatewayFast(model, state.models) : undefined;
     const originId = state.conversation?.id ?? "";
     clearStreamQueue();
     set({ error: null, streaming: "", reasoning: "", phase: "preparing", startedAt: Date.now(), turnConversationId: originId });
@@ -506,13 +520,13 @@ const useAiChat = create<AiChatStore>((set, get) => ({
     try {
       prepared = await aiChatSend({
         chatFolder,
-        editFiles: Boolean(chatFolder) && state.editFiles,
+        editFiles,
         conversationId: originId,
         project: state.project,
         text,
         model,
         fast: !!mode,
-        thinking: settings.thinking || "",
+        thinking,
         attachments,
       });
       if (get().project !== state.project || activeAbort !== abort) {
@@ -545,10 +559,12 @@ const useAiChat = create<AiChatStore>((set, get) => ({
       const requested = prepared.fast && prepared.model === model ? mode : undefined;
       const attached = new Set(state.attachments.filter(item => !item.absolute && !item.folder && item.selection == null)
         .map(item => item.path));
-      const editableFiles = chatFolder && state.editFiles && get().editFiles
+      const editableFiles = editFiles && get().editFiles
         ? prepared.editableFiles?.filter(file => file.grant && attached.has(file.path)) ?? [] : [];
       const proposals: unknown[] = [];
-      const reply = await streamGatewayReply({ ...prepared, editableFiles }, abort.signal, {
+      // Native preparation treats empty thinking as the global preference. In
+      // a tab, explicit Default must leave reasoning up to the provider.
+      const reply = await streamGatewayReply({ ...prepared, thinking: scoped ? thinking : prepared.thinking, editableFiles }, abort.signal, {
         onEdit: editableFiles.length ? input => proposals.push(input) : undefined,
         onServiceTier: (served) => {
           if (import.meta.env.DEV && get().turnId === turnId) {
@@ -578,7 +594,7 @@ const useAiChat = create<AiChatStore>((set, get) => ({
         replyText = result.reply;
         fileEdits = result.edits;
       }
-      if (state.project.startsWith("standalone:")) {
+      if (!askOnly && state.project.startsWith("standalone:")) {
         const path = state.project.slice("standalone:".length);
         const snapshot = attachments[0]?.selection;
         const doc = useFiles.getState().docs.get(path);
@@ -659,6 +675,7 @@ const useAiChat = create<AiChatStore>((set, get) => ({
       if (!current()) return false;
       set({
         conversation: saved,
+        replyOutcome: null,
         error: null,
         ...(editing ? { draft: message.text, attachments: message.attachments, draftNonce: get().draftNonce + 1 } : {}),
       });
@@ -698,6 +715,7 @@ const useAiChat = create<AiChatStore>((set, get) => ({
     await get().refresh();
   },
   chooseModel: (model) => {
+    if (scoped) return set(state => ({ tabOptions: { ...state.tabOptions, model } }));
     const settings = useSettings.getState().aiChat;
     void useSettings.getState().saveAiChat({
       ...settings,
@@ -705,6 +723,9 @@ const useAiChat = create<AiChatStore>((set, get) => ({
     });
   },
   chooseFast: (fast, base) => {
+    if (scoped) return set(state => ({
+      tabOptions: { ...state.tabOptions, fast, ...(!fast && base ? { model: base } : {}) },
+    }));
     const store = useSettings.getState();
     void store.saveAiChat({
       ...store.aiChat, fast,
@@ -712,6 +733,7 @@ const useAiChat = create<AiChatStore>((set, get) => ({
     });
   },
   chooseThinking: (thinking) => {
+    if (scoped) return set(state => ({ tabOptions: { ...state.tabOptions, thinking } }));
     const settings = useSettings.getState().aiChat;
     void useSettings.getState().saveAiChat({ ...settings, thinking });
   },

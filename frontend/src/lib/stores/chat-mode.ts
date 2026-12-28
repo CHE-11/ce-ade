@@ -68,6 +68,8 @@ export function openBlankChat<T extends ChatModeState>(
     if (tab.project !== project || tab.id || tab.draftTitle || tab.draft || tab.attachments.length) return false;
     // Restored tabs may be unmounted. Local tabs keep the draft only in the live store.
     const chat = sessions.get(tab.key)?.useAiChat.getState();
+    const options = chat?.tabOptions ?? tab.options;
+    if (options && (options.model !== undefined || options.thinking !== undefined || options.fast !== undefined || options.arena)) return false;
     return !chat || (chat.phase === "idle" && !chat.conversation && !chat.openingId && !chat.turnId &&
       !chat.draft && !chat.sendingDraft && !chat.attachments.length && !chat.importing && !chat.rewinding &&
       !chat.streaming && !chat.reasoning && !chat.fileEdits.length && !chat.error);

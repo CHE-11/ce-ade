@@ -326,28 +326,37 @@ test("Chat Mode restores the right sidebar width and defaults older layouts", ()
   assert.equal(restoreTabs([], { ...legacy, toolsWidth: 120 }).toolsWidth, 280);
 });
 
-test("a late completion updates only the original Chat Mode tab and uses its storage scope", async () => {
+async function loadChatStore(modules) {
   const { readFile } = await import("node:fs/promises");
   const { default: ts } = await import("typescript");
   const source = await readFile(new URL("./stores/ai-chat.ts", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source.replaceAll("import.meta.env.DEV", "false"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   });
+  const api = {};
+  const dependencies = {
+    zustand: await import("zustand"),
+    "../ai-chat-models": await loadHelper("ai-chat-models"),
+    "../standalone-context": await import("./standalone-context.ts"),
+    "../use-online": { subscribeOnline: () => () => {} },
+    ...modules,
+  };
+  new Function("require", "exports", "window", outputText)(id => dependencies[id] ?? {}, api, new EventTarget());
+  return api;
+}
+
+test("a late completion updates only the original Chat Mode tab and uses its storage scope", async () => {
   const reply = Promise.withResolvers();
   const started = Promise.withResolvers();
   const calls = [];
   let emit;
   const conversation = { id: "first", project: "a", messages: [] };
   const modules = {
-    zustand: await import("zustand"),
     "../ai-chat-mentions": { attachmentsForChatSend: async (_text, _project, attachments, scoped) => {
       assert.equal(scoped, true);
       return attachments;
     } },
-    "../standalone-context": await import("./standalone-context.ts"),
-    "../use-online": { subscribeOnline: () => () => {} },
     "../ai-chat-gateway": { streamGatewayReply: () => { started.resolve(); return reply.promise; } },
-    "../ai-chat-models": { hiddenAiChatModels: () => [], chosenAiChatModel: () => "model" },
     "./settings": { useSettings: { getState: () => ({ aiChat: { models: {} } }) } },
     "../chat-client": {
       listenAiChatEvents: async fn => { emit = fn; return () => {}; },
@@ -356,14 +365,14 @@ test("a late completion updates only the original Chat Mode tab and uses its sto
         return { turnId: "turn", conversation };
       },
       aiChatComplete: async event => emit(event),
+      aiChatMarkRead: async (id, folder) => calls.push([id, folder]),
       aiChatLoad: async (id, folder) => {
         calls.push(folder);
         return { ...conversation, id, messages: [{ text: "answer" }] };
       },
     },
   };
-  const api = {};
-  new Function("require", "exports", "window", outputText)(id => modules[id] ?? {}, api, new EventTarget());
+  const api = await loadChatStore(modules);
   const agent = api.useAiChat;
   agent.setState({ draft: "agent", refresh: async () => {} });
   const stop = api.startAiChatPump();
@@ -377,12 +386,193 @@ test("a late completion updates only the original Chat Mode tab and uses its sto
   await pending;
   assert.equal(a.getState().conversation.messages[0].text, "answer");
   assert.equal(a.getState().phase, "idle");
-  assert.deepEqual(calls, ["settings", "settings"]);
+  assert.equal(a.getState().replyOutcome, "done");
+  assert.equal(b.getState().replyOutcome, null);
+  assert.equal(a.getState().conversation.unread, true);
+  b.getState().setVisible("other", true);
+  assert.equal(a.getState().conversation.unread, true);
+  a.getState().setVisible("chat", true);
+  a.getState().setVisible("chat", false);
+  assert.equal(a.getState().conversation.unread, false);
+  assert.equal(a.getState().replyOutcome, "done");
+  a.getState().newConversation();
+  assert.equal(a.getState().replyOutcome, null);
+  assert.deepEqual(calls, ["settings", "settings", ["first", "settings"]]);
   assert.equal(b.getState().draft, "other");
   assert.equal(b.getState().conversation, null);
   assert.equal(agent.getState().draft, "agent");
   assert.equal(agent.getState().conversation, null);
   stop();
+});
+
+test("model, Fast and thinking choices belong to one tab and survive layout restoration", async () => {
+  const defaults = { models: { vercel: "default" }, thinking: "high", fast: false };
+  const { createChatSession } = await loadChatStore({
+    "./settings": { useSettings: { getState: () => ({ aiChat: defaults }) } },
+  });
+  const { chatTabSelection } = await loadHelper("ai-chat-models");
+  for (const folder of ["managed", undefined]) {
+    const a = createChatSession(folder, !folder);
+    const b = createChatSession(folder, !folder);
+    a.useAiChat.getState().chooseModel("custom/one");
+    a.useAiChat.getState().chooseThinking("");
+    b.useAiChat.getState().chooseThinking("low");
+    b.useAiChat.getState().chooseFast(false, "second");
+    const state = restoreTabs(["p"]);
+    state.tabs[0].options = a.useAiChat.getState().tabOptions;
+    const restored = restoreTabs(["p"], JSON.parse(JSON.stringify(state)));
+    assert.deepEqual(structuredClone(chatTabSelection(defaults, [{ id: "default" }], restored.tabs[0].options, "old")),
+      { model: "custom/one", thinking: "", fast: false });
+    assert.deepEqual(b.useAiChat.getState().tabOptions, { model: "second", thinking: "low", fast: false });
+    assert.notEqual(openBlankChat(restored, "p", new Map()).active, restored.active);
+    assert.equal(defaults.thinking, "high");
+    assert.equal(defaults.models.vercel, "default");
+  }
+});
+
+test("Arena sends each distinct pair once in fresh Ask tabs with the same prompt and file", async () => {
+  const requests = [], streams = [], replies = [];
+  let emit;
+  const api = await loadChatStore({
+    "./settings": { useSettings: { getState: () => ({ aiChat: { models: { vercel: "default" }, thinking: "high" } }) } },
+    "../ai-chat-mentions": { attachmentsForChatSend: async (_text, _project, attachments) => attachments },
+    "../ai-chat-gateway": { streamGatewayReply: prepared => {
+      streams.push(prepared);
+      const reply = Promise.withResolvers();
+      replies.push(reply);
+      return reply.promise;
+    } },
+    "../chat-client": {
+      listenAiChatEvents: async fn => { emit = fn; return () => {}; },
+      aiChatSend: async request => {
+        requests.push(request);
+        const id = String(requests.length);
+        return { turnId: "turn-" + id, conversation: { id, project: "p", messages: [] },
+          model: request.model, thinking: request.thinking || "high" };
+      },
+      aiChatComplete: async event => emit(event),
+      aiChatLoad: async id => ({ id, project: "p", messages: [] }),
+    },
+  });
+  const stop = api.startAiChatPump();
+  const source = api.createChatSession("settings");
+  const choices = [{ model: "a", thinking: "" }, { model: "a", thinking: "low" }, { model: "b", thinking: "high" }];
+  const attachment = { path: "files/notes.md", folder: false, selection: null };
+  source.useAiChat.setState({ project: "p", conversation: { id: "original" }, draft: "Compare", attachments: [attachment],
+    tabOptions: { arena: choices } });
+  let state = restoreTabs(["p"]), effect;
+  const key = state.active;
+  const sessions = new Map([[key, source]]);
+  const pending = { current: [] };
+  const { useChatArena, arenaProblem } = await loadHelper("../components/ChatMode/useChatArena", {
+    react: { useRef: () => pending, useLayoutEffect: fn => { effect = fn; } },
+    "@/lib/agent-models": await import("./agent-models.ts"),
+    "@/lib/stores/ai-chat": api,
+    "@/lib/stores/chat-mode": await import("./stores/chat-mode.ts"),
+  });
+  const render = () => useChatArena(state, update => { state = update(state); }, sessions, () => {}, () => "unsaved");
+  assert.ok(arenaProblem([choices[0], choices[0]]));
+  assert.ok(arenaProblem([choices[0], { model: "", thinking: "" }]));
+  const run = render();
+  run(key);
+  run(key);
+  assert.equal(state.tabs.length, 4);
+  assert.equal(state.active, state.tabs[1].key);
+  const stores = Array.from(state.tabs.slice(1), tab => sessions.get(tab.key).useAiChat);
+  for (const store of stores) store.setState({ refresh: async () => {} });
+  render();
+  effect();
+  effect();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests.map(({ model, thinking }) => ({ model, thinking })), choices);
+  assert.deepEqual(streams.map(item => item.thinking), ["", "low", "high"]);
+  for (const request of requests) {
+    assert.equal(request.editFiles, false);
+    assert.equal(request.conversationId, "");
+    assert.equal(request.chatFolder, "settings");
+    assert.equal(request.project, "p");
+    assert.equal(request.text, "Compare");
+    assert.deepEqual(request.attachments, [{ ...attachment, selection: "unsaved" }]);
+  }
+  assert.equal(source.useAiChat.getState().draft, "Compare");
+  assert.equal(attachment.selection, null);
+  replies[1].resolve("");
+  replies[2].resolve("third");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stores[0].getState().phase, "waiting");
+  assert.equal(stores[1].getState().replyOutcome, "error");
+  assert.equal(stores[2].getState().replyOutcome, "done");
+  replies[0].resolve("first");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stores[0].getState().replyOutcome, "done");
+  state = restoreTabs(["p"], structuredClone(state));
+  render();
+  effect();
+  assert.equal(requests.length, 3);
+  stop();
+});
+
+test("the composer switches Agent to Arena and routes Enter and click through the same validated choices", async () => {
+  const nodes = new Map(), slots = [];
+  let cursor, runs = 0;
+  const state = {
+    draft: "Try this", phase: "idle", project: "p", attachments: [], models: [], editFiles: true,
+    tabOptions: { model: "a", thinking: "low" }, send: assert.fail,
+  };
+  const useAiChat = Object.assign(read => read(state), { getState: () => state, setState: patch => Object.assign(state, patch) });
+  const jsx = (type, props) => {
+    if (props.id) nodes.set(props.id, props);
+    if (type === "Arena") arena.ChatModeArena(props);
+    return props;
+  };
+  const imports = {
+    react: {
+      memo: fn => fn, useEffect() {}, useLayoutEffect() {}, useMemo: fn => fn(),
+      useRef: current => slots[cursor++] ??= { current },
+      useState(initial) {
+        const index = cursor++;
+        if (!(index in slots)) slots[index] = typeof initial === "function" ? initial() : initial;
+        return [slots[index], value => { slots[index] = value; }];
+      },
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx }, "lucide-react": {}, "@/lib/cn": { cn: () => "" },
+    "./ChatModeSession": { useChatSession: () => ({ chatFolder: "settings", useAiChat }), useChatResources: () => ({ files: [], skills: [] }) },
+    "./ChatModeArena": { ChatModeArena: "Arena" }, "./ChatModeFastToggle": {}, "../../Settings/ModelCombobox": {},
+    "../useChatArena": await loadHelper("../components/ChatMode/useChatArena"),
+    "@/lib/ai-chat-models": await loadHelper("ai-chat-models"), "@/lib/agent-models": await import("./agent-models.ts"),
+    "@/lib/stores/settings": { useSettings: read => read({ chat: { sendKey: "enter" }, aiChat: { models: {} } }) },
+    "@/lib/stores/skills": { useSkills: () => [] }, "@/lib/stores/plugins": { usePlugins: () => [] },
+    "@/lib/agent-slash": { slashCommands: () => [] }, "../../Agent/AgentComposerSuggestions": { useSuggestionScroll() {} },
+    "../../../lib/use-mention-search": { useMentionSearch: () => ({ hits: [] }) },
+    "@/lib/path-drag": { usePathDragComposer() {} }, "@/lib/tab-drag": { useTabComposerOver() {} },
+    "../../ThinkingLevelIcon": {}, "../../ContextMenu": {},
+  };
+  const arena = await loadHelper("../components/ChatMode/Conversation/ChatModeArena", imports, {}, ".tsx");
+  const { ChatModeComposer } = await loadHelper("../components/ChatMode/Conversation/ChatModeComposer", imports, {}, ".tsx");
+  function render() {
+    nodes.clear();
+    cursor = 0;
+    ChatModeComposer({ sid: id => id, visible: true, onRunArena: () => runs++ });
+  }
+  const enter = () => nodes.get("ai-chat-input").handlersRef.current.onKeyDown({ key: "Enter", nativeEvent: {}, preventDefault() {} });
+  render();
+  nodes.get("ai-chat-mode").onClick({ currentTarget: { getBoundingClientRect: () => ({}) } });
+  render();
+  nodes.get("ai-chat-mode-arena").onClick();
+  render();
+  assert.equal(state.editFiles, false);
+  assert.equal(nodes.get("ai-chat-arena-0-thinking").value, "low");
+  assert.equal(nodes.get("ai-chat-send").disabled, true);
+  enter();
+  assert.equal(runs, 0);
+  nodes.get("ai-chat-arena-1-model").onChange("a");
+  render();
+  nodes.get("ai-chat-arena-1-thinking").onChange({ target: { value: "high" } });
+  render();
+  assert.equal(nodes.get("ai-chat-send").disabled, false);
+  enter();
+  nodes.get("ai-chat-send").onClick();
+  assert.equal(runs, 2);
 });
 
 async function loadHelper(file, imports = {}, globals = {}, extension = ".ts") {
@@ -693,6 +883,7 @@ test("chat code blocks copy their text with indentation and blank lines intact",
     "../../lib/agent/markdown-cache": {},
     "../../lib/cn": { cn: (...classes) => classes.filter(Boolean).join(" ") },
     "react-markdown": { __esModule: true, default: Markdown },
+    "rehype-sanitize": { defaultSchema: { protocols: {} } },
     "lucide-react": {},
     react: {
       memo: fn => fn, useMemo: fn => fn(), useId: () => "block", useEffect() {},
@@ -802,6 +993,44 @@ test("transcript menus distinguish blank space, messages and selected text", asy
   assert.ok(!nodes.has("ai-chat-message-menu"));
 });
 
+test("Chat tabs show the owning provider and distinguish live, finished and stopped replies", async () => {
+  const nodes = new Map();
+  function render(type, props) {
+    if (typeof type === "function") return type(props);
+    nodes.set(props.id, { ...props, type });
+    return props;
+  }
+  const { ChatModeTabIcon } = await loadHelper("../components/ChatMode/ChatModeTabIcon", {
+    "react/jsx-runtime": { jsx: render, jsxs: render },
+    "lucide-react": { Loader2: "spinner", CircleCheck: "check", CircleSlash: "stopped", CircleX: "failed" },
+    "../Agent/AgentBrandIcon": { AgentBrandIcon: "provider" },
+    "@/lib/model-groups": await loadHelper("model-groups"),
+    "@/lib/ai-chat-models": await loadHelper("ai-chat-models"),
+    "@/lib/stores/settings": { useSettings: read => read({ aiChat: { models: { vercel: "openai/gpt-4o" } } }) },
+  }, {}, ".tsx");
+  const state = { models: [], phase: "idle", conversation: null };
+  const session = { useAiChat: read => read(state) };
+  ChatModeTabIcon({ id: "tab", session });
+  assert.equal(nodes.get("tab-provider").agent, "codex");
+  assert.ok(!nodes.has("tab-status"));
+  state.conversation = { model: "anthropic/claude", messages: [] };
+  state.phase = "streaming";
+  ChatModeTabIcon({ id: "tab", liveId: "chat-live-test", session });
+  assert.equal(nodes.get("tab-provider").agent, "claude");
+  assert.equal(nodes.get("chat-live-test").type, "spinner");
+  state.phase = "idle";
+  for (const [outcome, icon] of [["done", "check"], ["cancelled", "stopped"], ["error", "failed"]]) {
+    state.replyOutcome = outcome;
+    ChatModeTabIcon({ id: "tab", session });
+    assert.equal(nodes.get("tab-status").type, icon);
+  }
+  state.tabOptions = { model: "openai/gpt-4o" };
+  ChatModeTabIcon({ id: "tab", session });
+  assert.equal(nodes.get("tab-provider").agent, "codex");
+  ChatModeTabIcon({ id: "saved", savedModel: "google/gemini" });
+  assert.equal(nodes.get("saved-provider").agent, "antigravity");
+});
+
 test("the tab strip plus button creates an unfiled chat without forwarding the click event", async () => {
   let add;
   function render(_type, props) {
@@ -809,6 +1038,7 @@ test("the tab strip plus button creates an unfiled chat without forwarding the c
     return props;
   }
   const { ChatModeTabs } = await loadHelper("../components/ChatMode/ChatModeTabs", {
+    "./ChatModeTabIcon": { ChatModeTabIcon: () => null },
     "../../lib/stores/settings": { useSettings: select => select({ tabStyle: { showTitle: true, padding: 12, verticalPadding: 0, textSize: 12, width: 0 } }) },
     react: { useRef: () => ({}), useEffect: () => {}, useState: value => [value, () => {}] },
     "../ContextMenu": {},
@@ -820,7 +1050,7 @@ test("the tab strip plus button creates an unfiled chat without forwarding the c
   let state = restoreTabs(["project"]);
   state.tabs[0].draft = "keep";
   ChatModeTabs({
-    state, titles: {}, busy: new Set(),
+    state, titles: {}, sessions: new Map(),
     files: [], tools: { tabs: [], active: null },
     create: (project = UNFILED) => { state = selectChat(state, project, undefined, true); },
   });
@@ -837,6 +1067,7 @@ test("Chat Mode file and tool tabs activate and close independently of the saved
     return props;
   };
   const { ChatModeTabs } = await loadHelper("../components/ChatMode/ChatModeTabs", {
+    "./ChatModeTabIcon": { ChatModeTabIcon: () => null },
     "../../lib/stores/settings": { useSettings: select => select({ tabStyle: { showTitle: false, padding: 4, verticalPadding: 5, textSize: 14, width: 160 } }) },
     react: { useRef: () => ({}), useEffect: () => {}, useState: value => [value, () => {}] },
     "../ContextMenu": {},
@@ -848,7 +1079,7 @@ test("Chat Mode file and tool tabs activate and close independently of the saved
   const state = restoreTabs(["project"]);
   const actions = [];
   ChatModeTabs({
-    state, titles: {}, busy: new Set(),
+    state, titles: {}, sessions: new Map(),
     files: [
       { kind: "file", id: "file-a", title: "notes.txt", dirty: true },
       { kind: "file", id: "file-b", title: "notes.txt", dirty: false },
@@ -865,6 +1096,7 @@ test("Chat Mode file and tool tabs activate and close independently of the saved
   assert.equal(nodes.get("chat-select-file-a")["aria-current"], true);
   assert.equal(nodes.get("chat-select-file-a")["aria-label"], "notes.txt");
   assert.ok(nodes.has(`chat-tab-icon-${state.active}`));
+  assert.match(nodes.get("chat-tabs-scroll").className, /editor-tabs-scroll/);
   assert.equal(nodes.get("chat-tab-file-a").style.width, 160);
   assert.equal(nodes.get("chat-tab-file-a").style.paddingBlock, 5);
   assert.equal(nodes.get("chat-tabs").style.height, "calc(2.5rem + 10px)");
@@ -882,6 +1114,7 @@ test("Chat Mode selects ranges, toggles tabs and stops bulk close on cancellatio
   const values = [];
   let index;
   const { ChatModeTabs } = await loadHelper("../components/ChatMode/ChatModeTabs", {
+    "./ChatModeTabIcon": { ChatModeTabIcon: () => null },
     "../../lib/stores/settings": { useSettings: select => select({ tabStyle: { showTitle: true, padding: 12, verticalPadding: 0, textSize: 12, width: 0 } }) },
     react: {
       useRef: () => ({}), useEffect: () => {},
@@ -903,7 +1136,7 @@ test("Chat Mode selects ranges, toggles tabs and stops bulk close on cancellatio
     index = 0;
     nodes.clear();
     ChatModeTabs({
-      state, titles: {}, busy: new Set(), close: key => closed.push(key),
+      state, titles: {}, sessions: new Map(), close: key => closed.push(key),
       files: ["a", "b"].map(id => ({ id, kind: "file", title: id, dirty: true })),
       tools: { active: null, tabs: [{ id: "shell", kind: "terminal" }],
         close: async key => { closed.push(key); return false; } },
@@ -992,6 +1225,7 @@ test("Chat Mode settings and rail share overrides and preserve them while synced
   const render = (_, props) => nodes.set(props.id, props);
   const { ChatAppearance } = await loadHelper("../components/Settings/ChatAppearance", {
     "./SettingsSwitch": { SettingsSwitch: "input" },
+    "@/components/Combobox": { Combobox: "select" },
     "@/lib/chat-appearance": { useChatAppearance, mainAppearance: () => main },
     "@/lib/projects-metrics": {},
     "@/lib/stores/settings": { useSettings() {} },

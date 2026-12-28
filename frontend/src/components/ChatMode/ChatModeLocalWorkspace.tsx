@@ -15,12 +15,14 @@ import { ChatModeSession } from "./Conversation/ChatModeSession";
 import { ChatModeRail, ChatModeSettingsButton, type ChatTool } from "./ChatModeRail";
 import { ChatModeTabs } from "./ChatModeTabs";
 import { useNewChat } from "./useNewChat";
+import { useChatArena } from "./useChatArena";
+import { usePublishChatQuestions } from "./useChatQuestions";
 import { ChatModeToolTabs, useChatToolTabs } from "./ChatModeToolTabs";
 import { LocalFileEditor } from "./LocalFileEditor";
 
-type Props = { explorerChat?: import("@/lib/explorer-selection").ExplorerChat; visible: boolean; root?: string; fileScope?: string; path?: string };
+type Props = { onShowChat?: () => void; explorerChat?: import("@/lib/explorer-selection").ExplorerChat; visible: boolean; root?: string; fileScope?: string; path?: string };
 
-export function ChatModeLocalWorkspace({ explorerChat, visible, root: initialRoot, fileScope, path }: Props) {
+export function ChatModeLocalWorkspace({ explorerChat, onShowChat, visible, root: initialRoot, fileScope, path }: Props) {
   const initialProject = initialRoot ?? (fileScope ? "standalone:" + fileScope : explorerChat!.root);
   const treeStyle = useChatTreeStyle();
   const tools = useChatToolTabs();
@@ -34,7 +36,6 @@ export function ChatModeLocalWorkspace({ explorerChat, visible, root: initialRoo
   currentState.current = state;
   const [sessions] = useState(() => new Map([[state.active, createChatSession(undefined, true)]]));
   const [titles, setTitles] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(new Set<string>());
   const [tool, setTool] = useState<ChatTool | null>(null);
   const [toolWidth, setToolWidth] = useState(CHAT_TOOLS_WIDTH.default);
   const [directory, setDirectory] = useState("");
@@ -57,18 +58,12 @@ export function ChatModeLocalWorkspace({ explorerChat, visible, root: initialRoo
     const unsubscribe = state.tabs.map(({ key }) => {
       const { useAiChat } = sessions.get(key)!;
       const update = () => {
-        const { conversation, phase } = useAiChat.getState();
+        const { conversation } = useAiChat.getState();
         setTitles(old => ({ ...old, ["draft-" + key]: conversation?.title ?? "New chat" }));
-        setBusy(old => {
-          const next = new Set(old);
-          if (phase === "idle") next.delete(key);
-          else next.add(key);
-          return next;
-        });
       };
       update();
       return useAiChat.subscribe((next, previous) => {
-        if (next.conversation?.title !== previous.conversation?.title || next.phase !== previous.phase) update();
+        if (next.conversation?.title !== previous.conversation?.title) update();
       });
     });
     const check = (event: Event) => {
@@ -85,6 +80,9 @@ export function ChatModeLocalWorkspace({ explorerChat, visible, root: initialRoo
     };
   }, [sessions, state.tabs]);
 
+  const runArena = useChatArena(state, setState, sessions, tools.select);
+  const activate = (active: string) => { tools.select(null); setState(current => ({ ...current, active })); };
+  usePublishChatQuestions("local", state.tabs, sessions, onShowChat, activate);
   const handled = useRef<typeof explorerChat>(undefined);
   const { newChat: create, focusOnReady } = useNewChat(visible, state.active, () => {
     const request = handled.current !== explorerChat ? explorerChat : undefined;
@@ -113,6 +111,8 @@ export function ChatModeLocalWorkspace({ explorerChat, visible, root: initialRoo
     const current = currentState.current;
     if (current.tabs.length === 1) {
       chat.newConversation();
+      session.useAiChat.setState({ tabOptions: {} });
+      setState(s => ({ ...s, tabs: [{ key, project: chat.project, draft: "", attachments: [] }] }));
       return;
     }
     const next = closeChat(current, key, false);
@@ -194,7 +194,7 @@ export function ChatModeLocalWorkspace({ explorerChat, visible, root: initialRoo
       </div>
     </aside>}
     <div id="chat-local-conversations" className="flex min-w-0 flex-1 flex-col">
-      <ChatModeTabs prefix="chat-local" state={state} titles={titles} busy={busy} create={create}
+      <ChatModeTabs prefix="chat-local" state={state} titles={titles} sessions={sessions} create={create}
         reorder={order => { tools.reorder(order); setState(s => reorderChatTabs(s, order)); }}
         files={paths.map(p => ({ id: fileId(p), kind: "file", title: fileName(p), dirty: dirtyFile(docs.get(p)!) }))}
         tools={{ ...tools, close: id => closeTab(id).catch(e => { setError(String(e)); return false; }), select: id => {
@@ -204,14 +204,14 @@ export function ChatModeLocalWorkspace({ explorerChat, visible, root: initialRoo
         } }}
         actions={{ canOpenTerminal: !!cwd, openBrowser: tools.openBrowser,
           openTerminal: shell => { if (cwd) tools.openTerminal({ cwd, title: shell?.label ?? "Terminal", shell: shell?.id }); } }}
-        activate={active => { tools.select(null); setState(current => ({ ...current, active })); }}
+        activate={activate}
         close={key => close(key).catch(e => { setError(String(e)); return false; })} />
       {!tools.active && attachmentPath && <button id="chat-local-attach-file" className="self-start px-3 py-2 text-xs text-sky-300 hover:underline"
         onClick={() => active.useAiChat.getState().addAttachment({ path: attachmentPath, selection: null, folder: false })}>Attach {fileName(attachmentPath)} to chat</button>}
       {state.tabs.map(({ key, project }) => <div id={`chat-local-tab-${key}`} key={key}
         className={!tools.active && key === state.active ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
         <ChatModeSession.Provider value={sessions.get(key)!}>
-          <ChatModePanel project={project} instance={`local-${key}`} visible={visible && !tools.active && key === state.active}
+          <ChatModePanel project={project} onRunArena={() => runArena(key)} instance={`local-${key}`} visible={visible && !tools.active && key === state.active}
             focusOnReady={key === state.active ? focusOnReady : undefined} onOpenSettings={() => setTool("models")} />
         </ChatModeSession.Provider>
       </div>)}

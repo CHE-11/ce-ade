@@ -5,13 +5,16 @@ import { cn } from "@/lib/cn";
 import type { ChatModeState } from "../../../../types/git";
 import { TabStripActions, type TabStripActionsProps } from "../Editor/TabStripActions";
 import type { ChatToolTab } from "./ChatModeToolTabs";
-import { Columns2, MessageSquare, Rows2 } from "lucide-react";
+import { Columns2, Rows2 } from "lucide-react";
+import type { createChatSession } from "@/lib/stores/ai-chat";
+import { ChatModeTabIcon } from "./ChatModeTabIcon";
 import { useSettings } from "../../lib/stores/settings";
 
 type Props = {
   state: ChatModeState;
   titles: Record<string, string>;
-  busy: Set<string>;
+  sessions: ReadonlyMap<string, ReturnType<typeof createChatSession>>;
+  savedModels?: Record<string, string>;
   activate: (key: string) => void;
   close: (key: string) => void | Promise<void | boolean>;
   create: () => void;
@@ -53,16 +56,19 @@ function dropIndex(strip: HTMLElement, x: number, y: number) {
   return strip.children.length;
 }
 
-export function ChatModeTabs({ state, titles, busy, activate, close, create, reorder, prefix = "chat", tools, files, actions, pane }: Props) {
+export function ChatModeTabs({ state, titles, sessions, savedModels, activate, close, create, reorder, prefix = "chat", tools, files, actions, pane }: Props) {
   const tabStyle = useSettings(state => state.tabStyle);
-  const selected = useRef<HTMLButtonElement>(null);
+  const selected = useRef<HTMLDivElement>(null);
   useEffect(() => {
     selected.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [state.active, tools.active, tools.tail, tabStyle]);
-  const tabs = orderedTabs(state.tabs.map(({ key, id }) => ({
-      id: key, kind: "chat" as const,
-      title: id ? titles[id] || "Conversation" : titles["draft-" + key] || "New chat",
-    })), { files, tools });
+  const tabs = orderedTabs(state.tabs.map(({ key, id, options, arenaLabel }) => {
+    const title = id ? titles[id] || "Conversation" : titles["draft-" + key] || "New chat";
+    return {
+      id: key, kind: "chat" as const, model: options?.model ?? (id ? savedModels?.[id] : undefined),
+      title: arenaLabel ? arenaLabel + " · " + title : title,
+    };
+  }), { files, tools });
   const ids = tabs.map(tab => tab.id);
   const active = tools.active ?? state.active;
   const [selection, setSelection] = useState<{ anchor: string; keys: string[] } | null>(null);
@@ -168,7 +174,7 @@ export function ChatModeTabs({ state, titles, busy, activate, close, create, reo
   return <nav id={`${prefix}-tabs`} aria-label="Chat workspace tabs"
     style={{ height: `calc(2.5rem + ${2 * tabStyle.verticalPadding}px)` }}
     className="flex shrink-0 border-b border-zinc-800 bg-chrome">
-    <div id={`${prefix}-tabs-scroll`} className="flex min-w-0 flex-1 overflow-x-auto overflow-y-hidden"
+    <div id={`${prefix}-tabs-scroll`} className="editor-tabs-scroll flex min-w-0 flex-1 items-stretch overflow-x-auto overflow-y-hidden"
       data-chat-strip={pane?.id}
       onPointerDownCapture={() => { moved.current = false; }}
       onClickCapture={event => {
@@ -182,8 +188,9 @@ export function ChatModeTabs({ state, titles, busy, activate, close, create, reo
         const current = active === key;
         const title = tab.title || "Browser";
         const Icon = tab.kind === "chat" ? null : toolIcons[tab.kind];
-        const TabIcon = Icon ?? MessageSquare;
-        return <div id={`chat-tab-${key}`} key={key} data-tab-id={key} title={title}
+        const chatIcon = tab.kind === "chat" && <ChatModeTabIcon id={`chat-tab-icon-${key}`}
+          liveId={`chat-live-${key}`} session={sessions.get(key)} savedModel={tab.model} />;
+        return <div id={`chat-tab-${key}`} ref={current ? selected : null} key={key} data-tab-id={key} title={title}
           style={{ width: tabStyle.width || undefined, paddingInline: tabStyle.padding,
             paddingBlock: tabStyle.verticalPadding, fontSize: `${tabStyle.textSize / 16}rem` }}
           onPointerDown={event => {
@@ -221,16 +228,17 @@ export function ChatModeTabs({ state, titles, busy, activate, close, create, reo
             selection && chosen.has(key) && "bg-sky-500/20 text-sky-100 hover:bg-sky-500/25")}>
           {(slot === index || (slot === tabs.length && index === slot - 1)) &&
             <span id={`${prefix}-tab-drop-marker`} className={cn("pointer-events-none absolute inset-y-0 w-0.5 bg-sky-400", slot === index ? "left-0" : "right-0")} />}
+          {tabStyle.showTitle && chatIcon}
           {tabStyle.showTitle && Icon && <Icon id={`chat-tool-tab-icon-${key}`} size={13} className="shrink-0" />}
-          <button id={`chat-select-${key}`} ref={current ? selected : null} type="button" aria-current={current}
+          <button id={`chat-select-${key}`} type="button" aria-current={current}
             aria-pressed={chosen.has(key)} aria-label={title} title={title}
+            aria-describedby={tab.kind === "chat" ? `chat-tab-icon-${key}` : undefined}
             className={cn("h-full min-w-0 truncate", tabStyle.width ? "flex-1" : "max-w-48",
               !tabStyle.showTitle && "flex items-center justify-center")}
             onClick={event => { event.stopPropagation(); pick(event, key, tab.kind === "chat"); }}>
             {tab.kind === "file" && tab.dirty && "● "}
-            {tabStyle.showTitle ? title : <TabIcon id={`chat-tab-icon-${key}`} size={13} className="shrink-0" />}
+            {tabStyle.showTitle ? title : Icon ? <Icon id={`chat-tab-icon-${key}`} size={13} className="shrink-0" /> : chatIcon}
           </button>
-          {busy.has(key) && <span id={`chat-live-${key}`} role="status" aria-label="Responding" className="size-2 animate-pulse rounded-full bg-sky-400" />}
           <button id={`chat-close-${key}`} type="button" aria-label={`Close ${title}`} className="rounded p-1 hover:bg-zinc-700"
             onPointerDown={event => event.stopPropagation()}
             onClick={event => { event.stopPropagation(); setSelection(null); void (tab.kind === "chat" ? close(key) : tools.close(key)); }}>

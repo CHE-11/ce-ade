@@ -63,7 +63,7 @@ pub fn launch(exe: &Path) -> Result<(Child, PipeWriter, PipeReader), String> {
     launch_with_args(exe, "ce-ade.exe --ce-ade-code-worker")
 }
 
-fn launch_with_args(exe: &Path, command: &str) -> Result<(Child, PipeWriter, PipeReader), String> {
+pub(super) fn launch_with_args(exe: &Path, command: &str) -> Result<(Child, PipeWriter, PipeReader), String> {
     let job = super::job()?;
     let (stdin, input) = io::pipe().map_err(|e| e.to_string())?;
     let (output, stdout) = io::pipe().map_err(|e| e.to_string())?;

@@ -8,7 +8,8 @@ export const useChatSession = () => useContext(ChatModeSession);
 export const ChatModeResources = createContext<{
   filesRoot?: string;
   files: string[];
+  openFiles: string[];
   skills: Skill[];
   imported: () => void;
-}>({ files: [], skills: [], imported: () => {} });
+}>({ files: [], openFiles: [], skills: [], imported: () => {} });
 export const useChatResources = () => useContext(ChatModeResources);

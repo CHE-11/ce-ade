@@ -7,6 +7,7 @@ import { clearFilters, type FilteredDashboard } from "./dashboard-filter";
 import { useDashboardState } from "./dashboard-state";
 import { providerColor } from "./DashboardCharts";
 import { DashboardChats } from "./DashboardChats";
+import { DashboardQuestions, type useDashboardQuestions } from "./DashboardQuestions";
 import { WeekActivity } from "./DashboardInsights";
 import { IconButton, ProviderIcon, Section, TextButton } from "./DashboardParts";
 import { ReviewQueue } from "./ReviewQueue";
@@ -16,6 +17,7 @@ type Props = {
   id: string;
   data: Dashboard;
   visible: FilteredDashboard;
+  questions: ReturnType<typeof useDashboardQuestions>;
   projectId: string | null;
   filtered: boolean;
   onAddProject: () => void;
@@ -94,17 +96,18 @@ function Providers({ id, visible }: Pick<Props, "id" | "visible">) {
   );
 }
 
-export function DashboardOverview({ id, data, visible, filtered, projectId, onAddProject, onShowAll }: Props) {
+export function DashboardOverview({ id, data, visible, questions, filtered, projectId, onAddProject, onShowAll }: Props) {
   const { ready, running, recent } = overviewSections(visible.cards);
   return (
     <div id={id} className="grid min-w-0 grid-cols-1 gap-6 @4xl:grid-cols-[minmax(0,1fr)_minmax(16rem,27%)] @5xl:gap-8">
       <div id={id + "-main"} className="@container min-w-0 space-y-5">
         <ReviewQueue id="dashboard-reviews" items={data.reviews} matches={visible.matches} onShowAll={onShowAll}
           onOpenChat={(chat) => { if (chat.agent && chat.session) data.openChatAt(chat.projectId, chat.agent, chat.session); }} />
+        <DashboardQuestions rows={questions} />
         <DashboardChats id={id + "-ready"} title="Ready to review" data={data} cards={ready} />
         <DashboardChats id={id + "-running"} title="Running" data={data} cards={running} />
         <DashboardChats id={id + "-recent"} title="Recent chats" data={data} cards={recent} limit={filtered ? undefined : 10} />
-        {!data.loading && !data.error && !visible.cards.length && !visible.reviews.length ? (
+        {!data.loading && !data.error && !questions.length && !visible.cards.length && !visible.reviews.length ? (
           <div id={id + "-empty"} className="flex flex-wrap items-center gap-2 text-[13px] text-zinc-400">
             {filtered ? (
               <>No matching chats. <TextButton id={id + "-clear"} className="text-sky-300" onClick={onShowAll}>Clear filters</TextButton></>
