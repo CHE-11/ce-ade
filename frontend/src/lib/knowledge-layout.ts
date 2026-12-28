@@ -26,16 +26,10 @@ export function openInLayout(tree: Layout, paneId: string, path: string): Layout
   });
 }
 
-export function activateInLayout(tree: Layout, path: string): { layout: Layout; paneId: string } | null {
-  for (const pane of panes(tree)) {
-    if (pane.tabs.includes(path)) {
-      return {
-        paneId: pane.id,
-        layout: mapLayout(tree, item => item.id === pane.id ? { ...item, active: path } : item),
-      };
-    }
-  }
-  return null;
+export function activateInLayout(tree: Layout, path: string, preferredPaneId?: string) {
+  const matches = panes(tree).filter(pane => pane.tabs.includes(path));
+  const target = matches.find(pane => pane.id === preferredPaneId) ?? matches[0];
+  return target ? { paneId: target.id, layout: openInLayout(tree, target.id, path) } : null;
 }
 
 export function openGraphInLayout(tree: Layout, paneId: string) {

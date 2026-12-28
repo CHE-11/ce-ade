@@ -121,9 +121,9 @@ export function loadDocument(project: string, path: string): Promise<MonacoEdito
     store.setDoc(path, { status: "loading" });
   }
   const generation = projectGeneration;
-  const task = readTextFile(project, path)
+  const task: Promise<MonacoEditor.ITextModel | null> = readTextFile(project, path)
     .then((file) => {
-      if (currentProject !== project || generation !== projectGeneration) return null;
+      if (currentProject !== project || generation !== projectGeneration || loading.get(id) !== task) return null;
       if (file.binary || file.tooLarge) {
         useEditor.getState().setDoc(path, { status: file.binary ? "binary" : "tooLarge", mtimeMs: file.mtimeMs, error: null });
         return null;
@@ -148,7 +148,7 @@ export function loadDocument(project: string, path: string): Promise<MonacoEdito
       return model;
     })
     .catch((caught) => {
-      if (currentProject !== project || generation !== projectGeneration) return null;
+      if (currentProject !== project || generation !== projectGeneration || loading.get(id) !== task) return null;
       useEditor.getState().setDoc(path, { status: "error", error: messageOf(caught) });
       return null;
     })
@@ -175,6 +175,7 @@ export async function saveDocument(project: string, path: string, force = false)
   if (!entry || !doc || doc.status !== "ready") return "skipped";
   if (useSettings.getState().editor.formatOnSave) {
     await formatModel(entry.model);
+    if (entries.get(key(project, path)) !== entry) return "skipped";
   }
   const version = entry.model.getAlternativeVersionId();
   try {
@@ -186,6 +187,7 @@ export async function saveDocument(project: string, path: string, force = false)
       eol: doc.eol,
       expectedMtimeMs: force || doc.deleted ? null : doc.mtimeMs,
     });
+    if (entries.get(key(project, path)) !== entry) return "skipped";
     if (result.conflict) {
       useEditor.getState().setDoc(path, { conflict: true, diskChanged: true });
       return "conflict";
@@ -201,6 +203,7 @@ export async function saveDocument(project: string, path: string, force = false)
     modelSaved(entry.model);
     return "saved";
   } catch (caught) {
+    if (entries.get(key(project, path)) !== entry) return "skipped";
     useEditor.getState().setDoc(path, { error: messageOf(caught) });
     return "failed";
   }
@@ -241,6 +244,9 @@ export function revertDocument(project: string, path: string) {
 
 export function disposeDocument(project: string, path: string) {
   const id = key(project, path);
+  loading.delete(id);
+  window.clearTimeout(autoSaveTimers.get(id));
+  autoSaveTimers.delete(id);
   const entry = entries.get(id);
   if (entry) {
     entry.listener.dispose();

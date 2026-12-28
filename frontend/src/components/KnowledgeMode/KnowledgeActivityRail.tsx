@@ -2,18 +2,20 @@ import { useEffect, useRef, useState, useSyncExternalStore, type PointerEvent as
 import {
   ArrowLeftRight,
   ArrowUpDown,
-  Database,
+  ArrowUpRight,
+  Check,
   Files,
-  FolderSearch,
   Ghost,
   Hash,
-  History,
+  Link2,
   Link2Off,
+  ListTree,
   MessageSquare,
   Network,
-  PanelRight,
+  RotateCcw,
   Search,
   Settings,
+  SlidersHorizontal,
   Table2,
   Trash2,
   type LucideIcon,
@@ -25,9 +27,10 @@ import {
   otherKnowledgeSide,
   type KnowledgePanelView,
   type KnowledgeRailBand,
+  type KnowledgeRailEntry,
   type KnowledgeRailItem,
   type KnowledgeRailSide,
-  type KnowledgeRailSlot,
+  type KnowledgeRailState,
 } from "@/lib/knowledge-vault";
 import { useLayout } from "@/lib/stores/layout";
 import { ContextMenu, ContextMenuItem } from "../ContextMenu";
@@ -38,12 +41,15 @@ export const KNOWLEDGE_PANEL_TITLES: Record<KnowledgePanelView, string> = {
   search: "Search",
   tags: "Tags",
   dataview: "Dataview",
-  bases: "Bases",
   broken: "Broken links",
   orphans: "Orphans",
   trash: "Trash",
   recovery: "Recovery",
   chat: "Agent",
+  backlinks: "Backlinks",
+  outline: "Outline",
+  outgoing: "Outgoing",
+  properties: "Properties",
 };
 
 type RailItemMeta = {
@@ -60,13 +66,15 @@ export const KNOWLEDGE_RAIL_META: Record<KnowledgeRailItem, RailItemMeta> = {
   tags: { buttonId: "knowledge-toggle-tags", iconId: "knowledge-tags-icon", captionId: "knowledge-toggle-tags-caption", label: "Tags", icon: Hash },
   graph: { buttonId: "knowledge-toggle-graph", iconId: "knowledge-graph-icon", captionId: "knowledge-toggle-graph-caption", label: "Graph", icon: Network },
   dataview: { buttonId: "knowledge-toggle-dataview", iconId: "knowledge-dataview-icon", captionId: "knowledge-toggle-dataview-caption", label: "Dataview", icon: Table2 },
-  bases: { buttonId: "knowledge-toggle-bases", iconId: "knowledge-bases-icon", captionId: "knowledge-toggle-bases-caption", label: "Bases", icon: Database },
   broken: { buttonId: "knowledge-toggle-broken", iconId: "knowledge-broken-icon", captionId: "knowledge-toggle-broken-caption", label: "Broken links", icon: Link2Off },
   orphans: { buttonId: "knowledge-toggle-orphans", iconId: "knowledge-orphans-icon", captionId: "knowledge-toggle-orphans-caption", label: "Orphans", icon: Ghost },
   trash: { buttonId: "knowledge-toggle-trash", iconId: "knowledge-trash-icon", captionId: "knowledge-toggle-trash-caption", label: "Trash", icon: Trash2 },
-  recovery: { buttonId: "knowledge-toggle-recovery", iconId: "knowledge-recovery-icon", captionId: "knowledge-toggle-recovery-caption", label: "Recovery", icon: History },
+  recovery: { buttonId: "knowledge-toggle-recovery", iconId: "knowledge-recovery-icon", captionId: "knowledge-toggle-recovery-caption", label: "Recovery", icon: RotateCcw },
   chat: { buttonId: "knowledge-toggle-chat", iconId: "knowledge-chat-icon", captionId: "knowledge-chat-caption", label: "Agent", icon: MessageSquare },
-  commands: { buttonId: "knowledge-command-palette", iconId: "knowledge-command-palette-icon", captionId: "knowledge-command-palette-caption", label: "Commands", icon: FolderSearch },
+  backlinks: { buttonId: "knowledge-right-backlinks", iconId: "knowledge-right-backlinks-icon", captionId: "knowledge-right-backlinks-label", label: "Backlinks", icon: Link2 },
+  outline: { buttonId: "knowledge-right-outline", iconId: "knowledge-right-outline-icon", captionId: "knowledge-right-outline-label", label: "Outline", icon: ListTree },
+  outgoing: { buttonId: "knowledge-right-outgoing", iconId: "knowledge-right-outgoing-icon", captionId: "knowledge-right-outgoing-label", label: "Outgoing", icon: ArrowUpRight },
+  properties: { buttonId: "knowledge-right-properties", iconId: "knowledge-right-properties-icon", captionId: "knowledge-right-properties-label", label: "Properties", icon: SlidersHorizontal },
 };
 
 type KnowledgeRailHover = {
@@ -206,32 +214,30 @@ function DropLine({ id, edge }: { id: string; edge: "top" | "bottom" }) {
 
 type Props = {
   side: KnowledgeRailSide;
-  slot: KnowledgeRailSlot;
+  rails: KnowledgeRailState;
+  onToggleIcon: (item: KnowledgeRailEntry) => void;
   visible: boolean;
   graphActive: boolean;
-  inspectorOpen: boolean;
   settingsOpen: boolean;
   onActivateItem: (item: KnowledgeRailItem) => void;
   onMoveItem: (item: KnowledgeRailItem, side: KnowledgeRailSide, index?: number, band?: KnowledgeRailBand) => void;
-  onToggleInspector: () => void;
   onOpenSettings: () => void;
 };
 
 export function KnowledgeActivityRail({
   side,
-  slot,
+  rails,
+  onToggleIcon,
   visible,
   graphActive,
-  inspectorOpen,
   settingsOpen,
   onActivateItem,
   onMoveItem,
-  onToggleInspector,
   onOpenSettings,
 }: Props) {
   const labels = useLayout(state => state.railLabels);
   const drag = useKnowledgeRailDrag();
-  const [menu, setMenu] = useState<{ item: KnowledgeRailItem; band: KnowledgeRailBand; x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ item?: KnowledgeRailItem; band?: KnowledgeRailBand; x: number; y: number } | null>(null);
   const stopDrag = useRef<(() => void) | null>(null);
   const suppressClick = useRef(false);
   const moveRef = useRef(onMoveItem);
@@ -239,7 +245,10 @@ export function KnowledgeActivityRail({
 
   useEffect(() => () => stopDrag.current?.(), []);
 
-  const bands = knowledgeRailBands(slot.order, slot.topCount);
+  const slot = rails[side];
+  const all = knowledgeRailBands(slot.order, slot.topCount);
+  const shown = (item: KnowledgeRailEntry) => !rails.hidden.includes(item);
+  const bands = { top: all.top.filter(shown), bottom: all.bottom.filter(shown) };
   const hover = drag?.hover?.side === side ? drag.hover : null;
 
   function onPointerDown(event: ReactPointerEvent<HTMLButtonElement>, item: KnowledgeRailItem) {
@@ -332,36 +341,48 @@ export function KnowledgeActivityRail({
     );
   }
 
+  function options(title: string, items: KnowledgeRailEntry[]) {
+    if (!items.length) return null;
+    return (
+      <div key={title} role="group" aria-label={title} className="border-t border-zinc-700 py-1 first:border-0">
+        <div className="px-3 py-1 text-xs font-medium text-zinc-400">{title}</div>
+        {items.map(item => (
+          <button
+            id={`knowledge-rail-option-${item}`}
+            key={item}
+            type="button"
+            role="menuitemcheckbox"
+            tabIndex={-1}
+            aria-checked={shown(item)}
+            className="flex h-7 w-full items-center gap-2 px-3 text-left text-xs text-zinc-100 hover:bg-zinc-800 focus-visible:bg-zinc-800 focus-visible:outline-none"
+            onClick={() => onToggleIcon(item)}
+          >
+            <Check size={14} aria-hidden="true" className={cn(!shown(item) && "invisible")} />
+            {item === "settings" ? "Settings" : KNOWLEDGE_RAIL_META[item].label}
+          </button>
+        ))}
+      </div>
+    );
+  }
+
+  const selected = menu?.item;
   const other = otherKnowledgeSide(side);
   return (
     <nav
       id={RAIL_ID[side]}
+      tabIndex={0}
+      onContextMenu={event => {
+        if (event.defaultPrevented) return;
+        event.preventDefault();
+        setMenu({ x: event.clientX, y: event.clientY });
+      }}
       aria-label={side === "left" ? "Knowledge navigation" : "Knowledge secondary navigation"}
       className={cn(
-        "flex shrink-0 flex-col items-center overflow-x-hidden overflow-y-auto bg-chrome py-1 select-none",
+        "flex shrink-0 flex-col items-center overflow-x-hidden overflow-y-auto bg-chrome py-1 select-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-400",
         labels ? "w-14 gap-1" : "w-11",
         side === "left" ? "scroll-pb-10 border-r border-zinc-800" : "border-l border-zinc-800",
       )}
     >
-      {side === "right" ? (
-        <>
-          <button
-            id="knowledge-toggle-inspector"
-            type="button"
-            title={inspectorOpen ? "Collapse note inspector" : "Show note inspector"}
-            aria-label={inspectorOpen ? "Collapse note inspector" : "Show note inspector"}
-            aria-pressed={inspectorOpen}
-            aria-controls="knowledge-inspector"
-            className={railButtonClass(labels, "right", inspectorOpen)}
-            onClick={onToggleInspector}
-          >
-            <PanelRight id="knowledge-toggle-inspector-icon" size={18} strokeWidth={1.6} aria-hidden="true" />
-            {labels ? <span id="knowledge-toggle-inspector-caption" className={railCaption}>Inspector</span> : null}
-          </button>
-          <div id="knowledge-right-inspector-divider" className="my-1 h-px w-6 shrink-0 bg-zinc-800" />
-        </>
-      ) : null}
-
       <div id={BAND_ID[side].top} className="contents">
         {bands.top.map((item, index) => renderItem(item, index, "top", bands.top.length))}
       </div>
@@ -383,7 +404,7 @@ export function KnowledgeActivityRail({
         {bands.bottom.map((item, index) => renderItem(item, index, "bottom", bands.bottom.length))}
       </div>
 
-      {side === "left" && visible ? (
+      {side === "left" && visible && shown("settings") ? (
         <div id="knowledge-settings-slot" className="mt-1 flex w-full shrink-0 justify-center border-t border-zinc-800/80 pt-1.5">
           <button
             id="knowledge-open-settings"
@@ -401,40 +422,46 @@ export function KnowledgeActivityRail({
       ) : null}
       {side === "left" && visible && <RailLabelsSwitch id="knowledge-rail-labels" labels={labels} />}
 
-      {menu ? (
+      {visible && menu ? (
         <ContextMenu
-          id={`knowledge-rail-menu-${menu.item}`}
+          id={`knowledge-rail-menu-${selected ?? side}`}
           label="Customize Knowledge rail"
+          className="max-h-[calc(100vh-16px)] w-64 max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain"
           x={menu.x}
           y={menu.y}
           onClose={() => {
-            const targetId = KNOWLEDGE_RAIL_META[menu.item].buttonId;
             setMenu(null);
-            document.getElementById(targetId)?.focus();
+            const target = selected && document.getElementById(KNOWLEDGE_RAIL_META[selected].buttonId);
+            (target ?? document.getElementById(RAIL_ID[side]))?.focus();
           }}
         >
-          <ContextMenuItem
-            id={`knowledge-rail-menu-side-${menu.item}`}
-            icon={<ArrowLeftRight />}
-            label={`Move to ${other === "left" ? "left" : "right"} side`}
-            onClick={() => {
-              const target = menu.item;
-              const band = menu.band;
-              setMenu(null);
-              onMoveItem(target, other, undefined, band);
-            }}
-          />
-          <ContextMenuItem
-            id={`knowledge-rail-menu-band-${menu.item}`}
-            icon={<ArrowUpDown />}
-            label={`Move to ${menu.band === "top" ? "bottom" : "top"}`}
-            onClick={() => {
-              const target = menu.item;
-              const nextBand: KnowledgeRailBand = menu.band === "top" ? "bottom" : "top";
-              setMenu(null);
-              onMoveItem(target, side, undefined, nextBand);
-            }}
-          />
+          {selected && <>
+            <ContextMenuItem
+              id={`knowledge-rail-menu-side-${selected}`}
+              icon={<ArrowLeftRight />}
+              label={`Move to ${other} side`}
+              onClick={() => {
+                setMenu(null);
+                onMoveItem(selected, other, undefined, menu.band);
+              }}
+            />
+            <ContextMenuItem
+              id={`knowledge-rail-menu-band-${selected}`}
+              icon={<ArrowUpDown />}
+              label={`Move to ${menu.band === "top" ? "bottom" : "top"}`}
+              onClick={() => {
+                setMenu(null);
+                onMoveItem(selected, side, undefined, menu.band === "top" ? "bottom" : "top");
+              }}
+            />
+          </>}
+          {(["left", "right"] as const).map(position => {
+            const { order, topCount } = rails[position];
+            const { top, bottom } = knowledgeRailBands(order, topCount);
+            const title = position === "left" ? "Left" : "Right";
+            return [options(title + " / top", top), options(title + " / bottom", bottom)];
+          })}
+          {options("Left / actions", ["settings"])}
         </ContextMenu>
       ) : null}
     </nav>

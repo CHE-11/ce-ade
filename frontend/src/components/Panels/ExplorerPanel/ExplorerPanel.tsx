@@ -62,7 +62,7 @@ import { NEW_FILE_EVENT } from "../../../lib/editor-actions";
 import { type ExplorerChat, explorerChatItems, explorerDragPaths, explorerTargets } from "../../../lib/explorer-selection";
 import { moveExplorerPath } from "../../../lib/explorer-move";
 import { disposeDocument } from "../../../lib/monaco/documents";
-import { dirName, fileName, isAbsolutePath, joinPath, projectKey, relativeTo, sameProject } from "../../../lib/paths";
+import { type MoveOpenFiles, dirName, fileName, filePath, isAbsolutePath, joinPath, projectKey, relativeTo, removedPaths, sameProject } from "../../../lib/paths";
 import { useAgents } from "../../../lib/stores/agents";
 import { activeTabOf, useEditor } from "../../../lib/stores/editor";
 import { domId, messageOf, missingFolderError } from "../../../lib/tree";
@@ -77,6 +77,7 @@ import { readState, writeState } from "../../../lib/workspace-state";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../../ContextMenu";
 import { ActionConfirmDialog } from "../../Dialogs/ActionConfirmDialog";
 import { BatchRenameDialog, type BatchFile } from "./BatchRenameDialog";
+import { folderPathColor } from "@/lib/tree-style";
 import { FileIcon } from "../../Editor/FileIcon";
 
 const HIDDEN = new Set([".git"]);
@@ -91,11 +92,17 @@ type Props = {
   chatFiles?: {
     active?: string;
     hiddenFileGlobs?: string;
+    hideHeader?: boolean;
+    indexing?: boolean;
+    viewModeAction?: ReactNode;
+    closeAction?: ReactNode;
+    appearance?: { rowHeight: number; fontSize: number; iconSize: number; fontFamily?: string; coloredFolders: boolean };
     standalone?: boolean;
     attach?: (path: string, folder: boolean) => void;
     checkClosed: (path: string) => void;
-    move: (from: string, to: string, replace: boolean) => Promise<void>;
-    remove?: (path: string) => Promise<void>;
+    move: MoveOpenFiles;
+    remove: (path: string, apply: () => Promise<void>) => Promise<void>;
+    isDeleteShortcut?: (event: globalThis.KeyboardEvent) => boolean;
   };
   /** Path to expand to and select, with a nonce so the same path can be revealed twice. */
   reveal: { path: string; nonce: number; expand?: boolean } | null;
@@ -116,7 +123,7 @@ function deletePrompt(items: ReturnType<typeof explorerTargets>) {
   const extra = items.length > 4 ? `, and ${items.length - 4} more` : "";
   const summary = items.length === 1 ? names : `${items.length} items (${names}${extra})`;
   return "Delete " + summary + (items.some(item => item.folder) ? " and all folder contents" : "") +
-    "? Items move to the recycle bin when supported.";
+    "? Any open tabs for these files will close and unsaved edits will be lost. Items move to the recycle bin when supported.";
 }
 
 const explorerEntriesCache = new Map<string, Record<string, DirEntry[]>>();
@@ -160,6 +167,9 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     : projectKey(project);
   const stateKey = `explorer:${currentProjectKey}`;
   const [entries, setEntries] = useState<Record<string, DirEntry[]>>(() => readExplorerCache(currentProjectKey) ?? {});
+  const appearance = chatFiles?.appearance;
+  const rowHeight = appearance?.rowHeight;
+  const iconSize = appearance?.iconSize;
   const globs = chatFiles?.hiddenFileGlobs;
   const isHidden = useMemo(() => globs ? hiddenFileMatcher(globs) : undefined, [globs]);
   // Keep the shared directory cache intact so toggling visibility needs no disk reads.
@@ -224,7 +234,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const searchInputRef = useRef<HTMLInputElement>(null);
   const view = useExplorerView();
   const [chatFlat, setChatFlat] = useState(false);
-  const flat = chatFiles ? chatFlat : view.flat;
+  const flat = chatFiles ? !chatFiles.viewModeAction && chatFlat : view.flat;
   const agentOnly = !chatFiles && view.agentOnly;
   const changedOnly = !chatFiles && (view.changedOnly || agentOnly);
   const changedOnlyRef = useRef(changedOnly);
@@ -662,7 +672,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     const node = treeRef.current;
     if (!node) return;
     const update = () => {
-      const height = explorerRowHeight();
+      const height = rowHeight ?? explorerRowHeight();
       const start = Math.max(0, Math.floor(node.scrollTop / height) - 8);
       const end = Math.min(rows.length, Math.ceil((node.scrollTop + node.clientHeight) / height) + 8);
       setWindowRange((current) => (current.start === start && current.end === end ? current : { start, end }));
@@ -674,7 +684,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
       node.removeEventListener("scroll", update);
       stopResize();
     };
-  }, [virtual, rows.length]);
+  }, [virtual, rows.length, rowHeight]);
 
   useEffect(() => {
     if (!reveal?.path) return;
@@ -685,7 +695,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     if (index < 0) return;
     const node = treeRef.current;
     if (!node) return;
-    const height = explorerRowHeight();
+    const height = rowHeight ?? explorerRowHeight();
     const top = index * height;
     const bottom = top + height;
     if (top < node.scrollTop || bottom > node.scrollTop + node.clientHeight) node.scrollTop = Math.max(0, top - height * 2);
@@ -694,7 +704,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
       scrolledReveal.current = token;
     }, 80);
     return () => window.clearTimeout(timer);
-  }, [reveal?.nonce, reveal?.path, rows]);
+  }, [reveal?.nonce, reveal?.path, rows, rowHeight]);
 
   const startDraft = (mode: Draft["mode"], base: string | null, folder: boolean) => {
     setMenu(null);
@@ -734,9 +744,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     setMoving(true);
     try {
       if (chatFiles) {
-        chatFiles.checkClosed(from);
-        chatFiles.checkClosed(to);
-        await renameProjectPath(project, from, to, [], replace);
+        await chatFiles.move([{ from, to }], () => renameProjectPath(project, from, to, [], replace));
       } else {
         await moveExplorerPath(fromLoc.rootProject, fromLoc.relativePath, toLoc.relativePath, replace);
       }
@@ -796,29 +804,23 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const deleteItem = async (target: { path: string }) => {
     const loc = resolveLocation(target.path);
     if (!loc.rootProject || !loc.relativePath) return;
-    chatFiles?.checkClosed(loc.relativePath);
-    if (chatFiles?.remove) await chatFiles.remove(loc.relativePath);
-    else await deleteProjectPath(loc.rootProject, loc.relativePath);
-    if (chatFiles) return;
-    if (prevProjectKeyRef.current !== currentProjectKey) return;
+    const apply = () => deleteProjectPath(loc.rootProject, loc.relativePath);
+    if (chatFiles) return chatFiles.remove(loc.relativePath, apply);
+
+    const workspace = useEditor.getState().project;
+    await apply();
+    if (!workspace || prevProjectKeyRef.current !== currentProjectKey) return;
     const state = useEditor.getState();
-    const inside = (path: string) => path === loc.relativePath || path.startsWith(`${loc.relativePath}/`);
-    const matchesProject = Boolean(state.project && sameProject(state.project, loc.rootProject));
-    const tabMatches = (tabPath: string) => {
-      if (isAbsolutePath(tabPath)) {
-        const rel = relativeTo(loc.rootProject, tabPath);
-        return rel !== null && inside(rel);
-      }
-      return matchesProject && inside(tabPath);
-    };
+    if (state.project !== workspace) return;
+    const remaining = removedPaths(joinPath(loc.rootProject, loc.relativePath));
+    const matches = (path: string) => remaining(filePath(workspace, path)) === null;
     const tabIds = Object.values(state.tabs)
-      .filter((tab) => tab.kind === "file" && tabMatches(tab.path))
-      .map((tab) => tab.id);
-    if (tabIds.length > 0) {
-      state.closeTabs(tabIds);
-    }
+      .filter(tab => (tab.kind === "file" && matches(tab.path)) ||
+        (tab.kind === "diff" && matches(joinPath(tab.repo, tab.path))))
+      .map(tab => tab.id);
+    if (tabIds.length) state.closeTabs(tabIds);
     for (const path of Object.keys(state.docs)) {
-      if (tabMatches(path)) disposeDocument(loc.rootProject, path);
+      if (matches(path)) disposeDocument(workspace, path);
     }
   };
 
@@ -884,7 +886,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         const to = folder ? folder + "/" + dest.name : dest.name;
         refresh.add(dirName(path));
         refresh.add(folder);
-        if (chatFiles) await chatFiles.move(path, to, dest.replace);
+        if (chatFiles) await chatFiles.move([{ from: path, to }], () => renameProjectPath(project, path, to, [], dest.replace));
         else await moveExplorerPath(destination.rootProject, from.relativePath, resolveLocation(to).relativePath, dest.replace);
         moved.push(to);
       }
@@ -1035,7 +1037,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     const index = rows.findIndex((row) => row.entry.relativePath === path);
     const node = treeRef.current;
     if (!node || index < 0) return;
-    const height = explorerRowHeight();
+    const height = rowHeight ?? explorerRowHeight();
     const top = index * height;
     const bottom = top + height;
     if (top < node.scrollTop) node.scrollTop = top;
@@ -1139,6 +1141,15 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (draft) return;
+    if (chatFiles?.isDeleteShortcut?.(event.nativeEvent)) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) {
+        const files = targets().filter(item => !item.folder);
+        if (files.length) setPendingDelete(files);
+      }
+      return;
+    }
     const index = rows.findIndex((row) => row.entry.relativePath === selected);
     const row = index >= 0 ? rows[index] : null;
     const key = event.key.toLowerCase();
@@ -1188,8 +1199,8 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const draftRow = (parent: string, depth: number) =>
     draft && draft.mode !== "rename" && (flat ? parent === "" : draft.parent === parent) ? (
       <div id={sid("explorer-draft-row")} className="flex items-center gap-1" style={explorerRowStyle(depth)}>
-        {flat ? null : <span id={sid("explorer-draft-spacer")} className="w-3.5 shrink-0" />}
-        <FileIcon id={sid("explorer-draft-icon")} path={draft.value || "new"} folder={draft.mode === "folder"} />
+        {flat ? null : <span id={sid("explorer-draft-spacer")} style={{ width: iconSize }} className="w-3.5 shrink-0" />}
+        <FileIcon id={sid("explorer-draft-icon")} size={iconSize} path={draft.value || "new"} folder={draft.mode === "folder"} />
         <DraftInput id={sid("explorer-draft-input")} draft={draft} onChange={(value) => setDraft({ ...draft, value })} onCommit={() => void commitDraft()} onCancel={() => setDraft(null)} />
       </div>
     ) : null;
@@ -1286,28 +1297,29 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
           }}
           className={cn(
             "group flex cursor-pointer items-center gap-1 select-none",
+            appearance && "leading-[1.2]",
             rowSelected ? "row-selected text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/60",
             currentFile && "outline -outline-offset-1 outline-sky-400/60",
             (draggedRelative === path || cutPaths.includes(path)) && "opacity-40",
             shownDrop === path && "bg-sky-500/20",
           )}
-          style={explorerRowStyle(depth)}
+          style={explorerRowStyle(depth, folder && appearance?.coloredFolders ? folderPathColor(path) : undefined)}
           title={isRootFolder ? nodeLoc.rootProject : fileName(path) === path ? undefined : (roots ? `${rootMap.get(nodeLoc.rootId ?? "")?.name ?? ""}/${nodeLoc.relativePath}` : path)}
         >
           {showPath ? null : (
-            <span id={domId("explorer-chevron", path)} className="flex w-3.5 shrink-0 items-center justify-center text-zinc-500">
+            <span id={domId("explorer-chevron", path)} style={{ width: iconSize }} className="flex w-3.5 shrink-0 items-center justify-center text-zinc-500">
               {folder ? (
                 loading[path] ? (
-                  <Loader2 size={12} className="animate-spin" />
+                  <Loader2 size={appearance?.fontSize ?? 12} className="animate-spin" />
                 ) : isOpen ? (
-                  <ChevronDown size={13} />
+                  <ChevronDown size={appearance?.fontSize ?? 13} />
                 ) : (
-                  <ChevronRight size={13} />
+                  <ChevronRight size={appearance?.fontSize ?? 13} />
                 )
               ) : null}
             </span>
           )}
-          <FileIcon id={domId("explorer-icon", path)} path={path} folder={folder} open={isOpen} />
+          <FileIcon id={domId("explorer-icon", path)} size={iconSize} path={path} folder={folder} open={isOpen} className={folder && appearance?.coloredFolders ? "text-inherit" : undefined} />
           {renaming && draft ? (
             <DraftInput id={sid("explorer-draft-input")} draft={draft} onChange={(value) => setDraft({ ...draft, value })} onCommit={() => void commitDraft()} onCancel={() => setDraft(null)} />
           ) : showPath ? (
@@ -1395,6 +1407,12 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
       data-explorer-panel={panelId}
       data-explorer-project={currentProjectKey}
       ref={panelRef}
+      style={appearance ? {
+        "--explorer-row-height": `${appearance.rowHeight}px`,
+        "--explorer-text-size": `${appearance.fontSize}px`,
+        "--explorer-draft-height": "var(--explorer-row-height)",
+        fontFamily: appearance.fontFamily,
+      } as CSSProperties : undefined}
       onDragOver={(event) => {
         const internal = isPathDrag(event.dataTransfer.types);
         const external = dragHas(event.dataTransfer.types, "Files");
@@ -1424,35 +1442,42 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
       }}
       className="flex min-h-0 flex-1 flex-col bg-chrome"
     >
-      <div id={sid("explorer-header")} className={cn("flex h-8 shrink-0 items-center gap-1 px-3", shownDrop === "" && "bg-sky-500/15")}>
-        <span
-          id={sid("explorer-title")}
-          className={cn(
-            "min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide uppercase",
-            inactiveProject ? "text-red-400" : "text-zinc-400",
-          )}
-          title={project}
-        >
-          {projectName}
-        </span>
-        {onToggleSync ? (
-          <HeaderButton
-            id={sid("explorer-sync")}
-            label={syncActive ? "Sync with selected project (on)" : "Sync with selected project"}
-            pressed={syncActive}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={onToggleSync}
+      {!chatFiles?.hideHeader && (
+        <div id={sid("explorer-header")} className={cn("flex h-8 shrink-0 items-center gap-1 px-3", shownDrop === "" && "bg-sky-500/15")}>
+          <span
+            id={sid("explorer-title")}
+            className={cn(
+              "min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide uppercase",
+              inactiveProject ? "text-red-400" : "text-zinc-400",
+            )}
+            title={project}
           >
-            <FolderSync id={sid("explorer-sync-icon")} size={14} />
-          </HeaderButton>
-        ) : null}
-        {onClose ? (
-          <HeaderButton id={sid("explorer-close")} label="Close explorer" onMouseDown={(event) => event.preventDefault()} onClick={onClose}>
-            <X id={sid("explorer-close-icon")} size={14} />
-          </HeaderButton>
-        ) : null}
-      </div>
-      <div id={sid("explorer-actions")} className="flex shrink-0 items-center justify-center gap-1 border-b border-zinc-800 px-2 pb-1">
+            {projectName}
+          </span>
+          {onToggleSync ? (
+            <HeaderButton
+              id={sid("explorer-sync")}
+              label={syncActive ? "Sync with selected project (on)" : "Sync with selected project"}
+              pressed={syncActive}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={onToggleSync}
+            >
+              <FolderSync id={sid("explorer-sync-icon")} size={14} />
+            </HeaderButton>
+          ) : null}
+          {onClose ? (
+            <HeaderButton id={sid("explorer-close")} label="Close explorer" onMouseDown={(event) => event.preventDefault()} onClick={onClose}>
+              <X id={sid("explorer-close-icon")} size={14} />
+            </HeaderButton>
+          ) : null}
+        </div>
+      )}
+      <div id={sid("explorer-actions")} className={cn(
+        "flex shrink-0 items-center justify-center border-b border-zinc-800",
+        chatFiles?.hideHeader ? "h-9 gap-0.5 px-1" : "gap-1 px-2 pb-1",
+        chatFiles?.closeAction && "[&>button]:shrink",
+        chatFiles?.hideHeader && shownDrop === "" && "bg-sky-500/15",
+      )}>
         <HeaderButton
           id={sid("explorer-search-toggle")}
           label={searchOpen ? "Hide file search" : "Search files and folders"}
@@ -1466,8 +1491,8 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         >
           <Search id={sid("explorer-search-toggle-icon")} size={14} />
         </HeaderButton>
-        <HeaderButton id={sid("explorer-refresh")} label="Refresh" onClick={reloadOpen}>
-          <RefreshCw size={13} />
+        <HeaderButton id={sid("explorer-refresh")} label={chatFiles?.indexing ? "Refresh (indexing)" : "Refresh"} onClick={reloadOpen}>
+          <RefreshCw size={13} className={chatFiles?.indexing ? "text-sky-400 motion-safe:animate-spin" : undefined} />
         </HeaderButton>
         <HeaderButton
           id={sid("explorer-collapse")}
@@ -1507,15 +1532,20 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
             ) : null}
           </span>
         </HeaderButton>}
-        <HeaderButton id={sid("explorer-view-mode")} label={flat ? "View as tree" : "View as list"} pressed={flat} onClick={() => chatFiles ? setChatFlat(!flat) : setExplorerView({ flat: !flat })}>
-          {flat ? <ListTree id={sid("explorer-view-mode-icon")} size={14} /> : <List id={sid("explorer-view-mode-icon")} size={14} />}
-        </HeaderButton>
+        {chatFiles?.viewModeAction ?? (
+          <HeaderButton id={sid("explorer-view-mode")} label={flat ? "View as tree" : "View as list"} pressed={flat} onClick={() => chatFiles ? setChatFlat(!flat) : setExplorerView({ flat: !flat })}>
+            {flat ? <ListTree id={sid("explorer-view-mode-icon")} size={14} /> : <List id={sid("explorer-view-mode-icon")} size={14} />}
+          </HeaderButton>
+        )}
         <HeaderButton id={sid("explorer-new-file")} label="New file" onClick={() => startDraft("file", selected, Boolean(selected && entries[selected]))}>
           <FilePlus size={14} />
         </HeaderButton>
         <HeaderButton id={sid("explorer-new-folder")} label="New folder" onClick={() => startDraft("folder", selected, Boolean(selected && entries[selected]))}>
           <FolderPlus size={14} />
         </HeaderButton>
+        {chatFiles?.closeAction && (
+          <div id={sid("explorer-close-action")} className="ml-auto shrink-0">{chatFiles.closeAction}</div>
+        )}
       </div>
       {searchOpen ? (
         <div id={sid("explorer-search")} className="flex shrink-0 items-center gap-1 border-b border-zinc-800 px-2 py-1">
@@ -1844,7 +1874,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         <BatchRenameDialog
           id={sid("explorer-batch-rename")}
           files={batch}
-          checkClosed={chatFiles?.checkClosed}
+          moveOpenFiles={chatFiles?.move}
           onClose={() => setBatch(null)}
           onApplied={() => {
             setBatch(null);
@@ -1901,6 +1931,8 @@ function ExplorerDragGhost({ panelId, idPrefix }: { panelId: string; idPrefix?: 
   );
 }
 
+export { HeaderButton as ExplorerHeaderButton };
+
 function HeaderButton({ id, label, pressed, expanded, onMouseDown, onClick, children }: { id: string; label: string; pressed?: boolean; expanded?: boolean; onMouseDown?: (event: MouseEvent<HTMLButtonElement>) => void; onClick: (event: MouseEvent<HTMLButtonElement>) => void; children: ReactNode }) {
   return (
     <button
@@ -1952,7 +1984,7 @@ function DraftInput({ id, draft, onChange, onCommit, onCancel }: { id: string; d
       }}
       onBlur={onCommit}
       className="min-w-0 flex-1 cursor-text select-text rounded-sm border border-sky-500 bg-zinc-950 px-1 text-zinc-100 outline-none"
-      style={{ height: "calc(var(--explorer-row-height) - 0.25rem)", fontSize: "var(--explorer-text-size)" }}
+      style={{ height: "var(--explorer-draft-height, calc(var(--explorer-row-height) - 0.25rem))", fontSize: "var(--explorer-text-size)" }}
     />
   );
 }
@@ -1981,8 +2013,9 @@ function externalPaths(data: DataTransfer) {
   return [...data.files].map((file) => (file as File & { path?: string }).path?.trim() ?? "").filter(Boolean);
 }
 
-function explorerRowStyle(depth: number): CSSProperties {
+function explorerRowStyle(depth: number, color?: string): CSSProperties {
   return {
+    color,
     height: "var(--explorer-row-height)",
     paddingLeft: `calc(var(--explorer-padding) + ${depth} * var(--explorer-indent))`,
     paddingRight: "var(--explorer-padding)",

@@ -4,19 +4,19 @@ title: Plugins
 
 # Plugins
 
-Plugins share the **Skills & Plugins** panel with your skills. Choose **Plugins** at the top of the panel, or run **Show Plugins** from the command palette. Paste a GitHub or skills.sh link and select **Inspect**. A GitHub tree link selects a branch, tag, commit or subfolder. A commit link keeps updates pinned to that commit.
+Plugins share the **Skills & Plugins** panel with your skills. Choose **Plugins** at the top of the panel, or run **Show Plugins** from the command palette. Plugins can only be installed from a local folder.
 
 ## Local folders
 
-If the add controls are hidden, select **+**. Use **Choose local folder** to select one plugin directory containing `skills/<name>/SKILL.md`. You can include a root `README.md` and `ce-ade-plugin.json` for review. Use simple folder names with letters, digits, dots, hyphens or underscores. Keep each workflow's required files in its own skill folder. Hidden files and build directories are skipped. Links are rejected.
+Place the plugin files in a folder on your computer. Each skill needs a file at `skills/<name>/SKILL.md`. Select **Choose local folder** and pick the folder that contains `skills`. You can include a root `README.md` and `ce-ade-plugin.json` for review. Use simple folder names with letters, digits, dots, hyphens or underscores. Keep each workflow's required files in its own skill folder. Hidden files and build directories are skipped. Links are rejected.
 
 Check the revision and selected skills, then choose **Install disabled**. Enable the plugin for your project and try a command such as `/local/teaching:create-learning-path`. The plugin ID uses the lowercased folder name. Folders with the same name share one local installation.
 
-Local installs use a copy. To update, open the installed plugin and select **Choose folder to review changes**. Select the source again, review the changes and apply them. This resets plugin settings, including enablement. Remote update checks skip local folders. Removing an installation leaves the original folder intact.
+Local installs use a copy. To update, open the installed plugin and select **Choose folder to review changes**. Select the source again, review the changes and apply them. This resets plugin settings, including enablement. Removing an installation leaves the original folder intact.
 
 ## Installation
 
-Review the README, revision and skill folders. Installation copies the selected skills and their supporting files under the settings folder in `skills-and-plugins/plugins/packages`. An empty selection saves a configuration entry only. Native hooks, agent definitions and repository installation scripts are listed for review when recognized and are never executed by the importer.
+Review the README, revision and skill folders. Installation copies the selected skills and their supporting files under the settings folder in `skills-and-plugins/plugins/packages`. Select between 1 and 40 skills. The importer never runs native hooks or installation scripts.
 
 New installations start disabled. Check a plugin in the list to enable it by default. Select its name to override availability for an agent ID, project, or project and agent together. The combined override wins, then project, agent, and default. Use `aichat` for AI Chat.
 
@@ -52,7 +52,7 @@ Cleanup is manual. ce-ade records an empty local receipt for each new successful
 
 ## Updates and troubleshooting
 
-Use the update button beside the **Plugins** heading, then open a plugin marked **Update** to review the new revision. Reselect any newly added skills before applying it. Apply the current version to repair files or restore the previous installation. Removing a plugin deletes managed versions and its configuration. Start fresh agent sessions after changing MCP settings.
+To repair a local plugin, select its folder again and apply the reviewed files. If a previous copy is available, use **Restore** to roll back. You can still configure or remove plugins installed from links in older versions. To use a local copy of one of those plugins, install it separately from a folder and review its settings before enabling it. Removing a plugin deletes managed versions and its configuration. Start fresh agent sessions after changing MCP settings.
 
 If no skills appear, check the selected folders and effective agent availability. For memory, check that the service is listening on the configured loopback port. For Headroom, check that uvx is available to the app. Plugin configuration is stored in `skills-and-plugins/plugins/registry.json`. Do not put secrets in endpoint paths.
 
@@ -66,7 +66,7 @@ An MCP name collision can be resolved with an alias. Global and project servers 
 
 Place portable workflows under `skills/<name>/SKILL.md`. Include a brief name and description in YAML front matter. Place referenced files inside the same skill folder. Keep folder names unique within each installation.
 
-ce-ade reads Claude Code and Codex plugin descriptors, Claude marketplace descriptors, Hermes plugin YAML, MCP declarations and optional `ce-ade-plugin.json` files. Nested manifests can select the skills below their directory. When preparing an update, review the newly declared capabilities, dependencies and permissions. Only the chosen portable skills are copied. Executable hooks, native tools and declared packages are never launched from a manifest.
+ce-ade reads an optional `ce-ade-plugin.json` file at the root of the plugin folder. When preparing an update, review the newly declared capabilities, dependencies and permissions. Only the chosen portable skills are copied. Executable hooks, native tools and declared packages are never launched from a manifest.
 
 ```json
 {

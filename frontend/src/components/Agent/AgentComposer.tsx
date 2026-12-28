@@ -11,6 +11,10 @@ import { pastedDraft, type ComposerTransfer } from "../../lib/composer-transfer"
 import { contextMentionToken, mentionFilter, mentionSpans, parseMention, type ParsedMention } from "../../lib/agent-mentions";
 import { planFileName } from "../../lib/agent-plan";
 import { filterSlashCommands, slashCommands, type SlashCommand } from "../../lib/agent-slash";
+import { ImageInputNotice } from "../ModelInputs";
+import { rejectsImages } from "../../lib/agent-models";
+import { modeOf } from "../../lib/agent-modes";
+import { useAgentComposerModels } from "./useAgentComposerModels";
 import { nextWorkMode } from "../../lib/agent-work-modes";
 import { cn } from "../../lib/cn";
 import { backspaceEmptyListMarker, continueListOnEnter, indentListOnTab, toggleListOnLine } from "../../lib/composer-lists";
@@ -21,7 +25,7 @@ import { useEditor } from "../../lib/stores/editor";
 import { indexingLabel } from "../../lib/stores/project-index";
 import { useSettings } from "../../lib/stores/settings";
 import { useSkills } from "../../lib/stores/skills";
-import { useTabComposerOver } from "../../lib/tab-drag";
+import { useTabDragComposer } from "../../lib/tab-drag";
 import { readState, writeState } from "../../lib/workspace-state";
 import { AgentComposerAttachments } from "./AgentComposerAttachments";
 import { MentionPopover, SlashPopover, useAgentMentionItems, type MentionItem } from "./AgentComposerSuggestions";
@@ -284,6 +288,13 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
   const submitHint = chatSettings.sendKey === "ctrl-enter" ? "Ctrl+Enter" : "Enter";
   const running = Boolean(session?.running);
   const workMode = session?.workMode ?? "agent";
+  const choices = useAgentComposerModels(agent);
+  const modes = useSettings(state => state.agents.workModes);
+  const mode = useMemo(() => modeOf(workMode, modes), [workMode, modes]);
+  const override = !mode.provider || mode.provider.trim().toLowerCase() === agent.trim().toLowerCase() ? mode.model : null;
+  const model = override || choices.resolve(session?.model ?? "");
+  const noImages = rejectsImages(model, choices.catalog);
+  const imageBlocked = noImages && media.some(item => item.kind === "image");
   const skills = useSkills((state) => state.skills);
   const plugins = usePlugins(state=>state.items);
   const allSlashCommands = useMemo(() => workMode === "simple" ? [] : [...slashCommands(skills), ...pluginCommands(plugins,project,session?.agent??activeAgent)], [workMode,skills,plugins,project,session?.agent,activeAgent]);
@@ -318,12 +329,13 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
     root.addEventListener("ce-ade-skill-drop", onSkillDrop);
     return () => root.removeEventListener("ce-ade-skill-drop", onSkillDrop);
   }, [visible, disabled, allSlashCommands, insertDroppedMentions]);
-  const tabOver = useTabComposerOver(rootId);
-  const pointerOver = usePathDragComposer() === rootId;
-  const { pathOver, onDragOver, onDragLeave, onDrop, onPaste, rememberPaths, pickMedia } = useAgentComposerAttachments({
+  const tabTarget = useTabDragComposer();
+  const pointerTarget = usePathDragComposer();
+  const { pathTarget, onDragOver, onDragLeave, onDrop, onPaste, rememberPaths, pickMedia } = useAgentComposerAttachments({
     rootId, project, target, visible, multiProject, inputRef,
     insertPaths: tokens => insertDroppedMentions(tokens, insertPathMentions),
   });
+  const dropTarget = pathTarget ?? tabTarget ?? pointerTarget;
 
   useLayoutEffect(() => {
     if (draftIdRef.current !== draftId) {
@@ -469,7 +481,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
   };
 
   const send = () => {
-    if (disabled || (!text.trim() && media.length === 0)) return;
+    if (disabled || imageBlocked || (!text.trim() && media.length === 0)) return;
     const store = useAgents.getState();
     if (!session || store.project !== project) return;
     const chat = store.states[session.key];
@@ -500,7 +512,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
   };
 
   const queue = session?.queue ?? [];
-  const sendDisabled = disabled || (!text.trim() && (media.length === 0 || !!session?.worktreeIntent)) ||
+  const sendDisabled = disabled || imageBlocked || (!text.trim() && (media.length === 0 || !!session?.worktreeIntent)) ||
     (!!session?.worktreeIntent && (running || queue.some(turn => turn.worktree)));
 
   return (
@@ -531,10 +543,12 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
           onBuild={() => useAgents.getState().usePlan(session.key, session.plan!.turnId, true)}
         />
       )}
-      {queue.length > 0 && session && target ? <AgentQueue id={sid("agent-queue")} queue={queue} target={target} /> : null}
+      {queue.length > 0 && session && target ? (
+        <AgentQueue id={sid("agent-queue")} queue={queue} target={target} project={project} multiProject={multiProject} dropTarget={dropTarget} />
+      ) : null}
       {project && session && !multiProject && <ChatProjects getDraft={getDraft} readOnly={workMode === "plan" || workMode === "ask"} id={sid("agent-projects")} project={project}
         agent={session.agent} session={session.name} recordId={session.recordId} running={running} />}
-      <div id={sid("agent-composer-box")} className={cn("relative rounded-lg border border-zinc-700 focus-within:border-zinc-500", (pathOver || tabOver || pointerOver) && "border-sky-500 bg-sky-500/5")}>
+      <div id={sid("agent-composer-box")} className={cn("relative rounded-lg border border-zinc-700 focus-within:border-zinc-500", dropTarget === rootId && "border-sky-500 bg-sky-500/5")}>
         {session?.worktreeIntent && !running && (session.worktreeIntent.failed || (!text.trim() && media.length > 0)) && (
           <p id={sid("agent-worktree-retry")} role="status" className="px-2.5 pt-2 text-xs text-amber-300">
             {!text.trim() && media.length ? "Enter a prompt to name the worktree."
@@ -552,6 +566,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
             Continuing with the previous conversation. Switch provider or model here to keep going.
           </p>
         ) : null}
+        <ImageInputNotice id={sid("agent-image-notice")} model={noImages ? model : undefined} />
         <AgentComposerAttachments
           key={JSON.stringify([session?.key, project, visible])}
           sid={sid}
@@ -766,6 +781,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
           <SlashPopover id={sid("agent-slash")} commands={slashHits} selected={selected} onPick={pickSlash} onHover={setSelected} />
         ) : null}
         <AgentComposerToolbar
+          choices={choices}
           sid={sid}
           project={project}
           multiProject={multiProject}

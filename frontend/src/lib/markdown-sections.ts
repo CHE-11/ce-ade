@@ -11,17 +11,25 @@ function headingText(node: Element): string {
   }).join("");
 }
 
+export function outlineHeadings(tree: Pick<Element, "children">, min = 1, max = 6) {
+  const headings = tree.children.filter((node): node is Element =>
+    node.type === "element" && !!node.position && /^h[1-6]$/.test(node.tagName)
+    && Number(node.tagName[1]) >= min && Number(node.tagName[1]) <= max);
+  const base = headings.reduce((min, node) => Math.min(min, Number(node.tagName[1])), 6);
+  return headings.map(node => ({
+    node, line: node.position!.start.line, depth: Number(node.tagName[1]) - base,
+    text: headingText(node).trim() || "Untitled heading",
+  }));
+}
+
 // Keep the same document-level headings and source positions as the preview.
 export function markdownOutline() {
   return (tree: Pick<Element, "children">) => {
-    const headings = tree.children.filter((node): node is Element =>
-      node.type === "element" && !!node.position && /^h[1-6]$/.test(node.tagName));
-    const base = headings.reduce((min, node) => Math.min(min, Number(node.tagName[1])), 6);
-    tree.children = headings.map(node => ({
+    tree.children = outlineHeadings(tree).map(({ line, depth, text }) => ({
       type: "element",
       tagName: "li",
-      properties: { "data-line": node.position!.start.line, "data-depth": Number(node.tagName[1]) - base },
-      children: [{ type: "text", value: headingText(node).trim() || "Untitled heading" }],
+      properties: { "data-line": line, "data-depth": depth },
+      children: [{ type: "text", value: text }],
     }));
   };
 }

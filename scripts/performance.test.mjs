@@ -477,6 +477,17 @@ test("a failed file read from an old project cannot overwrite the new project", 
   assert.equal(app.store.docs["file.ts"].status, "ready");
 });
 
+test("deleting a tab during its first read cannot restore a deleted document", async () => {
+  let finish;
+  const app = await documentHarness(() => new Promise(resolve => { finish = resolve; }));
+  app.switchProject("alpha");
+  const read = app.documents.loadDocument("alpha", "file.ts");
+  app.documents.disposeDocument("alpha", "file.ts");
+  finish({ text: "before deletion", eol: "lf", encoding: "utf8", mtimeMs: 1 });
+  assert.equal(await read, null);
+  assert.equal(app.store.docs["file.ts"], undefined);
+});
+
 test("discarded dirty models are not revived by the cache", async () => {
   const app = await documentHarness();
   app.switchProject("alpha");

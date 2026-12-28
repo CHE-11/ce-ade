@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import type { VaultHit } from "../../../../types/git";
+import type { SearchOptions } from "../../../../types/workbench";
+import SearchWorker from "../../workers/knowledge-search.worker?worker";
+import type { SearchResponse } from "../../workers/knowledge-search.worker";
 import { vaultSearch } from "@/lib/git-client";
 import { runDataviewQuery } from "@/lib/knowledge-dataview";
-import { forceLayout, localGraphIds } from "@/lib/knowledge-graph-layout";
+import { localGraphIds } from "@/lib/knowledge-graph-layout";
 import {
   backlinks,
   brokenLinks,
@@ -14,10 +16,12 @@ import {
   unlinkedMentions,
   type VaultNote,
 } from "@/lib/knowledge-index";
-import { formatPropertyValue, noteProperties, parsePropertyInput, setNoteProperty } from "@/lib/knowledge-properties";
+import { highlightSearchHit, searchHighlights } from "@/lib/knowledge-search";
 import { cn } from "@/lib/cn";
-import type { SavedQuery } from "@/lib/knowledge-vault-io";
+import { listNoteSnapshots, readVaultText, type NoteSnapshot, type SavedQuery } from "@/lib/knowledge-vault-io";
 import { DataviewHelp } from "./DataviewHelp";
+import { highlightedText, KnowledgeSearchFields } from "./KnowledgeSearchFields";
+import { KnowledgeGraphCanvas } from "./KnowledgeGraphCanvas";
 
 type Open = (path: string) => void;
 type HoverNote = (note: VaultNote | null, x: number, y: number, open?: boolean) => void;
@@ -36,42 +40,95 @@ export function KnowledgeSearchView({ root, notes, unsaved, current, revision, o
   onHover?: HoverNote;
 }) {
   const [query, setQuery] = useState("");
-  const [found, setFound] = useState<{ hits: VaultHit[]; error: string } | null>(null);
-  const wanted = query.trim();
+  const [options, setOptions] = useState<SearchOptions>({ caseSensitive: false, wholeWord: false, regex: false, include: "", exclude: "" });
+  const wanted = options.regex ? query : query.trim();
+  // The ranked index limits results before filtering. Search the full draft-aware catalog for custom matches.
+  const filtered = options.include.trim() || options.exclude.trim();
+  const customMatch = wanted && (options.caseSensitive || options.wholeWord || options.regex);
+  const catalog = filtered || customMatch ? notes : null;
+  const rankFrom = catalog ? null : current;
+  const indexVersion = catalog ? 0 : revision;
+  const request = useMemo(() => ({ root, wanted, options, catalog, rankFrom, indexVersion }), [root, wanted, options, catalog, rankFrom, indexVersion]);
+  const [result, setResult] = useState<{ request: typeof request; response: SearchResponse } | null>(null);
+  const found = result?.request === request ? result.response : null;
+  const pending = Boolean(root && (wanted || catalog) && !found);
   useEffect(() => {
-    if (!wanted || !root) return;
+    const { root, wanted, catalog, options, rankFrom } = request;
+    if (!root || (!wanted && !catalog)) {
+      setResult(null);
+      return;
+    }
     let latest = true;
+    let worker: Worker | undefined;
+    let timeout: number | undefined;
+    function finish(response: SearchResponse) {
+      window.clearTimeout(timeout);
+      worker?.terminate();
+      if (latest) setResult({ request, response });
+    }
     const timer = window.setTimeout(() => {
-      void vaultSearch(root, wanted, current)
-        .then(hits => { if (latest) setFound({ hits, error: "" }); })
-        .catch(reason => { if (latest) setFound({ hits: [], error: String(reason) }); });
+      if (!catalog) {
+        void vaultSearch(root, wanted, rankFrom)
+          .then(hits => finish({ hits, error: "" }))
+          .catch(reason => finish({ hits: [], error: String(reason) }));
+        return;
+      }
+      try {
+        worker = new SearchWorker();
+        worker.onmessage = (event: MessageEvent<SearchResponse>) => finish(event.data);
+        worker.onerror = event => finish({ hits: [], error: event.message || "Could not search notes." });
+        timeout = window.setTimeout(() => finish({ hits: [], error: "Search timed out. Narrow the pattern and try again." }), 5000);
+        worker.postMessage({ notes: catalog.map(({ path, title, tags, text, headings }) => ({ path, title, tags, text, headings })), query: wanted, options });
+      } catch (reason) {
+        finish({ hits: [], error: String(reason) });
+      }
     }, 120);
-    return () => { latest = false; window.clearTimeout(timer); };
-  }, [root, wanted, current, revision]);
+    return () => {
+      latest = false;
+      window.clearTimeout(timer);
+      window.clearTimeout(timeout);
+      worker?.terminate();
+    };
+  }, [request]);
   const hits = useMemo(() => {
-    const local = (list: VaultNote[]) => searchNoteHits(list, query).map(hit => ({ note: hit.note, heading: "", snippet: hit.snippet }));
-    if (!wanted || !found || found.error) return local(notes);
+    if (pending || (catalog && found?.error)) return [];
+    const highlight = searchHighlights(catalog ? "" : wanted);
+    const local = (list: VaultNote[]) => searchNoteHits(list, wanted).map(({ note, snippet }) => ({
+      note, heading: "", snippet, highlights: highlightSearchHit(highlight, note, "", snippet),
+    }));
+    if (!found || found.error) return local(notes);
     const byPath = new Map(notes.map(note => [note.path, note]));
-    const ranked = found.hits.flatMap(hit => {
+    const matches = found.hits.flatMap(hit => {
       const note = byPath.get(hit.path);
-      return note && !unsaved.includes(hit.path) ? [{ note, heading: hit.heading, snippet: hit.snippet }] : [];
+      if (!note || (!catalog && unsaved.includes(hit.path))) return [];
+      const { heading, snippet } = hit;
+      const highlights = hit.highlights ?? highlightSearchHit(highlight, note, heading, snippet);
+      return [{ note, heading, snippet, highlights }];
     });
-    return [...local(notes.filter(note => unsaved.includes(note.path))), ...ranked];
-  }, [notes, unsaved, query, wanted, found]);
+    return catalog ? matches : [...local(notes.filter(note => unsaved.includes(note.path))), ...matches];
+  }, [notes, unsaved, wanted, found, catalog, pending]);
   return (
     <div id="knowledge-search-view" className="flex min-h-0 flex-1 flex-col">
-      <input id="knowledge-search-input" value={query} placeholder="Search notes, tag: path: file:" className="m-2 rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 outline-none" onChange={event => setQuery(event.target.value)} />
-      {wanted && (
+      <KnowledgeSearchFields
+        query={query}
+        options={options}
+        status={pending ? "Searching…" : catalog && found?.error ? "Search failed" : hits.length + (hits.length === 1 ? " note" : " notes")}
+        onQuery={setQuery}
+        onOptions={setOptions}
+        onEnter={() => { if (wanted && hits[0]) onOpen(hits[0].note.absolute, hits[0].heading || undefined); }}
+      />
+      {wanted && !options.regex && (
         <button id="knowledge-search-ask" type="button" className="mx-2 mb-1 truncate rounded px-2 py-1 text-left text-xs text-zinc-300 hover:bg-zinc-800 focus-visible:outline focus-visible:outline-sky-400" onClick={() => onAsk(wanted)}>Ask vault: {wanted}</button>
       )}
-      {wanted && found?.error && <p id="knowledge-search-error" className="px-3 pb-1 text-[11px] text-amber-200">Ranked search is unavailable, so these are plain matches. {found.error}</p>}
+      {found?.error && <p id="knowledge-search-error" role="alert" className="px-3 pb-1 text-[11px] break-words text-amber-200">{!catalog && "Ranked search is unavailable, so these are plain matches. "}{found.error}</p>}
       <div id="knowledge-search-results" className="min-h-0 flex-1 overflow-auto">
         {hits.map((hit, index) => (
           <button
             id={"knowledge-search-hit-" + index}
             key={hit.note.path + "#" + hit.heading + index}
             type="button"
-            className="block w-full px-3 py-1.5 text-left hover:bg-zinc-800"
+            title={hit.note.path}
+            className="block w-full px-3 py-1.5 text-left hover:bg-zinc-800 focus-visible:outline focus-visible:-outline-offset-1 focus-visible:outline-sky-400"
             onMouseEnter={event => onHover?.(hit.note, event.clientX, event.clientY, event.ctrlKey || event.metaKey)}
             onMouseMove={event => (event.ctrlKey || event.metaKey) && onHover?.(hit.note, event.clientX, event.clientY, true)}
             onMouseLeave={() => onHover?.(null, 0, 0)}
@@ -81,13 +138,19 @@ export function KnowledgeSearchView({ root, notes, unsaved, current, revision, o
             }}
           >
             <span id={"knowledge-search-title-" + index} className="block truncate text-xs text-zinc-100">
-              {hit.note.title}
-              {hit.heading && hit.heading !== hit.note.title && <span id={"knowledge-search-heading-" + index} className="text-zinc-500"> › {hit.heading}</span>}
+              {highlightedText("knowledge-search-title-" + index, hit.note.title, hit.highlights.title)}
+              {hit.heading && hit.heading !== hit.note.title && (
+                <span id={"knowledge-search-heading-" + index} className="text-zinc-500">
+                  {" › "}{highlightedText("knowledge-search-heading-" + index, hit.heading, hit.highlights.heading)}
+                </span>
+              )}
             </span>
-            <span id={"knowledge-search-snippet-" + index} className="block truncate text-[11px] text-zinc-500">{hit.snippet}</span>
+            <span id={"knowledge-search-snippet-" + index} className="block truncate text-[11px] text-zinc-500">
+              {highlightedText("knowledge-search-snippet-" + index, hit.snippet, hit.highlights.snippet, true)}
+            </span>
           </button>
         ))}
-        {!hits.length && <p id="knowledge-search-empty" className="p-3 text-xs text-zinc-500">No matching notes.</p>}
+        {!pending && !hits.length && !found?.error && <p id="knowledge-search-empty" className="p-3 text-xs text-zinc-500">No matching notes.</p>}
       </div>
     </div>
   );
@@ -149,9 +212,6 @@ export function KnowledgeGraphView({ notes, active, local, setLocal, onOpen }: {
     }
     return pool;
   }, [activeNote, folder, local, notes, orphans, tag]);
-  const edges = useMemo(() => graphEdges(shown), [shown]);
-  const points = useMemo(() => forceLayout(shown.map(note => note.path), edges, 320, 280, Math.min(120, 40 + shown.length)), [edges, shown]);
-  const byPath = new Map(points.map(point => [point.id, point]));
   return (
     <div id="knowledge-graph-view" className="flex min-h-0 flex-1 flex-col overflow-auto p-2">
       <div id="knowledge-graph-filters" className="mb-2 flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2">
@@ -172,26 +232,17 @@ export function KnowledgeGraphView({ notes, active, local, setLocal, onOpen }: {
           {folders.map(name => <option id={"knowledge-graph-folder-" + name} key={name} value={name}>{name}</option>)}
         </select>
       </div>
-      {!shown.length && <p id="knowledge-graph-empty" className="p-2 text-xs text-zinc-500">Open a vault with notes to see the graph.</p>}
-      {!!shown.length && (
-        <svg id="knowledge-graph-svg" viewBox="0 0 320 280" className="min-h-40 w-full flex-1">
-          {edges.map((edge, index) => {
-            const from = byPath.get(edge.from);
-            const to = byPath.get(edge.to);
-            if (!from || !to) return null;
-            return <line id={"knowledge-graph-edge-" + index} key={edge.from + edge.to} x1={from.x} y1={from.y} x2={to.x} y2={to.y} stroke="#3f3f46" />;
-          })}
-          {shown.map((note, index) => {
-            const point = byPath.get(note.path);
-            if (!point) return null;
-            return (
-              <g id={"knowledge-graph-node-" + index} key={note.path} className="cursor-pointer" onClick={() => onOpen(note.absolute)}>
-                <circle id={"knowledge-graph-dot-" + index} cx={point.x} cy={point.y} r={note.absolute === active ? 7 : 5} fill={note.absolute === active ? "#7dd3fc" : "#a1a1aa"} />
-                <text id={"knowledge-graph-label-" + index} x={point.x + 8} y={point.y + 3} fill="#d4d4d8" fontSize="9">{note.title}</text>
-              </g>
-            );
-          })}
-        </svg>
+      {shown.length ? (
+        <KnowledgeGraphCanvas
+          key={JSON.stringify([local, local && active, orphans, tag, folder])}
+          notes={shown}
+          active={active}
+          onOpen={onOpen}
+        />
+      ) : (
+        <p id="knowledge-graph-empty" className="p-2 text-xs text-zinc-400">
+          {notes.length ? "No notes match. Try changing the graph filters." : "Open a vault with notes to see the graph."}
+        </p>
       )}
     </div>
   );
@@ -278,76 +329,6 @@ export function KnowledgeDataviewPanel({ notes, current, saved = [], onOpen, onS
   );
 }
 
-export function KnowledgeBasesView({ notes, onOpen, onChangeNote }: { notes: VaultNote[]; onOpen: Open; onChangeNote: (path: string, text: string) => void }) {
-  const [folder, setFolder] = useState("");
-  const [tag, setTag] = useState("");
-  const [mode, setMode] = useState<"table" | "cards" | "board">("table");
-  const keys = useMemo(() => [...new Set(notes.flatMap(note => Object.keys(note.frontmatter)))].slice(0, 6), [notes]);
-  const rows = notes.filter(note => (!folder || note.path.startsWith(folder)) && (!tag || note.tags.includes(tag)));
-  const groups = mode === "board" ? [...new Set(rows.map(note => String(note.frontmatter.status ?? "No status")))] : [];
-  return (
-    <div id="knowledge-bases-view" className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto p-2">
-      <div id="knowledge-bases-filters" className="flex flex-col gap-1">
-        <input id="knowledge-bases-folder" value={folder} placeholder="Folder" className="rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-100 outline-none" onChange={event => setFolder(event.target.value)} />
-        <input id="knowledge-bases-tag" value={tag} placeholder="Tag" className="rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-100 outline-none" onChange={event => setTag(event.target.value)} />
-        <div id="knowledge-bases-modes" className="flex gap-1">
-          {(["table", "cards", "board"] as const).map(item => (
-            <button id={"knowledge-bases-mode-" + item} key={item} type="button" className={cn("rounded px-2 py-0.5 text-[11px]", mode === item ? "bg-zinc-800 text-white" : "text-zinc-400")} onClick={() => setMode(item)}>{item}</button>
-          ))}
-        </div>
-      </div>
-      {mode === "table" && (
-        <table id="knowledge-bases-table" className="border-collapse text-[11px]">
-          <thead id="knowledge-bases-head">
-            <tr id="knowledge-bases-head-row">
-              <th id="knowledge-bases-head-name" className="border border-zinc-800 px-1 py-0.5 text-left">Name</th>
-              {keys.map(key => <th id={"knowledge-bases-head-" + key} key={key} className="border border-zinc-800 px-1 py-0.5 text-left">{key}</th>)}
-            </tr>
-          </thead>
-          <tbody id="knowledge-bases-body">
-            {rows.map((note, index) => (
-              <tr id={"knowledge-bases-row-" + index} key={note.path}>
-                <td id={"knowledge-bases-name-" + index} className="border border-zinc-800 px-1 py-0.5">
-                  <button id={"knowledge-bases-open-" + index} type="button" className="text-sky-300 hover:underline" onClick={() => onOpen(note.absolute)}>{note.title}</button>
-                </td>
-                {keys.map(key => (
-                  <td id={"knowledge-bases-cell-" + index + "-" + key} key={key} className="border border-zinc-800 px-1 py-0.5">
-                    <input
-                      id={"knowledge-bases-input-" + index + "-" + key}
-                      defaultValue={formatPropertyValue(note.frontmatter[key] ?? "")}
-                      className="w-full bg-transparent text-[11px] text-zinc-200 outline-none"
-                      onBlur={event => onChangeNote(note.absolute, setNoteProperty(note.text, key, parsePropertyInput(noteProperties(note.frontmatter).find(item => item.key === key)?.kind ?? "text", event.target.value)))}
-                    />
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      {mode === "cards" && rows.map((note, index) => (
-        <button id={"knowledge-bases-card-" + index} key={note.path} type="button" className="rounded border border-zinc-800 p-2 text-left" onClick={() => onOpen(note.absolute)}>
-          <span id={"knowledge-bases-card-title-" + index} className="block text-xs text-zinc-100">{note.title}</span>
-          <span id={"knowledge-bases-card-meta-" + index} className="block text-[11px] text-zinc-500">{note.tags.map(tagName => "#" + tagName).join(" ")}</span>
-        </button>
-      ))}
-      {mode === "board" && (
-        <div id="knowledge-bases-board" className="flex gap-2 overflow-auto">
-          {groups.map(group => (
-            <div id={"knowledge-bases-board-" + group} key={group} className="w-36 shrink-0 rounded border border-zinc-800 p-2">
-              <p id={"knowledge-bases-board-title-" + group} className="mb-1 text-[11px] text-zinc-400">{group}</p>
-              {rows.filter(note => String(note.frontmatter.status ?? "No status") === group).map(note => (
-                <button id={"knowledge-bases-board-note-" + note.path} key={note.path} type="button" className="mb-1 block w-full text-left text-xs text-sky-300" onClick={() => onOpen(note.absolute)}>{note.title}</button>
-              ))}
-            </div>
-          ))}
-        </div>
-      )}
-      {!rows.length && <p id="knowledge-bases-empty" className="text-xs text-zinc-500">No notes match this base.</p>}
-    </div>
-  );
-}
-
 export function KnowledgeBrokenView({ notes, onOpen }: { notes: VaultNote[]; onOpen: Open }) {
   const rows = brokenLinks(notes);
   return (
@@ -388,31 +369,113 @@ export function KnowledgeTrashView({ items, onRestore }: { items: { name: string
   );
 }
 
-export function KnowledgeRecoveryView({ items, onRestore }: { items: { name: string; path: string; stamp: number }[]; onRestore: (path: string) => void }) {
-  return (
-    <div id="knowledge-recovery-view" className="min-h-0 flex-1 overflow-auto p-2">
-      {items.map((item, index) => (
-        <div id={"knowledge-recovery-" + index} key={item.path} className="flex items-center justify-between gap-2 py-1">
-          <span id={"knowledge-recovery-name-" + index} className="truncate text-xs text-zinc-300">{item.stamp ? new Date(item.stamp).toLocaleString() : item.name}</span>
-          <button id={"knowledge-recovery-restore-" + index} type="button" className="text-[11px] text-sky-300 hover:underline" onClick={() => onRestore(item.path)}>Restore</button>
-        </div>
-      ))}
-      {!items.length && <p id="knowledge-recovery-empty" className="text-xs text-zinc-500">No snapshots for this note yet.</p>}
-    </div>
-  );
-}
+export function KnowledgeRecoveryView({ root, relative, enabled, savedAt, savedText, dirty, saving, onRestore }: {
+  root: string;
+  relative: string;
+  enabled: boolean;
+  savedAt?: number;
+  savedText?: string;
+  dirty: boolean;
+  saving: boolean;
+  onRestore: (text: string) => Promise<boolean>;
+}) {
+  const [items, setItems] = useState<NoteSnapshot[] | null>(null);
+  const [selected, setSelected] = useState("");
+  const [preview, setPreview] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const [restoring, setRestoring] = useState(false);
+  const [restored, setRestored] = useState(false);
 
-export function KnowledgeHistoryView({ items, patch, onOpen }: { items: { hash: string; subject: string; date: string }[]; patch?: string; onOpen: (hash: string) => void }) {
+  useEffect(() => {
+    if (!relative) return;
+    let live = true;
+    void listNoteSnapshots(root, relative).then(next => {
+      if (!live) return;
+      setItems(next);
+      setSelected(path => next.some(item => item.path === path) ? path : "");
+    }).catch(reason => {
+      if (live) setError("Could not load snapshots. " + String(reason));
+    });
+    return () => { live = false; };
+  }, [root, relative, savedAt, refresh]);
+
+  useEffect(() => {
+    if (!selected) return;
+    let live = true;
+    void readVaultText(root, selected).then(text => {
+      if (live) setPreview(text);
+    }).catch(reason => {
+      if (live) setError("Could not read this snapshot. " + String(reason));
+    });
+    return () => { live = false; };
+  }, [root, selected, refresh]);
+
+  async function restore(text: string) {
+    setRestoring(true);
+    try {
+      if (await onRestore(text)) {
+        setSelected("");
+        setRestored(true);
+      }
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setRestoring(false);
+    }
+  }
+
+  const action = "rounded px-2 py-1 font-medium text-sky-300 hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-sky-400 disabled:opacity-50";
   return (
-    <div id="knowledge-history-view" className="min-h-0 flex-1 overflow-auto p-2">
-      {items.map((item, index) => (
-        <button id={"knowledge-history-" + index} key={item.hash} type="button" className="block w-full px-1 py-1 text-left text-xs text-zinc-300 hover:bg-zinc-800" onClick={() => onOpen(item.hash)}>
-          <span id={"knowledge-history-subject-" + index} className="block truncate">{item.subject}</span>
-          <span id={"knowledge-history-date-" + index} className="block text-[11px] text-zinc-500">{item.date}</span>
-        </button>
-      ))}
-      {!items.length && <p id="knowledge-history-empty" className="text-xs text-zinc-500">No git history for this note.</p>}
-      {patch && <pre id="knowledge-history-patch" className="mt-2 overflow-auto rounded border border-zinc-800 bg-zinc-950 p-2 font-mono text-[10px] text-zinc-400">{patch}</pre>}
+    <div id="knowledge-recovery-view" className="min-h-0 flex-1 overflow-auto p-2 text-xs text-zinc-400">
+      {!relative ? (
+        <p id="knowledge-recovery-no-note" className="p-1">Open a Markdown note to see its snapshots.</p>
+      ) : (
+        <>
+          <p id="knowledge-recovery-file" className="px-1 py-1 font-medium wrap-anywhere text-zinc-200">{relative}</p>
+          {!enabled && <p id="knowledge-recovery-disabled" className="p-1">New snapshots are off in Knowledge settings → Recovery.</p>}
+          {error && (
+            <div id="knowledge-recovery-error" role="alert" className="p-1 wrap-anywhere text-red-400">
+              {error}
+              <button id="knowledge-recovery-retry" type="button" className={action} onClick={() => { setError(""); setPreview(null); setRefresh(value => value + 1); }}>Retry</button>
+            </div>
+          )}
+          {restored && <p id="knowledge-recovery-success" role="status" className="p-1">Snapshot restored and saved.</p>}
+          {!items && !error && <p id="knowledge-recovery-loading" role="status" className="p-1">Loading snapshots…</p>}
+          {items?.length === 0 && enabled && <p id="knowledge-recovery-empty" className="p-1">No snapshots yet. Save a change to keep the previous version here.</p>}
+          {items?.map((item, index) => {
+            const id = "knowledge-recovery-" + index;
+            const expanded = selected === item.path;
+            return (
+              <div id={id} key={item.path} className="border-b border-zinc-800 py-1">
+                <button id={id + "-toggle"} type="button" aria-expanded={expanded} disabled={restoring}
+                  className={cn("w-full rounded px-1 py-1.5 text-left text-zinc-300 hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-sky-400", expanded && "bg-zinc-800 text-zinc-100")}
+                  onClick={() => {
+                    setPreview(null);
+                    setError("");
+                    setRestored(false);
+                    setSelected(expanded ? "" : item.path);
+                  }}>
+                  <span id={id + "-date"} className="block">{new Date(item.stamp).toLocaleString()}</span>
+                  <span id={id + "-action"} className="text-[11px] text-zinc-400">{expanded ? "Hide preview" : "Preview"}</span>
+                </button>
+                {expanded && !error && (preview === null ? (
+                  <p id={id + "-loading"} role="status" className="p-1">Loading preview…</p>
+                ) : (
+                  <>
+                    <pre id={id + "-preview"} tabIndex={0} className="my-1 max-h-64 overflow-auto rounded bg-zinc-950 p-2 font-sans whitespace-pre-wrap wrap-anywhere text-zinc-300">{preview || "Empty note"}</pre>
+                    {dirty && !saving && <p id={id + "-dirty"} className="p-1">Save your edits before restoring.</p>}
+                    <button id={"knowledge-recovery-restore-" + index} type="button" className={action}
+                      disabled={dirty || saving || restoring || preview === savedText} onClick={() => void restore(preview)}>
+                      {restoring ? "Restoring…" : preview === savedText ? "Matches saved note" : "Restore snapshot"}
+                    </button>
+                  </>
+                ))}
+              </div>
+            );
+          })}
+        </>
+      )}
     </div>
   );
 }

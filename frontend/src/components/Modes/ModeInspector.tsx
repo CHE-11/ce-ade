@@ -868,6 +868,24 @@ export const ModeInspector = memo(function ModeInspector({
                 />
                 Task guidance
               </label>
+              {draft.graph.nodes.some(step => step.kind === "jev") && (
+                <div id={sid("modes-all-models")} className="col-span-2 space-y-1">
+                  <label id={sid("modes-all-models-label")} className="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-300">
+                    <input
+                      id={sid("modes-all-models-input")}
+                      type="checkbox"
+                      checked={draft.context.allModels}
+                      aria-describedby={sid("modes-all-models-hint")}
+                      onChange={(event) => onPatchMode({ context: { ...draft.context, allModels: event.target.checked } })}
+                      className="size-3.5 accent-sky-500"
+                    />
+                    All models
+                  </label>
+                  <p id={sid("modes-all-models-hint")} className="pl-5 text-[11px] text-zinc-400">
+                    Send the current provider’s available models and thinking levels to TypeSafe Jev as JSON.
+                  </p>
+                </div>
+              )}
             </div>
           </fieldset>
 

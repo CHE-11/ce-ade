@@ -31,15 +31,22 @@ function quote(value: string) {
 
 export function serializeFrontmatter(data: Frontmatter) {
   const lines = ["---"];
-  for (const [key, value] of Object.entries(data)) {
+  // The parser exposes nested YAML as dotted property names.
+  const groups = new Map<string, string[]>();
+  for (const [name, value] of Object.entries(data)) {
+    const nested = /^([\w-]+)\.([\w-]+)$/.exec(name);
+    const parent = nested?.[1] ?? name;
+    const group = groups.get(parent) ?? (nested ? [parent + ":"] : []);
+    groups.set(parent, group);
+    const key = nested ? "  " + nested[2] : name;
     if (Array.isArray(value)) {
-      lines.push(key + ":");
-      for (const item of value) lines.push("  - " + quote(String(item)));
+      group.push(key + ":");
+      for (const item of value) group.push((nested ? "    - " : "  - ") + quote(String(item)));
       continue;
     }
-    if (typeof value === "boolean" || typeof value === "number") lines.push(key + ": " + String(value));
-    else lines.push(key + ": " + quote(value));
+    group.push(key + ": " + (typeof value === "string" ? quote(value) : String(value)));
   }
+  for (const group of groups.values()) lines.push(...group);
   lines.push("---");
   return lines.join("\n") + "\n";
 }

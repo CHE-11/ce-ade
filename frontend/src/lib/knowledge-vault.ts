@@ -1,4 +1,6 @@
+import type { LegacyKnowledgeTabSizes } from "../../../types/git";
 import { openGraphInLayout } from "./knowledge-layout";
+import { parseKnowledgeShortcuts } from "./knowledge-shortcuts";
 import type { Layout, Pane } from "./chat-panes";
 import { slashPath } from "./knowledge-wiki";
 
@@ -16,13 +18,15 @@ export function isKnowledgeSession(name: string) {
 }
 
 export type KnowledgeView = "source" | "preview" | "live" | "split";
-export type KnowledgePanelView = "files" | "search" | "tags" | "dataview" | "bases" | "broken" | "orphans" | "trash" | "recovery" | "chat";
-export type KnowledgeRailAction = "commands" | "graph";
+export const KNOWLEDGE_NOTE_PANELS = ["backlinks", "outline", "outgoing", "properties"] as const;
+type KnowledgeNotePanel = typeof KNOWLEDGE_NOTE_PANELS[number];
+export type KnowledgePanelView = "files" | "search" | "tags" | "dataview" | "broken" | "orphans" | "trash" | "recovery" | "chat" | KnowledgeNotePanel;
+export type KnowledgeRailAction = "graph";
 export type KnowledgeRailItem = KnowledgePanelView | KnowledgeRailAction;
+export type KnowledgeRailEntry = KnowledgeRailItem | "settings";
 export type KnowledgeRailSide = "left" | "right";
 export type KnowledgeRailBand = "top" | "bottom";
 export type KnowledgeLeftView = KnowledgePanelView | "vault";
-export type KnowledgeRightView = "backlinks" | "outline" | "outgoing" | "properties" | "history";
 export type KnowledgeAutoSave = "off" | "afterDelay" | "onFocusChange";
 
 export const DEFAULT_KNOWLEDGE_LEFT_TOP: readonly KnowledgeRailItem[] = [
@@ -30,25 +34,23 @@ export const DEFAULT_KNOWLEDGE_LEFT_TOP: readonly KnowledgeRailItem[] = [
   "tags",
   "graph",
   "dataview",
-  "bases",
-  "commands",
 ];
 export const DEFAULT_KNOWLEDGE_LEFT_BOTTOM: readonly KnowledgeRailItem[] = [];
-export const DEFAULT_KNOWLEDGE_RIGHT_TOP: readonly KnowledgeRailItem[] = ["search", "chat"];
+export const DEFAULT_KNOWLEDGE_RIGHT_TOP: readonly KnowledgeRailItem[] = ["search", "chat", ...KNOWLEDGE_NOTE_PANELS];
 export const DEFAULT_KNOWLEDGE_RIGHT_BOTTOM: readonly KnowledgeRailItem[] = ["broken", "orphans", "trash", "recovery"];
-export const KNOWLEDGE_RAIL_VERSION = 3;
+export const KNOWLEDGE_RAIL_VERSION = 4;
 
 export const KNOWLEDGE_PANEL_VIEWS: readonly KnowledgePanelView[] = [
   "files",
   "search",
   "tags",
   "dataview",
-  "bases",
   "broken",
   "orphans",
   "trash",
   "recovery",
   "chat",
+  ...KNOWLEDGE_NOTE_PANELS,
 ];
 
 export const KNOWLEDGE_RAIL_ITEMS: readonly KnowledgeRailItem[] = [
@@ -66,6 +68,7 @@ export type KnowledgeRailSlot = {
 };
 
 export type KnowledgeRailState = {
+  hidden: KnowledgeRailEntry[];
   left: KnowledgeRailSlot;
   right: KnowledgeRailSlot;
 };
@@ -73,18 +76,29 @@ export type KnowledgeRailState = {
 export type VaultSettings = {
   version: 1;
   defaultView: KnowledgeView;
+  shortcuts: Record<string, string>;
   newNoteFolder: string;
   hideHiddenFiles: boolean;
   hiddenFileGlobs: string;
   attachmentFolder: string;
   showBacklinks: boolean;
-  readableLineLength: boolean;
+  liveMaxWidth: number | null;
+  previewMaxWidth: number | null;
+  sourceMaxWidth: number | null;
+  splitMaxWidth: number | null;
   showFrontmatter: boolean;
   createMissingNotes: boolean;
   openLinksInNewPane: boolean;
   externalLinkTarget: "default" | "modal";
   showUnresolvedLinks: boolean;
   foldHeadings: boolean;
+  fontFamily: "default" | "sans" | "serif" | "mono";
+  sidebarFontSize: number;
+  sidebarRowHeight: number;
+  coloredFolders: boolean;
+  tabFontSize: number;
+  tabHeight: number;
+  tabMaxWidth: number;
   fontSize: number;
   editorFontSize: number;
   wordWrap: boolean;
@@ -100,6 +114,7 @@ export type VaultSettings = {
   showAliases: boolean;
   hoverPreview: boolean;
   useTrash: boolean;
+  recoveryEnabled: boolean;
   recoveryLimit: number;
   /** Provider for writing in a note. Empty uses the chat's provider and model. */
   inlineAgent: string;
@@ -113,12 +128,10 @@ export type VaultSettings = {
 export type VaultWorkspace = {
   version: 1;
   sidebar: number;
-  rightWidth: number;
   leftOpen: boolean;
-  rightOpen: boolean;
   leftView: KnowledgeLeftView;
-  rightView: KnowledgeRightView;
   railVersion: number;
+  hiddenRailItems: KnowledgeRailEntry[];
   leftOrder: KnowledgeRailItem[];
   leftTopCount: number;
   rightOrder: KnowledgeRailItem[];
@@ -139,18 +152,29 @@ export type VaultWorkspace = {
 export const DEFAULT_VAULT_SETTINGS: VaultSettings = {
   version: 1,
   defaultView: "live",
+  shortcuts: {},
   newNoteFolder: "",
   hideHiddenFiles: true,
   hiddenFileGlobs: ".trash\n.obsidian",
   attachmentFolder: "attachments",
   showBacklinks: true,
-  readableLineLength: true,
+  liveMaxWidth: null,
+  previewMaxWidth: null,
+  sourceMaxWidth: null,
+  splitMaxWidth: null,
   showFrontmatter: false,
   createMissingNotes: true,
   openLinksInNewPane: false,
   externalLinkTarget: "default",
   showUnresolvedLinks: true,
   foldHeadings: true,
+  fontFamily: "default",
+  sidebarFontSize: 13,
+  sidebarRowHeight: 22,
+  coloredFolders: false,
+  tabFontSize: 12,
+  tabHeight: 36,
+  tabMaxWidth: 192,
   fontSize: 14,
   editorFontSize: 11,
   wordWrap: true,
@@ -166,6 +190,7 @@ export const DEFAULT_VAULT_SETTINGS: VaultSettings = {
   showAliases: true,
   hoverPreview: true,
   useTrash: true,
+  recoveryEnabled: true,
   recoveryLimit: 20,
   inlineAgent: "",
   inlineModel: "",
@@ -180,12 +205,10 @@ export function emptyPane(id = "knowledge-pane"): Pane {
 export const DEFAULT_VAULT_WORKSPACE: VaultWorkspace = {
   version: 1,
   sidebar: 252,
-  rightWidth: 240,
   leftOpen: true,
-  rightOpen: true,
   leftView: "files",
-  rightView: "backlinks",
   railVersion: KNOWLEDGE_RAIL_VERSION,
+  hiddenRailItems: [],
   leftOrder: [...DEFAULT_KNOWLEDGE_LEFT_TOP, ...DEFAULT_KNOWLEDGE_LEFT_BOTTOM],
   leftTopCount: DEFAULT_KNOWLEDGE_LEFT_TOP.length,
   rightOrder: [...DEFAULT_KNOWLEDGE_RIGHT_TOP, ...DEFAULT_KNOWLEDGE_RIGHT_BOTTOM],
@@ -353,6 +376,14 @@ export function moveKnowledgeRailItem(
     }
   }
   const targetBand: KnowledgeRailBand = band ?? fromBand ?? "top";
+  // Drag targets count rendered buttons, while the stored order includes hidden ones.
+  if (index !== undefined && rails.hidden.length) {
+    const target = bands[side][targetBand];
+    const visible = target.filter(entry => !rails.hidden.includes(entry));
+    const from = visible.indexOf(item);
+    if (from >= 0 && (index === from || index === from + 1)) return rails;
+    index = index < visible.length ? target.indexOf(visible[index]) : target.length;
+  }
   if (fromSide === side && fromBand === targetBand) {
     bands[side][targetBand] = placeRailItem(bands[side][targetBand], item, index ?? bands[side][targetBand].length);
   } else {
@@ -389,7 +420,7 @@ export function moveKnowledgeRailItem(
     if (!nextLeft.active) nextLeft.open = false;
     if (!nextRight.active) nextRight.open = false;
   }
-  return { left: nextLeft, right: nextRight };
+  return { ...rails, left: nextLeft, right: nextRight };
 }
 
 export function toggleKnowledgeRailPanel(rails: KnowledgeRailState, view: KnowledgePanelView): KnowledgeRailState {
@@ -420,27 +451,41 @@ function asLeft(value: unknown): KnowledgeLeftView {
   return value === "vault" || isKnowledgePanelView(value) ? value : "files";
 }
 
-function asRight(value: unknown): KnowledgeRightView {
-  return value === "outline" || value === "outgoing" || value === "backlinks" || value === "properties" || value === "history" ? value : "backlinks";
+function editorWidth(value: unknown) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
-export function parseVaultSettings(raw: unknown): VaultSettings {
+export function parseVaultSettings(raw: unknown, legacyTabs?: LegacyKnowledgeTabSizes): VaultSettings {
   const data = asRecord(raw) ?? {};
+  // The old readable line length was 48rem. Explicit null means the user cleared the limit.
+  const legacyWidth = data.readableLineLength === true ? 768 : null;
   return {
     version: 1,
     defaultView: asView(data.defaultView, DEFAULT_VAULT_SETTINGS.defaultView),
+    shortcuts: parseKnowledgeShortcuts(data.shortcuts),
     hideHiddenFiles: asBool(data.hideHiddenFiles, DEFAULT_VAULT_SETTINGS.hideHiddenFiles),
     hiddenFileGlobs: asString(data.hiddenFileGlobs, DEFAULT_VAULT_SETTINGS.hiddenFileGlobs),
     newNoteFolder: slashPath(asString(data.newNoteFolder, DEFAULT_VAULT_SETTINGS.newNoteFolder)).replace(/^\/+|\/+$/g, ""),
     attachmentFolder: slashPath(asString(data.attachmentFolder, DEFAULT_VAULT_SETTINGS.attachmentFolder)).replace(/^\/+|\/+$/g, "") || "attachments",
     showBacklinks: asBool(data.showBacklinks, DEFAULT_VAULT_SETTINGS.showBacklinks),
-    readableLineLength: asBool(data.readableLineLength, DEFAULT_VAULT_SETTINGS.readableLineLength),
+    liveMaxWidth: data.liveMaxWidth === undefined ? legacyWidth : editorWidth(data.liveMaxWidth),
+    previewMaxWidth: data.previewMaxWidth === undefined ? legacyWidth : editorWidth(data.previewMaxWidth),
+    sourceMaxWidth: editorWidth(data.sourceMaxWidth),
+    splitMaxWidth: editorWidth(data.splitMaxWidth),
     showFrontmatter: asBool(data.showFrontmatter, DEFAULT_VAULT_SETTINGS.showFrontmatter),
     createMissingNotes: asBool(data.createMissingNotes, DEFAULT_VAULT_SETTINGS.createMissingNotes),
     openLinksInNewPane: asBool(data.openLinksInNewPane, DEFAULT_VAULT_SETTINGS.openLinksInNewPane),
     externalLinkTarget: data.externalLinkTarget === "modal" ? "modal" : DEFAULT_VAULT_SETTINGS.externalLinkTarget,
     showUnresolvedLinks: asBool(data.showUnresolvedLinks, DEFAULT_VAULT_SETTINGS.showUnresolvedLinks),
     foldHeadings: asBool(data.foldHeadings, DEFAULT_VAULT_SETTINGS.foldHeadings),
+    fontFamily: data.fontFamily === "sans" || data.fontFamily === "serif" || data.fontFamily === "mono"
+      ? data.fontFamily : DEFAULT_VAULT_SETTINGS.fontFamily,
+    sidebarFontSize: Math.round(asNumber(data.sidebarFontSize, DEFAULT_VAULT_SETTINGS.sidebarFontSize, 10, 18)),
+    sidebarRowHeight: Math.round(asNumber(data.sidebarRowHeight, DEFAULT_VAULT_SETTINGS.sidebarRowHeight, 14, 40)),
+    coloredFolders: asBool(data.coloredFolders, DEFAULT_VAULT_SETTINGS.coloredFolders),
+    tabFontSize: Math.round(asNumber(data.tabFontSize ?? legacyTabs?.knowledgeFontSize, DEFAULT_VAULT_SETTINGS.tabFontSize, 10, 20)),
+    tabHeight: Math.round(asNumber(data.tabHeight ?? legacyTabs?.knowledgeHeight, DEFAULT_VAULT_SETTINGS.tabHeight, 28, 60)),
+    tabMaxWidth: Math.round(asNumber(data.tabMaxWidth ?? legacyTabs?.knowledgeMaxWidth, DEFAULT_VAULT_SETTINGS.tabMaxWidth, 96, 400)),
     fontSize: asNumber(data.fontSize, DEFAULT_VAULT_SETTINGS.fontSize, 10, 32),
     editorFontSize: asNumber(data.editorFontSize, DEFAULT_VAULT_SETTINGS.editorFontSize, 8, 32),
     wordWrap: asBool(data.wordWrap, DEFAULT_VAULT_SETTINGS.wordWrap),
@@ -456,7 +501,8 @@ export function parseVaultSettings(raw: unknown): VaultSettings {
     showAliases: asBool(data.showAliases, DEFAULT_VAULT_SETTINGS.showAliases),
     hoverPreview: asBool(data.hoverPreview, DEFAULT_VAULT_SETTINGS.hoverPreview),
     useTrash: asBool(data.useTrash, DEFAULT_VAULT_SETTINGS.useTrash),
-    recoveryLimit: asNumber(data.recoveryLimit, DEFAULT_VAULT_SETTINGS.recoveryLimit, 1, 100),
+    recoveryEnabled: asBool(data.recoveryEnabled, DEFAULT_VAULT_SETTINGS.recoveryEnabled),
+    recoveryLimit: Math.floor(asNumber(data.recoveryLimit, DEFAULT_VAULT_SETTINGS.recoveryLimit, 1, 100)),
     inlineAgent: asString(data.inlineAgent, DEFAULT_VAULT_SETTINGS.inlineAgent),
     inlineModel: asString(data.inlineModel, DEFAULT_VAULT_SETTINGS.inlineModel),
     ghostText: asBool(data.ghostText, DEFAULT_VAULT_SETTINGS.ghostText),
@@ -512,7 +558,7 @@ export function parseVaultWorkspace(raw: unknown): VaultWorkspace {
   // Only upgrade the old default. Keep custom orders and any later moves back to the left.
   if (
     railVersion < 3 &&
-    leftRead.topCount === 8 && leftRead.order.join() === "files,tags,graph,dataview,bases,trash,recovery,commands" &&
+    leftRead.topCount === 6 && leftRead.order.join() === "files,tags,graph,dataview,trash,recovery" &&
     rightRead.topCount === 2 && rightRead.order.join() === "search,chat,broken,orphans"
   ) {
     leftRead.order = leftDefaultOrder;
@@ -525,11 +571,16 @@ export function parseVaultWorkspace(raw: unknown): VaultWorkspace {
   const chatWidth = asNumber(data.chatWidth, DEFAULT_VAULT_WORKSPACE.chatWidth, 260, 640);
   const leftPanels = knowledgeSidePanels(assigned.leftOrder);
   const rightPanels = knowledgeSidePanels(assigned.rightOrder);
-  const parsedLeftView = asLeft(data.leftView);
+  const parsedLeftView = asLeft(data.leftView === "history" ? "recovery" : data.leftView);
   const leftActive = activePanelFor(assigned.leftOrder, parsedLeftView === "vault" ? "files" : parsedLeftView);
-  const rightPanelView = activePanelFor(assigned.rightOrder, data.rightPanelView ?? "chat");
-  const rightPanelOpen = rightPanels.length > 0 && (typeof data.rightPanelOpen === "boolean" ? data.rightPanelOpen : chatOpen);
-  const rightPanelWidth = asNumber(data.rightPanelWidth, chatWidth, 220, 640);
+  // Keep a visible sidebar in preference to the old, separate note inspector.
+  const sidebarOpen = asBool(data.rightPanelOpen, chatOpen);
+  const restoreInspector = railVersion < 4 && data.rightOpen === true && !sidebarOpen;
+  const notePanel = data.rightView === "history" ? "recovery" : KNOWLEDGE_NOTE_PANELS.find(view => view === data.rightView) ?? "backlinks";
+  const preferred = restoreInspector ? notePanel : data.rightPanelView ?? "chat";
+  const rightPanelView = activePanelFor(assigned.rightOrder, preferred === "history" ? "recovery" : preferred);
+  const rightPanelOpen = rightPanels.length > 0 && (restoreInspector || (sidebarOpen && data.rightPanelView !== "graph"));
+  const rightPanelWidth = asNumber(restoreInspector ? data.rightWidth : data.rightPanelWidth, chatWidth, 220, 640);
   const leftOpen = leftPanels.length > 0 && asBool(data.leftOpen, true);
   const focusedPane = asString(data.focusedPane, DEFAULT_VAULT_WORKSPACE.focusedPane);
   // Move a visible legacy graph into the editor, keeping its button on the same rail.
@@ -539,17 +590,17 @@ export function parseVaultWorkspace(raw: unknown): VaultWorkspace {
   return {
     version: 1,
     sidebar: asNumber(data.sidebar, DEFAULT_VAULT_WORKSPACE.sidebar, 164, 420),
-    rightWidth: asNumber(data.rightWidth, DEFAULT_VAULT_WORKSPACE.rightWidth, 180, 420),
     leftOpen: leftOpen && data.leftView !== "graph",
-    rightOpen: asBool(data.rightOpen, true),
     leftView: leftActive ?? "files",
-    rightView: asRight(data.rightView),
     railVersion: KNOWLEDGE_RAIL_VERSION,
+    hiddenRailItems: Array.isArray(data.hiddenRailItems)
+      ? [...new Set(data.hiddenRailItems.filter((item): item is KnowledgeRailEntry => item === "settings" || isKnowledgeRailItem(item)))]
+      : [],
     leftOrder: assigned.leftOrder,
     leftTopCount: assigned.leftTopCount,
     rightOrder: assigned.rightOrder,
     rightTopCount: assigned.rightTopCount,
-    rightPanelOpen: rightPanelOpen && data.rightPanelView !== "graph",
+    rightPanelOpen,
     rightPanelView,
     rightPanelWidth,
     focusedPane: graph?.paneId ?? focusedPane,

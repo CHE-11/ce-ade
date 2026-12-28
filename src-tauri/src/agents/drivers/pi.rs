@@ -423,7 +423,7 @@ impl<W: Wire> Driver for Pi<W> {
         let rows: Vec<Value> = found.as_array().into_iter().flatten().filter_map(|model| {
             let id = model_id(model)?;
             // Several providers offer the same model, so the name keeps the provider.
-            Some(json!({"id": id, "name": id, "fast": false, "current": current.as_ref() == Some(&id), "efforts": efforts(model)}))
+            Some(json!({"id": id, "name": id, "fast": false, "current": current.as_ref() == Some(&id), "efforts": efforts(model), "inputModalities": crate::agent_models::input_modalities(model)}))
         }).collect();
         if rows.is_empty() {
             return Err("Pi has no models yet. Run pi in a terminal, then /login.".into());

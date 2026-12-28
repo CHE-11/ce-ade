@@ -18,7 +18,10 @@ function skillItem(command: SlashCommand): MentionItem {
 const NO_HITS: MentionHit[] = [];
 
 /** `@` choices for the vault chat. The vault can differ from the editor's project, so this searches the vault's own index. */
-export function useKnowledgeMentionItems(root: string, mention: ParsedMention | null, visible: boolean, commands: SlashCommand[], openPaths: string[], onError: (message: string) => void) {
+export function useKnowledgeMentionItems(
+  root: string, mention: ParsedMention | null, visible: boolean, commands: SlashCommand[],
+  openPaths: string[], onError: (message: string) => void, vaultSearch?: typeof mentionSearch,
+) {
   const query = mention?.query ?? "";
   const filter = mention?.filter ?? null;
   const search = Boolean(root && visible && mention && filter !== "skill" && filter !== "open");
@@ -34,21 +37,22 @@ export function useKnowledgeMentionItems(root: string, mention: ParsedMention | 
     const timer = window.setTimeout(() => {
       const media = request.filter === "image";
       const kind = request.filter === "dir" ? "folders" : request.filter ? "files" : "all";
+      const searchPaths = vaultSearch ?? mentionSearch;
       // Returns at once when the vault is already indexed.
       void indexProject(request.root)
-        .then(() => mentionSearch(request.root, request.query, kind, media ? 500 : MENTION_LIMIT, openPaths))
+        .then(() => current ? searchPaths(request.root, request.query, kind, media ? 500 : MENTION_LIMIT, openPaths) : NO_HITS)
         .then(hits => { if (current) setResult({ request, hits: media ? mediaHits(hits, MENTION_LIMIT) : hits }); })
         .catch(reason => {
           if (!current) return;
           setResult({ request, hits: NO_HITS });
           onError("Could not search the vault. " + String(reason));
         });
-    }, request.query ? 40 : 0);
+    }, request.query ? (vaultSearch ? 140 : 40) : 0);
     return () => {
       current = false;
       window.clearTimeout(timer);
     };
-  }, [request, openPaths, onError]);
+  }, [request, openPaths, onError, vaultSearch]);
 
   const settled = !request || result?.request === request;
   // Ignore old hits so Enter cannot pick a row from the previous query.
@@ -67,9 +71,9 @@ export function useKnowledgeMentionItems(root: string, mention: ParsedMention | 
       : [];
     if (filter === "skill") return skills.map(skillItem);
     const found = hits.filter(hit => matchesSpacedQuery(hit.path, query));
-    const files = found.filter(hit => !hit.folder);
-    const folders = found.filter(hit => hit.folder).map(pathItem);
-    if (filter) return [...files.map(pathItem), ...folders];
+    // Vault matches keep their rank so an exact folder can precede files inside it.
+    if (!vaultSearch) found.sort((a, b) => Number(a.folder) - Number(b.folder));
+    if (filter) return found.map(pathItem);
     const opened = new Set(openPaths);
     const filters = suggestFilters(query).filter(item => item.id !== "recent")
       .map((item): MentionItem => ({ kind: "filter", key: `filter:${item.id}`, filter: item }));
@@ -79,11 +83,10 @@ export function useKnowledgeMentionItems(root: string, mention: ParsedMention | 
     return [
       ...skills.filter(starts).map(skillItem),
       ...open,
-      ...files.filter(hit => !opened.has(hit.path)).map(pathItem),
-      ...folders,
+      ...found.filter(hit => !opened.has(hit.path)).map(pathItem),
       ...skills.filter(command => !starts(command)).map(skillItem),
       ...filters,
     ];
-  }, [mention, query, filter, commands, openPaths, hits]);
+  }, [mention, query, filter, commands, openPaths, hits, vaultSearch]);
   return { items, searching: !settled };
 }

@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { open, confirm, message } from "@tauri-apps/plugin-dialog";
 import type { StandaloneDocument } from "../../../types/git";
 import { standaloneDocument } from "./git-client";
-import { sameProject, fileName, isPdfPath, isImagePath } from "./paths";
+import { type PathMove, movedPaths, removedPaths, projectKey, joinPath, sameProject, fileName, isPdfPath, isImagePath } from "./paths";
 import { readState, writeState } from "./workspace-state";
 import { fileHistory, fileAttachment } from "./standalone-context";
 
@@ -38,6 +38,46 @@ function createFileSession(persist: boolean) {
     docs.set(path, { ...doc, ...change });
     useFiles.setState({ docs });
   }
+  function checkClosed(root: string, relative: string) {
+    const target = projectKey(joinPath(root, relative));
+    for (const path of useFiles.getState().docs.keys()) {
+      const key = projectKey(path);
+      if (key === target || key.startsWith(target + "/")) throw new Error("Close " + fileName(path) + " first.");
+    }
+  }
+
+  function moveFiles(root: string, moves: PathMove[], apply: () => Promise<unknown>) {
+    return changeFiles(movedPaths(moves, path => checkClosed(root, path), root), apply);
+  }
+
+  function removeFiles(root: string, relative: string, apply: () => Promise<void>) {
+    return changeFiles(removedPaths(joinPath(root, relative)), apply);
+  }
+
+  async function changeFiles(nextPath: (path: string) => string | null, apply: () => Promise<unknown>) {
+    const affected = [...useFiles.getState().docs.values()].filter(doc => nextPath(doc.path) !== doc.path);
+    if (affected.some(doc => doc.saving)) throw new Error("Wait for the selected files to finish saving.");
+    sequence++;
+    for (const doc of affected) updateFile(doc.path, { saving: true });
+    try {
+      await apply();
+    } catch (error) {
+      for (const doc of affected) updateFile(doc.path, { saving: false });
+      throw error;
+    }
+    const state = useFiles.getState();
+    const docs = new Map<string, Session>();
+    for (const [previous, doc] of state.docs) {
+      const path = nextPath(previous);
+      if (path === null) continue;
+      docs.set(path, path === previous ? doc : { ...doc, path, file: { ...doc.file, path }, saving: false });
+    }
+    const recent = [...new Set(state.recent.map(nextPath).filter(path => path !== null))];
+    const active = nextPath(state.active) ?? recent.find(path => docs.has(path)) ?? "";
+    if (persist) writeState(key, { active, recent });
+    useFiles.setState({ docs, active, recent, agentPath: nextPath(state.agentPath) ?? "" });
+  }
+
   async function saveFile(path: string) {
     const doc = useFiles.getState().docs.get(path);
     if (!doc || doc.saving || !dirtyFile(doc)) return;
@@ -104,7 +144,7 @@ function createFileSession(persist: boolean) {
     useFiles.setState({ docs: next });
     return true;
   }
-  return { useFiles, leaveFile, updateFile, saveFile, refreshFile, closeAgentFile, openFiles, closeLocalFile };
+  return { useFiles, checkClosed, moveFiles, removeFiles, leaveFile, updateFile, saveFile, refreshFile, closeAgentFile, openFiles, closeLocalFile };
 }
 
 export const workspaceFiles = createFileSession(true);

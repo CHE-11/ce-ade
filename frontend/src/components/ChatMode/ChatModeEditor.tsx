@@ -15,6 +15,7 @@ import { messageOf } from "@/lib/tree";
 import { TerminalPanelView } from "../Panels/TerminalPanel/TerminalPanelView";
 
 export type ChatDocument = {
+  id: string;
   runner?: ReturnType<typeof fileRunCommand> & { id: string };
   image?: string; directory?: string; project: string; name: string; original: string; text: string;
   saving?: boolean;
@@ -151,13 +152,13 @@ export function ChatModeEditor({ folder, doc, changed, visible, close, error, su
       instance.dispose();
       model.dispose();
     };
-  }, [doc, directory]);
+  }, [doc, doc.name, directory]);
   useChatEditorAppearance(instanceRef, doc.name);
 
   useEffect(() => {
     const instance = instanceRef.current;
     if (instance && directory && visible) return attachCompletions(instance, directory, settings);
-  }, [doc, directory, settings, visible]);
+  }, [doc, doc.name, directory, settings, visible]);
 
   return <section id={"chat-mode-editor" + suffix} className="flex min-h-0 min-w-0 flex-1 flex-col">
     <div id={"chat-editor-header" + suffix} className="flex h-9 shrink-0 items-center gap-2 border-b border-zinc-800 px-3 text-xs">

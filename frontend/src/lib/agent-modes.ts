@@ -29,8 +29,8 @@ export const MODE_TOOLS: { id: ModeToolId; label: string; server: string }[] = [
 
 export const SIMPLE_ATTACHMENT_DIRECTIVE = "Keep edits focused. Skip builds and checks unless requested.";
 
-const FULL_CONTEXT = { rules: true, skills: true, mcp: true, taskGuidance: true };
-const SIMPLE_CONTEXT = { rules: false, skills: false, mcp: false, taskGuidance: false };
+const FULL_CONTEXT = { rules: true, skills: true, mcp: true, taskGuidance: true, allModels: false };
+const SIMPLE_CONTEXT = { rules: false, skills: false, mcp: false, taskGuidance: false, allModels: false };
 
 const PLAN_DIRECTIVE =
   "Do not edit files or run commands that change anything. Inspect the relevant code and existing tests. Identify concrete files, constraints and dependencies. Break the work into ordered, independently verifiable steps. Include acceptance criteria and specific checks as checklist items. Record assumptions and unresolved decisions. Preserve completed steps on revisions and include new requests without losing earlier requirements. If requirements, scope, or design choices are ambiguous or blocked, call ask_question to clarify with the user and wait for their answers before finalizing the plan. When revising an existing plan or updating findings across steps, emit an updated plan between standalone lines <!-- plan-update --> and <!-- /plan-update --> as soon as new details or scope changes emerge, and end with the complete Markdown plan. Otherwise your final response must be the complete Markdown plan. Start the first line with '# Plan: ' followed by a short title. Use ## Goal, ## Files to change, ## Implementation, ## Risks and ## Verification headings and a Markdown checklist with - [ ] for pending implementation and verification steps. Do not add a preamble, wrap the plan in a code fence or summarize it in chat. For revisions, preserve user edits and return the full updated plan. Stop after the plan.";
@@ -308,6 +308,7 @@ export function modeSpecOf(mode: ModeDefinition): ModeSpec {
     permission: modePermission(mode),
     tools: mode.tools,
     graph: resolvedGraph,
+    jevAllModels: mode.context.allModels === true && resolvedGraph?.nodes.some(item => item.kind === "jev") ? true : undefined,
   };
 }
 
@@ -317,8 +318,11 @@ export function previewPrompt(mode: ModeDefinition, user = "Do the requested wor
   return [instruction, user].filter(Boolean).join("\n\n");
 }
 
-export function previewNodePrompt(node: ModeNode, user = "Do the requested work.") {
-  if (node.kind === "jev") return "TypeSafe Jev checks complexity and risk using only the prompt text.\n\n" + user;
+export function previewNodePrompt(node: ModeNode, context: ModeDefinition["context"], user = "Do the requested work.") {
+  if (node.kind === "jev") {
+    const input = context.allModels ? "the prompt and the current provider’s available models (JSON)" : "only the prompt text";
+    return `TypeSafe Jev checks complexity and risk using ${input}.\n\n${user}`;
+  }
   const instruction = node.instruction.trim();
   const block = instruction ? `<!-- ce-ade-mode -->\n${instruction}\n<!-- /ce-ade-mode -->` : "";
   return [block, user].filter(Boolean).join("\n\n");

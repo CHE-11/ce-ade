@@ -12,6 +12,7 @@ pub struct ModeContextFlags {
     pub skills: bool,
     pub mcp: bool,
     pub task_guidance: bool,
+    pub all_models: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -72,6 +73,7 @@ pub struct ModeSpec {
     pub permission: Option<String>,
     pub tools: Option<Vec<String>>,
     pub graph: Option<ModeGraph>,
+    pub jev_all_models: bool,
 }
 
 pub fn is_builtin(id: &str) -> bool {

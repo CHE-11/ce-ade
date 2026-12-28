@@ -5,12 +5,17 @@ import { readVaultText } from "@/lib/knowledge-vault-io";
 import { VaultFiles } from "./VaultFiles";
 
 const folder = VAULT_DIR + "/components";
+const maxFrameHeight = 1600;
+
+export async function listVaultComponents(root: string) {
+  const entries = await listDirectory(root, folder);
+  return entries.filter(entry => entry.kind === "file" && /^[A-Z]\w*\.(mdx|jsx|tsx)$/.test(entry.name));
+}
 
 async function loadComponents(root: string) {
-  const [compiler, { default: runtime }, entries] = await Promise.all([
-    import("@/lib/knowledge-mdx"), import("virtual:knowledge-runtime"), listDirectory(root, folder),
+  const [compiler, { default: runtime }, names] = await Promise.all([
+    import("@/lib/knowledge-mdx"), import("virtual:knowledge-runtime"), listVaultComponents(root),
   ]);
-  const names = entries.filter(entry => entry.kind === "file" && /^[A-Z]\w*\.(mdx|jsx|tsx)$/.test(entry.name));
   const files = new Map(await Promise.all(names.map(async ({ name }) =>
     [name, await readVaultText(root, folder + "/" + name)] as const)));
   return { root, files, compiler, runtime };
@@ -25,7 +30,13 @@ function frameDocument(runtime: string, data: unknown) {
   const payload = JSON.stringify(data).replaceAll("<", "\\u003c");
   return `<!doctype html><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'">
-<style>:root{color-scheme:light dark}body{margin:0;color:CanvasText;font:14px/1.5 system-ui;overflow-wrap:anywhere}#content{display:flow-root}button,input{font:inherit}[role=alert]{color:orange}</style>
+<style>
+/* Keep the old viewport from scrolling while the parent applies a new height. */
+:root{color-scheme:light dark;overflow:hidden}
+body{margin:0;color:CanvasText;font:14px/1.5 system-ui;overflow-wrap:anywhere}
+#content{display:flow-root;max-height:${maxFrameHeight}px;overflow:auto}
+button,input{font:inherit}[role=alert]{color:orange}
+</style>
 <div id="content"></div><script id="modules" type="application/json">${payload}</script>
 <script>${runtime.replace(/<\/script/gi, "<\\/script")}</script>`;
 }
@@ -71,7 +82,7 @@ export function VaultComponent({ id, tag }: { id: string; tag: Preview["tags"][n
       const node = frame.current;
       if (!node || event.source !== node.contentWindow || event.data?.type !== "knowledge-component-height") return;
       const height = event.data.height;
-      if (Number.isFinite(height)) node.style.height = Math.min(1600, Math.max(24, height)) + "px";
+      if (Number.isFinite(height)) node.style.height = Math.min(maxFrameHeight, Math.max(24, height)) + "px";
     }
     window.addEventListener("message", resize);
     return () => window.removeEventListener("message", resize);

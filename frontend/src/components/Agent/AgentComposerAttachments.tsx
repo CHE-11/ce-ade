@@ -7,11 +7,12 @@ import { domId } from "../../lib/tree";
 import { FileIcon } from "../Editor/FileIcon";
 import { AttachmentPreviewButton } from "./AttachmentPreviewButton";
 
-export function AgentComposerAttachments({ sid, project, context, media, onRemoveContext, onRemoveMedia }: {
+export function AgentComposerAttachments({ sid, project, context, media, compact, onRemoveContext, onRemoveMedia }: {
   sid: (id: string) => string;
   project: string | null;
   context: AgentContext[];
   media: AgentMedia[];
+  compact?: boolean;
   onRemoveContext: (id: string) => void;
   onRemoveMedia: (id: string) => void;
 }) {
@@ -25,7 +26,9 @@ export function AgentComposerAttachments({ sid, project, context, media, onRemov
   }
 
   return (
-    <div id={sid("agent-context")} className="flex flex-wrap gap-1 px-2 pt-2">
+    <div id={sid("agent-context")} className={compact
+      ? "flex min-w-0 basis-full flex-wrap gap-1 py-0.5 pl-5 [--chat-text-size:11px]"
+      : "flex flex-wrap gap-1 px-2 pt-2"}>
       {context.map((item) => (
         <span id={domId(sid("agent-context-chip"), item.id)} key={item.id} data-attachment-id={item.id} title={item.chat || item.page ? undefined : item.path} className="flex max-w-full items-center gap-1 rounded bg-zinc-800 py-0.5 pr-0.5 pl-1.5 text-[length:var(--chat-text-size)] text-zinc-300">
           {item.chat ? (

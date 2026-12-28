@@ -20,7 +20,8 @@ import { ownsTurn, proposedText } from "../standalone-context";
 import { useFiles, updateFile, standaloneAttachments } from "../standalone";
 import { attachmentsForChatSend } from "../ai-chat-mentions";
 import { parseChatFileEdits } from "../chat-file-edits";
-import { chatTabSelection } from "../ai-chat-models";
+import { rejectsImages } from "../agent-models";
+import { chatHasImages, chatTabSelection } from "../ai-chat-models";
 import { readState, writeState } from "../workspace-state";
 import { useSettings } from "./settings";
 import { isOnline } from "../use-online";
@@ -504,6 +505,9 @@ const useAiChat = create<AiChatStore>((set, get) => ({
       attachments = state.project.startsWith("standalone:")
         ? await standaloneAttachments(state.project, state.attachments)
         : await attachmentsForChatSend(state.draft, state.project, state.attachments, !!chatFolder);
+      if (chatHasImages(attachments) && rejectsImages(model, get().models)) {
+        throw new Error(`Images not accepted by ${model}. Remove images or switch models.`);
+      }
       if (chatFolder) {
         attachments = attachments.map(item => {
           if (!item.path.startsWith("files/")) return item;
@@ -739,7 +743,7 @@ const useAiChat = create<AiChatStore>((set, get) => ({
   },
 }));
 
-return { scroll: { top: 0, pinned: true }, useAiChat, startAiChatPump, setStreamRevealMounted, reportStreamReveal, chatFolder };
+return { scroll: { top: 0, pinned: true }, useAiChat, startAiChatPump, setStreamRevealMounted, reportStreamReveal, chatFolder, scoped };
 }
 
 export const defaultChat = createChatSession();

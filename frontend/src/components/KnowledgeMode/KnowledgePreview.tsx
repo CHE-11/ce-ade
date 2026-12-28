@@ -1,28 +1,29 @@
 import { VaultFiles } from "./VaultFiles";
-import { useContext, useEffect, useRef } from "react";
-import { cn } from "@/lib/cn";
+import { useContext, useEffect, type RefObject } from "react";
+import { scaledPx, useZoomLevel } from "@/lib/zoom";
 import { findHeading } from "@/lib/markdown-links";
 import { OpenKnowledgeLink } from "./KnowledgeLinkDialog";
 import type { VaultNote } from "@/lib/knowledge-index";
 import type { VaultSettings } from "@/lib/knowledge-vault";
 import { joinPath, projectKey } from "@/lib/paths";
 import { aliasIndex, resolveNoteLink, slashPath, toggleTaskLine } from "@/lib/knowledge-wiki";
+import { knowledgeFonts } from "./knowledge-settings";
 import { KnowledgeLivePreview } from "./KnowledgeLivePreview";
 import { KnowledgeMarkdown } from "./KnowledgeMarkdown";
 import { MarkdownFolds } from "../Editor/MarkdownSection";
 import { useState } from "react";
 
 type Props = {
+  root: RefObject<HTMLDivElement | null>;
   id: string;
   paneId: string;
   path: string;
   text: string;
   notes: VaultNote[];
-  readable: boolean;
   fontSize?: number;
   live?: boolean;
   heading?: string;
-  settings: Pick<VaultSettings, "showFrontmatter" | "showUnresolvedLinks" | "foldHeadings" | "createMissingNotes" | "hoverPreview" | "showProperties">;
+  settings: Pick<VaultSettings, "showFrontmatter" | "showUnresolvedLinks" | "foldHeadings" | "createMissingNotes" | "hoverPreview" | "showProperties" | "fontFamily">;
   onChange?: (text: string) => void;
   onOpenPath: (path: string, heading?: string) => void;
   onCreateNote: (name: string) => void;
@@ -32,8 +33,7 @@ type Props = {
   onInsertTemplate?: () => void;
 };
 
-export function KnowledgePreview({ id, paneId, path, text, notes, readable, fontSize, live, heading, settings, onChange, onOpenPath, onCreateNote, onError, onHoverNote, onHoverTag, onInsertTemplate }: Props) {
-  const root = useRef<HTMLDivElement>(null);
+export function KnowledgePreview({ root, id, paneId, path, text, notes, fontSize, live, heading, settings, onChange, onOpenPath, onCreateNote, onError, onHoverNote, onHoverTag, onInsertTemplate }: Props) {
   const [folded, setFolded] = useState<ReadonlySet<number>>(() => new Set());
   const relative = notes.find(note => projectKey(note.absolute) === projectKey(path))?.path ?? slashPath(path);
   const files = useContext(VaultFiles);
@@ -60,8 +60,7 @@ export function KnowledgePreview({ id, paneId, path, text, notes, readable, font
       return;
     }
     if (link.kind === "heading") {
-      const headings = Array.from(root.current?.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6") ?? []);
-      findHeading(headings, link.heading)?.scrollIntoView({ block: "start" });
+      onOpenPath(path, link.heading);
       return;
     }
     if (link.path) {
@@ -83,7 +82,7 @@ export function KnowledgePreview({ id, paneId, path, text, notes, readable, font
 
   useEffect(() => {
     if (!heading || !root.current) return;
-    const headings = Array.from(root.current.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6"));
+    const headings = Array.from(root.current.querySelectorAll<HTMLElement>(":is(h1,h2,h3,h4,h5,h6):not([data-toc-title])"));
     findHeading(headings, heading)?.scrollIntoView({ block: "start" });
     if (heading.startsWith("^")) {
       const block = Array.from(root.current.querySelectorAll<HTMLElement>("[data-md-start]")).find(node => node.textContent?.includes(heading));
@@ -91,18 +90,20 @@ export function KnowledgePreview({ id, paneId, path, text, notes, readable, font
     }
   }, [heading, text]);
 
-  // The default 14 maps to text-sm (0.875rem), so note text follows app zoom.
-  const noteStyle = fontSize ? { fontSize: `${fontSize / 16}rem` } : undefined;
+  const zoom = useZoomLevel();
+  const noteStyle = {
+    fontFamily: knowledgeFonts[settings.fontFamily],
+    fontSize: fontSize ? scaledPx(fontSize, zoom) : undefined,
+  };
   if (live && onChange) {
     return (
-      <div id={id} ref={root} className="flex min-h-0 flex-1 flex-col text-sm" style={noteStyle}>
+      <div id={id} ref={root} className="flex min-h-0 flex-1 flex-col leading-normal" style={noteStyle}>
         <KnowledgeLivePreview
           id={id + "-live"}
           paneId={paneId}
           path={path}
           text={text}
           notes={notes}
-          readable={readable}
           heading={heading}
           showFrontmatter={settings.showFrontmatter}
           showUnresolvedLinks={settings.showUnresolvedLinks}
@@ -121,7 +122,7 @@ export function KnowledgePreview({ id, paneId, path, text, notes, readable, font
   }
 
   return (
-    <div id={id} ref={root} className={cn("min-h-0 flex-1 overflow-auto px-6 py-4 text-sm", readable && "mx-auto w-full max-w-3xl")} style={noteStyle}>
+    <div id={id} ref={root} className="min-h-0 flex-1 overflow-auto px-6 py-4 leading-normal outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-500" style={noteStyle}>
       <MarkdownFolds.Provider value={settings.foldHeadings ? { id, folded, toggle: line => setFolded(current => {
         const next = new Set(current);
         if (!next.delete(line)) next.add(line);
@@ -143,7 +144,7 @@ export function KnowledgePreview({ id, paneId, path, text, notes, readable, font
           onHoverTag={onHoverTag}
         />
       </MarkdownFolds.Provider>
-      {!text.trim() && <p id={id + "-empty"} className="text-sm text-zinc-500">This note is empty.</p>}
+      {!text.trim() && <p id={id + "-empty"} className="text-zinc-500">This note is empty.</p>}
     </div>
   );
 }

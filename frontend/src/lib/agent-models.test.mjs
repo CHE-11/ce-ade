@@ -1,8 +1,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { tokenPrice, composerModels, providerModels, sortModels, gatewayMetadata, orderAgents, DAEMON_AGENTS, reorderShown, runtimeAgents, BUILTIN_AGENTS, advertisedModelsFor, antigravityEffort, offeredThinking, clampThinking } from "./agent-models.ts";
+import { rejectsImages, tokenPrice, composerModels, providerModels, sortModels, gatewayMetadata, orderAgents, DAEMON_AGENTS, reorderShown, runtimeAgents, BUILTIN_AGENTS, advertisedModelsFor, antigravityEffort, offeredThinking, clampThinking } from "./agent-models.ts";
 
 const model = id => ({ id, name: id });
+
+test("image support follows the selected model, with provider data ahead of catalog prices", () => {
+  const text = { ...model("plain"), inputModalities: ["text"] };
+  const vision = { ...model("camera"), inputModalities: ["text", "image"] };
+  const probe = { agent: "codex", session: "ce-ade-models", models: [text, vision, model("custom")] };
+  const quotes = [{ ...vision, id: "plain", inputPerMillion: 1, outputPerMillion: 2, releaseDate: "2026-01-01", lastUpdated: "2026-01-01" }];
+  const choices = composerModels(providerModels("codex", "plain", quotes, [probe]));
+  assert.deepEqual(choices.catalog.map(row => row.inputModalities), [["text"], ["text", "image"], undefined]);
+});
+
+test("Ergo rejects images before discovery, explicit inputs win and unknown models remain usable", () => {
+  assert.equal(rejectsImages("amazon/ergo-1.0", []), true);
+  assert.equal(rejectsImages("ergo-1.0", []), true);
+  assert.equal(rejectsImages("amazon/ergo-1.0", [{ id: "amazon/ergo-1.0", inputModalities: ["text", "image"] }]), false);
+  assert.equal(rejectsImages("other/ergo-1.0", []), false);
+  assert.equal(rejectsImages("unknown", [{ id: "unknown", inputModalities: [] }]), false);
+  const probe = { agent: "pi", session: "ce-ade-models", models: [{ ...model("plain"), inputModalities: ["text", "audio"] }] };
+  const choices = providerModels("pi", "", [], [{ agent: "pi", session: "old", models: [model("plain")] }, probe]);
+  assert.equal(rejectsImages("plain", choices.rows), true);
+});
 
 test("Codex uses the Settings probe even when a chat advertises retired models", () => {
   const chats = [{ agent: "codex", session: "chat", models: [model("old")] }];

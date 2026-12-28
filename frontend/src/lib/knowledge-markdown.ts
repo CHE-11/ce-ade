@@ -1,10 +1,15 @@
 import { defaultUrlTransform } from "react-markdown";
 import { extractWikiLinks, wikiHref } from "./knowledge-wiki";
+import { mediaInfo } from "./media-types";
+
+type Point = { line: number; column: number; offset?: number };
 
 type MdNode = {
   type: string;
   value?: string;
   url?: string;
+  alt?: string;
+  position?: { start: Point; end: Point };
   children?: MdNode[];
   data?: { hName?: string; hProperties?: Record<string, string> };
 };
@@ -33,15 +38,37 @@ function splitTags(value: string): MdNode[] {
   return nodes.length ? nodes : [{ type: "text", value }];
 }
 
-function splitText(value: string): MdNode[] {
+function splitText(value: string, position: MdNode["position"], source: string): MdNode[] {
   const links = extractWikiLinks(value);
   if (!links.length) return splitTags(value);
   const nodes: MdNode[] = [];
   let cursor = 0;
+  let searchFrom = position?.start.offset ?? 0;
   for (const link of links) {
-    if (link.start > cursor) nodes.push(...splitTags(value.slice(cursor, link.start)));
+    if (link.start > cursor) {
+      const gap = value.slice(cursor, link.start);
+      if (nodes.at(-1)?.type === "link" && !link.embed && /^[ \t]*\r?\n[ \t]*$/.test(gap)) {
+        nodes.push({ type: "break" });
+      } else {
+        nodes.push(...splitTags(gap));
+      }
+    }
     const label = link.alias || link.target + (link.heading ? " > " + link.heading : "");
-    if (link.embed) {
+    if (link.embed && mediaInfo(link.target)) {
+      // Markdown can decode escapes and entities before this pass. Locate the literal
+      // token within this text node so repeated images have distinct edit ranges.
+      const image: MdNode = { type: "image", url: link.target, alt: link.alias };
+      const offset = source.indexOf(link.raw, searchFrom);
+      if (position && offset >= 0 && offset + link.raw.length <= (position.end.offset ?? 0)) {
+        const prefix = source.slice(position.start.offset, offset);
+        const lines = prefix.split("\n");
+        const line = position.start.line + lines.length - 1;
+        const column = lines.length === 1 ? position.start.column + prefix.length : lines.at(-1)!.length + 1;
+        searchFrom = offset + link.raw.length;
+        image.position = { start: { line, column, offset }, end: { line, column: column + link.raw.length, offset: searchFrom } };
+      }
+      nodes.push(image);
+    } else if (link.embed) {
       nodes.push({
         type: "wikiEmbed",
         data: { hName: "div", hProperties: { "data-wiki-embed": link.target, "data-wiki-heading": link.heading } },
@@ -60,13 +87,13 @@ function splitText(value: string): MdNode[] {
   return nodes;
 }
 
-function rewrite(node: MdNode) {
+function rewrite(node: MdNode, source: string) {
   if (!node.children || node.type === "code" || node.type === "inlineCode" || node.type === "link") return;
   const children: MdNode[] = [];
   for (const child of node.children) {
-    if (child.type === "text" && child.value) children.push(...splitText(child.value));
+    if (child.type === "text" && child.value) children.push(...splitText(child.value, child.position, source));
     else {
-      rewrite(child);
+      rewrite(child, source);
       children.push(child);
     }
   }
@@ -74,7 +101,7 @@ function rewrite(node: MdNode) {
 }
 
 export function remarkWikiLinks() {
-  return (tree: MdNode) => rewrite(tree);
+  return (tree: MdNode, file: { value: string | Uint8Array }) => rewrite(tree, String(file.value));
 }
 
 function calloutText(node: MdNode) {

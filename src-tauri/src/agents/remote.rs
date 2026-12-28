@@ -723,6 +723,8 @@ pub(super) struct Model {
     pub fast: bool,
     pub current: bool,
     pub efforts: Vec<String>,
+    #[serde(rename = "inputModalities", skip_serializing_if = "Option::is_none")]
+    pub input_modalities: Option<Vec<String>>,
 }
 
 /// Asks the provider which models the account can use, and keeps the answer for the next start.

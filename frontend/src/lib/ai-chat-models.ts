@@ -1,4 +1,11 @@
-import type { AiChatModel, AiChatSettings, ChatTabOptions } from "../../../types/git";
+import type { AiChatAttachment, AiChatModel, AiChatSettings, ChatTabOptions } from "../../../types/git";
+
+// Match ai_chat::image_mime. Selections and folder listings travel as text.
+export function chatHasImages(attachments: readonly AiChatAttachment[], project = "") {
+  const image = /\.(?:png|jpe?g|gif|webp|bmp|avif|ico|heic|heif)$/i;
+  return (project.startsWith("standalone:") && image.test(project)) ||
+    attachments.some(item => !item.folder && !item.selection?.trim() && image.test(item.path));
+}
 
 export function hiddenAiChatModels(settings: Pick<AiChatSettings, "hiddenModels" | "provider">, provider = settings.provider) {
   return settings.hiddenModels?.[provider] ?? [];

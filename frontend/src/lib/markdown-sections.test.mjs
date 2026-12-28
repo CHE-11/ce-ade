@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
-import { createElement } from "react";
+import { createContext, createElement } from "react";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import { componentTags } from "./knowledge-mdx.ts";
 import { moveFolds } from "./markdown-sections.ts";
 
-function component(path, { react, document } = {}) {
+function component(path, { react, document, mocks = {} } = {}) {
   const url = new URL(path, import.meta.url);
   const require = createRequire(url);
   const { outputText } = ts.transpileModule(readFileSync(url, "utf8"), {
@@ -15,6 +18,7 @@ function component(path, { react, document } = {}) {
   });
   const exports = {};
   new Function("exports", "require", "document", "window", outputText)(exports, name => {
+    if (name in mocks) return mocks[name];
     if (name === "react" && react) return react;
     if (!name.startsWith(".")) return require(name);
     const tsx = new URL(name + ".tsx", url);
@@ -96,6 +100,102 @@ test("Knowledge component markers survive sanitizing without allowing scripts or
   }));
   assert.match(html, /id="component-0"/);
   assert.doesNotMatch(html, /script|onclick|bad\(\)/);
+});
+
+test("MDX previews hide viewport overflow while resizing and let tall components scroll", () => {
+  const library = { root: "/vault", compiler: { componentTags, compileComponent: () => ({}) }, runtime: "" };
+  const { useVaultComponents } = component("../components/KnowledgeMode/VaultComponent.tsx", {
+    react: {
+      useContext: () => ({ root: library.root }), useEffect() {}, useMemo: fn => fn(),
+      useState: value => [value === null ? library : value],
+    },
+    mocks: { "@/lib/git-client": {}, "@/lib/knowledge-vault": {}, "@/lib/knowledge-vault-io": {}, "./VaultFiles": {} },
+  });
+  const source = "<Admonition collapsible />";
+  const [tag] = useVaultComponents("test.mdx", source, source).tags;
+  const css = tag.document.match(/<style>([^<]+)<\/style>/)[1];
+  assert.match(css, /:root\s*\{[^}]*overflow:\s*hidden/);
+  assert.match(css, /#content\s*\{[^}]*max-height:\s*1600px/);
+  assert.match(css, /#content\s*\{[^}]*overflow:\s*auto/);
+});
+
+test("unrelated note updates keep MDX frames mounted and only changed tags reload", async () => {
+  // Let React reconcile the real Markdown tree. Record only iframe navigations.
+  const loads = [];
+  const document = {
+    nodeType: 9, addEventListener() {},
+    createTextNode: text => ({ nodeType: 3, nodeValue: text }),
+    createElement: tag => ({
+      nodeType: 1, tagName: tag.toUpperCase(), ownerDocument: document,
+      addEventListener() {}, appendChild() {}, removeChild() {}, insertBefore() {}, removeAttribute() {},
+      setAttribute(name, value) {
+        if (tag === "iframe" && name.toLowerCase() === "srcdoc") loads.push(value);
+      },
+    }),
+  };
+  document.defaultView = { document, HTMLIFrameElement: class {} };
+  const { KnowledgeMarkdown } = component("../components/KnowledgeMode/KnowledgeMarkdown.tsx", { mocks: {
+    "./VaultFiles": { VaultFiles: createContext({ root: "/vault", paths: [] }) },
+    "./KnowledgeImage": { ImageDocument: createContext(null) },
+    "./VaultComponent": {
+      useVaultComponents: (_, source, draft) => componentTags(source, draft),
+      VaultComponent: ({ tag }) => createElement("iframe", { srcDoc: tag.source }),
+    },
+    "../Editor/MarkdownSection": { MarkdownFolds, MarkdownSection },
+    "../Panels/PullRequestsPanel/PullRequestMarkdown": { PullRequestMarkdown },
+    "@/lib/knowledge-wiki": { aliasIndex: () => new Map(), extractTasks: () => [], splitFrontmatter: () => null },
+    "@/lib/knowledge-markdown": { remarkWikiLinks() {}, remarkCallouts() {} },
+    "@/lib/knowledge-toc": {}, "@/lib/knowledge-dataview": {},
+    "@/lib/paths": { relativeTo: () => "test.mdx" }, "@/lib/cn": { cn: () => "" },
+  } });
+  const previousWindow = globalThis.window;
+  globalThis.window = document.defaultView;
+  const root = createRoot(document.createElement("div"));
+  const render = (draft, count) => flushSync(() => root.render(createElement(KnowledgeMarkdown, {
+    id: "preview", path: "/vault/test.mdx", notes: [], onOpenUrl() {}, draft,
+    text: "# Heading\n\n<Counter start={" + count + "} />\n\n- <Badge />\n\n> <Card />",
+  })));
+  try {
+    render("first", 1);
+    assert.deepEqual(loads, ["<Counter start={1} />", "<Badge />", "<Card />"]);
+    loads.length = 0;
+    render("typing elsewhere", 1);
+    assert.deepEqual(loads, []);
+    render("updated", 2);
+    assert.deepEqual(loads, ["<Counter start={2} />"]);
+  } finally {
+    root.unmount();
+    // React reads window.event in the microtasks queued by flushSync.
+    await new Promise(resolve => setImmediate(resolve));
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
+
+test("multiline MDX components render in place and retain their full live edit range", () => {
+  const source = `# Business and Career
+
+<Admonition
+  type="quote"
+  title="Food for thought"
+  collapsible
+>
+  A multiline
+  quote.
+</Admonition>
+
+After <Badge />`;
+  const { markdown, tags } = componentTags(source, source);
+  const html = renderToStaticMarkup(createElement(PullRequestMarkdown, {
+    id: "mdx", wikiLinks: true, editorSection: MarkdownSection, source: markdown,
+    components: { span: ({ node, children }) => {
+      const tag = tags[node.properties.dataVaultComponent];
+      return tag ? createElement("iframe", { title: tag.name }) : children;
+    } },
+  }));
+  assert.match(html, /data-md-start="3" data-md-end="10"[^>]*><iframe title="Admonition"/);
+  assert.match(html, /data-md-start="12"[^>]*>After <iframe title="Badge"/);
+  assert.doesNotMatch(html, /data-vault-component/);
 });
 
 function render(source, lines = [], offset = 0, continues = false) {

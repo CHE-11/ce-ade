@@ -3697,6 +3697,8 @@ fn reasoning_option(options: &[AdvertisedConfig]) -> Option<&AdvertisedConfig> {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AdvertisedModel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_modalities: Option<Vec<String>>,
     #[serde(default)]
     pub fast: bool,
     pub id: String,
@@ -3765,6 +3767,7 @@ fn read_cli_models_cache(path: &Path) -> Option<Vec<AdvertisedModel>> {
             }
             let name = model.name.trim();
             Some(AdvertisedModel {
+                input_modalities: model.input_modalities,
                 fast: model.fast,
                 name: if name.is_empty() {
                     id.clone()
@@ -3810,7 +3813,8 @@ pub fn probe_agent_models(agent: &str) -> Result<SessionModelCatalog, String> {
     if agent == "codex" {
         let models = crate::agent_cli::codex_models()?
             .into_iter()
-            .map(|(id, name, fast, efforts)| AdvertisedModel {
+            .map(|(id, name, fast, efforts, input_modalities)| AdvertisedModel {
+                input_modalities,
                 id,
                 name,
                 fast,
@@ -3831,10 +3835,12 @@ pub fn probe_agent_models(agent: &str) -> Result<SessionModelCatalog, String> {
                 id: model.id,
                 name: model.name,
                 fast: model.fast,
+                input_modalities: model.input_modalities,
                 efforts: advertised_efforts(&model.efforts),
             }).collect::<Vec<_>>()
         }).or_else(|| crate::agent_cli::pi_models().ok().map(|rows| {
-            rows.into_iter().map(|(id, name, thinking)| AdvertisedModel {
+            rows.into_iter().map(|(id, name, thinking, images)| AdvertisedModel {
+                input_modalities: images.map(|yes| if yes { vec!["text".into(), "image".into()] } else { vec!["text".into()] }),
                 id,
                 name,
                 fast: false,
@@ -3858,6 +3864,7 @@ pub fn probe_agent_models(agent: &str) -> Result<SessionModelCatalog, String> {
                 id: model.id,
                 name: model.name,
                 fast: model.fast,
+                input_modalities: model.input_modalities,
                 efforts: advertised_efforts(&model.efforts),
             }).collect();
         return Ok(SessionModelCatalog { agent: agent.into(), session: MODEL_PROBE_SESSION.into(), cwd: String::new(), models });
@@ -5530,18 +5537,21 @@ mod tests {
 
         let models = vec![
             super::AdvertisedModel {
+                input_modalities: None,
                 fast: false,
                 id: "auto".into(),
                 name: "Auto".into(),
                 efforts: None,
             },
             super::AdvertisedModel {
+                input_modalities: None,
                 fast: false,
                 id: "  ".into(),
                 name: "Blank".into(),
                 efforts: None,
             },
             super::AdvertisedModel {
+                input_modalities: None,
                 fast: false,
                 id: "gemini-4-neon-high".into(),
                 name: " ".into(),
@@ -5554,12 +5564,14 @@ mod tests {
             read_back,
             vec![
                 super::AdvertisedModel {
+                    input_modalities: None,
                     fast: false,
                     id: "auto".into(),
                     name: "Auto".into(),
                     efforts: None,
                 },
                 super::AdvertisedModel {
+                    input_modalities: None,
                     fast: false,
                     id: "gemini-4-neon-high".into(),
                     name: "gemini-4-neon-high".into(),

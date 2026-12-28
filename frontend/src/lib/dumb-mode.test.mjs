@@ -61,7 +61,7 @@ test("a large folder is cut off and says so, and unreadable files do not block i
   await assert.rejects(ask([file("a.bin")], async () => ({ file: { binary: true } })), /binary/);
 });
 
-test("batch rename checks all local tabs before moving anything and permits a closed-file swap", async () => {
+test("batch rename gives local tabs one swap without temporary names", async () => {
   const source = await readFile(new URL("../components/Panels/ExplorerPanel/BatchRename.ts", import.meta.url), "utf8");
   const moves = [];
   const imports = {
@@ -77,11 +77,15 @@ test("batch rename checks all local tabs before moving anything and permits a cl
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText, { exports, crypto, require: id => imports[id.split("/").at(-1)] });
   const files = ["a", "b"].map(relativePath => ({ rootProject: "root", relativePath, isFolder: false }));
-  await assert.rejects(exports.batchRename(files, "b\na", path => {
-    if (path === "b") throw Error("Close b first");
-  }), /Close b first/);
+  await assert.rejects(exports.batchRename(files, "b\na", async () => {
+    throw Error("Still saving");
+  }), /Still saving/);
   assert.deepEqual(moves, []);
-  await exports.batchRename(files, "b\na", () => {});
+  await exports.batchRename(files, "b\na", async (changes, apply) => {
+    assert.deepEqual(Array.from(changes, ({ from, to }) => [from, to]), [["a", "b"], ["b", "a"]]);
+    assert.equal(moves.length, 0);
+    await apply();
+  });
   assert.equal(moves.length, 4);
   assert.deepEqual(moves.slice(2), [[moves[0][1], "b"], [moves[1][1], "a"]]);
 });

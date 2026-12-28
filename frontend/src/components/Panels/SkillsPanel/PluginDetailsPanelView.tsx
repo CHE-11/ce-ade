@@ -2,7 +2,7 @@ import { Combobox } from "@/components/Combobox";
 import { useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import type { PluginPreview, PluginConfig, ManagedPlugin } from "../../../../../types/git";
-import { pluginChange, pluginInstall, pluginPreview } from "../../../lib/git-client";
+import { pluginChange, pluginInstall } from "../../../lib/git-client";
 import { useAgents } from "../../../lib/stores/agents";
 import { usePlugins } from "../../../lib/stores/plugins";
 import { pluginCompatibility, pluginEnabled, pluginSkillLabel } from "../../../lib/plugins/configuration";
@@ -137,18 +137,17 @@ interface Props {
   project: string | null;
   onBack: () => void;
   onPreview: (preview: PluginPreview) => void;
-  onInstalled: (id: string) => void;
 }
 
 /** Review, install, update and configure one plugin. Mount with a key for the plugin and revision. */
-export function PluginDetailsPanelView({sid,preview,project,onBack,onPreview,onInstalled}:Props) {
+export function PluginDetailsPanelView({sid,preview,project,onBack,onPreview}:Props) {
   const prefix=sid("");
   const {items,run,busy}=usePlugins();
   const installed=items.find(p=>p.current.info.id===preview.id);
   const local = preview.source.startsWith("local:");
-  const needsFolder = preview.source === "local:";
+  const hasFolder = local && preview.source !== "local:";
   const review = () => run("Inspecting plugin", async () => {
-    const next = local ? await previewFolder() : await pluginPreview(preview.source);
+    const next = await previewFolder();
     if (!next) return;
     if (next.id !== preview.id) throw new Error("Select the original plugin folder or add this one from the plugin list.");
     onPreview(next);
@@ -173,30 +172,28 @@ export function PluginDetailsPanelView({sid,preview,project,onBack,onPreview,onI
         {installed&&<p id={prefix+"plugins-installed-at"}>Installed {new Date(installed.current.installed*1000).toLocaleDateString()} · {installed.current.info.revision.slice(0,10)}</p>}
       </div>
       {installed&&<Configuration prefix={prefix} key={JSON.stringify([preview.id,project,installed.current.directory])} item={installed} project={project}/>}
-      <h4 id={prefix+"plugins-install-title"} className={heading}>{installed?"Update or repair":"Installation preview"}</h4>
-      {installed && <button id={prefix+"plugins-review-update"} className={button} onClick={review}>
-        {local ? "Choose folder to review changes" : "Review latest revision"}
+      <h4 id={prefix+"plugins-install-title"} className={heading}>{!local ? "Installed files" : installed ? "Update or repair" : "Installation preview"}</h4>
+      {installed && local && <button id={prefix+"plugins-review-update"} className={button} onClick={review}>
+        Choose folder to review changes
       </button>}
-      {local && !needsFolder && <p id={prefix+"plugins-local-path"} className="select-text break-all text-zinc-400">
+      {hasFolder && <p id={prefix+"plugins-local-path"} className="select-text break-all text-zinc-400">
         {preview.source.slice("local:".length)}
       </p>}
-      {installed && local && !needsFolder && <p id={prefix+"plugins-local-review"} className="text-amber-300">
+      {installed && hasFolder && <p id={prefix+"plugins-local-review"} className="text-amber-300">
         Applying this folder replaces the installed selection for {preview.id} and resets its settings.
       </p>}
       <p id={prefix+"plugins-permissions"}>Stores selected files in ce-ade. Enabled skills add instructions to prompts. Native hooks and repository scripts are not run.</p>
-      <PluginManifests prefix={prefix} preview={preview} previous={installed?.current.info} select={setSelected}/>
+      <PluginManifests prefix={prefix} preview={preview} previous={installed?.current.info} select={hasFolder ? setSelected : undefined}/>
       {!!changes.length&&<p id={prefix+"plugins-added"} className="break-all text-amber-300">New declarations for review · {changes.join(", ")}</p>}
       {!!preview.detected.length&&<details id={prefix+"plugins-formats"}><summary id={prefix+"plugins-format-title"}>Detected files · review only</summary><pre id={prefix+"plugins-files"} className="whitespace-pre-wrap break-all">{preview.detected.join("\n")}</pre></details>}
-      {preview.skills.map((s,i)=><label id={prefix+"plugins-skill-label-"+i} key={s} className="flex items-start gap-2 break-all"><input id={prefix+"plugins-skill-"+i} type="checkbox" disabled={needsFolder} checked={selected.includes(s)} onChange={e=>setSelected(e.target.checked?[...selected,s]:selected.filter(x=>x!==s))}/>{s||"Root skill"}</label>)}
-      {local && !needsFolder && (selected.length === 0 || selected.length > 40) && (
+      {preview.skills.map((s,i)=><label id={prefix+"plugins-skill-label-"+i} key={s} className="flex items-start gap-2 break-all"><input id={prefix+"plugins-skill-"+i} type="checkbox" disabled={!hasFolder} checked={selected.includes(s)} onChange={e=>setSelected(e.target.checked?[...selected,s]:selected.filter(x=>x!==s))}/>{s||"Root skill"}</label>)}
+      {hasFolder && (selected.length === 0 || selected.length > 40) && (
         <p id={prefix+"plugins-local-selection"} role="status" className="text-amber-300">Choose between 1 and 40 skills to install.</p>
       )}
-      {!local&&!selected.length&&<p id={prefix+"plugins-setup"} className="text-amber-300">No skills selected. This adds a configuration entry only. {preview.id==="headroomlabs-ai/headroom"?"Enable uvx MCP after installation.":"Supply an existing MCP endpoint after installation."}</p>}
-      {!needsFolder && <button id={prefix+"plugins-install"} className={primary} disabled={local && (!selected.length || selected.length > 40)} onClick={()=>run("Installing",async()=>{
+      {hasFolder && <button id={prefix+"plugins-install"} className={primary} disabled={!selected.length || selected.length > 40} onClick={()=>run("Installing",async()=>{
         const list=await pluginInstall(preview,selected);
-        onInstalled(preview.id);
         const saved = list.find(item => item.current.info.id === preview.id);
-        if (local && saved) onPreview(saved.current.info);
+        if (saved) onPreview(saved.current.info);
         return list;
       })}>{installed?"Apply reviewed version":"Install disabled"}</button>}
       <details id={prefix+"plugins-readme"}><summary id={prefix+"plugins-readme-title"}>{local ? "Plugin README" : "Repository README"}</summary><pre id={prefix+"plugins-readme-text"} className="select-text whitespace-pre-wrap break-words text-zinc-400">{preview.readme||"README unavailable"}</pre></details>

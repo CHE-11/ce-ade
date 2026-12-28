@@ -1,3 +1,5 @@
+import { splitFrontmatter } from "./knowledge-wiki";
+
 /** Offsets are positions in the note's Markdown text. */
 export type NoteRange = { start: number; end: number };
 
@@ -55,6 +57,23 @@ export function knowledgeEditor(paneId: string, path: string) {
     ?? handles.find(handle => handle.caret() !== null)
     ?? handles[0]
     ?? null;
+}
+
+/** Keep inserted blocks outside the note's properties, including at the initial Source caret. */
+export function insertKnowledgeBlock(paneId: string, path: string, draft: string, block: string, onChange: (text: string) => void) {
+  const editor = knowledgeEditor(paneId, path);
+  const selection = editor?.selection();
+  const body = splitFrontmatter(draft)?.end ?? 0;
+  const start = Math.max(body, selection?.start ?? editor?.caret() ?? draft.length);
+  const end = selection && selection.start >= body ? selection.end : start;
+  const newline = draft.includes("\r\n") ? "\r\n" : "\n";
+  const before = draft.slice(0, start);
+  const after = draft.slice(end);
+  const prefix = !before || before.endsWith(newline + newline) ? "" : before.endsWith(newline) ? newline : newline + newline;
+  const suffix = after.startsWith(newline + newline) ? "" : !after || after.startsWith(newline) ? newline : newline + newline;
+  const text = prefix + block.trimEnd().replace(/\r?\n/g, newline) + suffix;
+  if (editor) editor.replaceRange({ start, end }, text);
+  else onChange(before + text + after);
 }
 
 /** The smallest replacement that turns `before` into `after`, so an editor keeps its undo history and caret. */

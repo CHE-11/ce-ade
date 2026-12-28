@@ -1,5 +1,6 @@
+import type { LegacyKnowledgeTabSizes } from "../../../types/git";
 import { listDirectory, standaloneDocument } from "./git-client";
-import { joinPath, relativeTo } from "./paths";
+import { isImagePath, joinPath, relativeTo } from "./paths";
 import { createFile, createFolder, deleteProjectPath, importPaths, indexedFiles, readTextFile, renameProjectPath, statPath, writeTextFile } from "./workbench-client";
 import { saveAgentMedia } from "./agent-client";
 import { buildNote, linkNotes, noteCatalog, replaceNotes, type VaultNote } from "./knowledge-index";
@@ -53,12 +54,12 @@ async function writeVaultFile(root: string, path: string, text: string, mtimeMs:
   return result;
 }
 
-export async function ensureVault(root: string) {
+export async function ensureVault(root: string, legacyTabs?: LegacyKnowledgeTabSizes) {
   await ensureFolder(root, VAULT_DIR);
   await ensureFolder(root, VAULT_DIR + "/components");
   const settingsFile = await readOptional(root, VAULT_SETTINGS);
   const workspaceFile = await readOptional(root, VAULT_WORKSPACE);
-  const settings = settingsFile ? parseVaultSettings(parseJsonFile(settingsFile.text)) : DEFAULT_VAULT_SETTINGS;
+  const settings = settingsFile ? parseVaultSettings(parseJsonFile(settingsFile.text), legacyTabs) : DEFAULT_VAULT_SETTINGS;
   const workspace = workspaceFile ? parseVaultWorkspace(parseJsonFile(workspaceFile.text)) : DEFAULT_VAULT_WORKSPACE;
   if (!settingsFile) await writeVaultFile(root, VAULT_SETTINGS, serializeVaultFile(settings), null);
   if (!workspaceFile) await writeVaultFile(root, VAULT_WORKSPACE, serializeVaultFile(workspaceForDisk(root, workspace)), null);
@@ -263,14 +264,19 @@ export async function listVaultFolder(root: string, folder: string) {
 }
 
 export async function saveAttachmentFile(root: string, folder: string, file: File) {
+  if (/[#\[\]|]/.test(folder) || folder.split("/").includes("..")) {
+    throw new Error("Choose a folder inside this vault without #, brackets or | in Knowledge settings.");
+  }
   await ensureFolder(root, folder);
   const diskPath = (file as File & { path?: string }).path?.trim();
-  if (diskPath) {
-    const copied = await importPaths(root, folder, [diskPath]);
-    return slashPath(copied[0] ?? folder + "/" + file.name);
-  }
   const name = file.name || "attachment";
-  if (/^(text\/|application\/(json|xml|javascript))/.test(file.type) || /\.(md|txt|csv|json|svg)$/i.test(name)) {
+  const image = isImagePath(name) || file.type.startsWith("image/");
+  if (diskPath) {
+    const destination = image ? crypto.randomUUID() + "-" + name.replace(/[#\[\]|]/g, "_") : name;
+    const copied = await importPaths(root, folder, [diskPath], destination);
+    return slashPath(copied[0] ?? folder + "/" + destination);
+  }
+  if (!image && (/^(text\/|application\/(json|xml|javascript))/.test(file.type) || /\.(md|txt|csv|json)$/i.test(name))) {
     const relative = slashPath(folder.replace(/\/+$/, "") + "/" + name);
     await writeNoteText(root, relative, await file.text());
     return relative;
@@ -279,8 +285,10 @@ export async function saveAttachmentFile(root: string, folder: string, file: Fil
   let binary = "";
   for (const byte of buffer) binary += String.fromCharCode(byte);
   const saved = await saveAgentMedia(name, file.type || "application/octet-stream", btoa(binary));
-  const copied = await importPaths(root, folder, [saved.path], name);
-  return slashPath(copied[0] ?? folder + "/" + name);
+  // The native media name includes a timestamp and sequence, even for consecutive image.png pastes.
+  const destination = image ? saved.name : name;
+  const copied = await importPaths(root, folder, [saved.path], destination);
+  return slashPath(copied[0] ?? folder + "/" + destination);
 }
 
 export async function listTemplates(root: string, folder: string) {
@@ -294,30 +302,68 @@ export async function listTemplates(root: string, folder: string) {
   return found;
 }
 
-export async function snapshotNote(root: string, relative: string, text: string, limit: number) {
-  const folder = VAULT_DIR + "/history/" + slashPath(relative).replaceAll("/", "__");
-  await ensureFolder(root, VAULT_DIR + "/history");
-  await ensureFolder(root, folder);
-  const name = Date.now() + ".md";
-  await writeNoteText(root, folder + "/" + name, text);
-  const entries = (await listVaultFolder(root, folder)).filter(entry => entry.kind !== "folder").sort((left, right) => right.name.localeCompare(left.name));
-  for (const extra of entries.slice(Math.max(1, limit))) {
-    await deleteProjectPath(root, folder + "/" + extra.name);
-  }
+export type NoteSnapshot = { path: string; stamp: number };
+
+async function snapshotsIn(root: string, folder: string): Promise<NoteSnapshot[]> {
+  if (!(await statPath(root, folder)).exists) return [];
+  const entries = await listDirectory(root, folder);
+  return entries.flatMap(entry => {
+    const match = /^(\d{1,15})\.md$/.exec(entry.name);
+    return entry.kind === "file" && match ? [{ path: folder + "/" + entry.name, stamp: Number(match[1]) }] : [];
+  });
 }
 
 export async function listNoteSnapshots(root: string, relative: string) {
-  const folder = VAULT_DIR + "/history/" + slashPath(relative).replaceAll("/", "__");
-  const entries = await listVaultFolder(root, folder);
-  return entries.filter(entry => entry.kind !== "folder").map(entry => ({
-    name: entry.name,
-    path: folder + "/" + entry.name,
-    stamp: Number(entry.name.replace(/\.md$/i, "")) || 0,
-  })).sort((left, right) => right.stamp - left.stamp);
+  const path = slashPath(relative);
+  // Older vaults flattened separators to "__". Keep those versions available.
+  const legacy = path.replaceAll("/", "__");
+  const [current, older] = await Promise.all([
+    snapshotsIn(root, VAULT_DIR + "/recovery/" + path),
+    snapshotsIn(root, VAULT_DIR + "/history/" + legacy),
+  ]);
+  return [...current, ...older].sort((left, right) => right.stamp - left.stamp);
+}
+
+async function snapshotNote(root: string, relative: string, previous: string) {
+  const snapshots = await listNoteSnapshots(root, relative);
+  const stamp = Math.max(Date.now(), (snapshots[0]?.stamp ?? 0) + 1);
+  // The native writer atomically creates the file and missing parent directories.
+  const result = await writeTextFile({
+    project: root, path: VAULT_DIR + "/recovery/" + slashPath(relative) + "/" + stamp + ".md",
+    text: previous, encoding: "utf-8", eol: "lf", expectedMtimeMs: null,
+  });
+  if (result.conflict) throw new Error("Snapshot changed on disk.");
+  return snapshots;
+}
+
+export async function saveWithRecovery<T>(
+  root: string, relative: string, previous: string,
+  { limit, restoring, warn }: { limit: number; restoring: boolean; warn: (message: string) => void },
+  save: () => Promise<T>,
+) {
+  let snapshots: NoteSnapshot[];
+  try {
+    snapshots = await snapshotNote(root, relative, previous);
+  } catch (error) {
+    const message = "Could not create a recovery snapshot for " + relative + ". " + String(error);
+    // Never replace the current note without the backup promised at confirmation.
+    if (restoring) throw new Error(message);
+    warn(message);
+    return save();
+  }
+  const saved = await save();
+  // A failed or conflicting note save must never evict the version being restored.
+  try {
+    for (const extra of snapshots.slice(Math.max(0, limit - 1))) await deleteProjectPath(root, extra.path);
+  } catch (error) {
+    warn("Note saved. Could not remove old recovery snapshots. " + String(error));
+  }
+  return saved;
 }
 
 export async function readVaultText(root: string, relative: string) {
   const file = await readTextFile(root, relative);
+  if (file.binary || file.tooLarge) throw new Error(relative + " cannot be read as text.");
   return file.text;
 }
 

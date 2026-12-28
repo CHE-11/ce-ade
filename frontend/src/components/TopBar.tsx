@@ -4,6 +4,7 @@ import type { Project } from "../../../types/git";
 import { cn } from "../lib/cn";
 import { useWaitingCount } from "../lib/agent/waiting-requests";
 import { shortcutLabel } from "../lib/shortcuts";
+import { knowledgeShortcutLabel } from "../lib/knowledge-shortcuts";
 import { useSettings } from "../lib/stores/settings";
 import { useLayout } from "../lib/stores/layout";
 import { AppLogo } from "./AppLogo";
@@ -26,6 +27,7 @@ type Props = {
   onModeChange: (mode: WorkspaceMode) => void;
   active?: Project | null;
   hasVault?: boolean;
+  vaultShortcuts?: Record<string, string>;
   onQuickOpen?: () => void;
   onDeepSearch?: () => void;
   canDeepSearch?: boolean;
@@ -33,7 +35,7 @@ type Props = {
 };
 
 const toggleClass = "flex size-7 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200";
-export function TopBar({ onNewWindow, mode, onModeChange, active, hasVault, onQuickOpen, onDeepSearch, canDeepSearch, onCommands }: Props) {
+export function TopBar({ onNewWindow, mode, onModeChange, active, hasVault, vaultShortcuts = {}, onQuickOpen, onDeepSearch, canDeepSearch, onCommands }: Props) {
   const keybindings = useSettings((state) => state.keybindings);
   const waiting = useWaitingCount();
   const dashboardShortcut = shortcutLabel("show-dashboard", keybindings);
@@ -41,8 +43,8 @@ export function TopBar({ onNewWindow, mode, onModeChange, active, hasVault, onQu
   const prefix = knowledge ? "top-bar-knowledge" : "top-bar";
   const searchLabel = knowledge ? "Search files" : active ? `Search ${active.name}` : "Open a project to search";
   const commandTitle = knowledge ? "Knowledge command palette" : "Command palette";
-  const quickOpenLabel = shortcutLabel("quick-open", knowledge ? undefined : keybindings);
-  const commandsLabel = shortcutLabel("command-palette", knowledge ? undefined : keybindings);
+  const quickOpenLabel = knowledge ? knowledgeShortcutLabel("quick-switcher", vaultShortcuts, true) : shortcutLabel("quick-open", keybindings);
+  const commandsLabel = knowledge ? knowledgeShortcutLabel("command-palette", vaultShortcuts) : shortcutLabel("command-palette", keybindings);
   const sideLabel = shortcutLabel("toggle-side", keybindings);
   const bottomLabel = shortcutLabel("toggle-bottom", keybindings);
   const rightLabel = shortcutLabel("toggle-right", keybindings);

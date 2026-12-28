@@ -20,14 +20,15 @@ import { ContextMenu, ContextMenuItem } from "../ContextMenu";
 import { ThinkingLevelIcon, thinkingLevelColor } from "../ThinkingLevelIcon";
 import { ModelCombobox } from "../Settings/ModelCombobox";
 import type { ComposerInputHandle } from "./ComposerInput";
-import { useAgentComposerModels } from "./useAgentComposerModels";
+import type { useAgentComposerModels } from "./useAgentComposerModels";
 import { WORK_MODE_COLORS, WorkModeIcon, workModeColor } from "./WorkModeIcon";
 
 const MemoModelCombobox = memo(ModelCombobox);
 
 export function AgentComposerToolbar({
-  sid, project, multiProject, session, target, inputRef, agent, workMode, providerPicker, onSummarize, pickMedia, pickComponent, picking, toggleList,
+  sid, project, multiProject, session, choices, target, inputRef, agent, workMode, providerPicker, onSummarize, pickMedia, pickComponent, picking, toggleList,
 }: {
+  choices: ReturnType<typeof useAgentComposerModels>;
   sid: (id: string) => string;
   project: string | null;
   multiProject: boolean;
@@ -66,7 +67,7 @@ export function AgentComposerToolbar({
   const agentSettings = useSettings((state) => state.agents);
   useSettings((state) => state.agents.workModes);
   const permission = AGENT_PERMISSIONS.find((item) => item.mode === agentSettings.permissionMode) ?? AGENT_PERMISSIONS.find(item => item.mode === "read-project-strict")!;
-  const { accessible, catalog, modelsLoading, modelsError, resolve } = useAgentComposerModels(agent);
+  const { accessible, catalog, modelsLoading, modelsError, resolve } = choices;
   const requested = session?.model ?? agentSettings.models[agent] ?? "";
   const model = resolve(requested);
   const modelUnavailable = Boolean(model && accessible && !accessible.some(item => item.id === model));

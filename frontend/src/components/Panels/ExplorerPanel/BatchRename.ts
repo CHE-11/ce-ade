@@ -1,5 +1,5 @@
 import { renameDocument } from "../../../lib/monaco/documents";
-import { fileName, joinPath, projectKey, sameProject } from "../../../lib/paths";
+import { type MoveOpenFiles, fileName, joinPath, projectKey, sameProject } from "../../../lib/paths";
 import { useEditor } from "../../../lib/stores/editor";
 import { messageOf } from "../../../lib/tree";
 import { renameProjectPath, statPath } from "../../../lib/workbench-client";
@@ -12,7 +12,7 @@ function suffix(name: string, count: number) {
   return name.slice(0, split) + "_" + count + name.slice(split);
 }
 
-export async function batchRename(files: BatchFile[], text: string, checkClosed?: (path: string) => void) {
+export async function batchRename(files: BatchFile[], text: string, moveOpenFiles?: MoveOpenFiles) {
   const names = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (names.length !== files.length || !files.length) {
     throw new Error('Expected ' + files.length + ' names, found ' + names.length + '.');
@@ -59,46 +59,46 @@ export async function batchRename(files: BatchFile[], text: string, checkClosed?
   }
 
   if (useEditor.getState().project !== workspace) throw new Error("The project has changed.");
-  // Validate the whole batch before moving any open document or its parent.
-  for (const plan of levels.values()) {
-    for (const { from, to } of plan) {
-      checkClosed?.(from);
-      checkClosed?.(to);
-    }
+  const plans = [...levels].sort(([a], [b]) => b - a).map(([, plan]) => plan);
+  if (moveOpenFiles) {
+    const changes = plans.flat().map(({ from, to }) => ({ from, to }));
+    return moveOpenFiles(changes, apply);
   }
-  const history: { root: string; from: string; to: string }[] = [];
-  async function move(root: string, from: string, to: string) {
-    const path = (relative: string) => workspace && sameProject(workspace, root) ? relative : joinPath(root, relative);
-    const editor = useEditor.getState();
-    if (workspace && workspace === editor.project && editor.docs[path(to)]) {
-      throw new Error("Close the existing tab for " + to + " before renaming.");
-    }
-    checkClosed?.(from);
-    checkClosed?.(to);
-    await renameProjectPath(root, from, to);
-    history.push({ root, from, to });
-    if (workspace && useEditor.getState().project === workspace) {
-      editor.renamePath(path(from), path(to));
-      await renameDocument(workspace, path(from), path(to));
-    }
-  }
-  try {
-    // Finish child swaps before moving their parent. Rollback restores parents first.
-    for (const [, plan] of [...levels].sort(([a], [b]) => b - a)) {
-      for (const { root, from, temp } of plan) await move(root, from, temp);
-      for (const { root, temp, to } of plan) await move(root, temp, to);
-    }
-  } catch (error) {
-    // Undo final names before restoring originals so swaps can unwind safely.
-    const failures = [];
-    for (const { root, from, to } of history.slice().reverse()) {
-      try {
-        await move(root, to, from);
-      } catch (cause) {
-        failures.push(joinPath(root, to) + " → " + from + " (" + messageOf(cause) + ")");
+  return apply();
+
+  async function apply() {
+    const history: { root: string; from: string; to: string }[] = [];
+    async function move(root: string, from: string, to: string) {
+      const path = (relative: string) => workspace && sameProject(workspace, root) ? relative : joinPath(root, relative);
+      const editor = useEditor.getState();
+      if (!moveOpenFiles && workspace && workspace === editor.project && editor.docs[path(to)]) {
+        throw new Error("Close the existing tab for " + to + " before renaming.");
+      }
+      await renameProjectPath(root, from, to);
+      history.push({ root, from, to });
+      if (!moveOpenFiles && workspace && useEditor.getState().project === workspace) {
+        editor.renamePath(path(from), path(to));
+        await renameDocument(workspace, path(from), path(to));
       }
     }
-    if (failures.length) throw new Error(messageOf(error) + " Could not restore " + failures.join(", "));
-    throw error;
+    try {
+      // Finish child swaps before moving their parent. Rollback restores parents first.
+      for (const plan of plans) {
+        for (const { root, from, temp } of plan) await move(root, from, temp);
+        for (const { root, temp, to } of plan) await move(root, temp, to);
+      }
+    } catch (error) {
+      const failures = [];
+      // Rollback calls move too, so iterate a snapshot of the completed steps.
+      for (const { root, from, to } of history.slice().reverse()) {
+        try {
+          await move(root, to, from);
+        } catch (cause) {
+          failures.push(joinPath(root, to) + " → " + from + " (" + messageOf(cause) + ")");
+        }
+      }
+      if (failures.length) throw new Error(messageOf(error) + " Could not restore " + failures.join(", "));
+      throw error;
+    }
   }
 }

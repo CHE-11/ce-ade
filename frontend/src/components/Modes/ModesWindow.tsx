@@ -735,7 +735,7 @@ const ModesEditor = memo(function ModesEditor({ requestedMode, onDirtyChange, on
   const previewText = previewTab === "plan"
     ? previewPipelineSummary(draft, providerLabel)
     : node
-      ? previewNodePrompt(node)
+      ? previewNodePrompt(node, draft.context)
       : previewPrompt(draft);
 
   const renderCreateBar = () => {

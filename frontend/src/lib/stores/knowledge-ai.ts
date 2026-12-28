@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import type { AgentEvent, AgentPermissionDecision, AgentQuestionAnswer, AgentQuestionRequest, PromptRequest, RunningAgentTurn, TurnResult } from "../../../../types/agents";
-import type { VaultRun } from "../../../../types/git";
+import type { ThinkingMode, VaultRun } from "../../../../types/git";
 import {
   agentSessionHistory,
   cancelAgentTurn,
@@ -22,6 +22,7 @@ import type { AgentPermissionRequest } from "./agents";
 export type KnowledgeTarget = { root: string; agent: string; session: string };
 
 export type KnowledgeChat = KnowledgeTarget & {
+  thinking?: { model: string; level: ThinkingMode };
   recordId: string | null;
   items: KnowledgeChatItem[];
   loaded: boolean;
@@ -58,6 +59,10 @@ function patch(target: KnowledgeTarget, change: Partial<KnowledgeChat> | ((chat:
   const chat = chatOf(target);
   const next = { ...chat, ...(typeof change === "function" ? change(chat) : change) };
   useKnowledgeAi.setState(state => ({ chats: { ...state.chats, [knowledgeKey(target)]: next } }));
+}
+
+export function setKnowledgeThinking(target: KnowledgeTarget, model: string, level: ThinkingMode | null) {
+  patch(target, { thinking: level ? { model, level } : undefined });
 }
 
 function ownerOf(turnId: string | null | undefined) {

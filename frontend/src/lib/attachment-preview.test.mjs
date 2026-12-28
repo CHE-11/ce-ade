@@ -23,6 +23,7 @@ test("composer offers previews only for supported files and keeps removal availa
   const mocks = {
     "../../lib/paths": paths,
     "../../lib/agent-media": await load("./agent-media.ts", {
+      "./media-types": await load("./media-types.ts", { "./paths": paths }),
       "./paths": paths, "./agent-client": {}, "./stores/projects": {}, "@tauri-apps/plugin-dialog": {},
     }),
     "../../lib/tree": { domId: (prefix, id) => prefix + "-" + id },

@@ -42,7 +42,9 @@ export function mentionedKnowledgePaths(text: string): KnowledgePath[] {
   const found = new Map<string, KnowledgePath>();
   for (const { token } of mentionSpans(text)) {
     if (/^(skills?|chat):/i.test(token)) continue;
-    let label = token;
+    // A filter can be typed and sent without picking a suggestion.
+    const filter = token.includes(":") ? parseMention("@" + token) : null;
+    let label = filter?.filter ? filter.query : token;
     if (token.startsWith('"')) {
       try {
         label = JSON.parse(token) as string;
@@ -51,7 +53,7 @@ export function mentionedKnowledgePaths(text: string): KnowledgePath[] {
       }
     }
     const path = label.replace(/[\\/]+$/, "");
-    if (path && !found.has(path)) found.set(path, { path, folder: path !== label });
+    if (path && !found.has(path)) found.set(path, { path, folder: filter?.filter === "dir" || path !== label });
   }
   return [...found.values()];
 }

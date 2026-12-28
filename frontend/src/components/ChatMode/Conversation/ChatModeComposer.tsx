@@ -25,9 +25,10 @@ import {
   type MentionFilter,
   type ParsedMention,
 } from "@/lib/agent-mentions";
-import { THINKING_LEVELS } from "@/lib/agent-models";
+import { ImageInputNotice } from "../../ModelInputs";
+import { rejectsImages, THINKING_LEVELS } from "@/lib/agent-models";
 import { filterSlashCommands, skillMentionCommands, slashCommands, type SlashCommand } from "@/lib/agent-slash";
-import { chatTabSelection, hiddenAiChatModels, shownAiChatModels } from "@/lib/ai-chat-models";
+import { chatHasImages, chatTabSelection, hiddenAiChatModels, shownAiChatModels } from "@/lib/ai-chat-models";
 import { cn } from "@/lib/cn";
 import { backspaceEmptyListMarker, continueListOnEnter, indentListOnTab, toggleListOnLine } from "@/lib/composer-lists";
 import { fileName, isAbsolutePath, joinPath, relativeTo, sameProject } from "@/lib/paths";
@@ -234,7 +235,7 @@ const AiChatComposerField = memo(function AiChatComposerField({
 });
 
 export function ChatModeComposer({ sid, project, disabled, visible, onRunArena }: Props) {
-  const { useAiChat, chatFolder } = useChatSession();
+  const { useAiChat, chatFolder, scoped } = useChatSession();
   const resources = useChatResources();
   const importing = useAiChat(state => state.importing);
   const draftNonce = useAiChat((state) => state.draftNonce);
@@ -303,7 +304,7 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena }
   }, [visible, running]);
   const hidden = hiddenAiChatModels(settings, "vercel");
   const shownModels = shownAiChatModels(models, hidden);
-  const selection = chatTabSelection(settings, models, tabOptions, savedModel);
+  const selection = chatTabSelection(settings, models, tabOptions, scoped ? savedModel : undefined);
   const { model } = selection;
   const thinking = THINKING_LEVELS.find((level) => level.id === selection.thinking);
   const catalog = useMemo<AgentModelQuote[]>(
@@ -316,7 +317,9 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena }
       })),
     [shownModels],
   );
-  const canSend = !problem && !importing && !disabled && !running && (hasText || attachments.length > 0);
+  const noImages = (arena?.map(choice => choice.model.trim()) ?? [model]).find(id => rejectsImages(id, models));
+  const imageBlocked = !!noImages && chatHasImages(attachments, owner);
+  const canSend = !imageBlocked && !problem && !importing && !disabled && !running && (hasText || attachments.length > 0);
   const composerId = sid("ai-chat-composer");
   const wasRunning = useRef(false);
   const skills = useSkills((state) => state.skills);
@@ -705,7 +708,7 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena }
     const text = fieldRef.current?.syncText() ?? draftRef.current;
     draftRef.current = text;
     useAiChat.setState({ draft: text });
-    if (disabled || running || importing || problem || !visible) return;
+    if (disabled || running || importing || problem || imageBlocked || !visible) return;
     if (arena) onRunArena();
     else void send();
   };
@@ -933,6 +936,7 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena }
       onDrop={onDrop}
     >
       <div id={sid("ai-chat-composer-box")} className={cn("relative rounded-lg border border-zinc-800 bg-zinc-950", (over || pathOver || tabOver) && "border-sky-500 bg-sky-500/5")}>
+        <ImageInputNotice id={sid("ai-chat-image-notice")} model={noImages} />
         {importing > 0 && <p id={sid("chat-importing")} role="status" className="px-3 pt-2 text-xs text-zinc-400">Adding files…</p>}
         {!!reattach?.length && <div id={sid("ai-chat-reattach")} className="flex flex-wrap gap-1 px-2 pt-2">
           {reattach.map((item, index) => (

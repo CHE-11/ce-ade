@@ -70,3 +70,61 @@ test("pointer drops preserve Explorer selections and single search attachments",
   assert.equal(drops.length, 3);
   assert.deepEqual(drops[2], agentItems);
 });
+
+test("queue paste leaves text alone and handles native file lists and screenshots", async () => {
+  let paths = ["C:/docs/readme.md"];
+  const { pastedFiles } = await load("../components/Agent/AgentQueue.tsx", {
+    react: await import("react"),
+    "../../lib/agent-media": await load("./agent-media.ts", {}),
+    "../../lib/composer-transfer": { pastedDraft: () => null },
+    "../../lib/git-client": { clipboardFilePaths: async () => paths },
+  }, {}, "\nexport { pastedFiles };");
+  assert.equal(pastedFiles({ files: [], items: [], types: ["text/plain"] }, "p"), null);
+  const data = { files: [new File(["doc"], "readme.md")], items: [], types: ["Files"] };
+  assert.deepEqual(await pastedFiles(data, "p"), paths);
+  paths = [];
+  const image = new File(["pixels"], "image.png", { type: "image/png" });
+  const result = await pastedFiles({ ...data, files: [image], items: [{ kind: "file", getAsFile: () => image }] }, "p");
+  assert.equal(result.length, 1);
+  assert.equal(result[0], image);
+});
+
+test("desktop, webview and Explorer file drops target the hit queue row only once", async () => {
+  let nativeDrop, fallback, highlighted;
+  const listeners = {}, drops = [];
+  class Element {
+    closest(selector) { return selector === "[data-queue-turn]" ? this : null; }
+  }
+  const row = Object.assign(new Element(), { id: "row", dataset: { queueTurn: "b" } });
+  const root = {
+    contains: hit => hit === row,
+    addEventListener: (name, fn, capture) => { if (capture) listeners[name] = fn; },
+  };
+  const { useAgentComposerAttachments } = await load("../components/Agent/useAgentComposerAttachments.ts", {
+    react: { useEffect: fn => fn(), useRef: current => ({ current }), useState: () => [null, id => { highlighted = id; }] },
+    "@tauri-apps/api/webview": { getCurrentWebview: () => ({ onDragDropEvent: async fn => { nativeDrop = fn; } }) },
+    "../../lib/agent-context": await import("./agent-context.ts"),
+    "../../lib/agent-media": await load("./agent-media.ts", {}),
+    "../../lib/stores/agents": { useAgents: { getState: () => ({ attachQueued: (...args) => drops.push(args) }) } },
+    "../../lib/workbench-client": { foldersPresent: async () => [false] },
+    "../../lib/workbench-drag": { isPathDrag: () => false },
+  }, {
+    Element, window: { devicePixelRatio: 2, setTimeout: fn => { fallback = fn; } },
+    document: { getElementById: () => root, elementFromPoint: (x,y) => x === 15 && y === 20 ? row : null },
+  });
+  const target = {agent: "codex", session: "chat"};
+  const hook = useAgentComposerAttachments({rootId: "composer", project: "p", target, visible: true,
+    multiProject: false, inputRef: {current: {}}, insertPaths: () => assert.fail("changed main draft")});
+  const position = { x: 30, y: 40 };
+  nativeDrop({payload: {type: "over", position}});
+  assert.equal(highlighted, row.id);
+  hook.onDrop({target: row, preventDefault() {}, dataTransfer: {types: ["Files"], files: [new File(["doc"], "file.txt")]}});
+  nativeDrop({payload: {type: "drop", position, paths: ["C:/file.txt"]}});
+  fallback();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(highlighted, null);
+  listeners["ce-ade-attach-path"]({target: row, detail: {path: "src/app.ts", folder: false}});
+  assert.deepEqual(drops.map(([id, files, chat]) => [id, files[0].path, chat]), [
+    ["b", "C:/file.txt", target], ["b", "src/app.ts", target],
+  ]);
+});

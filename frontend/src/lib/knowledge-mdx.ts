@@ -50,8 +50,10 @@ export function componentTags(source: string, draft: string) {
       const used = new Set(Array.from(code.matchAll(/<([A-Z]\w*)\b/g), match => match[1]));
       const index = tags.length;
       tags.push({ name: node.name, source: code, imports: Array.from(used).flatMap(name => imports.get(name) ?? []) });
-      const padding = "\n".repeat(code.split("\n").length - 1);
-      edits.push({ start, end, text: '<span data-vault-component="' + index + '"' + padding + '></span>' });
+      // Blank lines split Markdown paragraphs. Encoded spaces inside the marker
+      // keep its source lines together until React replaces the entire span.
+      const padding = "&#32;\n".repeat(code.split("\n").length - 1);
+      edits.push({ start, end, text: '<span data-vault-component="' + index + '">' + padding + '</span>' });
       return;
     }
     node.children?.forEach(visit);

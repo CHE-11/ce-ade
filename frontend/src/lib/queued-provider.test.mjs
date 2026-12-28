@@ -4,6 +4,7 @@ import test from "node:test";
 import ts from "typescript";
 import * as models from "./agent-models.ts";
 import * as fast from "./fast-mode.ts";
+import { fileContext, resolveAttachedPath } from "./agent-context.ts";
 
 // Exercise the store actions through the native prompt boundary, holding the
 // dispatched turn open so the remaining queue and composer can be inspected.
@@ -11,6 +12,7 @@ const store = await readFile(new URL("./stores/agents.ts", import.meta.url), "ut
 const section = (start, end) => store.slice(store.indexOf(start), store.indexOf(end, store.indexOf(start)));
 const js = ts.transpileModule([
   section("function queueOptions(", "type Queued ="),
+  section("function attachmentOf(", "export type SessionState"),
   section("  const switchingQueue =", "  const waitForSummary ="),
   "const actions = {", section("    removeQueued: (turnId,", "    addContext: (context,"), "};",
 ].join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -38,6 +40,17 @@ function setup(background = false) {
   const saved = new Map([["codex:chat", "draft"]]);
   const mocks = {
     ...models, ...fast, get: () => state, set: patch => Object.assign(state, patch),
+    fileContext, resolveAttachedPath,
+    sameContext: (a,b) => a.path === b.path && a.text === b.text,
+    mediaInfo: path => path.endsWith(".png"),
+    mediaFromPath: async (_, path) => ({ media: { path, name: path.split("/").at(-1), kind: "image", mime: "image/png", previewUrl: null } }),
+    mediaFromFile: async (_, file) => ({ media: { path: "/temp/" + file.name, name: file.name, kind: "image", mime: file.type, previewUrl: "blob:test" } }),
+    releasePreview: url => { if (url) state.released = url; },
+    agentPathBlocked: async (_, path) => path === "private" ? "Blocked" : null,
+    workspaceProjects: () => null, relativeTo: (_, path) => path.slice(2),
+    contextMentionToken: item => item.text == null ? item.path : null,
+    mentionSpans: text => [...text.matchAll(/@(\S+)/g)].map(match => ({ token: match[1], start: match.index, end: match.index + match[0].length })),
+    removeMentionSpan: (text, start, end) => ({ text: text.slice(0, start) + text.slice(end) }),
     useSettings: { getState: () => ({ agents: settings }) },
     useAgentCatalog: { getState: () => ({ catalog: {}, advertised: null }) },
     sessionsFor: project => project === "p" ? (background ? sessions : state.states) : undefined,
@@ -66,6 +79,66 @@ function setup(background = false) {
   const actions = new Function(...Object.keys(mocks), js + "\nreturn actions;")(...Object.values(mocks));
   return { actions, state, requests, tabs, binds, links, saved, settings, chat: () => state.states[source.key] };
 }
+
+test("queued files follow the turn through reordering and send without changing the draft", async () => {
+  const {actions, state, chat, requests} = setup();
+  const target = {agent: "codex", session: "chat"};
+  const pending = actions.attachQueued("b", ["p/doc.md", "p/img.png", "p/doc.md", "p/img.png", "p/private"], target, "p", false);
+  actions.reorderQueued("b", 0, target);
+  actions.updateQueued("b", "edited", target);
+  await pending;
+  const [item, other] = chat().queue;
+  assert.deepEqual(item.context.map(file => file.path), ["doc.md"]);
+  assert.deepEqual(item.media.map(file => file.path), ["p/img.png"]);
+  assert.equal(state.notice, "Blocked");
+  assert.equal(item.text, "edited");
+  assert.deepEqual(other.context, []);
+  actions.updateQueued("b", { removeContext: item.context[0].id }, target);
+  assert.deepEqual(chat().queue[0].context, []);
+  actions.sendQueuedNow("b", target);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(chat().error ?? null, null);
+  assert.deepEqual(requests[0].attachments.map(file => file.path), ["p/img.png"]);
+  assert.deepEqual(state.attachments["codex:chat"].media, ["preview"]);
+});
+
+test("pasted screenshots and dropped paths stay with their queued row and release previews", async () => {
+  const {actions, chat, state} = setup();
+  await actions.attachQueued("c", [
+    new File(["image"], "clip.png", {type: "image/png"}),
+    {path: "report.md", project: "/other", folder: false},
+    {path: "assets", folder: true},
+  ], {agent: "codex", session: "chat"}, "p", false);
+  const item = chat().queue[2];
+  assert.deepEqual(item.context.map(file => [file.path, !!file.folder]), [["/other/report.md", false], ["assets", true]]);
+  assert.deepEqual(item.media.map(file => file.path), ["/temp/clip.png"]);
+  assert.equal(item.media[0].previewUrl, undefined);
+  assert.equal(state.released, "blob:test");
+  assert.equal(item.text, "c");
+  assert.deepEqual(state.attachments["codex:chat"].media, ["preview"]);
+});
+
+test("removing queued media also clears its linked mention but cannot empty a turn", () => {
+  const {actions, chat} = setup();
+  const media = {path: "p/img.png", mentionToken: "img.png"};
+  Object.assign(chat().queue[0], {text: "@img.png", media: [media], context: [{id: "ref", path: "img.png"}]});
+  actions.updateQueued("a", {removeMedia: media.path});
+  assert.equal(chat().queue[0].media.length, 1);
+  actions.updateQueued("a", "Inspect @img.png");
+  actions.updateQueued("a", {removeMedia: media.path});
+  const [item] = chat().queue;
+  assert.equal(item.text, "Inspect");
+  assert.deepEqual(item.context, []);
+  assert.deepEqual(item.media, []);
+});
+
+test("a late picker result cannot attach to the next queued turn", async () => {
+  const {actions, chat} = setup();
+  const pending = actions.attachQueued("a", ["p/doc.md"], {agent: "codex", session: "chat"}, "p", false);
+  actions.removeQueued("a");
+  await pending;
+  assert.deepEqual(chat().queue.map(item => item.context), [[], []]);
+});
 
 test("explicit choices follow queue order and restore inheritance when cleared", () => {
   const {actions, chat} = setup();

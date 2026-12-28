@@ -9,7 +9,8 @@ import { temporaryQuestion, type TemporaryAttachment, type TemporaryMention } fr
 import { ArrowUp, Check, Copy, Loader2, Paperclip, Square, SquarePen, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AiChatModel, AiChatPromptMessage, ThinkingMode } from "../../../types/git";
-import { THINKING_LEVELS } from "@/lib/agent-models";
+import { ImageInputNotice } from "./ModelInputs";
+import { rejectsImages, THINKING_LEVELS } from "@/lib/agent-models";
 import { gatewayErrorText, listGatewayModels, streamGatewayReply } from "@/lib/ai-chat-gateway";
 import { gatewayFast } from "@/lib/fast-mode";
 import { cn } from "@/lib/cn";
@@ -210,9 +211,14 @@ export function TemporaryChat({ root, close, width, active, attachments, setAtta
     }
   }
 
+  const noImages = rejectsImages(model, models);
+  // Temporary chat resends previous messages, including their image bytes.
+  const historyImages = noImages && messages.some(message => message.images?.some(image => image.mime.startsWith("image/")));
+  const imageBlocked = historyImages || (noImages && attachments.some(item => item.file ? true : isImagePath(item.path)));
+
   async function send() {
     const draft = (input.current?.value() ?? "").trim();
-    if (!draft || request.current) return;
+    if (!draft || request.current || imageBlocked) return;
     const controller = new AbortController();
     request.current = controller;
     const docs = [...temporaryFiles.useFiles.getState().docs.values()];
@@ -235,6 +241,9 @@ export function TemporaryChat({ root, close, width, active, attachments, setAtta
         document: async path => docs.find(doc => sameProject(doc.path, path)) ?? standaloneDocument(path),
       }, controller.signal, found);
       question = { ...prepared, notes: [...prepared.notes, ...missing.map(path => `@${path} was not found, so it was sent as text`)] };
+      if (noImages && question.images?.some(image => image.mime.startsWith("image/"))) {
+        throw new Error(`Images not accepted by ${model}. Remove image mentions or switch models.`);
+      }
       setPending(question);
       const mode = fast ? gatewayFast(model, models) : undefined;
       const text = await streamGatewayReply({
@@ -345,7 +354,9 @@ export function TemporaryChat({ root, close, width, active, attachments, setAtta
     <TemporaryComposer ref={input} root={root} draft={draft} setDraft={setDraft} openPaths={openPaths} dropping={dropping}
       onSubmit={() => void send()} onError={setError}
       onImages={files => setAttachments(items => [...items, ...files.map(file => ({ file }))])}
-      above={(!!attachments.length || !activeAdded) && <div id="temporary-attachments" className="flex max-h-28 flex-wrap gap-1 overflow-y-auto px-2 pt-2">
+      above={<>
+        <ImageInputNotice id="temporary-image-notice" model={noImages ? model : undefined} history={historyImages} />
+        {(!!attachments.length || !activeAdded) && <div id="temporary-attachments" className="flex max-h-28 flex-wrap gap-1 overflow-y-auto px-2 pt-2">
         {attachments.map((item, i) => <button id={`temporary-attachment-${i}`} key={i} disabled={!!pending}
           title={item.path ?? attachmentName(item)} aria-label={"Remove " + attachmentName(item)}
           className="flex max-w-full items-center gap-1 rounded bg-zinc-800 px-2 py-1 text-zinc-300 hover:bg-zinc-700 focus-visible:outline-sky-500"
@@ -358,7 +369,8 @@ export function TemporaryChat({ root, close, width, active, attachments, setAtta
           onClick={() => { mention([{ path: active, folder: false }]); input.current?.focus(); }}>
           + {fileName(active)}
         </button>}
-      </div>}>
+      </div>}
+      </>}>
       <div id="temporary-controls" className="flex items-center gap-1 px-2 pb-2">
         <button id="temporary-attach" title="Attach files or images" aria-label="Attach files or images"
           disabled={!!pending} className={iconButton} onClick={() => void chooseAttachments()}>
@@ -374,7 +386,7 @@ export function TemporaryChat({ root, close, width, active, attachments, setAtta
         </button>
         <ChatModeFastToggle id="temporary-fast" model={model} models={models} active={fast}
           onChange={(enabled, base) => { if (base) setModel(base); setFast(enabled); }} />
-        <button id="temporary-send" disabled={!pending && !draft.trim()} title={pending ? "Stop" : "Send (Enter)"}
+        <button id="temporary-send" disabled={!pending && (!draft.trim() || imageBlocked)} title={pending ? "Stop" : "Send (Enter)"}
           aria-label={pending ? "Stop" : "Send"} className={cn(iconButton, "rounded-full bg-sky-500/20 text-sky-300 hover:bg-sky-500/30")}
           onClick={() => pending ? request.current?.abort() : void send()}>
           {pending ? <Square id="temporary-stop-icon" size={12} /> : <ArrowUp id="temporary-send-icon" size={15} />}

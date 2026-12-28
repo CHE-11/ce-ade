@@ -337,6 +337,7 @@ async function loadChatStore(modules) {
   const dependencies = {
     zustand: await import("zustand"),
     "../ai-chat-models": await loadHelper("ai-chat-models"),
+    "../agent-models": await import("./agent-models.ts"),
     "../standalone-context": await import("./standalone-context.ts"),
     "../use-online": { subscribeOnline: () => () => {} },
     ...modules,
@@ -428,6 +429,23 @@ test("model, Fast and thinking choices belong to one tab and survive layout rest
     assert.equal(defaults.thinking, "high");
     assert.equal(defaults.models.vercel, "default");
   }
+});
+
+test("text-only chat rejects resolved image mentions before IPC and keeps the draft", async () => {
+  const calls = [];
+  const { createChatSession } = await loadChatStore({
+    "./settings": { useSettings: { getState: () => ({ aiChat: { models: {} } }) } },
+    "../ai-chat-mentions": { attachmentsForChatSend: async () => [{ path: "screen.PNG", folder: false, selection: null }] },
+    "../chat-client": { aiChatSend: request => { calls.push(request); throw Error("sent"); } },
+  });
+  const { useAiChat } = createChatSession(undefined, true);
+  useAiChat.setState({ project: "p", draft: "Explain @screen.PNG", tabOptions: { model: "plain" },
+    models: [{ id: "plain", inputModalities: ["text"] }] });
+  await useAiChat.getState().send();
+  assert.equal(calls.length, 0);
+  assert.match(useAiChat.getState().error, /Images not accepted by plain/);
+  assert.equal(useAiChat.getState().draft, "Explain @screen.PNG");
+  assert.equal(useAiChat.getState().phase, "idle");
 });
 
 test("Arena sends each distinct pair once in fresh Ask tabs with the same prompt and file", async () => {
@@ -537,6 +555,8 @@ test("the composer switches Agent to Arena and routes Enter and click through th
     },
     "react/jsx-runtime": { jsx, jsxs: jsx }, "lucide-react": {}, "@/lib/cn": { cn: () => "" },
     "./ChatModeSession": { useChatSession: () => ({ chatFolder: "settings", useAiChat }), useChatResources: () => ({ files: [], skills: [] }) },
+    "../../ModelInputs": { ImageInputNotice: "ImageInputNotice" },
+    "../../Editor/FileIcon": { FileIcon: "FileIcon" }, "@/lib/paths": { fileName: path => path.split("/").at(-1) },
     "./ChatModeArena": { ChatModeArena: "Arena" }, "./ChatModeFastToggle": {}, "../../Settings/ModelCombobox": {},
     "../useChatArena": await loadHelper("../components/ChatMode/useChatArena"),
     "@/lib/ai-chat-models": await loadHelper("ai-chat-models"), "@/lib/agent-models": await import("./agent-models.ts"),
@@ -573,6 +593,20 @@ test("the composer switches Agent to Arena and routes Enter and click through th
   enter();
   nodes.get("ai-chat-send").onClick();
   assert.equal(runs, 2);
+  state.models = [{ id: "a", name: "A", inputModalities: ["text"] }];
+  render();
+  assert.equal(nodes.get("ai-chat-image-notice").model, "a");
+  assert.equal(nodes.get("ai-chat-send").disabled, false);
+  state.attachments = [{ path: "photo.HEIC", folder: false, selection: null }];
+  render();
+  assert.equal(nodes.get("ai-chat-send").disabled, true);
+  enter();
+  nodes.get("ai-chat-send").onClick();
+  assert.equal(runs, 2);
+  state.models[0].inputModalities.push("image");
+  render();
+  assert.equal(nodes.get("ai-chat-image-notice").model, undefined);
+  assert.equal(nodes.get("ai-chat-send").disabled, false);
 });
 
 async function loadHelper(file, imports = {}, globals = {}, extension = ".ts") {
@@ -597,11 +631,10 @@ test("Chat Mode Files keeps nested documents separate and protects unsaved tabs"
   const tools = {
     active: null,
     select(id) { this.active = id; },
-    moveFileTabs(ids) { this.active = ids.get(this.active) ?? this.active; },
     close(id) { if (this.active === id) this.active = null; },
   };
   const { useChatFiles } = await loadHelper("../components/ChatMode/ChatModeFiles", {
-    "@/lib/workbench-client": { renameProjectPath: async (...args) => { moves.push(args); } },
+    "@/lib/workbench-client": {},
     react: {
       useState(initial) {
         const i = cursor++;
@@ -618,7 +651,7 @@ test("Chat Mode Files keeps nested documents separate and protects unsaved tabs"
       reads.push(op.name);
       return "original";
     } },
-    "@/lib/paths": { projectKey: path => path, fileName: path => path.split("/").pop() },
+    "@/lib/paths": await loadHelper("paths", {}, { navigator: { userAgent: "Windows" } }),
     "@/lib/stores/chat-mode": { UNFILED },
     "@tauri-apps/plugin-dialog": { confirm: async () => discard },
   }, { window: { addEventListener() {} } }, ".tsx");
@@ -630,6 +663,7 @@ test("Chat Mode Files keeps nested documents separate and protects unsaved tabs"
   await Promise.resolve();
   await render().open("one/a.txt");
   const file = render().active;
+  const originalTab = tools.active;
   file.text = "changed";
   await render().open("two/a.txt");
   await render().open("one/a.txt");
@@ -637,11 +671,22 @@ test("Chat Mode Files keeps nested documents separate and protects unsaved tabs"
   assert.equal(render().active.text, "changed");
   assert.equal(render().tabs[0].dirty, true);
   assert.throws(() => render().checkClosed("one"), /Close one/);
-  await assert.rejects(render().move("one", "two", true), /Close two/);
-  await render().move("one", "nested/one", false);
-  assert.deepEqual(structuredClone(moves), [["config/ai/chats/files", "one", "nested/one", [], false]]);
+  const move = (from, to) => render().move([{ from, to }], async () => moves.push([from, to]));
+  await assert.rejects(move("one", "two"), /Close two/);
+  await move("one", "nested/one");
+  assert.deepEqual(moves, [["one", "nested/one"]]);
   assert.equal(render().active.name, "nested/one/a.txt");
   assert.equal(render().openDraft("nested/one/a.txt"), "changed");
+  await move("nested/one/a.txt", "nested/one/A.txt");
+  assert.equal(render().active.name, "nested/one/A.txt");
+  assert.equal(tools.active, originalTab);
+  await render().open("one/a.txt");
+  assert.notEqual(tools.active, originalTab);
+  await render().close(tools.active);
+  await render().open("nested/one/A.txt");
+  assert.equal(tools.active, originalTab);
+  assert.equal(render().tabs[0].title, "A.txt");
+  assert.equal(render().active.text, "changed");
   assert.equal(render().tabs[1].dirty, false);
   let scheduled = true;
   file.cancelAutoSave = () => {
@@ -656,6 +701,25 @@ test("Chat Mode Files keeps nested documents separate and protects unsaved tabs"
   assert.equal(scheduled, false);
   assert.equal(render().tabs.length, 1);
   render().checkClosed("nested/one");
+
+  await render().open("two-more/a.txt");
+  await render().open("two/b.txt");
+  const deleting = render().active;
+  deleting.text = "draft";
+  let cancelled = false;
+  deleting.cancelAutoSave = () => { cancelled = true; };
+  await assert.rejects(render().remove("two", async () => { throw Error("locked"); }), /locked/);
+  assert.equal(render().active.text, "draft");
+  assert.equal(cancelled, false);
+  await render().remove("TWO", async () => {
+    assert.equal(render().tabs.length, 3);
+    assert.equal(deleting.saving, true);
+    deleting.queuedSave = assert.fail;
+  });
+  assert.equal(cancelled, true);
+  assert.equal(tools.active, null);
+  assert.equal(render().tabs.length, 1);
+  assert.equal(render().docs[0].name, "two-more/a.txt");
 });
 
 test("New agent chat requests focus once for the created tab and cancels on a switch", async () => {

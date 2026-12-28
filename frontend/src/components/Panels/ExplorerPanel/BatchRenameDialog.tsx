@@ -8,13 +8,14 @@ import { useSettings } from "../../../lib/stores/settings";
 import { messageOf } from "../../../lib/tree";
 import { Button } from "../../Button";
 import { Dialog } from "../../Dialogs/Dialog";
+import type { MoveOpenFiles } from "../../../lib/paths";
 import { batchRename, type BatchFile } from "./BatchRename";
 
 export type { BatchFile };
 
-type Props = { id: string; files: BatchFile[]; checkClosed?: (path: string) => void; onClose: () => void; onApplied: () => void };
+type Props = { id: string; files: BatchFile[]; moveOpenFiles?: MoveOpenFiles; onClose: () => void; onApplied: () => void };
 
-export function BatchRenameDialog({ id, files, checkClosed, onClose, onApplied }: Props) {
+export function BatchRenameDialog({ id, files, moveOpenFiles, onClose, onApplied }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<ReturnType<typeof monaco.editor.create> | null>(null);
   const [error, setError] = useState("");
@@ -29,7 +30,7 @@ export function BatchRenameDialog({ id, files, checkClosed, onClose, onApplied }
     setError("");
     instance.updateOptions({ readOnly: true });
     try {
-      await batchRename(files, instance.getValue(), checkClosed);
+      await batchRename(files, instance.getValue(), moveOpenFiles);
       onApplied();
     } catch (cause) {
       saving.current = false;

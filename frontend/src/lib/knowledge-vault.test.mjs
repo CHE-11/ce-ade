@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
-import { visibleKnowledgeSettings } from "../components/KnowledgeMode/knowledge-settings.ts";
+// Resolve React before the local extension hook processes shortcut imports.
+import "react";
+import { knowledgeSidebarMetrics, visibleKnowledgeSettings } from "../components/KnowledgeMode/knowledge-settings.ts";
 import { hiddenFileMatcher } from "./file-globs.ts";
 
 const hooks = registerHooks({
@@ -22,22 +24,101 @@ const {
   toggleKnowledgeRailPanel,
 } = await import("./knowledge-vault.ts");
 const { panes } = await import("./chat-panes.ts");
-const { GRAPH_TAB, layoutPaths, openGraphInLayout, rewriteLayoutPaths, applyKnowledgeTabDrop, closeInLayout, closeTabsInLayout, keepLiveLayout, moveTabInLayout, openInLayout, splitLayout } = await import("./knowledge-layout.ts");
+const { movedPaths, removedPaths } = await import("./paths.ts");
+const { rewriteNavPaths } = await import("./knowledge-nav.ts");
+const { GRAPH_TAB, activateInLayout, layoutPaths, openGraphInLayout, rewriteLayoutPaths, applyKnowledgeTabDrop, closeInLayout, closeTabsInLayout, keepLiveLayout, moveTabInLayout, openInLayout, splitLayout } = await import("./knowledge-layout.ts");
 hooks.deregister();
 
 test("knowledge settings search spans sections and clearing returns to the selected section", () => {
   const search = query => visibleKnowledgeSettings("files", query);
   const keys = query => search(query).flatMap(section => section.fields.map(field => field.key));
   assert.deepEqual(search("").map(section => section.id), ["files"]);
-  assert.deepEqual(keys("  FONT   size "), ["fontSize", "editorFontSize"]);
-  assert.deepEqual(keys("editor font"), ["editorFontSize"]);
-  assert.deepEqual(keys("reading"), ["defaultView"]);
+  assert.deepEqual(keys("  FONT   size "), ["sidebarFontSize", "tabFontSize", "fontSize", "editorFontSize"]);
+  assert.deepEqual(keys("appearance tabs"), ["tabFontSize", "tabHeight", "tabMaxWidth"]);
+  assert.deepEqual(keys("editor tabs"), ["tabSize"]);
+  assert.deepEqual(keys("editor font"), ["fontSize", "editorFontSize"]);
+  assert.deepEqual(keys("system dark"), ["colorMode"]);
+  assert.deepEqual(keys("sidebar height"), ["sidebarRowHeight"]);
+  assert.deepEqual(keys("reading"), ["previewMaxWidth", "defaultView"]);
+  assert.deepEqual(keys("max editor width"), ["liveMaxWidth", "previewMaxWidth", "sourceMaxWidth", "splitMaxWidth"]);
   assert.deepEqual(keys("external browser"), ["externalLinkTarget"]);
   assert.deepEqual(keys("modal"), ["externalLinkTarget"]);
   assert.deepEqual(keys("auto save delay"), ["autoSave", "autoSaveDelay"]);
   assert.deepEqual(keys("hidden files glob"), ["hiddenFileGlobs"]);
   assert.deepEqual(search("no such setting"), []);
   assert.deepEqual(search("   "), search(""));
+});
+
+test("Open vault is available from the Vault section and settings search", () => {
+  const sections = visibleKnowledgeSettings("vault", "");
+  assert.deepEqual(sections.map(section => section.title), ["Vault"]);
+  assert.deepEqual(sections[0].fields.map(field => field.label), ["Open vault"]);
+  assert.deepEqual(visibleKnowledgeSettings("appearance", "open vault"), sections);
+});
+
+test("knowledge appearance is separate from note and source editing", () => {
+  const keys = id => visibleKnowledgeSettings(id, "")[0].fields.map(field => field.key);
+  assert.deepEqual(keys("appearance"), ["theme", "colorMode", "fontFamily", "sidebarFontSize", "sidebarRowHeight", "coloredFolders",
+    "tabFontSize", "tabHeight", "tabMaxWidth", "liveMaxWidth", "previewMaxWidth", "sourceMaxWidth", "splitMaxWidth"]);
+  assert.deepEqual(keys("editor"), [
+    "defaultView", "fontSize", "showFrontmatter", "foldHeadings", "showProperties",
+    "editorFontSize", "tabSize", "wordWrap", "showLineNumbers", "minimap", "insertSpaces",
+  ]);
+});
+
+test("vault editor widths migrate readable notes and preserve independent full-width choices", () => {
+  const widths = settings => [settings.liveMaxWidth, settings.previewMaxWidth, settings.sourceMaxWidth, settings.splitMaxWidth];
+  assert.deepEqual(widths(parseVaultSettings({})), [null, null, null, null]);
+  assert.deepEqual(widths(parseVaultSettings({ readableLineLength: false })), [null, null, null, null]);
+  const old = parseVaultSettings({ readableLineLength: true });
+  assert.deepEqual(widths(old), [768, 768, null, null]);
+  const saved = serializeVaultFile({ ...old, liveMaxWidth: null, previewMaxWidth: 840, sourceMaxWidth: 960, splitMaxWidth: 1440 });
+  assert.deepEqual(widths(parseVaultSettings(JSON.parse(saved))), [null, 840, 960, 1440]);
+  assert.deepEqual(widths(parseVaultSettings({ readableLineLength: true, liveMaxWidth: null, previewMaxWidth: -1,
+    sourceMaxWidth: "bad", splitMaxWidth: 0 })), [null, null, null, null]);
+});
+
+test("vault tab sizes migrate once and remain independent of app settings and other vaults", () => {
+  const sizes = settings => [settings.tabFontSize, settings.tabHeight, settings.tabMaxWidth];
+  const legacy = { knowledgeFontSize: 14, knowledgeHeight: 40, knowledgeMaxWidth: 208 };
+  const first = parseVaultSettings({ tabHeight: 48 }, legacy);
+  assert.deepEqual(sizes(first), [14, 48, 208]);
+  const saved = JSON.parse(serializeVaultFile(first));
+  assert.deepEqual(parseVaultSettings(saved, { knowledgeHeight: 60 }), first);
+  assert.deepEqual(sizes(parseVaultSettings({})), [12, 36, 192]);
+  assert.deepEqual(sizes(parseVaultSettings({ tabFontSize: 50, tabHeight: 0, tabMaxWidth: "bad" })), [20, 28, 192]);
+});
+
+test("vault appearance preserves old note preferences and excludes the shared app palette", () => {
+  const old = parseVaultSettings({ defaultView: "split", fontSize: 16, showFrontmatter: true });
+  assert.equal(old.fontFamily, "default");
+  assert.equal(old.sidebarFontSize, 13);
+  assert.equal(old.sidebarRowHeight, 22);
+  assert.equal(old.coloredFolders, false);
+  const custom = { ...old, fontFamily: "serif", sidebarFontSize: 16, sidebarRowHeight: 32, coloredFolders: true };
+  const saved = serializeVaultFile({ ...custom, theme: "nord", colorMode: "dark" });
+  assert.deepEqual(parseVaultSettings(JSON.parse(saved)), custom);
+  assert.equal(custom.defaultView, "split");
+  assert.equal(custom.fontSize, 16);
+  assert.equal(custom.showFrontmatter, true);
+  const invalid = parseVaultSettings({ fontFamily: "unknown", sidebarFontSize: 80, sidebarRowHeight: 1, coloredFolders: "false" });
+  assert.equal(invalid.fontFamily, "default");
+  assert.equal(invalid.sidebarFontSize, 18);
+  assert.equal(invalid.sidebarRowHeight, 14);
+  assert.equal(knowledgeSidebarMetrics(invalid).rowHeight, 22);
+  assert.equal(invalid.coloredFolders, false);
+});
+
+test("compact sidebar rows return after increasing and reducing the font size", () => {
+  const [height] = visibleKnowledgeSettings("appearance", "sidebar height")[0].fields;
+  assert.equal(height.min, 14);
+  const compact = parseVaultSettings({ sidebarFontSize: 10, sidebarRowHeight: height.min });
+  assert.deepEqual(knowledgeSidebarMetrics(compact), { rowHeight: 14, iconSize: 11 });
+  const larger = parseVaultSettings({ ...compact, sidebarFontSize: 18 });
+  assert.deepEqual(knowledgeSidebarMetrics(larger), { rowHeight: 22, iconSize: 19 });
+  const restored = parseVaultSettings(JSON.parse(serializeVaultFile(larger)));
+  assert.deepEqual(knowledgeSidebarMetrics({ ...restored, sidebarFontSize: 10 }), knowledgeSidebarMetrics(compact));
+  assert.equal(knowledgeSidebarMetrics({ ...compact, sidebarRowHeight: 32 }).rowHeight, 32);
 });
 
 test("vaults hide only the configured explorer paths by default and preserve overrides", () => {
@@ -75,6 +156,32 @@ test("external link choices persist independently of note pane settings", () => 
     assert.equal(settings.openLinksInNewPane, true);
     assert.deepEqual(parseVaultSettings(JSON.parse(JSON.stringify(settings))), settings);
   }
+});
+
+test("open Knowledge tabs follow nested batch renames in both panes without changing the active file", () => {
+  const path = "/vault/a/n.md";
+  const tree = splitLayout({ kind: "pane", id: "left", tabs: ["/vault/b/n.md", path], active: path }, "left", "right");
+  const moved = movedPaths([
+    { from: "a", to: "b" }, { from: "b", to: "a" }, { from: "a/n.md", to: "a/new.md" },
+  ], target => assert.equal(target, "a/new.md"), "/vault");
+  const [left, right] = panes(rewriteLayoutPaths(tree, moved));
+  assert.deepEqual(left.tabs, ["/vault/a/n.md", "/vault/b/new.md"]);
+  assert.equal(left.active, "/vault/b/new.md");
+  assert.equal(right.active, left.active);
+  assert.equal(moved("/other/a/n.md"), "/other/a/n.md");
+});
+
+test("Knowledge deletion closes every view of a folder and keeps unrelated tabs", () => {
+  const path = "/vault/a/n.md";
+  const tree = splitLayout({ kind: "pane", id: "left", tabs: ["/vault/ab/n.md", path], active: path }, "left", "right");
+  const remove = removedPaths("/vault/a");
+  const next = rewriteLayoutPaths(tree, remove);
+  const stack = [path, "/vault/ab/n.md", "/vault/a/other.md"].map(path => ({ path, paneId: "left" }));
+  assert.deepEqual(rewriteNavPaths({ stack, index: 1 }, remove), { stack: [stack[1]], index: 0 });
+  assert.equal(panes(next).length, 1);
+  assert.deepEqual(layoutPaths(next), ["/vault/ab/n.md"]);
+  assert.equal(panes(next)[0].active, "/vault/ab/n.md");
+  assert.deepEqual(layoutPaths(rewriteLayoutPaths(next, removedPaths("/vault/ab/n.md"))), []);
 });
 
 test("Graph opens once, follows tab moves and stays out of file operations", () => {
@@ -134,8 +241,7 @@ test("vault settings keep defaults for missing or unknown fields", () => {
   const workspace = parseVaultWorkspace({ sidebar: 12, leftView: "tags" });
   assert.equal(workspace.sidebar, 164);
   assert.equal(workspace.leftView, "tags");
-  assert.equal(parseVaultWorkspace({ leftView: "bases", rightView: "history" }).leftView, "bases");
-  assert.equal(parseVaultWorkspace({ leftView: "bases", rightView: "history" }).rightView, "history");
+  assert.equal(parseVaultWorkspace({ leftView: "bases" }).leftView, "files");
   assert.equal(parseVaultWorkspace({ leftView: "canvas" }).leftView, "files");
   assert.equal(parseVaultWorkspace({}).chatOpen, true);
   assert.equal(parseVaultWorkspace({}).chatWidth, 340);
@@ -151,6 +257,12 @@ test("split panes keep the same note in two views and collapse when closed", () 
   if (split.kind !== "split") return;
   assert.deepEqual(split.first.kind === "pane" ? split.first.tabs : [], ["A.md"]);
   assert.deepEqual(split.second.kind === "pane" ? split.second.tabs : [], ["A.md"]);
+  const otherTab = openInLayout(split, split.second.id, "C.md");
+  const back = activateInLayout(otherTab, "A.md", split.second.id);
+  assert.equal(back.paneId, split.second.id);
+  assert.equal(back.layout.second.active, "A.md");
+  assert.deepEqual(back.layout.second.tabs, ["A.md", "C.md"]);
+  assert.equal(activateInLayout(otherTab, "C.md", split.first.id).paneId, split.second.id);
   const closed = closeInLayout(split, split.second.kind === "pane" ? split.second.id : "", "A.md");
   assert.equal(closed.kind, "pane");
 });
@@ -192,11 +304,65 @@ test("tab drag reorders a pane and can split without closing the same note elsew
   assert.deepEqual(closed.tabs, []);
 });
 
+const notePanels = ["backlinks", "outline", "outgoing", "properties"];
+
+test("Recovery replaces the active History tab without moving other rail items", () => {
+  const workspace = parseVaultWorkspace({
+    railVersion: 4, rightPanelView: "history", rightPanelOpen: true, rightTopCount: 7,
+    rightOrder: ["chat", "history", "search", ...notePanels, "broken", "orphans", "trash", "recovery"],
+  });
+  assert.equal(workspace.rightPanelView, "recovery");
+  assert.deepEqual(knowledgeRailBands(workspace.rightOrder, workspace.rightTopCount), {
+    top: ["chat", "search", ...notePanels], bottom: ["broken", "orphans", "trash", "recovery"],
+  });
+  assert.deepEqual(parseVaultWorkspace(workspace), workspace);
+});
+
+test("Recovery settings preserve old limits and survive save and reload", () => {
+  const old = parseVaultSettings({ recoveryLimit: 7 });
+  assert.equal(old.recoveryEnabled, true);
+  const disabled = { ...old, recoveryEnabled: false };
+  assert.deepEqual(parseVaultSettings(JSON.parse(serializeVaultFile(disabled))), disabled);
+  assert.equal(parseVaultSettings({ recoveryEnabled: "off" }).recoveryEnabled, true);
+  assert.equal(parseVaultSettings({ recoveryLimit: 999 }).recoveryLimit, 100);
+  assert.deepEqual(visibleKnowledgeSettings("recovery", "")[0].fields.map(field => field.key), ["recoveryEnabled", "recoveryLimit"]);
+});
+
+test("note panels toggle independently and restore the old inspector when it was the only right pane", () => {
+  const legacy = {
+    railVersion: 3, rightOrder: ["chat", "search", "broken", "orphans", "trash", "recovery"], rightTopCount: 2,
+    rightOpen: true, rightView: "outline", rightWidth: 280, rightPanelOpen: false, rightPanelView: "search",
+  };
+  const restored = parseVaultWorkspace(legacy);
+  assert.deepEqual(knowledgeRailBands(restored.rightOrder, restored.rightTopCount).top, ["chat", "search", ...notePanels]);
+  assert.equal(restored.rightPanelOpen, true);
+  assert.equal(restored.rightPanelView, "outline");
+  assert.equal(restored.rightPanelWidth, 280);
+  assert.deepEqual(parseVaultWorkspace(restored), restored);
+  assert.equal(parseVaultWorkspace({ ...legacy, rightPanelOpen: true }).rightPanelView, "search");
+  assert.equal(parseVaultWorkspace({ ...legacy, rightOpen: false }).rightPanelOpen, false);
+
+  let rails = {
+    hidden: [],
+    left: { open: true, active: "files", order: restored.leftOrder, topCount: restored.leftTopCount },
+    right: { open: true, active: "outline", order: restored.rightOrder, topCount: restored.rightTopCount },
+  };
+  for (const view of notePanels) {
+    assert.equal(isKnowledgePanelView(view), true);
+    rails = toggleKnowledgeRailPanel(rails, view);
+    assert.equal(rails.right.active, view);
+    assert.equal(rails.right.open, true);
+    assert.equal(rails.left.active, "files");
+    rails = toggleKnowledgeRailPanel(rails, view);
+    assert.equal(rails.right.open, false);
+  }
+});
+
 test("knowledge rail defaults place Trash and Recovery below Broken links and Orphans on the right", () => {
   const workspace = parseVaultWorkspace({});
   const leftBands = knowledgeRailBands(workspace.leftOrder, workspace.leftTopCount);
   const rightBands = knowledgeRailBands(workspace.rightOrder, workspace.rightTopCount);
-  assert.deepEqual(rightBands.top, ["search", "chat"]);
+  assert.deepEqual(rightBands.top, ["search", "chat", ...notePanels]);
   assert.deepEqual(rightBands.bottom, ["broken", "orphans", "trash", "recovery"]);
   assert.equal(workspace.leftOrder.includes("trash"), false);
   assert.equal(workspace.leftOrder.includes("recovery"), false);
@@ -207,7 +373,6 @@ test("knowledge rail defaults place Trash and Recovery below Broken links and Or
   assert.deepEqual(leftBands.bottom, []);
   assert.equal(workspace.rightPanelOpen, true);
   assert.equal(workspace.rightPanelView, "chat");
-  assert.equal(workspace.rightOpen, true);
 
   // Legacy workspace files without rail orders migrate cleanly.
   const legacy = parseVaultWorkspace({ chatOpen: false, chatWidth: 420, leftView: "orphans" });
@@ -231,9 +396,27 @@ test("only the previous default layout moves Trash and Recovery on upgrade", () 
   assert.deepEqual(parseVaultWorkspace(upgraded), upgraded);
 
   const custom = parseVaultWorkspace({ ...previous, leftTopCount: 5 });
-  assert.deepEqual(knowledgeRailBands(custom.leftOrder, custom.leftTopCount).bottom, ["trash", "recovery", "commands"]);
+  assert.deepEqual(knowledgeRailBands(custom.leftOrder, custom.leftTopCount).bottom, ["trash", "recovery"]);
   const movedBack = parseVaultWorkspace({ ...previous, railVersion: upgraded.railVersion });
-  assert.deepEqual(movedBack.leftOrder, previous.leftOrder);
+  assert.deepEqual(movedBack.leftOrder, ["files", "tags", "graph", "dataview", "trash", "recovery"]);
+});
+
+test("saved rails discard Bases and Commands while preserving custom groups and hidden icons", () => {
+  const saved = parseVaultWorkspace({
+    ...DEFAULT_VAULT_WORKSPACE,
+    rightOrder: ["commands", "chat", "bases", "search", ...notePanels, "orphans", "broken", "trash", "recovery"],
+    rightTopCount: 4 + notePanels.length,
+    rightPanelView: "bases",
+    hiddenRailItems: ["commands", "tags", "bases"],
+  });
+  assert.deepEqual(saved.leftOrder, ["files", "tags", "graph", "dataview"]);
+  assert.deepEqual(knowledgeRailBands(saved.rightOrder, saved.rightTopCount), {
+    top: ["chat", "search", ...notePanels],
+    bottom: ["orphans", "broken", "trash", "recovery"],
+  });
+  assert.equal(saved.rightPanelView, "chat");
+  assert.deepEqual(saved.hiddenRailItems, ["tags"]);
+  assert.deepEqual(parseVaultWorkspace(saved), saved);
 });
 
 test("saved rails drop retired items and move Search to the right once", () => {
@@ -246,10 +429,10 @@ test("saved rails drop retired items and move Search to the right once", () => {
     rightPanelView: "chat",
   });
   const left = knowledgeRailBands(saved.leftOrder, saved.leftTopCount);
-  assert.deepEqual(left.top.slice(0, 3), ["files", "tags", "commands"]);
+  assert.deepEqual(left.top.slice(0, 2), ["files", "tags"]);
   assert.deepEqual(left.bottom, ["graph"]);
-  for (const item of ["tasks", "newNote", "dailyNote", "search"]) assert.equal(saved.leftOrder.includes(item), false);
-  assert.deepEqual(knowledgeRailBands(saved.rightOrder, saved.rightTopCount), { top: ["search", "chat"], bottom: ["broken", "orphans", "trash", "recovery"] });
+  for (const item of ["tasks", "newNote", "dailyNote", "search", "commands"]) assert.equal(saved.leftOrder.includes(item), false);
+  assert.deepEqual(knowledgeRailBands(saved.rightOrder, saved.rightTopCount), { top: ["search", "chat", ...notePanels], bottom: ["broken", "orphans", "trash", "recovery"] });
   assert.equal(saved.leftView, "files");
   assert.equal(saved.rightPanelView, "chat");
   assert.deepEqual(parseVaultWorkspace(saved), saved);
@@ -259,8 +442,46 @@ test("saved rails drop retired items and move Search to the right once", () => {
   assert.equal(parseVaultWorkspace(moved).leftOrder[0], "search");
 });
 
+test("vault workspaces remember hidden icons without removing their rail positions", () => {
+  const original = parseVaultWorkspace({});
+  assert.deepEqual(original.hiddenRailItems, []);
+  const saved = parseVaultWorkspace({ ...original, hiddenRailItems: ["graph", "trash", "settings", "graph", "unknown", null] });
+  const restored = parseVaultWorkspace(JSON.parse(serializeVaultFile(saved)));
+  assert.deepEqual(restored.hiddenRailItems, ["graph", "trash", "settings"]);
+  assert.deepEqual(restored.leftOrder, original.leftOrder);
+  assert.deepEqual(restored.rightOrder, original.rightOrder);
+  assert.deepEqual(parseVaultWorkspace({ hiddenRailItems: "graph" }).hiddenRailItems, []);
+});
+
+test("rail drops count visible icons while retaining hidden items in their bands", () => {
+  const rails = {
+    hidden: ["search", "trash"],
+    left: { order: ["graph", "files"], topCount: 2, open: true, active: "files" },
+    right: { order: ["search", "chat", "outline", "trash", "orphans"], topCount: 3, open: true, active: "chat" },
+  };
+  const moved = moveKnowledgeRailItem(rails, "graph", "right", 1, "top");
+  assert.deepEqual(moved.right.order, ["search", "chat", "graph", "outline", "trash", "orphans"]);
+  assert.deepEqual(moved.hidden, rails.hidden);
+  const bottom = moveKnowledgeRailItem(moved, "graph", "right", 1, "bottom");
+  assert.deepEqual(knowledgeRailBands(bottom.right.order, bottom.right.topCount).bottom, ["trash", "orphans", "graph"]);
+});
+
+test("closing either knowledge panel preserves the other side and allows reopening from the rail", () => {
+  const rails = {
+    hidden: [],
+    left: { order: ["files"], topCount: 1, open: true, active: "files" },
+    right: { order: ["search"], topCount: 1, open: true, active: "search" },
+  };
+  for (const side of ["left", "right"]) {
+    const closed = closeKnowledgeRailSide(rails, side);
+    assert.deepEqual(closed, { ...rails, [side]: { ...rails[side], open: false } });
+    assert.deepEqual(toggleKnowledgeRailPanel(closed, rails[side].active), rails);
+  }
+});
+
 test("knowledge rail items reorder within a band and move across bands and sides", () => {
   let rails = {
+    hidden: [],
     left: {
       open: true,
       active: "files",
@@ -294,9 +515,10 @@ test("knowledge rail items reorder within a band and move across bands and sides
   rails = moveKnowledgeRailItem(rails, "chat", "left", 0, "bottom");
   assert.deepEqual(knowledgeRailBands(rails.left.order, rails.left.topCount).bottom, ["chat"]);
   assert.equal(rails.left.active, "chat");
-  assert.equal(rails.right.active, "orphans");
+  assert.equal(rails.right.active, "backlinks");
 
   // Move last panel off right rail; right rail closes cleanly.
+  for (const view of notePanels) rails = moveKnowledgeRailItem(rails, view, "left", 0, "bottom");
   rails = moveKnowledgeRailItem(rails, "trash", "left", 0, "bottom");
   rails = moveKnowledgeRailItem(rails, "recovery", "left", 0, "bottom");
   rails = moveKnowledgeRailItem(rails, "orphans", "left", 0, "bottom");
@@ -304,9 +526,9 @@ test("knowledge rail items reorder within a band and move across bands and sides
   assert.equal(rails.right.active, null);
 
   // Moving an action item across rails does not open an empty panel.
-  rails = moveKnowledgeRailItem(rails, "commands", "right", 0, "top");
+  rails = moveKnowledgeRailItem(rails, "graph", "right", 0, "top");
   assert.equal(rails.right.open, false);
-  assert.deepEqual(rails.right.order, ["commands"]);
+  assert.deepEqual(rails.right.order, ["graph"]);
 
   // Toggle, open, and close helpers operate on whichever side owns the panel.
   rails = toggleKnowledgeRailPanel(rails, "orphans");

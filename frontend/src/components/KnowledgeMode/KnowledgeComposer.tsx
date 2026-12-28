@@ -7,7 +7,9 @@ import { mentionFilter, mentionSpans, type ParsedMention } from "@/lib/agent-men
 import { filterSlashCommands, type SlashCommand } from "@/lib/agent-slash";
 import { cn } from "@/lib/cn";
 import type { KnowledgeSkill } from "@/lib/knowledge-agent";
-import { knowledgePathToken, knowledgeSkillCommands, parseKnowledgeMention, type KnowledgePath } from "@/lib/knowledge-mentions";
+import { ImageInputNotice } from "../ModelInputs";
+import { mentionedKnowledgePaths, knowledgePathToken, knowledgeSkillCommands, parseKnowledgeMention, type KnowledgePath } from "@/lib/knowledge-mentions";
+import { vaultMentionSearch } from "@/lib/knowledge-path-search";
 import { useKnowledgeTabOverComposer } from "@/lib/knowledge-tab-drag";
 import { usePathDragComposer } from "@/lib/path-drag";
 import { foldersPresent } from "@/lib/workbench-client";
@@ -15,7 +17,7 @@ import { MentionPopover, SlashPopover, type MentionItem } from "../Agent/AgentCo
 import { ComposerInput, type ComposerInputHandle } from "../Agent/ComposerInput";
 import { useKnowledgeMentionItems } from "./useKnowledgeMentionItems";
 
-const COMPOSER_ID = "knowledge-chat-composer";
+const CHAT_ID = "knowledge-chat";
 
 type Props = {
   children: React.ReactNode;
@@ -25,12 +27,13 @@ type Props = {
   skills: KnowledgeSkill[];
   /** Vault-relative paths of the open tabs. */
   openPaths: string[];
+  noImages?: string;
   onSend: (text: string) => void;
   onStop: () => void;
   onError: (message: string) => void;
 };
 
-export function KnowledgeComposer({ children, root, visible, running, skills, openPaths, onSend, onStop, onError }: Props) {
+export function KnowledgeComposer({ children, noImages, root, visible, running, skills, openPaths, onSend, onStop, onError }: Props) {
   const [text, setText] = useState("");
   const textRef = useRef(text);
   const inputRef = useRef<ComposerInputHandle>(null);
@@ -39,11 +42,11 @@ export function KnowledgeComposer({ children, root, visible, running, skills, op
   const [slash, setSlash] = useState<{ start: number; query: string } | null>(null);
   const [selected, setSelected] = useState(0);
   const [diskOver, setDiskOver] = useState(false);
-  const pathOver = usePathDragComposer() === COMPOSER_ID;
-  const tabOver = useKnowledgeTabOverComposer(COMPOSER_ID);
+  const pathOver = usePathDragComposer() === CHAT_ID;
+  const tabOver = useKnowledgeTabOverComposer(CHAT_ID);
   const commands = useMemo(() => knowledgeSkillCommands(skills), [skills]);
   const slashHits = useMemo(() => slash ? filterSlashCommands(commands, slash.query) : [], [commands, slash]);
-  const { items, searching } = useKnowledgeMentionItems(root, mention, visible, commands, openPaths, onError);
+  const { items, searching } = useKnowledgeMentionItems(root, mention, visible, commands, openPaths, onError, vaultMentionSearch);
   // After a space the menu shows only when something matches, so ordinary sentences do not flash it.
   const mentionOpen = Boolean(mention && (items.length > 0 || (!mention.query.includes(" ") && (searching || mention.filter))));
   const slashOpen = !mention && slashHits.length > 0;
@@ -79,17 +82,11 @@ export function KnowledgeComposer({ children, root, visible, running, skills, op
     changeText(value.slice(0, start) + piece + value.slice(caret), start + piece.length);
   }
 
-  function pickMention(item: MentionItem, descendFolder = false) {
+  function pickMention(item: MentionItem) {
     if (!mention) return;
     if (item.kind === "filter") {
       replaceFrom(mention.start, `@${item.filter.aliases[0]}:`);
       setMention({ start: mention.start, query: "", filter: item.filter.id });
-      setSelected(0);
-      return;
-    }
-    if (item.kind === "path" && item.hit.folder && descendFolder && !/\s/.test(item.hit.path)) {
-      replaceFrom(mention.start, `@${item.hit.path}/`);
-      setMention({ start: mention.start, query: `${item.hit.path}/`, filter: null });
       setSelected(0);
       return;
     }
@@ -138,7 +135,7 @@ export function KnowledgeComposer({ children, root, visible, running, skills, op
 
   // Explorer rows and vault tabs use pointer drags and report the drop with this event.
   useEffect(() => {
-    const node = formRef.current;
+    const node = formRef.current?.closest("[data-agent-composer]");
     if (!node) return;
     const attach = (event: Event) => {
       const detail = (event as CustomEvent<KnowledgePath | KnowledgePath[]>).detail;
@@ -160,7 +157,7 @@ export function KnowledgeComposer({ children, root, visible, running, skills, op
       }
       const scale = window.devicePixelRatio || 1;
       const target = document.elementFromPoint(payload.position.x / scale, payload.position.y / scale);
-      const over = Boolean(target && formRef.current?.contains(target));
+      const over = Boolean(target && formRef.current?.closest("[data-agent-composer]")?.contains(target));
       setDiskOver(over && payload.type !== "drop");
       if (over && payload.type === "drop") void insertDiskRef.current(payload.paths);
     });
@@ -171,9 +168,12 @@ export function KnowledgeComposer({ children, root, visible, running, skills, op
     };
   }, [visible]);
 
+  const imageBlocked = (value: string) => !!noImages && mentionedKnowledgePaths(value)
+    .some(item => !item.folder && mediaInfo(item.path)?.kind === "image");
+
   function submit() {
     const value = (inputRef.current?.readValue() ?? textRef.current).trim();
-    if (!value || running) return;
+    if (!value || running || imageBlocked(value)) return;
     changeText("");
     closeMenus();
     onSend(value);
@@ -207,20 +207,20 @@ export function KnowledgeComposer({ children, root, visible, running, skills, op
 
   return (
     <form
-      id={COMPOSER_ID}
+      id="knowledge-chat-composer"
       ref={formRef}
-      data-agent-composer=""
       className="relative z-20 shrink-0 border-t border-zinc-800 p-2"
       onSubmit={event => { event.preventDefault(); submit(); }}
     >
       <div id="knowledge-chat-composer-box" className={cn("relative flex flex-col rounded-lg border border-zinc-800 bg-zinc-950 focus-within:border-zinc-600", (pathOver || tabOver || diskOver) && "border-sky-500 bg-sky-500/5")}>
+        <ImageInputNotice id="knowledge-chat-image-notice" model={noImages} />
         <div id="knowledge-chat-input-slot" className="min-w-0">
           <ComposerInput
             id="knowledge-chat-input"
             ref={inputRef}
             value={text}
             disabled={false}
-            placeholder="Ask about this vault. Type @ for files, folders and skills, or drop files here."
+            placeholder="Type @ to mention a vault file, folder or skill. Drop files and folders anywhere in chat."
             onValue={(value, caret) => { changeText(value); updateMenus(value, caret); }}
             onCaret={caret => updateMenus(textRef.current, caret)}
             onKeyDown={onKeyDown}
@@ -258,7 +258,7 @@ export function KnowledgeComposer({ children, root, visible, running, skills, op
               <Square id="knowledge-chat-stop-icon" size={12} />
             </button>
           ) : (
-            <button id="knowledge-chat-send" type="submit" aria-label="Send" title="Send" disabled={!text.trim()} className="inline-flex size-7 shrink-0 items-center justify-center rounded bg-zinc-100 text-zinc-900 disabled:opacity-40">
+            <button id="knowledge-chat-send" type="submit" aria-label="Send" title="Send" disabled={!text.trim() || imageBlocked(text)} className="inline-flex size-7 shrink-0 items-center justify-center rounded bg-zinc-100 text-zinc-900 disabled:opacity-40">
               <ArrowUp id="knowledge-chat-send-icon" size={14} />
             </button>
           )}

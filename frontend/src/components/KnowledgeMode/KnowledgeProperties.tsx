@@ -20,11 +20,11 @@ export function KnowledgeProperties({ id, frontmatter, text, collapsible = false
   const properties = noteProperties(frontmatter);
   const [draftKey, setDraftKey] = useState("");
   const [draftValue, setDraftValue] = useState("");
-  const [folded, setFolded] = useState(() => readState(COLLAPSED, false));
+  const [folded, setFolded] = useState(() => readState(COLLAPSED, true));
   const open = !collapsible || !folded;
   return (
-    <div id={id} className="border-b border-zinc-800 px-4 py-2">
-      {collapsible ? (
+    <div id={id} className={cn("border-b border-zinc-800 py-2", collapsible ? "px-4" : "px-3")}>
+      {collapsible && (
         <button
           id={id + "-toggle"}
           type="button"
@@ -41,8 +41,6 @@ export function KnowledgeProperties({ id, frontmatter, text, collapsible = false
           <span id={id + "-label"}>Properties</span>
           {properties.length > 0 && <span id={id + "-count"} className="text-zinc-500">{properties.length}</span>}
         </button>
-      ) : (
-        <p id={id + "-label"} className="mb-1 text-[11px] text-zinc-500">Properties</p>
       )}
       {open && (
         <div id={id + "-body"} className={cn(collapsible && "mt-1")}>
@@ -60,15 +58,15 @@ export function KnowledgeProperties({ id, frontmatter, text, collapsible = false
                 <input
                   id={id + "-" + property.key + "-input"}
                   value={formatPropertyValue(property.value)}
-                  className="h-7 min-w-0 flex-1 rounded border border-zinc-800 bg-zinc-950 px-2 text-xs text-zinc-100 outline-none"
+                  className="h-7 min-w-0 flex-1 rounded border border-zinc-800 bg-zinc-950 px-2 text-xs text-zinc-100 outline-none focus-visible:border-sky-400"
                   onChange={event => onChange(setNoteProperty(text, property.key, parsePropertyInput(property.kind, event.target.value)))}
                 />
               )}
             </label>
           ))}
-          <div id={id + "-add"} className="mt-1 flex items-center gap-2">
-            <input id={id + "-add-key"} value={draftKey} placeholder="Property" className="h-7 w-24 rounded border border-zinc-800 bg-zinc-950 px-2 text-xs text-zinc-100 outline-none" onChange={event => setDraftKey(event.target.value)} />
-            <input id={id + "-add-value"} value={draftValue} placeholder="Value" className="h-7 min-w-0 flex-1 rounded border border-zinc-800 bg-zinc-950 px-2 text-xs text-zinc-100 outline-none" onChange={event => setDraftValue(event.target.value)} />
+          <div id={id + "-add"} className={cn("mt-1 flex gap-2", collapsible ? "items-center" : "flex-wrap items-center")}>
+            <input id={id + "-add-key"} value={draftKey} placeholder="Property" className="h-7 w-24 max-w-full rounded border border-zinc-800 bg-zinc-950 px-2 text-xs text-zinc-100 outline-none focus-visible:border-sky-400" onChange={event => setDraftKey(event.target.value)} />
+            <input id={id + "-add-value"} value={draftValue} placeholder="Value" className="h-7 min-w-0 flex-1 basis-16 rounded border border-zinc-800 bg-zinc-950 px-2 text-xs text-zinc-100 outline-none focus-visible:border-sky-400" onChange={event => setDraftValue(event.target.value)} />
             <button
               id={id + "-add-button"}
               type="button"

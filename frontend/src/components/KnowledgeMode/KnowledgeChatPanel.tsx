@@ -1,8 +1,8 @@
 import { Copy, FilePlus2, MessageSquarePlus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentAttachment, AgentPermissionDecision, AgentQuestionAnswer, AgentSession } from "../../../../types/agents";
-import { BUILTIN_AGENTS, builtinAgentLabel, selectableAgents } from "@/lib/agent-models";
-import { knowledgeSessions } from "@/lib/agent-client";
+import { antigravityBaseModel, antigravityEffort, clampThinking, defaultThinking, offeredThinking, rejectsImages } from "@/lib/agent-models";
+import { agentPathBlocked, knowledgeSessions } from "@/lib/agent-client";
 import { mediaFromPath, mediaInfo } from "@/lib/agent-media";
 import { listDirectory } from "@/lib/git-client";
 import { composeKnowledgePrompt, KNOWLEDGE_AGENT_SESSION, knowledgeRulePaths, parseSkillMarkdown, type KnowledgeChatItem, type KnowledgeRule, type KnowledgeSkill } from "@/lib/knowledge-agent";
@@ -14,13 +14,15 @@ import { VAULT_RULES_DIR, VAULT_SKILLS_DIR } from "@/lib/knowledge-vault";
 import { ymd } from "@/lib/knowledge-templates";
 import { aliasIndex, slashPath, wikiResolver } from "@/lib/knowledge-wiki";
 import { fileName, filePath, isAbsolutePath, joinPath, relativeTo } from "@/lib/paths";
-import { indexProject, mentionSearch, readTextFile, statPath } from "@/lib/workbench-client";
+import { vaultMentionSearch } from "@/lib/knowledge-path-search";
+import { indexProject, readTextFile, statPath } from "@/lib/workbench-client";
 import { currentAgentPermissions, useSettings } from "@/lib/stores/settings";
-import { useAgents } from "@/lib/stores/agents";
-import { answerKnowledgePermission, answerKnowledgeQuestion, knowledgeKey, openKnowledgeChat, reportKnowledgeError, sendKnowledgeTurn, stopKnowledgeTurn, useKnowledgeAi, type KnowledgeTarget } from "@/lib/stores/knowledge-ai";
+import { useAgentCatalog } from "@/lib/stores/agent-catalog";
+import { answerKnowledgePermission, answerKnowledgeQuestion, knowledgeKey, openKnowledgeChat, reportKnowledgeError, sendKnowledgeTurn, setKnowledgeThinking, stopKnowledgeTurn, useKnowledgeAi, type KnowledgeTarget } from "@/lib/stores/knowledge-ai";
 import { cn } from "@/lib/cn";
 import { MentionText } from "../Agent/MentionChip";
-import { ModelCombobox } from "../Settings/ModelCombobox";
+import { useChatProviders } from "../Agent/useChatProviders";
+import { KnowledgeChatControls, type KnowledgeAccess } from "./KnowledgeChatControls";
 import { useAgentComposerModels } from "../Agent/useAgentComposerModels";
 import { KnowledgeAnswer, type VaultLinks } from "./KnowledgeAnswer";
 import { KnowledgeComposer } from "./KnowledgeComposer";
@@ -116,11 +118,15 @@ async function locate(root: string, item: KnowledgePath): Promise<KnowledgePath[
   const names = [...new Set([relative, relative.replace(/[.,;:!?)\]]+$/, "")])].filter(Boolean);
   for (const path of names) {
     const stat = await statPath(root, path).catch(() => null);
-    if (stat?.exists) return [{ path, folder: stat.folder }];
+    if (stat?.exists) {
+      const blocked = await agentPathBlocked(root, path);
+      if (blocked) throw new Error(blocked);
+      return [{ path, folder: stat.folder }];
+    }
   }
   await indexProject(root);
   for (const path of names) {
-    const hits = await mentionSearch(root, path, item.folder ? "folders" : "all", 50, []);
+    const hits = await vaultMentionSearch(root, path, item.folder ? "folders" : "all", 50, []);
     const named = pathsNamed({ path, folder: item.folder }, hits);
     if (named.length) return named;
   }
@@ -175,20 +181,21 @@ function Chip({ id, label, title, onRemove }: { id: string; label: string; title
 }
 
 export function KnowledgeChatPanel({ root, width, embedded = false, visible, paneId, notePath, noteText, notes, openPaths, agent, model, session, contextLimit, ask, onAgent, onModel, onSession, onClose, onBeforeSend, onEdited, onOpen, onSaveNote }: Props) {
-  const runtime = useAgents(state => state.runtime);
-  const customAgents = useSettings(state => state.agents.customAgents);
-  const enabledAgents = useSettings(state => state.agents.enabledAgents);
-  const agentOrder = useSettings(state => state.agents.agentOrder);
+  const { agents, labelOf } = useChatProviders();
   const defaultAgent = useSettings(state => state.agents.defaultAgent);
   const timeoutSecs = useSettings(state => state.agents.timeoutSecs);
-  const known = [...new Set([...(runtime?.builtinAgents.length ? runtime.builtinAgents : BUILTIN_AGENTS), ...customAgents.map(item => item.name)])];
-  const agents = selectableAgents(known, enabledAgents, agentOrder);
   const selected = agents.includes(agent) ? agent : agents.includes(defaultAgent) ? defaultAgent : agents[0] ?? "codex";
-  const labelOf = (name: string) => customAgents.find(item => item.name === name)?.label || builtinAgentLabel(name);
   const { catalog, modelsLoading, resolve } = useAgentComposerModels(selected);
   const chosenModel = resolve(model);
+  const noImages = rejectsImages(chosenModel, catalog);
   const target = useMemo<KnowledgeTarget>(() => ({ root, agent: selected, session }), [root, selected, session]);
   const chat = useKnowledgeAi(state => state.chats[knowledgeKey(target)]);
+  const advertised = useAgentCatalog(state => state.advertised);
+  const offered = offeredThinking(advertised, selected, chosenModel);
+  const preferred = useSettings(state => defaultThinking(state.agents, selected, chosenModel));
+  const legacy = model !== chosenModel && antigravityBaseModel(model) === chosenModel ? antigravityEffort(model) : null;
+  const saved = clampThinking(legacy ?? preferred, offered);
+  const override = clampThinking(chat?.thinking?.model === chosenModel ? chat.thinking.level : null, offered);
   const runs = useKnowledgeAi(state => state.runs);
   const items = chat?.items ?? EMPTY;
   const running = Boolean(chat?.turnId);
@@ -199,7 +206,7 @@ export function KnowledgeChatPanel({ root, width, embedded = false, visible, pan
   const [skills, setSkills] = useState<KnowledgeSkill[]>([]);
   const [rules, setRules] = useState<KnowledgeRule[]>([]);
   const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [access, setAccess] = useState<"read-project-strict" | "edit-project-ask">("edit-project-ask");
+  const [access, setAccess] = useState<KnowledgeAccess>("edit-project-ask");
   const [tags, setTags] = useState<string[]>([]);
   /** Context the user removed. It comes back with another note or selection. */
   const [noteOff, setNoteOff] = useState<string | null>(null);
@@ -210,7 +217,7 @@ export function KnowledgeChatPanel({ root, width, embedded = false, visible, pan
 
   const relativeNote = notePath ? relativeTo(root, notePath) : null;
   const selection = useKnowledgeSelection(paneId, notePath ?? "", noteText ?? "");
-  const includeNote = Boolean(notePath && noteText !== null && noteOff !== notePath);
+  const includeNote = Boolean(notePath && noteOff !== notePath);
   const includeSelection = Boolean(selection && selectionOff !== selection.text);
   const tagged = useMemo(() => new Map(tagIndex(notes)), [notes]);
 
@@ -281,17 +288,24 @@ export function KnowledgeChatPanel({ root, width, embedded = false, visible, pan
         await onBeforeSend();
         const permissions = await currentAgentPermissions();
         const named = await resolveMentions(root, text, skills);
+        if (noImages && named.attachments.some(item => item.kind === "image")) {
+          throw new Error(`Images not accepted by ${chosenModel}. Remove image mentions or switch models.`);
+        }
         if (named.errors.length) setError(named.errors.join("\n"));
-        const files = [...new Set([...(includeNote && notePath ? [notePath] : []), ...named.files])];
+        const files = [...new Set([
+          ...(includeNote && notePath ? [notePath] : []),
+          ...named.files,
+          ...named.folders.map(path => path + "/"),
+        ])];
         return {
-          prompt: composeKnowledgePrompt({ text, skills, root, context, files: [...files, ...named.folders.map(path => path + "/")], invoked: named.invoked }),
-          rulePaths: knowledgeRulePaths(root, notePath, files),
+          prompt: composeKnowledgePrompt({ text, skills, root, context, files, invoked: named.invoked }),
+          rulePaths: knowledgeRulePaths(root, null, files),
           permissionMode: mode,
           policyJson: permissions.policyJson,
           alwaysAsk: permissions.alwaysAsk,
           policyOverride: null,
           model: chosenModel || null,
-          thinking: null,
+          thinking: override ?? saved,
           timeoutSecs,
           attachments: named.attachments,
           workMode: "agent",
@@ -341,11 +355,11 @@ export function KnowledgeChatPanel({ root, width, embedded = false, visible, pan
   const listed = sessions.filter(row => !row.empty && row.name !== session);
   const currentRow = sessions.find(row => row.name === session);
   const titleOf = (row: AgentSession | undefined) => row?.title || row?.requestSummary || "New chat";
-  const freeTags = [...tagged.keys()].filter(tag => !tags.includes(tag));
 
   return (
     <aside
       id="knowledge-chat"
+      data-agent-composer=""
       aria-label="Knowledge chat"
       style={embedded ? undefined : { width }}
       className={cn(
@@ -427,34 +441,27 @@ export function KnowledgeChatPanel({ root, width, embedded = false, visible, pan
         </div>
       )}
       {chat?.error && <p id="knowledge-chat-status" role="alert" className="border-t border-zinc-800 px-2 py-1 text-[11px] text-red-300">{chat.error}</p>}
-      <div id="knowledge-chat-context" aria-label="Included with your message" className="flex flex-wrap items-center gap-1 border-t border-zinc-800 px-2 pt-1.5">
+      <div id="knowledge-chat-context" aria-label="Included with your message" className="flex shrink-0 flex-wrap items-center gap-1 border-t border-zinc-800 px-2 py-1.5 empty:hidden">
         {includeNote && notePath && <Chip id="knowledge-chat-context-note" label={fileName(notePath)} title={relativeNote ?? notePath} onRemove={() => setNoteOff(notePath)} />}
         {includeNote && includeSelection && selection && <Chip id="knowledge-chat-context-selection" label={(selection.text.match(/\S+/g)?.length ?? 0) + " selected words"} title={selection.text.slice(0, 300)} onRemove={() => setSelectionOff(selection.text)} />}
         {tags.map(tag => <Chip id={"knowledge-chat-context-tag-" + tag} key={tag} label={"#" + tag} title={(tagged.get(tag)?.length ?? 0) + " notes"} onRemove={() => setTags(current => current.filter(item => item !== tag))} />)}
-        {noteOff !== null && noteOff === notePath && <button id="knowledge-chat-context-add-note" type="button" className="h-5 rounded px-1.5 text-[11px] text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200" onClick={() => setNoteOff(null)}>Add current note</button>}
-        {freeTags.length > 0 && (
-          <select id="knowledge-chat-context-add-tag" aria-label="Add notes with a tag" className="h-5 max-w-20 rounded bg-transparent text-[11px] text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200" value="" onChange={event => { const tag = event.target.value; if (tag) setTags(current => [...current, tag]); }}>
-            <option id="knowledge-chat-context-tag-none" value="">Add tag</option>
-            {freeTags.map(tag => <option id={"knowledge-chat-context-tag-option-" + tag} key={tag} value={tag}>#{tag}</option>)}
-          </select>
-        )}
+        {noteOff !== null && noteOff === notePath && <button id="knowledge-chat-context-add-file" type="button" className="h-5 rounded px-1.5 text-[11px] text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200" onClick={() => setNoteOff(null)}>Add current file</button>}
       </div>
-      <KnowledgeComposer root={root} visible={visible} running={running} skills={skills} openPaths={openPaths}
+      <KnowledgeComposer key={root} noImages={noImages ? chosenModel : undefined} root={root} visible={visible} running={running} skills={skills} openPaths={openPaths}
         onSend={text => void send(text)} onStop={() => void stopKnowledgeTurn(target)} onError={setError}>
-        <div id="knowledge-chat-controls" className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5">
-          <div id="knowledge-chat-provider-row" className="contents">
-            <select id="knowledge-chat-provider" aria-label="Provider" title={labelOf(selected)} className="h-6 rounded bg-transparent px-1 text-[11px] text-zinc-400 hover:bg-zinc-800 focus-visible:ring-1 focus-visible:ring-zinc-500 disabled:opacity-50 min-w-0 max-w-28 truncate" value={selected} disabled={running} onChange={event => { onAgent(event.target.value); onModel(""); onSession(KNOWLEDGE_AGENT_SESSION); }}>
-              {agents.map(name => <option id={"knowledge-chat-provider-" + name} key={name} value={name}>{labelOf(name)}</option>)}
-            </select>
-          </div>
-          <div id="knowledge-chat-model" className="min-w-0 max-w-full [&_button]:max-w-full [&_button:focus-visible]:ring-1 [&_button:focus-visible]:ring-zinc-500">
-            <ModelCombobox id="knowledge-chat-model-picker" value={chosenModel} models={catalog} loading={modelsLoading} disabled={running} compact title={chosenModel || "Default model"} emptyLabel="Default model" onChange={onModel} />
-          </div>
-          <select id="knowledge-chat-access" aria-label="Mode" title="Access mode" className="h-6 rounded bg-transparent px-1 text-[11px] text-zinc-400 hover:bg-zinc-800 focus-visible:ring-1 focus-visible:ring-zinc-500 disabled:opacity-50 shrink-0" value={access} disabled={running} onChange={event => setAccess(event.target.value === "read-project-strict" ? "read-project-strict" : "edit-project-ask")}>
-            <option id="knowledge-chat-access-read" value="read-project-strict">Read</option>
-            <option id="knowledge-chat-access-edit" value="edit-project-ask">Edit</option>
-          </select>
-        </div>
+        <KnowledgeChatControls key={knowledgeKey(target)} agents={agents} labelOf={labelOf} agent={selected}
+          model={chosenModel} catalog={catalog} modelsLoading={modelsLoading} running={running}
+          offered={offered} saved={saved} override={override} access={access} onAccess={setAccess}
+          onAgent={next => {
+            onAgent(next);
+            onModel("");
+            onSession(KNOWLEDGE_AGENT_SESSION);
+          }}
+          onModel={next => {
+            if (next !== chosenModel) setKnowledgeThinking(target, chosenModel, null);
+            onModel(next);
+          }}
+          onThinking={level => setKnowledgeThinking(target, chosenModel, level)} />
       </KnowledgeComposer>
     </aside>
   );

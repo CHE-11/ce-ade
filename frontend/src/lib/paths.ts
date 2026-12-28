@@ -37,6 +37,37 @@ export function joinPath(root: string, relative: string) {
   return root.endsWith(separator) ? `${root}${tail}` : `${root}${separator}${tail}`;
 }
 
+/** A null result drops the deleted file or any descendant of a deleted folder. */
+export function removedPaths(target: string) {
+  const key = projectKey(target);
+  return (path: string) => {
+    const candidate = projectKey(path);
+    return candidate === key || candidate.startsWith(key + "/") ? null : path;
+  };
+}
+
+export type PathMove = { from: string; to: string };
+export type MoveOpenFiles = (moves: PathMove[], apply: () => Promise<unknown>) => Promise<void>;
+
+/** Match original names so swaps don't cascade. Apply child changes before their parents. */
+export function movedPaths(moves: PathMove[], checkClosed: (path: string) => void, root?: string) {
+  const sources = new Set(moves.map(move => projectKey(move.from)));
+  for (const { to } of moves) {
+    if (!sources.has(projectKey(to))) checkClosed(to);
+  }
+  const full = (path: string) => root ? joinPath(root, path) : path;
+  const changes = moves.map(({ from, to }) => ({ key: projectKey(full(from)), from: full(from), to: full(to) }))
+    .sort((a, b) => b.from.length - a.from.length);
+  return (path: string) => {
+    const key = projectKey(path);
+    let next = path;
+    for (const { key: source, from, to } of changes) {
+      if (key === source || key.startsWith(source + "/")) next = to + next.slice(from.length);
+    }
+    return next;
+  };
+}
+
 export function isAbsolutePath(path: string) {
   return path.startsWith("\\\\") || path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path);
 }

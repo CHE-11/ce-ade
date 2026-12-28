@@ -1,28 +1,35 @@
 import { VaultFiles } from "./VaultFiles";
 import { wikiMatches, wikiQuery, type WikiMatch } from "@/lib/knowledge-completion";
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { ArrowLeft, ArrowRight, ClipboardPaste, Columns2, Copy, Eye, FileCode2, FilePenLine, Network, Save, Scissors, Search, X, type LucideIcon } from "lucide-react";
 import { FileIcon } from "../Editor/FileIcon";
 import { PdfPreview } from "../Editor/PdfPreview";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMenu";
+import { Splitter } from "../Splitter";
 import { cn } from "@/lib/cn";
+import { observeResize } from "@/lib/observe-resize";
 import { standaloneDocument, openChange } from "@/lib/git-client";
 import { monaco, setupMonaco } from "@/lib/monaco/setup";
 import { BASE_EDITOR_OPTIONS, editorOptions } from "@/lib/monaco/options";
 import { MONACO_THEME } from "@/lib/monaco/theme";
-import { fileName, isImagePath, isPdfPath, relativeTo } from "@/lib/paths";
+import { fileName, isPdfPath, relativeTo } from "@/lib/paths";
+import { mediaInfo } from "@/lib/media-types";
+import { KnowledgeMediaPreviewButton } from "./KnowledgeMediaPreviewButton";
 import { readState, writeState } from "@/lib/workspace-state";
 import { readBinaryFile } from "@/lib/workbench-client";
 import { useSettings } from "@/lib/stores/settings";
 import { readZoom, useZoomLevel } from "@/lib/zoom";
 import { GRAPH_TAB } from "@/lib/knowledge-layout";
+import { syncKnowledgeScroll } from "@/lib/knowledge-scroll";
+import { knowledgeShortcutLabel } from "@/lib/knowledge-shortcuts";
 import { startKnowledgeTabGesture, useKnowledgeStripDrop, useKnowledgeTabDragging } from "@/lib/knowledge-tab-drag";
 import type { EditorSettings, StandaloneDocument } from "../../../../types/git";
 import type { KnowledgeView, VaultSettings } from "@/lib/knowledge-vault";
 import type { VaultNote } from "@/lib/knowledge-index";
 import { isVaultNote } from "@/lib/knowledge-wiki";
-import { changedRange, knowledgeSelectionChanged, registerKnowledgeEditor, type NoteRange } from "@/lib/knowledge-editors";
+import { changedRange, insertKnowledgeBlock, knowledgeSelectionChanged, registerKnowledgeEditor, type NoteRange } from "@/lib/knowledge-editors";
+import { KnowledgeNoteActions } from "./KnowledgeNoteActions";
 import { KnowledgePreview } from "./KnowledgePreview";
 import { KnowledgeProperties } from "./KnowledgeProperties";
 import { parseFrontmatter } from "@/lib/knowledge-wiki";
@@ -128,29 +135,26 @@ function replaceInModel(model: monaco.editor.ITextModel, range: NoteRange, text:
   model.pushStackElement();
 }
 
-function TextEditor({ paneId, path, draft, notes, settings, onChange, onSave, onContextMenu }: {
+function TextEditor({ instance, paneId, path, draft, notes, settings, onChange, onContextMenu }: {
+  instance: RefObject<monaco.editor.IStandaloneCodeEditor | null>;
   notes: VaultNote[];
   paneId: string;
   path: string;
   draft: string;
   settings: VaultSettings;
   onChange: (text: string) => void;
-  onSave: () => void;
   onContextMenu: (x: number, y: number) => void;
 }) {
   const { matches } = useContext(VaultFiles);
   const wiki = useRef({ notes, matches });
   wiki.current = { notes, matches };
   const host = useRef<HTMLDivElement>(null);
-  const instance = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const onChangeRef = useRef(onChange);
-  const onSaveRef = useRef(onSave);
   const onContextMenuRef = useRef(onContextMenu);
   const settingsRef = useRef(settings);
   const zoom = useZoomLevel();
   const appSettings = useSettings(state => state.editor);
   onChangeRef.current = onChange;
-  onSaveRef.current = onSave;
   onContextMenuRef.current = onContextMenu;
   settingsRef.current = settings;
   useLayoutEffect(() => {
@@ -168,7 +172,6 @@ function TextEditor({ paneId, path, draft, notes, settings, onChange, onSave, on
     const key = "knowledge-view:" + paneId + ":" + path;
     const view = readState<ReturnType<typeof editor.saveViewState>>(key, null);
     if (view) editor.restoreViewState(view);
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => onSaveRef.current());
     const changed = editor.onDidChangeModelContent(() => onChangeRef.current(model.getValue()));
     const remember = () => writeState(key, editor.saveViewState());
     const scroll = editor.onDidScrollChange(remember);
@@ -204,7 +207,7 @@ function TextEditor({ paneId, path, draft, notes, settings, onChange, onSave, on
       editor.dispose();
       model.dispose();
     };
-  }, [paneId, path]);
+  }, [instance, paneId, path]);
   useEffect(() => {
     const editor = instance.current;
     const model = editor?.getModel();
@@ -217,33 +220,98 @@ function TextEditor({ paneId, path, draft, notes, settings, onChange, onSave, on
   useEffect(() => {
     instance.current?.updateOptions({ ...editorOptions(knowledgeEditorOptions(settings), zoom, path), contextmenu: false });
   }, [appSettings, settings, zoom, path]);
-  return <div id={"knowledge-text-" + paneId} ref={host} className="min-h-0 flex-1" />;
+  return <div id={"knowledge-text-" + paneId} ref={host} className="min-h-0 min-w-0 flex-1" />;
 }
 
-function Media({ path, mtime }: { path: string; mtime: number }) {
+function Media({ paneId, path, mtime }: { paneId: string; path: string; mtime: number }) {
   const [src, setSrc] = useState("");
   const [error, setError] = useState("");
+  const player = useRef<HTMLVideoElement>(null);
+  const media = mediaInfo(path);
   const name = fileName(path);
   const parent = path.slice(0, -name.length);
   useEffect(() => {
     if (isPdfPath(path)) return;
     let current = true;
     void readBinaryFile(parent, name).then(data => {
-      if (current) setSrc("data:" + data.mime + ";base64," + data.base64);
+      if (current) setSrc("data:" + (media?.mime ?? data.mime) + ";base64," + data.base64);
     }).catch(e => { if (current) setError(String(e)); });
     return () => { current = false; };
-  }, [parent, name, path, mtime]);
+  }, [parent, name, path, mtime, media]);
   if (isPdfPath(path)) return <PdfPreview id="knowledge-pdf" project={parent} path={name} mtimeMs={mtime} onOpenExternal={() => void openChange(parent, name, "default")} />;
   if (error || !src) return <p id="knowledge-media-status">{error || "Loading…"}</p>;
-  return <img id="knowledge-image" src={src} alt={name} className="min-h-0 flex-1 object-contain" onError={() => setError("No preview available.")} />;
+  const video = media?.kind === "video";
+  const failed = () => setError("No preview available.");
+  return (
+    <div id={"knowledge-media-" + paneId} className="relative flex min-h-0 flex-1">
+      {video
+        ? <video id={"knowledge-video-" + paneId} ref={player} src={src} aria-label={name} controls className="size-full object-contain" onError={failed} />
+        : <img id="knowledge-image" src={src} alt={name} className="size-full object-contain" onError={failed} />}
+      <KnowledgeMediaPreviewButton id={"knowledge-media-preview-" + paneId} label={name} src={src} video={video}
+        onOpen={() => player.current?.pause()} />
+    </div>
+  );
 }
 
-export function KnowledgeModeEditor({ paneId, doc, view, notes, readable, heading, settings, root, onView, onChange, onReload, onSave, onClose, onOpenPath, onCreateNote, onError, onSplit, onFollowLink, onHoverNote, onHoverTag, onPasteFiles, onInsertTemplate, onBack, onForward }: {
+function EditorBody({ paneId, maxWidth, flipped, children: [source, preview] }: {
+  paneId: string;
+  maxWidth: number | null;
+  flipped: boolean;
+  children: [ReactNode, ReactNode];
+}) {
+  const body = useRef<HTMLDivElement>(null);
+  const split = !!source && !!preview;
+  const [ratio, setRatio] = useState(0.5);
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    const element = body.current;
+    if (!split || !element) return;
+    // The shared vertical splitter occupies one pixel between the columns.
+    const measure = () => setWidth(Math.max(0, element.clientWidth - 1));
+    measure();
+    return observeResize(element, measure);
+  }, [split]);
+  const min = Math.round(width * 0.2);
+  // Keep the source width and both DOM nodes intact when swapping sides.
+  const leftRatio = flipped ? 1 - ratio : ratio;
+  return (
+    <div
+      id={"knowledge-editor-body-" + paneId}
+      ref={body}
+      className={cn(
+        "mx-auto min-h-0 w-full min-w-0 flex-1",
+        split ? "grid grid-rows-1" : "flex",
+        split && flipped && "[&>:first-child]:order-last [&>:last-child]:order-first [reading-flow:grid-rows]",
+      )}
+      style={{
+        maxWidth: maxWidth ? `${maxWidth / 16}rem` : undefined,
+        gridTemplateColumns: split ? `minmax(0, ${leftRatio}fr) auto minmax(0, ${1 - leftRatio}fr)` : undefined,
+      }}
+    >
+      {source}
+      {split && (
+        <Splitter
+          id={"knowledge-split-resize-" + paneId}
+          label="Resize source and reading panes"
+          orientation="vertical"
+          invert={flipped}
+          size={Math.round(width * ratio)}
+          min={min}
+          max={width - min}
+          onResize={size => { if (width) setRatio(size / width); }}
+          onReset={() => setRatio(0.5)}
+        />
+      )}
+      {preview}
+    </div>
+  );
+}
+
+export function KnowledgeModeEditor({ paneId, doc, view, notes, heading, settings, root, onView, onChange, onReload, onSave, onClose, onOpenPath, onCreateNote, onError, onSplit, onFollowLink, onHoverNote, onHoverTag, onPasteFiles, onInsertTemplate, onRename, onDelete, onBack, onForward }: {
   paneId: string;
   doc: KnowledgeDocument;
   view: KnowledgeView;
   notes: VaultNote[];
-  readable: boolean;
   heading?: string;
   settings: VaultSettings;
   root?: string | null;
@@ -261,21 +329,35 @@ export function KnowledgeModeEditor({ paneId, doc, view, notes, readable, headin
   onHoverTag?: (tag: string | null, x: number, y: number, open?: boolean) => void;
   onPasteFiles?: (files: File[]) => void;
   onInsertTemplate?: () => void;
+  onRename?: () => void;
+  onDelete?: () => void;
   onBack?: () => void;
   onForward?: () => void;
 }) {
   const dirty = knowledgeDirty(doc);
-  const media = isPdfPath(doc.path) || isImagePath(doc.path);
+  const media = isPdfPath(doc.path) || !!mediaInfo(doc.path);
   const note = isVaultNote(doc.path);
+  const maxWidth = settings[`${note ? view : "source"}MaxWidth`];
   const showSource = !note || view === "source" || view === "split";
   const showPreview = note && (view === "preview" || view === "split" || view === "live");
+  function navTitle(label: string, command: string) {
+    const key = knowledgeShortcutLabel(command, settings.shortcuts);
+    return key ? label + " (" + key + ")" : label;
+  }
+  const sourceRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const previewRef = useRef<HTMLDivElement>(null);
+  const split = showSource && showPreview && !doc.file.binary && !doc.file.tooLarge && !media;
+  const [flipped, setFlipped] = useState(false);
+  const flipSides = split ? () => setFlipped(current => !current) : undefined;
+  useLayoutEffect(() => {
+    if (split && sourceRef.current && previewRef.current) {
+      return syncKnowledgeScroll(sourceRef.current, previewRef.current);
+    }
+  }, [split, paneId, doc.path]);
   const [menu, setMenu] = useState<{ x: number; y: number; source: boolean } | null>(null);
   const relative = root ? relativeTo(root, doc.path) : null;
-  function sourceEditor() {
-    return monaco.editor.getEditors().find(item => item.getDomNode()?.closest("#knowledge-text-" + paneId));
-  }
   function runSource(action: string) {
-    const editor = sourceEditor();
+    const editor = sourceRef.current;
     editor?.focus();
     editor?.trigger("ce-ade", action, null);
   }
@@ -288,16 +370,17 @@ export function KnowledgeModeEditor({ paneId, doc, view, notes, readable, headin
         event.preventDefault();
         setMenu({ x: event.clientX, y: event.clientY, source: false });
       }}
-      onPaste={event => {
+      onPasteCapture={event => {
         const files = Array.from(event.clipboardData?.files ?? []);
-        if (files.length) {
+        if (!media && files.length) {
           event.preventDefault();
+          event.stopPropagation();
           onPasteFiles?.(files);
         }
       }}
       onDrop={event => {
         const files = Array.from(event.dataTransfer?.files ?? []);
-        if (files.length) {
+        if (!media && files.length) {
           event.preventDefault();
           onPasteFiles?.(files);
         }
@@ -309,8 +392,8 @@ export function KnowledgeModeEditor({ paneId, doc, view, notes, readable, headin
       <div id={"knowledge-editor-actions-" + paneId} className="flex items-center gap-2 border-b border-zinc-800 px-3 py-1">
         {(onBack || onForward) && (
           <div id={"knowledge-nav-" + paneId} className="flex shrink-0 items-center gap-0.5">
-            {onBack && <button id={"knowledge-nav-back-" + paneId} type="button" title="Back (Alt+Left)" aria-label="Back" className={navButton} onClick={onBack}><ArrowLeft id={"knowledge-nav-back-icon-" + paneId} size={14} aria-hidden="true" /></button>}
-            {onForward && <button id={"knowledge-nav-forward-" + paneId} type="button" title="Forward (Alt+Right)" aria-label="Forward" className={navButton} onClick={onForward}><ArrowRight id={"knowledge-nav-forward-icon-" + paneId} size={14} aria-hidden="true" /></button>}
+            {onBack && <button id={"knowledge-nav-back-" + paneId} type="button" title={navTitle("Back", "nav-back")} aria-label="Back" className={navButton} onClick={onBack}><ArrowLeft id={"knowledge-nav-back-icon-" + paneId} size={14} aria-hidden="true" /></button>}
+            {onForward && <button id={"knowledge-nav-forward-" + paneId} type="button" title={navTitle("Forward", "nav-forward")} aria-label="Forward" className={navButton} onClick={onForward}><ArrowRight id={"knowledge-nav-forward-icon-" + paneId} size={14} aria-hidden="true" /></button>}
           </div>
         )}
         <FileIcon id={"knowledge-editor-icon-" + paneId} path={doc.path} />
@@ -323,37 +406,54 @@ export function KnowledgeModeEditor({ paneId, doc, view, notes, readable, headin
                 id={"knowledge-view-" + value + "-" + paneId}
                 key={value}
                 type="button"
-                title={label}
-                aria-label={label}
+                title={value === "split" && split ? "Flip sides" : label}
+                aria-label={value === "split" && split ? "Flip sides" : label}
                 aria-pressed={view === value}
                 className={cn(
                   "flex h-6 items-center rounded px-1.5 focus-visible:outline-1 focus-visible:outline-sky-400",
                   view === value ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200",
                 )}
-                onClick={() => onView(value)}
+                onClick={value === "split" && flipSides ? flipSides : () => onView(value)}
               >
                 <Icon id={"knowledge-view-" + value + "-icon-" + paneId} size={14} aria-hidden="true" />
               </button>
             ))}
           </div>
         )}
+        {note && (
+          <KnowledgeNoteActions
+            key={doc.path}
+            paneId={paneId}
+            path={doc.path}
+            root={root}
+            editable={!doc.file.binary && !doc.file.tooLarge}
+            useTrash={settings.useTrash}
+            onFlipSides={flipSides}
+            onInsert={block => insertKnowledgeBlock(paneId, doc.path, doc.draft, block, onChange)}
+            onInsertTemplate={onInsertTemplate}
+            onSave={onSave}
+            onRename={onRename}
+            onDelete={onDelete}
+          />
+        )}
       </div>
       {doc.error && <p id={"knowledge-editor-error-" + paneId} className="p-3 text-amber-300">{doc.error}</p>}
       {note && settings.showProperties && view !== "source" && (
         <KnowledgeProperties id={"knowledge-properties-" + paneId} collapsible frontmatter={parseFrontmatter(doc.draft).data} text={doc.draft} onChange={onChange} />
       )}
-      {media ? <Media key={doc.path} path={doc.path} mtime={doc.file.mtimeMs} /> : doc.file.binary || doc.file.tooLarge ?
+      {media ? <Media key={doc.path} paneId={paneId} path={doc.path} mtime={doc.file.mtimeMs} /> : doc.file.binary || doc.file.tooLarge ?
         <p id={"knowledge-unsupported-" + paneId} className="p-4">This binary or oversized file cannot be edited as text.</p> :
-        <div id={"knowledge-editor-body-" + paneId} className="flex min-h-0 flex-1">
-          {showSource && <TextEditor notes={notes} paneId={paneId} path={doc.path} draft={doc.draft} settings={settings} onChange={onChange} onSave={onSave} onContextMenu={(x, y) => setMenu({ x, y, source: true })} />}
+        <EditorBody paneId={paneId} maxWidth={maxWidth} flipped={flipped}>
+          {showSource && <TextEditor instance={sourceRef} notes={notes} paneId={paneId} path={doc.path} draft={doc.draft} settings={settings} onChange={onChange} onContextMenu={(x, y) => setMenu({ x, y, source: true })} />}
           {showPreview && (
             <KnowledgePreview
+              key={doc.path}
               id={"knowledge-preview-" + paneId}
+              root={previewRef}
               paneId={paneId}
               path={doc.path}
               text={doc.draft}
               notes={notes}
-              readable={readable}
               fontSize={settings.fontSize}
               live={view === "live"}
               heading={heading}
@@ -367,7 +467,7 @@ export function KnowledgeModeEditor({ paneId, doc, view, notes, readable, headin
               onInsertTemplate={onInsertTemplate}
             />
           )}
-        </div>}
+        </EditorBody>}
       {menu && (
         <ContextMenu id={"knowledge-editor-menu-" + paneId} label="Note actions" x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
           {menu.source && <>
@@ -385,7 +485,7 @@ export function KnowledgeModeEditor({ paneId, doc, view, notes, readable, headin
             }} />
             <ContextMenuItem id={"knowledge-editor-menu-select-" + paneId} label="Select all" onClick={() => {
               setMenu(null);
-              const preview = document.getElementById("knowledge-preview-" + paneId);
+              const preview = previewRef.current;
               const selection = window.getSelection();
               if (!preview || !selection) return;
               const range = document.createRange();
@@ -438,7 +538,11 @@ export async function confirmKnowledgeClose(doc: KnowledgeDocument) {
   return !knowledgeDirty(doc) || confirm("Discard edits to " + fileName(doc.path) + "?");
 }
 
-export function KnowledgeModeTabs({ paneId, paths, docs, active, root, onSelect, onClose, onCloseMany, onSplit }: {
+type KnowledgeTabStyle = Pick<VaultSettings, "tabFontSize" | "tabHeight" | "tabMaxWidth">;
+
+export function KnowledgeModeTabs({ settings, paneId, paths, docs, active, root, closeSelection, onSelect, onClose, onCloseMany, onSplit }: {
+  closeSelection: React.Ref<() => void>;
+  settings: KnowledgeTabStyle;
   paths: string[];
   paneId: string;
   docs: KnowledgeDocument[];
@@ -453,7 +557,18 @@ export function KnowledgeModeTabs({ paneId, paths, docs, active, root, onSelect,
   const anchor = useRef(active);
   const [menu, setMenu] = useState<{ path: string; x: number; y: number } | null>(null);
   const dropIndex = useKnowledgeStripDrop(paneId);
-  const selectedSet = new Set(selected.filter(path => paths.includes(path)));
+  const selectedPaths = paths.filter(path => selected.includes(path));
+  const selectedSet = new Set(selectedPaths);
+
+  function closeTargets(targets: string[]) {
+    setMenu(null);
+    if (targets.length > 1) onCloseMany(targets);
+    else if (targets.length === 1) onClose(targets[0]);
+  }
+
+  useImperativeHandle(closeSelection, () => () => {
+    closeTargets(selectedPaths.length ? selectedPaths : active ? [active] : []);
+  });
 
   useEffect(() => {
     setSelected(current => current.filter(path => paths.includes(path)));
@@ -492,12 +607,15 @@ export function KnowledgeModeTabs({ paneId, paths, docs, active, root, onSelect,
   }
 
   const menuIndex = menu ? paths.indexOf(menu.path) : -1;
-  const menuTargets = menu && selectedSet.has(menu.path) && selectedSet.size > 1 ? paths.filter(path => selectedSet.has(path)) : menu ? [menu.path] : [];
+  const menuTargets = menu && selectedSet.has(menu.path) ? selectedPaths : menu ? [menu.path] : [];
   return (
-    <div id={"knowledge-tabs-" + paneId} data-knowledge-strip={paneId} role="tablist" className="knowledge-tabs-scroll flex h-9 shrink-0 items-center gap-1 overflow-x-auto overflow-y-hidden border-b border-zinc-800 px-1">
+    <div id={"knowledge-tabs-" + paneId} data-knowledge-strip={paneId} role="tablist"
+      style={{ height: `${settings.tabHeight / 16}rem` }}
+      className="knowledge-tabs-scroll flex shrink-0 items-center gap-1 overflow-x-auto overflow-y-hidden border-b border-zinc-800 px-1 outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-500">
       {paths.map((path, index) => (
         <KnowledgeTab
           key={path}
+          tabStyle={settings}
           paneId={paneId}
           index={index}
           path={path}
@@ -516,11 +634,7 @@ export function KnowledgeModeTabs({ paneId, paths, docs, active, root, onSelect,
       ))}
       {menu && menuIndex >= 0 && (
         <ContextMenu id={"knowledge-tab-menu-" + paneId} label="Tab actions" x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
-          <ContextMenuItem id={"knowledge-tab-menu-close-" + paneId} icon={<X />} label={menuTargets.length > 1 ? "Close selected" : "Close"} onClick={() => {
-            setMenu(null);
-            if (menuTargets.length > 1) onCloseMany(menuTargets);
-            else onClose(menu.path);
-          }} />
+          <ContextMenuItem id={"knowledge-tab-menu-close-" + paneId} icon={<X />} label={menuTargets.length > 1 ? "Close selected" : "Close"} onClick={() => closeTargets(menuTargets)} />
           <ContextMenuItem id={"knowledge-tab-menu-close-others-" + paneId} label="Close others" disabled={paths.length < 2} onClick={() => {
             setMenu(null);
             onCloseMany(paths.filter(path => path !== menu.path));
@@ -567,7 +681,8 @@ export function KnowledgeModeTabs({ paneId, paths, docs, active, root, onSelect,
   );
 }
 
-function KnowledgeTab({ paneId, index, path, doc, active, selected, dropBefore, dropAfter, onChoose, onClose, onOpenMenu }: {
+function KnowledgeTab({ tabStyle, paneId, index, path, doc, active, selected, dropBefore, dropAfter, onChoose, onClose, onOpenMenu }: {
+  tabStyle: KnowledgeTabStyle;
   paneId: string;
   index: number;
   path: string;
@@ -585,7 +700,7 @@ function KnowledgeTab({ paneId, index, path, doc, active, selected, dropBefore, 
   const tab = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (active) tab.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [active]);
+  }, [active, tabStyle.tabFontSize, tabStyle.tabMaxWidth]);
   const dragging = useKnowledgeTabDragging(paneId, path);
   return (
     <div
@@ -597,8 +712,13 @@ function KnowledgeTab({ paneId, index, path, doc, active, selected, dropBefore, 
       aria-label={graph ? title : path}
       aria-selected={active || selected}
       tabIndex={0}
+      style={{
+        fontSize: `${tabStyle.tabFontSize / 16}rem`,
+        height: `${Math.max(24, tabStyle.tabHeight - 12) / 16}rem`,
+        maxWidth: `${tabStyle.tabMaxWidth / 16}rem`,
+      }}
       className={cn(
-        "flex max-w-48 shrink-0 cursor-pointer items-center gap-1 rounded py-0.5 pr-1 pl-2 text-xs text-zinc-300 select-none hover:bg-zinc-800",
+        "flex shrink-0 cursor-pointer items-center gap-1 rounded pr-1 pl-2 leading-tight text-zinc-300 select-none outline-hidden hover:bg-zinc-800 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-500",
         active && "bg-zinc-800 text-zinc-100",
         selected && "bg-sky-500/15 text-zinc-100 ring-1 ring-inset ring-sky-400/35",
         dropBefore && "editor-tab-drop-before",

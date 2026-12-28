@@ -74,6 +74,8 @@ pub struct AiChatModel {
     pub name: String,
     pub fast: bool,
     pub priority: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_modalities: Option<Vec<String>>,
     /// USD per million input tokens, when the gateway or catalog reports a price.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_per_million: Option<f64>,
@@ -341,6 +343,7 @@ pub async fn list_models(app: AppHandle, provider: Option<String>) -> Result<Vec
                 name: if name.is_empty() { id.to_string() } else { name },
                 fast: gateway_has_fast(item),
                 priority: gateway_has_priority(item),
+                input_modalities: crate::agent_models::input_modalities(item),
                 input_per_million: price.map(|value| value.0),
                 output_per_million: price.map(|value| value.1),
             });

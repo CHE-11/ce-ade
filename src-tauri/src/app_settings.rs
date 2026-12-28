@@ -185,11 +185,27 @@ pub struct TabStyle {
     text_size: u32,
     padding: u32,
     vertical_padding: u32,
+    // Only retain legacy values for vaults that have not saved their own tab sizes yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    knowledge_font_size: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    knowledge_height: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    knowledge_max_width: Option<u32>,
 }
 
 impl Default for TabStyle {
     fn default() -> Self {
-        Self { width: 0, show_title: true, text_size: 12, padding: 12, vertical_padding: 0 }
+        Self {
+            width: 0,
+            show_title: true,
+            text_size: 12,
+            padding: 12,
+            vertical_padding: 0,
+            knowledge_font_size: None,
+            knowledge_height: None,
+            knowledge_max_width: None,
+        }
     }
 }
 
@@ -207,6 +223,15 @@ fn read_tab_style<'de, D: serde::Deserializer<'de>>(d: D) -> Result<TabStyle, D:
     }
     if let Some(padding @ 0..=20) = value["verticalPadding"].as_u64() {
         style.vertical_padding = padding as u32;
+    }
+    if let Some(size @ 10..=20) = value["knowledgeFontSize"].as_u64() {
+        style.knowledge_font_size = Some(size as u32);
+    }
+    if let Some(height @ 28..=60) = value["knowledgeHeight"].as_u64() {
+        style.knowledge_height = Some(height as u32);
+    }
+    if let Some(width @ 96..=400) = value["knowledgeMaxWidth"].as_u64() {
+        style.knowledge_max_width = Some(width as u32);
     }
     style.show_title = value["showTitle"].as_bool().unwrap_or(true);
     Ok(style)
@@ -1017,6 +1042,8 @@ pub fn agent_enabled(agents: &AgentSettings, name: &str) -> bool {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettingsPatch {
+    pub theme: Option<String>,
+    pub color_mode: Option<String>,
     pub font_zoom: Option<u32>,
     pub commit_verbosity: Option<String>,
     pub selected_prompt: Option<u8>,
@@ -1047,6 +1074,8 @@ pub struct AppSettingsPatch {
 impl Default for AppSettingsPatch {
     fn default() -> Self {
         Self {
+            theme: None,
+            color_mode: None,
             font_zoom: None,
             commit_verbosity: None,
             selected_prompt: None,
@@ -1511,6 +1540,12 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
         }
         if let Some(path) = patch.last_opened_repo {
             file.last_opened_repo = path.trim().to_string();
+        }
+        if let Some(theme) = patch.theme {
+            file.theme = normalize_theme(&theme);
+        }
+        if let Some(mode) = patch.color_mode {
+            file.color_mode = normalize_color_mode(&mode);
         }
         if let Some(zoom) = patch.font_zoom {
             file.font_zoom = clamp_zoom(zoom);
@@ -4571,7 +4606,16 @@ mod tests {
         next.icon_only_tabs = true;
         next.show_icon_names_on_hover = true;
         assert_eq!(next.tab_style, super::TabStyle::default());
-        next.tab_style = super::TabStyle { width: 144, show_title: false, text_size: 14, padding: 0, vertical_padding: 8 };
+        next.tab_style = super::TabStyle {
+            width: 144,
+            show_title: false,
+            text_size: 14,
+            padding: 0,
+            vertical_padding: 8,
+            knowledge_font_size: Some(16),
+            knowledge_height: Some(44),
+            knowledge_max_width: Some(288),
+        };
         write_portable_file(&path, &next).unwrap();
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(saved.contains("\"singleProjectOpen\": true"));
@@ -4583,6 +4627,38 @@ mod tests {
         assert!(again.show_icon_names_on_hover);
         assert_eq!(again, next);
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn knowledge_tab_sizes_default_independently_and_preserve_existing_tabs() {
+        let legacy: super::PortableFile = serde_json::from_str(
+            r#"{"tabStyle":{"width":144,"textSize":16,"showTitle":false}}"#,
+        ).unwrap();
+        assert_eq!(legacy.tab_style, super::TabStyle {
+            width: 144, text_size: 16, show_title: false, ..Default::default()
+        });
+        let saved = serde_json::to_value(&legacy.tab_style).unwrap();
+        for key in ["knowledgeFontSize", "knowledgeHeight", "knowledgeMaxWidth"] {
+            assert!(saved.get(key).is_none());
+        }
+        let mixed: super::PortableFile = serde_json::from_str(
+            r#"{"tabStyle":{"knowledgeHeight":28,"knowledgeFontSize":"large","knowledgeMaxWidth":401,"padding":6}}"#,
+        ).unwrap();
+        assert_eq!(mixed.tab_style, super::TabStyle {
+            knowledge_height: Some(28), padding: 6, ..Default::default()
+        });
+    }
+
+    #[test]
+    fn appearance_patch_accepts_independent_camel_case_fields() {
+        let patch: super::AppSettingsPatch =
+            serde_json::from_str(r#"{"colorMode":"system"}"#).unwrap();
+        assert!(patch.theme.is_none());
+        assert_eq!(patch.color_mode.as_deref(), Some("system"));
+        let patch: super::AppSettingsPatch = serde_json::from_str(r#"{"theme":"nord"}"#).unwrap();
+        assert_eq!(patch.theme.as_deref(), Some("nord"));
+        assert!(patch.color_mode.is_none());
+        assert!(serde_json::from_str::<super::AppSettingsPatch>(r#"{"theme":false}"#).is_err());
     }
 
     #[test]

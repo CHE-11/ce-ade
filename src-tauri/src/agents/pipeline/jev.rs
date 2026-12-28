@@ -1,5 +1,6 @@
 //! Two-tier adaptation of the jev-harness model-router recipe.
 use super::{AppHandle, PromptRequest, cheap, check, json, note};
+use crate::agents::{AdvertisedModel, advertised_session_models, probe_agent_models};
 use serde::Deserialize;
 use std::time::Duration;
 
@@ -26,10 +27,31 @@ struct Risk {
     confidence: f64,
 }
 
-fn payload(prompt: &str) -> serde_json::Value {
+fn available_models(app: &AppHandle, agent: &str) -> Option<Vec<AdvertisedModel>> {
+    let settings = crate::app_settings::app_settings(app).ok()?;
+    let mut catalog = advertised_session_models(&[agent.to_owned()])
+        .into_iter().next()
+        .or_else(|| probe_agent_models(agent).ok())?;
+    if let Some(hidden) = settings.agents.hidden_models.get(agent) {
+        catalog.models.retain(|model| !hidden.contains(&model.id));
+    }
+    Some(catalog.models)
+}
+
+fn payload(prompt: &str, provider: &str, models: &[AdvertisedModel]) -> serde_json::Value {
+    let mut state = json!({ "prompt": prompt });
+    if !models.is_empty() {
+        state["provider"] = json!(provider);
+        state["models"] = models.iter().map(|model| json!({
+            "id": model.id,
+            "name": model.name,
+            "thinkingLevels": model.efforts,
+            "supportsFast": model.fast,
+        })).collect();
+    }
     json!({
         "model": "jev-latest",
-        "state": { "prompt": prompt },
+        "state": state,
         "questions": {
             "tier": {
                 "type": "choice",
@@ -55,7 +77,7 @@ fn routine(answers: Answers) -> bool {
         && (0.0..0.5).contains(&answers.risk.score)
 }
 
-async fn classify(prompt: &str, key: String) -> Result<bool, &'static str> {
+async fn classify(request: serde_json::Value, key: String) -> Result<bool, &'static str> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
         .redirect(reqwest::redirect::Policy::none())
@@ -63,7 +85,7 @@ async fn classify(prompt: &str, key: String) -> Result<bool, &'static str> {
         .map_err(|_| "Jev client unavailable.")?;
     let response = client.post("https://api.typesafe.ai/v1/systemone")
         .bearer_auth(key)
-        .json(&payload(prompt))
+        .json(&request)
         .send().await.map_err(|_| "Jev request failed.")?;
     match response.status().as_u16() {
         200 => response.json::<Response>().await
@@ -83,8 +105,20 @@ pub(super) fn route(app: &AppHandle, root: &mut PromptRequest, prompt: Option<&s
         return Ok(());
     };
     status("Checking complexity and risk…");
-    let result = crate::decision_models::jev_key()
-        .and_then(|key| tauri::async_runtime::block_on(classify(prompt, key)));
+    let result = match crate::decision_models::jev_key() {
+        Ok(key) => {
+            let mut models = Vec::new();
+            if root.mode_spec.as_ref().is_some_and(|spec| spec.jev_all_models) {
+                models = available_models(app, &root.agent).unwrap_or_default();
+                check(&root.turn_id)?;
+                if models.is_empty() {
+                    status("No models available. Checking the prompt alone.");
+                }
+            }
+            tauri::async_runtime::block_on(classify(payload(prompt, &root.agent, &models), key))
+        }
+        Err(reason) => Err(reason),
+    };
     check(&root.turn_id)?;
     match result {
         Ok(true) => {
@@ -123,6 +157,27 @@ mod tests {
         assert!(!decide("routine", 0.9, 0.69, 0.0));
         assert!(!decide("routine", 0.9, 0.9, 0.5));
         assert!(serde_json::from_value::<Response>(json!({"answers": {}})).is_err());
-        assert_eq!(payload("sort this list")["state"], json!({"prompt": "sort this list"}));
+    }
+
+    #[test]
+    fn jev_models_only_extend_state() {
+        let plain = payload("sort this list", "codex", &[]);
+        assert_eq!(plain["state"], json!({"prompt": "sort this list"}));
+        let models: Vec<AdvertisedModel> = serde_json::from_value(json!([
+            {"id":"a", "name":"Alpha", "efforts":["low","high"], "fast":true},
+            {"id":"b", "name":"Beta", "efforts":[]},
+            {"id":"c", "name":"Gamma"}
+        ])).unwrap();
+        let request = payload("sort this list", "codex", &models);
+        assert_eq!(request["questions"], plain["questions"]);
+        assert_eq!(request["state"], json!({
+            "prompt": "sort this list",
+            "provider": "codex",
+            "models": [
+                {"id":"a", "name":"Alpha", "thinkingLevels":["low","high"], "supportsFast":true},
+                {"id":"b", "name":"Beta", "thinkingLevels":[], "supportsFast":false},
+                {"id":"c", "name":"Gamma", "thinkingLevels":null, "supportsFast":false}
+            ]
+        }));
     }
 }

@@ -8,9 +8,11 @@ const fail = (reason: unknown) => {
   host.textContent = "Component error: " + (reason instanceof Error ? reason.message : String(reason));
   host.setAttribute("role", "alert");
 };
-new ResizeObserver(() => {
-  parent.postMessage({ type: "knowledge-component-height", height: host.offsetHeight }, "*");
-}).observe(host);
+new ResizeObserver(([entry]) => {
+  // Include any horizontal scrollbar and round up so the viewport never clips a fractional pixel.
+  const height = Math.ceil(entry.borderBoxSize[0].blockSize);
+  parent.postMessage({ type: "knowledge-component-height", height }, "*");
+}).observe(host, { box: "border-box" });
 window.addEventListener("error", event => fail(event.message));
 window.addEventListener("unhandledrejection", event => fail(event.reason));
 

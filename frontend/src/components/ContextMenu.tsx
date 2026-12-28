@@ -6,6 +6,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "../lib/cn";
@@ -34,6 +35,8 @@ type ContextMenuProps = {
   /** Right edge of the control that opened the menu. Used when the menu must grow left to stay on screen. */
   anchorRight?: number;
   alignRight?: boolean;
+  /** Let a dropdown button handle its own toggle without first dismissing on pointerdown. */
+  triggerRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
   scrollParentId?: string;
   className?: string;
@@ -54,6 +57,7 @@ export function ContextMenu({
   above = false,
   anchorRight,
   alignRight = false,
+  triggerRef,
   onClose,
   scrollParentId,
   className,
@@ -89,7 +93,7 @@ export function ContextMenu({
     };
     const onPointer = (event: PointerEvent) => {
       const target = event.target;
-      if (target instanceof Node && menuRef.current?.contains(target)) {
+      if (target instanceof Node && (menuRef.current?.contains(target) || triggerRef?.current?.contains(target))) {
         return;
       }
       if (retainOnNested && target instanceof Element && target.closest("[data-nested-menu]")) {
@@ -108,7 +112,7 @@ export function ContextMenu({
       window.removeEventListener("resize", onClose);
       scroller?.removeEventListener("scroll", onClose);
     };
-  }, [onClose, onEscape, retainOnNested, scrollParentId]);
+  }, [onClose, onEscape, retainOnNested, scrollParentId, triggerRef]);
 
   return createPortal(
     <div

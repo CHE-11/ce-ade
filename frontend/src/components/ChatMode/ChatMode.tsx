@@ -427,7 +427,7 @@ function ChatModeManagedWorkspace({ visible, folder, workspace, onShowChat }: Pr
         if (key === target) continue;
         const tab = state.tabs.find(t => t.key === key);
         const tool = tools.tabs.find(t => t.id === key);
-        const doc = documents.docs.find(d => "file-" + encodeURIComponent(d.name) === key);
+        const doc = documents.docs.find(d => d.id === key);
         try {
           let item;
           if (doc) {
@@ -530,7 +530,7 @@ function ChatModeManagedWorkspace({ visible, folder, workspace, onShowChat }: Pr
         const tool = tools.tabs.find(t => t.id === key);
         if (tool) return <ChatModeToolTabs tools={{ ...tools, tabs: [tool], active: key }} visible={visible && displayed}
           outputReaders={outputReaders.current} error={setError} />;
-        const doc = documents.docs.find(d => "file-" + encodeURIComponent(d.name) === key);
+        const doc = documents.docs.find(d => d.id === key);
         if (doc) return <div id={"chat-file-pane-" + key} className="flex min-h-0 min-w-0 flex-1 flex-col">
           {displayed && <ChatModeEditor folder={folder} doc={doc} changed={documents.changed} visible={visible}
             suffix={primary ? "" : "-" + key} close={() => void documents.close(key)} error={setError} />}

@@ -1,6 +1,20 @@
 import type { AdvertisedModel, AgentModelQuote, AiChatModel, AgentSettings, SessionModelCatalog, ThinkingMode } from "../../../types/git";
 import type { ChatRuntime } from "../../../types/agents";
 
+export type InputModel = Pick<AiChatModel, "id" | "inputModalities">;
+
+export function modelInputs(model: InputModel) {
+  if (model.inputModalities?.length) return model.inputModalities;
+  // Custom IDs and offline drafts can precede discovery.
+  if (/^(?:amazon\/)?ergo-1\.0$/i.test(model.id.trim())) return ["text"];
+}
+
+/** Unknown capabilities keep the existing attachment behavior. */
+export function rejectsImages(id: string, models: readonly InputModel[]) {
+  const inputs = modelInputs(models.find(model => model.id === id) ?? { id });
+  return inputs != null && !inputs.includes("image");
+}
+
 export const THINKING_LEVELS: { id: ThinkingMode; label: string }[] = [
   { id: "none", label: "None" },
   { id: "minimal", label: "Minimal" },
@@ -218,11 +232,14 @@ export function advertisedModelsFor(rows: readonly SessionModelCatalog[], agent:
       const existing = index.get(id);
       if (existing != null) {
         // Session snapshots can list a model before the probe reports its thinking levels.
+        if (model.inputModalities?.length && (!models[existing].inputModalities || row.session === "ce-ade-models")) {
+          models[existing] = { ...models[existing], inputModalities: model.inputModalities };
+        }
         if (models[existing].efforts == null && efforts) models[existing] = { ...models[existing], efforts };
         continue;
       }
       index.set(id, models.length);
-      models.push({ id, name: model.name.trim() || id, fast: model.fast, efforts });
+      models.push({ ...model, id, name: model.name.trim() || id, efforts });
     }
   }
   return agent.trim().toLowerCase() === "antigravity" ? collapseAntigravityModels(models) : models;
@@ -419,18 +436,24 @@ export function quotesForAdvertised(catalog: readonly AgentModelQuote[], adverti
   const sources = { ...catalogs, [agent]: catalog };
   return advertised.map((model) => {
     const exact = byId.get(model.id);
-    if (exact?.releaseDate && exact.lastUpdated && Number.isFinite(exact.inputPerMillion) && Number.isFinite(exact.outputPerMillion)) return exact;
+    // Only an exact catalog ID can fill in missing inputs. Price estimates
+    // may describe a different model or version.
+    const inputModalities = model.inputModalities ?? exact?.inputModalities;
+    if (exact?.releaseDate && exact.lastUpdated && Number.isFinite(exact.inputPerMillion) && Number.isFinite(exact.outputPerMillion)) {
+      return inputModalities === exact.inputModalities ? exact : { ...exact, inputModalities };
+    }
     const match = catalogMetadata(model, sources, agent);
     if (exact) return {
       ...exact,
+      inputModalities,
       estimatedFrom: exact.estimatedFrom ?? match?.estimatedFrom,
       inputPerMillion: Number.isFinite(exact.inputPerMillion) ? exact.inputPerMillion : match?.inputPerMillion ?? Number.NaN,
       outputPerMillion: Number.isFinite(exact.outputPerMillion) ? exact.outputPerMillion : match?.outputPerMillion ?? Number.NaN,
       releaseDate: exact.releaseDate ?? match?.releaseDate,
       lastUpdated: exact.lastUpdated ?? match?.lastUpdated,
     };
-    if (match) return { ...match, id: model.id, name: model.name };
-    return { id: model.id, name: model.name || model.id, inputPerMillion: Number.NaN, outputPerMillion: Number.NaN };
+    if (match) return { ...match, inputModalities: inputModalities ?? (match.id === model.id ? match.inputModalities : undefined), id: model.id, name: model.name };
+    return { id: model.id, name: model.name || model.id, inputModalities, inputPerMillion: Number.NaN, outputPerMillion: Number.NaN };
   });
 }
 

@@ -1,5 +1,5 @@
 import { lineAt, type NoteRange } from "./knowledge-editors";
-import { extractHeadings, parseFrontmatter } from "./knowledge-wiki";
+import { extractHeadings, isVaultNote, parseFrontmatter } from "./knowledge-wiki";
 
 /** What one message sends about the open note. Paths are relative to the vault. */
 export type NoteContext = {
@@ -62,20 +62,24 @@ function quoted(text: string) {
 
 /** Describes the open note within `limit` characters: the selection, else the whole note, else its most relevant section. */
 export function noteContextPrompt(note: NoteContext, question: string, limit: number) {
-  const readRest = `Read the rest of ${note.path} with read_note when you need it.`;
+  const kind = isVaultNote(note.path) ? "note" : "file";
+  const title = `Current ${kind}: ${note.path}`;
+  const readRest = kind === "note"
+    ? `Read the rest of ${note.path} with read_note when you need it.`
+    : `Read the rest of ${note.path} directly from the vault if needed.`;
   if (note.selection && note.selection.end > note.selection.start) {
     const part = clip(note.text.slice(note.selection.start, note.selection.end), limit);
     const first = lineAt(note.text, note.selection.start);
     const last = lineAt(note.text, note.selection.start + part.text.length);
-    return [`Current note: ${note.path}`, `Selected text, lines ${first}-${last}${part.clipped ? " (the selection continues)" : ""}:`, quoted(part.text), readRest].join("\n");
+    return [title, `Selected text, lines ${first}-${last}${part.clipped ? " (the selection continues)" : ""}:`, quoted(part.text), readRest].join("\n");
   }
-  if (note.text.length <= limit) return [`Current note: ${note.path}`, "Current note text:", quoted(note.text)].join("\n");
+  if (note.text.length <= limit) return [title, `Current ${kind} text:`, quoted(note.text)].join("\n");
   const section = relevantSection(note, question);
   const part = clip(note.text.split("\n").slice(section.start - 1, section.end).join("\n"), limit);
   const last = section.start + part.text.split("\n").length - 1;
   const outline = noteSections(note.text).filter(item => item.heading).slice(0, 40).map(item => `- ${item.heading} (line ${item.start})`);
   return [
-    `Current note: ${note.path}. It is long, so only one part is included.`,
+    `${title}. It is long, so only one part is included.`,
     outline.length ? `Headings:\n${outline.join("\n")}` : "",
     `Lines ${section.start}-${last}:`,
     quoted(part.text),

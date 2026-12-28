@@ -37,6 +37,7 @@ import {
 import { cn } from "../../lib/cn";
 import { useAgentCatalog } from "../../lib/stores/agent-catalog";
 import { useAgents } from "../../lib/stores/agents";
+import { ModelInputs } from "../ModelInputs";
 import { groupModelsByProvider } from "../../lib/model-groups";
 import { domId } from "../../lib/tree";
 import { useOnline } from "../../lib/use-online";
@@ -1424,6 +1425,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                                     ) : null}
                                   </div>
                                   <p className="truncate font-mono text-[11px] text-zinc-500">{model.id}</p>
+                                  <ModelInputs id={`${rowId}-inputs`} model={model} />
                                   {model.releaseDate && (
                                     <p id={`${rowId}-dates`} className="mt-px text-[8px] leading-3 text-zinc-400">
                                       {model.releaseDate}

@@ -38,6 +38,20 @@ test("Jev routes a single reply and can precede a custom workflow", () => {
   assert.match(validateMode({ ...mode, graph: duplicate.graph }), /one Jev/);
 });
 
+test("All models is opt-in and only travels with a Jev router", () => {
+  const jev = modeOf("jev", []);
+  assert.equal(jev.context.allModels, false);
+  delete jev.context.allModels;
+  assert.equal(modeOf("jev", [jev]).context.allModels, false);
+  assert.equal(modeSpecOf(jev).jevAllModels, undefined);
+  jev.context.allModels = true;
+  assert.equal(modeSpecOf(modeOf("jev", [jev])).jevAllModels, true);
+  const custom = cloneAsCustom(jev, "routed", "Routed");
+  assert.equal(modeSpecOf(custom).jevAllModels, true);
+  custom.graph = sequenceMode("plain", "Plain").graph;
+  assert.equal(modeSpecOf(custom).jevAllModels, undefined);
+});
+
 test("saved overlays and custom modes merge into the catalog", () => {
   const custom = sequenceMode("research-then-act", "Research then act");
   const overlay = { ...BUILTIN_MODES[1], hint: "Edited agent hint", graph: BUILTIN_MODES[1].graph };

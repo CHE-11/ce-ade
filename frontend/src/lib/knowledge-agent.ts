@@ -79,7 +79,10 @@ export function writingDirective(input: { root: string; context?: string; files:
     CITATION_RULES,
     `Vault: ${input.root}`,
   ];
-  if (files.length) lines.push(`Attached files:\n${files.map(path => `- ${path}`).join("\n")}`);
+  if (files.length) {
+    lines.push("Use vault-relative paths to access attached files and folders. A trailing slash marks a folder. Use regular file tools for non-Markdown files.");
+    lines.push(`Attached files:\n${files.map(path => `- ${path}`).join("\n")}`);
+  }
   // A note that quotes the end marker must not close the hidden part of the prompt early.
   if (input.context) lines.push(input.context.replaceAll("<!-- /ce-ade-mode -->", "<!-- ce-ade-mode end -->"));
   return lines.join("\n");

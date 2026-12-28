@@ -1,5 +1,5 @@
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
-import { Check, ChevronRight, CircleArrowUp, FolderOpen, ListFilter, Plus, Puzzle } from "lucide-react";
+import { Check, ChevronRight, FolderOpen, ListFilter, Puzzle } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { ManagedPlugin, PluginPreview } from "../../../../../types/git";
 import { cn } from "../../../lib/cn";
@@ -26,59 +26,29 @@ type Props = {
   project: string | null;
   searchTerm: string;
   showDescriptions: boolean;
-  /** The panel is showing plugins only, so the link field stays open. */
   alone: boolean;
-  updates: Record<string, PluginPreview>;
-  onUpdates: (updates: Record<string, PluginPreview>) => void;
   onOpen: (preview: PluginPreview) => void;
 };
 
 /** Installed plugins, listed below the skills in the same panel. */
-export function PluginListPanelView({ sid, project, searchTerm, showDescriptions, alone, updates, onUpdates, onOpen }: Props) {
+export function PluginListPanelView({ sid, project, searchTerm, showDescriptions, alone, onOpen }: Props) {
   const items = usePlugins((state) => state.items);
   const busy = usePlugins((state) => state.busy);
   const run = usePlugins((state) => state.run);
   const agent = useAgents((state) => state.active.agent);
-  const [adding, setAdding] = useState(false);
-  const [link, setLink] = useState("");
   const [onlyActive, setOnlyActive] = useState(false);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
-  const [checked, setChecked] = useState<string | null>(null);
 
-  const source = link.trim();
-  const url = /^(?:www\.)?(?:github\.com|skills\.sh)\//i.test(source) ? `https://${source}` : source;
-  const canInspect = /^https:\/\//i.test(url) && URL.canParse(url);
   const visible = items.flatMap((item) => {
     if (onlyActive && !pluginEnabled(item.config, project ?? "", agent)) return [];
     const match = matchPlugin(item, searchTerm);
     return match ? [{ item, ...match }] : [];
   });
 
-  const inspect = () => run("Inspecting plugin", async () => {
-    onOpen(await pluginPreview(url));
-    setLink("");
-    setAdding(false);
-  });
-
   const inspectFolder = () => run("Inspecting plugin", async () => {
     const preview = await previewFolder();
     if (preview) onOpen(preview);
   });
-
-  const checkUpdates = () => {
-    setChecked(null);
-    void run("Checking updates", async () => {
-      const found: Record<string, PluginPreview> = {};
-      for (const { current } of items) {
-        if (current.info.source === "local:") continue;
-        const next = await pluginPreview(current.info.source);
-        if (next.revision !== current.info.revision) found[next.id] = next;
-      }
-      onUpdates(found);
-      const count = Object.keys(found).length;
-      setChecked(count ? `${count} ${count === 1 ? "update" : "updates"} available.` : "Remote plugins are up to date.");
-    });
-  };
 
   const toggle = (id: string) => setExpanded((current) => {
     const next = new Set(current);
@@ -89,19 +59,18 @@ export function PluginListPanelView({ sid, project, searchTerm, showDescriptions
   const setEnabled = ({ current, config }: ManagedPlugin) =>
     void run("Saving", () => pluginChange(current.info.id, "save", { ...config, enabled: !config.enabled }));
 
-  const showForm = alone || adding;
   let empty: ReactNode = null;
   if (visible.length === 0) {
     if (searchTerm) empty = "No matching plugins.";
     else if (onlyActive) empty = `No plugins enabled for ${agent}.`;
-    else empty = busy === "Loading" ? "Loading plugins…" : "No plugins installed. Choose a local folder or paste a GitHub or skills.sh link.";
+    else empty = busy === "Loading" ? "Loading plugins…" : "No plugins installed. Choose a local folder containing skills/<name>/SKILL.md.";
   }
 
   return (
     <section id={sid("plugins-section")} aria-labelledby={sid("plugins-title")} className={cn("pb-2", !alone && "mt-1 border-t border-zinc-800 pt-1")}>
       <div id={sid("plugins-header")} className="flex h-8 items-center gap-1 pr-2 pl-3">
         <h3 id={sid("plugins-title")} className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">Plugins</h3>
-        {items.length > 0 && <>
+        {items.length > 0 && (
           <button
             id={sid("plugins-filter")}
             type="button"
@@ -113,67 +82,27 @@ export function PluginListPanelView({ sid, project, searchTerm, showDescriptions
           >
             <ListFilter id={sid("plugins-filter-icon")} size={13} />
           </button>
-          {items.some(item => item.current.info.source !== "local:") && (
-            <button id={sid("plugins-check")} type="button" aria-label="Check for remote plugin updates" title="Check for remote plugin updates" disabled={!!busy} onClick={checkUpdates} className={iconButton}>
-              <CircleArrowUp id={sid("plugins-check-icon")} size={13} />
-            </button>
-          )}
-        </>}
-        {!alone && (
-          <button id={sid("plugins-add")} type="button" aria-expanded={adding} aria-label="Add a plugin" title="Add a plugin from a folder or link" onClick={() => setAdding(!adding)} className={iconButton}>
-            <Plus id={sid("plugins-add-icon")} size={14} />
-          </button>
         )}
-      </div>
-      {showForm && (
-        <form
-          id={sid("plugins-link-form")}
-          className="flex flex-wrap gap-1 px-3 pt-1 pb-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (canInspect && !busy) void inspect();
-          }}
+        <button
+          id={sid("plugins-folder")}
+          type="button"
+          disabled={!!busy}
+          aria-label="Choose local plugin folder"
+          title="Choose local plugin folder"
+          onClick={() => void inspectFolder()}
+          className={cn(iconButton, alone && "w-auto gap-1.5 px-1.5 text-xs text-zinc-300")}
         >
-          <input
-            id={sid("plugins-link")}
-            autoFocus={!alone}
-            inputMode="url"
-            value={link}
-            autoComplete="off"
-            spellCheck={false}
-            aria-label="Plugin URL"
-            placeholder="Paste a GitHub or skills.sh link"
-            onChange={(event) => setLink(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key !== "Escape" || alone) return;
-              event.stopPropagation();
-              setAdding(false);
-              document.getElementById(sid("plugins-add"))?.focus();
-            }}
-            className="h-7 min-w-0 flex-1 rounded border border-zinc-700 bg-zinc-950 px-2 text-xs text-zinc-100 outline-none select-text placeholder:text-zinc-600 focus:border-sky-500"
-          />
-          <button id={sid("plugins-inspect")} type="submit" disabled={!canInspect || !!busy} className="h-7 rounded bg-sky-700 px-2 text-xs text-white hover:bg-sky-600 disabled:opacity-40">Inspect</button>
-          <button
-            id={sid("plugins-folder")}
-            type="button"
-            disabled={!!busy}
-            title="Inspect a local plugin folder"
-            onClick={() => void inspectFolder()}
-            className="flex h-7 w-full items-center justify-center gap-1.5 rounded border border-zinc-700 px-2 text-xs text-zinc-300 hover:bg-zinc-800 focus-visible:outline-sky-500 disabled:opacity-40"
-          >
-            <FolderOpen id={sid("plugins-folder-icon")} size={14} /> Choose local folder
-          </button>
-        </form>
-      )}
+          <FolderOpen id={sid("plugins-folder-icon")} size={14} />
+          {alone && "Choose local folder"}
+        </button>
+      </div>
       <PluginStatus sid={sid} />
-      {checked && !busy && <p id={sid("plugins-checked")} role="status" className="px-3 py-1 text-xs text-zinc-400">{checked}</p>}
       {empty && <p id={sid("plugins-empty")} className="px-3 py-1 text-xs text-zinc-600">{empty}</p>}
       {visible.map(({ item, skills, bySkill }) => {
         const { info, selected } = item.current;
         const key = encodeURIComponent(info.id);
         const enabled = pluginEnabled(item.config, project ?? "", agent);
         const open = skills.length > 0 && (expanded.has(info.id) || bySkill);
-        const update = updates[info.id];
         const detail = [
           selected.length ? `${selected.length} ${selected.length === 1 ? "skill" : "skills"}` : "No skills",
           ...(item.config.mcp ? ["MCP"] : []),
@@ -218,12 +147,11 @@ export function PluginListPanelView({ sid, project, searchTerm, showDescriptions
                 id={sid(pluginRowId(info.id))}
                 type="button"
                 title={`Configure ${info.id}`}
-                onClick={() => onOpen(update ?? info)}
+                onClick={() => onOpen(info)}
                 className="min-w-0 flex-1 cursor-pointer rounded text-left focus-visible:outline-1 focus-visible:outline-sky-500"
               >
                 <span id={sid(`plugins-heading-${key}`)} className="flex items-center gap-1.5">
                   <span id={sid(`plugins-name-${key}`)} className={cn("truncate text-(length:--skills-header-size) leading-[1.4]", enabled ? "text-zinc-200" : "text-zinc-500")}>{info.id}</span>
-                  {update && <span id={sid(`plugins-update-${key}`)} className="shrink-0 text-[11px] text-sky-300">Update</span>}
                 </span>
                 {showDescriptions && <span id={sid(`plugins-detail-${key}`)} className="block truncate text-(length:--skills-description-size) leading-[1.4] text-zinc-500">{detail}</span>}
               </button>

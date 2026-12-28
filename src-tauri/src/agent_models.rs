@@ -27,6 +27,8 @@ pub struct AgentModelQuote {
     pub last_updated: Option<String>,
     pub id: String,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_modalities: Option<Vec<String>>,
     /// USD per million input tokens.
     pub input_per_million: f64,
     /// USD per million output tokens.
@@ -344,7 +346,7 @@ pub(crate) fn routing_quotes<'a>(agent: &str, ids: impl Iterator<Item = &'a str>
     ids.filter_map(|id| {
         let rate = lookup_rate(&cache.prices, provider, id)?;
         Some(AgentModelQuote {
-            id: id.into(), name: id.into(),
+            id: id.into(), name: id.into(), input_modalities: None,
             input_per_million: rate.input, output_per_million: rate.output,
             cache_read_per_million: None,
             cache_write_per_million: None,
@@ -467,6 +469,21 @@ fn quote(key: &str, model: &Value) -> Option<AgentModelQuote> {
 }
 
 // Only reference rows can be missing prices. Non-finite numbers serialize as null.
+/// Providers use different names for the same input list. Missing or malformed
+/// metadata must not disable attachments for an otherwise usable model.
+pub(crate) fn input_modalities(model: &Value) -> Option<Vec<String>> {
+    let values = model.pointer("/modalities/input")
+        .or_else(|| model.get("inputModalities"))
+        .or_else(|| model.get("input_modalities"))
+        .or_else(|| model.get("input"))?
+        .as_array()?;
+    let inputs = values.iter().map(|value| {
+        let name = value.as_str()?.trim();
+        (!name.is_empty()).then(|| name.to_ascii_lowercase())
+    }).collect::<Option<Vec<_>>>()?;
+    (!inputs.is_empty()).then_some(inputs)
+}
+
 fn catalog_quote(key: &str, model: &Value, missing_price: Option<f64>) -> Option<AgentModelQuote> {
     let id = model
         .get("id")
@@ -490,6 +507,7 @@ fn catalog_quote(key: &str, model: &Value, missing_price: Option<f64>) -> Option
     Some(AgentModelQuote {
         id: id.to_string(),
         name: name.to_string(),
+        input_modalities: input_modalities(model),
         release_date: dates.release_date,
         last_updated: dates.last_updated,
         input_per_million: input,
@@ -528,7 +546,18 @@ fn is_chat_model(id: &str, model: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{gateway_dates, lookup_price, models_from_catalog, prices_from_catalog, quote};
+    use super::{gateway_dates, input_modalities, lookup_price, models_from_catalog, prices_from_catalog, quote};
+
+    #[test]
+    fn model_input_modalities_keep_text_only_and_unknown_distinct() {
+        let model = serde_json::json!({"modalities":{"input":["text"],"output":["text"]},"cost":{"input":1,"output":3}});
+        let row = quote("amazon/ergo-1.0", &model).unwrap();
+        assert_eq!(serde_json::to_value(row).unwrap()["inputModalities"], serde_json::json!(["text"]));
+        assert_eq!(input_modalities(&serde_json::json!({"inputModalities":["text","Image"]})).unwrap(), ["text", "image"]);
+        for unknown in [serde_json::json!({}), serde_json::json!({"input":[]}), serde_json::json!({"input":["text",null]})] {
+            assert!(input_modalities(&unknown).is_none());
+        }
+    }
 
     #[test]
     fn cache_prices_preserve_free_and_omit_missing_or_invalid_rates() {

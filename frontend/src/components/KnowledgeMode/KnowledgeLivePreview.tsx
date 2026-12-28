@@ -17,7 +17,6 @@ type Props = {
   path: string;
   text: string;
   notes: VaultNote[];
-  readable: boolean;
   heading?: string;
   showFrontmatter: boolean;
   showUnresolvedLinks: boolean;
@@ -58,7 +57,7 @@ function lineEnd(source: string, line: number) {
   return next < 0 ? source.length : next;
 }
 
-export function KnowledgeLivePreview({ id, paneId, path, text, notes, readable, heading, showFrontmatter, showUnresolvedLinks, foldHeadings, hoverPreview = true, onChange, onOpenUrl, onOpenPath, onCreateNote, onHoverNote, onHoverTag, onInsertTemplate }: Props) {
+export function KnowledgeLivePreview({ id, paneId, path, text, notes, heading, showFrontmatter, showUnresolvedLinks, foldHeadings, hoverPreview = true, onChange, onOpenUrl, onOpenPath, onCreateNote, onHoverNote, onHoverTag, onInsertTemplate }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const suppressClick = useRef(false);
@@ -92,7 +91,7 @@ export function KnowledgeLivePreview({ id, paneId, path, text, notes, readable, 
 
   useLayoutEffect(() => {
     if (!heading || !root.current) return;
-    const headings = Array.from(root.current.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6"));
+    const headings = Array.from(root.current.querySelectorAll<HTMLElement>(":is(h1,h2,h3,h4,h5,h6):not([data-toc-title])"));
     findHeading(headings, heading)?.scrollIntoView({ block: "start" });
   }, [heading, text]);
 
@@ -128,6 +127,7 @@ export function KnowledgeLivePreview({ id, paneId, path, text, notes, readable, 
 
   finishSelection.current = event => {
     if (event.button !== 0) return;
+    if (!fromPreview.current && event.target instanceof Element && event.target.closest("[data-knowledge-image]")) return;
     const pane = root.current;
     if (!pane || (!fromPreview.current && !(event.target instanceof Node && pane.contains(event.target)))) return;
     fromPreview.current = false;
@@ -177,6 +177,7 @@ export function KnowledgeLivePreview({ id, paneId, path, text, notes, readable, 
     },
     caret: () => active && input.current ? active.start + input.current.selectionEnd : null,
     replaceRange: (range, next) => {
+      if (document.activeElement === input.current) root.current?.focus({ preventScroll: true });
       setSlash(false);
       setBlock(null);
       commit(text.slice(0, range.start) + next + text.slice(range.end));
@@ -215,11 +216,17 @@ export function KnowledgeLivePreview({ id, paneId, path, text, notes, readable, 
       showFrontmatter={showFrontmatter}
       showUnresolvedLinks={showUnresolvedLinks}
       documentStart={documentStart}
+      finishEdit={active && documentStart ? () => setBlock(null) : undefined}
       hoverPreview={hoverPreview}
       onOpenUrl={onOpenUrl}
       onOpenPath={onOpenPath}
       onCreateNote={onCreateNote}
       onToggleTask={line => onChange(toggleTaskLine(text, line))}
+      onEditImage={(start, end, replacement) => {
+        const offset = documentStart ? 0 : active?.end ?? 0;
+        if (!replacement) root.current?.focus({ preventScroll: true });
+        surface.current.replaceRange({ start: offset + start, end: offset + end }, replacement);
+      }}
       onHoverNote={onHoverNote}
       onHoverTag={onHoverTag}
     />
@@ -229,11 +236,12 @@ export function KnowledgeLivePreview({ id, paneId, path, text, notes, readable, 
     <div
       id={id}
       ref={root}
+      data-live-note=""
       tabIndex={0}
-      className={cn("min-h-0 flex-1 overflow-auto px-6 py-4 select-text [&_[data-md-start]]:cursor-text", readable && "mx-auto w-full max-w-3xl")}
+      className="min-h-0 flex-1 overflow-auto px-6 py-4 select-text outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-500 [&_[data-md-start]]:cursor-text"
       onMouseDownCapture={event => {
         suppressClick.current = false;
-        fromPreview.current = true;
+        fromPreview.current = !(event.target instanceof Element && event.target.closest("[data-knowledge-image]"));
         draggingField.current = event.target === input.current;
       }}
       onClickCapture={event => {
@@ -244,7 +252,7 @@ export function KnowledgeLivePreview({ id, paneId, path, text, notes, readable, 
       }}
       onClick={event => {
         const target = event.target as HTMLElement;
-        if (target.closest("a,textarea,summary,button") || window.getSelection()?.type === "Range") return;
+        if (target.closest("a,textarea,summary,button,nav") || window.getSelection()?.type === "Range") return;
         const node = target.closest<HTMLElement>("[data-md-start]");
         if (!node) {
           if (active) setBlock(null);
@@ -291,8 +299,8 @@ export function KnowledgeLivePreview({ id, paneId, path, text, notes, readable, 
             rows={1}
             className={cn(
               "block w-full resize-none border-0 bg-transparent p-0 outline-none [field-sizing:content]",
-              before.trim() && "mt-2",
-              after.trim() && "mb-2",
+              before.trim() && (/\n[ \t]*\n$/.test(before) ? "mt-[1lh]" : "mt-2"),
+              after.trim() && (/^\n[ \t]*\n/.test(after) ? "mb-[1lh]" : "mb-2"),
             )}
             value={value}
             onSelect={knowledgeSelectionChanged}

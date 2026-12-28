@@ -202,6 +202,8 @@ test("each pane emits only its selected chat, utility or ready code host", async
     return props;
   }
   const imports = {
+    lazy: (await import("react")).lazy,
+    isExcalidrawPath: () => false,
     memo: fn => fn, useEffect() {}, useMemo: fn => fn(), useShallow: fn => fn,
     useState: initial => [initial, () => {}],
     useRef: current => ({ current }), useCallback: fn => fn,

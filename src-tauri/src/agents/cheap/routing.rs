@@ -23,7 +23,7 @@ pub(super) fn models(req: &PromptRequest, options: &[AdvertisedConfig]) -> Vec<A
     };
     option.values.iter().map(|id| {
         probe.iter().find(|m| &m.id == id).cloned().unwrap_or_else(|| AdvertisedModel {
-            id: id.clone(), name: id.clone(), fast: false, efforts: None,
+            id: id.clone(), name: id.clone(), fast: false, efforts: None, input_modalities: None,
         })
     }).collect()
 }

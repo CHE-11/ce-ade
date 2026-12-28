@@ -153,6 +153,7 @@ pub(in crate::agents) fn models_only(cwd: &str) -> Result<Value, String> {
 fn format_models(rows: &[Value]) -> Value {
     rows.iter().filter(|row| row["hidden"] != true).map(|row| json!({
         "id": row["model"], "name": row["displayName"], "fast": fast(row).is_some(), "current": row["isDefault"] == true,
+        "inputModalities": crate::agent_models::input_modalities(row),
         "efforts": row["supportedReasoningEfforts"].as_array().into_iter().flatten().map(|level| &level["reasoningEffort"]).collect::<Vec<_>>(),
     })).collect()
 }

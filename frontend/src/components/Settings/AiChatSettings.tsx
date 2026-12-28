@@ -4,6 +4,7 @@ import { ChevronRight, ListTree, Loader2, RefreshCw, Search, Star, X } from "luc
 import { Fragment, memo, useEffect, useMemo, useState } from "react";
 import { gatewayMetadata, sortModels, type ModelSort } from "@/lib/agent-models";
 import { gatewayModelDates, listAgentModels } from "@/lib/git-client";
+import { ModelInputs } from "../ModelInputs";
 import { ModelDateLabel } from "./ModelDateLabel";
 import { ModelSortSelect } from "./ModelSortSelect";
 import type { AgentModelQuote, ModelDates, AiChatModel, AiChatProvider, AiChatSettings as AiChatSettingsData, AiChatStatus } from "../../../../types/git";
@@ -735,6 +736,7 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
                         ) : null}
                       </div>
                       <p id={`${rowId}-id`} className="truncate font-mono text-[11px] text-zinc-500">{model.id}</p>
+                      <ModelInputs id={`${rowId}-inputs`} model={model} />
                       <ModelDateLabel id={rowId} model={model} />
                     </div>
                     {typeof model.inputPerMillion === "number" && typeof model.outputPerMillion === "number" ? (

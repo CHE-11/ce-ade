@@ -76,7 +76,6 @@ export const SkillsPanel = memo(function SkillsPanel({ project, instance }: { pr
   const view = usePlugins((state) => state.panelView);
   const pluginsLoading = usePlugins((state) => state.busy === "Loading");
   const [plugin, setPlugin] = useState<PluginPreview | null>(null);
-  const [updates, setUpdates] = useState<Record<string, PluginPreview>>({});
   const loadError = useSkills((state) => state.error);
   const saving = useSkills((state) => state.saving);
   const loading = useSkills((state) => state.loading);
@@ -136,8 +135,7 @@ export const SkillsPanel = memo(function SkillsPanel({ project, instance }: { pr
     setPlugin(null);
     requestAnimationFrame(() => {
       const target = row && document.getElementById(row);
-      const fallback = plugin?.source.startsWith("local:") ? "plugins-folder" : "plugins-link";
-      (target || document.getElementById(sid(fallback)) || document.getElementById(sid("plugins-add")))?.focus();
+      (target || document.getElementById(sid("plugins-folder")))?.focus();
     });
   };
 
@@ -635,7 +633,6 @@ export const SkillsPanel = memo(function SkillsPanel({ project, instance }: { pr
           project={project}
           onBack={closePlugin}
           onPreview={setPlugin}
-          onInstalled={(id) => setUpdates(({ [id]: _, ...rest }) => rest)}
         />
       )}
       {/* The list stays mounted behind plugin details so scroll, search and open folders survive. */}
@@ -644,7 +641,7 @@ export const SkillsPanel = memo(function SkillsPanel({ project, instance }: { pr
           <span id={sid("skills-title")} className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
             Skills & Plugins
           </span>
-          <button
+          {view !== "plugins" && <button
             id={sid("skills-market")}
             type="button"
             title="Browse the marketplace or import local skills"
@@ -653,7 +650,7 @@ export const SkillsPanel = memo(function SkillsPanel({ project, instance }: { pr
             className={cn(actionClass, "size-6")}
           >
             <Store id={sid("skills-market-icon")} size={14} />
-          </button>
+          </button>}
           <button
             id={sid("skills-library-open-as-project")}
             type="button"
@@ -762,8 +759,6 @@ export const SkillsPanel = memo(function SkillsPanel({ project, instance }: { pr
               searchTerm={searchTerm}
               showDescriptions={showDescriptions}
               alone={view === "plugins"}
-              updates={updates}
-              onUpdates={setUpdates}
               onOpen={setPlugin}
             />
           )}

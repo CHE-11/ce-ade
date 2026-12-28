@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 
 const hooks = registerHooks({
   resolve(name, context, next) {
@@ -18,11 +22,24 @@ const {
   resolveNoteLink,
   resolveWikiLink,
   rewriteWikiLinks,
+  splitFrontmatter,
   toggleTaskLine,
   wikiHref,
   wikiLinkAt,
 } = await import("./knowledge-wiki.ts");
+const { knowledgeUrlTransform, remarkWikiLinks } = await import("./knowledge-markdown.ts");
 hooks.deregister();
+
+test("preview keeps wiki links on their source lines without doubling hard breaks", () => {
+  for (const newline of ["\n", "\r\n"]) {
+    const source = ["## ALL Templates", "[[~Article]]", "[[~Basic]] [[Book|~Book]]  ", "[[Incoming Links]]"].join(newline);
+    const html = renderToStaticMarkup(createElement(Markdown, {
+      remarkPlugins: [remarkGfm, remarkWikiLinks],
+      urlTransform: knowledgeUrlTransform,
+    }, source));
+    assert.match(html, />~Article<\/a><br\/>\s*<a [^>]+>~Basic<\/a> <a [^>]+>~Book<\/a><br\/>\s*<a [^>]+>Incoming Links<\/a>/);
+  }
+});
 
 test("wiki links, tags and frontmatter skip fenced code", () => {
   const text = "---\ntitle: Home\ntags: [alpha, beta]\n---\nSee [[Guide|the guide]] and #gamma.\n```\n[[Hidden]] #nope\n```\n";
@@ -32,6 +49,21 @@ test("wiki links, tags and frontmatter skip fenced code", () => {
   assert.deepEqual(extractWikiLinks(text).map(link => link.target), ["Guide"]);
   assert.deepEqual(extractTags(text, parsed.data).sort(), ["alpha", "beta", "gamma"]);
   assert.equal(wikiLinkAt(text, text.indexOf("Guide"))?.alias, "the guide");
+});
+
+test("frontmatter preview keeps YAML separate from the fenced edit range and Markdown body", () => {
+  for (const newline of ["\n", "\r\n"]) {
+    const yaml = ["created: 2021.12.12 07:41 PM", "title: A --- B"].join(newline);
+    const fenced = ["---", yaml, "---"].join(newline);
+    const body = ["First paragraph", "", "---", "", "Last paragraph"].join(newline);
+    const text = fenced + newline + body;
+    const preview = splitFrontmatter(text);
+    assert.equal(preview.yaml, yaml);
+    assert.equal(preview.body, body);
+    assert.equal(text.slice(0, preview.end), fenced + newline);
+    assert.equal(splitFrontmatter(fenced).yaml, yaml);
+    assert.equal(splitFrontmatter("---" + newline + yaml), null);
+  }
 });
 
 test("wiki links resolve by path, extension and title", () => {

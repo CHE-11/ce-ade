@@ -370,6 +370,7 @@ export interface ModelDates {
 }
 
 export interface AgentModelQuote extends ModelDates {
+  inputModalities?: string[];
   id: string;
   name: string;
   inputPerMillion: number;
@@ -418,6 +419,7 @@ export interface AgentModelGroup {
 
 /** A model id a saved agent session advertised. */
 export interface AdvertisedModel {
+  inputModalities?: string[];
   fast?: boolean;
   id: string;
   name: string;
@@ -1165,6 +1167,7 @@ export interface ModeContextFlags {
   skills: boolean;
   mcp: boolean;
   taskGuidance: boolean;
+  allModels: boolean;
 }
 
 export interface ModeNode {
@@ -1217,6 +1220,7 @@ export interface ModeSpec {
   permission: AgentPermissionMode | null;
   tools: ModeToolId[] | null;
   graph?: ModeGraph;
+  jevAllModels?: boolean;
 }
 
 /** One remembered agent permission. `key` is the match used on later requests. */
@@ -1280,6 +1284,7 @@ export interface AiChatStatus {
 }
 
 export interface AiChatModel extends ModelDates {
+  inputModalities?: string[];
   id: string;
   name: string;
   /** Vercel advertises Fast routing on this model in its /v1/models catalog. */
@@ -1494,10 +1499,19 @@ export interface TabStyle {
   verticalPadding: number;
 }
 
+// Read only when upgrading a vault that predates per-vault tab sizing.
+export interface LegacyKnowledgeTabSizes {
+  readonly knowledgeFontSize?: number;
+  readonly knowledgeHeight?: number;
+  readonly knowledgeMaxWidth?: number;
+}
+
 export type DecisionProvider = "jev" | "gemini-decisions";
 export type DecisionKeyRequest = { action: "status" | "remove" } | { action: "save"; key: string };
 
 export interface AppSettingsPatch {
+  theme?: AppSettings["theme"];
+  colorMode?: AppSettings["colorMode"];
   tabStyle?: TabStyle;
   defaultProjectsFolder?: string;
 }
@@ -1603,7 +1617,7 @@ export interface AppSettings {
   iconOnlyTabs: boolean;
   /** Reveal hidden tab titles while the pointer or keyboard focus is on the tab. */
   showIconNamesOnHover: boolean;
-  tabStyle: TabStyle;
+  tabStyle: TabStyle & LegacyKnowledgeTabSizes;
   backupTimeZone: string;
   /** Default parent folder where new projects are created. */
   defaultProjectsFolder: string;

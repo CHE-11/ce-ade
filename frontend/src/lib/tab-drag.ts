@@ -78,6 +78,10 @@ export function useTabBodyZone(groupId: string) {
   return useSyncExternalStore(subscribe, () => (drag?.groupId === groupId ? drag.zone : null));
 }
 
+export function useTabDragComposer() {
+  return useSyncExternalStore(subscribe, () => drag?.composerId ?? null);
+}
+
 export function useTabComposerOver(composerId: string) {
   return useSyncExternalStore(subscribe, () => drag?.composerId === composerId);
 }

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
+// Load React before installing the extension resolver used by the shortcut imports.
+import "react";
 
 const hooks = registerHooks({
   resolve(name, context, next) {

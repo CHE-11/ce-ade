@@ -2,7 +2,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type RefObject } from "react";
 import { fileContext, pathMentionToken, PROJECT_DROP_EVENT, resolveAttachedPath, type ProjectDrop } from "../../lib/agent-context";
 import { foldersPresent } from "../../lib/workbench-client";
-import { clipboardMediaFiles, mediaFromFile, mediaFromPath, mediaInfo, pickAttachmentPaths, releasePreview } from "../../lib/agent-media";
+import { clipboardMediaFiles, filePath, mediaFromFile, mediaFromPath, mediaInfo, pickAttachmentPaths, releasePreview } from "../../lib/agent-media";
 import { chatMentionToken } from "../../lib/agent-mentions";
 import { includeProjects } from "../../lib/chat-projects";
 import { useProjects } from "../../lib/stores/projects";
@@ -13,6 +13,10 @@ import type { ComposerInputHandle } from "./ComposerInput";
 
 type DroppedPath = { path: string; folder: boolean; project?: string };
 
+function queueRow(target: EventTarget | null) {
+  return target instanceof Element ? target.closest<HTMLElement>("[data-queue-turn]") : null;
+}
+
 export function useAgentComposerAttachments({ rootId, project, target, visible, multiProject, inputRef, insertPaths }: {
   insertPaths: (tokens: string[]) => ((token: string) => boolean) | undefined;
   rootId: string;
@@ -22,7 +26,7 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
   multiProject: boolean;
   inputRef: RefObject<ComposerInputHandle | null>;
 }) {
-  const [pathOver, setPathOver] = useState(false);
+  const [pathTarget, setPathTarget] = useState<string | null>(null);
   const osDropAt = useRef(0);
   const projectRef = useRef(project);
   const targetRef = useRef(target);
@@ -33,31 +37,26 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
     if (!visible) return;
     let unlisten: (() => void) | null = null;
     let cancel = false;
-    const inside = (position: { x: number; y: number }) => {
-      const node = document.getElementById(rootId);
-      if (!node || node.getClientRects().length === 0) return false;
-      const rect = node.getBoundingClientRect();
-      const scale = window.devicePixelRatio || 1;
-      const x = position.x / scale;
-      const y = position.y / scale;
-      return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
-    };
     void getCurrentWebview()
       .onDragDropEvent((event) => {
+        if (cancel) return;
         const payload = event.payload;
         if (payload.type === "leave") {
-          setPathOver(false);
+          setPathTarget(null);
           return;
         }
-        const over = inside(payload.position);
+        const scale = window.devicePixelRatio || 1;
+        const hit = document.elementFromPoint(payload.position.x / scale, payload.position.y / scale);
+        const over = document.getElementById(rootId)?.contains(hit);
+        const row = queueRow(hit);
         if (payload.type === "drop") {
-          setPathOver(false);
+          setPathTarget(null);
           if (!over) return;
           osDropAt.current = Date.now();
-          void diskDropRef.current(payload.paths);
+          void diskDropRef.current(payload.paths, row?.dataset.queueTurn);
           return;
         }
-        setPathOver(over);
+        setPathTarget(over ? row?.id ?? rootId : null);
       })
       .then((stop) => {
         if (cancel) stop();
@@ -89,7 +88,11 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
     }
     if (error) useAgents.getState().showNotice(error);
   };
-  const dropPaths = (items: DroppedPath[], disk = false) => {
+  const dropPaths = (items: DroppedPath[], turnId?: string, disk = false) => {
+    if (turnId) {
+      if (project && target) void useAgents.getState().attachQueued(turnId, items, target, project, multiProject);
+      return;
+    }
     const paths = items.map(({ path, folder, project: source }) => {
       const { contextPath, mediaPath } = resolveAttachedPath(project, multiProject, source, path);
       const label = contextPath || path;
@@ -109,10 +112,10 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
   };
   const dropRef = useRef(dropPaths);
   dropRef.current = dropPaths;
-  const diskDrop = async (paths: string[]) => {
+  const diskDrop = async (paths: string[], turnId?: string) => {
     const folders = await foldersPresent(paths).catch(() => []);
     if (!inputRef.current || targetRef.current !== target || projectRef.current !== project) return;
-    dropPaths(paths.map((path, i) => ({ path, folder: folders[i] ?? false })), true);
+    dropPaths(paths.map((path, i) => ({ path, folder: folders[i] ?? false })), turnId, true);
   };
   const diskDropRef = useRef(diskDrop);
   diskDropRef.current = diskDrop;
@@ -137,22 +140,25 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
   };
 
   const attachDroppedPath = (event: DragEvent) => {
+    const turnId = queueRow(event.target)?.dataset.queueTurn;
+    setPathTarget(null);
     if (isPathDrag(event.dataTransfer.types)) {
       event.preventDefault();
       const dragged = readPathDrag(event.dataTransfer);
-      setPathOver(false);
       if (!dragged?.path) return;
-      dropPaths([dragged]);
+      dropPaths([dragged], turnId);
       return;
     }
     const files = [...event.dataTransfer.files];
     if (files.length === 0) return;
     event.preventDefault();
-    setPathOver(false);
-    const paths = files.map((file) => (file as File & { path?: string }).path?.trim()).filter((path): path is string => Boolean(path));
+    const paths = files.map(filePath).filter((path): path is string => Boolean(path));
     window.setTimeout(() => {
       if (Date.now() - osDropAt.current < 500 || targetRef.current !== target || projectRef.current !== project) return;
-      if (paths.length > 0) void diskDrop(paths);
+      if (turnId && paths.length < files.length) {
+        const inputs = files.map(file => filePath(file) ?? file);
+        if (project && target) void useAgents.getState().attachQueued(turnId, inputs, target, project, multiProject);
+      } else if (paths.length > 0) void diskDrop(paths, turnId);
       else void attachFiles(files);
     }, 40);
   };
@@ -163,10 +169,16 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
     const attach = (event: Event) => {
       const detail = (event as CustomEvent<DroppedPath | DroppedPath[]>).detail;
       const items = Array.isArray(detail) ? detail : [detail];
-      if (items.length && items.every(item => item?.path)) dropRef.current(items);
+      if (items.length && items.every(item => item?.path)) dropRef.current(items, queueRow(event.target)?.dataset.queueTurn);
     };
     const attachProjectItem = (event: Event) => {
       const detail = (event as CustomEvent<ProjectDrop>).detail;
+      const turnId = queueRow(event.target)?.dataset.queueTurn;
+      if (turnId && (detail.kind === "file" || detail.kind === "folders")) {
+        const paths = detail.kind === "file" ? [detail.path] : detail.paths;
+        dropRef.current(paths.map(path => ({ path, folder: detail.kind === "folders" })), turnId);
+        return;
+      }
       const store = useAgents.getState();
       const base = { startLine: null, endLine: null, text: null, language: "" };
       if (detail.kind === "chat") {
@@ -193,11 +205,12 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
       }
       inputRef.current?.focus();
     };
-    node.addEventListener("ce-ade-attach-path", attach);
-    node.addEventListener(PROJECT_DROP_EVENT, attachProjectItem);
+    // Explorer and editor tabs dispatch non-bubbling events directly on the row.
+    node.addEventListener("ce-ade-attach-path", attach, true);
+    node.addEventListener(PROJECT_DROP_EVENT, attachProjectItem, true);
     return () => {
-      node.removeEventListener("ce-ade-attach-path", attach);
-      node.removeEventListener(PROJECT_DROP_EVENT, attachProjectItem);
+      node.removeEventListener("ce-ade-attach-path", attach, true);
+      node.removeEventListener(PROJECT_DROP_EVENT, attachProjectItem, true);
     };
   }, [rootId, project, multiProject, target, inputRef]);
 
@@ -205,11 +218,11 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
     if (!isPathDrag(event.dataTransfer.types) && !dragHas(event.dataTransfer.types, "Files")) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
-    setPathOver(true);
+    setPathTarget(queueRow(event.target)?.id ?? rootId);
   };
 
   const onDragLeave = (event: DragEvent<HTMLDivElement>) => {
-    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPathOver(false);
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPathTarget(null);
   };
 
   const onPaste = (event: ClipboardEvent<HTMLDivElement>) => {
@@ -220,5 +233,5 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
     return true;
   };
 
-  return { pathOver, onDragOver, onDragLeave, onDrop: attachDroppedPath, onPaste, rememberPaths, pickMedia };
+  return { pathTarget, onDragOver, onDragLeave, onDrop: attachDroppedPath, onPaste, rememberPaths, pickMedia };
 }

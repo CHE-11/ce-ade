@@ -121,8 +121,8 @@ import type {
 } from "../../../../types/agents";
 import type { AgentHistoryCursor, AgentHistoryPage, ThinkingMode } from "../../../../types/git";
 import { inactiveHistories, retainTail, reuseItems, trimSnapshots, type HistoryBoundary, type ProjectSnapshot } from "../performance/history-retention";
-import { releasePreview, type AgentMedia } from "../agent-media";
-import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, AGENT_MOVE_DRAFT_EVENT, formatAgentContext, simpleAttachmentContext, type AgentContext } from "../agent-context";
+import { mediaFromFile, mediaFromPath, mediaInfo, releasePreview, type AgentMedia } from "../agent-media";
+import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, AGENT_MOVE_DRAFT_EVENT, fileContext, formatAgentContext, resolveAttachedPath, simpleAttachmentContext, type AgentContext } from "../agent-context";
 import { rulePaths, transcriptPrompt, withAttachments } from "../transcript-prompt";
 import { appendAttachments, sameContext, type ComposerTransfer } from "../composer-transfer";
 import {
@@ -153,7 +153,7 @@ import {
   setAgentMode,
   setAgentModel,
 } from "../agent-client";
-import { BUILTIN_AGENTS, agentEnabled, antigravityBaseModel, antigravityEffort, composerModels, providerModels, defaultThinking, isThinkingLevel, offeredThinking, clampThinking } from "../agent-models";
+import { BUILTIN_AGENTS, agentEnabled, antigravityBaseModel, antigravityEffort, composerModels, providerModels, rejectsImages, defaultThinking, isThinkingLevel, offeredThinking, clampThinking } from "../agent-models";
 import { pluginContext, pluginMemory } from "../git-client";
 import { compressAttachments, usePlugins } from "./plugins";
 import { pluginEnabled } from "../plugins/configuration";
@@ -169,7 +169,7 @@ import { extractEditedFilesForTurn, runPostTurnValidation } from "../agent/valid
 import { planBuildAction, workModeOf, type WorkModeId } from "../agent-work-modes";
 import { engineOf, isSimpleMode, modeOf, modeSpecOf } from "../agent-modes";
 import { invokedSkillsPrompt, skillsCatalog, skillsCatalogPrompt, skillsForPrompt } from "./skills";
-import { formatChatTranscript } from "../agent-mentions";
+import { contextMentionToken, formatChatTranscript, mentionSpans, removeMentionSpan } from "../agent-mentions";
 import { conversationContext, isUsageExhausted } from "../agent-continue";
 import { identity, linkProvider } from "../companion/provider-chain";
 import { copyForTextBatch, finalReplyIndex, savedFinalReply } from "../agent-transcript-rows";
@@ -270,11 +270,13 @@ function resolveQueue(agent: string, queue: Queued[]): Queued[] {
   });
 }
 
-type Queued = QueueOptions & { provider?: string | null; queueAgent?: string; worktree?: WorktreeIntent; previousConversation?: string; fromComposer?: boolean; modeCommand?: WorkModeId; swarm?: SwarmOptions; validationFiles?: string[]; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; policyOverride: string | null; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } };
+type QueuedMedia = AgentAttachment & { mentionToken?: string };
+type QueuedAttachment = string | File | { path: string; folder: boolean; project?: string };
+type Queued = QueueOptions & { provider?: string | null; queueAgent?: string; worktree?: WorktreeIntent; previousConversation?: string; fromComposer?: boolean; modeCommand?: WorkModeId; swarm?: SwarmOptions; validationFiles?: string[]; turnId: string; text: string; context: AgentContext[]; media: QueuedMedia[]; policyOverride: string | null; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } };
 
 let flushAgentEvents: ((turnId: string) => void) | undefined;
 
-function attachmentOf(media: AgentMedia): AgentAttachment & { mentionToken?: string } {
+function attachmentOf(media: Omit<AgentMedia, "id">): QueuedMedia {
   return { name: media.name, mime: media.mime, kind: media.kind, path: media.path, mentionToken: media.mentionToken };
 }
 
@@ -398,7 +400,8 @@ type AgentStore = {
   stopProject: (project: string) => Promise<void>;
   stopChat: (project: string, agent: string, name: string) => Promise<void>;
   removeQueued: (turnId: string, target?: { agent: string; session: string }, project?: string) => void;
-  updateQueued: (turnId: string, text: string, target?: { agent: string; session: string }) => void;
+  updateQueued: (turnId: string, edit: string | { removeContext: string } | { removeMedia: string }, target?: AgentTarget) => void;
+  attachQueued: (turnId: string, inputs: QueuedAttachment[], target: AgentTarget, project: string, multiProject: boolean) => Promise<void>;
   configureQueued: (turnId: string, changes: Partial<QueueOptions> & { provider?: string | null }, target?: AgentTarget, project?: string) => void;
   reorderQueued: (turnId: string, index: number, target?: { agent: string; session: string }) => void;
   /** Stops the turn in progress and runs this queued one as soon as that turn ends. */
@@ -1574,8 +1577,15 @@ const agentStore = () => create<AgentStore>((set, get) => {
         throw new Error("Switch from Swarm to Agent to work across projects.");
       }
       if (profiling) markTurn(next.turnId, "dispatch");
-      dispatched = true;
       const sameModeProvider = !modeDef.provider || modeDef.provider.trim().toLowerCase() === agentName.trim().toLowerCase();
+      const model = (sameModeProvider ? modeDef.model : null) || turnModel;
+      // A queued turn can change model or provider after it leaves the composer.
+      if (model && keptMedia.some(item => item.kind === "image")) {
+        const { catalog, advertised } = useAgentCatalog.getState();
+        const provider = providerModels(agentName, model, catalog[agentName] ?? [], advertised, catalog);
+        if (rejectsImages(model, provider.rows)) throw new Error(`Images not accepted by ${model}. Remove images or switch models.`);
+      }
+      dispatched = true;
       let result = await dispatch({
         additionalProjects,
         turnId: next.turnId,
@@ -1591,7 +1601,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         policyJson: permissions.policyJson,
         alwaysAsk: permissions.alwaysAsk,
         policyOverride: modeForTurn.permission ? null : next.policyOverride,
-        model: (sameModeProvider ? modeDef.model : null) || turnModel,
+        model,
         thinking: (sameModeProvider ? modeDef.thinking : null) || turnThinking,
         fast: turnFast,
         computerUse: owner.computerUse === true,
@@ -2633,18 +2643,92 @@ const agentStore = () => create<AgentStore>((set, get) => {
       if (owner) patchOwnedSession(owner, sessionKey(agent, name), drop);
       else patchSession(sessionKey(agent, name), drop);
     },
-    updateQueued: (turnId, text, target) => {
-      const trimmed = text.trim();
+    attachQueued: async (turnId, inputs, target, project, multiProject) => {
+      const key = sessionKey(target.agent, target.session);
+      const queued = () => sessionsFor(project)?.[key]?.queue.some(item => item.turnId === turnId);
+      const files: AgentContext[] = [];
+      const mediaFiles: QueuedMedia[] = [];
+      let notice: string | null = null;
+      for (const input of inputs) {
+        if (!queued()) return;
+        try {
+          if (input instanceof File) {
+            const result = await mediaFromFile(project, input);
+            if ("error" in result) notice = result.error;
+            else {
+              mediaFiles.push(attachmentOf(result.media));
+              releasePreview(result.media.previewUrl);
+            }
+            continue;
+          }
+          const folder = typeof input !== "string" && input.folder;
+          const path = typeof input === "string" ? input
+            : resolveAttachedPath(project, multiProject, input.project, input.path).mediaPath;
+          if (!folder && mediaInfo(path)) {
+            const result = await mediaFromPath(project, path);
+            if ("error" in result) notice = result.error;
+            else mediaFiles.push(attachmentOf(result.media));
+          } else {
+            const file = fileContext(project, multiProject, path);
+            const reason = await agentPathBlocked(project, file.path);
+            if (reason) notice = reason;
+            else files.push({ ...file, folder, id: newId("ctx") });
+          }
+        } catch (error) {
+          notice = messageOf(error);
+        }
+      }
+      // Validation can outlive a reorder, a text edit or the turn itself.
+      if (!queued()) return;
+      patchOwnedSession(project, key, state => ({
+        queue: state.queue.map(item => {
+          if (item.turnId !== turnId) return item;
+          const context = [...item.context];
+          const media = [...item.media];
+          for (const file of files) {
+            if (!context.some(other => sameContext(other, file))) context.push(file);
+          }
+          for (const file of mediaFiles) {
+            if (!media.some(other => projectKey(other.path) === projectKey(file.path))) media.push(file);
+          }
+          return { ...item, context, media };
+        }),
+      }));
+      if (get().project === project) set({ notice });
+    },
+    updateQueued: (turnId, edit, target) => {
       const agent = target?.agent ?? get().active.agent;
       const name = target?.session ?? get().active.name;
+      let empty = false;
       patchSession(sessionKey(agent, name), (state) => ({
         queue: state.queue.map((item) => {
           if (item.turnId !== turnId) return item;
-          if (!trimmed && item.media.length === 0) return item;
+          let { text, context, media } = item;
+          if (typeof edit === "string") {
+            text = edit;
+          } else {
+            const file = "removeContext" in edit ? context.find(entry => entry.id === edit.removeContext) : undefined;
+            const attachment = "removeMedia" in edit ? media.find(entry => entry.path === edit.removeMedia) : undefined;
+            const token = file ? contextMentionToken(file) : attachment?.mentionToken;
+            context = context.filter(entry => entry !== file && (!token || contextMentionToken(entry) !== token));
+            media = media.filter(entry => entry !== attachment && (!token || entry.mentionToken !== token));
+            if (token) {
+              for (const span of mentionSpans(text).reverse()) {
+                if (span.token === token) text = removeMentionSpan(text, span.start, span.end).text;
+              }
+            }
+          }
+          const trimmed = text.trim();
+          if (!trimmed && (!media.length || item.worktree)) {
+            empty = true;
+            return item;
+          }
+          if (trimmed === item.text) return { ...item, context, media };
           const modeCommand = item.buildPlan || item.isAutoFix || isSimpleMode(item.workMode) ? undefined : slashEffects(trimmed, skillsCatalog()).mode ?? undefined;
-          return { ...item, text: trimmed, modeCommand, workMode: modeCommand ?? item.workMode };
+          return { ...item, context, media, text: trimmed, modeCommand, workMode: modeCommand ?? item.workMode };
         }),
       }));
+      if (empty) set({ notice: "Add text first or remove the message from the queue." });
     },
     configureQueued: (turnId, changes, target, project) => {
       const agent = target?.agent ?? get().active.agent;

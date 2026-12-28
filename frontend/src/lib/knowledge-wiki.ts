@@ -109,11 +109,17 @@ export function wikiLinkAt(text: string, offset: number) {
   return extractWikiLinks(text).find(link => offset >= link.start && offset <= link.end) ?? null;
 }
 
-export function parseFrontmatter(text: string): { data: Frontmatter; body: string; end: number } {
-  if (!text.startsWith("---")) return { data: {}, body: text, end: 0 };
+export function splitFrontmatter(text: string) {
+  if (!text.startsWith("---")) return null;
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
-  if (!match) return { data: {}, body: text, end: 0 };
-  return { data: parseYamlSubset(match[1]), body: text.slice(match[0].length), end: match[0].length };
+  if (!match) return null;
+  return { yaml: match[1], body: text.slice(match[0].length), end: match[0].length };
+}
+
+export function parseFrontmatter(text: string): { data: Frontmatter; body: string; end: number } {
+  const parts = splitFrontmatter(text);
+  if (!parts) return { data: {}, body: text, end: 0 };
+  return { data: parseYamlSubset(parts.yaml), body: parts.body, end: parts.end };
 }
 
 function yamlValue(raw: string): FrontmatterValue {
@@ -125,7 +131,7 @@ function yamlValue(raw: string): FrontmatterValue {
   return unquote(raw);
 }
 
-function parseYamlSubset(source: string): Frontmatter {
+export function parseYamlSubset(source: string): Frontmatter {
   const data: Frontmatter = {};
   const lines = source.split(/\r?\n/);
   for (let index = 0; index < lines.length; index += 1) {

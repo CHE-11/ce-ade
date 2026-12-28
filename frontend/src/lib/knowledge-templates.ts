@@ -39,6 +39,7 @@ export const SLASH_COMMANDS = [
   { id: "h2", label: "Heading 2", insert: "## " },
   { id: "h3", label: "Heading 3", insert: "### " },
   { id: "bullet", label: "Bullet list", insert: "- " },
+  { id: "checklist", label: "Checklist", insert: "- [ ] Task" },
   { id: "callout", label: "Callout", insert: "> [!note]\n> " },
   { id: "table", label: "Table", insert: "| Column | Column |\n| --- | --- |\n|  |  |\n" },
   { id: "link", label: "Wiki link", insert: "[[]]" },

@@ -272,6 +272,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   const [knowledgeFiles, setKnowledgeFiles] = useState<string[]>([]);
   const [knowledgeFileNonce, setKnowledgeFileNonce] = useState(0);
   const [knowledgePalette, setKnowledgePalette] = useState<KnowledgePaletteMode | null>(null);
+  const [vaultShortcuts, setVaultShortcuts] = useState<Record<string, string>>({});
   const settingsFolder = useSettings(state => state.settings?.settingsFolder);
   useTranscriptSync(active?.localPath && active.path === agentProject ? active.path : null, settingsFolder);
   const [explorerChat, setExplorerChat] = useState<ExplorerChat>();
@@ -956,7 +957,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     { id: "show-search", label: "Show Search", group: "View", run: () => useLayout.getState().showTool("search") },
     { id: "show-scm", label: "Show Source Control", group: "View", keybinding: "Mod+Shift+G", global: true, run: () => useLayout.getState().toggleTool("scm") },
     { id: "show-tasks", label: "Show Tasks", group: "View", disabled: !hasProject, run: () => useLayout.getState().toggleTool("tasks") },
-    { id: "show-plugins", label: "Show Plugins", group: "View", keywords: "extensions skills mcp install github", run: () => { usePlugins.getState().setPanelView("plugins"); useLayout.getState().showTool("skills"); } },
+    { id: "show-plugins", label: "Show Plugins", group: "View", keywords: "extensions skills mcp install local folder", run: () => { usePlugins.getState().setPanelView("plugins"); useLayout.getState().showTool("skills"); } },
     { id: "show-skills", label: "Show Skills", group: "View", keywords: "agent instructions knowledge context", run: () => {
       const layout = useLayout.getState();
       const plugins = usePlugins.getState();
@@ -1200,6 +1201,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
         onModeChange={showWorkspace}
         active={active ?? (multiProject && projectPath ? { id: group?.id ?? "all-projects", name: projectName, path: projectPath, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 } : null)}
         hasVault={!!knowledgeRoot}
+        vaultShortcuts={vaultShortcuts}
         onQuickOpen={() => knowledgeMode ? setKnowledgePalette("files") : openQuick("")}
         onDeepSearch={() => openQuick("", "deep-search")}
         canDeepSearch={projects.some((item) => item.localPath && item.path)}
@@ -1213,6 +1215,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
       {started.has("dumb") && <DumbPage visible={dumbMode} root={dumbRoot} setRoot={setDumbRoot} />}
       {started.has("knowledge") && <KnowledgeMode confirmChange={confirmVaultChange} visible={knowledgeMode} root={knowledgeRoot} files={knowledgeFiles}
         fileNonce={knowledgeFileNonce} palette={knowledgePalette} setPalette={setKnowledgePalette}
+        onShortcutsChange={setVaultShortcuts}
         workspace={workspace} showStatusBar={!zen} updates={updates}
         onOpenEditorSettings={() => ui.openSettings("editor")}
         onRootChange={folder => { knowledgeRootRef.current = folder; setKnowledgeRoot(folder); setKnowledgeFiles([]); }} />}

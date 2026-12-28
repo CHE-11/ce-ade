@@ -4,7 +4,7 @@ interface Props {
   prefix: string;
   preview: PluginPreview;
   previous?: PluginPreview;
-  select: (skills: string[]) => void;
+  select?: (skills: string[]) => void;
 }
 
 export function PluginManifests({prefix,preview,previous,select}:Props) {
@@ -33,9 +33,9 @@ export function PluginManifests({prefix,preview,previous,select}:Props) {
           })}
         </div>}
         {previous&&added.length>0&&<p id={id+"-added"} className="text-amber-300">New declarations · {added.join(", ")}</p>}
-        {entry.root&&skills.length>0&&<button id={id+"-select"} className="text-sky-300" onClick={()=>select(skills.slice(0,40))}>Select only these skills ({Math.min(40,skills.length)})</button>}
+        {select&&entry.root&&skills.length>0&&<button id={id+"-select"} className="text-sky-300" onClick={()=>select(skills.slice(0,40))}>Select only these skills ({Math.min(40,skills.length)})</button>}
       </section>;
     })}
-    {preview.manifests.length===32&&<p id={prefix+"plugins-manifest-limit"}>Showing up to 32 manifests. Use a GitHub subfolder link to narrow the selection.</p>}
+    {preview.manifests.length===32&&<p id={prefix+"plugins-manifest-limit"}>Showing up to 32 manifests.</p>}
   </div>;
 }

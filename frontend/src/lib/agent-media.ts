@@ -4,32 +4,11 @@ import { agentPathBlocked, saveAgentMedia } from "./agent-client";
 import { workspaceProjects } from "./stores/projects";
 import { fileName, joinPath, relativeTo } from "./paths";
 
+import { MEDIA, mediaInfo } from "./media-types";
+export { mediaInfo };
+
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_PASTED_BYTES = 32 * 1024 * 1024;
-
-const MEDIA: Record<string, { kind: "image" | "video"; mime: string }> = {
-  png: { kind: "image", mime: "image/png" },
-  jpg: { kind: "image", mime: "image/jpeg" },
-  jpeg: { kind: "image", mime: "image/jpeg" },
-  gif: { kind: "image", mime: "image/gif" },
-  webp: { kind: "image", mime: "image/webp" },
-  bmp: { kind: "image", mime: "image/bmp" },
-  avif: { kind: "image", mime: "image/avif" },
-  ico: { kind: "image", mime: "image/x-icon" },
-  svg: { kind: "image", mime: "image/svg+xml" },
-  heic: { kind: "image", mime: "image/heic" },
-  heif: { kind: "image", mime: "image/heif" },
-  mp4: { kind: "video", mime: "video/mp4" },
-  m4v: { kind: "video", mime: "video/mp4" },
-  webm: { kind: "video", mime: "video/webm" },
-  mov: { kind: "video", mime: "video/quicktime" },
-  mkv: { kind: "video", mime: "video/x-matroska" },
-  avi: { kind: "video", mime: "video/x-msvideo" },
-  mpeg: { kind: "video", mime: "video/mpeg" },
-  mpg: { kind: "video", mime: "video/mpeg" },
-  ogv: { kind: "video", mime: "video/ogg" },
-  wmv: { kind: "video", mime: "video/x-ms-wmv" },
-};
 
 export type AgentMedia = AgentAttachment & {
   id: string;
@@ -42,13 +21,6 @@ export type AgentMedia = AgentAttachment & {
 
 export function releasePreview(url: string | null) {
   if (url) URL.revokeObjectURL(url);
-}
-
-export function mediaInfo(path: string) {
-  const name = fileName(path);
-  const dot = name.lastIndexOf(".");
-  const extension = dot <= 0 ? "" : name.slice(dot + 1).toLowerCase();
-  return MEDIA[extension] ?? null;
 }
 
 export async function pickAttachmentPaths() {
@@ -143,7 +115,7 @@ function isAbsolute(path: string) {
   return path.startsWith("\\\\") || path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path);
 }
 
-function filePath(file: File) {
+export function filePath(file: File) {
   const path = (file as File & { path?: string }).path;
   const trimmed = path?.trim();
   return trimmed ? trimmed : null;

@@ -111,6 +111,51 @@ test("Dumb keeps temporary edits out of Chat and file history", async () => {
   assert.equal(await confirmFileExit(), false);
 });
 
+test("Dumb keeps drafts, active file and recents across a folder rename and a failed rename", async () => {
+  const paths = await load("./paths.ts");
+  const writes = [];
+  const { temporaryFiles: files } = await load("./standalone.ts", {
+    zustand: await import("zustand"), "./paths": paths,
+    "./git-client": { standaloneDocument: async (path, change) => {
+      if (change) writes.push(path);
+      return { path, file: { path, text: change?.text ?? "original" } };
+    } },
+  });
+  await files.openFiles(["/root/ab/n.md", "/root/a/n.md"]);
+  files.updateFile("/root/a/n.md", { draft: "edit" });
+  const move = apply => files.moveFiles("/root", [{ from: "a", to: "b" }], apply);
+  await assert.rejects(move(async () => { throw Error("failed"); }), /failed/);
+  assert.equal(files.useFiles.getState().active, "/root/a/n.md");
+  await move(async () => files.updateFile("/root/a/n.md", { draft: "latest" }));
+  const { docs, active, recent } = files.useFiles.getState();
+  assert.deepEqual([...recent], ["/root/b/n.md", "/root/ab/n.md"]);
+  assert.equal(active, "/root/b/n.md");
+  assert.equal(docs.has("/root/a/n.md"), false);
+  assert.equal(docs.get(active).draft, "latest");
+  assert.equal(docs.get(active).file.path, active);
+  await files.saveFile(active);
+  assert.deepEqual(writes, [active]);
+});
+
+test("Dumb removes deleted files from open tabs and recents only after success", async () => {
+  const { temporaryFiles: files } = await load("./standalone.ts", {
+    zustand: await import("zustand"), "./paths": await load("./paths.ts"),
+    "./git-client": { standaloneDocument: async path => ({ path, file: { text: "original" } }) },
+  });
+  await files.openFiles(["/root/ab/n.md", "/other/a/n.md", "/root/a/n.md", "/root/a/sub/x.md"]);
+  files.updateFile("/root/a/sub/x.md", { draft: "edit" });
+  const remove = apply => files.removeFiles("/root", "a", apply);
+  await assert.rejects(remove(async () => { throw Error("locked"); }), /locked/);
+  assert.equal(files.useFiles.getState().docs.get("/root/a/sub/x.md").draft, "edit");
+  await remove(async () => assert.equal(files.useFiles.getState().docs.size, 4));
+  const { docs, recent, active } = files.useFiles.getState();
+  assert.deepEqual([...docs.keys()], ["/root/ab/n.md", "/other/a/n.md"]);
+  assert.deepEqual([...recent], ["/other/a/n.md", "/root/ab/n.md"]);
+  assert.equal(active, "/other/a/n.md");
+  await files.removeFiles("/root", "ab/n.md", async () => {});
+  assert.equal(files.useFiles.getState().active, active);
+});
+
 test("Chat questions follow open tabs from running to unread and disappear after viewing", async () => {
   const cleanup = [], opened = [];
   const paths = await load("./paths.ts", { "./tree": { normalizePath: path => path } });

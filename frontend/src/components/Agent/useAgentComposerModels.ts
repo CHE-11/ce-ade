@@ -17,7 +17,8 @@ export function useAgentComposerModels(agent: string) {
     const store = useAgentCatalog.getState();
     void store.ensureModels(online);
     const probe = store.advertised?.find(row => row.agent === agent && row.session === "ce-ade-models" && !row.cwd);
-    const stale = advertised != null && (!probe || probe.models.every(item => item.efforts == null));
+    const missingInputs = (agent === "pi" || agent === "codex") && probe?.models.every(item => !item.inputModalities);
+    const stale = advertised != null && (!probe || missingInputs || probe.models.every(item => item.efforts == null));
     if (stale && !store.probing.includes(agent) && !store.probes.has(agent)) store.probeProvider(agent, false);
   }, [online, agent, advertised]);
 

@@ -10,54 +10,38 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires GitHub and raw.githubusercontent.com"]
-    fn live_repositories() {
+    fn plugin_sources_must_be_local_folders() {
         tauri::async_runtime::block_on(async {
-            let mut failures=Vec::new();
-            for source in ["obra/superpowers","DietrichGebert/ponytail","thedotmack/claude-mem","headroomlabs-ai/headroom","HindsightAI/hindsight"] {
-                let result:Result<(),String>=async {
-                    let info=discovery::inspect(source.into()).await?;
-                    if info.revision.len()!=40{return Err("Missing revision".into());}
-                    if matches!(source,"obra/superpowers"|"DietrichGebert/ponytail"){
-                        let dirs:Vec<_>=info.skills.iter().filter(|p|p.starts_with("skills/")).cloned().collect();
-                        if dirs.is_empty(){return Err("No portable skills".into());}
-                        let files=discovery::prepare(&info,&dirs).await?;
-                        assert_eq!(files.len(),dirs.len());
-                        let root=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/plugin-checks")
-                            .join(format!("workflows-{}",SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
-                        let current=Version{info:info.clone(), selected:dirs.clone(), installed:0, directory:"123".into()};
-                        let path=package(&root,&current)?;
-                        let mut config=Config{enabled:true,manual:true,..Default::default()};
-                        config.overrides.insert("both:claude:private".into(),false);
-                        mutate(&root,|list|{
-                            fs::create_dir_all(&path).unwrap();
-                            fs::write(path.join(".ce-ade-package"),"123").unwrap();
-                            let report=skill_market::commit_plugin(&path,files)?;
-                            assert_eq!(report.installed.len(),dirs.len());
-                            list.push(Plugin{current,config,previous:None});
-                            Ok(())
-                        })?;
-                        for dir in &dirs {
-                            let name=dir.rsplit('/').next().unwrap();
-                            let command=format!("/{}:{name}",info.id);
-                            let body=build_context(&root,"shared","codex",&command)?;
-                            assert!(body.contains(&command) && body.len()>200,"Missing {command}");
-                            assert_eq!(body,build_context(&root,"shared","claude",&command)?);
-                            assert!(build_context(&root,"private","claude",&command)?.is_empty());
-                            assert!(skills::package_root(&path).join(name).join("SKILL.md").is_file());
-                        }
-                        if source=="obra/superpowers" {
-                            assert!(skills::package_root(&path).join("systematic-debugging/root-cause-tracing.md").is_file());
-                        }
-                        mutate(&root,|list|{list.clear();Ok(())})?;
-                        assert!(!path.exists());
-                    }
-                    println!("{source} {} skills, {} manifests",info.skills.len(),info.manifests.len());
-                    Ok(())
-                }.await;
-                if let Err(e)=result{failures.push(format!("{source}: {e}"));}
+            for source in [
+                "https://github.com/example/plugin",
+                "https://skills.sh/example/plugin/skill",
+                "example/plugin",
+                "local:https://github.com/example/plugin",
+                "local:",
+                "local://server/share/plugin",
+                r"local:\\server\share\plugin",
+            ] {
+                assert!(plugin_preview(source.into()).await.is_err(), "{source}");
+                let selection = vec!["skills/demo".into()];
+                assert!(discovery::local_snapshot(source, selection).await.is_err(), "{source}");
             }
-            assert!(failures.is_empty(),"{failures:?}");
+        });
+    }
+
+    #[test]
+    fn local_plugin_preview_keeps_the_path_only_until_installation() {
+        let folder = tempfile::Builder::new().prefix("plugin").tempdir().unwrap();
+        let skill = folder.path().join("skills/demo");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "# Demo").unwrap();
+        let source = format!("local:{}", folder.path().display());
+        tauri::async_runtime::block_on(async {
+            let preview = plugin_preview(source.clone()).await.unwrap();
+            assert_eq!(preview.source, source);
+            let (saved, files) = discovery::local_snapshot(&source, preview.skills).await.unwrap();
+            assert_eq!(saved.revision, preview.revision);
+            assert_eq!(saved.source, "local:");
+            assert_eq!(files.len(), 1);
         });
     }
 
@@ -298,23 +282,18 @@ pub async fn plugin_install(
         if slot.is_some(){return Err("Another installation is in progress.".into());}
         *slot=Some(handle);
     }
-    let download=futures::future::Abortable::new(async {
-        if source.starts_with("local:") {
-            let (info, items) = discovery::local_snapshot(&source, selected.clone()).await?;
-            if info.revision != revision {
-                return Err(String::from("The local plugin changed. Inspect the folder again."));
-            }
-            return Ok((info, items));
-        }
-        let info = discovery::inspect(source).await?;
-        if info.revision != revision {
-            return Err(String::from("The source changed. Preview the new revision first."));
-        }
-        let prepared = discovery::prepare(&info, &selected).await?;
-        Ok((info,prepared))
-    },registration).await;
+    let snapshot = futures::future::Abortable::new(
+        discovery::local_snapshot(&source, selected.clone()),
+        registration,
+    ).await;
     INSTALL.lock().map_err(|_|"Installation lock failed")?.take();
-    let (info,prepared)=download.map_err(|_|"Installation cancelled")??;
+    let (info, prepared) = snapshot.map_err(|_| "Installation cancelled")??;
+    if info.revision != revision {
+        return Err("The local plugin changed. Inspect the folder again.".into());
+    }
+    if prepared.is_empty() {
+        return Err("Choose at least one skill to install.".into());
+    }
     blocking(move || {
         let _lock=crate::app_storage::storage_lock()?;
         let root = root(&app)?;
@@ -337,15 +316,13 @@ pub async fn plugin_install(
             fs::create_dir(&path).map_err(|e| e.to_string())?;
             created=true;
             fs::write(path.join(".ce-ade-package"),&current.directory).map_err(|e|e.to_string())?;
-            if !prepared.is_empty() {
-                let report = skill_market::commit_plugin(&stage, prepared)?;
-                if report.installed.len() != current.selected.len() {
-                    return Err(format!(
-                        "Incomplete package. {} Conflicts: {}",
-                        report.errors.join(", "),
-                        report.conflicts.join(", ")
-                    ));
-                }
+            let report = skill_market::commit_plugin(&stage, prepared)?;
+            if report.installed.len() != current.selected.len() {
+                return Err(format!(
+                    "Incomplete package. {} Conflicts: {}",
+                    report.errors.join(", "),
+                    report.conflicts.join(", ")
+                ));
             }
             crate::app_storage::copy_tree(&stage,&path)?;
             if let Some(p) = list

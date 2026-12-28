@@ -10,10 +10,10 @@ import { TemporaryChat, type TemporaryAttachment } from "@/components/TemporaryC
 import { cn } from "@/lib/cn";
 import type { KnowledgePath } from "@/lib/knowledge-mentions";
 import { openChange, revealChange, revealInExplorer } from "@/lib/git-client";
-import { fileName, joinPath, projectKey, relativeTo, sameProject } from "@/lib/paths";
+import { fileName, joinPath, relativeTo, sameProject } from "@/lib/paths";
 import { acquireProjectWatch } from "@/lib/project-watch";
 import { dirtyFile, temporaryFiles } from "@/lib/standalone";
-import { indexProject, renameProjectPath } from "@/lib/workbench-client";
+import { indexProject } from "@/lib/workbench-client";
 
 const action = "shrink-0 rounded px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800 focus-visible:outline-sky-500";
 
@@ -96,14 +96,6 @@ export function DumbPage({ visible, root, setRoot }: {
     }
   }
 
-  function checkClosed(relative: string) {
-    const target = projectKey(joinPath(root, relative));
-    for (const path of useFiles.getState().docs.keys()) {
-      const key = projectKey(path);
-      if (key === target || key.startsWith(target + "/")) throw new Error("Close " + fileName(path) + " first.");
-    }
-  }
-
   async function closeFile() {
     if (!await closeLocalFile(active, true)) return;
     const next = useFiles.getState().recent[0];
@@ -143,12 +135,10 @@ export function DumbPage({ visible, root, setRoot }: {
               setChat(true);
               setMentions(items => [...items, { path, folder }]);
             },
-            active: relativeTo(root, active) ?? undefined, checkClosed,
-            move: async (from, to, replace) => {
-              checkClosed(from);
-              checkClosed(to);
-              await renameProjectPath(root, from, to, [], replace);
-            },
+            active: relativeTo(root, active) ?? undefined,
+            checkClosed: path => temporaryFiles.checkClosed(root, path),
+            move: (moves, apply) => temporaryFiles.moveFiles(root, moves, apply),
+            remove: (path, apply) => temporaryFiles.removeFiles(root, path, apply),
           }}
           onOpenFile={path => void openFiles([joinPath(root, path)])} />}
         </div>

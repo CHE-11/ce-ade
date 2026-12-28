@@ -1,10 +1,13 @@
-import { ArrowUp, Check, GripVertical, Pencil, Sparkles, X } from "lucide-react";
+import { ArrowUp, Check, GripVertical, Paperclip, Pencil, Sparkles, X } from "lucide-react";
 import { memo, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { displayMentions } from "../../lib/agent-mentions";
+import { clipboardMediaFiles, filePath, pickAttachmentPaths } from "../../lib/agent-media";
+import { contextMentionToken, displayMentions } from "../../lib/agent-mentions";
 import { cn } from "../../lib/cn";
+import { pastedDraft } from "../../lib/composer-transfer";
+import { clipboardFilePaths } from "../../lib/git-client";
 import { useAgents, type SessionState } from "../../lib/stores/agents";
 import { useSettings } from "../../lib/stores/settings";
-import { domId } from "../../lib/tree";
+import { domId, messageOf } from "../../lib/tree";
 
 import { THINKING_LEVELS, offeredThinking } from "../../lib/agent-models";
 import { catalogWorkModes, workModeOf } from "../../lib/agent-work-modes";
@@ -15,6 +18,7 @@ import { FastToggle } from "../FastToggle";
 import { ModelCombobox } from "../Settings/ModelCombobox";
 import { ThinkingLevelIcon, thinkingLevelColor } from "../ThinkingLevelIcon";
 import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
+import { AgentComposerAttachments } from "./AgentComposerAttachments";
 import { useChatProviders } from "./useChatProviders";
 import { useAgentComposerModels } from "./useAgentComposerModels";
 import { WorkModeIcon, workModeColor } from "./WorkModeIcon";
@@ -24,7 +28,23 @@ type QueueProps = {
   id: string;
   queue: SessionState["queue"];
   target: QueueTarget;
+  project: string | null;
+  multiProject: boolean;
+  dropTarget: string | null;
 };
+
+function pastedFiles(data: DataTransfer, project: string) {
+  const copied = pastedDraft(data, project);
+  if (copied && !copied.text.trim() && copied.context.every(file => !file.chat && !file.page && !file.folder && file.text == null)) {
+    return Promise.resolve([...copied.context, ...copied.media].map(file => file.path));
+  }
+  const files = clipboardMediaFiles(data).map(file => filePath(file) ?? file);
+  if (!files.length && data.types.length && !data.types.includes("Files")) return null;
+  if (files.length && files.every(file => typeof file === "string")) return Promise.resolve(files);
+  // WebView2 exposes file contents without disk paths. Prefer the native list
+  // for copied files, keeping clipboard-only images such as screenshots intact.
+  return clipboardFilePaths().catch(() => []).then(paths => paths.length ? paths : files);
+}
 
 function indexInQueue(list: HTMLElement, y: number) {
   const rows = list.querySelectorAll<HTMLElement>("[data-queue-turn]");
@@ -66,13 +86,14 @@ function QueueModel({ row, agent, item, configure }: {
     onChange={model => configure({ model })} />;
 }
 
-export const AgentQueue = memo(function AgentQueue({ id, queue, target }: QueueProps) {
+export const AgentQueue = memo(function AgentQueue({ id, queue, target, project, multiProject, dropTarget }: QueueProps) {
   const { agent } = target;
   const advertised = useAgentCatalog(state => state.advertised);
   const { agents, labelOf } = useChatProviders();
   const sendKey = useSettings((state) => state.chat.sendKey);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  const [attachingId, setAttachingId] = useState<string | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
   const [menu, setMenu] = useState<QueueMenu | null>(null);
@@ -132,7 +153,7 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target }: QueueP
       setEditingId(null);
     }
     if (trimmed === original) return;
-    if (!trimmed && (queued?.media.length ?? 0) === 0) return;
+    if (!trimmed && (!queued?.media.length || queued.worktree)) return;
     useAgents.getState().updateQueued(turnId, trimmed, target);
   };
 
@@ -146,7 +167,7 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target }: QueueP
     if (editingRef.current === turnId) {
       const trimmed = draft.trim();
       const queued = queue.find((item) => item.turnId === turnId);
-      if (!trimmed && (queued?.media.length ?? 0) === 0) return;
+      if (!trimmed && (!queued?.media.length || queued.worktree)) return;
       if (trimmed !== queued?.text) useAgents.getState().updateQueued(turnId, trimmed, target);
       closeEdit();
     }
@@ -156,6 +177,19 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target }: QueueP
   const remove = (turnId: string) => {
     if (editingRef.current === turnId) closeEdit();
     useAgents.getState().removeQueued(turnId, target);
+  };
+
+  const attach = async (turnId: string, source: Promise<(string | File)[]>) => {
+    if (!project) return;
+    setAttachingId(turnId);
+    try {
+      const files = await source;
+      if (files.length) await useAgents.getState().attachQueued(turnId, files, target, project, multiProject);
+    } catch (error) {
+      if (useAgents.getState().project === project) useAgents.getState().showNotice(messageOf(error));
+    } finally {
+      setAttachingId(current => current === turnId ? null : current);
+    }
   };
 
   const openMenu = (kind: QueueMenu["kind"], turnId: string, trigger: HTMLButtonElement) => {
@@ -297,7 +331,11 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target }: QueueP
     <ul id={id} ref={listRef} aria-label="Queued messages" className="mb-1.5 flex max-h-40 flex-col gap-1 overflow-y-auto">
       {queue.map((item, index) => {
         const editing = editingId === item.turnId;
-        const row = domId("agent-queue-item", item.turnId);
+        const invalidDraft = editing && !draft.trim() && (!item.media.length || !!item.worktree);
+        const row = domId(id + "-item", item.turnId);
+        // A mentioned image has both a path reference and a previewable media entry.
+        const mediaTokens = new Set(item.media.map(file => file.mentionToken).filter(Boolean));
+        const context = item.context.filter(file => !mediaTokens.has(contextMentionToken(file) ?? ""));
         const configure = (changes: Parameters<ReturnType<typeof useAgents.getState>["configureQueued"]>[1]) =>
           useAgents.getState().configureQueued(item.turnId, changes, target);
         const modeLocked = Boolean(item.modeCommand || item.buildPlan || item.swarm?.resumeFrom || item.isAutoFix || item.handoff);
@@ -310,8 +348,10 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target }: QueueP
             id={row}
             key={item.turnId}
             data-queue-turn={item.turnId}
+            data-agent-composer=""
             className={cn(
               "flex shrink-0 flex-wrap items-center gap-0.5 rounded bg-zinc-900 px-1 py-0.5 text-[11px] text-zinc-400 select-none",
+              dropTarget === row && "bg-sky-500/10 ring-1 ring-sky-500 ring-inset",
               editing && "items-start",
               dragId === item.turnId && "opacity-40",
               dropIndex === index && "shadow-[inset_0_2px_0_0_#38bdf8]",
@@ -342,6 +382,14 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target }: QueueP
                 spellCheck
                 aria-label="Edit queued message"
                 onChange={(event) => setDraft(event.target.value)}
+                onPaste={event => {
+                  if (!project) return;
+                  const files = pastedFiles(event.clipboardData, project);
+                  if (!files) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  void attach(item.turnId, files);
+                }}
                 onKeyDown={(event) => {
                   if (event.key === "Escape") {
                     event.preventDefault();
@@ -374,17 +422,30 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target }: QueueP
                   Queued:
                 </span>
                 <span id={domId("agent-queue-message", item.turnId)} className="truncate">
-                  {(item.text ? displayMentions(item.text) : "") || item.media.map((file) => file.name).join(", ")}
+                  {item.text ? displayMentions(item.text) : "Add a message"}
                 </span>
               </button>
             )}
             <div id={domId("agent-queue-actions", item.turnId)} className="flex shrink-0 items-center">
               <button
+                id={row + "-attach"}
+                type="button"
+                title="Attach files"
+                aria-label="Attach files to queued message"
+                aria-busy={attachingId === item.turnId}
+                disabled={!project || attachingId !== null}
+                onMouseDown={event => event.preventDefault()}
+                onClick={() => void attach(item.turnId, pickAttachmentPaths())}
+                className="flex size-5 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:ring-2 focus-visible:ring-sky-400 disabled:opacity-50"
+              >
+                <Paperclip id={row + "-attach-icon"} size={12} />
+              </button>
+              <button
                 id={domId("agent-queue-send", item.turnId)}
                 type="button"
                 title="Send now"
                 aria-label="Send now"
-                disabled={editing && !draft.trim() && item.media.length === 0}
+                disabled={invalidDraft || attachingId === item.turnId}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => sendNow(item.turnId)}
                 className={cn(
@@ -400,7 +461,7 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target }: QueueP
                   type="button"
                   title="Save"
                   aria-label="Save queued message"
-                  disabled={!draft.trim()}
+                  disabled={invalidDraft}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => commitEdit(item.turnId)}
                   className={cn(
@@ -435,6 +496,15 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target }: QueueP
                 <X id={domId("agent-queue-remove-icon", item.turnId)} size={11} />
               </button>
             </div>
+            <AgentComposerAttachments
+              compact
+              sid={suffix => row + "-" + suffix}
+              project={project}
+              context={context}
+              media={item.media.map(file => ({ ...file, id: file.path, previewUrl: null }))}
+              onRemoveContext={removeContext => useAgents.getState().updateQueued(item.turnId, { removeContext }, target)}
+              onRemoveMedia={removeMedia => useAgents.getState().updateQueued(item.turnId, { removeMedia }, target)}
+            />
             <div id={row + "-options"} className="flex min-w-0 basis-full flex-wrap items-center gap-0.5 pl-5">
               <button id={row + "-provider"} type="button" aria-haspopup="menu"
                 aria-expanded={menu?.kind === "provider" && menu.turnId === item.turnId}

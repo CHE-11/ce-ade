@@ -38,7 +38,6 @@ const BROWSE_SOURCES = [
     label: "Official repositories and examples",
     links: [
       { id: "anthropic", label: "Anthropic Skills", url: ANTHROPIC_SKILLS_URL, description: "Document processing, frontend design, and skill creation" },
-      { id: "openai", label: "OpenAI Plugins", url: "https://github.com/openai/plugins", description: "Codex workflows and integrations" },
       { id: "vercel", label: "Vercel Agent Skills", url: VERCEL_SKILLS_URL, description: "React, frontend performance, and web development" },
       { id: "supabase", label: "Supabase Agent Skills", url: "https://github.com/supabase/agent-skills", description: "PostgreSQL design and query performance" },
       { id: "azure", label: "Microsoft Azure Skills", url: "https://github.com/microsoft/azure-skills", description: "Azure infrastructure and deployment" },
