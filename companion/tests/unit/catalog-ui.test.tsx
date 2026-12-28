@@ -37,6 +37,26 @@ function Preview({ attention = false, query = "" }) {
     />
   );
 }
+it("renders Markdown tables in chat and keeps fenced examples as code", () => {
+  const table = "| Check | Count |\n| --- | ---: |\n| **Passed** | 12 |";
+  const chat = {
+    ...data.chats[0],
+    actions: [],
+    messages: [
+      { role: "assistant", text: table },
+      { role: "user", text: "```md\n" + table + "\n```" },
+    ],
+  };
+  const html = renderToStaticMarkup(
+    <Timeline chat={chat} decide={false} send={false} submit={() => {}} load={() => {}} />,
+  );
+  expect(html.match(/<table\b/g)).toHaveLength(1);
+  expect(html).toContain("<th>Check</th>");
+  expect(html).toContain("<td><strong>Passed</strong></td>");
+  expect(html).toContain('<td style="text-align:right">12</td>');
+  expect(html).toContain('<code class="language-md">' + table);
+  expect(html).toContain("Copy code");
+});
 it("keeps queued messages out of the conversation timeline", () => {
   const chat = data.chats.find((item) => item.stopTurn)!;
   const html = renderToStaticMarkup(

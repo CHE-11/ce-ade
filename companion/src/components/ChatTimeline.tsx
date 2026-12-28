@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import Markdown from "react-markdown";
+import { ChatMarkdown } from "./ChatMarkdown";
 import { api, Locked, type Chat } from "../lib/api";
 
 type Page = { messages: Chat["messages"]; cursor?: string };
@@ -128,7 +128,7 @@ export function ChatTimeline({
         ) : (
           <article className={`${m.role === "You" ? "bubble" : "answer"} padding-1`} key={i}>
             <small>{m.role}</small>
-            <Markdown
+            <ChatMarkdown
               skipHtml
               disallowedElements={["img"]}
               components={{
@@ -146,7 +146,7 @@ export function ChatTimeline({
               }}
             >
               {m.text}
-            </Markdown>
+            </ChatMarkdown>
             <button
               className="copy"
               onClick={() =>
@@ -164,9 +164,9 @@ export function ChatTimeline({
       {chat.plan && (
         <article>
           <h2>Plan</h2>
-          <Markdown skipHtml disallowedElements={["img"]}>
+          <ChatMarkdown skipHtml disallowedElements={["img"]}>
             {chat.plan}
-          </Markdown>
+          </ChatMarkdown>
         </article>
       )}
       {!follow && (

@@ -374,6 +374,28 @@ body:has(#companion-shell) {
   background: var(--surface);
   border: 1px solid var(--line);
 }
+.chatTable {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 12px 0;
+  outline-offset: -3px;
+}
+.chatTable table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+.chatTable :is(th, td) {
+  min-width: 6rem;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  text-align: start;
+  vertical-align: top;
+}
+.chatTable th {
+  background: var(--surface);
+  font-weight: 600;
+}
 .shell .composer {
   padding: 8px 0;
   align-items: end;

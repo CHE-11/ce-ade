@@ -1,5 +1,5 @@
 import { useState, useLayoutEffect, useRef } from "react";
-import Markdown from "react-markdown";
+import { ChatMarkdown } from "./ChatMarkdown";
 import { ArrowUp, ArrowDown, Copy } from "lucide-react";
 import { AttentionActions } from "./AttentionActions";
 import { focusComposerOnTap } from "../hooks/useMobileViewport";
@@ -117,7 +117,7 @@ export function Timeline({
         >
           {chat.segment && chat.segment !== chat.id && !["user", "You"].includes(m.role) &&
             <small className="replyProvider">{m.role}</small>}
-          <Markdown components={{ pre: Code }}>{m.text}</Markdown>
+          <ChatMarkdown components={{ pre: Code }}>{m.text}</ChatMarkdown>
         </article>
       ))}
       {chat.error && <p id="conversation-error" role="alert">{chat.error}</p>}

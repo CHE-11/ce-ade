@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Markdown from "react-markdown";
+import { ChatMarkdown } from "./ChatMarkdown";
 import type { ApprovalAsk } from "../lib/catalog";
 
 export function ApprovalAskDialog({
@@ -99,7 +99,7 @@ export function ApprovalAskDialog({
           {error ? <p id="approval-ask-error" role="alert">{error}</p> : null}
           {reply ? (
             <div id="approval-ask-reply">
-              <Markdown>{reply}</Markdown>
+              <ChatMarkdown>{reply}</ChatMarkdown>
             </div>
           ) : null}
           <div id="approval-ask-actions" className="confirmActions">

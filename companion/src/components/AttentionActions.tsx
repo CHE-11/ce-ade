@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import Markdown from "react-markdown";
+import { ChatMarkdown } from "./ChatMarkdown";
 import type { Action, ApprovalAsk, Request } from "../lib/catalog";
 import { ApprovalAskDialog } from "./ApprovalAskDialog";
 import { useConfirm } from "./ConfirmDialog";
@@ -88,7 +88,7 @@ export function AttentionActions({
       )}
       {action.reason ? <p id={"approval-reason-" + action.id}>Flagged by {action.reason}</p> : null}
       {action.kind === "plan" ? (
-        <Markdown>{action.body}</Markdown>
+        <ChatMarkdown>{action.body}</ChatMarkdown>
       ) : (
         <p style={{ whiteSpace: "pre-wrap" }}>{action.body}</p>
       )}
