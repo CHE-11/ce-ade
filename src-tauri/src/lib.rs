@@ -11,6 +11,7 @@ mod ignore_files;
 mod agent_models;
 mod agent_rules;
 mod agents;
+mod remote_computers;
 mod agent_cache;
 mod agent_runtime;
 mod ai;
@@ -3257,6 +3258,14 @@ pub fn run() {
             swarm_active,
             swarm_wait,
             agent_prompt,
+            remote_computers::computer_prepare,
+            remote_computers::computer_read,
+            remote_computers::computer_receive,
+            remote_computers::computer_write,
+            remote_computers::computer_finish,
+            remote_computers::computer_abort,
+            remote_computers::computer_run,
+            remote_computers::computer_save,
             cheap_prompt,
             pipeline_prompt,
             cheap_active,

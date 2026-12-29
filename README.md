@@ -131,6 +131,8 @@ The composer estimates one full wave of parallel work. Enable **Review before di
 
 Run `node scripts/test-swarm-review.mjs` on Windows to exercise the React controls and native decision command using disposable snapshots. The test uses fixture settings and editor buffers, makes no provider requests and never applies edits to a user project.
 
+
+
 ## MCP
 
 The debug build can show what is on screen: the workspace, the visible elements, and recent console errors. It is read-only and does not click, commit, or push. Start it with `pnpm tauri dev` (the **Run Dev** task). `pnpm dev` only starts the web page, and that page is not the app.
@@ -139,13 +141,24 @@ Open this repo in the installed app and run **Run Dev**. The agent there gets th
 
 `pnpm install` in the project root also installs the small server in `mcp/`.
 
-### Cursor
 
-This repo includes [`.cursor/mcp.json`](.cursor/mcp.json), which registers a server named `ce-ade`. Open **Cursor Settings**, go to **MCP**, and enable **ce-ade**. If the server is not listed, reload the window. It stays disconnected until the debug app is running.
 
-### VS Code
 
-VS Code reads [`.vscode/mcp.json`](.vscode/mcp.json), which registers the same `ce-ade` server. Open the Command Palette, run **MCP: List Servers**, and start **ce-ade**.
+## Remote computers
+
+Keep ce-ade open on both computers. In **Connect**, configure the same HTTPS Companion relay on each desktop and register both desktop IDs with the relay operator. Phone pairings and sharing settings are independent.
+
+1. On one computer choose **Computers → Pair computer**. On the other enter the nine-digit code and choose **Connect to computer**. Compare the second code on both screens before approving. Invitations expire after five minutes.
+2. Expand the paired computer on **each** desktop. All six permissions start at **Deny**. A preset replaces the local permission choices. Choose an inbox outside project folders on each receiving computer. For incoming prompts also select a provider and optionally approve a project.
+3. To run from A on B, enable **Send prompts** on A and **Receive prompts** on B. To see replies, also enable **Send agent text** on B and **Receive agent text** on A. Otherwise A gets only a submission receipt. **Ask every time** uses the outgoing review or an incoming approval in Connect. Unanswered requests expire after two minutes.
+4. Select B in the Agent Chat toolbar. A new remote draft can copy your current prompt, text selections and file attachments. Review the actual text and file list, including any explicitly selected project files. Press Enter or **Review and send**, then confirm the destination. Switch back to **This computer** for the original local draft and session.
+5. Each prompt runs as an independent temporary job with the host's configured model. Codex runs read-only. Claude may edit the isolated working copy if enabled and local settings permit it. Requests that would need interactive tool escalation are denied. The host provides the working copy, provider sign-in and security policy. Remote jobs cannot operate local chats, approvals, terminals or project MCP servers.
+6. Use **Send files** or **Send folder** in Connect for standalone transfers. Attachments use the same permissions. Enable **Send files** on the sender and **Receive files** on the receiver. The default incoming limit is 500 files and 100 MiB, adjustable up to 2,000 files and 512 MiB. Files arrive in a separate folder per transfer. **Save a copy** creates a new folder. Review the files before applying them to a project.
+7. For an approved project, ce-ade copies eligible files into a fresh workspace. Incoming differences take precedence there. The original project and received copies remain separate. The host can review changes and choose **Send results** for an explicit return transfer. Reverse file permissions are required.
+
+**Privacy and recovery.** Agent text can include anything the agent can read. Receipt-only mode limits return content in ce-ade and cannot isolate provider network traffic. Review sensitive content before granting access. Remote drafts and live replies are held in memory. Recent inbox metadata and up to 4,096 submission receipts are stored on this installation. Received files and job folders remain on disk.
+
+**Disconnect** pauses the link. Reconnect from the computer that entered the code after both computers allow the connection again. Accepted work can continue. Interrupted transfers require a fresh review. If a submission is uncertain, reconnect to check the receipt and verify with the host before sending again. **Revoke and forget** ends local authorization, aborts incomplete transfers and requests cancellation of jobs hosted for that computer. Check the host activity for the outcome. Revocation cannot recall delivered files or undo edits. Forget stale records on both sides before pairing again.
 
 ## Mobile Chat
 

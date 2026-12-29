@@ -49,6 +49,28 @@ import { getVersion } from "@tauri-apps/api/app";
 import type { SwarmOptions, SwarmAction } from "../../../types/git";
 import type { PromptRequest as SwarmRequest, TurnResult as SwarmResult } from "../../../types/agents";
 import { invoke } from "./performance/ipc";
+import { Channel } from "@tauri-apps/api/core";
+import type { ExchangeFile, ComputerSelection, ComputerResult } from "../../../types/git";
+
+export const computerFiles = {
+  prepare: (project: string | null, selections: string[]) =>
+    invoke<ComputerSelection>("computer_prepare", { project, selections }),
+  read: (token: string, index: number, offset: number) =>
+    invoke<string>("computer_read", { token, index, offset }),
+  receive: (inbox: string, peer: string, files: ExchangeFile[], limit: number, count: number) =>
+    invoke<string>("computer_receive", { inbox, peer, files, limit, count }),
+  write: (token: string, index: number, offset: number, data: string) =>
+    invoke<void>("computer_write", { token, index, offset, data }),
+  finish: (token: string) => invoke<string>("computer_finish", { token }),
+  abort: (token: string) => invoke<void>("computer_abort", { token }),
+  save: (source: string, destination: string, files: ExchangeFile[]) =>
+    invoke<string>("computer_save", { source, destination, files }),
+  run(token: string, project: string | null, provider: string, edit: boolean, prompt: string, update: (text: string) => void) {
+    const reply = new Channel<string>();
+    reply.onmessage = update;
+    return invoke<ComputerResult>("computer_run", { token, project, provider, edit, prompt, reply });
+  },
+};
 import type { SuggestionIgnoreRequest } from "../../../types/git";
 import type { ExplorerIgnoreEntry, ExplorerIgnoreMark, RevealInExplorerOptions } from "../../../types/git";
 import type { ManagedPlugin, PluginPreview, PluginConfig, PluginCompression } from "../../../types/git";

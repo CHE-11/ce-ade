@@ -1,5 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { remoteAttachmentContext } from "./agent-context.ts";
+
+test("remote drafts resolve media once and never include another chat or a browser page", () => {
+  const result = remoteAttachmentContext("/a", [
+    { path:"src", folder:true, text:null },
+    { path:"shot.png", text:null },
+    { path:"part.txt", text:"only this line" },
+    { path:"other", text:"transcript", chat:{} },
+    { path:"url", text:"web context", page:{} },
+  ], [{path:"/a/shot.png"}, {path:"/outside/movie.mp4"}]);
+  assert.deepEqual(result, { paths:["/a/src","/a/shot.png","/outside/movie.mp4"], inline:["only this line"], skipped:true });
+});
 import { fileAttachment, fileHistory } from "./standalone-context.ts";
 
 test("standalone chat includes one current snapshot and permits media", () => {

@@ -1577,6 +1577,10 @@ export type TurnCapture = {
   files: { repo: string; path: string; pair: ReviewPair | null; error: string | null }[];
 };
 
+export interface ExchangeFile { path: string; size: number; hash: string }
+export interface ComputerSelection { token: string; files: ExchangeFile[] }
+export interface ComputerResult { workspace: string; changed: ExchangeFile[]; conflicts: string[] }
+
 export interface AppSettings {
   settingsFolder: string;
   settingsFile: string;

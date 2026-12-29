@@ -18,6 +18,41 @@ async function load(path, mocks = {}) {
   new Function("require", "exports", js)((key) => mocks[key], exports);
   return exports;
 }
+test("execution computer and draft receipts stay with the original chat and preserve newer edits", async () => {
+  const source = await readFile(new URL("../stores/remote-computers.ts", import.meta.url), "utf8");
+  const js = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const store = {};
+  const mocks = {
+    zustand: await import("zustand"),
+    "../remote/exchange": { Exchange: class {} },
+    "../agent-context": await import("../agent-context.ts"),
+  };
+  new Function("require", "exports", "localStorage", js)(key => mocks[key] ?? {}, store, {});
+  const local = { text: "local draft", media: [], context: [{ path: "notes.md", text: null }] };
+  store.selectComputer("first", "peer", "/project", local);
+  const state = store.useComputers.getState;
+  const draft = state().drafts.firstpeer;
+  assert.deepEqual(draft.paths, ["/project/notes.md"]);
+  await store.trackSubmission("firstpeer", draft, Promise.resolve(false));
+  assert.equal(state().drafts.firstpeer.text, "local draft");
+  const sent = store.trackSubmission("firstpeer", draft, Promise.resolve(true));
+  store.selectComputer("second", "other", "/second", local);
+  store.setRemoteDraft("firstpeer", { ...draft, text: "newer" });
+  await sent;
+  assert.equal(state().targets.first, "peer");
+  assert.equal(state().targets.second, "other");
+  assert.equal(state().drafts.firstpeer.text, "newer");
+  assert.deepEqual(state().drafts.secondother.paths, ["/second/notes.md"]);
+  await store.trackSubmission("secondother", state().drafts.secondother, Promise.resolve(true));
+  assert.equal(state().drafts.secondother.text, "");
+  assert.equal(local.text, "local draft");
+  store.selectComputer("first", "", "/project");
+  assert.equal(state().targets.first, "");
+  assert.equal(state().drafts.firstpeer.text, "newer");
+});
+
 const access = { send: true, create: true, decide: true };
 test("remote composer choices reach the queued turn of the inactive project", async () => {
   const source = await readFile(new URL("../stores/agents.ts", import.meta.url), "utf8");
@@ -714,7 +749,8 @@ test("Connect auto-starts a saved relay, keeps independent approvals and stays r
     ["connect.sharing.v2", JSON.stringify({thread:"projects"})],
   ]);
   const slots = [], controls = new Map(), starts = [], toasts = [];
-  let i, panel, sharing, phase, stops=0;
+  const computers = { devices: [] };
+  let i, panel, sharing, phase, stops=0, computerStarts=0, computerStops=0;
   const state = {ready:false,status:"Connecting…",connected:[]};
   const client = {};
   function jsx(type, props) {
@@ -751,6 +787,15 @@ test("Connect auto-starts a saved relay, keeps independent approvals and stays r
       relayClient(config) {
         starts.push(config);
         return {client, stopRelay(){stops++;}, state};
+      },
+    },
+    "@/lib/stores/remote-computers": {
+      exchange: computers,
+      connectComputers(origin, self) {
+        assert.equal(origin, "https://relay.test");
+        assert.equal(self.id, "desktop");
+        computerStarts++;
+        return () => computerStops++;
       },
     },
     "./NotificationTest": { useNotificationTest: () => ({}) },
@@ -790,6 +835,8 @@ test("Connect auto-starts a saved relay, keeps independent approvals and stays r
   assert.deepEqual(toasts.map(t=>[t.tone,t.message]),[["success","Connected to Relay!"]]);
   assert.equal(starts.length,1);
   assert.deepEqual(starts[0].phones,[{key:"paired"}]);
+  assert.equal(starts[0].computers, computers);
+  assert.equal(computerStarts, 1);
   assert.equal(starts[0].origin,"https://relay.test");
   assert.equal(sharing.grant.thread,"projects");
   assert.ok(controls.has("connect-invite"));
@@ -829,6 +876,7 @@ test("Connect auto-starts a saved relay, keeps independent approvals and stays r
   render();
   assert.equal(sharing,undefined);
   assert.equal(phase,"stopped");
+  assert.equal(computerStops,1);
   assert.equal(starts.length,1);
   controls.get("connect-quick-start").onClick();
   assert.equal(starts.length,2);

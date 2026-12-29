@@ -37,10 +37,23 @@ export type Computer={owner:string;key:string;name:string};
 export type Phone={key:string;name:string;lastSeen:number;subscription?:Subscription};
 export type Offer={code:string;token:string;expires:number;link:string};
 type Frame={type:string;sid:string;key:string;from:string;to:string;body:string;owner:string;code:string;token:string;id:string;thread:string};
-type Peer={outbound:Promise<void>;sid:string;key:string;nonce:string;secret:CryptoKey;counter:number;sent:number;active:boolean;code:string;owner:string};
+export type ComputerLink={
+  key:string;
+  send:(value:unknown,valid:()=>boolean)=>Promise<void>;
+  close:()=>void;
+};
+export type ComputerChannel={
+  known:(key:string)=>boolean;
+  paired:(computer:Computer)=>void;
+  open:(link:ComputerLink)=>void;
+  receive:(link:ComputerLink,value:unknown)=>void;
+  closed:(link:ComputerLink)=>void;
+};
+type Peer={computer?:boolean;link?:ComputerLink;outbound:Promise<void>;sid:string;key:string;nonce:string;secret:CryptoKey;counter:number;sent:number;active:boolean;code:string;owner:string};
 export type NotificationResult="accepted"|"blocked"|"unsupported"|"failed";
 type TestResult=NotificationResult|"no reply";
 type Config={origin:string;self:Identity;name:string;computer?:Computer;code?:string;phones?:Phone[];
+  computers?:ComputerChannel;
   sender?:Promise<Sender>;
   pushError?:()=>void;
   onPushKey?:(owner:string,key:string,save:(subscription:Subscription|null)=>Promise<void>)=>void;
@@ -54,6 +67,7 @@ export function relayClient(config:Config){
   let socket:WebSocket|undefined,retry:ReturnType<typeof setTimeout>,watch:ReturnType<typeof setTimeout>;
   let sid="",attempt=0,stopped=false,offer:Offer|undefined,pending:Peer|undefined;
   const peers=new Map<string,Peer>();
+  let computerInvite=false;
   const notices=new Map<string,{peer:Peer;kind:string;finish:(status:TestResult)=>void}>();
   function notifyPeer(p:Peer,id:string,event?:string,chat?:string):Promise<TestResult>{
     const kind=event?"chat-alert":"notification-test";
@@ -70,11 +84,13 @@ export function relayClient(config:Config){
   }
   // Keep receipts across socket reconnects so a repeated prompt runs only once.
   const receipts=new Map<string,Promise<boolean>>();
-  const state={status:"Connecting…",match:"",name:"",ready:false,offer:undefined as Offer|undefined,connected:[] as string[]};
+  const state={status:"Connecting…",match:"",name:"",ready:false,offer:undefined as Offer|undefined,connected:[] as string[],computerInvite:false};
   let emit=()=>{},deliver=(_data:string)=>{},command:Parameters<DesktopClient["start"]>[0]["command"]=async()=>false;
   const active=(p:Peer)=>peers.get(p.sid)===p&&p.active;
+  const mobile=(p:Peer)=>active(p)&&!p.computer;
   function update(){
-    state.connected=[...peers.values()].filter(active).map(p=>p.key);
+    state.computerInvite=computerInvite&&!!(offer||pending);
+    state.connected=[...peers.values()].filter(mobile).map(p=>p.key);
     config.update();emit();
   }
   function send(value:object){
@@ -82,12 +98,13 @@ export function relayClient(config:Config){
     if(socket?.readyState!==1||socket.bufferedAmount>2*maxFrame||text.length>maxFrame)throw Error("Connection busy or message too large.");
     socket.send(text);
   }
-  function seal(p:Peer,type:string,data:unknown){
-    const task=p.outbound.then(()=>encrypt(p,type,data));
+  function seal(p:Peer,type:string,data:unknown,valid?:()=>boolean){
+    const task=p.outbound.then(()=>encrypt(p,type,data,valid));
     p.outbound=task.catch(()=>{});
     return task;
   }
-  async function encrypt(p:Peer,type:string,data:unknown){
+  async function encrypt(p:Peer,type:string,data:unknown,valid?:()=>boolean){
+    if(valid&&!valid())throw Error("Connection or permission changed.");
     if(peers.get(p.sid)!==p)return;
     const header={type,from:sid,to:p.sid};
     const iv=crypto.getRandomValues(new Uint8Array(12));
@@ -95,19 +112,35 @@ export function relayClient(config:Config){
       p.secret,utf.encode(JSON.stringify({nonce:p.nonce,n:++p.sent,data})));
     if(peers.get(p.sid)!==p)return;
     const meta=data as {thread?:string;id?:string}|null;
+    if(valid&&!valid())throw Error("Connection or permission changed.");
     send({...header,thread:meta?.thread??crypto.randomUUID(),id:meta?.id??crypto.randomUUID(),body:encode(iv.buffer)+encode(bytes)});
   }
   function deny(p:Peer){
     for(const notice of notices.values())if(notice.peer===p)notice.finish("no reply");
     peers.delete(p.sid);
+    if(p.link)config.computers?.closed(p.link);
     if(p===pending){pending=undefined;state.match="";}
     if(socket?.readyState===1)send({type:"deny",to:p.sid});
     update();
   }
+  function activate(p:Peer){
+    p.active=true;
+    if(p.computer){
+      const link:ComputerLink={
+        key:p.key,
+        send:(value,valid)=>seal(p,desktop?"update":"command",{kind:"computer",version:1,value},()=>active(p)&&valid()),
+        close:()=>{if(active(p)){if(desktop)deny(p);else stop();}},
+      };
+      p.link=link;
+      config.computers!.open(link);
+    }
+    update();
+  }
   async function allow(p:Peer){
-    await seal(p,"allow",config.name);
+    await seal(p,"allow",p.computer?{computer:1,name:config.name}:config.name);
     if(peers.get(p.sid)!==p)return;
-    p.active=true;update();
+    activate(p);
+    if(p.computer)return;
     void config.sender?.then(({publicKey})=>{
       if(active(p))return seal(p,"update",{kind:"push-key",publicKey});
     }).catch(()=>{});
@@ -144,7 +177,7 @@ export function relayClient(config:Config){
         if(f.code){
           if(!offer||Date.now()>=offer.expires||![offer.code,offer.token].includes(f.code))return deny(p);
           state.offer=undefined;
-        }else if(!phones?.some(x=>x.key===p.key))return deny(p);
+        }else if(!phones?.some(x=>x.key===p.key)&&!config.computers?.known(p.key))return deny(p);
         await seal(p,"proof",null);
       }
       return;
@@ -158,7 +191,7 @@ export function relayClient(config:Config){
     if(!Number.isSafeInteger(n)||n<=p.counter||typeof nonce!=="string")return;
     if(!desktop&&!p.counter&&f.type==="proof"&&nonce.length===36){
       p.counter=n;p.nonce=nonce+p.nonce;
-      await seal(p,"hello",config.name);
+      await seal(p,"hello",config.computers?{computer:1,name:config.name}:config.name);
       if(config.code){
         const match=(await hash(utf.encode(p.nonce))).slice(0,8);
         if(socket===ws){state.match=match;update();}
@@ -168,23 +201,39 @@ export function relayClient(config:Config){
     if(desktop&&!p.counter&&f.type==="hello"&&nonce.startsWith(p.nonce)&&nonce.length===72){
       p.counter=n;p.nonce=nonce;
       const known=phones?.find(x=>x.key===p.key);
-      if(!p.code&&known){known.lastSeen=Date.now();config.save?.(phones!);return allow(p);}
+      p.computer=data?.computer===1&&typeof data.name==="string";
+      if(p.computer){
+        if(!config.computers||known||p.key===self.key)return deny(p);
+        if(!p.code)return config.computers.known(p.key)?allow(p):deny(p);
+      }else{
+        if(typeof data!=="string"||config.computers?.known(p.key))return deny(p);
+        if(!p.code&&known){known.lastSeen=Date.now();config.save?.(phones!);return allow(p);}
+      }
+      if(p.computer!==computerInvite)return deny(p);
       if(!offer||!p.code||pending||offer.expires<=Date.now()||![offer.token,offer.code].includes(p.code))return deny(p);
       const invitation=offer;
       const match=(await hash(utf.encode(nonce))).slice(0,8);
       if(ws!==socket||peers.get(p.sid)!==p)return;
       if(offer!==invitation||offer.expires<=Date.now())return deny(p);
-      pending=p;state.name=String(data).slice(0,40);state.match=match;update();return;
+      pending=p;state.name=String(p.computer?data.name:data).slice(0,40);state.match=match;update();return;
     }
     if(!p.counter||nonce!==p.nonce)return;
     p.counter=n;
     if(!desktop&&f.type==="allow"&&!p.active){
-      config.computer={owner:p.owner,key:p.key,name:String(data).slice(0,40)};
+      p.computer=!!config.computers;
+      if(p.computer&&(data?.computer!==1||typeof data.name!=="string"||p.key===self.key))return ws.close(4403);
+      config.computer={owner:p.owner,key:p.key,name:String(p.computer?data.name:data).slice(0,40)};
+      if(config.code&&p.computer)config.computers!.paired(config.computer);
       config.remember?.(config.computer);config.code="";
-      state.ready=p.active=true;state.match="";state.status="Connected";attempt=0;
-      update();deliver(JSON.stringify({type:"ready",device:p.owner}));return;
+      state.ready=true;state.match="";state.status="Connected";attempt=0;
+      activate(p);if(!p.computer)deliver(JSON.stringify({type:"ready",device:p.owner}));return;
     }
     if(!active(p))return;
+    if(p.link){
+      if(f.type===(desktop?"command":"update")&&data?.kind==="computer"&&data.version===1)
+        config.computers!.receive(p.link,data.value);
+      return;
+    }
     if(!desktop && f.type==="update" && data?.kind==="push-key"){
       config.onPushKey?.(p.owner,data.publicKey,async subscription=>{
         if(!active(p))throw Error("Reconnect to the desktop.");
@@ -234,6 +283,7 @@ export function relayClient(config:Config){
   function reset(){
     for(const notice of notices.values())notice.finish("no reply");
     clearTimeout(watch);clearTimeout(retry);socket?.close();socket=undefined;
+    for(const p of peers.values())if(p.link)config.computers?.closed(p.link);
     peers.clear();pending=offer=state.offer=undefined;state.ready=false;state.match="";state.name="";state.connected=[];
   }
   function dial(){
@@ -296,12 +346,12 @@ export function relayClient(config:Config){
     start(events){
       command=events.command;
       emit=()=>events.state({me:self.id,kind:"desktop",online:state.ready,threads:[],commands:[],
-        peers:[...peers.values()].filter(active).map(p=>({device:p.key,session:p.sid}))},"");
+        peers:[...peers.values()].filter(mobile).map(p=>({device:p.key,session:p.sid}))},"");
       return start();
     },
     async publish(peer,thread,chat){
       const p=peers.get(peer.session);
-      if(p&&active(p))await seal(p,"snapshot",{thread,chat});
+      if(p&&mobile(p))await seal(p,"snapshot",{thread,chat});
     }
   };
   return {client,state,start,phones,
@@ -334,7 +384,7 @@ export function relayClient(config:Config){
     },
     async testNotifications(){
       if(!desktop||[...notices.values()].some(n=>n.kind==="notification-test"))return [];
-      return Promise.all([...peers.values()].filter(active).map(async p=>({
+      return Promise.all([...peers.values()].filter(mobile).map(async p=>({
         key:p.key,status:await notifyPeer(p,crypto.randomUUID())
       })));
     },
@@ -344,15 +394,22 @@ export function relayClient(config:Config){
       if(!p)throw Error("Desktop offline");
       await seal(p,"command",data);
     },
-    invite(){
+    invite(computer=false){
       if(pending)deny(pending);
+      computerInvite=computer;
       const token=crypto.randomUUID(),code=String(100000000+crypto.getRandomValues(new Uint32Array(1))[0]%900000000);
       offer={code,token,link:origin+"/#pair="+token,expires:Date.now()+300000};
       state.offer=undefined;send({type:"invite",token,code});update();
     },
-    approve(match:string){
+    approve(match:string,computer=false){
       const p=pending;
       if(!p||!phones||!offer||offer.expires<=Date.now()||match!==state.match)return;
+      if(!!p.computer!==computer)return;
+      if(computer){
+        try{config.computers!.paired({key:p.key,name:state.name,owner:""});}catch(error){deny(p);throw error;}
+        pending=offer=undefined;state.match="";
+        void allow(p).catch(()=>deny(p));update();return;
+      }
       const prior=phones.find(x=>x.key===p.key);
       const record={key:p.key,name:prior?.name??state.name,lastSeen:Date.now()};
       const next=[...phones.filter(x=>x.key!==p.key),record];
@@ -361,13 +418,19 @@ export function relayClient(config:Config){
       pending=offer=undefined;state.match="";
       void allow(p).catch(()=>deny(p));update();
     },
+    cancelInvite(){
+      offer=state.offer=undefined;
+      if(pending)deny(pending);
+      if(state.ready)send({type:"cancel"});
+      update();
+    },
     reject(){if(pending)deny(pending);},
     rename(key:string,name:string){
       const record=phones?.find(x=>x.key===key);
       if(record&&name.trim()){record.name=name.trim().slice(0,40);config.save?.(phones!);update();}
     },
     disconnect(key:string){
-      for(const p of peers.values())if(p.key===key&&active(p)){
+      for(const p of peers.values())if(p.key===key&&mobile(p)){
         peers.delete(p.sid);
         send({type:"pause",to:p.sid});
       }
@@ -375,10 +438,10 @@ export function relayClient(config:Config){
     },
     revoke(key?:string){
       if(!phones)return;
-      if(!key){offer=state.offer=undefined;if(state.ready)send({type:"cancel"});}
+      if(!key&&!computerInvite){offer=state.offer=undefined;if(state.ready)send({type:"cancel"});}
       const remaining=phones.filter(x=>key&&x.key!==key);
       config.save?.(remaining);phones.splice(0,phones.length,...remaining);
-      for(const p of peers.values())if(!key||p.key===key)deny(p);
+      for(const p of peers.values())if(!p.computer&&(!key||p.key===key))deny(p);
       update();
     }
   };

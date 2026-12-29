@@ -4,6 +4,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Bell, ChevronRight, LoaderCircle, Monitor, QrCode, Smartphone, Unplug } from "lucide-react";
 import { alertChatId, sharesAlert, type CompanionAlert } from "@/lib/companion/desktop";
 import { cn } from "@/lib/cn";
+import { ComputersView } from "./ComputersView";
+import { connectComputers, exchange } from "@/lib/stores/remote-computers";
 import { useRelayStatus } from "@/lib/stores/relay-status";
 import { dismissToast, showToast } from "@/lib/stores/toasts";
 import { Hosted, type Grant } from "../../../../../companion/src/components/Hosted";
@@ -142,13 +144,13 @@ export function ConnectRuntime() {
     if (!self || (relay && !retry)) return;
     try {
       const origin = relayUrl.trim().replace(/\/$/, "");
-      if (phones.length && origin !== localStorage.getItem("relay.origin"))
+      if ((phones.length || exchange.devices.length) && origin !== localStorage.getItem("relay.origin"))
         throw Error("Revoke relay devices before changing relay server.");
       const name = label.trim() || "My desktop";
       const pushError = () => setNotice("Could not deliver an alert. Check notification settings on the paired device.");
       const sender = identity("web-push").then(keys => ({ sign: keys.sign, publicKey: keys.pushKey }));
       void sender.catch(pushError);
-      const transport = relayClient({ origin, self, phones: [...phones], name, sender, pushError,
+      const transport = relayClient({ origin, self, phones: [...phones], name, sender, pushError, computers: exchange,
         update: () => redraw(n => n + 1), save: savePhones });
       localStorage.setItem("relay.origin", origin);
       localStorage.setItem("relay.name", name);
@@ -209,8 +211,13 @@ export function ConnectRuntime() {
     const id = showToast({ id: "relay-connected", tone: "success", message: "Connected to Relay!" });
     return () => dismissToast(id);
   }, [ready]);
-  const pending = state?.match;
-  const offer = state?.offer;
+  useEffect(() => {
+    if (!main || !self || !relay) return;
+    try { return connectComputers(relayUrl, self, label); }
+    catch { setError("Computer pairings could not be loaded. Check desktop storage."); }
+  }, [main, self, relay]);
+  const pending = state?.computerInvite ? undefined : state?.match;
+  const offer = state?.computerInvite ? undefined : state?.offer;
   const [waiting, setWaiting] = useState(false);
   useEffect(() => {
     if (offer || pending || !ready) setWaiting(false);
@@ -276,6 +283,7 @@ export function ConnectRuntime() {
       <RelaySettings open={expanded} toggle={() => setSettings(!expanded)} origin={relayUrl}
         setOrigin={value => { setRelayUrl(value); setError(""); }} name={label} setName={setLabel}
         desktopId={self?.id} paired={!!phones.length} running={!!relay} start={() => startRelay()} stop={stop} error={error}/>
+      <ComputersView relay={relay} mobilePairing={!!pending || pairing} />
       <div id="connect-grants" ref={setSharing}/>
       <details id="connect-notifications" className="group border-t border-zinc-800">
         <summary id="connect-notifications-label" className="flex cursor-pointer list-none items-center gap-2 rounded py-3 hover:bg-zinc-800/50 focus-visible:outline-sky-500">
@@ -336,7 +344,7 @@ export function ConnectRuntime() {
           <strong id="connect-empty-title" className="font-medium">No devices paired</strong>
           <p id="connect-empty-hint" className="text-zinc-400">Pair a phone or tablet to use Companion.</p>
         </div>}
-        {ready && !showPairing && <Button id="connect-invite" size="sm" variant="primary" className="mt-2 w-full px-1"
+        {ready && !showPairing && !state?.computerInvite && <Button id="connect-invite" size="sm" variant="primary" className="mt-2 w-full px-1"
           onClick={offer ? () => setPairing(true) : invite}><QrCode size={14}/>{offer ? "Show QR" : "Pair device"}</Button>}
         {ready && !!phones.length && notification.feedback}
       </section>}

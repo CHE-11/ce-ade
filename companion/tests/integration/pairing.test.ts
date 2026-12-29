@@ -1,3 +1,5 @@
+import {Exchange} from "../../../frontend/src/lib/remote/exchange";
+import {denied,ownerKey,packet,chunkBytes} from "../../../frontend/src/lib/remote/protocol";
 import {createServer} from "node:http";
 import {createHash} from "node:crypto";
 import {expect,it,vi} from "vitest";
@@ -180,3 +182,174 @@ it("authenticates desktops, matches before approval, routes encrypted commands a
     hub.close();server.close();vi.unstubAllGlobals();
   }
 },15000);
+
+function computer() {
+  const values = new Map<string,string>();
+  const native = {
+    abort:vi.fn(async()=>{}),
+    receive:vi.fn(async()=>crypto.randomUUID()),
+    read:vi.fn(async(_token:string,_index:number,offset:number)=>Buffer.alloc(offset?3:chunkBytes,29).toString("base64")),
+    write:vi.fn(async(_token:string,_index:number,_offset:number,_data:string)=>{}),
+    finish:vi.fn(async()=>"inbox"),
+    run:vi.fn(async(_token:string,_project:string|null,_provider:string,_edit:boolean,_prompt:string,reply:(s:string)=>void)=>{
+      reply("assistant text");
+      return {workspace:"scratch",changed:[],conflicts:[]};
+    }),
+    prepare:vi.fn(), save:vi.fn()
+  };
+  const storage={getItem:(k:string)=>values.get(k)??null,setItem:(k:string,s:string)=>values.set(k,s),removeItem:(k:string)=>values.delete(k)};
+  const exchange=new Exchange(native,storage,()=>{},()=>{});
+  exchange.load("test");
+  return {native,exchange,storage};
+}
+
+it("keeps computers out of Companion and enforces per-direction grants on encrypted v3 links",async()=>{
+  const [hostId,clientId,phoneId]=await Promise.all([fixture(),fixture(),fixture()]);
+  const a=computer(),b=computer(),origin="https://relay.test",update=()=>{};
+  const hub=pairing([hostId.id]);
+  const server=createServer();
+  server.on("upgrade",(req,socket,head)=>hub.handleUpgrade(req,socket,head,(ws:WebSocket)=>hub.emit("connection",ws,req)));
+  await new Promise<void>(done=>server.listen(0,"127.0.0.1",done));
+  const url="ws://127.0.0.1:"+(server.address() as {port:number}).port;
+  const frames:string[]=[];
+  class Local extends WebSocket {
+    constructor(){super(url);}
+    send(data:string){frames.push(data);super.send(data);}
+  }
+  vi.stubGlobal("WebSocket",Local);
+  vi.stubGlobal("document",new EventTarget());
+  const stops:(()=>void)[]=[];
+  const wait=(test:()=>boolean)=>vi.waitFor(()=>expect(test()).toBe(true),{timeout:3500,interval:15});
+  try {
+    const mobile=vi.fn(async()=>false);
+    const host=relayClient({origin,self:hostId,name:"Host",phones:[],computers:b.exchange,update});
+    stops.push(host.client.start({state:update,fatal:update,command:mobile}));
+    await wait(()=>host.state.ready);
+    host.invite();
+    await wait(()=>!!host.state.offer);
+    const phone=relayClient({origin,self:phoneId,name:"Phone",code:host.state.offer!.code,update});
+    stops.push(phone.start());
+    await wait(()=>!!host.state.match);
+    host.approve(host.state.match);
+    await wait(()=>phone.state.ready);
+    host.invite(true);
+    await wait(()=>!!host.state.offer);
+    const client=relayClient({origin,self:clientId,name:"Laptop",code:host.state.offer!.code,computers:a.exchange,update});
+    stops.push(client.start());
+    await wait(()=>!!client.state.match&&client.state.match===host.state.match);
+    host.approve(host.state.match);
+    expect(b.exchange.devices).toHaveLength(0);
+    host.approve(host.state.match,true);
+    await wait(()=>client.state.ready);
+    expect(host.state.connected).toEqual([phoneId.key]);
+    const left=a.exchange.devices[0],right=b.exchange.devices[0];
+    expect(left.rules).toEqual(denied);
+    expect(()=>a.exchange.submit(left,"chat","hello",undefined,true)).toThrow();
+    a.exchange.update(left,{rules:{...denied,sendPrompt:"allow",receiveResponse:"allow",sendFiles:"allow"}});
+    expect(await a.exchange.submit(left,"chat","hello",undefined,true)).toBe(false);
+    b.exchange.update(right,{inbox:"b",provider:"codex",rules:{...denied,receivePrompt:"allow"}});
+    expect(await a.exchange.submit(left,"chat","private prompt",undefined,true)).toBe(true);
+    const receipt=a.exchange.history[0];
+    expect(receipt.state).toBe("accepted");
+    expect(receipt.text).toBe("");
+    expect(b.native.run).toHaveBeenCalledTimes(1);
+    await a.exchange.links.get(left.id)!.send({kind:"offer",id:receipt.id,prompt:"replayed",files:[],responses:true},()=>true);
+    b.exchange.update(right,{rules:{...right.rules,sendResponse:"allow",receiveFiles:"ask"}});
+    const files=[{path:"nested/π.bin",size:chunkBytes+3,hash:"b".repeat(64)}];
+    const unchecked={...files[0],path:"unchecked.bin"};
+    const pending=a.exchange.submit(left,"one","attached",{token:"a",files:[unchecked,...files]},true,new Set([1]));
+    await wait(()=>b.exchange.history[0].state==="approval");
+    expect(a.native.read).not.toHaveBeenCalled();
+    await b.exchange.approve(b.exchange.history[0],true);
+    expect(await pending).toBe(true);
+    await wait(()=>a.exchange.history[0].state==="done");
+    expect(a.exchange.history[0].text).toBe("assistant text");
+    expect(a.exchange.history[0].owner).toBe("one");
+    expect(b.native.run).toHaveBeenCalledTimes(2);
+    expect(b.native.write.mock.calls.map(call=>call[2])).toEqual([0,chunkBytes]);
+    expect(a.native.read.mock.calls.map(call=>call[1])).toEqual([1,1]);
+    expect(b.exchange.history[0].files).toEqual(files);
+    expect(()=>b.exchange.submit(right,"","",{token:"return",files},false)).toThrow();
+    b.exchange.update(right,{rules:{...right.rules,sendFiles:"allow"}});
+    a.exchange.update(left,{inbox:"a",rules:{...left.rules,receiveFiles:"allow"}});
+    expect(await b.exchange.submit(right,"","",{token:"return",files},false)).toBe(true);
+    expect(a.native.finish).toHaveBeenCalledTimes(1);
+    expect(mobile).not.toHaveBeenCalled();
+    expect(frames.join("")).not.toMatch(/assistant text|private prompt|nested/);
+    const blocked=a.exchange.submit(left,"two","do not start",{token:"a",files},true);
+    await wait(()=>b.exchange.history[0].state==="approval");
+    b.exchange.update(right,{},true);
+    expect(await blocked).toBe(false);
+    expect(b.native.run).toHaveBeenCalledTimes(2);
+    expect(phone.state.ready).toBe(true);
+    const restarted=new Exchange(b.native,b.storage,update,update);
+    restarted.load("test");
+    expect(restarted.known(clientId.key)).toBe(false);
+  } finally {
+    stops.forEach(stop=>stop());
+    for(const s of hub.clients)s.terminate();
+    hub.close();server.close();vi.unstubAllGlobals();
+  }
+},15000);
+
+it("recovers only the originating job and cuts off pending output and the exact turn on revocation",async()=>{
+  const {exchange,storage,native}=computer();
+  exchange.paired({key:"one",name:"Work",owner:""});
+  exchange.paired({key:"two",name:"Work",owner:""});
+  const [two,one]=exchange.devices;
+  exchange.update(one,{provider:"codex",inbox:"a",rules:{...denied,receivePrompt:"allow",sendResponse:"allow"}});
+  const received:unknown[]=[];
+  const link={key:"one",send:async(data:unknown)=>{received.push(data);},close:vi.fn()};
+  const second={...link,key:"two",send:vi.fn(async()=>{}),close:vi.fn()};
+  exchange.open(link);
+  exchange.open(second);
+  let end!:()=>void;
+  const running=new Promise<void>(resolve=>{end=resolve;});
+  native.run.mockImplementationOnce(async(_token,_project,_provider,_edit,_prompt,reply)=>{
+    reply("before");
+    await running;
+    reply("after");
+    return {workspace:"temp",changed:[],conflicts:[]};
+  });
+  const id=crypto.randomUUID();
+  const offer={kind:"offer",id,files:[],prompt:"private",responses:true};
+  exchange.receive(link,offer);
+  await vi.waitFor(()=>expect(received).toContainEqual({kind:"ready",id,step:0}));
+  exchange.receive(link,{kind:"finish",id});
+  await vi.waitFor(()=>expect(native.run).toHaveBeenCalledTimes(1));
+  exchange.closed(link);
+  const next={...link};
+  exchange.open(next);
+  exchange.receive(next,{kind:"resume",id});
+  await vi.waitFor(()=>expect(received).toContainEqual(expect.objectContaining({kind:"response",id,text:"before"})));
+  expect(second.send).not.toHaveBeenCalled();
+  const restarted=new Exchange(native,storage,()=>{},()=>{});
+  restarted.load("test");
+  restarted.open(link);
+  restarted.receive(link,offer);
+  await vi.waitFor(()=>expect(received).toContainEqual({kind:"receipt",id,responses:false}));
+  expect(native.run).toHaveBeenCalledTimes(1);
+  expect(storage.getItem("test")).not.toMatch(/before|private/);
+  const queued=crypto.randomUUID();
+  exchange.receive(next,{...offer,id:queued});
+  await vi.waitFor(()=>expect(received).toContainEqual({kind:"ready",id:queued,step:0}));
+  exchange.receive(next,{kind:"finish",id:queued});
+  await vi.waitFor(()=>expect(exchange.history[0].state).toBe("queued"));
+  exchange.update(one,{},true);
+  expect(native.abort).toHaveBeenCalledWith(native.run.mock.calls[0][0]);
+  expect(exchange.links.get(two.id)).toBe(second);
+  end();
+  await new Promise(done=>setTimeout(done,250));
+  expect(native.run).toHaveBeenCalledTimes(1);
+  expect(exchange.history[0].state).toBe("cancelled");
+  expect(JSON.stringify(received)).not.toContain("after");
+});
+
+it("rejects policy overrides and separates same-name sessions",()=>{
+  const offer={kind:"offer",id:crypto.randomUUID(),files:[],prompt:"question",responses:false};
+  expect(packet(offer)).toBe(true);
+  expect(packet({...offer,permissionMode:"full-access"})).toBe(false);
+  expect(packet({...offer,prompt:" "})).toBe(false);
+  expect(ownerKey("A","codex","main")).not.toBe(ownerKey("B","codex","main"));
+  expect(ownerKey("A","codex","main","old")).not.toBe(ownerKey("A","codex","main","new"));
+});

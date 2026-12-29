@@ -1,6 +1,6 @@
 [package]
 name = "ce-ade"
-version = "1.0.141"
+version = "1.0.142"
 description = "Agentic Development Environment"
 authors = ["you"]
 edition = "2024"

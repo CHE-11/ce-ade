@@ -1,5 +1,8 @@
 import { useWriter, WriterNotice } from "@/components/ConversationWriter";
 import { captureEdit, editHasSelection, restoreEdit, type SavedEdit } from "@/lib/composer-edit";
+import { RemoteConversation } from "./RemoteConversation";
+import { ownerKey } from "@/lib/remote/protocol";
+import { useComputers } from "@/lib/stores/remote-computers";
 import { projectKey } from "../../lib/paths";
 import { openTaskConfiguration } from "../../lib/open-task-configuration";
 import { watchTaskConfig } from "../../lib/runtime/task-config";
@@ -118,10 +121,13 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
         running: Boolean(session?.running),
         itemCount: session?.items.length ?? 0,
         hasSession: Boolean(session),
+        recordId: session?.recordId,
         workMode: session?.workMode,
       };
     }),
   );
+  const owner = ownerKey(project ?? "",agent,sessionName,header.recordId);
+  const computer = useComputers(s => s.targets[owner]);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [defaultMenu, setDefaultMenu] = useState<{ provider: string; x: number; y: number } | null>(null);
   const { agents, labelOf } = useChatProviders();
@@ -265,7 +271,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
       id={sid("agent-panel")}
       data-text-find=""
       className="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-900"
-      onContextMenu={openChatMenu}
+      onContextMenu={computer ? undefined : openChatMenu}
       onPointerDownCapture={(event) => {
         // The transcript and panel background don't necessarily take DOM focus.
         if (event.button === 0) selectPanel();
@@ -273,7 +279,9 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
       onFocusCapture={selectPanel}
     >
       {input}
-      <div id={sid("agent-body")} className="mx-auto flex min-h-0 w-full max-w-full flex-1 flex-col" style={{ maxWidth: "min(100%, var(--chat-width))" }}>
+      {project && computer && <RemoteConversation key={owner + computer} owner={owner} computer={computer}
+        id={sid("remote-chat")} project={project} agent={agent} session={sessionName} recordId={header.recordId} visible={visible} />}
+      <div id={sid("agent-body")} inert={!!computer} className="mx-auto flex min-h-0 w-full max-w-full flex-1 flex-col" style={{ maxWidth: "min(100%, var(--chat-width))", display: computer ? "none" : undefined }}>
         {!project ? (
           <p id={sid("agent-no-project")} className="m-auto px-6 text-center text-xs text-zinc-500">
             Open a project to talk to an agent. Sessions are kept per project folder.
@@ -304,7 +312,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
             repos={repos}
             agent={agent}
             sessionName={sessionName}
-            visible={visible}
+            visible={visible && !computer}
             focusNonce={focusNonce}
             groupId={groupId}
             onOpenDiff={onOpenDiff}

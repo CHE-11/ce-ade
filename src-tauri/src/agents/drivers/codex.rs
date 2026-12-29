@@ -174,6 +174,11 @@ impl<W: Wire> Codex<W> {
         let (profile, effective) = sandbox(spec);
         let config = |guarded: bool| -> Result<Map<String, Value>, String> {
             let mut config: Map<String, Value> = server_config(&spec.servers).into_iter().collect();
+            if spec.rules["computer"] == true {
+                config.insert("mcp_servers".into(), json!({}));
+                config.insert("features.apps".into(), json!(false));
+                config.insert("web_search".into(), json!("disabled"));
+            }
             config.extend(profile_config(spec, profile, guarded));
             if guarded && spec.access != "none" {
                 config.insert(format!("mcp_servers.{}", crate::project_reader::NAME), reader_config(spec)?);

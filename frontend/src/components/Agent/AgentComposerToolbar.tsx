@@ -23,11 +23,15 @@ import type { ComposerInputHandle } from "./ComposerInput";
 import type { useAgentComposerModels } from "./useAgentComposerModels";
 import { WORK_MODE_COLORS, WorkModeIcon, workModeColor } from "./WorkModeIcon";
 
+import { ExecutionComputerPicker } from "./RemoteConversation";
+import type { ComposerTransfer } from "@/lib/composer-transfer";
+
 const MemoModelCombobox = memo(ModelCombobox);
 
 export function AgentComposerToolbar({
-  sid, project, multiProject, session, choices, target, inputRef, agent, workMode, providerPicker, onSummarize, pickMedia, pickComponent, picking, toggleList,
+  remoteDraft, sid, project, multiProject, session, choices, target, inputRef, agent, workMode, providerPicker, onSummarize, pickMedia, pickComponent, picking, toggleList,
 }: {
+  remoteDraft: () => ComposerTransfer;
   choices: ReturnType<typeof useAgentComposerModels>;
   sid: (id: string) => string;
   project: string | null;
@@ -131,6 +135,8 @@ export function AgentComposerToolbar({
     <>
       <SwarmControls id={sid("agent-swarm-options")} project={project} scope={JSON.stringify([project,agent,session?.name])} agent={agent} active={workMode==="swarm"} multiProject={multiProject} models={catalog} />
       <div id={sid("agent-toolbar")} className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">
+        {project && session && <ExecutionComputerPicker id={sid("execution-computer")} project={project}
+          agent={agent} session={session.name} recordId={session.recordId} draft={remoteDraft} />}
         {providerPicker}
         {workMode === "cheap" && (
           <span id={sid("agent-cheap-limit")} className="text-[10px] text-zinc-400"

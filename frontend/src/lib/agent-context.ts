@@ -134,6 +134,20 @@ export type AgentContextRequest = {
   newChatForProject?: string;
 };
 
+/** Remote drafts only include user-selected disk paths and explicit text selections. */
+export function remoteAttachmentContext(project: string, context: AgentContext[], media: { path: string }[]) {
+  const paths = new Set<string>();
+  const inline: string[] = [];
+  let skipped = false;
+  for (const item of context) {
+    if (item.page || item.chat) { skipped = true; continue; }
+    if (item.text != null) inline.push(item.text);
+    else paths.add(fullProjectPath(project, item.path));
+  }
+  for (const item of media) paths.add(fullProjectPath(project, item.path));
+  return { paths: [...paths], inline, skipped };
+}
+
 /** A dropped or @mentioned image has both a path chip and a separate media block. */
 export function simpleAttachmentContext(project: string, context: AgentContext[], media: { path: string }[]) {
   const key = (path: string) => normalizedProjectKey(fullProjectPath(project, path));

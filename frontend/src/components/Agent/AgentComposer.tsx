@@ -781,6 +781,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
           <SlashPopover id={sid("agent-slash")} commands={slashHits} selected={selected} onPick={pickSlash} onHover={setSelected} />
         ) : null}
         <AgentComposerToolbar
+          remoteDraft={draft}
           choices={choices}
           sid={sid}
           project={project}

@@ -514,6 +514,10 @@ impl View<'_> {
     }
 
     fn watch(&mut self) -> Result<Finished, String> {
+        self.watch_with(None)
+    }
+
+    fn watch_with(&mut self, computer: Option<(&AtomicBool, &tauri::ipc::Channel<String>)>) -> Result<Finished, String> {
         let turn = self.source;
         let me = with_link(|link| {
             let stream = link.streams.entry(turn.to_owned()).or_default();
@@ -548,7 +552,16 @@ impl View<'_> {
                     let answered: HashSet<String> = events.iter()
                         .filter(|event| matches!(event["event"].as_str(), Some("permissionCleared" | "questionCleared")))
                         .filter_map(|event| event["data"]["id"].as_str().map(str::to_owned)).collect();
-                    if let Some(finished) = events.iter().find_map(|event| self.show(event, &answered)) {
+                    let before = self.tracker.reply.len();
+                    let result = events.iter().find_map(|event| self.show(event, &answered));
+                    if let Some((stop, reply)) = computer {
+                        if before != self.tracker.reply.len() && !stop.load(Ordering::Acquire) {
+                            if self.tracker.reply.len() > 256 * 1024 || reply.send(self.tracker.reply.clone()).is_err() {
+                                stop.store(true, Ordering::Release);
+                            }
+                        }
+                    }
+                    if let Some(finished) = result {
                         break finished;
                     }
                 }
@@ -565,7 +578,8 @@ impl View<'_> {
                     std::thread::sleep(Duration::from_millis(100));
                 },
             }
-            let stop = || prompt_stop::stopped() || running_lock().get(&self.request.turn_id).is_some_and(|run| run.cancelled);
+            let stop = || computer.is_some_and(|(stop, _)| stop.load(Ordering::Acquire))
+                || prompt_stop::stopped() || running_lock().get(&self.request.turn_id).is_some_and(|run| run.cancelled);
             if !stopped && stop() && !CLOSING.load(Ordering::SeqCst) {
                 stopped = call(json!({"op": "cancel", "turn": turn})).is_ok();
             }
@@ -709,6 +723,46 @@ fn begin(request: &PromptRequest, spec: &Spec) -> Result<(), String> {
 /// Names a conversation that is never saved. `release` ends it.
 pub(super) fn temporary_chat() -> String {
     format!("{TEMPORARY}{}", uuid::Uuid::new_v4())
+}
+
+/// Single-use remote workspace. Never registers a normal chat, starts project MCP
+/// servers or forwards tool events. Unattended turns deny interactive escalations.
+pub(crate) fn computer_turn(
+    app: &AppHandle, request: &mut PromptRequest, stopped: &AtomicBool, reply: tauri::ipc::Channel<String>,
+) -> Result<(), String> {
+    // Small explicit media selections also use the ordinary provider image blocks.
+    // Large project manifests stay on disk and are referenced by workspace path.
+    if request.rule_paths.len() <= 8 {
+        let mut budget = MAX_IMAGE_BYTES;
+        for name in &request.rule_paths {
+            let path = Path::new(&request.project).join(name);
+            let Some(kind) = media_kind(&path) else { continue };
+            let size = fs::metadata(&path).map_err(|e| e.to_string())?.len();
+            if size > budget { continue; }
+            budget -= size;
+            request.attachments.push(AgentAttachment {
+                name: name.clone(), mime: mime_for(&path, "", kind), kind: kind_name(kind).into(),
+                path: path.to_string_lossy().into_owned(),
+            });
+        }
+    }
+    protection::prepare(request)?;
+    request.prompt = prompt_payload(&simple::input(request)?, &request.attachments)?;
+    let mut spec = spec(None, request, &temporary_chat(), Vec::new())?;
+    spec.rules["computer"] = json!(true);
+    spec.rules["memory"] = json!(Memory::of(Some(app)));
+    spec.temporary = true;
+    spec.unattended = true;
+    spec.launch.clear();
+    if stopped.load(Ordering::Acquire) { return Err("Job cancelled.".into()); }
+    begin(request, &spec)?;
+    let mut view = View { app: None, request, source: &spec.turn, tracker: Default::default() };
+    let finished = view.watch_with(Some((stopped, &reply)))?;
+    match finished.status {
+        Status::Done => Ok(()),
+        Status::Cancelled => Err("Job cancelled.".into()),
+        _ => Err(finished.message.unwrap_or_else(|| "Remote agent failed.".into())),
+    }
 }
 
 pub(super) fn temporary(id: &str) -> bool {
