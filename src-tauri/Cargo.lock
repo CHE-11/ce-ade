@@ -482,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "ce-ade"
-version = "1.0.144"
+version = "1.0.145"
 dependencies = [
  "arboard",
  "base64 0.22.1",

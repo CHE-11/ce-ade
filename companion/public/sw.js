@@ -15,20 +15,36 @@ function companionUrl(owner, chat) {
   if (chat) url += "&chat=" + encodeURIComponent(chat);
   return url;
 }
+async function updateBadge(count) {
+  if (!Number.isSafeInteger(count) || count < 0) return;
+  try {
+    if (count) await self.navigator.setAppBadge?.(count);
+    else await self.navigator.clearAppBadge?.();
+  } catch { /* Badging is optional, even when notifications are enabled. */ }
+}
 async function showAlert(payload) {
   const owner = new URL(self.registration.scope).pathname.match(/^\/push\/([a-f0-9]{64})\/$/)?.[1];
   if (!owner) return false;
   const chat = chatId(payload?.chat);
-  await self.registration.showNotification("CE-ADE", {
+  const notification = self.registration.showNotification("CE-ADE", {
     body: messages.get(payload?.event) ?? "A chat encountered an error.",
     tag: payload?.id,
     icon: "/icons/192.png",
     data: chat ? { owner, chat } : { owner },
   });
+  await Promise.all([notification, updateBadge(payload?.badge)]);
   return true;
 }
 async function openCompanion(owner, chat) {
   const url = owner ? companionUrl(owner, chat) : "/";
+  // A Home Screen launch can start at "/" or race the page's message listener.
+  // Keep just the latest click until the page consumes it.
+  if (owner) {
+    try {
+      const cache = await self.caches.open("companion-launch");
+      await cache.put("/notification-target", Response.json({ owner, chat, at: Date.now() }));
+    } catch { /* URL and live message delivery still work without storage. */ }
+  }
   const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
   const existing = windows.find(client => {
     try {
@@ -39,12 +55,11 @@ async function openCompanion(owner, chat) {
     }
   });
   if (existing) {
-    if (owner) existing.postMessage({ kind: "open-chat", owner, chat: chat || undefined });
     try {
-      if (owner && existing.navigate) await existing.navigate(url);
-    } catch { /* The scoped worker may not control the Companion page. */ }
-    if (existing.focus) await existing.focus();
-    return;
+      if (existing.focus) await existing.focus();
+      if (owner) existing.postMessage({ kind: "open-chat", owner, chat: chat || undefined });
+      return;
+    } catch { /* The matched window may have closed. */ }
   }
   await self.clients.openWindow(url);
 }

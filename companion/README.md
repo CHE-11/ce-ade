@@ -20,7 +20,11 @@ Deploy the updated relay and Companion together and update the desktop. Keep ce-
 
 Opt-in applies to that desktop and browser profile. Closing the phone app or disconnecting the live session leaves alerts enabled. Disable them in Companion settings, revoke the device, or turn off sending in Connect. The existing **Test alert** checks browser permission while connected. To check background delivery, close Companion and finish a shared chat.
 
-The desktop stores a separate signing key and the paired devices' subscriptions locally. The relay forwards encrypted event types to supported browser push services and sees the push endpoint and timing. It needs outbound HTTPS access. No chat text, project names or new server secrets are required.
+Tap a notification to open its shared chat. If the chat is unavailable, Companion shows the project list while it waits for an updated catalog.
+
+On devices that support app icon badges, the badge follows the Needs Attention total for the open desktop. While Companion is closed, the most recent background notification supplies the count for its desktop. Changes that do not trigger an alert appear when Companion reconnects. The badge clears at zero.
+
+The desktop stores a separate signing key and the paired devices' subscriptions locally. The relay forwards encrypted alerts containing the event type, opaque chat identifier and shared attention count to supported browser push services and sees the push endpoint and timing. It needs outbound HTTPS access. No chat text, project names or new server secrets are required.
 
 ### Upgrading from local connections
 

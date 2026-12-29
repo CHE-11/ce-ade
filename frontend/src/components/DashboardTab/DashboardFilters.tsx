@@ -1,4 +1,4 @@
-import { CircleAlert, GitBranch, Search, Sparkles, X } from "lucide-react";
+import { Search, Sparkles, X } from "lucide-react";
 import { fileName } from "../../lib/paths";
 import { cn } from "../../lib/cn";
 import { Button } from "../Button";
@@ -16,7 +16,7 @@ type Props = {
   onBrief: () => void;
 };
 
-export function DashboardFilters({ filters: { query, projectId, filter }, data, view, briefOpen, onBrief }: Props) {
+export function DashboardFilters({ filters: { query, projectId }, data, view, briefOpen, onBrief }: Props) {
   const insights = view === "insights";
   const update = useDashboardState.setState;
   const clear = () => {

@@ -13,6 +13,7 @@ import { useConfirm } from "./ConfirmDialog";
 import { ChatComposer, Timeline } from "./ConversationView";
 import { needsAttention, type Catalog, type Chat, type Inference, type Request } from "../lib/catalog";
 import type { Feed } from "../lib/hosted";
+import { updateAppBadge } from "../lib/push";
 
 type Project = Catalog["projects"][number];
 function resolveLocation(selectedProject: Project | undefined, location: string, branch: string) {
@@ -281,9 +282,10 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
   openChat?: string;
   onOpenChat?: () => void;
 }) {
-  const [tab, select] = useState(0);
+  const [currentTab, select] = useState(0);
+  const tab = openChat === undefined ? currentTab : 0;
   const viewKey = "companion.views." + feed.me;
-  const [views, setViews] = useState<Record<number, string>>(() => {
+  const [savedViews, setViews] = useState<Record<number, string>>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(viewKey) ?? "{}");
       // Only Projects and Needs Attention can restore a conversation.
@@ -291,8 +293,8 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
     } catch { return { 0: "", 1: "" }; }
   });
   useEffect(() => {
-    if (feed.me) try { localStorage.setItem(viewKey, JSON.stringify(views)); } catch { /* Session only. */ }
-  }, [feed.me, viewKey, views]);
+    if (feed.me) try { localStorage.setItem(viewKey, JSON.stringify(savedViews)); } catch { /* Session only. */ }
+  }, [feed.me, viewKey, savedViews]);
   const [device, filterDevice] = useState("");
   const projectView = useListing(feed.me,false);
   const attentionView = useListing(feed.me,true);
@@ -388,15 +390,26 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
     projectList(all,device,attentionView.filters,attentionView.view.sort,true,now),
     [all,device,attentionView.filters,attentionView.view.sort,now]);
   const { entries, projects, visibleProjects } = projectModel;
+  // Resolve before rendering or requesting history. A stale saved view must
+  // never mark an unrelated conversation as read while the catalog catches up.
+  const noticeKey = openChat && entries.find(e => e.chat.id === openChat || e.chat.segment === openChat)?.key;
+  const views: Record<number, string> = openChat === undefined ? savedViews : { ...savedViews, 0: noticeKey ?? "" };
   useEffect(() => {
-    if (!openChat) return;
-    const entry = entries.find((e) => e.chat.id === openChat || e.chat.segment === openChat);
-    if (!entry) return;
+    if (openChat === undefined) return;
     select(0);
-    setViews((old) => ({ ...old, 0: entry.key }));
-    onOpenChat?.();
-  }, [openChat, entries, onOpenChat]);
+    const key = noticeKey ?? "";
+    setViews(old => old[0] === key ? old : { ...old, 0: key });
+    if (!openChat || noticeKey) onOpenChat?.();
+  }, [openChat, noticeKey, onOpenChat]);
   const attention = entries.filter((e) => e.chat.project && needsAttention(e.chat));
+  const badge = hosted && feed.online && feed.threads.length ? attention.length : undefined;
+  useEffect(() => {
+    if (badge === undefined) return;
+    const sync = () => { if (document.visibilityState === "visible") void updateAppBadge(badge); };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
+  }, [badge]);
   const urgent = attention.filter((e) => e.chat.actions.length);
   const targets: Target[] = projects.filter(({desktop, project}) => canCreate(desktop) && project.agents.length)
           .map(({ desktop, project }) => ({ desktop, project: project.id, agent: project.agents[0] }));
@@ -492,6 +505,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
   const activeAgent =
     agent && !options?.includes(agent) ? "" : agent || target?.agent || "";
   function go(n: number, key = "") {
+    if (openChat !== undefined) onOpenChat?.();
     if (key && document.activeElement instanceof HTMLElement) returnFocus.current[n]=document.activeElement;
     setViews((old) => ({ ...old, [n]: key }));
     if (!key) requestAnimationFrame(()=>returnFocus.current[n]?.focus({preventScroll:true}));
@@ -880,6 +894,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
   }
   function openDesktop(id: string) {
     if (relay) {
+      if (openChat !== undefined) onOpenChat?.();
       select(0);
       relay.choose(id);
       return;
@@ -1146,6 +1161,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
         connectionProblem={problems.length > 0}
         count={urgent.length}
         onTab={(n) => {
+          if (openChat !== undefined) onOpenChat?.();
           if (n === tab) {
             if (views[n]) go(n);
             else document.getElementById(`companion-list-${n}`)?.scrollTo({ top: 0 });

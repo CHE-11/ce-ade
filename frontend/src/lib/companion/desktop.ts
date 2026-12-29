@@ -10,7 +10,7 @@ import type {
   Request,
 } from "../../../../companion/src/lib/catalog";
 import { chain, identity, linkProvider } from "./provider-chain";
-import { permitted } from "../../../../companion/src/lib/catalog";
+import { needsAttention, permitted } from "../../../../companion/src/lib/catalog";
 import { useAgents, composerDraftKey, historyItems, sessionKey, savedChatOptions, savedWorkMode, type AgentPermissionRequest, type TranscriptItem } from "../stores/agents";
 import { useAgentCatalog } from "../stores/agent-catalog";
 import { isOnline } from "../use-online";
@@ -97,6 +97,20 @@ export async function alertChatId(
     ?? state().projectSessions(project)?.[sessionKey(agent, session)]?.recordId;
   if (!recordId) return;
   return identity(await identity("project", projectKey(project)), agent, recordId);
+}
+
+export async function alertDetails(alert: CompanionAlert, grant: import("../../../../companion/src/components/Hosted").Grant,
+  active: () => boolean) {
+  const segment = await alertChatId(alert, grant);
+  if (!grant.access || !active()) return { chat: segment };
+  // A phone can be closed with no live catalog. Reuse the same scoped
+  // discovery and provider grouping without loading history or marking it read.
+  const catalog = await desktopBridge("notification")(grant.access, active, undefined, undefined, grant.scope)
+    .catch(() => false);
+  if (typeof catalog !== "object") return { chat: segment };
+  const root = segment && catalog.chats.find(c => c.id === segment || c.segment === segment ||
+    (c.id !== c.segment && chain(c.id).includes(segment)));
+  return { chat: root ? root.id : segment, badge: catalog.chats.filter(needsAttention).length };
 }
 
 export function sharesAlert(grant: import("../../../../companion/src/components/Hosted").Grant | undefined,
@@ -351,7 +365,7 @@ async function locations(path: string, pid: string, active: () => boolean) {
   return { repos, worktrees, updated: Date.now() };
 }
 
-export function desktopBridge(): Bridge {
+export function desktopBridge(mode: "live" | "notification" = "live"): Bridge {
   let checkedCodex = false;
   const cache = new Map<string, Awaited<ReturnType<typeof locations>>>();
   const started = Date.now();
@@ -431,7 +445,7 @@ export function desktopBridge(): Bridge {
       paths.set(pid, path);
       let places = cache.get(pid);
       // The relay polls frequently. Recheck live Git state before acting on a selection.
-      if (!cmd && access.create && access.send && (!places || Date.now() - places.updated > 45000)) {
+      if (mode === "live" && !cmd && access.create && access.send && (!places || Date.now() - places.updated > 45000)) {
         places = await locations(path, pid, active);
         if (!active()) return false;
         cache.set(pid, places);
@@ -510,6 +524,7 @@ export function desktopBridge(): Bridge {
       Object.assign(root, head, { id:root.id, title:root.title });
     }
     catalog.chats = catalog.chats.filter(c => targets.has(c.id));
+    if (mode === "notification") return catalog;
     for (const chat of catalog.chats) {
       const watched = targets.get(chat.id);
       if (!watched || !watching.has(chat.id)) continue;

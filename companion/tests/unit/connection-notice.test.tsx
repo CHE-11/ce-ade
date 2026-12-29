@@ -2,17 +2,19 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { CompanionShell } from "../../src/components/CompanionShell";
 import { ConfirmProvider } from "../../src/components/ConfirmDialog";
+import type { Feed } from "../../src/lib/hosted";
 
 vi.mock("../../src/components/SettingsView", () => ({ SettingsView: () => null }));
 
-function renderShell(status: string, background = "Connect") {
+function renderShell(status: string, background = "Connect", threads: Feed["threads"] = [], openChat?: string) {
   const owner = "a".repeat(64);
   const online = status === "Connected";
   return renderToStaticMarkup(
     <ConfirmProvider>
       <CompanionShell
         client={{ async prepare() { throw Error("Unexpected command"); } }}
-        feed={{ kind: "mobile", me: owner, online, threads: [], peers: [], commands: [] }}
+        feed={{ kind: "mobile", me: owner, online, threads, peers: [], commands: [] }}
+        openChat={openChat}
         error={online ? "" : status}
         disconnect={async () => {}}
         picker={{
@@ -26,6 +28,33 @@ function renderShell(status: string, background = "Connect") {
     </ConfirmProvider>,
   );
 }
+
+it("prioritizes the notification over the saved chat from the first render", () => {
+  const threads: Feed["threads"] = [{
+    device: "Studio", thread: "shared", surface: "Projects", title: "Shared", messages: [],
+    catalog: {
+      version: 2, seen: 1, results: {}, access: { send: false, create: false, decide: false },
+      projects: [{ id: "p", name: "Project", agents: [] }],
+      chats: ["previous", "target"].map(id => ({
+        id, segment: id + "-provider", title: id, project: "p", agent: "Agent",
+        status: "idle", actions: [], updated: 1, messages: [],
+      })),
+    },
+  }];
+  const saved = JSON.stringify({ 0: JSON.stringify(["Desktop", "shared", "previous"]) });
+  vi.stubGlobal("localStorage", { getItem: (key: string) => key.startsWith("companion.views.") ? saved : null });
+  try {
+    const render = (chat?: string) => renderShell("Connected", "Connect", threads, chat)
+      .match(/class="identity"><strong>(.*?)<\/strong>/)?.[1];
+    expect(render()).toBe("previous");
+    expect(render("target")).toBe("target");
+    expect(render("target-provider")).toBe("target");
+    expect(render("not-yet-shared")).toBeUndefined();
+    expect(render("")).toBeUndefined();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 it("keeps normal connection attempts and idle saved desktops quiet", () => {
   for (const html of [renderShell("Connecting…"), renderShell("Connected", "Connecting…"), renderShell("Connected")]) {

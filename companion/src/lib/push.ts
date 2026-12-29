@@ -7,6 +7,26 @@ const preference = (owner: string) => "relay.push." + owner;
 const scope = (owner: string) => "/push/" + owner + "/";
 const refresh = () => window.dispatchEvent(new Event("push-settings"));
 
+export async function takeNotificationTarget(): Promise<{ owner: string; chat: string } | undefined> {
+  try {
+    const cache = await caches.open("companion-launch");
+    const key = "/notification-target";
+    const response = await cache.match(key);
+    if (!response || !await cache.delete(key)) return;
+    const { owner, chat, at } = await response.json();
+    const age = Date.now() - at;
+    if (age >= 0 && age < 60000 && typeof owner === "string" && typeof chat === "string")
+      return { owner, chat };
+  } catch { /* The launch URL and live messages work without Cache Storage. */ }
+}
+
+export async function updateAppBadge(count: number) {
+  try {
+    if (count) await navigator.setAppBadge?.(count);
+    else await navigator.clearAppBadge?.();
+  } catch { /* Badge permission and availability depend on the platform. */ }
+}
+
 export function pushSettings(owner: string) {
   return { enabled: localStorage.getItem(preference(owner)) === "on", connected: links.has(owner) };
 }

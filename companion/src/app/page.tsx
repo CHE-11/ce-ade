@@ -7,7 +7,7 @@ import { invitation } from "../lib/invitation";
 import {Hosted} from "../components/Hosted";
 import {CompanionShell} from "../components/CompanionShell";
 import {identity,relayClient,type Computer} from "../lib/relay";
-import {linkPush, unlinkPush, setPush, showChatNotification} from "../lib/push";
+import {linkPush, unlinkPush, setPush, showChatNotification, takeNotificationTarget, updateAppBadge} from "../lib/push";
 import {showTestNotification} from "../lib/notifications";
 import type {Feed,MobileClient} from "../lib/hosted";
 
@@ -98,6 +98,7 @@ export default function Page(){
     setLinks(old=>{const next={...old};delete next[id];return next;});
   }
   function forget(id:string){
+    if (!id || current === id) void updateAppBadge(0);
     if(!id){
       for(const pc of computers()){
         void setPush(pc.owner,false).catch(()=>{});
@@ -159,7 +160,19 @@ export default function Page(){
   const resume=useEffectEvent((computer:Computer)=>connect({computer,name:"My phone",code:""}));
   useEffect(()=>{
     let active = true;
-    queueMicrotask(() => {
+    let notices = 0;
+    function openNotice(owner: string, chat: unknown) {
+      notices++;
+      const pc = computers().find(x => x.owner === owner);
+      if (!pc) {
+        setOpenChat(undefined);
+        select("");
+        return;
+      }
+      setOpenChat({owner, chat: typeof chat === "string" && chat.length <= 128 ? chat : ""});
+      resume(pc);
+    }
+    queueMicrotask(async () => {
       if (!active) return;
       const invite = invitation(location.href, location.origin);
       if (invite) {
@@ -170,25 +183,34 @@ export default function Page(){
       setSaved(list);
       const params = new URLSearchParams(location.search);
       const target = params.get("desktop");
-      const chat = params.get("chat") ?? "";
-      const pc = list.find(x => x.owner === target) ?? list.find(x => x.owner === localStorage.getItem(last));
-      if (target) history.replaceState(null, "", "/");
-      if (target && chat && chat.length <= 128) setOpenChat({owner:target, chat});
-      if (pc && !invite) resume(pc);
-      else if (!invite && !list.length && location.hash) showLegacy(true);
+      if (target) history.replaceState(history.state, "", "/");
+      const pending = await takeNotificationTarget();
+      if (!active || notices || invite) return;
+      if (target) return openNotice(target, params.get("chat"));
+      if (pending) return openNotice(pending.owner, pending.chat);
+      const pc = list.find(x => x.owner === localStorage.getItem(last));
+      if (pc) resume(pc);
+      else if (!list.length && location.hash) showLegacy(true);
     });
     const onNotice = (event: MessageEvent) => {
       const data = event.data;
       if (data?.kind !== "open-chat" || typeof data.owner !== "string") return;
-      const pc = computers().find(x => x.owner === data.owner);
-      if (pc) resume(pc);
-      if (typeof data.chat === "string" && data.chat && data.chat.length <= 128)
-        setOpenChat({owner:data.owner, chat:data.chat});
+      void takeNotificationTarget();
+      openNotice(data.owner, data.chat);
     };
+    // A suspended app can resume without reloading or receiving the worker message.
+    const onVisible = async () => {
+      if (document.visibilityState !== "visible") return;
+      const before = notices;
+      const pending = await takeNotificationTarget();
+      if (active && pending && before === notices) openNotice(pending.owner, pending.chat);
+    };
+    document.addEventListener("visibilitychange", onVisible);
     navigator.serviceWorker?.addEventListener("message", onNotice);
     const pool=sessions.current;
     return () => {
       active = false;
+      document.removeEventListener("visibilitychange", onVisible);
       navigator.serviceWorker?.removeEventListener("message", onNotice);
       for(const connection of pool.values())connection.stop();
       pool.clear();
@@ -225,7 +247,7 @@ export default function Page(){
           error={connection.feed.online?"":connection.message} disconnect={disconnect}
           forget={forget} leave={leave}
           openChat={openChat?.owner===owner?openChat.chat:undefined}
-          onOpenChat={()=>setOpenChat(undefined)}
+          onOpenChat={()=>setOpenChat(latest=>latest===openChat?undefined:latest)}
           onAddDesktop={()=>{setReturnTo(owner);setCode("");select("");}}
           picker={{
             owner,current,items,

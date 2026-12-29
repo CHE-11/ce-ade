@@ -366,7 +366,7 @@ export function relayClient(config:Config){
       stop();
       state.status="Relay stopped";
     },
-    async push(event:string,allowed:()=>boolean,chat?:string){
+    async push(event:string,allowed:()=>boolean,chat?:string,badge?:number){
       if(!config.sender || !state.ready)return;
       const sender=await config.sender;
       await Promise.all(phones?.map(async phone=>{
@@ -377,7 +377,7 @@ export function relayClient(config:Config){
         const peer=[...peers.values()].find(p=>p.key===phone.key&&active(p));
         if(peer && await notifyPeer(peer,id,event,chat)==="accepted")return;
         if(!current())return;
-        const request=await pushRequest(sender,sub,event,origin,id,chat);
+        const request=await pushRequest(sender,sub,event,origin,id,chat,badge);
         if(current())
           send({type:"push",...request});
       }) ?? []);

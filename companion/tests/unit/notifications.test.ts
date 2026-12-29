@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { showTestNotification } from "../../src/lib/notifications";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { showChatNotification } from "../../src/lib/push";
+import { showChatNotification, takeNotificationTarget, updateAppBadge } from "../../src/lib/push";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -51,7 +51,7 @@ it("displays a live alert through the desktop worker and handles background push
   });
   await Promise.all(pending);
   expect(postMessage).toHaveBeenCalledWith({ kind: "open-chat", owner, chat });
-  expect(navigate).toHaveBeenCalledWith("/?desktop=" + owner + "&chat=" + chat);
+  expect(navigate).not.toHaveBeenCalled();
   expect(focus).toHaveBeenCalled();
   expect(openWindow).not.toHaveBeenCalled();
 });
@@ -61,13 +61,21 @@ it("opens Companion on the notified chat when no window is already running", asy
   const chat = "c".repeat(64);
   const listeners = new Map();
   const openWindow = vi.fn();
+  const store = new Map<string, Response>();
+  const caches = { open: async () => ({
+    put: (key: string, response: Response) => store.set(key, response),
+    match: (key: string) => store.get(key),
+    delete: (key: string) => store.delete(key),
+  }) };
+  vi.stubGlobal("caches", caches);
   const self = {
+    caches,
     registration: { scope: "https://relay.test/push/" + owner + "/", showNotification: vi.fn() },
     addEventListener: listeners.set.bind(listeners),
     location: { origin: "https://relay.test" },
     clients: { matchAll: async () => [], openWindow },
   };
-  runInNewContext(readFileSync(new URL("../../public/sw.js", import.meta.url), "utf8"), { self, URL });
+  runInNewContext(readFileSync(new URL("../../public/sw.js", import.meta.url), "utf8"), { self, URL, Response });
   const pending: Promise<unknown>[] = [];
   listeners.get("notificationclick")({
     notification: { close: vi.fn(), data: { owner, chat } },
@@ -75,6 +83,41 @@ it("opens Companion on the notified chat when no window is already running", asy
   });
   await Promise.all(pending);
   expect(openWindow).toHaveBeenCalledWith("/?desktop=" + owner + "&chat=" + chat);
+  expect(await takeNotificationTarget()).toEqual({ owner, chat });
+  expect(await takeNotificationTarget()).toBeUndefined();
+});
+
+it("reconciles the live badge and tolerates unavailable APIs", async () => {
+  const setAppBadge = vi.fn(), clearAppBadge = vi.fn();
+  vi.stubGlobal("navigator", { setAppBadge, clearAppBadge });
+  await updateAppBadge(4);
+  await updateAppBadge(0);
+  expect(setAppBadge).toHaveBeenCalledExactlyOnceWith(4);
+  expect(clearAppBadge).toHaveBeenCalledTimes(1);
+  vi.stubGlobal("navigator", {});
+  await updateAppBadge(2);
+});
+
+it("sets and clears the background badge without blocking notifications", async () => {
+  const listeners = new Map();
+  const setAppBadge = vi.fn().mockRejectedValueOnce(Error("unsupported"));
+  const clearAppBadge = vi.fn();
+  const showNotification = vi.fn();
+  const self = {
+    navigator: { setAppBadge, clearAppBadge },
+    registration: { scope: "https://relay.test/push/" + "a".repeat(64) + "/", showNotification },
+    addEventListener: listeners.set.bind(listeners),
+  };
+  runInNewContext(readFileSync(new URL("../../public/sw.js", import.meta.url), "utf8"), { self, URL });
+  for (const badge of [3, 0, undefined, -1]) {
+    const pending: Promise<unknown>[] = [];
+    listeners.get("push")({ data: { json: () => ({ event: "done", badge }) },
+      waitUntil: (task: Promise<unknown>) => pending.push(task) });
+    await Promise.all(pending);
+  }
+  expect(showNotification).toHaveBeenCalledTimes(4);
+  expect(setAppBadge).toHaveBeenCalledExactlyOnceWith(3);
+  expect(clearAppBadge).toHaveBeenCalledTimes(1);
 });
 
 it("does not prompt for permission when a desktop sends a test", async () => {

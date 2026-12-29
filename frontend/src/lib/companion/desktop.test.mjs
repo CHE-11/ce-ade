@@ -98,6 +98,17 @@ test("alert chat ids match the shared catalog conversation", async () => {
   assert.equal(catalog.chats.some((row) => row.id === id || row.segment === id), true);
   assert.equal(await alertChatId({ project: "two", agent: "Agent", session: "chat", event: "done" }, { thread: "legacy" }), "legacy");
 });
+test("push counts shared chats once without marking unseen chats read", async () => {
+  const { alertDetails, state, chat } = await setup();
+  const detail = { project: "two", agent: "Agent", session: "chat", event: "question" };
+  const key = ["one", "Agent", "chat"].join("\0");
+  state.activity[key] = { activity: { kind: "done" }, seen: false };
+  const all = await alertDetails(detail, { access }, () => true);
+  assert.deepEqual(all, { chat: chat.id, badge: 2 });
+  assert.equal(state.activity[key].seen, false);
+  const scoped = await alertDetails(detail, { access, scope: { projects: ["b"] } }, () => true);
+  assert.deepEqual(scoped, { chat: chat.id, badge: 1 });
+});
 async function setup() {
   const calls = [];
   const projects = [
@@ -237,15 +248,15 @@ async function setup() {
       },
     },
   };
-  const { desktopBridge, sharesAlert, alertChatId } = await load("./desktop.ts", mocks);
+  const { desktopBridge, sharesAlert, alertChatId, alertDetails } = await load("./desktop.ts", mocks);
   const bridge = desktopBridge();
   const run = (cmd, permissions = access, active = () => true, scope) => bridge(permissions, active, cmd, "receipt", scope);
   const catalog = await run();
   const chat = catalog.chats.find((c) => c.project === catalog.projects[1].id);
-  return { stored, state, calls, run, catalog, chat, plan, projects, settingsObj, sharesAlert, alertChatId, client:mocks["../agent-client"],gateway:mocks["../ai-chat-gateway"],desktopBridge };
+  return { stored, state, calls, run, catalog, chat, plan, projects, settingsObj, sharesAlert, alertChatId, alertDetails, client:mocks["../agent-client"],gateway:mocks["../ai-chat-gateway"],desktopBridge };
 }
 test("a provider change keeps one conversation, history, worktree and routing across reconnects", async()=>{
-  const {state,calls,run,catalog,client,desktopBridge}=await setup();
+  const {state,calls,run,catalog,client,desktopBridge,alertDetails}=await setup();
   state.runtime.builtinAgents.push("Other");
   const first=catalog.chats.find(c=>c.project===catalog.projects[0].id);
   const change={kind:"switchProvider",id:first.id,segment:first.segment,agent:"Other",text:"continue here"};
@@ -276,6 +287,9 @@ test("a provider change keeps one conversation, history, worktree and routing ac
   assert.equal(chat.id,first.id);
   assert.equal(chat.title,first.title);
   assert.equal(chat.agent,"Other");
+  const alert = await alertDetails({project:"one",agent:"Other",session:"fresh",event:"done"},
+    {access,scope:{projects:["a"]}},()=>true);
+  assert.deepEqual(alert,{chat:first.id,badge:0});
   assert.deepEqual(chat.messages,[{role:"Agent",text:"earlier"},{role:"Other",text:"later"}]);
   assert.equal(await request({kind:"send",id:first.id,segment:first.segment,text:"stale"}),false);
   const bind = {kind:"worktree", project:first.project, id:first.id, worktree:null};
