@@ -1,11 +1,8 @@
 import { ConnectRuntime } from "../components/Panels/ConnectPanel/ConnectPanel";
-import { DumbPage } from "./Dumb.page";
 import { initialMode, useWorkspaceMode } from "../lib/window-state";
 import { LocalFileEditor } from "../components/ChatMode/LocalFileEditor";
 import type { ExplorerChat } from "@/lib/explorer-selection";
 import { ChatMode } from "../components/ChatMode/ChatMode";
-import { KnowledgeMode } from "../components/KnowledgeMode/KnowledgeMode";
-import type { KnowledgePaletteMode } from "../components/KnowledgeMode/KnowledgePalette";
 import { CommandViewer } from "../components/Agent/CommandViewer";
 import { taskConfigChanged } from "../lib/runtime/task-config";
 import { listen } from "@tauri-apps/api/event";
@@ -40,7 +37,7 @@ import { AGENT_CONTEXT_EVENT, AGENT_FOCUS_EVENT, type AgentContextRequest } from
 import { openNewAgentChat } from "../lib/reuse-editor-tab";
 import { startBrowserAgent } from "../lib/browser-agent";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { chooseFile, closeAgentFile, saveFile, confirmFileExit, temporaryFiles, leaveFile, openFiles, restoreFiles, useFiles } from "../lib/standalone";
+import { chooseFile, closeAgentFile, saveFile, confirmFileExit, leaveFile, openFiles, restoreFiles, useFiles } from "../lib/standalone";
 import { useKeybindings, type Command } from "../lib/commands";
 import { applyShortcut } from "../lib/shortcuts";
 import { useDevFeedback } from "../lib/dev-feedback";
@@ -249,11 +246,6 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   const agentMode = mode === "agent";
   const dashboardMode = mode === "dashboard";
   const chatMode = mode === "chat";
-  const knowledgeMode = mode === "knowledge";
-  const dumbMode = mode === "dumb";
-  const [dumbRoot, setDumbRoot] = useState("");
-  const dumbPath = temporaryFiles.useFiles(state => state.active);
-  const confirmVaultChange = useRef<() => Promise<boolean>>(null);
   useEffect(() => {
     void setWindowMode(mode).catch(() => {});
   }, [mode]);
@@ -262,17 +254,6 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   const [localFileScope, setLocalFileScope] = useState<string>();
   const localFileScopeRef = useRef(localFileScope);
   localFileScopeRef.current = localFileScope;
-  const [knowledgeRoot, setKnowledgeRoot] = useState<string | undefined>(() => {
-    const launch = launches[0];
-    // Without a root, Knowledge mode opens the last vault, so a launch with only a file needs its folder here.
-    return launch?.mode === "knowledge" ? launch.folders[0] ?? launch.files[0]?.replace(/[^\\/]+$/, "") : undefined;
-  });
-  const knowledgeRootRef = useRef(knowledgeRoot);
-  knowledgeRootRef.current = knowledgeRoot;
-  const [knowledgeFiles, setKnowledgeFiles] = useState<string[]>([]);
-  const [knowledgeFileNonce, setKnowledgeFileNonce] = useState(0);
-  const [knowledgePalette, setKnowledgePalette] = useState<KnowledgePaletteMode | null>(null);
-  const [vaultShortcuts, setVaultShortcuts] = useState<Record<string, string>>({});
   const settingsFolder = useSettings(state => state.settings?.settingsFolder);
   useTranscriptSync(active?.localPath && active.path === agentProject ? active.path : null, settingsFolder);
   const [explorerChat, setExplorerChat] = useState<ExplorerChat>();
@@ -382,11 +363,9 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     const local = chatMode ? localRoot ?? localFileScope : undefined;
     let name = local ? fileName(local) || local : projectName;
     if (dashboardMode) name = "Dashboard";
-    if (dumbMode) name = fileName(dumbPath || dumbRoot) || "Dumb";
-    if (knowledgeMode) name = knowledgeRoot ? fileName(knowledgeRoot) || knowledgeRoot : "Knowledge";
     const base = name ? `ce-ade - ${name}` : "ce-ade";
     document.title = import.meta.env.DEV ? `${base} (DEV MODE)` : base;
-  }, [dashboardMode, chatMode, dumbMode, dumbPath, dumbRoot, knowledgeMode, knowledgeRoot, localRoot, localFileScope, projectName]);
+  }, [dashboardMode, chatMode, localRoot, localFileScope, projectName]);
 
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
@@ -411,31 +390,6 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
         }
         for (const { folders, files, errors, forwarded, mode } of requests) {
           if (cancel) return;
-          if (mode === "dumb" || mode === "knowledge") {
-            showWorkspace(mode);
-            const notices = [...errors];
-            if (folders.length > 1) notices.push("Only the first folder was opened. Open other folders one at a time.");
-            if (notices.length) workspaceRef.current.reportError(notices.join(" "));
-            const folder = folders[0] ?? files[0]?.replace(/[^\\/]+$/, "");
-            if (mode === "dumb") {
-              if (folder) setDumbRoot(folder);
-              if (files.length) await temporaryFiles.openFiles(files);
-              continue;
-            }
-            const current = knowledgeRootRef.current;
-            const withinVault = current && !folders.length && files.every(path => relativeTo(current, path) !== null);
-            if (folder && !withinVault && (!current || !sameProject(current, folder))) {
-              if (current && confirmVaultChange.current && !await confirmVaultChange.current()) continue;
-              knowledgeRootRef.current = folder;
-              setKnowledgeRoot(folder);
-              setKnowledgeFiles([]);
-            }
-            if (files.length) {
-              setKnowledgeFiles(files);
-              setKnowledgeFileNonce(nonce => nonce + 1);
-            }
-            continue;
-          }
           if (errors.length) workspaceRef.current.reportError(errors.join(" "));
           if (mode && !folders.length && !files.length) {
             showWorkspace(mode);
@@ -1200,25 +1154,16 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
         mode={mode}
         onModeChange={showWorkspace}
         active={active ?? (multiProject && projectPath ? { id: group?.id ?? "all-projects", name: projectName, path: projectPath, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 } : null)}
-        hasVault={!!knowledgeRoot}
-        vaultShortcuts={vaultShortcuts}
-        onQuickOpen={() => knowledgeMode ? setKnowledgePalette("files") : openQuick("")}
+        onQuickOpen={() => openQuick("")}
         onDeepSearch={() => openQuick("", "deep-search")}
         canDeepSearch={projects.some((item) => item.localPath && item.path)}
-        onCommands={() => knowledgeMode ? setKnowledgePalette("commands") : openQuick(">")}
+        onCommands={() => openQuick(">")}
       />
       {dashboardMode && <Dashboard onAddProject={handleAddProject} onShowAgent={() => showWorkspace("agent")} />}
       {started.has("chat") && <ChatMode key={settingsFolder} folder={settingsFolder} visible={chatMode} workspace={workspace}
         onShowChat={dashboardMode ? () => showWorkspace("chat") : undefined}
         explorerChat={explorerChat} localRoot={localRoot} localFileScope={localFileScope} localPath={standalone || undefined}
         showStatusBar={!zen} updates={updates} onOpenEditorSettings={() => ui.openSettings("editor")} />}
-      {started.has("dumb") && <DumbPage visible={dumbMode} root={dumbRoot} setRoot={setDumbRoot} />}
-      {started.has("knowledge") && <KnowledgeMode confirmChange={confirmVaultChange} visible={knowledgeMode} root={knowledgeRoot} files={knowledgeFiles}
-        fileNonce={knowledgeFileNonce} palette={knowledgePalette} setPalette={setKnowledgePalette}
-        onShortcutsChange={setVaultShortcuts}
-        workspace={workspace} showStatusBar={!zen} updates={updates}
-        onOpenEditorSettings={() => ui.openSettings("editor")}
-        onRootChange={folder => { knowledgeRootRef.current = folder; setKnowledgeRoot(folder); setKnowledgeFiles([]); }} />}
       <ProjectFocusVisible value={!dashboardMode}>
       <div id="agent-workspace" inert={!agentMode} className={agentMode ? "contents" : "hidden"}>
       {!workspace.gitReady ? (

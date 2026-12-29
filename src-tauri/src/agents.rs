@@ -1644,12 +1644,6 @@ fn mcp_args(app: &AppHandle, project: &str, agent: &str, session: &str, turn: Op
         });
         servers.push(questions);
     }
-    if crate::vault::is_session(session)
-        && let Ok(vault) = crate::vault::agent_server(app, project)
-    {
-        servers.retain(|server| !server.name.eq_ignore_ascii_case(&vault.name));
-        servers.push(vault);
-    }
     if settings.agents.computer_use && crate::computer::session_computer_use(project, agent, session) {
         if let Ok(computer) = crate::computer::agent_server() {
             servers.retain(|server| {
@@ -2270,34 +2264,6 @@ pub(crate) fn restricted_completion(
     }
     let _ = (project, model, prompt, timeout);
     Err(format!("{agent} is not a configured agent."))
-}
-
-const WRITING_SESSION: &str = "ce-ade-knowledge-inline";
-
-/// One reply for writing in a note. It has no tools and is never saved as a chat.
-pub(crate) fn writing_completion(project: &str, agent: &str, model: Option<String>, turn_id: &str, prompt: String, timeout_secs: u32) -> Result<String, String> {
-    validate_token(agent, "agent")?;
-    validate_token(turn_id, "turn ID")?;
-    if !host::supports(agent) {
-        return Err(format!("{agent} is not a configured agent."));
-    }
-    let request = PromptRequest {
-        turn_id: turn_id.into(), project: project.into(), agent: agent.into(), session: WRITING_SESSION.into(), prompt, model,
-        permission_mode: "policy".into(), policy_json: r#"{"defaultAction":"deny"}"#.into(), timeout_secs: timeout_secs.clamp(10, 600),
-        ..Default::default()
-    };
-    let stop = prompt_stop::Guard::register(&request)?;
-    let mut reply = String::new();
-    let result = stop.run(|| {
-        let _registered = remote::Registered::new(&request);
-        reply = completed(remote::complete(None, &request, "none")?)?;
-        Ok(TurnResult { turn_id: turn_id.into(), status: TurnStatus::Done, code: None, stop_reason: None, record_id: None, message: None, stderr: String::new(), argv: Vec::new() })
-    })?;
-    if result.status == TurnStatus::Done { Ok(reply) } else { Err("The request was stopped.".into()) }
-}
-
-pub(crate) fn cancel_writing(app: &AppHandle, project: &str, agent: &str, turn_id: &str) -> Result<(), String> {
-    cancel(app, project, agent, WRITING_SESSION, Some(turn_id), false)
 }
 
 pub fn generate_chat_title(
@@ -4327,14 +4293,6 @@ pub(crate) fn fill_skill_roots(app: &AppHandle, request: &mut PromptRequest) {
                 .display()
                 .to_string(),
         );
-        if crate::vault::is_session(&request.session) {
-            let vault_skills = Path::new(&project).join(".ce-ade-vault").join("skills");
-            if vault_skills.is_dir() {
-                request.skill_roots.push(
-                    crate::files::display_path(&vault_skills).display().to_string(),
-                );
-            }
-        }
     }
 }
 
@@ -4358,8 +4316,6 @@ fn prepare_prompt(app: &AppHandle, request: &mut PromptRequest) -> Result<Vec<St
 
     let (guided, rules) = if request.simple_turn() {
         (simple::input(request)?, Vec::new())
-    } else if crate::vault::is_session(&request.session) {
-        crate::agent_rules::prepend_vault(root, &request.prompt, &request.rule_paths)
     } else {
         let guided = crate::project_ade::wrap_task_guidance(&request.project, &request.prompt);
         crate::agent_rules::prepend(root, &guided, &request.rule_paths)

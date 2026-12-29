@@ -50,13 +50,12 @@ export type PathMove = { from: string; to: string };
 export type MoveOpenFiles = (moves: PathMove[], apply: () => Promise<unknown>) => Promise<void>;
 
 /** Match original names so swaps don't cascade. Apply child changes before their parents. */
-export function movedPaths(moves: PathMove[], checkClosed: (path: string) => void, root?: string) {
+export function movedPaths(moves: PathMove[], checkClosed: (path: string) => void) {
   const sources = new Set(moves.map(move => projectKey(move.from)));
   for (const { to } of moves) {
     if (!sources.has(projectKey(to))) checkClosed(to);
   }
-  const full = (path: string) => root ? joinPath(root, path) : path;
-  const changes = moves.map(({ from, to }) => ({ key: projectKey(full(from)), from: full(from), to: full(to) }))
+  const changes = moves.map(({ from, to }) => ({ key: projectKey(from), from, to }))
     .sort((a, b) => b.from.length - a.from.length);
   return (path: string) => {
     const key = projectKey(path);

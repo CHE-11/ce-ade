@@ -152,6 +152,7 @@ import {
   setAgentSessionSummary,
   setAgentMode,
   setAgentModel,
+  isLegacyNoteSession,
 } from "../agent-client";
 import { BUILTIN_AGENTS, agentEnabled, antigravityBaseModel, antigravityEffort, composerModels, providerModels, rejectsImages, defaultThinking, isThinkingLevel, offeredThinking, clampThinking } from "../agent-models";
 import { pluginContext, pluginMemory } from "../git-client";
@@ -174,7 +175,6 @@ import { conversationContext, isUsageExhausted } from "../agent-continue";
 import { identity, linkProvider } from "../companion/provider-chain";
 import { copyForTextBatch, finalReplyIndex, savedFinalReply } from "../agent-transcript-rows";
 import { chatProjects, saveChatProjects, scopeKey } from "../chat-projects";
-import { isKnowledgeSession } from "../knowledge-vault";
 import { newId, projectKey, relativeTo, sameProject } from "../paths";
 import { alertAgentApproval, alertAgentQuestion, alertAgentTurn } from "../agent-alerts";
 import { companionApprovalDetail, watchingPermissionTurn } from "../agent-permissions";
@@ -921,8 +921,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
     const rows = await runningAgentTurns().catch(() => []);
     for (const row of rows) {
       if (get().project !== project || generation !== projectGeneration) return;
-      // The Knowledge workspace joins its own turns.
-      if (isKnowledgeSession(row.session)) continue;
+      if (isLegacyNoteSession(row.session)) continue;
       if (!sameProject(row.project, project) || turnOwners.has(row.turnId)) continue;
       const key = ensureState(row.agent, row.session);
       const state = get().states[key];

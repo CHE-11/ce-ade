@@ -105,7 +105,6 @@ async function gatewayClient(apiKey?: string) {
   return createGateway({ apiKey: key.trim(), fetch: gatewayFetch });
 }
 
-// Temporary chat can stream directly without preparing or persisting a conversation.
 type GatewayPrompt = Pick<AiChatPrepared, "model" | "thinking" | "fast" | "messages" | "editableFiles">;
 
 /** Status, message and response body only. Request headers and bodies stay out of the log. */

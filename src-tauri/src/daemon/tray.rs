@@ -6,11 +6,9 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 pub const TOOLTIP: &str = "ce-ade daemon";
 pub const KILL: &str = "Kill daemon";
 pub const FROM_TRAY: &str = "--from-tray";
-const MODES: [(&str, &str); 4] = [
+const MODES: [(&str, &str); 2] = [
     ("Open Agent Mode", "agent"),
     ("Open Chat Mode", "chat"),
-    ("Open Knowledge Mode", "knowledge"),
-    ("Open Dumb Mode", "dumb"),
 ];
 /// Keeps the icon's place in the tray when Windows can tell one signed build from the next.
 const GUID: u128 = 0x6c3e_9a21_4b70_4f18_9d2a_7e5c_1b84_0f33;

@@ -191,11 +191,6 @@ import type {
   ClipboardFilePaths,
   CommitDiff,
   FileCommit,
-  VaultChange,
-  VaultHit,
-  VaultRun,
-  VaultRunText,
-  VaultUndoResult,
   CommitRequest,
   CommitVerbosity,
   DirEntry,
@@ -531,58 +526,6 @@ export function deleteBranch(repo: string, name: string, force: boolean, remote:
 
 export function repoGraph(path: string, limit: number) {
   return invoke<RepoGraph>("repo_graph", { path, limit });
-}
-
-/** Brings the vault's local search index up to date. `paths` are the changed files; leave them out to check the whole vault. */
-export function vaultIndexUpdate(root: string, paths: string[] | null) {
-  return invoke<number>("vault_index_update", { root, paths });
-}
-
-export function vaultSearch(root: string, query: string, current: string | null, limit = 50) {
-  return invoke<VaultHit[]>("vault_search", { root, query, current, limit });
-}
-
-/** Remembers the vault's notes before an AI run, so its changes can be undone. */
-export function vaultRunBegin(root: string, id: string, label: string, chat: string | null) {
-  return invoke<void>("vault_run_begin", { root, id, label, chat });
-}
-
-/** Records what changed since the run began. Null when no run with this ID was started. */
-export function vaultRunFinish(root: string, id: string, late: boolean) {
-  return invoke<VaultRun | null>("vault_run_finish", { root, id, late });
-}
-
-/** Marks notes you saved while a run is going, so undoing the run keeps them. */
-export function vaultRunMark(root: string, paths: string[]) {
-  return invoke<void>("vault_run_mark", { root, paths });
-}
-
-/** Undoes a whole run, or only `paths`. A note that changed since the run is left alone. */
-export function vaultRunUndo(root: string, id: string, paths: string[] | null = null) {
-  return invoke<VaultUndoResult>("vault_run_undo", { root, id, paths });
-}
-
-/** Newest first. */
-export function vaultRunList(root: string) {
-  return invoke<VaultRun[]>("vault_run_list", { root });
-}
-
-export function vaultRunText(root: string, id: string, path: string) {
-  return invoke<VaultRunText>("vault_run_text", { root, id, path });
-}
-
-/** Writes a batch of notes as one undoable run. All notes are checked before any is written. */
-export function vaultRunApply(root: string, id: string, label: string, changes: VaultChange[]) {
-  return invoke<VaultRun>("vault_run_apply", { root, id, label, changes });
-}
-
-/** One reply for writing in a note, without a chat or tools. */
-export function knowledgeComplete(request: { root: string; turnId: string; agent: string; model: string | null; prompt: string; timeoutSecs: number }) {
-  return invoke<string>("knowledge_complete", request);
-}
-
-export function knowledgeCancel(request: { root: string; agent: string; turnId: string }) {
-  return invoke<void>("knowledge_cancel", request);
 }
 
 /** Commits that changed one file, newest first. `file` is absolute. Empty outside a repository. */

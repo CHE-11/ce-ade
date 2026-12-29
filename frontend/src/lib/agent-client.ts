@@ -3,7 +3,6 @@ import { capturedFiles, rememberTurn } from "./turn-changes";
 import { invoke } from "./performance/ipc";
 import { timedAgentRead } from "./performance/agent-timing";
 import type { AgentHistoryCursor, AgentHistoryHit, AgentHistoryMatch, AgentHistoryPage } from "../../../types/git";
-import { isKnowledgeSession } from "./knowledge-vault";
 import { profiling } from "./performance/profiler";
 import type { AgentAttachment, AgentPermissionDecision, AgentProcessStatus, AgentQuestionAnswer, AgentRuntimeStatus, AgentServiceDiagnostics, AgentServiceStatus, AgentSession, CompatMatrixInput, CompatMatrixResult, DaemonTestPromptInput, DaemonTestResult, PromptRequest, RunningAgentTurn, TurnResult } from "../../../types/agents";
 
@@ -17,22 +16,21 @@ export function agentSessionPresence(project: string, agent: string, names: stri
   return invoke<Record<string, SessionPresence>>("agent_session_presence", { project, agent, names });
 }
 
-function withoutKnowledgeChat(sessions: AgentSession[]) {
-  return sessions.filter(session => !isKnowledgeSession(session.name));
+// Keep sessions saved by the former notes workspace out of project chats.
+export function isLegacyNoteSession(name: string) {
+  return name === "knowledge-vault" || name.startsWith("knowledge-vault-");
 }
 
-/** Chats of the Knowledge workspace, newest first. */
-export async function knowledgeSessions(project: string, agent: string) {
-  const sessions = await invoke<AgentSession[]>("agent_sessions", { project, agent, includeClosed: false, indexHistory: false });
-  return sessions.filter(session => isKnowledgeSession(session.name));
+function projectSessions(sessions: AgentSession[]) {
+  return sessions.filter(session => !isLegacyNoteSession(session.name));
 }
 
 export function agentRecentSessions(project: string, agent: string) {
-  return timedAgentRead("list", () => invoke<AgentSession[]>("agent_recent_sessions", { project, agent })).then(withoutKnowledgeChat);
+  return timedAgentRead("list", () => invoke<AgentSession[]>("agent_recent_sessions", { project, agent })).then(projectSessions);
 }
 
 export function agentSessions(project: string, agent: string, includeClosed = false, indexHistory = false) {
-  return timedAgentRead("list", () => invoke<AgentSession[]>("agent_sessions", { project, agent, includeClosed, indexHistory })).then(withoutKnowledgeChat);
+  return timedAgentRead("list", () => invoke<AgentSession[]>("agent_sessions", { project, agent, includeClosed, indexHistory })).then(projectSessions);
 }
 
 export function agentHistoryDetail(project: string, agent: string, name: string, cursor: AgentHistoryCursor & { recordId: string }) {

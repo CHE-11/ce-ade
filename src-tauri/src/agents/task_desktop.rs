@@ -265,9 +265,9 @@ fn cleanup() {
             crate::task_bridge::start(app.handle().clone())?;
             let (ready, wait) = mpsc::channel();
             app.listen("fixture-ready", move |_| { let _ = ready.send(()); });
-            // A Knowledge window runs the task pump too. It must not claim main's terminals.
+            // A Chat window runs the task pump too. It must not claim main's terminals.
             let failures = Arc::new(Mutex::new(Vec::new()));
-            for label in ["workspace-knowledge-1", "main"] {
+            for label in ["workspace-chat-1", "main"] {
                 let failures = failures.clone();
                 WebviewWindowBuilder::new(app,label,WebviewUrl::CustomProtocol("fixture://localhost/".parse()?))
                     .visible(false)

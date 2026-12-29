@@ -8,15 +8,7 @@ fn main() {
         println!("cargo:rustc-link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'");
         println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
     }
-    // Keep icon resources available for existing pinned shortcuts.
-    let root = std::env::var("CARGO_MANIFEST_DIR").unwrap().replace('\\', "/");
-    let mut windows = tauri_build::WindowsAttributes::new();
-    for (id, name) in [(32601, "knowledge"), (32602, "dumb")] {
-        let icon = format!("{root}/icons/{name}/icon.ico");
-        println!("cargo:rerun-if-changed={icon}");
-        windows = windows.append_rc_content(format!("{id} ICON \"{icon}\"\n"));
-    }
-    if let Err(error) = tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows)) {
+    if let Err(error) = tauri_build::try_build(tauri_build::Attributes::new()) {
         println!("{error:#}");
         std::process::exit(1);
     }

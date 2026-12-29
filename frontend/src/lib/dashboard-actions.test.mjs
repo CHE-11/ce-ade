@@ -69,7 +69,7 @@ async function loadTopBar() {
   return { TopBar, layout };
 }
 
-test("all five top bar controls switch the current workbench and keep its editors mounted", async () => {
+test("all three top bar controls switch the current workbench and keep its editors mounted", async () => {
   const hooks = renderHooks();
   const { initialMode, useWorkspaceMode } = await load("./window-state.ts", {
     react: { ...hooks, useRef: hooks.useRef.bind(hooks) },
@@ -77,20 +77,20 @@ test("all five top bar controls switch the current workbench and keep its editor
   const { TopBar } = await loadTopBar();
   const render = () => hooks.render(useWorkspaceMode, initialMode("workspace-dumb-7"));
   let state = render();
-  assert.equal(state.mode, "dumb");
-  for (const mode of ["agent", "knowledge", "chat", "dumb", "dashboard", "knowledge", "agent"]) {
+  assert.equal(state.mode, "agent");
+  for (const mode of ["chat", "dashboard", "agent"]) {
     const bar = TopBar({ mode: state.mode, onModeChange: state.showWorkspace });
     find(bar, "top-bar-mode-" + mode).onClick();
     state = render();
     assert.equal(state.mode, mode);
     assert.equal(state.modeRef.current, mode);
   }
-  for (const mode of ["chat", "knowledge", "dumb"]) assert.ok(state.started.has(mode));
+  assert.ok(state.started.has("chat"));
 });
 
-test("Dumb keeps temporary edits out of Chat and file history", async () => {
+test("Chat retains standalone file history and blocks exit on an unsaved draft", async () => {
   const writes = [];
-  const { temporaryFiles, useFiles, openFiles, updateFile, confirmFileExit } = await load("./standalone.ts", {
+  const { useFiles, openFiles, updateFile, confirmFileExit } = await load("./standalone.ts", {
     zustand: await import("zustand"),
     "./paths": { sameProject: (a, b) => a === b },
     "./workspace-state": { writeState: (_, state) => writes.push(state) },
@@ -100,60 +100,11 @@ test("Dumb keeps temporary edits out of Chat and file history", async () => {
   await openFiles(["shared.md"]);
   updateFile("shared.md", { draft: "chat" });
   const chat = useFiles.getState();
-  await temporaryFiles.openFiles(["shared.md", "private.md"]);
-  temporaryFiles.updateFile("shared.md", { draft: "temporary" });
-  assert.equal(temporaryFiles.useFiles.getState().active, "private.md");
-  assert.equal(temporaryFiles.useFiles.getState().docs.get("shared.md").draft, "temporary");
-  assert.equal(useFiles.getState(), chat);
   assert.equal(chat.docs.get("shared.md").draft, "chat");
   assert.equal(writes.length, 1);
-  updateFile("shared.md", { draft: "original" });
   assert.equal(await confirmFileExit(), false);
-});
-
-test("Dumb keeps drafts, active file and recents across a folder rename and a failed rename", async () => {
-  const paths = await load("./paths.ts");
-  const writes = [];
-  const { temporaryFiles: files } = await load("./standalone.ts", {
-    zustand: await import("zustand"), "./paths": paths,
-    "./git-client": { standaloneDocument: async (path, change) => {
-      if (change) writes.push(path);
-      return { path, file: { path, text: change?.text ?? "original" } };
-    } },
-  });
-  await files.openFiles(["/root/ab/n.md", "/root/a/n.md"]);
-  files.updateFile("/root/a/n.md", { draft: "edit" });
-  const move = apply => files.moveFiles("/root", [{ from: "a", to: "b" }], apply);
-  await assert.rejects(move(async () => { throw Error("failed"); }), /failed/);
-  assert.equal(files.useFiles.getState().active, "/root/a/n.md");
-  await move(async () => files.updateFile("/root/a/n.md", { draft: "latest" }));
-  const { docs, active, recent } = files.useFiles.getState();
-  assert.deepEqual([...recent], ["/root/b/n.md", "/root/ab/n.md"]);
-  assert.equal(active, "/root/b/n.md");
-  assert.equal(docs.has("/root/a/n.md"), false);
-  assert.equal(docs.get(active).draft, "latest");
-  assert.equal(docs.get(active).file.path, active);
-  await files.saveFile(active);
-  assert.deepEqual(writes, [active]);
-});
-
-test("Dumb removes deleted files from open tabs and recents only after success", async () => {
-  const { temporaryFiles: files } = await load("./standalone.ts", {
-    zustand: await import("zustand"), "./paths": await load("./paths.ts"),
-    "./git-client": { standaloneDocument: async path => ({ path, file: { text: "original" } }) },
-  });
-  await files.openFiles(["/root/ab/n.md", "/other/a/n.md", "/root/a/n.md", "/root/a/sub/x.md"]);
-  files.updateFile("/root/a/sub/x.md", { draft: "edit" });
-  const remove = apply => files.removeFiles("/root", "a", apply);
-  await assert.rejects(remove(async () => { throw Error("locked"); }), /locked/);
-  assert.equal(files.useFiles.getState().docs.get("/root/a/sub/x.md").draft, "edit");
-  await remove(async () => assert.equal(files.useFiles.getState().docs.size, 4));
-  const { docs, recent, active } = files.useFiles.getState();
-  assert.deepEqual([...docs.keys()], ["/root/ab/n.md", "/other/a/n.md"]);
-  assert.deepEqual([...recent], ["/other/a/n.md", "/root/ab/n.md"]);
-  assert.equal(active, "/other/a/n.md");
-  await files.removeFiles("/root", "ab/n.md", async () => {});
-  assert.equal(files.useFiles.getState().active, active);
+  updateFile("shared.md", { draft: "original" });
+  assert.equal(await confirmFileExit(), true);
 });
 
 test("Chat questions follow open tabs from running to unread and disappear after viewing", async () => {
@@ -202,15 +153,19 @@ test("the Dashboard segment selects a workspace and carries the waiting count an
   let mode = "agent";
   const { TopBar, layout } = await loadTopBar();
   const render = () => TopBar({ mode, onModeChange: next => { mode = next; } });
-  const iconsOnly = render();
-  layout.railLabels = true;
-  const labeled = render();
-  for (const mode of ["dashboard", "agent", "chat", "knowledge", "dumb"]) {
-    const id = `top-bar-mode-${mode}`;
-    assert.ok(find(iconsOnly, id + "-icon"));
-    assert.ok(find(iconsOnly, id)["aria-label"]);
-    assert.equal(find(iconsOnly, id + "-label"), undefined);
-    assert.ok(find(labeled, id + "-label"));
+  for (const railLabels of [false, true]) {
+    layout.railLabels = railLabels;
+    const bar = render();
+    assert.equal(find(bar, "top-bar-mode-knowledge"), undefined);
+    assert.equal(find(bar, "top-bar-mode-dumb"), undefined);
+    for (const label of ["Dashboard", "Agent", "Chat"]) {
+      const id = `top-bar-mode-${label.toLowerCase()}`;
+      assert.ok(find(bar, id + "-icon"));
+      assert.ok(find(bar, id)["aria-label"]);
+      const caption = find(bar, id + "-label");
+      assert.equal(caption?.children, label);
+      assert.doesNotMatch(caption.className ?? "", /\bhidden\b/);
+    }
   }
   const button = find(render(), "top-bar-mode-dashboard");
   assert.equal(button["aria-pressed"], false);
@@ -223,40 +178,6 @@ test("the Dashboard segment selects a workspace and carries the waiting count an
   assert.equal(find(render(), "top-bar-quick-open"), undefined);
   find(render(), "top-bar-mode-agent").onClick();
   assert.ok(find(render(), "top-bar-quick-open"));
-});
-
-test("Knowledge top bar offers file search and commands with a vault and no Agent project", async () => {
-  const { TopBar } = await loadTopBar();
-  const { KnowledgePalette } = await load("../components/KnowledgeMode/KnowledgePalette.tsx", {
-    react: React, "@/lib/cn": { cn: () => "" }, "@/lib/commands": { fuzzyScore: () => 1 },
-  });
-  const renderPalette = mode => renderToStaticMarkup(React.createElement(KnowledgePalette, {
-    open: true, mode, loadingFiles: false, items: [
-      { id: "file", group: "Files", label: "Diary.md" },
-      { id: "command", group: "Commands", label: "Open graph" },
-    ],
-  }));
-  const render = hasVault => TopBar({
-    mode: "knowledge", hasVault, active: null,
-    onQuickOpen: () => renderPalette("files"), onCommands: () => renderPalette("commands"),
-  });
-  const bar = render(true);
-  const search = find(bar, "top-bar-knowledge-quick-open");
-  const commands = find(bar, "top-bar-knowledge-commands");
-  assert.equal(search.disabled, false);
-  assert.equal(commands.disabled, false);
-  assert.match(search.title, /Search files.*Ctrl\+P/);
-  assert.match(commands.title, /Ctrl\+Shift\+P/);
-  assert.equal(find(bar, "top-bar-deep-search"), undefined);
-  const files = search.onClick();
-  assert.match(files, /Diary\.md/);
-  assert.doesNotMatch(files, /Open graph/);
-  const actions = commands.onClick();
-  assert.match(actions, /Open graph/);
-  assert.doesNotMatch(actions, /Diary\.md/);
-  assert.equal(find(render(false), search.id).disabled, true);
-  assert.equal(find(render(false), commands.id).disabled, true);
-  assert.ok(find(TopBar({ mode: "agent" }), "top-bar-deep-search"));
 });
 
 test("the Dashboard reveals Agent only after a project or chat opens successfully", async () => {

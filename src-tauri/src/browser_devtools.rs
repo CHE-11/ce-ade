@@ -545,7 +545,7 @@ mod tests {
     #[test]
     fn debugging_caller_requires_matching_window_and_live_owner() {
         assert!(can_change_debugging("main", "main", |_| false));
-        for owner in ["main", "workspace-chat-1", "workspace-agent-2", "workspace-dumb-3"] {
+        for owner in ["main", "workspace-chat-1", "workspace-agent-2", "workspace-dashboard-3"] {
             let view = format!("settings-{owner}");
             assert!(can_change_debugging(&view, &view, |label| label == owner));
             assert!(!can_change_debugging(&view, &view, |_| false));
@@ -557,7 +557,7 @@ mod tests {
             "workspace-chat-1", "settings-unknown", "settings-float-browser-1",
             "settings-workspace-other-1", "settings-workspace-chat-0",
             "settings-workspace-chat-01", "settings-workspace-chat-+1",
-            "settings-workspace-agent-", "settings-workspace-dumb-3-extra",
+            "settings-workspace-agent-", "settings-workspace-dashboard-3-extra",
         ] {
             assert!(!can_change_debugging(view, view, |_| true), "{view}");
         }

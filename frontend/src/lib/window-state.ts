@@ -4,8 +4,6 @@ import type { WindowMode } from "../../../types/git";
 export function initialMode(label: string) {
   if (label.startsWith("workspace-dashboard-")) return "dashboard";
   if (label.startsWith("workspace-chat-")) return "chat";
-  if (label.startsWith("workspace-knowledge-")) return "knowledge";
-  if (label.startsWith("workspace-dumb-")) return "dumb";
   return "agent";
 }
 

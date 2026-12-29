@@ -1,8 +1,8 @@
-import { Children, isValidElement, type ComponentProps, type ReactElement, type ReactNode } from "react";
+import { Children, isValidElement, type ReactElement, type ReactNode } from "react";
 import type { Components } from "react-markdown";
-import Markdown, { defaultUrlTransform } from "react-markdown";
+import Markdown from "react-markdown";
 import rehypeRaw from "rehype-raw";
-import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
+import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { cn } from "../../../lib/cn";
 import { markdownSections } from "../../../lib/markdown-sections";
@@ -14,26 +14,8 @@ type PullRequestMarkdownProps = {
   className?: string;
   onOpenUrl: (url: string) => void;
   editorSection?: Components["section"];
-  followLinks?: boolean;
-  wikiLinks?: boolean;
-  remarkPlugins?: NonNullable<ComponentProps<typeof Markdown>["remarkPlugins"]>;
-  rehypePlugins?: NonNullable<ComponentProps<typeof Markdown>["rehypePlugins"]>;
-  components?: Components;
 };
 
-const WIKI_SCHEMA = {
-  ...defaultSchema,
-  protocols: { ...defaultSchema.protocols, href: [...(defaultSchema.protocols?.href ?? []), "knowledge-wiki"] },
-  tagNames: [...(defaultSchema.tagNames ?? []), "div", "span", "aside"],
-  attributes: {
-    ...defaultSchema.attributes,
-    div: [...(defaultSchema.attributes?.div ?? []), "dataWikiEmbed", "dataWikiHeading", "dataMdStart", "dataMdEnd"],
-    span: [...(defaultSchema.attributes?.span ?? []), "dataWikiTag", "dataVaultComponent"],
-    aside: [...(defaultSchema.attributes?.aside ?? []), "dataCallout", "dataCalloutFold", "dataCalloutTitle"],
-  },
-};
-
-// Keep parent types stable so nested images and MDX frames survive preview updates.
 const baseComponents: Components = {
   h1: ({ node: _node, ...props }) => <h1 {...props} className="mt-4 mb-2 border-b border-zinc-800 pb-1 text-xl font-semibold text-zinc-100 first:mt-0" />,
   h2: ({ node: _node, ...props }) => <h2 {...props} className="mt-4 mb-2 border-b border-zinc-800 pb-1 text-lg font-semibold text-zinc-100 first:mt-0" />,
@@ -81,7 +63,7 @@ const baseComponents: Components = {
   input: ({ node: _node, ...props }) => <input {...props} className="mr-1.5 align-middle" disabled />,
 };
 
-function buildComponents(onOpenUrl: (url: string) => void, editorSection?: Components["section"], followLinks = false, extra?: Components): Components {
+function buildComponents(onOpenUrl: (url: string) => void, editorSection?: Components["section"]): Components {
   return {
     ...baseComponents,
     section: editorSection,
@@ -92,25 +74,22 @@ function buildComponents(onOpenUrl: (url: string) => void, editorSection?: Compo
         className="text-sky-400 hover:text-sky-300 hover:underline"
         onClick={(event) => {
           event.preventDefault();
-          if (href && (followLinks || editorSection || /^https?:\/\//i.test(href))) onOpenUrl(href);
+          if (href && (editorSection || /^https?:\/\//i.test(href))) onOpenUrl(href);
         }}
       >
         {children}
       </a>
     ),
-    ...extra,
   };
 }
 
-export function PullRequestMarkdown({ id, source, className, onOpenUrl, editorSection, followLinks, wikiLinks, remarkPlugins, rehypePlugins, components }: PullRequestMarkdownProps) {
-  const sanitize: [typeof rehypeSanitize, typeof WIKI_SCHEMA] | typeof rehypeSanitize = wikiLinks ? [rehypeSanitize, WIKI_SCHEMA] : rehypeSanitize;
+export function PullRequestMarkdown({ id, source, className, onOpenUrl, editorSection }: PullRequestMarkdownProps) {
   return (
     <div id={id} className={cn("text-sm wrap-break-word text-zinc-200", className)}>
       <Markdown
-        remarkPlugins={[remarkGfm, ...(remarkPlugins ?? [])]}
-        rehypePlugins={[rehypeRaw, sanitize, ...(rehypePlugins ?? []), ...(editorSection ? [markdownSections] : [])]}
-        urlTransform={wikiLinks ? url => url.startsWith("knowledge-wiki:") ? url : defaultUrlTransform(url) : undefined}
-        components={buildComponents(onOpenUrl, editorSection, followLinks, components)}
+        remarkPlugins={[remarkGfm]}
+        rehypePlugins={[rehypeRaw, rehypeSanitize, ...(editorSection ? [markdownSections] : [])]}
+        components={buildComponents(onOpenUrl, editorSection)}
       >
         {source}
       </Markdown>

@@ -40,7 +40,7 @@ function matchesPath(pattern: string[], parts: string[]) {
   return true;
 }
 
-/** Bare names match at any depth. Paths with a slash start at the vault root. */
+/** Bare names match at any depth. Paths with a slash start at the project root. */
 export function hiddenFileMatcher(globs: string) {
   const rules = patterns(globs.toLowerCase()).map(line => {
     const path = line.replaceAll("\\", "/").replace(/\/+$/, "");

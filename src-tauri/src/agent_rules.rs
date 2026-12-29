@@ -13,20 +13,11 @@ const MAX_CHARS: usize = 48_000;
 pub fn prepend(root: &Path, prompt: &str, paths: &[String]) -> (String, Vec<String>) {
     let workspace = crate::all_projects::is_workspace_root(&root.to_string_lossy());
     let rules = collect_rules(root, paths, workspace);
-    wrap_rules(LEAD, rules, prompt)
-}
-
-/// Puts knowledge-vault rules ahead of `prompt`. Coding-project rules stay out of this chat.
-pub fn prepend_vault(root: &Path, prompt: &str, paths: &[String]) -> (String, Vec<String>) {
-    wrap_rules(VAULT_LEAD, collect_vault_rules(root, paths), prompt)
-}
-
-fn wrap_rules(lead: &str, rules: String, prompt: &str) -> (String, Vec<String>) {
     if rules.is_empty() {
         return (prompt.to_string(), Vec::new());
     }
     let labels = rule_labels(&rules);
-    (format!("{lead}{rules}{END}{prompt}"), labels)
+    (format!("{LEAD}{rules}{END}{prompt}"), labels)
 }
 
 // Match only the user's file context. Generated instructions and quoted chats
@@ -118,53 +109,6 @@ fn compile_selector(header: &str) -> Option<ignore::overrides::Override> {
 
 pub(crate) fn read(root: &Path, paths: &[String]) -> String {
     collect_rules(root, paths, false)
-}
-
-fn collect_vault_rules(root: &Path, paths: &[String]) -> String {
-    let relative: Vec<_> = paths.iter().filter_map(|p| relative_path(root, p)).collect();
-    let dir = root.join(".ce-ade-vault").join("rules");
-    let mut files = Vec::new();
-    if dir.is_dir() {
-        if let Ok(entries) = fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_file() && is_ce_ade_rule(&path) {
-                    files.push(path);
-                }
-            }
-        }
-    }
-    files.sort_by(|left, right| {
-        let left_name = left.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let right_name = right.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
-        (left_name != "rules.mdc", left_name).cmp(&(right_name != "rules.mdc", right_name))
-    });
-    let mut body = String::new();
-    let mut omitted = false;
-    for path in files {
-        if body.chars().count() >= MAX_CHARS {
-            omitted = true;
-            break;
-        }
-        let Ok(text) = fs::read_to_string(&path) else { continue };
-        let text = text.trim();
-        let label = path.strip_prefix(root.join(".ce-ade-vault")).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-        if text.is_empty() || !applies(text, &relative) {
-            continue;
-        }
-        let block = format!("--- {label} ---\n{text}\n\n");
-        let room = MAX_CHARS.saturating_sub(body.chars().count());
-        if block.chars().count() > room {
-            body.extend(block.chars().take(room));
-            omitted = true;
-            break;
-        }
-        body.push_str(&block);
-    }
-    if omitted {
-        body.push_str("[Further rules were omitted because .ce-ade-vault rules are too long.]\n\n");
-    }
-    body
 }
 
 fn collect_rules(root: &Path, paths: &[String], workspace: bool) -> String {
@@ -383,7 +327,7 @@ mod tests {
         assert!(super::applies(&rule.replace("*.rs", "*.ts"), &["main.ts".into()]));
     }
 
-    use super::{prepend, prepend_vault, unwrap_prompt};
+    use super::{prepend, unwrap_prompt};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -520,24 +464,6 @@ mod tests {
         assert!(prompt.contains("--- .cursor/rules/style.mdc ---"));
         assert!(prompt.contains("Keep functions small."));
         assert_eq!(unwrap_prompt(&prompt), ("refactor", labels));
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn vault_rules_are_sent_without_project_rules() {
-        let root = temp_project("vault");
-        fs::write(root.join(".ce-ade").join("rules").join("rules.mdc"), "Coding rule").unwrap();
-        fs::create_dir_all(root.join(".ce-ade-vault").join("rules")).unwrap();
-        fs::write(root.join(".ce-ade-vault").join("rules").join("rules.mdc"), "Write clearly.").unwrap();
-        let (prompt, labels) = prepend_vault(&root, "revise the note", &[]);
-        assert!(prompt.starts_with("Follow these knowledge vault rules from .ce-ade-vault on every turn."));
-        assert!(prompt.contains("Write clearly."));
-        assert!(!prompt.contains("Coding rule"));
-        assert_eq!(labels, ["rules/rules.mdc"]);
-        assert_eq!(unwrap_prompt(&prompt), ("revise the note", labels));
-        let (coding, _) = prepend(&root, "revise the note", &[]);
-        assert!(coding.contains("Coding rule"));
-        assert!(!coding.contains("Write clearly."));
         let _ = fs::remove_dir_all(&root);
     }
 }

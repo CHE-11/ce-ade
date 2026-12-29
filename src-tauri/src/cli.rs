@@ -15,7 +15,7 @@ pub struct CliOpen {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Mode { Agent, Chat, Dashboard, Knowledge, Dumb }
+pub enum Mode { Agent, Chat, Dashboard }
 
 type Pending = HashMap<String, Vec<CliOpen>>;
 static PENDING: LazyLock<Mutex<Pending>> = LazyLock::new(Default::default);
@@ -74,10 +74,8 @@ fn cli_open_from_args(args: &[String], cwd: &Path) -> CliOpen {
             open.mode = match value {
                 Some("agent") => Some(Mode::Agent),
                 Some("chat") => Some(Mode::Chat),
-                Some("knowledge") => Some(Mode::Knowledge),
-                Some("dumb") => Some(Mode::Dumb),
                 _ => {
-                    return CliOpen { errors: vec!["Use --mode agent, --mode chat, --mode knowledge, --agent-mode, --chat-mode, --knowledge-mode or --dumb-mode.".into()], ..Default::default() };
+                    return CliOpen { errors: vec!["Use --mode agent, --mode chat, --agent-mode or --chat-mode.".into()], ..Default::default() };
                 }
             };
             continue;
@@ -114,8 +112,6 @@ fn dedicated_mode(arg: &str) -> Option<Mode> {
     match arg {
         "--agent-mode" => Some(Mode::Agent),
         "--chat-mode" => Some(Mode::Chat),
-        "--knowledge-mode" => Some(Mode::Knowledge),
-        "--dumb-mode" => Some(Mode::Dumb),
         _ => None,
     }
 }
@@ -319,11 +315,8 @@ mod tests {
         for (flags, expected) in [
             (vec!["--mode", "chat"], Mode::Chat),
             (vec!["--mode=agent"], Mode::Agent),
-            (vec!["--mode", "knowledge"], Mode::Knowledge),
             (vec!["--chat-mode"], Mode::Chat),
             (vec!["--agent-mode"], Mode::Agent),
-            (vec!["--knowledge-mode"], Mode::Knowledge),
-            (vec!["--dumb-mode"], Mode::Dumb),
         ] {
             let args = ["ce-ade"].into_iter().chain(flags).chain(["."]).map(str::to_owned).collect::<Vec<_>>();
             let open = cli_open_from_args(&args, &cwd);
@@ -338,14 +331,11 @@ mod tests {
     }
 
     #[test]
-    fn dumb_mode_without_paths_still_opens_a_window() {
-        let args = ["ce-ade", "--dumb-mode"].map(str::to_owned);
+    fn dedicated_modes_without_paths_still_open_a_window() {
         let cwd = std::path::Path::new(".");
-        enqueue("cli-test-dumb", cli_open_from_args(&args, cwd));
-        assert_eq!(take("cli-test-dumb")[0].mode, Some(Mode::Dumb));
-        let literal = ["ce-ade", "--", "--dumb-mode"].map(str::to_owned);
+        let literal = ["ce-ade", "--", "--chat-mode"].map(str::to_owned);
         assert_eq!(cli_open_from_args(&literal, cwd).mode, None);
-        for flag in ["--chat-mode", "--agent-mode", "--knowledge-mode"] {
+        for flag in ["--chat-mode", "--agent-mode"] {
             enqueue("cli-test-mode", cli_open_from_args(&["ce-ade".into(), flag.into()], cwd));
             assert_eq!(take("cli-test-mode")[0].mode, dedicated_mode(flag));
         }

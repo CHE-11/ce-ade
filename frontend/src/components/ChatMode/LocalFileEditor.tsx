@@ -7,46 +7,36 @@ import { openChange } from "@/lib/git-client";
 import { readState, writeState } from "@/lib/workspace-state";
 import { useChatSession } from "./Conversation/ChatModeSession";
 import { useSettings } from "@/lib/stores/settings";
-import { dirtyFile, temporaryFiles, workspaceFiles } from "@/lib/standalone";
+import { dirtyFile, refreshFile, saveFile, updateFile, useFiles } from "@/lib/standalone";
 import { monaco, setupMonaco } from "@/lib/monaco/setup";
 import { BASE_EDITOR_OPTIONS, editorOptions } from "@/lib/monaco/options";
 import { MONACO_THEME } from "@/lib/monaco/theme";
 import { FileIcon } from "../Editor/FileIcon";
 import { PdfPreview } from "../Editor/PdfPreview";
 
-import type { SearchHit } from "../../../../types/workbench";
-
-type Reveal = { target?: SearchHit; onReveal?: () => void };
-
 const action = "rounded px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-40";
-const fileUri = (path: string, temporary: boolean) => monaco.Uri.from({ scheme: temporary ? "temporary" : "standalone", path: "/" + path.replaceAll("\\", "/") });
+const fileUri = (path: string) => monaco.Uri.from({ scheme: "standalone", path: "/" + path.replaceAll("\\", "/") });
 
-const temporaryViews = new Map<string, monaco.editor.ICodeEditorViewState | null>();
+const stopModels = useFiles.subscribe((state, old) => {
+  if (state.docs === old.docs) return;
+  for (const [path, previous] of old.docs) {
+    const next = state.docs.get(path);
+    if (next?.file === previous.file) continue;
+    const model = monaco.editor.getModel(fileUri(path));
+    if (!next) {
+      model?.dispose();
+    } else if (model && model.getValue() !== next.draft) model.setValue(next.draft);
+  }
+});
+import.meta.hot?.dispose(stopModels);
 
-for (const session of [workspaceFiles, temporaryFiles]) {
-  const stopModels = session.useFiles.subscribe((state, old) => {
-    if (state.docs === old.docs) return;
-    for (const [path, previous] of old.docs) {
-      const next = state.docs.get(path);
-      if (next?.file === previous.file) continue;
-      const model = monaco.editor.getModel(fileUri(path, session === temporaryFiles));
-      if (!next) {
-        if (session === temporaryFiles) temporaryViews.delete(path);
-        model?.dispose();
-      } else if (model && model.getValue() !== next.draft) model.setValue(next.draft);
-    }
-  });
-  import.meta.hot?.dispose(stopModels);
-}
-
-function TextEditor({ path, temporary, target, onReveal }: Reveal & {path: string; temporary: boolean}) {
-  const { useFiles, saveFile, updateFile } = temporary ? temporaryFiles : workspaceFiles;
+function TextEditor({ path }: { path: string }) {
   const host = useRef<HTMLDivElement>(null);
   const instance = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   useLayoutEffect(() => {
     setupMonaco();
     const doc = useFiles.getState().docs.get(path)!;
-    const uri = fileUri(path, temporary);
+    const uri = fileUri(path);
     const model = monaco.editor.getModel(uri) ?? monaco.editor.createModel(doc.draft, undefined, uri);
     if (model.getValue() !== doc.draft) model.setValue(doc.draft);
     const editor = monaco.editor.create(host.current!, {
@@ -55,14 +45,11 @@ function TextEditor({ path, temporary, target, onReveal }: Reveal & {path: strin
     });
     instance.current = editor;
     const key = "file-view:" + path;
-    const view = temporary ? temporaryViews.get(path) : readState<ReturnType<typeof editor.saveViewState>>(key, null);
+    const view = readState<ReturnType<typeof editor.saveViewState>>(key, null);
     if (view) editor.restoreViewState(view);
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => void saveFile(path));
     const changed = editor.onDidChangeModelContent(() => updateFile(path, { draft: model.getValue() }));
-    const remember = () => {
-      if (temporary) temporaryViews.set(path, editor.saveViewState());
-      else writeState(key, editor.saveViewState());
-    };
+    const remember = () => writeState(key, editor.saveViewState());
     const scroll = editor.onDidScrollChange(remember);
     const cursor = editor.onDidChangeCursorPosition(remember);
     editor.focus();
@@ -73,18 +60,8 @@ function TextEditor({ path, temporary, target, onReveal }: Reveal & {path: strin
       instance.current = null;
       editor.dispose();
     };
-  }, [path, temporary, useFiles, saveFile, updateFile]);
-  useLayoutEffect(() => {
-    const editor = instance.current;
-    if (!editor || !target) return;
-    const { line, column, ranges } = target;
-    const length = ranges.length ? ranges[0][1] - ranges[0][0] : 0;
-    editor.setSelection({ startLineNumber: line, endLineNumber: line, startColumn: column, endColumn: column + length });
-    editor.revealLineInCenter(line);
-    editor.focus();
-    onReveal?.();
-  }, [target, onReveal]);
-  useChatEditorAppearance(instance, path, temporary);
+  }, [path]);
+  useChatEditorAppearance(instance, path);
   return <div id="single-text" ref={host} className="min-h-0 flex-1" />;
 }
 
@@ -125,8 +102,7 @@ export function FileDiff({ before, after, id = "single-diff" }: { before: string
   return <div id={id} className="min-h-0 flex-1" ref={host}/>;
 }
 
-export function LocalFileEditor({ path, close, run, agentMode = false, temporary = false, target, onReveal }: Reveal & { path: string; temporary?: boolean; agentMode?: boolean; close: () => void; run?: () => void }) {
-  const { useFiles, refreshFile, saveFile, updateFile } = temporary ? temporaryFiles : workspaceFiles;
+export function LocalFileEditor({ path, close, run, agentMode = false }: { path: string; agentMode?: boolean; close: () => void; run?: () => void }) {
   const doc = useFiles(s => s.docs.get(path));
   const { useAiChat } = useChatSession();
   const conversation = useAiChat(s => s.conversation?.id);
@@ -136,13 +112,13 @@ export function LocalFileEditor({ path, close, run, agentMode = false, temporary
     const focus = () => void refreshFile(path);
     window.addEventListener("focus", focus);
     return () => window.removeEventListener("focus", focus);
-  }, [path, refreshFile]);
+  }, [path]);
   if (!doc) return null;
   const dirty = dirtyFile(doc);
-  const proposal = !temporary && !agentMode && doc.proposal && doc.proposal.conversation === conversation && doc.proposal.snapshot === doc.draft && !doc.error ? doc.proposal : null;
+  const proposal = !agentMode && doc.proposal && doc.proposal.conversation === conversation && doc.proposal.snapshot === doc.draft && !doc.error ? doc.proposal : null;
   const reviewing = proposal && review === proposal.text;
   const apply = () => {
-    const model = monaco.editor.getModel(fileUri(path, temporary));
+    const model = monaco.editor.getModel(fileUri(path));
     if (!proposal || !model || model.getValue() !== proposal.snapshot) return;
     model.pushStackElement();
     model.pushEditOperations([], [{ range: model.getFullModelRange(), text: proposal.text }], () => null);
@@ -155,9 +131,9 @@ export function LocalFileEditor({ path, close, run, agentMode = false, temporary
       <div id="single-actions" className="flex items-center gap-2 border-b border-zinc-800 px-3 py-1">
         <FileIcon id="single-icon" path={path}/>
         <span id="single-name" className="flex-1 truncate">{dirty ? "● " : ""}{fileName(path)}</span>
-        {!temporary && <button id="single-run" type="button" title="Run file" aria-label="Run file" disabled={!run} onClick={run} className={action}>
+        <button id="single-run" type="button" title="Run file" aria-label="Run file" disabled={!run} onClick={run} className={action}>
           <Play id="single-run-icon" size={15} />
-        </button>}
+        </button>
         <button id="single-reload" className={action} onClick={() => void refreshFile(path,true)}>Reload</button>
         <button id="single-save" disabled={!dirty || doc.saving} className={action} onClick={() => void saveFile(path)}>Save</button>
         <button id="single-close-file" aria-label="Close file" disabled={doc.saving} onClick={close} className={action}><X id="single-close-file-icon" size={14} /></button>
@@ -172,7 +148,7 @@ export function LocalFileEditor({ path, close, run, agentMode = false, temporary
       </div>}
       {reviewing && <FileDiff before={doc.draft} after={proposal.text}/>}
       {media ? <Media key={path} path={path} mtime={doc.file.mtimeMs}/> : doc.file.binary || doc.file.tooLarge ?
-        <p id="single-unsupported" className="p-4">This binary or oversized file cannot be edited or sent as text.</p> : !reviewing && <TextEditor key={path} target={target} onReveal={onReveal} path={path} temporary={temporary}/>}
+        <p id="single-unsupported" className="p-4">This binary or oversized file cannot be edited or sent as text.</p> : !reviewing && <TextEditor key={path} path={path} />}
     </section>
   );
 }

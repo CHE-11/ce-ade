@@ -35,11 +35,9 @@ React 19, TypeScript, Vite 8, Tailwind 4, Zustand (state), Monaco (editor), xter
 | Part | Location | Does |
 | --- | --- | --- |
 | Entry | `src/main.tsx` | Picks what to load from the window label and launch arguments |
-| Main window | `pages/Workbench.page.tsx` | Editor, panels, Agent Chat, Chat Mode and Knowledge Mode |
-| Lightweight window | `pages/Dumb.page.tsx` | Files, search and temporary chat, without restoring a project session |
+| Main window | `pages/Workbench.page.tsx` | Editor, panels, Agent Chat and Chat Mode |
 | Agent Chat | `components/Agent/` | Composer, transcript, approvals, questions, plans, Swarm and Cheap cards |
 | Chat Mode | `components/ChatMode/` | General AI chat with its own projects and files |
-| Knowledge Mode | `components/KnowledgeMode/` | Folder notes and documents, separate from a coding project |
 | Panels | `components/Panels/` | Explorer, search, source control, pull requests, tasks, terminal, usage and others |
 | State | `lib/stores/` | One Zustand store per area. `agents.ts` is the core of Agent Chat. |
 | Backend calls | `lib/git-client.ts`, `agent-client.ts`, `chat-client.ts`, `workbench-client.ts` | Typed wrappers around `invoke` |
@@ -142,7 +140,7 @@ These edit code and use tools. Each uses its own CLI and account.
 
 ### Model gateway
 
-AI Chat, Chat Mode, temporary chat, inline completion and generated worktree names use **Vercel AI Gateway**, not a coding agent. The UI builds requests with the AI SDK, and Rust sends them and streams the response back.
+AI Chat, Chat Mode, inline completion and generated worktree names use **Vercel AI Gateway**, not a coding agent. The UI builds requests with the AI SDK, and Rust sends them and streams the response back.
 
 Rust also has key slots for OpenRouter, Cloudflare, Requesty and LiteLLM. Those providers are listed as coming soon, and requests currently go only to Vercel.
 

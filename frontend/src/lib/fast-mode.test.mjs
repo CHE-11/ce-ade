@@ -46,7 +46,7 @@ test("AI Chat uses the native Gateway catalog including models beyond the old ca
   assert.equal((await api.listGatewayModels()).at(-1).fast, true);
 });
 
-test("Temporary chat streams the selected model, thinking and priority without a session or tools", async () => {
+test("Gateway streams the selected model, thinking and priority without tools", async () => {
   const calls = [];
   const api = await isolatedModule("./ai-chat-gateway.ts", {
     "./fast-mode": { gatewayTier },

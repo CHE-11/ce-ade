@@ -53,7 +53,7 @@ export type ConversationKey =
 export type WriterAction = "open" | "take" | "release";
 export type SettingsWindowLabel = `settings-${string}`;
 export type ModesWindowLabel = `modes-${string}`;
-export type WindowMode = "agent" | "chat" | "dashboard" | "knowledge" | "dumb";
+export type WindowMode = "agent" | "chat" | "dashboard";
 export type TreeNodeKind = "folder" | "repo";
 
 export interface TreeNode {
@@ -1504,13 +1504,6 @@ export interface TabStyle {
   verticalPadding: number;
 }
 
-// Read only when upgrading a vault that predates per-vault tab sizing.
-export interface LegacyKnowledgeTabSizes {
-  readonly knowledgeFontSize?: number;
-  readonly knowledgeHeight?: number;
-  readonly knowledgeMaxWidth?: number;
-}
-
 export type DecisionProvider = "jev" | "gemini-decisions";
 export type DecisionKeyRequest = { action: "status" | "remove" } | { action: "save"; key: string };
 
@@ -1627,7 +1620,7 @@ export interface AppSettings {
   iconOnlyTabs: boolean;
   /** Reveal hidden tab titles while the pointer or keyboard focus is on the tab. */
   showIconNamesOnHover: boolean;
-  tabStyle: TabStyle & LegacyKnowledgeTabSizes;
+  tabStyle: TabStyle;
   backupTimeZone: string;
   /** Default parent folder where new projects are created. */
   defaultProjectsFolder: string;
@@ -1708,65 +1701,6 @@ export interface RepoGraph {
 export interface AppRelease {
   version: string;
   notes: string;
-}
-
-/** What one AI run did to one note. Paths are relative to the vault, with `/`. */
-export interface VaultRunFile {
-  path: string;
-  kind: "modified" | "created" | "deleted" | "renamed";
-  /** The earlier path of a renamed note. */
-  from: string | null;
-  /** You also saved this note during the run, so undo leaves it alone. */
-  yours: boolean;
-  undone: boolean;
-}
-
-/** One group of AI changes that can be undone together. Kept on this computer, outside the vault. */
-export interface VaultRun {
-  id: string;
-  label: string;
-  /** Record ID of the chat that made the changes. */
-  chat: string | null;
-  startedAt: number;
-  /** Null while the run is still going. */
-  finishedAt: number | null;
-  /** It was recorded after ce-ade restarted, so it can include your own later edits. */
-  late: boolean;
-  /** Some files were too large or too many to record. */
-  partial: boolean;
-  files: VaultRunFile[];
-}
-
-export interface VaultUndoResult {
-  run: VaultRun;
-  /** Notes that were left alone because they changed after the run. */
-  skipped: { path: string; reason: string }[];
-}
-
-/** Null means the note does not exist at that point. */
-export interface VaultRunText {
-  before: string | null;
-  after: string | null;
-  current: string | null;
-}
-
-/** A note to write as part of one undoable batch. */
-export interface VaultChange {
-  path: string;
-  /** The text this change is based on. Null for a new note. Nothing is written when any note differs. */
-  expected: string | null;
-  /** Null moves the note to the trash folder. */
-  text: string | null;
-}
-
-export interface VaultHit {
-  path: string;
-  title: string;
-  heading: string;
-  line: number;
-  endLine: number;
-  snippet: string;
-  score: number;
 }
 
 /** One commit that changed a file. */

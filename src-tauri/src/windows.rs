@@ -17,8 +17,6 @@ fn parse_mode(mode: &str) -> Option<crate::cli::Mode> {
         "agent" => Some(crate::cli::Mode::Agent),
         "dashboard" => Some(crate::cli::Mode::Dashboard),
         "chat" => Some(crate::cli::Mode::Chat),
-        "knowledge" => Some(crate::cli::Mode::Knowledge),
-        "dumb" => Some(crate::cli::Mode::Dumb),
         _ => None,
     }
 }
@@ -32,10 +30,6 @@ fn infer_mode(label: &str, main_mode: Option<crate::cli::Mode>) -> Option<crate:
         Some(crate::cli::Mode::Dashboard)
     } else if label.starts_with("workspace-chat-") {
         Some(crate::cli::Mode::Chat)
-    } else if label.starts_with("workspace-knowledge-") {
-        Some(crate::cli::Mode::Knowledge)
-    } else if label.starts_with("workspace-dumb-") {
-        Some(crate::cli::Mode::Dumb)
     } else {
         None
     }
@@ -74,8 +68,7 @@ pub fn note_task_window(project: &str, label: &str) {
         .insert(crate::project_ade::project_key(project), label.to_owned());
 }
 
-/// The one window that opens terminals for this project's tasks. Every workbench window can
-/// open them, including Knowledge windows, where the terminal panel is mounted but hidden.
+/// The one workbench window that opens terminals for this project's tasks.
 pub fn task_window(app: &AppHandle, project: &str) -> Option<String> {
     let main_mode = app.try_state::<MainMode>().and_then(|state| state.0);
     let windows = app.windows();
@@ -348,7 +341,7 @@ fn writer_transfer_is_exclusive() {
 #[test]
 fn all_modes_share_the_workbench() {
     use crate::cli::Mode;
-    for name in ["agent", "dashboard", "chat", "knowledge", "dumb"] {
+    for name in ["agent", "dashboard", "chat"] {
         let mode = parse_mode(name).unwrap();
         assert_eq!(infer_mode(&format!("workspace-{name}-1"), None), Some(mode));
         let tracked = HashMap::from([("main".to_owned(), mode)]);
@@ -364,21 +357,21 @@ fn tasks_open_in_one_window_that_can_show_them() {
     use crate::cli::Mode;
     let pick = pick_task_window;
     let open = [
-        ("workspace-knowledge-1", Some(Mode::Knowledge)),
+        ("workspace-chat-1", Some(Mode::Chat)),
         ("main", Some(Mode::Agent)),
         ("workspace-agent-2", Some(Mode::Agent)),
-        ("workspace-dumb-3", Some(Mode::Dumb)),
+        ("workspace-dashboard-3", Some(Mode::Dashboard)),
         ("modes-main", None),
     ];
     // The window that started the run wins, even after focus moves elsewhere.
     assert_eq!(pick(Some("workspace-agent-2"), Some("main"), &open).as_deref(), Some("workspace-agent-2"));
     // Switching modes keeps the project terminal in the workbench that started it.
-    assert_eq!(pick(Some("workspace-knowledge-1"), Some("main"), &open).as_deref(), Some("workspace-knowledge-1"));
+    assert_eq!(pick(Some("workspace-chat-1"), Some("main"), &open).as_deref(), Some("workspace-chat-1"));
     // A closed window is skipped.
     assert_eq!(pick(Some("workspace-agent-9"), Some("workspace-agent-2"), &open).as_deref(), Some("workspace-agent-2"));
     assert_eq!(pick(None, None, &open).as_deref(), Some("main"));
-    assert_eq!(pick(None, None, &open[..1]).as_deref(), Some("workspace-knowledge-1"));
-    assert_eq!(pick(None, Some("workspace-dumb-3"), &open[3..]).as_deref(), Some("workspace-dumb-3"));
+    assert_eq!(pick(None, None, &open[..1]).as_deref(), Some("workspace-chat-1"));
+    assert_eq!(pick(None, Some("workspace-dashboard-3"), &open[3..]).as_deref(), Some("workspace-dashboard-3"));
 }
 
 static TURNS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);

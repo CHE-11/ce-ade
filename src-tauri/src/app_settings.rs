@@ -185,13 +185,6 @@ pub struct TabStyle {
     text_size: u32,
     padding: u32,
     vertical_padding: u32,
-    // Only retain legacy values for vaults that have not saved their own tab sizes yet.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    knowledge_font_size: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    knowledge_height: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    knowledge_max_width: Option<u32>,
 }
 
 impl Default for TabStyle {
@@ -202,9 +195,6 @@ impl Default for TabStyle {
             text_size: 12,
             padding: 12,
             vertical_padding: 0,
-            knowledge_font_size: None,
-            knowledge_height: None,
-            knowledge_max_width: None,
         }
     }
 }
@@ -223,15 +213,6 @@ fn read_tab_style<'de, D: serde::Deserializer<'de>>(d: D) -> Result<TabStyle, D:
     }
     if let Some(padding @ 0..=20) = value["verticalPadding"].as_u64() {
         style.vertical_padding = padding as u32;
-    }
-    if let Some(size @ 10..=20) = value["knowledgeFontSize"].as_u64() {
-        style.knowledge_font_size = Some(size as u32);
-    }
-    if let Some(height @ 28..=60) = value["knowledgeHeight"].as_u64() {
-        style.knowledge_height = Some(height as u32);
-    }
-    if let Some(width @ 96..=400) = value["knowledgeMaxWidth"].as_u64() {
-        style.knowledge_max_width = Some(width as u32);
     }
     style.show_title = value["showTitle"].as_bool().unwrap_or(true);
     Ok(style)
@@ -4617,9 +4598,6 @@ mod tests {
             text_size: 14,
             padding: 0,
             vertical_padding: 8,
-            knowledge_font_size: Some(16),
-            knowledge_height: Some(44),
-            knowledge_max_width: Some(288),
         };
         write_portable_file(&path, &next).unwrap();
         let saved = std::fs::read_to_string(&path).unwrap();
@@ -4635,7 +4613,7 @@ mod tests {
     }
 
     #[test]
-    fn knowledge_tab_sizes_default_independently_and_preserve_existing_tabs() {
+    fn retired_tab_sizes_are_ignored_and_existing_tabs_are_preserved() {
         let legacy: super::PortableFile = serde_json::from_str(
             r#"{"tabStyle":{"width":144,"textSize":16,"showTitle":false}}"#,
         ).unwrap();
@@ -4650,7 +4628,7 @@ mod tests {
             r#"{"tabStyle":{"knowledgeHeight":28,"knowledgeFontSize":"large","knowledgeMaxWidth":401,"padding":6}}"#,
         ).unwrap();
         assert_eq!(mixed.tab_style, super::TabStyle {
-            knowledge_height: Some(28), padding: 6, ..Default::default()
+            padding: 6, ..Default::default()
         });
     }
 
