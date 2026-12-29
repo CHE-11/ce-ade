@@ -27,25 +27,23 @@ type ChatSettingsProps = {
 
 export const ChatSettings = memo(function ChatSettings({ busy, value, error, onChange, onOpenAppearanceChat }: ChatSettingsProps) {
   return (
-    <form
-      id="settings-panel-chat"
-      role="tabpanel"
-      aria-labelledby="settings-tab-chat"
-      className="mt-4 flex flex-col gap-3"
-      onSubmit={(event) => event.preventDefault()}
+    <section
+      id="agent-settings-run"
+      aria-labelledby="agent-settings-run-heading"
+      className="flex flex-col gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3"
     >
-      <p id="chat-settings-intro" className="text-sm leading-5 text-zinc-400">
-        Configure how messages are sent and formatted in the agent chat composer. Changes apply immediately and are kept in ce-ade.json.
-      </p>
+      <h3 id="agent-settings-run-heading" className="text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">
+        <ChangedMark id="agent-settings-run" />
+        Run
+      </h3>
 
-      <section id="chat-settings-sending" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3">
-        <h3 id="chat-settings-sending-heading" className="text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
-          <ChangedMark id="chat-settings-sending" />
+      <section id="chat-settings-sending">
+        <h4 id="chat-settings-sending-heading" className="text-sm font-medium text-zinc-200">
           Sending
-        </h3>
+        </h4>
         <div
           id="chat-settings-send-key"
-          className="mt-3 flex flex-col gap-2"
+          className="mt-2 flex flex-col gap-2"
           role="radiogroup"
           aria-labelledby="chat-settings-sending-heading"
         >
@@ -85,12 +83,11 @@ export const ChatSettings = memo(function ChatSettings({ busy, value, error, onC
         </div>
       </section>
 
-      <section id="chat-settings-composer" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3">
-        <h3 id="chat-settings-composer-heading" className="text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
-          <ChangedMark id="chat-settings-composer" />
+      <section id="chat-settings-composer" className="border-t border-zinc-800 pt-3">
+        <h4 id="chat-settings-composer-heading" className="text-sm font-medium text-zinc-200">
           Composer
-        </h3>
-        <div className="mt-3 flex flex-col gap-3">
+        </h4>
+        <div id="chat-settings-composer-options" className="mt-2 flex flex-col gap-3">
           <label
             id="chat-settings-auto-lists-label"
             htmlFor="chat-settings-auto-lists"
@@ -137,29 +134,23 @@ export const ChatSettings = memo(function ChatSettings({ busy, value, error, onC
         </div>
       </section>
 
-      <section id="chat-settings-appearance-link" className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3">
-        <h3 id="chat-settings-appearance-link-heading" className="text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
-          Appearance
-        </h3>
-        <p id="chat-settings-appearance-link-text" className="mt-2 text-sm text-zinc-400">
-          Edit Chat text size, line spacing, message spacing, and column width in{" "}
-          <button
-            id="chat-settings-open-appearance"
-            type="button"
-            onClick={onOpenAppearanceChat}
-            className="text-sky-400 hover:underline"
-          >
-            Appearance Settings
-          </button>
-          .
-        </p>
-      </section>
+      <p id="chat-settings-appearance-link" className="border-t border-zinc-800 pt-3 text-xs text-zinc-400">
+        Adjust text size, spacing and column width in{" "}
+        <button
+          id="chat-settings-open-appearance"
+          type="button"
+          onClick={onOpenAppearanceChat}
+          className="rounded-sm text-sky-400 hover:underline focus-visible:outline-sky-400"
+        >
+          Chat appearance
+        </button>.
+      </p>
 
       {error ? (
         <p id="chat-settings-error" className="text-sm text-red-400" role="alert">
           {error}
         </p>
       ) : null}
-    </form>
+    </section>
   );
 });

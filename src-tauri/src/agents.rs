@@ -4258,6 +4258,7 @@ pub(crate) mod native;
 pub mod cheap;
 pub mod modes;
 pub mod pipeline;
+mod security_test;
 mod simple;
 mod chat_projects;
 pub(crate) mod turn_changes;

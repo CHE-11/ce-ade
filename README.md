@@ -2,6 +2,25 @@
 
 ce-ade is a desktop editor built around coding agents. You add the folders you work in as projects, open one, and get a quiet editor, a fast file index, terminals, Source Control, and an agent panel in the same window. Built-in agents run in ce-ade's own background service, which starts Codex, Claude, Copilot, OpenCode, Pi, Antigravity, and Grok Build through each agent's CLI.
 
+Project Goals:
+- Ownership and independence
+  - Maintain full control over the UI and user experience.
+  - Develop and release features independently of third-party release cycles.
+  - Retain architectural freedom without inheriting unnecessary external constraints.
+  - Maintain full control over agent modes, capabilities, and behavior.
+  - Have a launchpad to test ai functionlity without starting from scratch.
+- Performance and extensibility
+  - Minimize token consumption without compromising agent effectiveness.
+  - Enable rapid feature development while minimizing regression risk.
+- User experience
+  - Keep the editor a first-class experience alongside AI agents.
+  - Support seamless synchronization of settings and preferences through the user's preferred cloud provider.
+  - Make remote access and switching between computers seamless.
+
+
+**EVERYTHING AFTER THIS IS AI GENERATED**
+---
+
 ## Projects
 
 A project is a folder on disk. **Open project** adds it to the list, and the project switcher in the top bar moves between them. Each project remembers its open tabs, layout, and agent sessions. Pin the ones you use most so they stay at the top.

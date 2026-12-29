@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import { Monitor, Server, WifiOff } from "lucide-react";
 import type { ComposerTransfer } from "@/lib/composer-transfer";
 import { emptyDraft, exchange, selectComputer, setRemoteDraft, trackSubmission, useComputers } from "@/lib/stores/remote-computers";
-import { ownerKey, permits } from "@/lib/remote/protocol";
+import { localRole, ownerKey, permits } from "@/lib/remote/protocol";
 import { Button } from "../Button";
+import { Combobox } from "../Combobox";
 import { TransferStatus } from "../Panels/ConnectPanel/ComputersView";
 import { pickFiles } from "@/lib/remote/file-picker";
 import { RemoteSendReview } from "./RemoteSendReview";
@@ -12,16 +14,30 @@ export function ExecutionComputerPicker({ id, project, agent, session, recordId,
   draft?: () => ComposerTransfer; value?: string;
 }) {
   useComputers(s => s.hasDevices ? s.version : 0);
-  if (!exchange.devices.length && !value) return null;
-  return <select id={id} aria-label="Execution computer" title="Execution computer"
-    className="h-6 max-w-36 min-w-0 truncate rounded bg-zinc-900 px-1 text-xs text-zinc-200 hover:bg-zinc-800 focus-visible:outline-sky-500"
-    value={value} onChange={e => selectComputer(ownerKey(project,agent,session,recordId),e.target.value,project,draft?.())}>
-    <option value="">This computer</option>
-    {value && !exchange.device(value) && <option value={value} disabled>Access revoked</option>}
-    {exchange.devices.map(d => <option key={d.id} value={d.id}>
-      {d.name}{!exchange.links.has(d.id) ? " · Offline" : !permits(d.rules,"sendPrompt") ? " · Prompts denied" : ""}
-    </option>)}
-  </select>;
+  const agents = exchange.devices.filter(d => localRole(d) === "Controller");
+  if (!agents.length && !value) return null;
+  return <Combobox
+    id={id}
+    aria-label="Execution computer"
+    className="h-6 max-w-48 gap-1 rounded border-0 bg-transparent px-1 font-normal text-zinc-200"
+    value={value}
+    searchable={agents.length >= 5}
+    iconFor={computer => {
+      if (!computer) return <Monitor aria-hidden size={14} className="shrink-0 text-zinc-400" />;
+      return exchange.links.has(computer)
+        ? <Server aria-hidden size={14} className="shrink-0 text-sky-400" />
+        : <WifiOff aria-hidden size={14} className="shrink-0 text-zinc-400" />;
+    }}
+    onValueChange={computer => selectComputer(ownerKey(project, agent, session, recordId), computer, project, draft?.())}
+  >
+    <option id={id+"-local"} value="">This computer (local)</option>
+    <optgroup id={id+"-agents"} label="Paired Agents">
+      {value && !agents.some(d => d.id === value) && <option id={id+"-unavailable"} value={value} disabled>Agent unavailable</option>}
+      {agents.map(d => <option id={id+"-"+d.id} key={d.id} value={d.id}>
+        {d.name}{!exchange.links.has(d.id) ? " · Offline" : !permits(d, "sendPrompt") ? " · Chats off" : ""}
+      </option>)}
+    </optgroup>
+  </Combobox>;
 }
 export function RemoteConversation({ owner, computer, visible, ...target }: Target & {
   owner: string; computer: string; visible: boolean;
@@ -39,9 +55,9 @@ export function RemoteConversation({ owner, computer, visible, ...target }: Targ
   const d = exchange.device(computer);
   const connected = exchange.links.has(computer);
   const history = exchange.history.filter(i => !i.incoming && i.owner === owner && i.peer === computer).reverse();
-  const blocked = !d ? "Access revoked. Choose another computer."
+  const blocked = !d || localRole(d) !== "Controller" ? "Agent unavailable. Choose another computer."
     : !connected ? "Offline. Reconnect in Connect to send."
-    : !permits(d.rules,"sendPrompt") ? "Allow sending prompts in Connect." : "";
+    : !permits(d, "sendPrompt") ? "Enable Send chats for this Agent in Connect." : "";
   const update = (patch: Partial<typeof draft>) => setRemoteDraft(key,{ ...draft, ...patch });
   useEffect(() => { if (visible && !paths) input.current?.focus(); },[visible,paths]);
   useEffect(() => {
@@ -87,7 +103,7 @@ export function RemoteConversation({ owner, computer, visible, ...target }: Targ
           }
         }}>
           {uncertain && <label className="text-amber-400">
-            <input type="checkbox" checked={retry} onChange={e => setRetry(e.target.checked)}/> No receipt yet. I checked with the host and want to submit again.
+            <input id={id+"-retry"} type="checkbox" checked={retry} onChange={e => setRetry(e.target.checked)}/> No receipt yet. I checked the Agent computer and want to submit again.
           </label>}
           {draft.paths.map(path => <div key={path} className="flex min-w-0 items-center gap-2">
             <span className="min-w-0 flex-1 truncate focus:whitespace-normal focus:break-all" dir="rtl" title={path} tabIndex={0}>{path}</span>

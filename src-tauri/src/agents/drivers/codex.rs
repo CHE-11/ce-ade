@@ -174,7 +174,11 @@ impl<W: Wire> Codex<W> {
         let (profile, effective) = sandbox(spec);
         let config = |guarded: bool| -> Result<Map<String, Value>, String> {
             let mut config: Map<String, Value> = server_config(&spec.servers).into_iter().collect();
-            if spec.rules["computer"] == true {
+            if spec.rules["securityTest"] == true {
+                config.insert("features.multi_agent".into(), json!(false));
+                config.insert("features.js_repl".into(), json!(false));
+            }
+            if spec.rules["computer"] == true || spec.rules["securityTest"] == true {
                 config.insert("mcp_servers".into(), json!({}));
                 config.insert("features.apps".into(), json!(false));
                 config.insert("web_search".into(), json!("disabled"));
@@ -186,7 +190,7 @@ impl<W: Wire> Codex<W> {
             Ok(config)
         };
         // A named profile wins over the user's own sandbox settings, which could be wider.
-        let mut params = json!({"cwd": spec.cwd, "approvalPolicy": "on-request", "approvalsReviewer": "user", "permissions": profile, "config": config(false)?});
+        let mut params = json!({"cwd": spec.cwd, "approvalPolicy": "on-request", "approvalsReviewer": "user", "permissions": profile, "config": config(spec.rules["securityTest"] == true)?});
         if let Some(model) = &spec.model {
             params["model"] = json!(model);
         }
@@ -202,7 +206,7 @@ impl<W: Wire> Codex<W> {
             }
             None => "thread/start",
         };
-        let mut guarded = false;
+        let mut guarded = spec.rules["securityTest"] == true;
         let opened = match rpc.call(method, params.clone()) {
             Err(error) if profile == READ && (error.contains("windows.sandbox") || error.contains("read access")) => {
                 guarded = true;

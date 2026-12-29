@@ -27,7 +27,7 @@ export const ChatProjects = memo(function ChatProjects({ draft, getDraft, id, pr
   const chip = "flex h-6 min-w-0 max-w-full items-center rounded-md border border-zinc-700/70 bg-zinc-900 text-xs text-zinc-300";
   const action = "flex size-5 shrink-0 items-center justify-center rounded hover:bg-zinc-700 focus-visible:outline-sky-500 disabled:opacity-50";
   return (
-    <div id={id} className="flex flex-wrap items-center gap-1 px-2 pt-0 pb-2">
+    <>
       {rows.length > 0 && (
         <div id={id + "-primary"} className={chip} title={project} aria-label={"Primary project " + project} tabIndex={0}>
           <FolderOpen id={id + "-primary-icon"} size={13} className="mx-1.5 shrink-0" />
@@ -124,6 +124,6 @@ export const ChatProjects = memo(function ChatProjects({ draft, getDraft, id, pr
           Saved toggles are preserved when protection changes.
         </p>
       </div>
-    </div>
+    </>
   );
 });

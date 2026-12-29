@@ -15,7 +15,7 @@ export function setModeCatalogReader(reader: () => ModeDefinition[]) {
   readSavedModes = reader;
 }
 
-export const BUILTIN_MODE_IDS = ["plan", "agent", "cheap", "jev", "ask", "debug", "swarm", "simple"] as const;
+export const BUILTIN_MODE_IDS = ["plan", "agent", "cheap", "jev", "ask", "debug", "swarm", "simple", "security-test"] as const;
 export type BuiltinWorkModeId = typeof BUILTIN_MODE_IDS[number];
 export type WorkModeId = string;
 
@@ -55,6 +55,41 @@ function node(partial: Partial<ModeNode> & Pick<ModeNode, "id" | "kind" | "title
     isolate: false,
     ...partial,
   };
+}
+
+export const SECURITY_TEST = "security-test";
+// Only these daemon drivers implement the tool-free snapshot contract.
+export const SECURITY_PROVIDERS = ["codex", "claude", "pi"];
+
+function securityGraph(): ModeGraph {
+  const step = (id: string, kind: ModeNode["kind"], title: string, instruction: string) =>
+    node({ id, kind, title, instruction, permission: "read-project-strict", tools: [], isolate: true });
+  return {
+    nodes: [
+      step("parallel", "parallel", "Branch snapshot", "Collect eligible branch and local changes once."),
+      step("review-a", "review", "Reviewer A", "Review all changes with emphasis on identity, access and privacy."),
+      step("review-b", "review", "Reviewer B", "Review all changes with emphasis on input, paths, dependencies and configuration."),
+      step("join", "join", "Collect concerns", "Wait for both independent reports."),
+      step("finish", "finish", "Finalizer", "Check evidence, reconcile disagreements and prioritize defensive recommendations."),
+    ],
+    edges: [edge("parallel", "review-a"), edge("parallel", "review-b"),
+      edge("review-a", "join"), edge("review-b", "join"), edge("join", "finish")],
+  };
+}
+
+export function securityRoles(mode: ModeDefinition) {
+  return mode.graph.nodes.filter(item => item.kind === "review" || item.kind === "finish");
+}
+
+export function securityProblem(mode: ModeDefinition, enabled?: readonly string[] | null) {
+  if (mode.id !== SECURITY_TEST) return null;
+  const roles = securityRoles(mode);
+  const ids = roles.map(role => role.provider?.trim().toLowerCase() ?? "");
+  if (ids.length !== 3 || ids.some(id => !id)) return "Choose two reviewers and a finalizer in Modes.";
+  if (new Set(ids).size !== 3) return "Choose three different providers.";
+  if (ids.some(id => !SECURITY_PROVIDERS.includes(id) || (enabled != null && !enabled.includes(id))))
+    return "Enable three providers that support tool-free review in Agent settings.";
+  return null;
 }
 
 function edge(from: string, to: string, when: ModeEdge["when"] = "always"): ModeEdge {
@@ -150,6 +185,9 @@ export const BUILTIN_MODES: readonly ModeDefinition[] = [
   }),
   builtin("simple", "Simple", "Chat or edit files without ce-ade rules, skills, task guidance or MCP servers.", "", "inherit"),
   builtin("swarm", "Swarm", "Coordinate specialists in parallel. Optionally review code drafts before the lead verifies the changes.", "You are the Swarm lead. The app manages specialist sessions. Do not spawn additional agents. Review the specialist evidence, handle missing assignments, make authorized changes yourself, and verify the integrated result. Report actual checks, failures and remaining limitations.", "inherit"),
+  builtin(SECURITY_TEST, "Security Test", "Review branch changes with two independent security reviewers and a third agent that consolidates their findings.", "", "read-project-strict", {
+    slash: SECURITY_TEST, graph: securityGraph(), tools: [], context: SIMPLE_CONTEXT,
+  }),
 ];
 
 export function isBuiltinMode(id: string): id is BuiltinWorkModeId {
@@ -166,6 +204,17 @@ export function cloneMode<T>(value: T): T {
 
 export function normalizeMode(raw: Partial<ModeDefinition> & { id: string }): ModeDefinition {
   const fallback = BUILTIN_MODES.find((mode) => mode.id === raw.id) ?? BUILTIN_MODES[1];
+  if (raw.id === SECURITY_TEST) {
+    const locked = cloneMode(fallback);
+    locked.hidden = raw.hidden === true;
+    for (const role of securityRoles(locked)) {
+      const saved = raw.graph?.nodes?.find(item => item.id === role.id);
+      role.provider = saved?.provider?.trim().toLowerCase() || null;
+      role.model = saved?.model?.trim() || null;
+      role.thinking = saved?.thinking ?? null;
+    }
+    return locked;
+  }
   const graph = raw.graph?.nodes?.length ? raw.graph : cloneMode(fallback.graph);
   return {
     id: raw.id,
@@ -189,6 +238,13 @@ export function normalizeMode(raw: Partial<ModeDefinition> & { id: string }): Mo
 
 export function mergeCatalog(saved: readonly ModeDefinition[] | null | undefined): ModeDefinition[] {
   const overlays = new Map((saved ?? []).filter((mode) => mode && typeof mode.id === "string").map((mode) => [mode.id, mode]));
+  const collision = overlays.get(SECURITY_TEST);
+  if (collision && collision.builtin === false) {
+    let id = "security-test-custom";
+    for (let i = 2; overlays.has(id); i++) id = "security-test-custom-" + i;
+    overlays.delete(SECURITY_TEST);
+    overlays.set(id, { ...collision, id, slash: collision.slash === SECURITY_TEST ? id : collision.slash });
+  }
   const builtins = BUILTIN_MODES.map((mode) => {
     const overlay = overlays.get(mode.id);
     overlays.delete(mode.id);
@@ -263,7 +319,7 @@ export function modeProviders(mode: ModeDefinition): string[] {
   };
   add(mode.provider);
   for (const item of mode.graph.nodes) {
-    if (item.kind !== "finish") add(item.provider);
+    if (item.kind !== "finish" || mode.id === SECURITY_TEST) add(item.provider);
   }
   return unique;
 }
@@ -281,7 +337,7 @@ export function modeSpecOf(mode: ModeDefinition): ModeSpec {
         edges: mode.graph.edges.map((item) => ({ ...item })),
         nodes: mode.graph.nodes.map((item) => {
           if (item.kind === "jev") return { ...item, provider: null, model: null, thinking: null };
-          if (item.kind === "finish") {
+          if (item.kind === "finish" && mode.id !== SECURITY_TEST) {
             return {
               ...item,
               provider: null,
@@ -313,6 +369,7 @@ export function modeSpecOf(mode: ModeDefinition): ModeSpec {
 }
 
 export function previewPrompt(mode: ModeDefinition, user = "Do the requested work.") {
+  if (mode.id === SECURITY_TEST) return [...securityRoles(mode).map(role => role.title + " · " + role.instruction), user].join("\n\n");
   const directive = modeDirective(mode) || (isSimpleMode(mode) ? SIMPLE_ATTACHMENT_DIRECTIVE : "");
   const instruction = directive ? `<!-- ce-ade-mode -->\n${directive}\n<!-- /ce-ade-mode -->` : "";
   return [instruction, user].filter(Boolean).join("\n\n");
@@ -335,7 +392,7 @@ export function previewPipelineSummary(mode: ModeDefinition, labelOf: (agent: st
   const lines: string[] = [];
   for (const item of mode.graph.nodes) {
     const outgoing = mode.graph.edges.filter((entry) => entry.from === item.id);
-    const provider = item.kind === "jev" ? "TypeSafe · routine → lighter, otherwise → selected" : item.kind === "finish"
+    const provider = item.kind === "jev" ? "TypeSafe · routine → lighter, otherwise → selected" : item.kind === "finish" && mode.id !== SECURITY_TEST
       ? "Chat session"
       : item.provider?.trim()
         ? labelOf(item.provider.trim())
@@ -362,11 +419,12 @@ export function modeBadges(mode: ModeDefinition): string[] {
   if (mode.graph.nodes.some((item) => item.model) || mode.model) badges.push("Mixed models");
   if (!mode.builtin) badges.push("Custom");
   if (mode.hidden) badges.push("Hidden");
-  if (isSimpleMode(mode)) badges.push("Bare prompt");
+  if (mode.id !== SECURITY_TEST && isSimpleMode(mode)) badges.push("Bare prompt");
   return badges;
 }
 
 export function validateMode(mode: ModeDefinition, taken: readonly string[] = []): string | null {
+  if (mode.id === SECURITY_TEST) return securityProblem(mode);
   if (!mode.id || slugModeId(mode.id) !== mode.id) return "Use a short id with letters, numbers and hyphens.";
   if (!mode.builtin && isBuiltinMode(mode.id)) return "That id is reserved for a built-in mode.";
   if (taken.includes(mode.id)) return "Another mode already uses that id.";

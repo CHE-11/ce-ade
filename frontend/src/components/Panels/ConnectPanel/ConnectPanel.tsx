@@ -269,7 +269,7 @@ export function ConnectRuntime() {
           </div>
           {relayUrl ? <p id="connect-host" tabIndex={0} title={relayUrl} aria-label={relayUrl}
             className="mt-1 truncate text-zinc-400 focus:whitespace-normal">{relayUrl.replace(/^https:\/\//, "")}</p>
-            : <p id="connect-intro" className="mt-1 text-zinc-400">Connect to your relay, then pair a phone or tablet with Companion.</p>}
+            : <p id="connect-intro" className="mt-1 text-zinc-400">Connect to your relay to pair another computer or use Companion on a phone or tablet.</p>}
         </div>
       </div>
       {ready && <Button id="connect-quick-stop" size="sm" className="mb-3 w-full" onClick={stop}>
@@ -343,11 +343,11 @@ export function ConnectRuntime() {
           }}/>
         {!phones.length && !showPairing && <div id="connect-empty" className="grid justify-items-center gap-1 py-4 text-center">
           <Smartphone size={22} className="mb-1 text-zinc-400"/>
-          <strong id="connect-empty-title" className="font-medium">No devices paired</strong>
+          <strong id="connect-empty-title" className="font-medium">No phones or tablets paired</strong>
           <p id="connect-empty-hint" className="text-zinc-400">Pair a phone or tablet to use Companion.</p>
         </div>}
         {ready && !showPairing && !state?.computerInvite && <Button id="connect-invite" size="sm" variant="primary" className="mt-2 w-full px-1"
-          onClick={offer ? () => setPairing(true) : invite}><QrCode size={14}/>{offer ? "Show QR" : "Pair device"}</Button>}
+          onClick={offer ? () => setPairing(true) : invite}><QrCode size={14}/>{offer ? "Show QR" : "Pair phone or tablet"}</Button>}
         {ready && !!phones.length && notification.feedback}
       </section>}
     </section>, root)}

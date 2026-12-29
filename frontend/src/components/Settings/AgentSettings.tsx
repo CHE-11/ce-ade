@@ -4,7 +4,7 @@ import { useSettings } from "../../lib/stores/settings";
 import { CompletionModelSelector } from "./CompletionModelSelector";
 import { SettingsSwitch } from "./SettingsSwitch";
 import { Plus } from "lucide-react";
-import { lazy, memo, Suspense, useState } from "react";
+import { lazy, memo, Suspense, useState, type ReactNode } from "react";
 import type { AgentSettings as AgentSettingsData, McpServer, ParallelChats, ThinkingMode } from "../../../../types/git";
 import { normalizeAgentAlerts } from "../../lib/agent-alerts";
 import { isThinkingLevel } from "../../lib/agent-models";
@@ -194,6 +194,7 @@ export function agentSettingsFromDraft(draft: AgentSettingsDraft, builtins: read
 
 type AgentSettingsProps = {
   headerActions: HTMLDivElement | null;
+  runSettings: ReactNode;
   busy: boolean;
   value: AgentSettingsDraft;
   error: string | null;
@@ -207,7 +208,7 @@ const labelClass = "mb-1 block text-xs text-zinc-400";
 const sectionClass = "rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3";
 const headingClass = "text-[11px] font-semibold tracking-wide text-zinc-500 uppercase";
 
-export const AgentSettings = memo(function AgentSettings({ headerActions, busy, value, error, onChange, onSubmit }: AgentSettingsProps) {
+export const AgentSettings = memo(function AgentSettings({ headerActions, runSettings, busy, value, error, onChange, onSubmit }: AgentSettingsProps) {
   const [securityPattern, setSecurityPattern] = useState("");
 
   const alwaysAsk = normalizeAlwaysAsk(value.alwaysAsk);
@@ -273,6 +274,8 @@ export const AgentSettings = memo(function AgentSettings({ headerActions, busy, 
           </span>
         </label>
       </section>
+
+      {runSettings}
 
       <section id="agent-settings-parallel" className={sectionClass}>
         <div id="agent-settings-parallel-row" className="flex items-center justify-between gap-2 text-sm">

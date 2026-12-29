@@ -1,4 +1,5 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight, ChevronUp } from "lucide-react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toastError } from "../../lib/stores/toasts";
 import { messageOf } from "../../lib/tree";
 import type { ProjectTask } from "../../../../types/workbench";
@@ -9,17 +10,62 @@ import { taskRunKey, useTasks } from "../../lib/stores/tasks";
 
 const NO_TASKS: ProjectTask[] = [];
 
+function statusItems(tasks: ProjectTask[]) {
+  const items: (ProjectTask | { kind: string; tasks: ProjectTask[] })[] = [];
+  const groups = new Map<string, ProjectTask[]>();
+  for (const task of tasks) {
+    if (!task.statusBar) continue;
+    if (!task.group) {
+      items.push(task);
+      continue;
+    }
+    let members = groups.get(task.group);
+    if (!members) {
+      members = [];
+      groups.set(task.group, members);
+      items.push({ kind: task.group, tasks: members });
+    }
+    members.push(task);
+  }
+  return items;
+}
+
+function TaskGroup({ kind, children }: { kind: string; children: ReactNode }) {
+  const id = `status-task-group-${useId()}`;
+  const label = kind.charAt(0).toUpperCase() + kind.slice(1);
+  const panel = useRef<HTMLDivElement>(null);
+  return (
+    <>
+      <button id={id} type="button" title={label} aria-haspopup="dialog" popoverTarget={`${id}-popover`}
+        className="flex h-full shrink-0 cursor-pointer items-center gap-1 px-1.5 hover:bg-zinc-800 focus-visible:outline-1 focus-visible:-outline-offset-1"
+        onClick={event => {
+          if (!panel.current) return;
+          const rect = event.currentTarget.getBoundingClientRect();
+          panel.current.style.left = `clamp(8px, ${rect.left + rect.width / 2}px - 8rem, 100vw - 16rem - 8px)`;
+          panel.current.style.bottom = `${window.innerHeight - rect.top + 4}px`;
+        }}>
+        <span id={`${id}-label`} className="max-w-28 truncate">{label}</span>
+        <ChevronUp size={12} aria-hidden="true" />
+      </button>
+      <div id={`${id}-popover`} ref={panel} popover="auto" role="dialog" aria-label={label}
+        className="fixed inset-auto m-0 max-h-[calc(100vh-4rem)] w-64 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-lg border border-zinc-700 bg-zinc-900 p-1 text-xs text-zinc-200 shadow-xl">
+        {children}
+      </div>
+    </>
+  );
+}
+
 /** Tasks for the active project that are shown on the status bar. */
 export function TaskStatusItems() {
   const project = useActiveProject();
   const path = project?.path ?? null;
   const key = path ? projectKey(path) : "";
   const loaded = useTasks((state) => (path ? state.loaded[key]?.tasks : undefined)) ?? NO_TASKS;
-  const tasks = useMemo(() => loaded.filter((task) => task.statusBar), [loaded]);
+  const items = useMemo(() => statusItems(loaded), [loaded]);
   const runs = useTasks((state) => state.runs);
   const group = useRef<HTMLDivElement>(null);
   const row = useRef<HTMLDivElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
   const [overflow, setOverflow] = useState(false);
 
   useLayoutEffect(() => {
@@ -32,9 +78,9 @@ export function TaskStatusItems() {
     observer.observe(container);
     observer.observe(strip);
     return () => observer.disconnect();
-  }, [path, tasks.length]);
+  }, [path, items.length]);
 
-  if (!path || tasks.length === 0) return null;
+  if (!path || items.length === 0) return null;
 
   const taskButton = (task: ProjectTask, inPanel: boolean) => {
     const prefix = inPanel ? "status-popup-task" : "status-task";
@@ -53,8 +99,8 @@ export function TaskStatusItems() {
           title={`${primary}\n${run?.error || task.command || task.dependsOn.join(", ")}`}
           aria-label={primary}
           disabled={busy}
-          onClick={() => {
-            if (inPanel) panel.current?.hidePopover();
+          onClick={event => {
+            if (inPanel) event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
             void useTasks.getState().run(path, task.name).catch(report);
           }}
           className={cn(
@@ -73,32 +119,34 @@ export function TaskStatusItems() {
     );
   };
 
+  const scrollButton = (direction: "left" | "right") => {
+    const Icon = direction === "left" ? ChevronLeft : ChevronRight;
+    const label = `Scroll tasks ${direction}`;
+    return (
+      <button id={`status-tasks-scroll-${direction}`} type="button" title={label} aria-label={label}
+        className="shrink-0 cursor-pointer px-0.5 hover:bg-zinc-800 focus-visible:outline-1 focus-visible:-outline-offset-1"
+        onClick={() => {
+          const view = scroller.current;
+          if (view) view.scrollBy((direction === "left" ? -1 : 1) * view.clientWidth * 0.8, 0);
+        }}>
+        <Icon size={12} aria-hidden="true" />
+      </button>
+    );
+  };
+
   return (
-    <div id="status-group-tasks" ref={group} className="relative flex h-full min-w-[4em] flex-1 justify-center overflow-hidden">
-      {/* Keep the full row measurable even while the popover button is shown. */}
-      <div id="status-task-row" ref={row} inert={overflow}
-        className={cn("flex h-full w-max shrink-0 gap-[var(--status-bar-task-gap)]", overflow && "invisible absolute")}>
-        {tasks.map(task => taskButton(task, false))}
+    <div id="status-group-tasks" ref={group} className="flex h-full min-w-[4em] flex-1 justify-center overflow-hidden">
+      {overflow && scrollButton("left")}
+      <div id="status-tasks-scroll" key={path} ref={scroller} className="min-w-0 overflow-x-auto overflow-y-hidden [scrollbar-width:none]">
+        <div id="status-task-row" ref={row} className="flex h-full w-max gap-[var(--status-bar-task-gap)]">
+          {items.map(item => "kind" in item ? (
+            <TaskGroup key={`group:${item.kind}`} kind={item.kind}>
+              {item.tasks.map(task => taskButton(task, true))}
+            </TaskGroup>
+          ) : taskButton(item, false))}
+        </div>
       </div>
-      {overflow && (
-        <>
-          <button id="status-tasks-button" type="button" title="Tasks" aria-label="Tasks" aria-haspopup="dialog"
-            popoverTarget="status-tasks-popover"
-            className="flex h-full items-center px-1 hover:bg-zinc-800 focus-visible:outline-1 focus-visible:-outline-offset-1"
-            onClick={event => {
-              if (!panel.current) return;
-              const rect = event.currentTarget.getBoundingClientRect();
-              panel.current.style.left = `clamp(8px, ${rect.left + rect.width / 2}px - 8rem, 100vw - 16rem - 8px)`;
-              panel.current.style.bottom = `${window.innerHeight - rect.top + 4}px`;
-            }}>
-            Tasks
-          </button>
-          <div id="status-tasks-popover" key={path} ref={panel} popover="auto" role="dialog" aria-label="Tasks"
-            className="fixed inset-auto m-0 max-h-[calc(100vh-4rem)] w-64 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-lg border border-zinc-700 bg-zinc-900 p-1 text-xs text-zinc-200 shadow-xl">
-            {tasks.map(task => taskButton(task, true))}
-          </div>
-        </>
-      )}
+      {overflow && scrollButton("right")}
     </div>
   );
 }

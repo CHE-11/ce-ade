@@ -5,6 +5,9 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 pub(super) fn prepare(req: &mut PromptRequest) -> Result<(), String> {
+    if super::security_test::requested(req) {
+        return Err("Security Test requires its isolated review pipeline.".into());
+    }
     req.permission_mode = crate::app_settings::normalize_permission_mode(&req.permission_mode);
     if let Some(permission) = req.mode_spec.as_ref().and_then(|spec| spec.permission.as_deref()) {
         req.permission_mode = crate::app_settings::normalize_permission_mode(permission);

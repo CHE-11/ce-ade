@@ -17,14 +17,18 @@ test("Cheap follows Agent and uses its permissions and plan build support", () =
   assert.equal(workModeOf("obsolete").id, "agent");
   for (const { id } of WORK_MODES) {
     assert.ok(isWorkMode(id));
-    const disabled = id === "ask" || id === "simple";
+    const disabled = id === "ask" || id === "simple" || id === "security-test";
     assert.equal(planBuildAction(id).disabled, disabled);
     if (!disabled) assert.equal(planBuildAction(id).workMode, id === "plan" ? "agent" : id);
   }
 });
 
 test("Simple cycles like other modes without a workflow directive", () => {
-  assert.equal(nextWorkMode("debug").id, "simple");
+  assert.equal(nextWorkMode("swarm").id, "security-test");
+  assert.equal(nextWorkMode("security-test").id, "plan");
+  assert.equal(workModeOf("security-test").permission, "read-project-strict");
+  assert.equal(nextWorkMode("debug").id, "jev");
+  assert.equal(nextWorkMode("jev").id, "simple");
   assert.equal(workModeOf("simple").directive, "");
   assert.equal(workModeOf("simple").permission, null);
 });

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_NODES: usize = 16;
 pub const MAX_PARALLEL: usize = 6;
-pub const BUILTIN_IDS: &[&str] = &["plan", "agent", "cheap", "jev", "ask", "debug", "swarm", "simple"];
+pub const BUILTIN_IDS: &[&str] = &["plan", "agent", "cheap", "jev", "ask", "debug", "swarm", "simple", "security-test"];
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]

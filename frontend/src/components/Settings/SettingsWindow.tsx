@@ -756,7 +756,9 @@ function SettingsContent({
     setQuery("");
     setModifiedOnly(false);
     setSearchReturn(null);
-    setActiveSectionId(normalizeSettingsTab(initialTab));
+    // Existing Chat commands and restored tabs now land on AI Agent → Run.
+    scrollTarget.current = initialTab === "chat" ? "agent-settings-run" : null;
+    setActiveSectionId(scrollTarget.current ?? normalizeSettingsTab(initialTab));
     setExpandedIds((current) => {
       const nextTab = normalizeSettingsTab(initialTab);
       return current.has(nextTab) ? current : new Set([...current, nextTab]);
@@ -789,7 +791,7 @@ function SettingsContent({
       scrollWithin(body, id);
       highlightTarget(id);
     });
-  }, [tab, loading, query, modifiedOnly, highlightTarget]);
+  }, [tab, loading, deferredQuery, modifiedOnly, initialTab, navigation, highlightTarget]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2385,16 +2387,6 @@ function SettingsContent({
                     />
                   ) : null}
 
-                  {tab === "chat" ? (
-                    <ChatSettings
-                      busy={busy}
-                      value={chatSettings}
-                      error={chatError}
-                      onChange={updateChatSettings}
-                      onOpenAppearanceChat={() => openTarget("appearance", "appearance-settings-chat")}
-                    />
-                  ) : null}
-
                   {tab === "aichat" ? (
                     <AiChatSettings busy={busy} value={aiChatSettings} error={aiChatError} onChange={updateAiChatSettings} />
                   ) : null}
@@ -2402,6 +2394,15 @@ function SettingsContent({
                   {tab === "agents" || tab === "agent-providers" ? (
                     <AgentSettings
                       headerActions={agentHeaderActions}
+                      runSettings={
+                        <ChatSettings
+                          busy={busy}
+                          value={chatSettings}
+                          error={chatError}
+                          onChange={updateChatSettings}
+                          onOpenAppearanceChat={() => openTarget("appearance", "appearance-settings-chat")}
+                        />
+                      }
                       busy={busy}
                       value={agentDraft}
                       error={agentError}

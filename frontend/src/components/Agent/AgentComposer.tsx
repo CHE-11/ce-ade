@@ -13,7 +13,7 @@ import { planFileName } from "../../lib/agent-plan";
 import { filterSlashCommands, slashCommands, type SlashCommand } from "../../lib/agent-slash";
 import { ImageInputNotice } from "../ModelInputs";
 import { rejectsImages } from "../../lib/agent-models";
-import { modeOf } from "../../lib/agent-modes";
+import { modeOf, securityProblem, modeProviders } from "../../lib/agent-modes";
 import { useAgentComposerModels } from "./useAgentComposerModels";
 import { nextWorkMode } from "../../lib/agent-work-modes";
 import { cn } from "../../lib/cn";
@@ -30,6 +30,7 @@ import { readState, writeState } from "../../lib/workspace-state";
 import { AgentComposerAttachments } from "./AgentComposerAttachments";
 import { MentionPopover, SlashPopover, useAgentMentionItems, type MentionItem } from "./AgentComposerSuggestions";
 import { ChatProjects } from "./ChatProjects";
+import { ExecutionComputerPicker } from "./RemoteConversation";
 import { AgentComposerToolbar } from "./AgentComposerToolbar";
 import { componentPrompt, pickComponent } from "../../lib/component-picker";
 import { pickDevComponent, pickWindowElement } from "../../lib/git-client";
@@ -291,6 +292,11 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
   const choices = useAgentComposerModels(agent);
   const modes = useSettings(state => state.agents.workModes);
   const mode = useMemo(() => modeOf(workMode, modes), [workMode, modes]);
+  const enabled = useSettings(state => state.agents.enabledAgents);
+  const security = mode.id === "security-test";
+  const configuration = securityProblem(mode, enabled);
+  const scopeError = security && (media.length || context.length || session?.worktreeIntent)
+    ? "Remove attachments or pending worktree creation to review this checkout." : null;
   const override = !mode.provider || mode.provider.trim().toLowerCase() === agent.trim().toLowerCase() ? mode.model : null;
   const model = override || choices.resolve(session?.model ?? "");
   const noImages = rejectsImages(model, choices.catalog);
@@ -481,12 +487,12 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
   };
 
   const send = () => {
-    if (disabled || imageBlocked || (!text.trim() && media.length === 0)) return;
+    if (disabled || configuration || scopeError || imageBlocked || (!security && !text.trim() && media.length === 0)) return;
     const store = useAgents.getState();
     if (!session || store.project !== project) return;
     const chat = store.states[session.key];
     if (!chat || (chat.worktreeIntent && (chat.running || chat.queue.some(item => item.worktree) || !text.trim()))) return;
-    store.send(text, { ...target, fromComposer: true });
+    store.send(security && !text.trim() ? "/security-test" : text, { ...target, fromComposer: true });
     clearDraft();
   };
 
@@ -512,7 +518,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
   };
 
   const queue = session?.queue ?? [];
-  const sendDisabled = disabled || imageBlocked || (!text.trim() && (media.length === 0 || !!session?.worktreeIntent)) ||
+  const sendDisabled = disabled || !!configuration || !!scopeError || imageBlocked || (!security && !text.trim() && (media.length === 0 || !!session?.worktreeIntent)) ||
     (!!session?.worktreeIntent && (running || queue.some(turn => turn.worktree)));
 
   return (
@@ -526,6 +532,10 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
       onDragLeave={onDragLeave}
       onDrop={onDrop}
     >
+      {security && <div className="flex flex-wrap items-center gap-2 px-1 pb-2 text-[11px] text-zinc-400">
+        <span>Read only · {scopeError || configuration || modeProviders(mode).join(" · ")}</span>
+        <button type="button" className="text-sky-400 hover:underline" onClick={() => useEditor.getState().openModes(mode.id)}>Configure agents</button>
+      </div>}
       {session?.plan && target && (
         <AgentPlan
           key={session.plan.turnId}
@@ -546,8 +556,16 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
       {queue.length > 0 && session && target ? (
         <AgentQueue id={sid("agent-queue")} queue={queue} target={target} project={project} multiProject={multiProject} dropTarget={dropTarget} />
       ) : null}
-      {project && session && !multiProject && <ChatProjects getDraft={getDraft} readOnly={workMode === "plan" || workMode === "ask"} id={sid("agent-projects")} project={project}
-        agent={session.agent} session={session.name} recordId={session.recordId} running={running} />}
+      {project && session && (
+        <div id={sid("agent-projects")} className="flex flex-wrap items-center gap-1 px-2 pb-2 empty:hidden">
+          {!multiProject && (
+            <ChatProjects getDraft={getDraft} readOnly={security || workMode === "plan" || workMode === "ask"} id={sid("agent-projects")} project={project}
+              agent={session.agent} session={session.name} recordId={session.recordId} running={running} />
+          )}
+          <ExecutionComputerPicker id={sid("execution-computer")} project={project}
+            agent={agent} session={session.name} recordId={session.recordId} draft={draft} />
+        </div>
+      )}
       <div id={sid("agent-composer-box")} className={cn("relative rounded-lg border border-zinc-700 focus-within:border-zinc-500", dropTarget === rootId && "border-sky-500 bg-sky-500/5")}>
         {session?.worktreeIntent && !running && (session.worktreeIntent.failed || (!text.trim() && media.length > 0)) && (
           <p id={sid("agent-worktree-retry")} role="status" className="px-2.5 pt-2 text-xs text-amber-300">
@@ -593,6 +611,7 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
               placeholder={
                 disabled ? "This chat is open for editing in another window"
                   : running ? "Queue a follow-up"
+                  : security ? "Optional focus for the branch review…"
                   : workMode === "simple" ? "Describe a quick edit, @ a file, or paste a screenshot..."
                   : workMode === "cheap" ? "Describe the task. Cheap mode will route routine work to lower-cost models..."
                   : workMode === "jev" ? "Describe the task. TypeSafe Jev checks prompt complexity and risk..."
@@ -781,7 +800,6 @@ export const AgentComposer = memo(function AgentComposer({ onDirty, actions, pro
           <SlashPopover id={sid("agent-slash")} commands={slashHits} selected={selected} onPick={pickSlash} onHover={setSelected} />
         ) : null}
         <AgentComposerToolbar
-          remoteDraft={draft}
           choices={choices}
           sid={sid}
           project={project}

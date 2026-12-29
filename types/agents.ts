@@ -19,6 +19,7 @@ export interface AgentServiceStatus {
   version: string | null;
   pid: number | null;
   turns: number;
+  keepAwake?: "idle" | "active" | "delay" | "unavailable" | null;
   error: string | null;
   log: string;
   agents: string[];

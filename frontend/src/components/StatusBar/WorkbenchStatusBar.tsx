@@ -3,7 +3,9 @@ import { applyFoldLevel, foldCommands, visibleLevels } from "../../lib/fold-leve
 import { focusedCodeEditor } from "../Editor/CodeEditor";
 import { onSecond } from "../../lib/runtime/shared-clock";
 import { listen } from "@tauri-apps/api/event";
-import { Braces, CheckCircle2, Database, GitBranch, Loader2, Minus, Plus, Sparkles, TriangleAlert, Unplug, WifiOff } from "lucide-react";
+import { Braces, CheckCircle2, Coffee, Database, GitBranch, Loader2, Minus, Plus, Sparkles, Timer, TriangleAlert, Unplug, WifiOff } from "lucide-react";
+import { agentServiceStatus } from "../../lib/agent-client";
+import type { AgentServiceStatus } from "../../../../types/agents";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { IndexStatus } from "../../../../types/workbench";
@@ -435,6 +437,52 @@ function RelayStatusItem() {
   );
 }
 
+function KeepAwakeItem() {
+  const settings = useSettings(state => state.settings?.keepAwake);
+  const save = useSettings(state => state.saveKeepAwake);
+  const error = useSettings(state => state.keepAwakeError);
+  const enabled = !!settings?.enabled;
+  const [status, setStatus] = useState<AgentServiceStatus["keepAwake"]>();
+
+  useEffect(() => {
+    if (!enabled) {
+      setStatus(undefined);
+      return;
+    }
+    let disposed = false;
+    let timer: number;
+    async function refresh() {
+      const service = await agentServiceStatus().catch(() => null);
+      if (disposed) return;
+      setStatus(!service ? "unavailable" : service.running ? service.keepAwake ?? "unavailable" : "idle");
+      timer = window.setTimeout(refresh, 5000);
+    }
+    void refresh();
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+    };
+  }, [enabled]);
+
+  const warning = error || (enabled && status === "unavailable");
+  const Icon = warning ? TriangleAlert : status === "delay" ? Timer : Coffee;
+  const detail = error || (!enabled ? "Off" : status === "active" ? "Keeping the computer awake"
+    : status === "delay" ? "Waiting before allowing sleep"
+    : warning ? "Unavailable. Check the agent service in Settings."
+    : status === "idle" ? "On, allowing normal sleep" : "On");
+  const title = `Keep awake · ${detail}\nClick to turn ${enabled ? "off" : "on"}. Change timers in App settings.`;
+  return (
+    <button id="status-keep-awake" type="button" disabled={!settings} aria-pressed={enabled}
+      aria-label={`Keep awake while agents work. ${detail}`} title={title}
+      onClick={() => void save({ enabled: !enabled })}
+      className={cn("flex h-full shrink-0 items-center gap-1 px-1.5 hover:bg-zinc-800 focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-sky-500",
+        enabled && "text-sky-400", warning && "text-amber-400")}>
+      <Icon id="status-keep-awake-icon" className="size-3.5" aria-hidden="true" />
+      {enabled && <span id="status-keep-awake-label" className="whitespace-nowrap">{warning ? "Check sleep" : status === "delay" ? "Sleep delay" : status === "active" ? "Awake" : "Keep awake"}</span>}
+    </button>
+  );
+}
+
 type StatusControlsProps = { updates: AppUpdates; onOpenEditorSettings: () => void };
 
 function StatusControls({ updates, onOpenEditorSettings }: StatusControlsProps) {
@@ -449,6 +497,7 @@ function StatusControls({ updates, onOpenEditorSettings }: StatusControlsProps) 
 
   return (
     <>
+      <KeepAwakeItem />
       <InlineCompletionItem onOpenEditorSettings={onOpenEditorSettings} />
       <Group id="status-group-zoom">
         <span id="status-zoom" className="flex h-full items-center px-1">

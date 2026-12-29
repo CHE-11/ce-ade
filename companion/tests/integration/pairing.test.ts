@@ -203,6 +203,33 @@ function computer() {
   return {native,exchange,storage};
 }
 
+it("rejects reverse chats per pairing even with permissive grants after restart",async()=>{
+  const {exchange,storage,native}=computer();
+  exchange.paired({key:"agent",name:"Agent",owner:"remote-desktop"});
+  exchange.paired({key:"controller",name:"Controller",owner:""});
+  for(const d of exchange.devices) {
+    exchange.update(d,{provider:"codex",inbox:"jobs",rules:{
+      ...denied,sendPrompt:"allow",receivePrompt:"allow",sendResponse:"allow",receiveResponse:"allow",
+    }});
+  }
+  const restarted=new Exchange(native,storage,()=>{},()=>{});
+  restarted.load("test");
+  const link=(key:string)=>({key,send:vi.fn(async(_data:unknown)=>{}),close:vi.fn()});
+  const agent=link("agent"),controller=link("controller");
+  restarted.open(agent);
+  restarted.open(controller);
+  const offer={kind:"offer",id:crypto.randomUUID(),prompt:"reverse",files:[],responses:true};
+  restarted.receive(agent,offer);
+  await vi.waitFor(()=>expect(agent.send).toHaveBeenCalledWith({kind:"denied",id:offer.id},expect.any(Function)));
+  expect(native.receive).not.toHaveBeenCalled();
+  expect(()=>restarted.submit(restarted.devices.find(d=>d.key==="controller")!,"chat","reverse",undefined,true)).toThrow();
+  expect(controller.send).not.toHaveBeenCalled();
+  expect(restarted.history).toHaveLength(0);
+  restarted.receive(controller,{...offer,id:crypto.randomUUID()});
+  await vi.waitFor(()=>expect(native.receive).toHaveBeenCalledTimes(1));
+  restarted.closed(controller);
+});
+
 it("keeps computers out of Companion and enforces per-direction grants on encrypted v3 links",async()=>{
   const [hostId,clientId,phoneId]=await Promise.all([fixture(),fixture(),fixture()]);
   const a=computer(),b=computer(),origin="https://relay.test",update=()=>{};

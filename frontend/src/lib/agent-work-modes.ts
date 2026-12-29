@@ -44,6 +44,7 @@ export function workModeOf(value: string | null | undefined): WorkMode {
 
 export function planBuildAction(mode: WorkModeId) {
   const resolved = modeOf(mode);
+  if (resolved.id === "security-test") return { disabled: true, title: "Security Test is read-only. Switch to Agent to build." };
   if (resolved.id === "simple" || (!resolved.builtin && !resolved.context.rules && !resolved.context.mcp)) {
     return { disabled: true, title: "Switch to Agent to build a plan." };
   }

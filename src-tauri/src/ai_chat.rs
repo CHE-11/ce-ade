@@ -72,6 +72,13 @@ pub struct AiChatStatus {
 pub struct AiChatModel {
     pub id: String,
     pub name: String,
+    pub provider: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_training: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zdr: Option<String>,
+    pub regions: Vec<String>,
+    pub tags: Vec<String>,
     pub fast: bool,
     pub priority: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -324,6 +331,25 @@ pub async fn list_models(app: AppHandle, provider: Option<String>) -> Result<Vec
         return Err(gateway_error(status.as_u16(), &body));
     }
     let value: Value = serde_json::from_str(&body).map_err(|_| "The model list was not JSON.".to_string())?;
+    let mut models = gateway_catalog(&value);
+    if models.iter().any(|model| model.input_per_million.is_none()) {
+        crate::agent_models::warm_chat_prices().await;
+        for model in &mut models {
+            if model.input_per_million.is_some() && model.output_per_million.is_some() {
+                continue;
+            }
+            if let Some((input, output)) =
+                crate::agent_models::cached_chat_price(&settings.provider, &model.id)
+            {
+                model.input_per_million = Some(input);
+                model.output_per_million = Some(output);
+            }
+        }
+    }
+    Ok(models)
+}
+
+fn gateway_catalog(value: &Value) -> Vec<AiChatModel> {
     let mut models = Vec::new();
     if let Some(items) = value.get("data").and_then(Value::as_array) {
         for item in items {
@@ -342,11 +368,22 @@ pub async fn list_models(app: AppHandle, provider: Option<String>) -> Result<Vec
                 .unwrap_or(id)
                 .trim()
                 .to_string();
+            let strings = |field: &str| {
+                item[field].as_array().into_iter().flatten()
+                    .filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+                    .map(str::to_owned).collect()
+            };
             let price = gateway_token_price(item);
             let (reasoning, reasoning_efforts) = gateway_reasoning(item);
             models.push(AiChatModel {
                 id: id.to_string(),
                 name: if name.is_empty() { id.to_string() } else { name },
+                provider: item["owned_by"].as_str().map(str::trim).filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| id.split('/').next().unwrap_or(id)).to_owned(),
+                no_training: item["no_training"].as_str().map(str::to_owned),
+                zdr: item["zdr"].as_str().map(str::to_owned),
+                regions: strings("regions"),
+                tags: strings("tags"),
                 fast: gateway_has_fast(item),
                 priority: gateway_has_priority(item),
                 input_modalities: crate::agent_models::input_modalities(item),
@@ -359,21 +396,8 @@ pub async fn list_models(app: AppHandle, provider: Option<String>) -> Result<Vec
         }
     }
     models.sort_by(|left, right| left.id.cmp(&right.id));
-    if models.iter().any(|model| model.input_per_million.is_none()) {
-        crate::agent_models::warm_chat_prices().await;
-        for model in &mut models {
-            if model.input_per_million.is_some() && model.output_per_million.is_some() {
-                continue;
-            }
-            if let Some((input, output)) =
-                crate::agent_models::cached_chat_price(&settings.provider, &model.id)
-            {
-                model.input_per_million = Some(input);
-                model.output_per_million = Some(output);
-            }
-        }
-    }
-    Ok(models)
+    models.dedup_by(|left, right| left.id == right.id);
+    models
 }
 
 fn gateway_has_tag(item: &Value, name: &str) -> bool {
@@ -1670,6 +1694,26 @@ fn watcher_slot() -> &'static Mutex<Option<(PathBuf, ChatWatcher)>> {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn gateway_catalog_exposes_picker_metadata_and_tolerates_missing_fields() {
+        let models = gateway_catalog(&serde_json::json!({"data": [
+            {"id": "a/chat", "owned_by": "creator", "no_training": "all", "zdr": "some",
+             "regions": ["eu", null], "tags": ["vision", "fast"]},
+            {"id": "a/chat"}, {"id": "b/chat", "tags": false, "no_training": 0},
+            {"id": "b/art", "type": "image"}, {"id": 1}
+        ]}));
+        let rows = serde_json::to_value(models).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 2);
+        assert_eq!(rows[0]["provider"], "creator");
+        assert_eq!(rows[0]["noTraining"], "all");
+        assert_eq!(rows[0]["zdr"], "some");
+        assert_eq!(rows[0]["regions"], serde_json::json!(["eu"]));
+        assert_eq!(rows[0]["tags"], serde_json::json!(["vision", "fast"]));
+        assert_eq!(rows[1]["provider"], "b");
+        assert!(rows[1].get("noTraining").is_none());
+        assert_eq!(rows[1]["tags"], serde_json::json!([]));
+    }
 
     #[test]
     fn gateway_input_tags_and_reasoning_options() {

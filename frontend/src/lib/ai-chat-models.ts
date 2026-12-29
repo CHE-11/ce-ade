@@ -11,7 +11,7 @@ export function hiddenAiChatModels(settings: Pick<AiChatSettings, "hiddenModels"
   return settings.hiddenModels?.[provider] ?? [];
 }
 
-export function shownAiChatModels(models: readonly AiChatModel[], hidden: readonly string[] | undefined) {
+export function shownAiChatModels<T extends { id: string }>(models: readonly T[], hidden: readonly string[] | undefined) {
   if (!hidden?.length) return [...models];
   const hiddenSet = new Set(hidden);
   return models.filter((item) => !hiddenSet.has(item.id));
@@ -24,8 +24,7 @@ export function chosenAiChatModel(
 ) {
   const shown = shownAiChatModels(models, hidden);
   if (selected && shown.some((item) => item.id === selected)) return selected;
-  if (selected && shown.length === 0 && models.length === 0) return selected;
-  return shown[0]?.id || selected || models[0]?.id || "";
+  return shown[0]?.id || (hidden?.includes(selected) ? "" : selected);
 }
 
 // A tab may contain a custom gateway ID that isn't in the catalog. Only the

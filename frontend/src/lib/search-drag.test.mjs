@@ -69,6 +69,17 @@ test("pointer drops preserve Explorer selections and single search attachments",
   }) } }, true);
   assert.equal(drops.length, 3);
   assert.deepEqual(drops[2], agentItems);
+
+  const spaces = new Element();
+  spaces.closest = selector => selector === "[data-spaces-drop]" ? spaces : null;
+  document.elementFromPoint = () => spaces;
+  const uploads = [];
+  spaces.addEventListener("ce-ade-spaces-drop", event => uploads.push(event.detail));
+  gesture(header, true);
+  assert.equal(uploads.length, 1);
+  assert.equal(uploads[0][0].path, path);
+  assert.equal(uploads[0][0].project, "A");
+  assert.equal(drops.length, 3);
 });
 
 test("queue paste leaves text alone and handles native file lists and screenshots", async () => {

@@ -60,6 +60,7 @@ import { watchMonacoTheme } from "../lib/monaco/theme";
 import { fileName, filePath, joinPath, projectKey, relativeTo, repoForPath, sameProject } from "../lib/paths";
 import { useModesWindow } from "../lib/modes-window";
 import { useSettingsWindow } from "../lib/settings-window";
+import { setSecurityRepository } from "../lib/security-test";
 import { sessionKey, startAgentEventPump, stopProjectAgents, useAgents } from "../lib/stores/agents";
 import { installWindowClose, newWindowCommand } from "../lib/window-lifecycle";
 import { startAiChatPump } from "../lib/stores/ai-chat";
@@ -289,6 +290,9 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     await useProjects.getState().add(path);
   }, []);
   const workspace = useWorkspace({ roots, onAddProject: addProject });
+  useEffect(() => {
+    if (projectPath) return setSecurityRepository(projectPath, workspace.activePath);
+  }, [projectPath, workspace.activePath]);
   const agentPath = useFiles(s => s.agentPath);
   useEffect(() => {
     if (agentPath) useLayout.getState().showTool("projects");
@@ -313,6 +317,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     const stop = getCurrentWebview().onDragDropEvent(({payload}) => {
       if (disposed || payload.type !== "drop" || document.querySelector("[aria-modal=true]")) return;
       const target = document.elementFromPoint(payload.position.x / window.devicePixelRatio, payload.position.y / window.devicePixelRatio);
+      if (target?.closest("[data-spaces-panel]")) return;
       if (target?.closest("#local-chat-editor, #welcome-view, #editor-area") && !target.closest("[id*='composer'],[id*='chat-panel'],[id*='projects-tree'],[id*='explorer-panel']")) {
         void openFiles(payload.paths);
       }
@@ -854,6 +859,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
       run: () => void applyFoldLevel(focusedCodeEditor(), level, useSettings.getState().editor.foldSubLevels),
     })),
     { id: "show-connect", label: "Show Connect", group: "View", keywords: "mobile chat phone pair QR relay", run: () => useLayout.getState().toggleTool("connect") },
+    { id: "show-spaces", label: "Show Spaces", group: "View", keywords: "s3 aws digitalocean storage buckets upload", run: () => useLayout.getState().toggleTool("spaces") },
     { id: "show-endpointer", label: "Show Endpointer", group: "View", keywords: "routes api endpoints", run: () => useLayout.getState().toggleTool("endpointer") },
     { id: "quick-open", label: "Go to file", group: "Go", keybinding: "Mod+P", global: true, disabled: !hasProject, run: () => openQuick("") },
     { id: "command-palette", label: "Show all commands", group: "View", keybinding: "Mod+Shift+P", global: true, run: () => openQuick(">") },
@@ -1016,7 +1022,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     { id: "settings-appearance", label: "Appearance settings", group: "Settings", keywords: "theme zoom color mode text size", disabled: busy, run: () => ui.openSettings("appearance") },
     { id: "settings-editor", label: "Editor settings", group: "Settings", keywords: "font tab size minimap word wrap autosave", disabled: busy, run: () => ui.openSettings("editor") },
     { id: "settings-runner", label: "Code Runner settings", group: "Settings", keywords: "run execute code runner command language extension", disabled: busy, run: () => ui.openSettings("runner") },
-    { id: "settings-chat", label: "Chat settings", group: "Settings", keywords: "chat enter ctrl submit composer list bullet numbered", disabled: busy, run: () => ui.openSettings("chat") },
+    { id: "settings-chat", label: "AI Agent: Run", group: "Settings", keywords: "chat settings enter ctrl submit composer list bullet numbered spelling", disabled: busy, run: () => ui.openSettings("chat") },
     { id: "settings-ai-chat", label: "AI Chat settings", group: "Settings", keywords: "gateway vercel openrouter cloudflare requesty litellm key models", disabled: busy, run: () => ui.openSettings("aichat") },
     { id: "settings-agent-providers", label: "AI Agent providers and models", group: "Settings", keywords: "provider model thinking price codex claude copilot opencode pi antigravity grok", disabled: busy, run: () => ui.openSettings("agents") },
     { id: "settings-agents", label: "AI Agent settings", group: "Settings", keywords: "ce-ade daemon codex claude permissions security doppler provider model", disabled: busy, run: () => ui.openSettings("agents") },

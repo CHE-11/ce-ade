@@ -19,7 +19,7 @@ export type PathPoint = {
 
 type PathDrag = PathHover & PathPoint & { composerId: string | null; composerKind: "agent" | "aichat" | null };
 
-type AgentDragItem = { project: string; path: string; folder: boolean };
+export type AgentDragItem = { project: string; path: string; folder: boolean };
 
 type Gesture = {
   agentItems?: AgentDragItem[];
@@ -164,7 +164,7 @@ function placeAt(x: number, y: number): Pick<PathDrag, "composerId" | "composerK
   return { composerId: null, composerKind: null, hoverPanelId, explorerFolder: folderInPanel(panel, el) };
 }
 
-function endGesture(commit: boolean) {
+function endGesture(commit: boolean, release?: PointerEvent) {
   window.removeEventListener("pointermove", onMove);
   window.removeEventListener("pointerup", onUp);
   window.removeEventListener("pointercancel", onUp);
@@ -181,6 +181,13 @@ function endGesture(commit: boolean) {
     swallowClick = false;
   }, 0);
   if (!commit || !snapshot) return;
+  const spaces = release && document.elementFromPoint(release.clientX, release.clientY)?.closest("[data-spaces-drop]");
+  if (spaces) {
+    const { project, path, folder } = current;
+    const detail = current.agentItems?.length ? current.agentItems : [{ project, path, folder }];
+    spaces.dispatchEvent(new CustomEvent("ce-ade-spaces-drop", { detail }));
+    return;
+  }
   if (snapshot.composerId) {
     document.getElementById(snapshot.composerId)?.dispatchEvent(
       new CustomEvent("ce-ade-attach-path", {
@@ -222,7 +229,7 @@ function onMove(event: PointerEvent) {
 
 function onUp(event: PointerEvent) {
   if (!gesture || event.pointerId !== gesture.pointerId) return;
-  endGesture(event.type !== "pointercancel");
+  endGesture(event.type !== "pointercancel", event);
 }
 
 function onKey(event: KeyboardEvent) {

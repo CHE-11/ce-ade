@@ -1,29 +1,19 @@
 import { Combobox } from "@/components/Combobox";
-import { SettingsSwitch } from "./SettingsSwitch";
-import { ChevronRight, ListTree, Loader2, RefreshCw, Search, Star, X } from "lucide-react";
-import { Fragment, memo, useEffect, useMemo, useState } from "react";
-import { gatewayMetadata, sortModels, type ModelSort } from "@/lib/agent-models";
+import { Loader2, RefreshCw } from "lucide-react";
+import { memo, useEffect, useMemo, useState } from "react";
+import { gatewayMetadata } from "@/lib/agent-models";
 import { gatewayModelDates, listAgentModels } from "@/lib/git-client";
-import { ModelInputs } from "../ModelInputs";
-import { ModelDateLabel } from "./ModelDateLabel";
-import { ModelSortSelect } from "./ModelSortSelect";
+import { GatewayModelTable } from "./GatewayModelTable";
 import type { AgentModelQuote, ModelDates, AiChatModel, AiChatProvider, AiChatSettings as AiChatSettingsData, AiChatStatus } from "../../../../types/git";
-import { aiChatModelDomId, hiddenAiChatModels } from "@/lib/ai-chat-models";
-import { groupModelsByProvider } from "@/lib/model-groups";
+import { hiddenAiChatModels } from "@/lib/ai-chat-models";
 import { listGatewayModels, testGatewayKey, gatewayErrorText } from "@/lib/ai-chat-gateway";
 import { aiChatStatus, clearAiChatKey, saveAiChatKey } from "@/lib/chat-client";
 import { cn } from "@/lib/cn";
 import { Button } from "../Button";
-import { ModelGroupToggle } from "./ModelGroupToggle";
-import { ModelPrice } from "./ModelCombobox";
 import { ChangedMark, useChangedClass } from "./setting-changed";
 
 const PROVIDERS: { id: AiChatProvider; label: string; hint: string }[] = [
   { id: "vercel", label: "Vercel AI Gateway", hint: "Default. Uses a Vercel AI Gateway key." },
-  { id: "openrouter", label: "OpenRouter", hint: "Uses an OpenRouter API key." },
-  { id: "cloudflare", label: "Cloudflare AI Gateway", hint: "Needs a Cloudflare account id and API token." },
-  { id: "requesty", label: "Requesty", hint: "Uses a Requesty API key." },
-  { id: "litellm", label: "LiteLLM", hint: "A LiteLLM proxy. The base URL can point at this computer." },
 ];
 
 type Props = {
@@ -36,7 +26,6 @@ type Props = {
 
 type KeyAction = "saving" | "testing" | "removing";
 type KeyFeedback = { kind: "ok" | "error"; message: string };
-type ModelFilter = "all" | "visible" | "hidden";
 
 export const AiChatSettings = memo(function AiChatSettings({ busy, value, error, onChange, modelsOnly }: Props) {
   const [status, setStatus] = useState<AiChatStatus | null>(null);
@@ -47,14 +36,9 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
   const [models, setModels] = useState<AiChatModel[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
-  const [modelQuery, setModelQuery] = useState("");
-  const [modelFilter, setModelFilter] = useState<ModelFilter>("all");
-  const [modelSort, setModelSort] = useState<ModelSort>("default");
   const [catalog, setCatalog] = useState<Record<string, AgentModelQuote[]>>({});
   const [dates, setDates] = useState<Record<string, ModelDates> | null>(null);
   const [datesError, setDatesError] = useState(false);
-  const [groupByProvider, setGroupByProvider] = useState(true);
-  const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const [modelsNonce, setModelsNonce] = useState(0);
   const cloudflareChanged = useChangedClass("ai-chat-settings-cloudflare-account");
   const requestyChanged = useChangedClass("ai-chat-settings-requesty-region");
@@ -113,7 +97,6 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
         })
         .catch((caught) => {
           if (cancelled) return;
-          setModels([]);
           setModelsError(gatewayErrorText(caught));
         })
         .finally(() => {
@@ -128,17 +111,16 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
 
   const listedModels = useMemo(() => {
     const rows = [...models];
-    if (selectedModel && !rows.some((item) => item.id === selectedModel)) {
-      rows.push({ id: selectedModel, name: selectedModel });
-    }
-    for (const id of hidden) {
-      if (!rows.some((item) => item.id === id)) rows.push({ id, name: id });
+    const known = new Set(rows.map(model => model.id));
+    for (const id of new Set([selectedModel, ...hidden])) {
+      if (id && !known.has(id)) rows.push({ id, name: id });
     }
     return rows;
   }, [models, selectedModel, hidden]);
 
-  const needsDates = providerConfigured && listedModels.length > 0;
-  const dateIds = useMemo(() => listedModels.map((model) => model.id), [listedModels]);
+  const needsDates = providerConfigured && models.length > 0;
+  // Keep visibility changes from restarting the metadata requests.
+  const dateIds = useMemo(() => models.map(model => model.id), [models]);
   useEffect(() => {
     if (!needsDates) return;
     let cancelled = false;
@@ -163,54 +145,12 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
     [listedModels, catalog, dates],
   );
 
-  const visibleRows = useMemo(() => {
-    const needle = modelQuery.trim().toLowerCase();
-    const filtered = enrichedModels.filter((model) => {
-      const shown = !hidden.has(model.id);
-      if (modelFilter === "visible" && !shown) return false;
-      if (modelFilter === "hidden" && shown) return false;
-      if (!needle) return true;
-      return model.name.toLowerCase().includes(needle) || model.id.toLowerCase().includes(needle);
-    });
-    return sortModels(filtered, modelSort);
-  }, [enrichedModels, modelQuery, modelFilter, hidden, modelSort]);
-
-  const shownCount = listedModels.filter((model) => !hidden.has(model.id)).length;
-  const shownModels = listedModels.filter((model) => !hidden.has(model.id));
-
-  const applyChange = (next: AiChatSettingsData) => {
-    onChange(next);
-  };
-
   const setHiddenForProvider = (ids: string[]) => {
-    const hiddenModels = { ...(value.hiddenModels ?? {}) };
-    if (ids.length > 0) hiddenModels.vercel = ids;
+    const hiddenModels = { ...value.hiddenModels };
+    if (ids.length) hiddenModels.vercel = ids;
     else delete hiddenModels.vercel;
-    const nextHidden = new Set(ids);
-    const remaining = listedModels.filter((model) => !nextHidden.has(model.id));
-    const modelsMap = { ...value.models };
-    const current = modelsMap.vercel ?? "";
-    if (current && nextHidden.has(current)) {
-      if (remaining[0]) modelsMap.vercel = remaining[0].id;
-      else delete modelsMap.vercel;
-    }
-    applyChange({ ...value, hiddenModels, models: modelsMap });
+    onChange({ ...value, hiddenModels });
   };
-
-  const setModelShown = (id: string, shown: boolean) => {
-    const current = hiddenAiChatModels(value, "vercel");
-    const next = shown ? current.filter((item) => item !== id) : [...new Set([...current, id])];
-    setHiddenForProvider(next);
-  };
-
-  const setModelsShownBulk = (ids: string[], shown: boolean) => {
-    const kept = hiddenAiChatModels(value, "vercel").filter((item) => !ids.includes(item));
-    setHiddenForProvider(shown ? kept : [...kept, ...ids]);
-  };
-
-  const enableAllModels = () => setHiddenForProvider([]);
-
-  const disableAllModels = () => setHiddenForProvider(listedModels.map((model) => model.id));
 
   const saveKey = (provider: AiChatProvider) => {
     if (provider !== "vercel") return;
@@ -320,7 +260,7 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
                       disabled={busy || soon}
                       onChange={() => {
                         if (soon) return;
-                        applyChange({ ...value, provider: "vercel" });
+                        onChange({ ...value, provider: "vercel" });
                       }}
                       className="mt-0.5 size-4 shrink-0 accent-sky-500"
                     />
@@ -471,10 +411,11 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
           <div id="ai-chat-settings-models-copy" className="min-w-0">
             <h3 id="ai-chat-settings-models-heading" className="text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
               <ChangedMark id="ai-chat-settings-models" />
-              Models
+              Gateway models
             </h3>
             <p id="ai-chat-settings-models-hint" className="mt-1 text-xs leading-4 text-zinc-500">
-              Choose which {providerLabel} models appear in the AI Chat picker. Hidden models stay available here. Prices are USD per million tokens, input / output.
+              Enable {providerLabel} models for AI Chat, completions, Companion and other Gateway pickers.
+              Choose a different AI Chat default before disabling the current one.
             </p>
           </div>
           <Button
@@ -482,7 +423,7 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
             size="xs"
             type="button"
             disabled={busy || modelsLoading || !providerConfigured}
-            title="Reload models for the selected provider"
+            title="Refresh Vercel AI Gateway models"
             onClick={() => setModelsNonce((current) => current + 1)}
           >
             {modelsLoading ? <Loader2 id="ai-chat-settings-models-refresh-spinner" size={12} className="animate-spin" /> : <RefreshCw id="ai-chat-settings-models-refresh-icon" size={12} />}
@@ -496,273 +437,25 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
           </p>
         ) : (
           <>
-            <div id="ai-chat-settings-models-toolbar" className="mt-3 flex flex-wrap items-center gap-2">
-              <div id="ai-chat-settings-models-search-wrap" className="relative min-w-44 flex-1">
-                <Search id="ai-chat-settings-models-search-icon" size={13} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-zinc-500" />
-                <input
-                  id="ai-chat-settings-models-search"
-                  type="text"
-                  value={modelQuery}
-                  spellCheck={false}
-                  placeholder="Search models by name or ID…"
-                  onChange={(event) => setModelQuery(event.target.value)}
-                  className="h-7 w-full rounded-md border border-zinc-700 bg-zinc-950 pr-7 pl-8 text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-sky-500"
-                />
-                {modelQuery ? (
-                  <button
-                    id="ai-chat-settings-models-search-clear"
-                    type="button"
-                    aria-label="Clear model search"
-                    onClick={() => setModelQuery("")}
-                    className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-zinc-500 hover:text-zinc-200"
-                  >
-                    <X id="ai-chat-settings-models-search-clear-icon" size={12} />
-                  </button>
-                ) : null}
-              </div>
-              <p id="ai-chat-settings-models-count" className="text-xs text-zinc-500 tabular-nums">
-                {shownCount} of {listedModels.length} shown
+            {modelsError && (
+              <p id="ai-chat-settings-models-error" className="mt-3 text-xs text-red-400" role="alert">
+                {modelsError} {models.length ? "Showing the previous catalog." : "Refresh to retry."}
               </p>
-              <Button
-                id="ai-chat-settings-models-enable-all"
-                size="xs"
-                variant="ghost"
-                type="button"
-                disabled={busy || listedModels.length === 0 || hidden.size === 0}
-                title="Show every model in the AI Chat picker"
-                onClick={enableAllModels}
-              >
-                Enable all
-              </Button>
-              <Button
-                id="ai-chat-settings-models-disable-all"
-                size="xs"
-                variant="ghost"
-                type="button"
-                disabled={busy || listedModels.length === 0 || shownCount === 0}
-                title="Hide every model from the AI Chat picker"
-                onClick={disableAllModels}
-              >
-                Disable all
-              </Button>
-              {visibleRows.length > 0 ? (
-                <Button
-                  id="ai-chat-settings-models-toggle-bulk"
-                  size="xs"
-                  variant="ghost"
-                  type="button"
-                  disabled={busy}
-                  onClick={() => setModelsShownBulk(visibleRows.map((model) => model.id), visibleRows.some((model) => hidden.has(model.id)))}
-                >
-                  {visibleRows.some((model) => hidden.has(model.id))
-                    ? `Show ${visibleRows.length === listedModels.length ? "all" : visibleRows.length}`
-                    : `Hide ${visibleRows.length === listedModels.length ? "all" : visibleRows.length}`}
-                </Button>
-              ) : null}
-            </div>
-
-            <div id="ai-chat-settings-models-filters" className="mt-2 flex flex-wrap items-center gap-1">
-              {(
-                [
-                  { id: "all", label: "All" },
-                  { id: "visible", label: "Visible" },
-                  { id: "hidden", label: "Hidden" },
-                ] as const
-              ).map((pill) => (
-                <button
-                  key={pill.id}
-                  id={`ai-chat-settings-models-filter-${pill.id}`}
-                  type="button"
-                  onClick={() => setModelFilter(pill.id)}
-                  className={cn(
-                    "rounded px-2 py-0.5 text-[11px] transition-colors",
-                    modelFilter === pill.id ? "bg-sky-500/15 font-medium text-sky-300" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200",
-                  )}
-                >
-                  {pill.label}
-                </button>
-              ))}
-              <ModelSortSelect id="ai-chat-settings-models-sort" value={modelSort} onChange={setModelSort} />
-              {groupByProvider ? (
-                <>
-                  <button
-                    id="ai-chat-settings-models-expand-all"
-                    type="button"
-                    title="Expand all provider groups"
-                    onClick={() => setExpandedGroups(new Set(groupModelsByProvider(listedModels).map((bucket) => bucket.group.id)))}
-                    className="rounded px-2 py-0.5 text-[11px] text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
-                  >
-                    Expand all
-                  </button>
-                  <button
-                    id="ai-chat-settings-models-collapse-all"
-                    type="button"
-                    title="Collapse all provider groups"
-                    onClick={() => setExpandedGroups(new Set())}
-                    className="rounded px-2 py-0.5 text-[11px] text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
-                  >
-                    Collapse all
-                  </button>
-                </>
-              ) : null}
-              <button
-                id="ai-chat-settings-models-group"
-                type="button"
-                aria-label="Group by provider"
-                aria-pressed={groupByProvider}
-                title={groupByProvider ? "Show a flat model list" : "Group models by provider"}
-                onClick={() => setGroupByProvider((current) => !current)}
-                className={cn(
-                  "inline-flex size-6 items-center justify-center rounded transition-colors focus-visible:ring-1 focus-visible:ring-sky-500",
-                  groupByProvider ? "bg-sky-500/15 font-medium text-sky-300" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200",
-                )}
-              >
-                <ListTree id="ai-chat-settings-models-group-icon" size={14} />
-              </button>
-            </div>
-
-            <label id="ai-chat-settings-models-default" className="mt-3 flex flex-wrap items-center gap-2">
-              <span id="ai-chat-settings-models-default-label" className="text-xs text-zinc-400">Default model</span>
-              <Combobox
-                id="ai-chat-settings-models-default-input"
-                value={shownModels.some((model) => model.id === selectedModel) ? selectedModel : (shownModels[0]?.id ?? "")}
-                disabled={busy || shownModels.length === 0}
-                onValueChange={picked => applyChange({ ...value, provider: "vercel", models: { ...value.models, vercel: picked } })}
-                className="min-w-48 flex-1"
-              >
-                {shownModels.length === 0 ? <option id="ai-chat-settings-models-default-empty" value="">No visible models</option> : null}
-                {shownModels.map((model) => (
-                  <option id={`${aiChatModelDomId("vercel", model.id)}-default-option`} key={model.id} value={model.id}>
-                    {model.name || model.id}
-                  </option>
-                ))}
-              </Combobox>
-            </label>
-
-            {needsDates && !dates ? (
+            )}
+            {needsDates && (datesError || !dates) && (
               <p id="ai-chat-settings-model-dates-status" role="status" className="mt-2 text-xs text-zinc-400">
-                {datesError ? "Could not load models.dev dates. Refresh to retry." : "Loading models.dev dates..."}
+                {datesError ? "Could not load models.dev dates. Refresh to retry." : "Loading models.dev dates…"}
               </p>
-            ) : null}
-            {modelsError ? (
-              <p id="ai-chat-settings-models-error" className="mt-3 text-xs text-red-400" role="alert">{modelsError}</p>
-            ) : null}
-
-            <ul id="ai-chat-settings-models-list" className="mt-3 max-h-[28rem] divide-y divide-zinc-900 overflow-y-auto rounded-md border border-zinc-800">
-              {(groupByProvider ? groupModelsByProvider(visibleRows) : [{ group: null, models: visibleRows }]).map((bucket) => {
-                const shownInGroup = bucket.group ? bucket.models.filter((model) => !hidden.has(model.id)).length : 0;
-                const allShown = bucket.group !== null && shownInGroup === bucket.models.length && bucket.models.length > 0;
-                const groupDom = bucket.group ? `ai-chat-settings-models-group-${bucket.group.id.replace(/[^a-z0-9]+/gi, "-")}` : "";
-                const collapsed = bucket.group ? !expandedGroups.has(bucket.group.id) : false;
-                return (
-                  <Fragment key={bucket.group?.id ?? "flat"}>
-                    {bucket.group ? (
-                      <li id={groupDom} className="sticky top-0 z-10 flex items-center gap-2 border-b border-zinc-800 bg-zinc-900 px-3 py-1.5">
-                        <ModelGroupToggle
-                          id={`${groupDom}-toggle`}
-                          checked={allShown}
-                          indeterminate={shownInGroup > 0 && !allShown}
-                          disabled={busy}
-                          label={`${allShown ? "Hide" : "Show"} every ${bucket.group.label} model`}
-                          onChange={(shown) => setModelsShownBulk(bucket.models.map((item) => item.id), shown)}
-                        />
-                        <button
-                          id={`${groupDom}-expand`}
-                          type="button"
-                          aria-expanded={!collapsed}
-                          title={collapsed ? `Expand ${bucket.group.label}` : `Collapse ${bucket.group.label}`}
-                          onClick={() =>
-                            setExpandedGroups((current) => {
-                              const next = new Set(current);
-                              if (bucket.group && next.has(bucket.group.id)) next.delete(bucket.group.id);
-                              else if (bucket.group) next.add(bucket.group.id);
-                              return next;
-                            })
-                          }
-                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                        >
-                          <ChevronRight
-                            id={`${groupDom}-expand-icon`}
-                            size={13}
-                            className={cn("shrink-0 text-zinc-500 transition-transform", !collapsed && "rotate-90")}
-                          />
-                          <span id={`${groupDom}-label`} className="min-w-0 flex-1 truncate text-[11px] font-medium text-zinc-200">
-                            {bucket.group.label}
-                          </span>
-                        </button>
-                        <span id={`${groupDom}-count`} className="shrink-0 text-[11px] text-zinc-500 tabular-nums">
-                          {shownInGroup} of {bucket.models.length}
-                        </span>
-                      </li>
-                    ) : null}
-                    {collapsed ? null : bucket.models.map((model) => {
-                const rowId = aiChatModelDomId("vercel", model.id);
-                const shown = !hidden.has(model.id);
-                const isDefault = selectedModel === model.id || (!selectedModel && shownModels[0]?.id === model.id);
-                return (
-                  <li
-                    id={rowId}
-                    key={model.id}
-                    className={cn("flex items-center gap-2.5 px-3 py-2", isDefault && shown && "bg-sky-500/10", !shown && "opacity-55")}
-                  >
-                    <SettingsSwitch
-                      id={`${rowId}-show`}
-                      checked={shown}
-                      disabled={busy}
-                      aria-label={`Show ${model.name || model.id} in AI Chat`}
-                      onChange={(event) => setModelShown(model.id, event.target.checked)}
-                    />
-                    <button
-                      id={`${rowId}-default`}
-                      type="button"
-                      disabled={busy || !shown}
-                      title={isDefault ? "Default model" : `Set ${model.name || model.id} as default`}
-                      aria-label={`Set ${model.name || model.id} as default`}
-                      onClick={() => applyChange({ ...value, provider: "vercel", models: { ...value.models, vercel: model.id } })}
-                      className={cn(
-                        "flex size-6 shrink-0 items-center justify-center rounded-md transition-colors",
-                        isDefault && shown ? "bg-sky-500/20 text-sky-300" : "text-zinc-600 hover:bg-zinc-800 hover:text-zinc-300",
-                      )}
-                    >
-                      <Star id={`${rowId}-default-icon`} size={13} className={isDefault && shown ? "fill-sky-400 text-sky-400" : ""} />
-                    </button>
-                    <div id={`${rowId}-copy`} className="min-w-0 flex-1">
-                      <div id={`${rowId}-name-row`} className="flex items-center gap-1.5">
-                        <span id={`${rowId}-name`} className="truncate text-sm text-zinc-100">{model.name || model.id}</span>
-                        {isDefault && shown ? (
-                          <span id={`${rowId}-default-badge`} className="shrink-0 rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
-                            Default
-                          </span>
-                        ) : null}
-                      </div>
-                      <p id={`${rowId}-id`} className="truncate font-mono text-[11px] text-zinc-500">{model.id}</p>
-                      <ModelInputs id={`${rowId}-inputs`} model={model} />
-                      <ModelDateLabel id={rowId} model={model} />
-                    </div>
-                    {typeof model.inputPerMillion === "number" && typeof model.outputPerMillion === "number" ? (
-                      <ModelPrice
-                        id={rowId}
-                        model={{
-                          id: model.id,
-                          name: model.name,
-                          inputPerMillion: model.inputPerMillion,
-                          outputPerMillion: model.outputPerMillion,
-                        }}
-                      />
-                    ) : null}
-                  </li>
-                );
-              })}
-                  </Fragment>
-                );
-              })}
-            </ul>
-
-            {visibleRows.length === 0 ? (
-              <p id="ai-chat-settings-models-empty" className="px-3 py-5 text-center text-xs text-zinc-500">
-                {modelsLoading ? "Loading models…" : listedModels.length === 0 ? "No models reported yet. Refresh after the gateway is reachable." : "No models match your filter."}
-              </p>
-            ) : null}
+            )}
+            <GatewayModelTable
+              models={enrichedModels}
+              busy={busy}
+              loading={modelsLoading}
+              hidden={hidden}
+              selected={selectedModel}
+              onHiddenChange={setHiddenForProvider}
+              onDefault={vercel => onChange({ ...value, provider: "vercel", models: { ...value.models, vercel } })}
+            />
           </>
         )}
       </section>

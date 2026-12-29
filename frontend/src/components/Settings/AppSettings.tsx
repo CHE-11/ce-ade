@@ -243,6 +243,8 @@ export const AppSettings = memo(function AppSettings({
           </div>
         </SettingsSection>
 
+        <KeepAwakePreference disabled={busy || pendingFolder} />
+
         <SettingsSection
           id="app-settings-location"
           title="App Config"
@@ -506,6 +508,48 @@ function SettingsBackup({ folder, disabled, running, setRunning }: {
       {message && <p id="app-settings-backup-result" role="status" className="break-all">{message}</p>}
       {error && <p id="app-settings-backup-error" role="alert" className="text-red-300">{error}</p>}
     </div>
+  );
+}
+
+function KeepAwakePreference({ disabled }: { disabled: boolean }) {
+  const settings = useSettings(state => state.settings?.keepAwake);
+  const save = useSettings(state => state.saveKeepAwake);
+  const error = useSettings(state => state.keepAwakeError);
+  if (!settings) return null;
+  return (
+    <SettingsSection id="app-settings-keep-awake" title="Keep awake">
+      <label id="keep-awake-label" className="flex items-center justify-between gap-3 text-sm text-zinc-200">
+        Keep this computer awake while agents work
+        <SettingsSwitch id="keep-awake-enabled" disabled={disabled} checked={settings.enabled}
+          onChange={event => void save({ enabled: event.currentTarget.checked })} />
+      </label>
+      <p id="keep-awake-hint" className="mt-1 text-xs leading-5 text-zinc-400">
+        Includes background agents after you close the window. The display can still turn off.
+        Once every chat has finished or gone quiet, the delay begins. New activity cancels it.
+      </p>
+      {([
+        ["quietMinutes", "Treat a chat as quiet after no updates for", 1],
+        ["delayMinutes", "Allow normal sleep after an additional", 0],
+      ] as const).map(([field, label, min]) => (
+        <label id={`keep-awake-${field}-label`} key={field} className="mt-3 flex items-center gap-2 text-xs text-zinc-300">
+          <span id={`keep-awake-${field}-text`} className="flex-1">{label}</span>
+          <input id={`keep-awake-${field}`} key={settings[field]} type="number" min={min} max={1440} required
+            disabled={disabled} defaultValue={settings[field]}
+            className="h-7 w-20 rounded border border-zinc-700 bg-zinc-900 px-2 tabular-nums invalid:border-amber-500 focus-visible:outline-sky-500"
+            onKeyDown={event => {
+              if (event.key === "Escape") event.currentTarget.value = String(settings[field]);
+              if (event.key === "Enter" && event.currentTarget.reportValidity()) event.currentTarget.blur();
+            }}
+            onBlur={event => {
+              const input = event.currentTarget;
+              if (!input.validity.valid) input.value = String(settings[field]);
+              else if (input.valueAsNumber !== settings[field]) void save({ [field]: input.valueAsNumber });
+            }} />
+          minutes
+        </label>
+      ))}
+      {error && <p id="keep-awake-error" role="alert" className="mt-2 text-xs text-amber-400">{error}</p>}
+    </SettingsSection>
   );
 }
 

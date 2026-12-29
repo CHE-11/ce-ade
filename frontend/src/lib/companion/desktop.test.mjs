@@ -171,9 +171,10 @@ async function setup() {
         }),
       },
     },
+    "../ai-chat-models": await load("../ai-chat-models.ts"),
     "../stores/settings": {
       useSettings: {
-        getState: () => ({ agents: { customAgents: [], models:{Agent:"one"}, hiddenModels:{Agent:["hidden"]}, approvalAskModel: "review-model", approvalAskThinking: "low" }, settings: settingsObj }),
+        getState: () => ({ aiChat: settingsObj.aiChat ?? {}, agents: { customAgents: [], models:{Agent:"one"}, hiddenModels:{Agent:["hidden"]}, approvalAskModel: "review-model", approvalAskThinking: "low" }, settings: settingsObj }),
       },
     },
     "../git-client": {
@@ -559,6 +560,17 @@ test("a provider approval that names only its turn reaches Companion and can be 
   assert.equal(action.title, "Deploy");
   assert.equal(await run({ kind: "decide", id: chat.id, action: action.id, choice: "once" }), true);
   assert.deepEqual(calls, [["turn", "p", true, "once"]]);
+});
+test("Companion filters cached Gateway choices and the saved review default on each publication", async () => {
+  const { run, settingsObj } = await setup();
+  const before = (await run()).approvalAsk;
+  assert.deepEqual(before.models.map(row => row.id), ["review-model"]);
+  settingsObj.aiChat = { hiddenModels: { vercel: ["review-model"] } };
+  const hidden = (await run()).approvalAsk;
+  assert.deepEqual(hidden.models, []);
+  assert.equal(hidden.model, "");
+  settingsObj.aiChat = {};
+  assert.deepEqual((await run()).approvalAsk, before);
 });
 test("a stalled model list does not hold back a waiting approval", async () => {
   const { gateway, desktopBridge } = await setup();

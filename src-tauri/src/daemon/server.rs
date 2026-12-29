@@ -118,13 +118,14 @@ pub fn serve(home: PathBuf, build: String, host: Arc<dyn Host>, limits: Limits) 
         }
     });
     let tray = super::tray::attach();
+    let mut sleep = super::keep_awake::Inhibitor::default();
     let mut ticked = Instant::now();
     while !daemon.quit.load(Ordering::SeqCst) {
         if tray.as_ref().is_some_and(super::tray::Tray::kill_requested) {
             daemon.force_stop();
         }
         if ticked.elapsed() >= Duration::from_millis(250) {
-            daemon.tick();
+            daemon.tick(&mut sleep);
             ticked = Instant::now();
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -151,7 +152,10 @@ impl Daemon {
         self.windows.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn tick(&self) {
+    fn tick(&self, sleep: &mut super::keep_awake::Inhibitor) {
+        let desired = self.log.activity(|activity| activity.desired(Instant::now()));
+        let status = sleep.update(desired);
+        self.log.activity(|activity| activity.status = status);
         // A window that stopped reading holds its writer. Hang up, and it reconnects.
         self.windows().iter().filter(|(outbox, _)| outbox.closed()).for_each(|(_, stream)| stream.close());
         self.log.trim(EVENTS_KEPT);
@@ -173,7 +177,8 @@ impl Daemon {
         let mut quiet_since = self.quiet_since.lock().unwrap_or_else(|e| e.into_inner());
         if !chats.active.is_empty() || !alone {
             *quiet_since = Instant::now();
-        } else if quiet_since.elapsed() >= self.limits.idle_daemon {
+        } else if quiet_since.elapsed() >= self.limits.idle_daemon
+            && status != super::keep_awake::Status::Delay {
             // Under the same lock as a new prompt, so none can start in between.
             chats.closing = true;
             self.quit.store(true, Ordering::SeqCst);
@@ -275,7 +280,13 @@ impl Daemon {
                 let turns: Vec<Value> = chats.active.iter()
                     .map(|(chat, active)| json!({"chat": chat, "turn": active.turn, "provider": active.provider, "cwd": active.cwd})).collect();
                 let open: Vec<&String> = chats.idle.keys().collect();
-                Ok(json!({"hello": self.hello, "turns": turns, "open": open, "closing": chats.closing, "providers": self.host.providers()}))
+                let awake = self.log.activity(|activity| activity.status);
+                Ok(json!({"hello": self.hello, "turns": turns, "open": open, "closing": chats.closing, "providers": self.host.providers(), "keepAwake": awake}))
+            }
+            "keepAwake" => {
+                let settings = serde_json::from_value(message["settings"].take()).map_err(|e| e.to_string())?;
+                self.log.activity(|activity| activity.configure(settings));
+                Ok(json!({}))
             }
             "prompt" => self.prompt(Spec::deserialize(message["spec"].take()).map_err(|e| format!("The prompt is not valid: {e}"))?),
             "cancel" => {

@@ -7,12 +7,13 @@ type Props = {
   id: string;
   choices: ChatModelChoice[];
   models: AgentModelQuote[];
+  excludedIds: readonly string[];
   loading: boolean;
   problem: string | null;
   onChange: (choices: ChatModelChoice[]) => void;
 };
 
-export function ChatModeArena({ id, choices, models, loading, problem, onChange }: Props) {
+export function ChatModeArena({ id, choices, models, excludedIds, loading, problem, onChange }: Props) {
   function update(index: number, patch: Partial<ChatModelChoice>) {
     onChange(choices.map((item, i) => i === index ? { ...item, ...patch } : item));
   }
@@ -37,7 +38,7 @@ export function ChatModeArena({ id, choices, models, loading, problem, onChange 
       {choices.map(({ model, thinking }, index) => {
         const row = `${id}-${index}`;
         return <div id={row} key={row} className="flex min-w-0 items-center gap-1.5">
-          <ModelCombobox id={row + "-model"} value={model} models={models} loading={loading}
+          <ModelCombobox id={row + "-model"} value={model} models={models} excludedIds={excludedIds} loading={loading}
             disabled={false} dense title={model || "Choose a model"} emptyLabel="Choose a model"
             className="min-w-0 flex-1 @max-md:[&_[id$='-price']]:hidden"
             onChange={value => update(index, { model: value })} />

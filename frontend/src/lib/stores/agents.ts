@@ -168,7 +168,8 @@ import { reviewRows } from "../swarm-drafts";
 import { benchmark, recordVerification, useRuns } from "./swarm";
 import { extractEditedFilesForTurn, runPostTurnValidation } from "../agent/validation-coordinator";
 import { planBuildAction, workModeOf, type WorkModeId } from "../agent-work-modes";
-import { engineOf, isSimpleMode, modeOf, modeSpecOf } from "../agent-modes";
+import { securityRepository } from "../security-test";
+import { engineOf, isSimpleMode, modeOf, modeSpecOf, securityProblem } from "../agent-modes";
 import { invokedSkillsPrompt, skillsCatalog, skillsCatalogPrompt, skillsForPrompt } from "./skills";
 import { contextMentionToken, formatChatTranscript, mentionSpans, removeMentionSpan } from "../agent-mentions";
 import { conversationContext, isUsageExhausted } from "../agent-continue";
@@ -272,7 +273,7 @@ function resolveQueue(agent: string, queue: Queued[]): Queued[] {
 
 type QueuedMedia = AgentAttachment & { mentionToken?: string };
 type QueuedAttachment = string | File | { path: string; folder: boolean; project?: string };
-type Queued = QueueOptions & { provider?: string | null; queueAgent?: string; worktree?: WorktreeIntent; previousConversation?: string; fromComposer?: boolean; modeCommand?: WorkModeId; swarm?: SwarmOptions; validationFiles?: string[]; turnId: string; text: string; context: AgentContext[]; media: QueuedMedia[]; policyOverride: string | null; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } };
+type Queued = QueueOptions & { reviewRepo?: string | null; retryReview?: string; provider?: string | null; queueAgent?: string; worktree?: WorktreeIntent; previousConversation?: string; fromComposer?: boolean; modeCommand?: WorkModeId; swarm?: SwarmOptions; validationFiles?: string[]; turnId: string; text: string; context: AgentContext[]; media: QueuedMedia[]; policyOverride: string | null; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } };
 
 let flushAgentEvents: ((turnId: string) => void) | undefined;
 
@@ -390,7 +391,7 @@ type AgentStore = {
   /** A message moved into the composer by `rewindChat`. */
   composerDraft: { key: string; text: string; nonce: number; recover?: boolean } | null;
   clearRewind: (key: string) => void;
-  send: (text: string, options?: { fromComposer?: boolean; cheap?: CheapLimits; resumeSwarm?: string; repairs?: SwarmOptions['repairs']; validationFiles?: string[]; policyOverride?: string | null; context?: AgentContext[]; media?: AgentAttachment[]; agent?: string; session?: string; workMode?: WorkModeId; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } }) => void;
+  send: (text: string, options?: { retryReview?: string; fromComposer?: boolean; cheap?: CheapLimits; resumeSwarm?: string; repairs?: SwarmOptions['repairs']; validationFiles?: string[]; policyOverride?: string | null; context?: AgentContext[]; media?: AgentAttachment[]; agent?: string; session?: string; workMode?: WorkModeId; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } }) => void;
   usePlan: (key: string, id: string, build: boolean) => void;
   editPlan: (key: string, markdown: string | null) => void;
   selectAIWorktree: (key: string, intent?: WorktreeIntent) => void;
@@ -1330,7 +1331,8 @@ const agentStore = () => create<AgentStore>((set, get) => {
     }
     const settings = useSettings.getState().agents;
     const startedAt = Date.now();
-    if (!next.handoff && !remoteProject) {
+    const reviewing = next.workMode === "security-test";
+    if (!reviewing && !next.handoff && !remoteProject) {
       useWorkspace.getState().captureBaseline(project, key);
       get().clearChanged({ agent: agentName, session: sessionName });
     }
@@ -1372,7 +1374,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
     const fresh = !state.continuedContext && !state.synced && !state.items.some(item => item.kind === "user") && (!state.recordId || state.historyLoaded);
     const editing = settings.parallelChats === "worktree" && !next.worktree && !next.handoff && next.text.trim() && fresh && edits(next.workMode)
       ? Object.values(sessionsFor(project) ?? {}).filter(chat => chat.key !== key && chat.running && edits(chat.running.workMode)) : [];
-    let intent = next.worktree;
+    let intent = reviewing ? undefined : next.worktree;
     const preparation = intent || editing.length ? new AbortController() : null;
     let preparingWorktree = !!preparation;
     let boundRecord: string | undefined;
@@ -1421,7 +1423,13 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const modeDef = modeOf(next.workMode);
       const modeForTurn = workModeOf(next.workMode);
       const modeEngine = engineOf(modeDef);
-      const additionalProjects = chatProjects(scopeKey(project, agentName, sessionName));
+      if (reviewing) {
+        const issue = securityProblem(modeDef, settings.enabledAgents);
+        if (issue) throw new Error(issue);
+        if (next.media.length || next.context.length || next.worktree || next.buildPlan || next.isAutoFix || next.handoff)
+          throw new Error("Security Test only accepts a review focus. Remove attachments and pending worktree actions.");
+      }
+      const additionalProjects = reviewing ? [] : chatProjects(scopeKey(project, agentName, sessionName));
       const permissions = await currentAgentPermissions();
       if (profiling) markTurn(next.turnId, "permissions");
       if (!active()) return;
@@ -1492,7 +1500,10 @@ const agentStore = () => create<AgentStore>((set, get) => {
       let prompt: string;
       let paths: string[];
       let skillNames: string[] = [];
-      if (simple) {
+      if (reviewing) {
+        paths = [];
+        prompt = next.text;
+      } else if (simple) {
         const { files, inline, content } = simpleAttachmentContext(project, kept, keptMedia);
         paths = files;
         prompt = withAttachments(next.text, [next.previousConversation, content].filter(Boolean).join("\n\n"), inline);
@@ -1567,6 +1578,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
           })
         : modeEngine === "pipeline"
         ? request => pipelinePrompt(request,
+            reviewing ? JSON.stringify({ repo: next.reviewRepo, retry: next.retryReview }) :
             modeDef.graph.nodes.some(node => node.kind === "jev")
               && !next.context.length && !next.media.length && !next.buildPlan && !next.handoff
               && !next.isAutoFix && !next.previousConversation && !next.validationAttempt
@@ -1603,8 +1615,8 @@ const agentStore = () => create<AgentStore>((set, get) => {
         model,
         thinking: (sameModeProvider ? modeDef.thinking : null) || turnThinking,
         fast: turnFast,
-        computerUse: owner.computerUse === true,
-        allowAll: owner.allowAllApprovals === true,
+        computerUse: !reviewing && owner.computerUse === true,
+        allowAll: !reviewing && owner.allowAllApprovals === true,
         timeoutSecs: settings.timeoutSecs,
         attachments: keptMedia,
         workMode: modeForTurn.id,
@@ -1795,7 +1807,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
     const turnItems = sessionsFor(project)?.[key]?.items ?? null;
     useChatStats.getState().finishTurn(result, Date.now() - startedAt, turnItems);
     const stats = useChatStats.getState();
-    if (stats.project === project && !turn.context.length && !turn.media.length && !turn.isAutoFix &&
+    if (turn.workMode !== "security-test" && stats.project === project && !turn.context.length && !turn.media.length && !turn.isAutoFix &&
         !turn.handoff && !turn.buildPlan && !turn.policyOverride && !turn.swarm?.resumeFrom) {
       const sample = stats.chats[key]?.turns.find(t=>t.turnId === result.turnId);
       if (sample) void benchmark(project,agent,turn.workMode,turn.text,sample).catch(()=>{ /* Optional local metrics. */ });
@@ -2562,7 +2574,11 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const workMode = options.cheap ? "cheap" : modeCommand ?? options.workMode ?? chat.workMode;
       const turnId = newId("turn");
       if (profiling) beginTurnTrace(turnId);
-      const queued: Queued = { turnId, worktree, fromComposer: options.fromComposer, ...queueOptions(chat, options.cheap), modeCommand, validationFiles: options.validationFiles, swarm: { ...preferences(JSON.stringify([project, agent, name])), resumeFrom: options.resumeSwarm, repairs: options.repairs }, text: trimmed, context, media, policyOverride: options.policyOverride ?? null, workMode, buildPlan: options.buildPlan, validationAttempt: options.validationAttempt, isAutoFix: options.isAutoFix, handoff: options.handoff, previousConversation: chat.continuationPending ? chat.continuedContext : undefined };
+      if (workMode === "security-test" && (context.length || media.length || worktree || options.buildPlan || options.isAutoFix)) {
+        patchSession(key, () => ({ error: "Remove attachments or pending worktree creation to run Security Test." }));
+        return;
+      }
+      const queued: Queued = { turnId, reviewRepo: securityRepository(project), retryReview: options.retryReview, worktree, fromComposer: options.fromComposer, ...queueOptions(chat, options.cheap), modeCommand, validationFiles: options.validationFiles, swarm: { ...preferences(JSON.stringify([project, agent, name])), resumeFrom: options.resumeSwarm, repairs: options.repairs }, text: trimmed, context, media, policyOverride: options.policyOverride ?? null, workMode, buildPlan: options.buildPlan, validationAttempt: options.validationAttempt, isAutoFix: options.isAutoFix, handoff: options.handoff, previousConversation: chat.continuationPending ? chat.continuedContext : undefined };
       patchSession(key, state => ({ queue: state.queue.length ? resolveQueue(agent, worktree?.failed ? [queued, ...state.queue] : [...state.queue, queued]) : [queued], continuationPending: false }));
       const patch: Partial<ComposerAttachments> = {};
       if (!options.context) patch.context = [];
@@ -3185,7 +3201,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         const session = info.bgMap && info.bgKey ? info.bgMap[info.bgKey] : states[mapKey];
         if (!session) continue;
         const mode = session.running?.workMode ?? session.workMode;
-        if (mode === "simple") continue;
+        if (mode === "simple" || mode === "security-test") continue;
         const update = livePlanUpdate(session.items, info.turnId, mode, session.plan?.markdown);
         if (!update || update.markdown === session.plan?.markdown) continue;
         const nextPlan: ChatPlan = { turnId: session.plan?.turnId ?? info.turnId, markdown: update.markdown };

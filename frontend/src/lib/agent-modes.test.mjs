@@ -7,13 +7,13 @@ const hooks = registerHooks({
     return next(name.startsWith("./") && !name.endsWith(".ts") ? name + ".ts" : name, context);
   },
 });
-const { BUILTIN_MODES, blankTurnMode, cloneAsCustom, engineOf, mergeCatalog, modeOf, modeProviders, modeSpecOf, multiProviderMode, previewPrompt, reviewLoopMode, sequenceMode, validateMode, visibleModes } = await import("./agent-modes.ts");
+const { securityRoles, securityProblem, BUILTIN_MODES, blankTurnMode, cloneAsCustom, engineOf, mergeCatalog, modeOf, modeProviders, modeSpecOf, multiProviderMode, previewPrompt, reviewLoopMode, sequenceMode, validateMode, visibleModes } = await import("./agent-modes.ts");
 const { addEdge, addNode, addNodeWithId, canAddEdge, duplicateNode, layoutModeGraph, moveNodeOrder, removeEdge, removeNode, updateEdge } = await import("./mode-graph.ts");
 const { catalogWorkModes, nextWorkMode, planBuildAction, workModeOf } = await import("./agent-work-modes.ts");
 hooks.deregister();
 
 test("built-in catalog keeps the work modes and their engines", () => {
-  assert.deepEqual(BUILTIN_MODES.map((mode) => mode.id), ["plan", "agent", "cheap", "ask", "debug", "jev", "simple", "swarm"]);
+  assert.deepEqual(BUILTIN_MODES.map((mode) => mode.id), ["plan", "agent", "cheap", "ask", "debug", "jev", "simple", "swarm", "security-test"]);
   assert.equal(engineOf(modeOf("agent", [])), "turn");
   assert.equal(engineOf(modeOf("cheap", [])), "cheap");
   assert.equal(engineOf(modeOf("swarm", [])), "swarm");
@@ -21,6 +21,47 @@ test("built-in catalog keeps the work modes and their engines", () => {
   assert.equal(workModeOf("simple").directive, "");
   assert.equal(nextWorkMode("agent").id, "cheap");
   assert.equal(planBuildAction("plan").workMode, "agent");
+});
+
+test("Security Test locks the graph and preserves all three role settings", () => {
+  const mode = modeOf("security-test", []);
+  assert.equal(mode.slash, mode.id);
+  assert.ok(validateMode(mode));
+  const providers = ["claude", "pi", "codex"];
+  securityRoles(mode).forEach((role, i) => {
+    role.provider = providers[i];
+    role.model = "model-" + i;
+    role.thinking = "high";
+  });
+  assert.equal(validateMode(mode), null);
+  assert.ok(securityProblem(mode, providers.slice(1)));
+  mode.permission = "full-access";
+  mode.graph.nodes[1].tools = ["tasks"];
+  mode.graph.edges = [];
+  const saved = modeOf(mode.id, JSON.parse(JSON.stringify([mode])));
+  const spec = modeSpecOf(saved);
+  assert.equal(spec.engine, "pipeline");
+  assert.equal(spec.permission, "read-project-strict");
+  assert.deepEqual(spec.tools, []);
+  assert.deepEqual(modeProviders(saved), providers);
+  assert.deepEqual(spec.graph.nodes.map(n => n.kind), ["parallel", "review", "review", "join", "finish"]);
+  assert.equal(spec.graph.edges.length, 5);
+  assert.ok(spec.graph.nodes.every(n => n.isolate && !n.tools.length && n.permission === spec.permission));
+  assert.equal(spec.graph.nodes.at(-1).provider, "codex");
+  assert.equal(spec.graph.nodes.at(-1).thinking, "high");
+  assert.equal(spec.graph.nodes.at(-1).model, "model-2");
+  securityRoles(saved)[0].provider = "CODEX";
+  assert.ok(validateMode(saved));
+  securityRoles(saved)[0].provider = "alias";
+  assert.ok(validateMode(saved));
+  assert.equal(modeSpecOf(multiProviderMode("mix", "Mix", providers)).graph.nodes.at(-1).provider, null);
+});
+
+test("legacy custom Security Test survives the new built-in", () => {
+  const legacy = { ...blankTurnMode("legacy", "Legacy"), id: "security-test", slash: "security-test" };
+  const catalog = mergeCatalog([legacy, blankTurnMode("security-test-custom", "Taken")]);
+  assert.equal(catalog.find(m => m.label === "Legacy").id, "security-test-custom-2");
+  assert.equal(catalog.find(m => m.id === legacy.id).builtin, true);
 });
 
 test("Jev routes a single reply and can precede a custom workflow", () => {

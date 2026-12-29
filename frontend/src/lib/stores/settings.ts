@@ -157,6 +157,8 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
 
 type SettingsStore = {
   settings: AppSettings | null;
+  keepAwakeError: string | null;
+  saveKeepAwake: (patch: Partial<AppSettings["keepAwake"]>) => Promise<void>;
   editor: EditorSettings;
   codeRunner: CodeRunnerSettings;
   agents: AgentSettings;
@@ -223,6 +225,7 @@ let savingTabs = false;
 
 export const useSettings = create<SettingsStore>((set, get) => ({
   settings: null,
+  keepAwakeError: null,
   editor: DEFAULT_EDITOR_SETTINGS,
   codeRunner: defaultCodeRunner(),
   agents: DEFAULT_AGENT_SETTINGS,
@@ -332,6 +335,21 @@ export const useSettings = create<SettingsStore>((set, get) => ({
       throw error;
     } finally {
       savingTabs = false;
+    }
+  },
+  saveKeepAwake: async (patch) => {
+    const settings = get().settings;
+    if (!settings) return;
+    const keepAwake = { ...settings.keepAwake, ...patch };
+    set({ settings: { ...settings, keepAwake }, keepAwakeError: null });
+    try {
+      await patchAppSettings({ keepAwake });
+    } catch (error) {
+      if (get().settings?.keepAwake !== keepAwake) return;
+      set({ keepAwakeError: `Couldn’t save keep awake. ${String(error)}` });
+      await get().load().catch(() => {
+        set(state => ({ settings: state.settings && { ...state.settings, keepAwake: settings.keepAwake } }));
+      });
     }
   },
   saveIconOnlyTabs: async (iconOnlyTabs) => {

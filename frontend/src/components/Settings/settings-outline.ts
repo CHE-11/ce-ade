@@ -97,6 +97,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     preambleIds: ["app-settings-intro"],
     sections: [
       { id: "app-settings-application", label: "Application", keywords: "executable version updates check path install" },
+      { id: "app-settings-keep-awake", label: "Keep awake", keywords: "sleep idle agents stuck quiet delay background power minutes" },
       { id: "app-settings-location", label: "App Config", keywords: "settings themes skills plugins conversations ai chat history folder ce-ade.json directory path share home drive open reveal agent transcripts autosave sync summary saved context" },
       { id: "app-settings-time-zone", label: "Time Zone", keywords: "timezone chat sidebar dates times settings backups UTC" },
       {
@@ -341,7 +342,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     id: "agents",
     group: "ai",
     label: "AI Agent",
-    description: "Providers, models, thinking levels, and security for coding agents.",
+    description: "Providers, models, thinking levels, chat controls and security for coding agents.",
     keywords: "ce-ade daemon runtime service ai assistant provider model thinking price composer codex claude copilot opencode pi antigravity grok custom agent cli auth studio security",
     sections: [
       {
@@ -359,6 +360,18 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
           { id: "agent-providers-models-enable-all", label: "Enable all models", keywords: "show every model" },
           { id: "agent-providers-models-disable-all", label: "Disable all models", keywords: "hide every model" },
           { id: "agent-providers-custom", label: "Custom ACP Agents", keywords: "acp stdio argv command", revealedBy: "custom" },
+        ],
+      },
+      {
+        id: "agent-settings-run",
+        label: "Run",
+        keywords: "chat composer messages",
+        controls: [
+          { id: "chat-settings-send-key-enter", label: "Enter to submit", keywords: "sending send shortcut shift newline" },
+          { id: "chat-settings-send-key-ctrl-enter", label: "Ctrl + Enter to submit", keywords: "sending send shortcut cmd control newline" },
+          { id: "chat-settings-auto-lists-label", label: "Automatically create and continue lists", keywords: "bullet numbered checklist indent formatting" },
+          { id: "chat-settings-spell-check-label", label: "Check spelling in the chat input", keywords: "spellcheck spelling" },
+          { id: "chat-settings-appearance-link", label: "Chat appearance", keywords: "text size line spacing column width" },
         ],
       },
       {
@@ -408,39 +421,10 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     ],
   },
   {
-    id: "chat",
-    group: "ai",
-    label: "Chat",
-    description: "Composer submission shortcuts, list auto-formatting, and spell checking.",
-    keywords: "composer send enter ctrl submit list bullet numbered spell",
-    preambleIds: ["chat-settings-intro"],
-    sections: [
-      {
-        id: "chat-settings-sending",
-        label: "Sending",
-        keywords: "enter ctrl submit shortcut newline",
-        controls: [
-          { id: "chat-settings-send-key-enter", label: "Enter to submit", keywords: "enter shift" },
-          { id: "chat-settings-send-key-ctrl-enter", label: "Ctrl + Enter to submit", keywords: "ctrl cmd control enter" },
-        ],
-      },
-      {
-        id: "chat-settings-composer",
-        label: "Composer",
-        keywords: "list bullet numbered checklist spell check",
-        controls: [
-          { id: "chat-settings-auto-lists-label", label: "Automatically create and continue lists", keywords: "bullet numbered checklist indent" },
-          { id: "chat-settings-spell-check-label", label: "Check spelling in the chat input", keywords: "spellcheck spelling" },
-        ],
-      },
-      { id: "chat-settings-appearance-link", label: "Appearance", keywords: "text size line spacing column width" },
-    ],
-  },
-  {
     id: "aichat",
     group: "ai",
     label: "AI Chat",
-    description: "Vercel AI Gateway key and models shown in AI Chat. Other providers are coming soon.",
+    description: "Vercel AI Gateway key and models available in AI Chat, completions and Companion.",
     keywords: "gateway vercel openrouter cloudflare requesty litellm key read only models picker",
     preambleIds: ["ai-chat-settings-intro"],
     sections: [
@@ -458,11 +442,11 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
       },
       {
         id: "ai-chat-settings-models",
-        label: "Models",
-        keywords: "visible hidden picker show default model list enable all disable all",
+        label: "Gateway models",
+        keywords: "visible hidden picker show default model list provider HQ country no training ZDR regional inference capabilities availability",
         controls: [
-          { id: "ai-chat-settings-models-enable-all", label: "Enable all", keywords: "show every model" },
-          { id: "ai-chat-settings-models-disable-all", label: "Disable all", keywords: "hide every model" },
+          { id: "ai-chat-settings-models-enable-all", label: "Enable filtered", keywords: "show every model enable all" },
+          { id: "ai-chat-settings-models-disable-all", label: "Disable filtered", keywords: "hide every model disable all" },
           { id: "ai-chat-settings-models-default", label: "Default model", keywords: "selected model picker" },
         ],
       },
@@ -671,7 +655,7 @@ export function searchSettingsControls(input: {
 }
 
 export function normalizeSettingsTab(id: SettingsTabId): SettingsTabId {
-  return id === "agent-providers" ? "agents" : id;
+  return id === "agent-providers" || id === "chat" ? "agents" : id;
 }
 
 export function categoryById(id: SettingsTabId) {

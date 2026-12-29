@@ -45,7 +45,7 @@ export class Exchange {
     this.receipts = [];
     const data = JSON.parse(this.storage.getItem(scope) ?? "{}");
     this.devices = (data.devices ?? []).filter((d: Device) => d && uuid.test(d.id) && typeof d.key === "string" &&
-      Number.isSafeInteger(d.revision) && d.rules && actions.every(a => ["deny","ask","allow"].includes(d.rules[a])));
+      typeof d.owner === "string" && Number.isSafeInteger(d.revision) && d.rules && actions.every(a => ["deny","ask","allow"].includes(d.rules[a])));
     this.receipts = data.receipts ?? [];
     this.history = data.inbox ?? [];
     this.changed();
@@ -94,6 +94,7 @@ export class Exchange {
   };
   update(d: Device, next: Partial<Device>, revoke = false) {
     if (this.device(d.id) !== d) throw Error("Permissions changed. Reopen this computer.");
+    if ("owner" in next) throw Error("Pair again to change computer roles.");
     const link = this.links.get(d.id);
     const invalidate = revoke || Object.keys(next).some(k => !["name","paused"].includes(k));
     if (invalidate) {
@@ -197,9 +198,9 @@ export class Exchange {
     if (!link || this.device(d.id) !== d) throw Error("Reconnect this computer first.");
     const indices = selection?.files.flatMap((_, index) => !selected || selected.has(index) ? [index] : []);
     const files = indices?.map(index => selection!.files[index]) ?? [];
-    if (required(prompt, files.length, false).some(a => !permits(d.rules, a))) throw Error("Check send permissions in Connect.");
+    if (required(prompt, files.length, false).some(a => !permits(d, a))) throw Error("Check send permissions in Connect.");
     const offer: Offer = { kind: "offer", id: crypto.randomUUID(), files, prompt,
-      responses: !!prompt && responses && permits(d.rules,"receiveResponse") };
+      responses: !!prompt && responses && permits(d, "receiveResponse") };
     if (!packet(offer)) throw Error("Review the prompt length and selected files.");
     const op = this.start(d, link, offer, false, owner);
     op.token = selection?.token;
@@ -219,7 +220,7 @@ export class Exchange {
       const saved = this.receipts.find(r => r.peer === d.id && r.id === value.id);
       if (saved) {
         const stream = this.streams.get(k);
-        const responses = !!stream && saved.responses && d.revision === saved.revision && permits(d.rules,"sendResponse");
+        const responses = !!stream && saved.responses && d.revision === saved.revision && permits(d, "sendResponse");
         void this.send(d, link, { kind: "receipt", id: value.id, responses }).then(() => {
           if (responses) this.publish(stream!);
         }).catch(() => {});
@@ -232,14 +233,14 @@ export class Exchange {
       }
       const need = required(value.prompt, value.files.length, true);
       const pending = [...this.active.values()].filter(a => a.item.peer === d.id && a.item.incoming);
-      if (!d.inbox || (value.prompt && !d.provider) || need.some(a => !permits(d.rules, a)) ||
+      if (!d.inbox || (value.prompt && !d.provider) || need.some(a => !permits(d, a)) ||
           value.files.length > d.count || sizeOf(value.files) > d.limit * 1048576 ||
           pending.length >= 4 || pending.some(a => !a.item.accepted)) {
         void this.send(d, link, { kind: "denied", id: value.id }).catch(() => {});
         return;
       }
       const incoming = this.start(d, link, value, true, "");
-      incoming.item.responses = !!value.prompt && value.responses && permits(d.rules, "sendResponse");
+      incoming.item.responses = !!value.prompt && value.responses && permits(d, "sendResponse");
       if (need.some(a => d.rules[a] === "ask") || (incoming.item.responses && d.rules.sendResponse === "ask")) {
         incoming.item.state = "approval";
         this.notify("Review a request from " + d.name + " in Connect.");
@@ -255,15 +256,15 @@ export class Exchange {
       } else if (value.kind === "receipt") {
         if (op && op.step !== -1) return;
         i.accepted = true;
-        i.responses = i.responses && value.responses && permits(d.rules,"receiveResponse");
+        i.responses = i.responses && value.responses && permits(d, "receiveResponse");
         i.state = i.responses ? "running" : "accepted";
         i.error = undefined;
         if (op) this.release(op);
-      } else if (i.accepted && i.responses && permits(d.rules,"receiveResponse") && value.seq > i.seq) {
+      } else if (i.accepted && i.responses && permits(d, "receiveResponse") && value.seq > i.seq) {
         i.seq = value.seq;
         i.state = value.status;
         i.text = value.text;
-        if (value.status === "failed") i.error = "Agent failed. Check Connect on the host.";
+        if (value.status === "failed") i.error = "Agent failed. Check Connect on the Agent computer.";
       }
       this.changed();
       return;
@@ -382,7 +383,7 @@ export class Exchange {
     stream.timer = setTimeout(() => {
       stream.timer = undefined;
       const d = this.device(i.peer), link = this.links.get(i.peer);
-      const valid = () => !!d && d.revision === i.revision && permits(d.rules, "sendResponse") &&
+      const valid = () => !!d && d.revision === i.revision && permits(d, "sendResponse") &&
         this.streams.get(key(i.peer,i.id)) === stream;
       if (!valid() || !d || !link || i.state === "stopping") return;
       const status = i.state === "done" ? "done" : i.state === "running" || i.state === "queued" ? "running" : "failed";

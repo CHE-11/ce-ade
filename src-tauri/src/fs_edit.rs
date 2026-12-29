@@ -395,7 +395,7 @@ pub fn read_binary_file(project: &Path, relative: &str) -> Result<BinaryFile, St
     })
 }
 
-fn mime_for(path: &Path) -> &'static str {
+pub(crate) fn mime_for(path: &Path) -> &'static str {
     let extension = path
         .extension()
         .map(|value| value.to_string_lossy().to_ascii_lowercase())

@@ -1,6 +1,7 @@
 import type { SidekickView } from "../../lib/sidekick-navigation";
 import { SidekickPanel } from "../Panels/SidekickPanel/SidekickPanel";
 import { EndpointerPanel } from "../Panels/EndpointerPanel/EndpointerPanel";
+import { SpacesPanel } from "../Panels/SpacesPanel/SpacesPanel";
 import { useMemo } from "react";
 import { TOOL_LABELS, useLayout, type EditorToolId } from "../../lib/stores/layout";
 import { useAllProjectsActive, useProjects } from "../../lib/stores/projects";
@@ -63,6 +64,8 @@ export function ViewTab({ id, tabId, sidekickView, tool, project, projectName, w
 
   let body = null;
   switch (tool) {
+    case "spaces":
+      return <SpacesPanel />;
     case "endpointer":
       return <EndpointerPanel />;
     case "connect":

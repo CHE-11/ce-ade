@@ -28,6 +28,8 @@ import { savedPlans, TURN_LABELS, useAgents, type SessionState, type TranscriptI
 import { useCommandClock } from "../../lib/useCommandClock";
 import { useEditor } from "../../lib/stores/editor";
 import { Button } from "../Button";
+import { parseReport } from "../../lib/security-test";
+import { SecurityTestReport } from "./SecurityTestReport";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { ChatImage } from "./ChatImage";
 import { ToolCallCard } from "./ToolCallCard";
@@ -471,6 +473,14 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
         );
       }
       case "message": {
+        const report = parseReport(item.text);
+        if (report) return <SecurityTestReport key={item.id} id={id} report={report} project={project}
+          retry={report.retry && project && !session.running ? () => {
+            const store = useAgents.getState();
+            if (store.project === project && store.states[session.key]?.recordId === session.recordId)
+              store.send(report.focus, { agent: session.agent, session: session.name, workMode: "security-test",
+                retryReview: report.retry!, context: [], media: [] });
+          } : undefined} />;
         return (
           <div id={id} key={item.id} data-chat-reply={item.id} className="flex flex-col items-start gap-1.5">
             <AgentMarkdown id={`${id}-body`} source={planReply(item.text, item.turnId === runningTurn) || (item.turnId === runningTurn ? "Updating plan…" : "Plan update")} project={project} streaming={item.turnId === runningTurn} />

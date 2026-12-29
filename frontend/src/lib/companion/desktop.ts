@@ -34,6 +34,7 @@ import {
 } from "../approval-ask";
 import { gatewayErrorText, generateApprovalReview, listGatewayModels } from "../ai-chat-gateway";
 import { aiChatStatus } from "../chat-client";
+import { hiddenAiChatModels, shownAiChatModels } from "../ai-chat-models";
 import type { ApprovalAsk } from "../../../../companion/src/lib/catalog";
 type Target = {
   path: string;
@@ -396,10 +397,13 @@ export function desktopBridge(mode: "live" | "notification" = "live"): Bridge {
   // The model list can take minutes to time out. Never hold back a waiting approval for it.
   function publishedApprovalAsk(): ApprovalAsk {
     if (!loadingAsk && (!gatewayAsk || Date.now() - gatewayAsk.at >= 60000)) void loadApprovalAsk();
-    const { approvalAskModel, approvalAskThinking } = useSettings.getState().agents;
+    const { agents, aiChat } = useSettings.getState();
+    const hidden = hiddenAiChatModels(aiChat, "vercel");
+    const model = agents.approvalAskModel ?? "";
     return {
-      models: [], ready: false, ...gatewayAsk?.value,
-      model: approvalAskModel ?? "", thinking: approvalAskThinking ?? "",
+      ready: false, ...gatewayAsk?.value,
+      models: shownAiChatModels(gatewayAsk?.value.models ?? [], hidden),
+      model: hidden.includes(model) ? "" : model, thinking: agents.approvalAskThinking ?? "",
     };
   }
   function rememberReview(receipt: string, text: string) {

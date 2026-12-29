@@ -121,7 +121,7 @@ export const ModesFlow = memo(function ModesFlow({
   }, [scale]);
 
   const effectiveProvider = (node: ModeNode): { agent: string | null; inherited: boolean } => {
-    if (node.kind === "finish") return { agent: null, inherited: true };
+    if (node.kind === "finish" && mode.id !== "security-test") return { agent: null, inherited: true };
     if (node.provider?.trim()) return { agent: node.provider.trim(), inherited: false };
     if (mode.provider?.trim()) return { agent: mode.provider.trim(), inherited: true };
     return { agent: null, inherited: true };
@@ -139,7 +139,7 @@ export const ModesFlow = memo(function ModesFlow({
         </span>
       );
     }
-    if (node.kind === "finish") {
+    if (node.kind === "finish" && mode.id !== "security-test") {
       const resolvedModel = modelName(null, node.model);
       return (
         <span id={`${keyPrefix}-provider-row`} className="flex min-w-0 items-center gap-1.5 text-[10px] text-zinc-400">
@@ -168,7 +168,7 @@ export const ModesFlow = memo(function ModesFlow({
           </>
         ) : (
           <span id={`${keyPrefix}-provider-inherit`} className="truncate text-zinc-500">
-            Chat provider
+            {mode.id === "security-test" ? "Choose provider" : "Chat provider"}
           </span>
         )}
         {resolvedModel ? (
@@ -486,7 +486,7 @@ export const ModesFlow = memo(function ModesFlow({
                       {node.thinking ? (
                         <ThinkingLevelIcon id={`${keyPrefix}-thinking`} level={node.thinking} size={12} />
                       ) : null}
-                      {readOnly && meta.runsAgent && node.kind !== "finish" ? (
+                      {readOnly && meta.runsAgent && (node.kind !== "finish" || mode.id === "security-test") ? (
                         <Shield id={`${keyPrefix}-ro`} size={11} className="shrink-0 text-emerald-400" aria-label="Read-only step" />
                       ) : null}
                       {node.isolate && meta.runsAgent && node.kind !== "finish" ? (

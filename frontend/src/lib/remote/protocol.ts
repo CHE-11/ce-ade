@@ -12,11 +12,13 @@ export const denied: Rules = {
   sendPrompt: "deny", receivePrompt: "deny", sendResponse: "deny",
   receiveResponse: "deny", sendFiles: "deny", receiveFiles: "deny",
 };
-export const presets: Record<string, Partial<Rules>> = {
-  "Deny all": {},
-  "File drop": { receiveFiles: "allow" },
-  "Prompt only": { receivePrompt: "allow" },
-  "Agent access": { receivePrompt: "allow", sendResponse: "allow" },
+// Only the computer that entered the code stores the remote relay owner for reconnects.
+export function localRole(pairing: { owner: string }) {
+  return pairing.owner ? "Controller" : "Agent";
+}
+export const roleActions: Record<ReturnType<typeof localRole>, readonly Action[]> = {
+  Controller: ["sendPrompt", "receiveResponse", "sendFiles", "receiveFiles"],
+  Agent: ["receivePrompt", "sendResponse", "sendFiles", "receiveFiles"],
 };
 
 export type Offer = {
@@ -66,8 +68,9 @@ export function required(prompt: string, files: number, incoming: boolean): Acti
   if (files) result.push(incoming ? "receiveFiles" : "sendFiles");
   return result;
 }
-export function permits(rules: Rules, action: Action) {
-  return rules[action] === "allow" || rules[action] === "ask";
+export function permits(device: { owner: string; rules: Rules }, action: Action) {
+  return roleActions[localRole(device)].includes(action) &&
+    (device.rules[action] === "allow" || device.rules[action] === "ask");
 }
 export function ownerKey(project: string, agent: string, session: string, recordId?: string | null) {
   return JSON.stringify([project, agent, session, recordId ?? null]);

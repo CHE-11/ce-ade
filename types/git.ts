@@ -1229,6 +1229,36 @@ export interface ModeSpec {
   jevAllModels?: boolean;
 }
 
+export interface SecurityFinding {
+  severity: "Critical" | "High" | "Medium" | "Low";
+  title: string;
+  confidence: string;
+  file: string;
+  line: number | null;
+  evidence: string;
+  impact: string;
+  remediation: string;
+  agreement: string;
+}
+
+export interface SecurityList {
+  summary: string;
+  findings: SecurityFinding[];
+  limitations: string;
+}
+
+export interface SecurityReport {
+  scope: { branch: string; base: string; head: string; ancestor: string; files: string[]; omitted: number };
+  repo: string;
+  focus: string;
+  providers: string[];
+  reviews: (SecurityList | null)[];
+  draft: SecurityList | null;
+  errors: string[];
+  stale: boolean;
+  retry: string | null;
+}
+
 /** One remembered agent permission. `key` is the match used on later requests. */
 export interface AgentPermissionRule {
   key: string;
@@ -1268,7 +1298,7 @@ export interface AiChatSettings {
   fast: boolean;
   provider: AiChatProvider;
   models: Record<string, string>;
-  /** Provider id to model ids hidden from the AI Chat picker. */
+  /** Provider ID to model IDs hidden from Gateway pickers across the app. */
   hiddenModels: Record<string, string[]>;
   /** Reasoning effort for the next request. Empty leaves the provider default. */
   thinking: string;
@@ -1292,6 +1322,12 @@ export interface AiChatStatus {
 export interface AiChatModel extends ModelDates, ModelCapabilities {
   id: string;
   name: string;
+  /** Optional when the SDK fallback or a saved ID has no Gateway catalog entry. */
+  provider?: string;
+  noTraining?: string;
+  zdr?: string;
+  regions?: string[];
+  tags?: string[];
   /** Vercel advertises Fast routing on this model in its /v1/models catalog. */
   fast?: boolean;
   /** Provider priority processing is a separate option from Gateway Fast routing. */
@@ -1507,12 +1543,31 @@ export interface TabStyle {
 export type DecisionProvider = "jev" | "gemini-decisions";
 export type DecisionKeyRequest = { action: "status" | "remove" } | { action: "save"; key: string };
 
+export interface SpacesConnection {
+  endpoint: string;
+  bucket: string;
+  region: string;
+  pathStyle: boolean;
+  cdn: string;
+  accessKey: string;
+  secretKey: string;
+}
+
+export interface SpacesPage {
+  name: string;
+  base: string;
+  folders: { prefix: string }[];
+  objects: { key: string; size: number; lastModified: string }[];
+  nextContinuationToken: string | null;
+}
+
 export interface AppSettingsPatch {
   theme?: AppSettings["theme"];
   colorMode?: AppSettings["colorMode"];
   projectsBottomPadding?: number;
   tabStyle?: TabStyle;
   defaultProjectsFolder?: string;
+  keepAwake?: KeepAwakeSettings;
 }
 
 export interface CodeGraphStatus {
@@ -1587,6 +1642,12 @@ export interface ExchangeNative {
   ): Promise<ComputerResult>;
 }
 
+export interface KeepAwakeSettings {
+  enabled: boolean;
+  quietMinutes: number;
+  delayMinutes: number;
+}
+
 export interface AppSettings {
   settingsFolder: string;
   settingsFile: string;
@@ -1637,6 +1698,7 @@ export interface AppSettings {
   backupTimeZone: string;
   /** Default parent folder where new projects are created. */
   defaultProjectsFolder: string;
+  keepAwake: KeepAwakeSettings;
   /** Height of a row in the projects tree, in pixels. */
   projectsRowHeight: number;
   /** Horizontal inset of a row in the projects tree, in pixels. */

@@ -69,6 +69,7 @@ impl Kept {
 
 #[derive(Default)]
 struct State {
+    activity: super::keep_awake::Activity,
     last: u64,
     chats: HashMap<String, Kept>,
     readers: Vec<Outbox>,
@@ -78,6 +79,10 @@ struct State {
 pub struct Log(Mutex<State>);
 
 impl Log {
+    pub fn activity<T>(&self, f: impl FnOnce(&mut super::keep_awake::Activity) -> T) -> T {
+        f(&mut self.state().activity)
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -100,6 +105,7 @@ impl Log {
 
     pub fn publish(&self, chat: &str, turn: &str, kind: &str, data: Value) {
         let mut state = self.state();
+        state.activity.event(chat, kind, Instant::now());
         state.last += 1;
         let seq = state.last;
         let line: Arc<str> = json!({"seq": seq, "chat": chat, "turn": turn, "event": kind, "data": data}).to_string().into();

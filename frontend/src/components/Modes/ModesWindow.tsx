@@ -39,6 +39,7 @@ import {
   reviewLoopMode,
   sequenceMode,
   slugModeId,
+  securityProblem,
   validateMode,
   multiProviderMode,
 } from "../../lib/agent-modes";
@@ -476,7 +477,7 @@ const ModesEditor = memo(function ModesEditor({ requestedMode, onDirtyChange, on
     [draft.graph.nodes, nodeId],
   );
   const hasEngine = useMemo(() => draft.graph.nodes.some((item) => item.kind === "engine"), [draft.graph.nodes]);
-  const editableGraph = !hasEngine;
+  const editableGraph = !hasEngine && draft.id !== "security-test";
   const builtinModified = useMemo(() => isBuiltinModified(selected), [selected]);
 
   const persistLayout = useCallback((next: SavedLayout) => {
@@ -512,7 +513,7 @@ const ModesEditor = memo(function ModesEditor({ requestedMode, onDirtyChange, on
   }, [nodeId]);
 
   const persist = useCallback(async () => {
-    const problem = validateMode(draft, catalog.filter((mode) => mode.id !== draft.id).map((mode) => mode.id));
+    const problem = securityProblem(draft, providers) ?? validateMode(draft, catalog.filter((mode) => mode.id !== draft.id).map((mode) => mode.id));
     if (problem) {
       setError(problem);
       return;
@@ -529,7 +530,7 @@ const ModesEditor = memo(function ModesEditor({ requestedMode, onDirtyChange, on
     } finally {
       setSaving(false);
     }
-  }, [catalog, draft, onSaved]);
+  }, [catalog, draft, onSaved, providers]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {

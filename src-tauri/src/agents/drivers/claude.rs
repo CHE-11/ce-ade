@@ -65,7 +65,9 @@ pub(in crate::agents) fn open(spec: &Spec, handle: Option<&Value>, folder: &Path
     if let Some(rules) = permissions(spec) {
         args.extend(["--settings".into(), rules.to_string()]);
     }
-    if spec.rules["computer"] == true {
+    if spec.rules["securityTest"] == true {
+        args.extend(["--strict-mcp-config".into(), "--tools".into(), String::new(), "--disable-slash-commands".into()]);
+    } else if spec.rules["computer"] == true {
         let tools = if spec.access == "edit" { "Read,Edit,Write" } else { "Read" };
         args.extend(["--strict-mcp-config".into(), "--tools".into(), tools.into()]);
     } else if spec.access == "none" {

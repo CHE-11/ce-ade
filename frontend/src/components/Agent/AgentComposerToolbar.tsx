@@ -23,20 +23,16 @@ import type { ComposerInputHandle } from "./ComposerInput";
 import type { useAgentComposerModels } from "./useAgentComposerModels";
 import { WORK_MODE_COLORS, WorkModeIcon, workModeColor } from "./WorkModeIcon";
 
-import { ExecutionComputerPicker } from "./RemoteConversation";
-import type { ComposerTransfer } from "@/lib/composer-transfer";
-
 const MemoModelCombobox = memo(ModelCombobox);
 
 export function AgentComposerToolbar({
-  remoteDraft, sid, project, multiProject, session, choices, target, inputRef, agent, workMode, providerPicker, onSummarize, pickMedia, pickComponent, picking, toggleList,
+  sid, project, multiProject, session, choices, target, inputRef, agent, workMode, providerPicker, onSummarize, pickMedia, pickComponent, picking, toggleList,
 }: {
-  remoteDraft: () => ComposerTransfer;
   choices: ReturnType<typeof useAgentComposerModels>;
   sid: (id: string) => string;
   project: string | null;
   multiProject: boolean;
-  session: Pick<SessionState, "name" | "recordId" | "model" | "thinking" | "fast" | "computerUse"> | null;
+  session: Pick<SessionState, "name" | "model" | "thinking" | "fast" | "computerUse"> | null;
   target?: { agent: string; session: string };
   inputRef: RefObject<ComposerInputHandle | null>;
   agent: string;
@@ -70,7 +66,7 @@ export function AgentComposerToolbar({
   }, [target, inputRef]);
   const agentSettings = useSettings((state) => state.agents);
   useSettings((state) => state.agents.workModes);
-  const permission = AGENT_PERMISSIONS.find((item) => item.mode === agentSettings.permissionMode) ?? AGENT_PERMISSIONS.find(item => item.mode === "read-project-strict")!;
+  const permission = AGENT_PERMISSIONS.find((item) => item.mode === (workMode === "security-test" ? "read-project-strict" : agentSettings.permissionMode)) ?? AGENT_PERMISSIONS.find(item => item.mode === "read-project-strict")!;
   const { accessible, catalog, modelsLoading, modelsError, resolve } = choices;
   const requested = session?.model ?? agentSettings.models[agent] ?? "";
   const model = resolve(requested);
@@ -135,8 +131,6 @@ export function AgentComposerToolbar({
     <>
       <SwarmControls id={sid("agent-swarm-options")} project={project} scope={JSON.stringify([project,agent,session?.name])} agent={agent} active={workMode==="swarm"} multiProject={multiProject} models={catalog} />
       <div id={sid("agent-toolbar")} className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">
-        {project && session && <ExecutionComputerPicker id={sid("execution-computer")} project={project}
-          agent={agent} session={session.name} recordId={session.recordId} draft={remoteDraft} />}
         {providerPicker}
         {workMode === "cheap" && (
           <span id={sid("agent-cheap-limit")} className="text-[10px] text-zinc-400"
@@ -279,6 +273,7 @@ export function AgentComposerToolbar({
             id={sid("agent-permission")}
             type="button"
             title={`${workMode === "ask" || workMode === "plan" ? "This work mode uses Read Only. Saved protection: " : ""}${permission.label}. ${permission.hint} Changes apply on the next turn.`}
+            disabled={workMode === "security-test"}
             aria-label={permission.label}
             onClick={(event) => {
               const rect = event.currentTarget.getBoundingClientRect();

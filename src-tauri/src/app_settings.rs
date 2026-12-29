@@ -262,6 +262,7 @@ pub struct AppSettings {
     pub backup_time_zone: String,
     /// Default parent folder where new projects are created.
     pub default_projects_folder: String,
+    pub keep_awake: crate::daemon::keep_awake::Settings,
     /// Height of a row in the projects tree, in pixels.
     pub projects_row_height: u32,
     /// Horizontal inset of a row in the projects tree, in pixels.
@@ -1046,6 +1047,7 @@ pub struct AppSettingsPatch {
     pub tab_style: Option<TabStyle>,
     pub backup_time_zone: Option<String>,
     pub default_projects_folder: Option<String>,
+    pub keep_awake: Option<crate::daemon::keep_awake::Settings>,
     pub link_target: Option<String>,
     pub browser_zoom: Option<u32>,
     pub devtools_zoom: Option<u32>,
@@ -1078,6 +1080,7 @@ impl Default for AppSettingsPatch {
             tab_style: None,
             backup_time_zone: None,
             default_projects_folder: None,
+            keep_awake: None,
             link_target: None,
             browser_zoom: None,
             devtools_zoom: None,
@@ -1126,6 +1129,8 @@ struct PortableFile {
     #[serde(deserialize_with = "crate::settings_backup::read_zone")]
     backup_time_zone: String,
     default_projects_folder: String,
+    #[serde(deserialize_with = "crate::daemon::keep_awake::read")]
+    keep_awake: crate::daemon::keep_awake::Settings,
     projects_row_height: u32,
     projects_padding: u32,
     #[serde(deserialize_with = "read_project_bottom_padding")]
@@ -1190,6 +1195,7 @@ impl Default for PortableFile {
             tab_style: TabStyle::default(),
             backup_time_zone: "UTC".into(),
             default_projects_folder: String::new(),
+            keep_awake: Default::default(),
             projects_row_height: DEFAULT_PROJECTS_ROW_HEIGHT,
             projects_padding: DEFAULT_PROJECTS_PADDING,
             projects_bottom_padding: 0,
@@ -1240,6 +1246,7 @@ pub fn app_settings(app: &AppHandle) -> Result<AppSettings, String> {
         let mut loaded = load_locked(app)?;
         if let Err(error)=migration {loaded.warning.get_or_insert(error);}
         crate::agents::configure_performance(&loaded.file.agents);
+        crate::agents::remote::configure_keep_awake(loaded.file.keep_awake);
         Ok(view_of(&loaded))
     })
 }
@@ -1329,6 +1336,7 @@ pub fn save_app_settings(
                 write_pointer(app, &next_folder)?;
                 cache_settings_file(&next_folder, Some(&cached_settings_path()), &file);
                 crate::agents::configure_performance(&file.agents);
+                crate::agents::remote::configure_keep_awake(file.keep_awake);
                 Ok(view_of(&Loaded {
                     folder: next_folder,
                     shared: true,
@@ -1383,6 +1391,7 @@ pub fn save_app_settings(
                 write_pointer(app, &next_folder)?;
                 cache_settings_file(&next_folder, Some(&cached_settings_path()), &file);
                 crate::agents::configure_performance(&file.agents);
+                crate::agents::remote::configure_keep_awake(file.keep_awake);
                 Ok(view_of(&Loaded {
                     folder: next_folder,
                     shared: true,
@@ -1563,6 +1572,9 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
             jiff::tz::TimeZone::get(&zone).map_err(|_| "Choose a valid backup time zone.")?;
             file.backup_time_zone = zone;
         }
+        if let Some(settings) = patch.keep_awake {
+            file.keep_awake = settings;
+        }
         if let Some(folder) = patch.default_projects_folder {
             file.default_projects_folder = folder.trim().to_string();
         }
@@ -1584,6 +1596,7 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
         file.normalize_in_place();
         write_portable_file(&path, &file)?;
         crate::agents::configure_performance(&file.agents);
+        crate::agents::remote::configure_keep_awake(file.keep_awake);
         if let Some(dir) = path.parent() {
             cache_settings_file(&dir.to_string_lossy(), Some(&cached_settings_path()), &file);
         }
@@ -1850,6 +1863,7 @@ fn view_of(loaded: &Loaded) -> AppSettings {
         tab_style: file.tab_style.clone(),
         backup_time_zone: file.backup_time_zone.clone(),
         default_projects_folder: file.default_projects_folder.clone(),
+        keep_awake: file.keep_awake,
         projects_row_height: file.projects_row_height,
         projects_padding: file.projects_padding,
         projects_bottom_padding: file.projects_bottom_padding,
@@ -3843,6 +3857,21 @@ mod tests {
         assert_eq!(again.project_groups[0].name, "Work");
         assert_eq!(again.project_groups[0].project_ids, vec!["project-a".to_string()]);
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn keep_awake_defaults_and_preserves_valid_timers() {
+        let old: PortableFile = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.keep_awake, Default::default());
+        let file: PortableFile = serde_json::from_str(
+            r#"{"keepAwake":{"enabled":true,"quietMinutes":0,"delayMinutes":0}}"#,
+        ).unwrap();
+        let saved = serde_json::to_value(&file).unwrap();
+        assert_eq!(saved["keepAwake"], serde_json::json!({
+            "enabled": true, "quietMinutes": 15, "delayMinutes": 0
+        }));
+        let loaded: PortableFile = serde_json::from_value(saved).unwrap();
+        assert_eq!(loaded.keep_awake, file.keep_awake);
     }
 
     #[test]

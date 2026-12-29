@@ -173,10 +173,13 @@ export function changedSettingIds(input: ChangedInput) {
   mark("editor-settings-lsp-enabled-label", editor.languageServersEnabled !== defaults.languageServersEnabled);
   mark("editor-settings-lsp", editor.languageServersEnabled !== defaults.languageServersEnabled || JSON.stringify(editor.languageServers) !== JSON.stringify(defaults.languageServers));
 
-  mark("chat-settings-sending", input.chatSettings.sendKey !== DEFAULT_CHAT_SETTINGS.sendKey);
+  const sendKeyChanged = input.chatSettings.sendKey !== DEFAULT_CHAT_SETTINGS.sendKey;
+  mark("chat-settings-sending", sendKeyChanged);
+  mark("chat-settings-send-key-" + input.chatSettings.sendKey, sendKeyChanged);
   mark("chat-settings-auto-lists-label", input.chatSettings.autoLists !== DEFAULT_CHAT_SETTINGS.autoLists);
   mark("chat-settings-spell-check-label", input.chatSettings.spellCheck !== DEFAULT_CHAT_SETTINGS.spellCheck);
   section("chat-settings-composer", "chat-settings-auto-lists-label", "chat-settings-spell-check-label");
+  section("agent-settings-run", "chat-settings-sending", "chat-settings-composer");
 
   if (input.toolbarLabels !== undefined) {
     mark("appearance-settings-toolbar-labels-label", input.toolbarLabels !== false);

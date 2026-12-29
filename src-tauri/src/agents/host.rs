@@ -171,6 +171,9 @@ impl Host for AppHost {
     }
 
     fn decide(&self, spec: &Spec, call: &Value, preview: &str) -> Decision {
+        if spec.rules["securityTest"] == true {
+            return Decision::Deny(None);
+        }
         // Rules that cannot be read allow nothing.
         let Ok(rules) = Rules::read(&spec.rules) else { return Decision::Deny(None) };
         match decide(&rules, call, preview) {

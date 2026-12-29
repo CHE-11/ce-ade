@@ -39,7 +39,7 @@ export function RemoteSendReview({ device: d, paths, project, prompt = "", owner
   useEffect(() => {
     setSelection(undefined);
     setError("");
-    if (!paths.length || revision !== d.revision || !permits(d.rules, "sendFiles")) return;
+    if (!paths.length || revision !== d.revision || !permits(d, "sendFiles")) return;
     let disposed = false;
     let token = "";
     void computerFiles.prepare(project ?? null,paths).then(result => {
@@ -56,8 +56,8 @@ export function RemoteSendReview({ device: d, paths, project, prompt = "", owner
   const files = selection?.files.filter((_,index) => selected.has(index)) ?? [];
   const blocked = !exchange.links.has(d.id) ? "Computer offline. Reconnect in Connect."
     : revision !== d.revision ? "Permissions changed. Review again."
-    : paths.length && !permits(d.rules,"sendFiles") ? "File sending is denied. Remove files or change permissions."
-    : prompt && !permits(d.rules,"sendPrompt") ? "Prompt sending is denied in Connect." : "";
+    : paths.length && !permits(d, "sendFiles") ? "File sending is denied. Remove files or change permissions."
+    : prompt && !permits(d, "sendPrompt") ? "Sending chats is disabled in Connect." : "";
   function send() {
     if (blocked || preparing || transferred.current) return;
     try {
@@ -83,9 +83,9 @@ export function RemoteSendReview({ device: d, paths, project, prompt = "", owner
       <p className="text-zinc-400">Only checked files will be sent. Review for secrets. Ignored and protected paths are excluded.</p>
     </>}
     {prompt && <>
-      <p className="text-zinc-400">The host selects the provider and working copy. Incoming files take precedence in that copy. Originals stay intact.</p>
-      {permits(d.rules,"receiveResponse") && <label className="flex items-center gap-2">
-        <input type="checkbox" checked={responses} onChange={e => setResponses(e.target.checked)} /> Receive assistant text if allowed
+      <p id={id+"-execution"} className="text-zinc-400">The Agent computer uses its own provider and working copy. Incoming files take precedence in that copy. Originals stay intact.</p>
+      {permits(d, "receiveResponse") && <label id={id+"-reply-label"} className="flex items-center gap-2">
+        <input id={id+"-reply"} type="checkbox" checked={responses} onChange={e => setResponses(e.target.checked)} /> Receive replies if the Agent allows them
       </label>}
       {!responses && <p>Submission receipt only</p>}
     </>}

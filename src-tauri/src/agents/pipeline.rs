@@ -26,7 +26,11 @@ pub fn cancel(id: &str, project: &str, agent: &str, session: &str) -> Result<Opt
     Ok(Some(run.session.clone()))
 }
 
-fn check(id: &str) -> Result<(), String> {
+pub(super) fn cancelled(id: &str) -> bool {
+    runs().get(id).is_some_and(|run| run.cancelled.load(AtomicOrdering::Acquire))
+}
+
+pub(super) fn check(id: &str) -> Result<(), String> {
     prompt_stop::check()?;
     let guard = runs();
     let Some(run) = guard.get(id) else { return Err("Mode run ended.".into()) };
@@ -36,7 +40,7 @@ fn check(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn note(app: &AppHandle, turn: &str, text: &str) {
+pub(super) fn note(app: &AppHandle, turn: &str, text: &str) {
     let _ = crate::windows::emit_turn(app, turn, "agent-event", AgentEvent {
         turn_id: turn,
         message: json!({"method":"session/update","params":{"update":{
@@ -203,7 +207,11 @@ pub fn start(app: &AppHandle, mut root: PromptRequest, routing_prompt: Option<St
             },
         );
     }
-    let result = execute(app, &mut root, &graph, routing_prompt.as_deref());
+    let result = if security_test::requested(&root) {
+        security_test::run(app, root.clone(), &graph, routing_prompt.as_deref())
+    } else {
+        execute(app, &mut root, &graph, routing_prompt.as_deref())
+    };
     runs().remove(&root.turn_id);
     result
 }

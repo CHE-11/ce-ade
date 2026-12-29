@@ -1,4 +1,4 @@
-import { Bot, Bug, Coins, GitBranch, ListTree, MessageCircle, Users, Zap } from "lucide-react";
+import { Bot, Bug, Coins, GitBranch, ListTree, MessageCircle, ShieldCheck, Users, Zap } from "lucide-react";
 import type { WorkModeId } from "../../lib/agent-work-modes";
 
 export const WORK_MODE_COLORS: Record<string, string> = {
@@ -18,6 +18,7 @@ export function workModeColor(id: string) {
 
 export function WorkModeIcon({ id, mode, className }: { id: string; mode: WorkModeId; className?: string }) {
   const props = { id, size: 12, className };
+  if (mode === "security-test") return <ShieldCheck {...props} />;
   if (mode === "plan") return <ListTree {...props} />;
   if (mode === "ask") return <MessageCircle {...props} />;
   if (mode === "debug") return <Bug {...props} />;

@@ -1045,7 +1045,7 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena }
             </ul>
           </div>
         ) : null}
-        {arena && <ChatModeArena id={sid("ai-chat-arena")} choices={arena} models={catalog} loading={modelsLoading}
+        {arena && <ChatModeArena id={sid("ai-chat-arena")} choices={arena} models={catalog} excludedIds={hidden} loading={modelsLoading}
           problem={problem} onChange={choices => useAiChat.setState({ tabOptions: { ...tabOptions, arena: choices } })} />}
         <div id={sid("ai-chat-composer-actions")} className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">
           {!arena && <ModelCombobox
@@ -1056,6 +1056,7 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena }
             disabled={running}
             compact
             allowCustom
+            excludedIds={hidden}
             title="Model"
             onChange={chooseModel}
           />}

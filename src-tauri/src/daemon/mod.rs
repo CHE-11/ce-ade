@@ -14,6 +14,7 @@ pub mod driver;
 pub mod fake;
 pub mod launch;
 pub mod log;
+pub mod keep_awake;
 pub mod process;
 pub mod server;
 pub mod transport;

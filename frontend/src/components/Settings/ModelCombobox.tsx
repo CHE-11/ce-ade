@@ -94,6 +94,8 @@ type ModelComboboxProps = {
   className?: string;
   /** When false, a typed id that is not in `models` cannot be chosen. */
   allowCustom?: boolean;
+  excludedIds?: readonly string[];
+  allowEmpty?: boolean;
   /** Label for the empty choice. */
   emptyLabel?: string;
   /** Shorter field used in settings cards. */
@@ -104,7 +106,7 @@ type ModelComboboxProps = {
 
 type Anchor = { left: number; width: number; maxHeight: number } & ({ top: number } | { bottom: number });
 
-export function ModelCombobox({ id, value, models, loading, disabled, onChange, compact = false, title, className, allowCustom = true, emptyLabel, dense = false, onDefaultMenu }: ModelComboboxProps) {
+export function ModelCombobox({ id, value, models, loading, disabled, onChange, compact = false, title, className, allowCustom = true, excludedIds, allowEmpty = true, emptyLabel, dense = false, onDefaultMenu }: ModelComboboxProps) {
   const listId = useId();
   const [box, setBox] = useState<Anchor | null>(null);
   const open = box !== null;
@@ -119,16 +121,19 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
   const matches = useMemo(() => !needle && !filtered ? models : filterPickerModels(models, needle, filters), [models, needle, filters, filtered]);
   const typed = query.trim();
   // Custom IDs and the default have no guaranteed capabilities.
-  const showCustom = !filtered && allowCustom && typed.length > 0 && !models.some((model) => model.id.toLowerCase() === needle);
+  const showCustom = !filtered && allowCustom && typed.length > 0
+    && !excludedIds?.some(id => id.toLowerCase() === needle)
+    && !models.some((model) => model.id.toLowerCase() === needle);
+  const showEmpty = allowEmpty && !filtered;
   const options = matches.map((model) => model.id);
-  if (!filtered) options.unshift("");
+  if (showEmpty) options.unshift("");
   if (showCustom) options.push(typed);
   const preferred = showCustom && !matches[0]?.id.toLowerCase().includes(needle) ? typed : matches[0]?.id;
   const current = highlight !== null && options.includes(highlight)
     ? highlight
     : needle || filtered ? preferred : selected?.id ?? "";
   const index = current === undefined ? -1 : options.indexOf(current);
-  const rowIndex = filtered ? index : index - 1;
+  const rowIndex = showEmpty ? index - 1 : index;
   const activeId = index < 0 ? undefined : current === "" ? `${id}-default`
     : rowIndex >= matches.length ? `${id}-custom` : `${id}-option-${rowIndex}`;
   const highlightStyle = "ring-1 ring-inset ring-sky-400";
@@ -296,7 +301,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
               {/* Share the widest price column across rows so prices never push individual icons left. */}
               <ul id={listId} role="listbox" aria-label="Models"
                 className="grid max-h-72 grid-cols-[auto_minmax(0,1fr)_auto_max-content] gap-x-2 overflow-auto py-1 [&>li]:col-span-full">
-                {!filtered && <li id={`${id}-default-row`} role="presentation">
+                {showEmpty && <li id={`${id}-default-row`} role="presentation">
                   <button
                     id={`${id}-default`}
                     type="button"

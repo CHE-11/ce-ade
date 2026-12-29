@@ -4,6 +4,7 @@ use super::backend::{AgentBackend, Chat};
 use super::*;
 use crate::agent_permissions::Memory;
 use crate::daemon::client::Client;
+use crate::daemon::keep_awake;
 use crate::daemon::driver::Spec;
 use crate::daemon::turn::{Finished, Status};
 use crate::daemon::{PROTOCOL, launch};
@@ -186,7 +187,37 @@ fn subscribe(client: Client) -> Result<Arc<Client>, String> {
     });
     CHANGED.notify_all();
     client.call(json!({"op": "subscribe", "epoch": hello.epoch, "after": after}), CALL_WAIT)?;
+    sync_keep_awake(&client);
     Ok(client)
+}
+
+static KEEP_AWAKE: Mutex<Option<keep_awake::Settings>> = Mutex::new(None);
+
+pub(crate) fn configure_keep_awake(settings: keep_awake::Settings) {
+    let mut saved = KEEP_AWAKE.lock().unwrap_or_else(|e| e.into_inner());
+    if *saved == Some(settings) {
+        return;
+    }
+    *saved = Some(settings);
+    // Do not wait on daemon I/O under the app settings lock or start an idle daemon.
+    std::thread::spawn(|| {
+        if let Some(client) = control_client() {
+            sync_keep_awake(&client);
+        }
+    });
+}
+
+fn sync_keep_awake(client: &Client) {
+    // Serialize sends, but leave the settings lock free while waiting for a reply.
+    static SENDING: Mutex<()> = Mutex::new(());
+    let _sending = SENDING.lock().unwrap_or_else(|e| e.into_inner());
+    let saved = *KEEP_AWAKE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(settings) = saved {
+        // Older daemons can still complete their existing turns.
+        if let Err(error) = client.call(json!({"op": "keepAwake", "settings": settings}), Duration::from_secs(2)) {
+            eprintln!("Could not update the daemon's keep awake settings: {error}");
+        }
+    }
 }
 
 fn call(message: Value) -> Result<Value, String> {
@@ -213,6 +244,7 @@ pub struct ServiceStatus {
     version: Option<String>,
     pid: Option<u32>,
     turns: usize,
+    keep_awake: Option<keep_awake::Status>,
     error: Option<String>,
     log: String,
     agents: &'static [&'static str],
@@ -221,6 +253,7 @@ pub struct ServiceStatus {
 pub fn status() -> ServiceStatus {
     let mut found = ServiceStatus {
         running: false, outdated: false, epoch: None, version: None, pid: None, turns: 0, error: None,
+        keep_awake: None,
         log: home().join("daemon-error.txt").display().to_string(), agents: host::AGENTS,
     };
     let answer = match current_client() {
@@ -236,6 +269,7 @@ pub fn status() -> ServiceStatus {
         found.version = Some(launch::build_version(build).to_owned());
         found.pid = answer["hello"]["pid"].as_u64().map(|pid| pid as u32);
         found.turns = answer["turns"].as_array().map_or(0, Vec::len);
+        found.keep_awake = serde_json::from_value(answer["keepAwake"].clone()).ok();
     } else {
         found.error = fs::read_to_string(&found.log).ok().filter(|text| !text.trim().is_empty());
     }
@@ -579,6 +613,7 @@ impl View<'_> {
                 },
             }
             let stop = || computer.is_some_and(|(stop, _)| stop.load(Ordering::Acquire))
+                || (security_test::requested(self.request) && pipeline::cancelled(&self.request.turn_id))
                 || prompt_stop::stopped() || running_lock().get(&self.request.turn_id).is_some_and(|run| run.cancelled);
             if !stopped && stop() && !CLOSING.load(Ordering::SeqCst) {
                 stopped = call(json!({"op": "cancel", "turn": turn})).is_ok();
@@ -595,6 +630,24 @@ impl View<'_> {
         })));
         Ok(finished)
     }
+}
+
+/// A single tool-free reply. Never attach a project's tools, memory or provider chat.
+pub(super) fn security_reply(request: &PromptRequest) -> Result<String, String> {
+    let chat = temporary_chat();
+    let mut isolated = spec(None, request, &chat, Vec::new())?;
+    isolated.rules["securityTest"] = json!(true);
+    isolated.launch = Default::default();
+    isolated.access = "none".into();
+    isolated.unattended = true;
+    pipeline::check(&request.turn_id)?;
+    let result = private(None, request, isolated);
+    release(&chat);
+    let (attempt, _) = result?;
+    if attempt.cancelled || attempt.code != Some(0) {
+        return Err(if attempt.code == Some(3) { "Provider timed out." } else { "Provider failed. Check its model and sign-in." }.into());
+    }
+    Ok(attempt.last_message)
 }
 
 enum Next {
@@ -1117,6 +1170,7 @@ pub fn diagnostics(_app: &AppHandle) -> ServiceDiagnostics {
         version: None,
         pid: None,
         turns: 0,
+        keep_awake: None,
         error: None,
         log: error_path.display().to_string(),
         agents: host::AGENTS,
@@ -1144,6 +1198,7 @@ pub fn diagnostics(_app: &AppHandle) -> ServiceDiagnostics {
             found_status.pid = answer["hello"]["pid"].as_u64().map(|pid| pid as u32).or(Some(daemon_hello.pid));
             active_turns = parse_status_turns(&answer);
             found_status.turns = active_turns.len();
+            found_status.keep_awake = serde_json::from_value(answer["keepAwake"].clone()).ok();
             open_chats = answer["open"]
                 .as_array()
                 .into_iter()
