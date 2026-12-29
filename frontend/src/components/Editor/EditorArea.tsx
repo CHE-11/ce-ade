@@ -14,6 +14,7 @@ import { documentModel, loadDocument } from "../../lib/monaco/documents";
 import { MarkdownPreview, type MarkdownView } from "./MarkdownPreview";
 import { MarkdownToc, MarkdownToolbar } from "./MarkdownToolbar";
 import {
+  isExternalFile,
   useEditor,
   useDocumentSlice,
   type BrowserEditorTab,
@@ -170,6 +171,7 @@ const EditorGroup = memo(function EditorGroup({
   }, [group.tabs]);
   const hosts = useEditor(useShallow(selectHosts));
   const activeFile = tab?.kind === "file" ? tab : null;
+  const external = activeFile !== null && isExternalFile(project, activeFile.path);
   const activeFileStatus = doc?.status ?? "";
   const activeFileReady = activeFile !== null && activeFileStatus === "ready";
   const activeFilePath = activeFile?.path ?? null;
@@ -340,6 +342,7 @@ const EditorGroup = memo(function EditorGroup({
               groupId={group.id}
               projectName={projectName}
               path={activeFile.path}
+              external={external}
               onReveal={onReveal}
               actions={<>
                 {markdownKey ? (
@@ -362,16 +365,18 @@ const EditorGroup = memo(function EditorGroup({
                 >
                   <Play id={`editor-tab-run-icon-${group.id}`} size={14} strokeWidth={1.75} />
                 </button>
-                <button
-                  id={`file-diff-${group.id}`}
-                  type="button"
-                  onClick={() => onOpenDiff(activeFile.path)}
-                  className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                  title="Open Git diff"
-                  aria-label="Open Git diff"
-                >
-                  <GitCompare id={`file-diff-icon-${group.id}`} size={13} />
-                </button>
+                {!external && (
+                  <button
+                    id={`file-diff-${group.id}`}
+                    type="button"
+                    onClick={() => onOpenDiff(activeFile.path)}
+                    className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                    title="Open Git diff"
+                    aria-label="Open Git diff"
+                  >
+                    <GitCompare id={`file-diff-icon-${group.id}`} size={13} />
+                  </button>
+                )}
               </>}
             />
             {doc ? <DiskChangedBar project={project} path={activeFile.path} doc={doc} /> : null}

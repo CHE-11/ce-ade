@@ -17,12 +17,13 @@ async function load(file, modules) {
 
 test("Projects counts active turns, not saved chats or a warm agent process", async () => {
   const paths = await load("./paths.ts", {});
-  const { activityKey, projectChatStatuses, rollupActivity } = await load("./agent-activity.ts", { "./paths": paths });
+  const { activityKey, projectChatActivity, rollupActivity } = await load("./agent-activity.ts", { "./paths": paths });
   const chat = { agent: "codex", session: "task", recordId: "chat-1" };
   const key = activityKey("project", chat.agent, chat.session);
   const turn = { ...chat, project: "project", turnId: "turn-1" };
+  const requests = { approvals: [], questions: [], plans: new Set() };
   const summary = (turns, activity = {}, live = new Set()) =>
-    rollupActivity(projectChatStatuses("project", [chat], activity, turns, "project", live));
+    rollupActivity(projectChatActivity("project", [chat], activity, turns, "project", live, requests).statuses);
 
   assert.equal(summary({ [key]: { state: "running" } }), null);
   assert.equal(summary({ [key]: turn }).activity.kind, "running");
@@ -35,6 +36,26 @@ test("Projects counts active turns, not saved chats or a warm agent process", as
   const done = { activity: { kind: "done", label: "Done", detail: null }, seen: true };
   assert.equal(summary({ [key]: turn }, { [key]: done }).activity.kind, "done");
   assert.equal(summary({}, { [key]: { ...done, seen: false } }).activity.kind, "attention");
+});
+
+test("archived chat activity cannot keep a project status visible or override an open chat", async () => {
+  const paths = await load("./paths.ts", {});
+  const { activityKey, projectChatActivity, rollupActivity } = await load("./agent-activity.ts", { "./paths": paths });
+  const chat = { agent: "codex", session: "task", recordId: "chat-1" };
+  const key = activityKey("project", chat.agent, chat.session);
+  const activity = { [key]: { activity: { kind: "done", label: "Done" }, seen: false } };
+  const requests = { approvals: [key], questions: [key], plans: new Set([key]) };
+  const summary = sessions => {
+    const { statuses, hasApproval, hasQuestion, hasPlan } = projectChatActivity(
+      "project", sessions, activity, {}, "project", new Set(["codex\0other"]), requests,
+    );
+    return [rollupActivity(statuses)?.activity.kind, hasApproval, hasQuestion, hasPlan];
+  };
+
+  assert.deepEqual(summary([chat]), ["attention", true, true, true]);
+  assert.deepEqual(summary([]), [undefined, false, false, false]);
+  const other = { ...chat, session: "other", recordId: "chat-2" };
+  assert.deepEqual(summary([other]), ["running", false, false, false]);
 });
 
 test("project removal only asks about running agents in workspaces being closed", async () => {

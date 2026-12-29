@@ -7,7 +7,8 @@ import { resourceSubscriptions } from "../runtime/resource-subscriptions";
 import { beginInteraction } from "../interaction-metrics";
 import type { LineEnding, TextEncoding } from "../../../../types/workbench";
 import { BROWSER_TAB_LIMIT, browserAddress, clampBrowserZoom, newBrowserKey } from "../browser-address";
-import { fileName, projectKey, sameProject } from "../paths";
+import { fileName, isAbsolutePath, projectKey, sameProject } from "../paths";
+import { editorPathForFile } from "./projects";
 import { isEditorTool, TOOL_LABELS, type EditorToolId } from "./layout";
 import { dropViewState, moveViewState } from "../monaco/view-state";
 import { beforeWorkspaceFlush, flushWorkspaceState, readState, writeState } from "../workspace-state";
@@ -663,6 +664,21 @@ function restoreUncached(saved: Saved | null) {
   return { tabs, groups: collapsed.groups, tree: collapsed.tree, activeGroup: collapsed.activeGroup, recent };
 }
 
+export function isExternalFile(project: string | null, path: string) {
+  return !!project && isAbsolutePath(path) && editorPathForFile(project, path) === null;
+}
+
+// Apply the same rules to old layouts and new snapshots without closing live tabs.
+function projectLayout(project: string, state: ReturnType<typeof restoreUncached>) {
+  const closing = new Set<string>();
+  for (const tab of Object.values(state.tabs)) {
+    if (tab.kind === "file" && isExternalFile(project, tab.path)) closing.add(tab.id);
+  }
+  const recent = state.recent.filter(path => !isExternalFile(project, path));
+  if (!closing.size) return recent.length === state.recent.length ? state : { ...state, recent };
+  return { ...withoutTabs(state.tabs, state.groups, state.tree, state.activeGroup, closing), recent };
+}
+
 function restore(project: string, clone = false) {
   const saved = readState<Saved | null>(stateKey(project), null);
   let parsed = saved && typeof saved === "object" ? restoreCache.get(saved) : undefined;
@@ -670,6 +686,7 @@ function restore(project: string, clone = false) {
     parsed = restoreUncached(saved);
     if (saved && typeof saved === "object") restoreCache.set(saved, parsed);
   }
+  parsed = projectLayout(project, parsed);
   if (!clone) return parsed;
   return {
     tabs: { ...parsed.tabs },
@@ -684,15 +701,16 @@ let persistTimer = 0;
 
 function persist(state: Pick<EditorStore, "project" | "tabs" | "groups" | "tree" | "activeGroup" | "recent">) {
   if (!state.project) return;
+  const layout = projectLayout(state.project, state);
   const saved: Saved = {
-    groups: state.groups.map((group) => {
-      const tabs = group.tabs.map((id) => state.tabs[id]).filter((tab): tab is Tab => Boolean(tab));
+    groups: layout.groups.map((group) => {
+      const tabs = group.tabs.map((id) => layout.tabs[id]).filter((tab): tab is Tab => Boolean(tab));
       const index = tabs.findIndex((tab) => tab.id === group.active);
       return { id: group.id, tabs: tabs.map(({ id: _id, ...rest }) => rest), active: Math.max(0, index) };
     }),
-    tree: state.tree,
-    activeGroup: state.activeGroup,
-    recent: state.recent,
+    tree: layout.tree,
+    activeGroup: layout.activeGroup,
+    recent: layout.recent,
   };
   writeState(stateKey(state.project), saved);
 }
@@ -834,7 +852,7 @@ export const useEditor = create<EditorStore>((set, get) => {
     }
     const groups = state.groups.map((item) => (item.id === group.id ? { ...item, tabs: ids, active: options.background ? item.active : id } : item));
     let recent = state.recent;
-    if (draft.kind === "file") {
+    if (draft.kind === "file" && !isExternalFile(state.project, draft.path)) {
       recent = [draft.path, ...state.recent.filter((path) => path !== draft.path)].slice(0, RECENT_LIMIT);
     }
     const reveal =
@@ -953,7 +971,18 @@ export const useEditor = create<EditorStore>((set, get) => {
       set({ project, ...restored, docs: initialDocs ? { ...initialDocs } : {}, reveal: null, cursor: null });
       if (added) persist(get());
     },
-    openFile: (path, options = {}) => open({ kind: "file", path, preview: options.preview ?? false }, options),
+    openFile: (path, options = {}) => {
+      const project = get().project;
+      if (project && isAbsolutePath(path)) {
+        path = editorPathForFile(project, path) ?? path;
+        // Reuse one document when the picker and Explorer use different separators.
+        if (isAbsolutePath(path)) {
+          const existing = Object.values(get().tabs).find((tab): tab is FileTab => tab.kind === "file" && sameProject(tab.path, path));
+          if (existing) path = existing.path;
+        }
+      }
+      return open({ kind: "file", path, preview: options.preview ?? false }, options);
+    },
     openChanges: (input, group) => open({ kind: "changes", ...input, nonce: 0 }, { group }),
     openDiff: (repo, file, options = {}) =>
       open({ kind: "diff", repo, path: file.path, previousPath: file.previousPath ?? null, status: file.status, preview: options.preview ?? true }, options),
@@ -1143,7 +1172,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       beginInteraction("tab");
       const tab = state.tabs[tabId];
       let recent = state.recent;
-      if (tab?.kind === "file" && recent[0] !== tab.path) {
+      if (tab?.kind === "file" && recent[0] !== tab.path && !isExternalFile(state.project, tab.path)) {
         recent = [tab.path, ...recent.filter((path) => path !== tab.path)].slice(0, RECENT_LIMIT);
       }
       commit({

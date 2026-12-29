@@ -72,7 +72,7 @@ async function editorStore() {
   const imports = {
     zustand: { create: createStore },
     "../browser-address": address,
-    "../paths": { projectKey: p => p, sameProject: (a,b) => a === b },
+    "../paths": { isAbsolutePath: () => false, projectKey: p => p, sameProject: (a,b) => a === b },
     "../runtime/resource-subscriptions": { resourceSubscriptions: () => () => {} },
     "../workspace-state": { beforeWorkspaceFlush() {}, readState: (_,fallback) => fallback, writeState() {} },
     "../monaco/view-state": { moveViewState() {} },

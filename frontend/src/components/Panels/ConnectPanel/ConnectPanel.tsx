@@ -1,11 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Bell, ChevronRight, LoaderCircle, Monitor, QrCode, Smartphone, Unplug } from "lucide-react";
+import { Bell, ChevronRight, LoaderCircle, Monitor, QrCode, Settings, Smartphone, Unplug } from "lucide-react";
 import { alertDetails, sharesAlert, type CompanionAlert } from "@/lib/companion/desktop";
 import { cn } from "@/lib/cn";
 import { ComputersView } from "./ComputersView";
-import { connectComputers, exchange } from "@/lib/stores/remote-computers";
+import { ComputerDetails } from "./ComputerDetails";
+import { connectComputers, exchange, useComputers } from "@/lib/stores/remote-computers";
 import { useRelayStatus } from "@/lib/stores/relay-status";
 import { dismissToast, showToast } from "@/lib/stores/toasts";
 import { Hosted, type Grant } from "../../../../../companion/src/components/Hosted";
@@ -81,6 +82,30 @@ export function ConnectRuntime() {
     root.addEventListener("scroll", remember);
     return () => { root.removeEventListener("scroll", remember); root.remove(); };
   }, [target, root]);
+  const [computerId, setComputerId] = useState("");
+  const computer = useComputers(() => computerId ? exchange.device(computerId) : undefined);
+  const hasComputers = useComputers(s => s.hasDevices);
+  const listPosition = useRef<{ trigger: HTMLButtonElement; top: number; review: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const position = listPosition.current;
+    if (!position) return;
+    if (computer) {
+      root.scrollTop = 0;
+      root.querySelector<HTMLElement>("#computer-back")?.focus({ preventScroll: true });
+      return;
+    }
+    listPosition.current = null;
+    root.scrollTop = position.top;
+    const history = root.querySelector<HTMLDetailsElement>("#computer-history");
+    if (position.review && history) {
+      history.open = true;
+      history.querySelector("summary")?.focus();
+      history.scrollIntoView({ block: "start" });
+    } else {
+      const trigger = position.trigger.isConnected ? position.trigger : root.querySelector<HTMLElement>("#connect-computers-title");
+      trigger?.focus({ preventScroll: true });
+    }
+  }, [computer, root]);
   const main = getCurrentWindow().label === "main";
   useLayoutEffect(() => {
     if (!main) return;
@@ -248,63 +273,95 @@ export function ConnectRuntime() {
   }
   const [mobile, setMobile] = useState(false);
   useEffect(() => {
-    if (pending) setMobile(true);
-    else if (state?.computerInvite) setMobile(false);
+    if (pending) {
+      setComputerId("");
+      setMobile(true);
+    } else if (state?.computerInvite) setMobile(false);
   }, [pending, state?.computerInvite]);
-  const expanded = settings;
   const showPairing = ready && (pending || pairing);
   if (!main) return null;
-  const relaySettings = <RelaySettings open={expanded} toggle={() => setSettings(!expanded)} origin={relayUrl}
-        setOrigin={value => { setRelayUrl(value); setError(""); }} name={label} setName={setLabel}
-        desktopId={self?.id} paired={!!phones.length} running={!!relay} start={() => startRelay()} stop={stop} error={error}/>;
   return <>
     {connection && <Hosted key={session} relay={connection} observe={observe} bridge={bridge} sources={connectSources()}
       sharing={SharingControls} render={view => sharing ? createPortal(view, sharing) : null} />}
-    {createPortal(<section id="connect-controls" className="mx-auto max-w-2xl px-3 pb-4 text-xs text-zinc-200 [overflow-wrap:anywhere] [&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-sky-500 [&_button:active]:brightness-90 [&_button]:motion-reduce:transition-none">
-      <header id="connect-header" className="flex items-center gap-2 py-3">
+    {createPortal(<div id="connect-content" className="mx-auto max-w-2xl px-3 pb-4 text-[12px] leading-[18px] text-zinc-200 [overflow-wrap:anywhere] [&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-sky-500 [&_summary:focus-visible]:outline-sky-500 [&_button:active]:brightness-90 [&_button]:motion-reduce:transition-none">
+    <section id="connect-controls" hidden={!!computer}>
+      <header id="connect-header" className="flex items-center gap-1 py-3">
         <h2 id="connect-title" className="sr-only">Connect</h2>
-        <div id="connect-summary" className="flex min-w-0 flex-1 items-center gap-2">
-          <Monitor size={18} className="shrink-0 text-zinc-400"/>
+        <div id="connect-summary" className="flex min-w-0 flex-1 items-center gap-2.5">
+          <span id="connect-desktop-icon" className="grid size-8 shrink-0 place-items-center rounded-lg bg-zinc-800 text-zinc-300">
+            <Monitor size={17}/>
+          </span>
           <div id="connect-desktop" className="min-w-0">
-            <div id="connect-name-row" className="flex flex-wrap items-center gap-x-2">
-              <strong id="connect-name" className="font-medium text-zinc-100">{label.trim() || "My desktop"}</strong>
-              <span id="connect-state" role="status" className="flex items-center gap-1.5 text-zinc-400">
+            <strong id="connect-name" className="block text-[13px] font-medium text-zinc-100">{label.trim() || "My desktop"}</strong>
+            <div id="connect-name-row" className="mt-0.5 flex min-w-0 items-center gap-2">
+              <span id="connect-state" role="status" title={relayUrl || undefined}
+                className={cn("flex min-w-0 items-center gap-1.5 text-zinc-400", ready && "@min-[400px]:shrink-0")}>
                 {connecting ? <LoaderCircle size={12} className="motion-safe:animate-spin"/> :
                   <span id="connect-indicator" className={cn("size-1.5 shrink-0 rounded-full", ready ? "bg-emerald-400" : relay ? "bg-amber-400" : "bg-zinc-500")}/>}
                 {ready ? "Relay connected" : status}
               </span>
+              {relayUrl && ready && <span id="connect-host" tabIndex={0} title={relayUrl} aria-label={relayUrl}
+                className="hidden truncate text-zinc-400 focus:whitespace-normal @min-[400px]:block">{relayUrl.replace(/^https:\/\//, "")}</span>}
             </div>
-            {relayUrl ? <p id="connect-host" tabIndex={0} title={relayUrl} aria-label={relayUrl}
-              className="truncate text-zinc-400 focus:whitespace-normal">{relayUrl.replace(/^https:\/\//, "")}</p>
-              : <p id="connect-intro" className="mt-1 text-zinc-400">Use the same relay on each device to pair them.</p>}
           </div>
         </div>
         {ready && <Button id="connect-quick-stop" size="sm" variant="ghost" className="size-7 shrink-0 p-0"
           title="Stop relay" aria-label="Stop relay" onClick={stop}><Unplug size={14}/></Button>}
+        <Button id="connect-settings-toggle" size="sm" variant="ghost"
+          className={cn("size-7 shrink-0 p-0", settings && "bg-zinc-800 text-zinc-100")}
+          title="Relay settings" aria-label="Relay settings" aria-expanded={settings} aria-controls="connect-settings"
+          onClick={() => setSettings(open => !open)}><Settings size={14}/></Button>
       </header>
-      {!relay && !expanded && <Button id="connect-quick-start" size="sm" className="mb-3 w-full" variant="primary"
+      <RelaySettings open={settings} origin={relayUrl}
+        setOrigin={value => { setRelayUrl(value); setError(""); }} name={label} setName={setLabel}
+        desktopId={self?.id} paired={!!phones.length || hasComputers} running={!!relay} start={() => startRelay()} stop={stop} error={error}/>
+      {!relay && !settings && <Button id="connect-quick-start" size="sm" className="mb-3 w-full" variant="primary"
         disabled={!self} onClick={() => relayUrl ? startRelay() : setSettings(true)}>{relayUrl ? "Connect" : "Set up connection"}</Button>}
       {relay && !ready && <Button id="connect-recovery" size="sm" className="mb-3" onClick={() => failed ? startRelay(true) : stop()}>
         {failed ? "Retry" : connecting ? "Cancel" : "Stop"}
       </Button>}
       {notice && <p id="connect-notice" role="status">{notice}</p>}
-      {error && !expanded && <p id="connect-summary-error" role="alert" className="text-red-400">{error}</p>}
-      {!ready && relaySettings}
-      <div id="connect-devices-area" hidden={!relay && !relayUrl && !phones.length && !exchange.devices.length}>
-        <nav id="connect-device-types" aria-label="Device type" className="flex gap-4 border-b border-zinc-800">
+      {error && !settings && <p id="connect-summary-error" role="alert" className="text-red-400">{error}</p>}
+      <div id="connect-devices-area" hidden={!relay && !relayUrl && !phones.length && !hasComputers}>
+        <nav id="connect-device-types" aria-label="Device type" className="grid grid-cols-2 gap-1 rounded-lg bg-zinc-900 p-1">
           {([false, true] as const).map(phone => <button id={phone ? "connect-mobile-tab" : "connect-computers-tab"}
             key={String(phone)} type="button" aria-pressed={mobile === phone}
             aria-controls={phone ? "connect-mobile" : "connect-desktops"} onClick={() => setMobile(phone)}
-            className={cn("flex min-w-0 items-center gap-1.5 border-b-2 py-2 font-medium",
-              mobile === phone ? "border-sky-500 text-zinc-100" : "border-transparent text-zinc-400 hover:text-zinc-200")}>
-            {phone ? <Smartphone size={14}/> : <Monitor size={14}/>}
+            className={cn("flex min-h-7 min-w-0 items-center justify-center gap-1.5 rounded-md px-1 font-medium",
+              mobile === phone ? "bg-zinc-700 text-zinc-100" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200")}>
+            {phone ? <Smartphone size={14} className="shrink-0"/> : <Monitor size={14} className="shrink-0"/>}
             {phone ? "Phones & tablets" : "Computers"}
           </button>)}
         </nav>
         <div id="connect-desktops" hidden={mobile}>
-          <ComputersView relay={relay} mobilePairing={!!pending || pairing} />
+          <ComputersView relay={relay} mobilePairing={!!pending || pairing} select={(device, trigger) => {
+            listPosition.current = { trigger, top: root.scrollTop, review: false };
+            setComputerId(device.id);
+          }}/>
         </div>
         <div id="connect-mobile" hidden={!mobile}>
+          {pairError && <p id="connect-pair-error" role="alert" className="text-red-400">{pairError}</p>}
+          {showPairing && relay && (waiting && !pending ? <p id="connect-generating" role="status">Creating invitation…</p> :
+            <PairDevice key={pending || offer?.token} relay={relay} access={sharingSummary(connection?.grant, true)}
+              close={closePairing} refresh={invite} approve={() => {
+                try { relay.approve(pending!); closePairing(); }
+                catch { setPairError("Could not save this device. Check desktop storage and pair again."); closePairing(); }
+              }}/>)}
+          {(!!phones.length || ready) && <section id="connect-device-list" className="py-3">
+            <DeviceList phones={phones} connected={state?.connected ?? []} visible={!!target && mobile} revoke={revokeRelay}
+              notification={ready ? notification : undefined}
+              disconnect={key => relay?.disconnect(key)} rename={(key, name) => {
+                if (relay) relay.rename(key, name);
+                else savePhones(phones.map(p => p.key === key ? {...p, name} : p));
+              }}/>
+            {!phones.length && !showPairing && <div id="connect-empty" className="grid justify-items-center gap-1 py-4 text-center">
+              <strong id="connect-empty-title" className="font-medium">No phones or tablets paired</strong>
+              <p id="connect-empty-hint" className="text-zinc-400">Scan a QR code in Companion to connect.</p>
+            </div>}
+            {ready && !showPairing && !state?.computerInvite && <Button id="connect-invite" size="sm" variant={phones.length ? "secondary" : "primary"} className="mt-2 w-full px-1"
+              onClick={offer ? () => setPairing(true) : invite}><QrCode size={14}/>{offer ? "Show QR" : "Pair phone or tablet"}</Button>}
+            {ready && !!phones.length && notification.feedback}
+          </section>}
           <div id="connect-grants" ref={setSharing}/>
           <details id="connect-notifications" className="group border-t border-zinc-800">
             <summary id="connect-notifications-label" className="flex cursor-pointer list-none items-center gap-2 rounded py-3 hover:bg-zinc-800/50 focus-visible:outline-sky-500">
@@ -346,31 +403,13 @@ export function ConnectRuntime() {
               </p>
             </fieldset>}
           </details>
-          {pairError && <p id="connect-pair-error" role="alert" className="text-red-400">{pairError}</p>}
-          {showPairing && relay && (waiting && !pending ? <p id="connect-generating" role="status">Creating invitation…</p> :
-            <PairDevice key={pending || offer?.token} relay={relay} access={sharingSummary(connection?.grant, true)}
-              close={closePairing} refresh={invite} approve={() => {
-                try { relay.approve(pending!); closePairing(); }
-                catch { setPairError("Could not save this device. Check desktop storage and pair again."); closePairing(); }
-              }}/>)}
-          {(!!phones.length || ready) && <section id="connect-device-list" className="border-t border-zinc-800 py-3">
-            <DeviceList phones={phones} connected={state?.connected ?? []} visible={!!target && mobile} revoke={revokeRelay}
-              notification={ready ? notification : undefined}
-              disconnect={key => relay?.disconnect(key)} rename={(key, name) => {
-                if (relay) relay.rename(key, name);
-                else savePhones(phones.map(p => p.key === key ? {...p, name} : p));
-              }}/>
-            {!phones.length && !showPairing && <div id="connect-empty" className="grid justify-items-center gap-1 py-4 text-center">
-              <strong id="connect-empty-title" className="font-medium">No phones or tablets paired</strong>
-              <p id="connect-empty-hint" className="text-zinc-400">Pair a phone or tablet to use Companion.</p>
-            </div>}
-            {ready && !showPairing && !state?.computerInvite && <Button id="connect-invite" size="sm" variant="primary" className="mt-2 w-full px-1"
-              onClick={offer ? () => setPairing(true) : invite}><QrCode size={14}/>{offer ? "Show QR" : "Pair phone or tablet"}</Button>}
-            {ready && !!phones.length && notification.feedback}
-          </section>}
         </div>
       </div>
-      {ready && relaySettings}
-    </section>, root)}
+    </section>
+    {computer && <ComputerDetails key={computer.id} device={computer} ready={!!ready} back={review => {
+      if (listPosition.current) listPosition.current.review = !!review;
+      setComputerId("");
+    }}/>}
+    </div>, root)}
   </>;
 }

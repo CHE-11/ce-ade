@@ -6,15 +6,34 @@ import vm from "node:vm";
 import ts from "typescript";
 import { createStore } from "zustand/vanilla";
 
-async function editorStore(workspace) {
-  const source = await readFile(new URL("./stores/editor.ts", import.meta.url), "utf8");
+async function load(name, imports = {}) {
+  const source = await readFile(new URL(`./${name}.ts`, import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   });
-  const saved = new Map(workspace ? [["editor:fixture", workspace]] : []);
+  const exports = {};
+  vm.runInNewContext(outputText, {
+    exports,
+    require: (key) => imports[key],
+    URL,
+    crypto: webcrypto,
+    window: { setTimeout: () => 1, clearTimeout() {} },
+  });
+  return exports;
+}
+
+const paths = await load("paths", { "./tree": await load("tree") });
+
+async function editorStore(workspace, project = "fixture", members = []) {
+  const saved = new Map(workspace ? [["editor:" + project, workspace]] : []);
   const imports = {
     zustand: { create: createStore },
-    "../paths": { projectKey: (path) => path, sameProject: (a, b) => a === b, fileName: (path) => path },
+    "./projects": {
+      editorPathForFile(root, path) {
+        return paths.relativeTo(root, path) ?? (members.some(member => paths.relativeTo(member, path) !== null) ? path : null);
+      },
+    },
+    "../paths": paths,
     "../runtime/resource-subscriptions": { resourceSubscriptions: () => () => {} },
     "../workspace-state": {
       beforeWorkspaceFlush() {},
@@ -37,18 +56,73 @@ async function editorStore(workspace) {
     "../sidekick-navigation": { migrateViewTab: (tab) => tab },
     "../skills-library": { migrateSkillTab: (tab) => tab },
   };
-  const exports = {};
-  vm.runInNewContext(outputText, {
-    exports,
-    require: (key) => imports[key],
-    URL,
-    crypto: webcrypto,
-    window: { setTimeout: () => 1, clearTimeout() {} },
-  });
+  const exports = await load("stores/editor", imports);
   const state = exports.useEditor.getState;
-  state().setProject("fixture");
-  return Object.assign(() => state(), { listed: exports.listedTabs });
+  state().setProject(project);
+  return Object.assign(() => state(), { listed: exports.listedTabs, saved: () => saved.get("editor:" + project) });
 }
+
+test("external tabs stay live across splits but never enter the project layout or recent files", async () => {
+  const state = await editorStore(null, "/repo");
+  const local = state().openFile("same.ts");
+  const outside = state().openFile("/repo-other/same.ts");
+  assert.notEqual(local, outside);
+  state().pinTab(outside, true);
+  state().splitRight();
+  assert.equal(state().groups.length, 2);
+  state().setProject("/repo-other");
+  assert.equal(JSON.stringify(state.saved()).includes("/repo-other"), false);
+  assert.equal(state.saved().groups.length, 1);
+  state().setProject("/repo");
+  assert.deepEqual(Object.keys(state().tabs), [local]);
+  assert.equal(state().groups[0].active, local);
+  assert.deepEqual([...state().recent], ["same.ts"]);
+  assert.equal(state().openFile("/repo/same.ts"), local);
+});
+
+test("old external tabs are skipped while workspace member paths still restore", async () => {
+  const member = "/member/main.ts";
+  const outside = "/other/main.ts";
+  const state = await editorStore({
+    groups: [{ id: "g1", tabs: [outside, member].map(path => ({ kind: "file", path })), active: 0 }],
+    recent: [outside, member],
+  }, "/workspace", ["/member"]);
+  assert.deepEqual(Object.values(state().tabs).map(tab => tab.path), [member]);
+  assert.deepEqual([...state().recent], [member]);
+  state().setProject("/other");
+  assert.equal(state.saved().groups[0].tabs[0].path, member);
+});
+
+test("the picker opens in the active project and only the open file uses its original directory for I/O", async () => {
+  const project = "C:/repo";
+  const path = "D:\\other\\main.ts";
+  const state = await editorStore(null, project);
+  const editor = { useEditor: { getState: state } };
+  const { chooseFile } = await load("standalone", {
+    zustand: { create: createStore },
+    "./stores/editor": editor,
+    "@tauri-apps/plugin-dialog": { open: async () => path, message: assert.fail },
+  });
+  const client = await load("workbench-client", {
+    "./stores/editor": editor,
+    "./stores/projects": { workspaceProjects: () => null },
+    "./paths": paths,
+    "./performance/ipc": { invoke: (_, args) => ({ ...args }) },
+  });
+  const original = { project, path };
+  assert.deepEqual(client.readTextFile(project, path), original);
+  await chooseFile();
+  assert.equal(state().tabs[state().groups[0].active].path, path);
+  assert.equal(state().openFile("D:/other/main.ts"), state().groups[0].active);
+  assert.equal(Object.keys(state().tabs).length, 1);
+  const location = { project: "D:\\other\\", path: "main.ts" };
+  assert.deepEqual(client.readTextFile(project, path), location);
+  assert.deepEqual(client.statPath(project, path), location);
+  assert.deepEqual(client.readBinaryFile(project, path), location);
+  assert.deepEqual(client.writeTextFile({ project, path, expectedMtimeMs: 42 }), { ...location, expectedMtimeMs: 42 });
+  state().setProject("C:/next");
+  assert.deepEqual(client.readTextFile(project, path), original);
+});
 
 function agentSessions(state) {
   const group = state().groups[0];

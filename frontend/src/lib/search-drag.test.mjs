@@ -34,7 +34,11 @@ test("pointer drops preserve Explorer selections and single search attachments",
     elementFromPoint: () => composer,
     getElementById: id => id === composer.id ? composer : null,
   };
-  const drag = await load("./path-drag.ts", {}, { window, document, Element, HTMLElement: Element, CustomEvent });
+  const opened = [];
+  const drag = await load("./path-drag.ts", {
+    "./paths": { filePath: (root, path) => root + "/" + path },
+    "./stores/editor": { useEditor: { getState: () => ({ project: "B", openFile: (path, { group }) => opened.push([path, group]) }) } },
+  }, { window, document, Element, HTMLElement: Element, CustomEvent });
   const { SearchFile } = await load("../components/Panels/SearchPanel/SearchPanel.tsx", {
     react: await import("react"),
     "react/jsx-runtime": await import("react/jsx-runtime"),
@@ -69,6 +73,15 @@ test("pointer drops preserve Explorer selections and single search attachments",
   }) } }, true);
   assert.equal(drops.length, 3);
   assert.deepEqual(drops[2], agentItems);
+
+  const strip = new Element();
+  strip.dataset = { tabStrip: "g2" };
+  strip.closest = selector => selector === "#editor-area" || selector.includes("data-tab-strip") ? strip : null;
+  document.elementFromPoint = () => strip;
+  gesture({ props: { onPointerDown: event => drag.startPathDrag(event, {
+    ...expected, agentItems, panelId: "explorer", label: "2 items",
+  }) } }, true);
+  assert.deepEqual(opened, [["A/src/example.ts", "g2"]]);
 
   const spaces = new Element();
   spaces.closest = selector => selector === "[data-spaces-drop]" ? spaces : null;

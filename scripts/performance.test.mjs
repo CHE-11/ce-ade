@@ -36,7 +36,10 @@ test("opening Settings keeps the workbench, Monaco and unvisited panels off the 
 
 async function load(name, globals = {}, dependencies = {}) {
   const source = await readFile(new URL(`../frontend/src/lib/${name}.ts`, import.meta.url), "utf8");
-  if (name === "agent-transcript-rows") dependencies["./agent-questions-match.mjs"] = await import("../frontend/src/lib/agent-questions-match.mjs");
+  if (name === "agent-transcript-rows") {
+    dependencies["./agent-questions-match.mjs"] = await import("../frontend/src/lib/agent-questions-match.mjs");
+    dependencies["./code-mode"] = await load("code-mode");
+  }
   const exports = {};
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
   vm.runInNewContext(compiled.outputText, {
@@ -405,9 +408,9 @@ async function documentHarness(readTextFile) {
   };
   const models = new Map();
   const documents = await load("monaco/documents", { window: { clearTimeout() {} } }, {
-    "../stores/editor": { useEditor: { getState: () => store } },
+    "../stores/editor": { useEditor: { getState: () => store }, isExternalFile: (_, path) => path.startsWith("/") },
     "../stores/settings": { useSettings: { getState: () => ({ editor: { autoSave: "off" } }) } },
-    "../paths": { filePath: (project, path) => `${project}/${path}`, isImagePath: () => false, isPdfPath: () => false },
+    "../paths": { filePath: (project, path) => path.startsWith("/") ? path : `${project}/${path}`, isImagePath: () => false, isPdfPath: () => false },
     "../tree": { messageOf: (error) => error.message },
     "../workbench-client": {
       readTextFile: readTextFile ?? (async () => ({ text: "saved", eol: "lf", encoding: "utf8", mtimeMs: 1 })),
@@ -419,10 +422,10 @@ async function documentHarness(readTextFile) {
     "./setup": {
       setupMonaco() {},
       monaco: {
-        Uri: { file: (path) => path },
+        Uri: { file: (path) => ({ toString: () => path, with: ({ query }) => `${path}?${query}` }) },
         editor: {
           EndOfLineSequence: { LF: 0, CRLF: 1 },
-          getModel: (uri) => models.get(uri),
+          getModel: (uri) => models.get(String(uri)),
           createModel(text, language, uri) {
             let disposed = false;
             let version = 1;
@@ -434,10 +437,10 @@ async function documentHarness(readTextFile) {
               edit() { version += 1; },
               onDidChangeContent: () => ({ dispose() {} }),
               getLanguageId: () => "text",
-              dispose() { disposed = true; models.delete(uri); },
+              dispose() { disposed = true; models.delete(String(uri)); },
               isDisposed: () => disposed,
             };
-            models.set(uri, model);
+            models.set(String(uri), model);
             return model;
           },
         },
@@ -449,6 +452,20 @@ async function documentHarness(readTextFile) {
     switchProject(project) { documents.switchDocumentsProject(project); store.docs = {}; },
   };
 }
+
+test("temporary models never share the home project's cached model or survive switching away", async () => {
+  const app = await documentHarness();
+  app.switchProject("/home");
+  const home = await app.documents.loadDocument("/home", "file.ts");
+  app.switchProject("/other");
+  const temporary = await app.documents.loadDocument("/other", "/home/file.ts");
+  assert.ok(temporary);
+  assert.notEqual(temporary, home);
+  app.switchProject("/home");
+  assert.equal(temporary.isDisposed(), true);
+  assert.equal(home.isDisposed(), false);
+  assert.deepEqual(Object.keys(app.documents.cachedDocsForProject("/other")), []);
+});
 
 test("recent clean models survive a project round trip and older projects are evicted", async () => {
   const app = await documentHarness();

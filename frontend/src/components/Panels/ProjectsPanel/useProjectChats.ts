@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { attentionStatus } from "../../../../../companion/src/lib/catalog";
 import type { AgentSession, RunningAgentTurn } from "../../../../../types/agents";
 import type { Project, RepoStatus } from "../../../../../types/git";
-import { activityKey, projectChatStatus, projectChatStatuses, type AgentActivity } from "../../../lib/agent-activity";
+import { activityKey, projectChatStatus, projectChatActivity, type AgentActivity } from "../../../lib/agent-activity";
 import { agentSessions, agentSessionPresence, runningAgentTurns, type SessionPresence } from "../../../lib/agent-client";
 import { AGENT_DRAFT_PRESENCE_EVENT } from "../../../lib/agent-context";
 import { selectableAgents } from "../../../lib/agent-models";
@@ -290,13 +290,14 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
     const ids = new Set<string>();
     for (const project of ordered) {
       const key = projectKey(project.path);
-      const sessions = (chats[key]?.agents ?? []).flatMap(agent =>
-        agent.sessions.map(session => ({ agent: agent.name, session: session.name, recordId: session.recordId })),
+      const cache = chats[key];
+      const sessions = withSavedChats(cache?.agents ?? [], cache?.saved ?? [], true).flatMap(agent =>
+        agent.sessions.filter(session => !session.transcript).map(session => ({ agent: agent.name, session: session.name, recordId: session.recordId })),
       );
-      const statuses = projectChatStatuses(project.path, sessions, activity, turns, liveProject, liveRunning);
-      if (approvals.some(approval => approval.startsWith(`${key}\0`)) || questions.some(question => question.startsWith(`${key}\0`)) ||
-        sessions.some(chat => plans.has(activityKey(project.path, chat.agent, chat.session))) ||
-        statuses.some(status => !chatIsFinished(status))) {
+      const { statuses, hasApproval, hasQuestion, hasPlan } = projectChatActivity(
+        project.path, sessions, activity, turns, liveProject, liveRunning, { approvals, questions, plans },
+      );
+      if (hasApproval || hasQuestion || hasPlan || statuses.some(status => !chatIsFinished(status))) {
         ids.add(project.id);
       }
     }

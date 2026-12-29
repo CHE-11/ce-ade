@@ -1,5 +1,5 @@
 import type { editor as MonacoEditor } from "monaco-editor";
-import { useEditor, type DocState } from "../stores/editor";
+import { isExternalFile, useEditor, type DocState } from "../stores/editor";
 import { useSettings } from "../stores/settings";
 import { filePath, isImagePath, isPdfPath } from "../paths";
 import { messageOf } from "../tree";
@@ -34,7 +34,9 @@ function key(project: string, path: string) {
 }
 
 export function modelUri(project: string, path: string) {
-  return monaco.Uri.file(filePath(project, path));
+  const uri = monaco.Uri.file(filePath(project, path));
+  // A clean model can still be cached under the file's home project.
+  return isExternalFile(project, path) ? uri.with({ query: "temporary" }) : uri;
 }
 
 export function cachedDocsForProject(project: string | null): Record<string, DocState> {
@@ -81,7 +83,7 @@ function trackModel(project: string, path: string, model: MonacoEditor.ITextMode
   };
   entries.set(key(project, path), entry);
   trackErrors(project, path, model);
-  attachModel(project, model);
+  if (!isExternalFile(project, path)) attachModel(project, model);
 }
 
 /** Loads a file into a Monaco model, once. Binary, oversized, image, and PDF files only get document state. */
@@ -91,7 +93,7 @@ export function loadDocument(project: string, path: string): Promise<MonacoEdito
   const existing = entries.get(id);
   if (existing) {
     existing.lastUsed = ++access;
-    attachModel(project, existing.model);
+    if (!isExternalFile(project, path)) attachModel(project, existing.model);
     if (currentProject === project && existing.doc && !useEditor.getState().docs[path]) {
       useEditor.getState().setDoc(path, existing.doc);
       void documentsChangedOnDisk(project, [path]);
@@ -278,7 +280,7 @@ export function switchDocumentsProject(project: string | null) {
   for (const [id, entry] of byRecency) {
     if (project && id.startsWith(project + "\0")) continue;
     const eligible = project && previous && id.startsWith(previous + "\0") &&
-      entry.doc?.status === "ready" && !entry.doc.dirty && !entry.model.isDisposed();
+      entry.doc?.status === "ready" && !entry.doc.dirty && !entry.model.isDisposed() && !isExternalFile(previous, entry.doc.path);
     const bytes = eligible ? entry.model.getValueLength() * 2 : Infinity;
     if (slots > 0 && bytes <= remaining) {
       remaining -= bytes;

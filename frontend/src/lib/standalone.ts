@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useEditor } from "./stores/editor";
 import { open, confirm, message } from "@tauri-apps/plugin-dialog";
 import type { StandaloneDocument } from "../../../types/git";
 import { standaloneDocument } from "./git-client";
@@ -111,8 +112,12 @@ export async function confirmFileExit() {
 
 export async function chooseFile() {
   try {
+    const { project, activeGroup } = useEditor.getState();
     const picked = await open({ directory: false, multiple: false, title: "Open File" });
-    if (picked) await openFiles([picked]);
+    if (!picked || useEditor.getState().project !== project) return;
+    if (!project) return await openFiles([picked]);
+    closeAgentFile();
+    useEditor.getState().openFile(picked, { group: activeGroup });
   } catch (e) {
     await message(String(e), { kind: "error" });
   }

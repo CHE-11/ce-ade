@@ -86,7 +86,8 @@ import { useAppUpdate } from "../lib/use-app-update";
 import { useOnline } from "../lib/use-online";
 import { useGitUi } from "../lib/use-git-ui";
 import { useWorkspace } from "../lib/use-workspace";
-import { allProjectsWorkspace, deleteProjectPath, projectGroupWorkspace, indexProject, statPath } from "../lib/workbench-client";
+import { editorDropGroup } from "../lib/path-drag";
+import { allProjectsWorkspace, deleteProjectPath, foldersPresent, projectGroupWorkspace, indexProject, statPath } from "../lib/workbench-client";
 import { acquireProjectWatch, indexWatchedRoots } from "../lib/project-watch";
 import { documentChanges } from "../lib/runtime/document-changes";
 import { finishInteraction } from "../lib/interaction-metrics";
@@ -319,7 +320,19 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
       const target = document.elementFromPoint(payload.position.x / window.devicePixelRatio, payload.position.y / window.devicePixelRatio);
       if (target?.closest("[data-spaces-panel]")) return;
       if (target?.closest("#local-chat-editor, #welcome-view, #editor-area") && !target.closest("[id*='composer'],[id*='chat-panel'],[id*='projects-tree'],[id*='explorer-panel']")) {
-        void openFiles(payload.paths);
+        const { project } = useEditor.getState();
+        const group = editorDropGroup(target);
+        if (project && group) {
+          void foldersPresent(payload.paths).then(folders => {
+            const editor = useEditor.getState();
+            if (disposed || editor.project !== project || !editor.groups.some(item => item.id === group)) return;
+            payload.paths.forEach((path, index) => {
+              if (!folders[index]) editor.openFile(path, { group });
+            });
+          }).catch(error => workspaceRef.current.reportError(messageOf(error)));
+        } else {
+          void openFiles(payload.paths);
+        }
       }
     });
     return () => { disposed = true; void stop.then(fn => fn()); };

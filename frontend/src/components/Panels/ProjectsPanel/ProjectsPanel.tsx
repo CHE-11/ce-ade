@@ -51,7 +51,7 @@ import {
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { AgentSession } from "../../../../../types/agents";
 import type { LinkedWorktreeNames, Project, ProjectGroup } from "../../../../../types/git";
-import { activityKey, projectChatStatuses, rollupActivity, type AgentActivity, type AgentActivityKind } from "../../../lib/agent-activity";
+import { activityKey, projectChatActivity, rollupActivity, type AgentActivity, type AgentActivityKind } from "../../../lib/agent-activity";
 import { chatLabel } from "../../../lib/agent-summary";
 import { formatDuration } from "../../../lib/chat-stats";
 import { lastRunDuration } from "../../../lib/stores/chat-stats";
@@ -59,7 +59,7 @@ import { cn } from "../../../lib/cn";
 import { closeProjectTabs, confirmLeaveProject, diffDocumentPath, usePrompts } from "../../../lib/editor-actions";
 import { linkedWorktreeNames, openInTerminal, revealInExplorer } from "../../../lib/git-client";
 import { openSavedProject, openSavedProjectTab } from "../../../lib/open-project";
-import { fileName, filePath, joinPath, projectKey, projectOwner, sameProject } from "../../../lib/paths";
+import { fileName, filePath, joinPath, projectKey, sameProject } from "../../../lib/paths";
 import { sessionKey, useAgents } from "../../../lib/stores/agents";
 import { isDraftChat, type ProjectChat } from "../../../lib/project-chat-drafts";
 import { isDraft } from "../../../lib/unused-chats";
@@ -243,8 +243,6 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
   } = useProjectChats({ visible, treeVisible, activityVisible, expanded });
   const groups = useProjects((state) => state.groups);
   const filesProjectId = useLayout((state) => state.projectsExplorerProjectId);
-  const projectHasApproval = (path: string) => approvals.some(key => key.startsWith(`${projectOwner(path)}\0`));
-  const projectHasQuestion = (path: string) => questions.some(key => key.startsWith(`${projectOwner(path)}\0`));
   const singleOpen = useSettings((state) => state.singleProjectOpen);
   const [collapsedAgents, setCollapsedAgents] = useState<Record<string, boolean>>({});
   const [focusedGroupId, setFocusedGroupId] = useState<string | null>(null);
@@ -417,7 +415,11 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
     setMoveMenu(false);
   }, [menu]);
 
-  const projectHasPlan = (path: string) => [...plans].some(key => key.startsWith(`${projectOwner(path)}\0`));
+  const projectActivity = (project: Project, rows: ReturnType<typeof displayedChats>["flatChats"]) => {
+    const sessions = rows.filter(row => !row.session.transcript)
+      .map(({ agentName, session }) => ({ agent: agentName, session: session.name, recordId: session.recordId }));
+    return projectChatActivity(project.path, sessions, activity, turns, liveProject, liveRunning, { approvals, questions, plans });
+  };
 
   const projectNeedle = searchOpen ? projectQuery.trim().toLowerCase() : "";
   const visibleById = useMemo(() => new Map(visibleProjects.map(project => [project.id, project])), [visibleProjects]);
@@ -1747,8 +1749,8 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
               const live = current && liveProject === project.path && !absent;
               const { shown, flatChats } = displayedChats(project, cache?.saved);
               const selected = selection?.has(project.id) ?? current;
-              const sessions = flatChats.filter(row => !row.session.transcript).map((row) => ({ agent: row.agentName, session: row.session.name, recordId: row.session.recordId }));
-              const summary = rollupActivity(projectChatStatuses(project.path, sessions, activity, turns, liveProject, liveRunning));
+              const { statuses, hasApproval, hasQuestion, hasPlan } = projectActivity(project, flatChats);
+              const summary = rollupActivity(statuses);
               const listed = tabsByProject.get(project.id) ?? [];
               const tabs = listed.filter(tab => tab.kind !== "terminal");
               const editorTerminals = listed.filter(tab => tab.kind === "terminal");
@@ -2071,7 +2073,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                     <RowIcons id={domId("project-icons", project.id)}>
                       <span id={domId("project-status-slot", project.id)} className="grid place-items-center">
                         <StatusMark id={domId("project-status", project.id)} status={summary?.activity} count={summary?.count}
-                          hasApproval={projectHasApproval(project.path)} hasQuestion={projectHasQuestion(project.path)} hasPlan={projectHasPlan(project.path)} />
+                          hasApproval={hasApproval} hasQuestion={hasQuestion} hasPlan={hasPlan} />
                       </span>
                       <span id={domId("project-badge-slot", project.id)} className="grid place-items-center">
                         {gitStatuses[key]?.dirty ? <GitBranch id={domId("project-git-dirty", project.id)} size="0.92em" className="shrink-0 text-red-400" aria-label="Uncommitted Git changes" /> : null}
@@ -2377,10 +2379,9 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                   const open = projectNeedle ? true : expanded[groupKey] !== false;
                   const editing = renamingGroup?.id === group.id;
                   const terminalSummary = summarizeTerminals(members.flatMap(child => terminalsByProject.get(child.id)?.statuses ?? []));
-                  const summary = rollupActivity(members.flatMap((child) => {
-                    const sessions = displayedChats(child).flatChats.map((row) => ({ agent: row.agentName, session: row.session.name, recordId: row.session.recordId }));
-                    return projectChatStatuses(child.path, sessions, activity, turns, liveProject, liveRunning);
-                  }));
+                  const memberActivity = members.map(child =>
+                    projectActivity(child, displayedChats(child, chats[projectKey(child.path)]?.saved).flatChats));
+                  const summary = rollupActivity(memberActivity.flatMap(item => item.statuses));
                   return (
                     <div id={domId("project-group", group.id)} key={group.id} data-group-id={group.id} role="none">
                       <div
@@ -2461,9 +2462,9 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                               id={domId("project-group-status", group.id)}
                               status={summary?.activity}
                               count={summary?.count}
-                              hasApproval={members.some(child => projectHasApproval(child.path))}
-                              hasQuestion={members.some(child => projectHasQuestion(child.path))}
-                              hasPlan={members.some(child => projectHasPlan(child.path))}
+                              hasApproval={memberActivity.some(item => item.hasApproval)}
+                              hasQuestion={memberActivity.some(item => item.hasQuestion)}
+                              hasPlan={memberActivity.some(item => item.hasPlan)}
                             />
                           </span>
                           <span id={domId("project-group-badge-slot", group.id)} className="grid place-items-center">

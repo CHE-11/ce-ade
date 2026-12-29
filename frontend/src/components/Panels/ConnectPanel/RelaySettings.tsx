@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronRight, Copy, Server, Unplug } from "lucide-react";
+import { Copy, Server, Unplug } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Button } from "../../Button";
 import { cn } from "@/lib/cn";
 
 type Props = {
   open: boolean;
-  toggle: () => void;
   origin: string;
   setOrigin: (value: string) => void;
   name: string;
@@ -21,7 +20,7 @@ type Props = {
 
 const field = "h-7 w-full min-w-0 rounded border border-zinc-700 bg-zinc-950 px-2 focus-visible:outline-sky-500 disabled:opacity-70";
 
-export function RelaySettings({ open, toggle, origin, setOrigin, name, setName, desktopId, paired, running, start, stop, error }: Props) {
+export function RelaySettings({ open, origin, setOrigin, name, setName, desktopId, paired, running, start, stop, error }: Props) {
   const [testing, setTesting] = useState(false);
   const [latency, setLatency] = useState<number>();
   const [failure, setFailure] = useState("");
@@ -60,34 +59,36 @@ export function RelaySettings({ open, toggle, origin, setOrigin, name, setName, 
     }
   }
 
-  return <section id="connect-settings" className="border-t border-zinc-800">
-    <button id="connect-settings-toggle" className="flex w-full items-center gap-2 rounded py-3 text-left hover:bg-zinc-800/50"
-      aria-expanded={open} aria-controls="connect-relay-form" onClick={toggle}>
+  return <section id="connect-settings" hidden={!open} aria-labelledby="connect-settings-title" className="border-t border-zinc-800">
+    <h3 id="connect-settings-heading" className="flex items-center gap-2 py-3">
       <Server size={16} className="shrink-0 text-zinc-400"/>
       <span id="connect-settings-title" className="flex-1 font-medium">Relay settings</span>
       {latency !== undefined && <span id="connect-latency" className="text-zinc-400">{latency} ms</span>}
-      <ChevronRight size={14} className={cn("shrink-0 text-zinc-400", open && "rotate-90")}/>
-    </button>
-    <form id="connect-relay-form" hidden={!open} className="grid min-w-0 gap-3 pb-3 [&[hidden]]:hidden @min-[480px]:grid-cols-2"
+    </h3>
+    <form id="connect-relay-form" className="grid min-w-0 gap-3 pb-4 @min-[520px]:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]"
       onSubmit={event => { event.preventDefault(); start(); }}>
-      <label id="connect-name-label" className="grid min-w-0 gap-1">Desktop name
+      <label id="connect-name-label" className="grid min-w-0 gap-1 self-start">Desktop name
         <input id="connect-relay-name" className={field} value={name} disabled={running} maxLength={40} onChange={e => setName(e.target.value)}/>
       </label>
-      <label id="connect-server-label" className="grid min-w-0 gap-1">Relay server
-        <input id="connect-relay-server" type="url" required className={field} disabled={running || paired}
+      <div id="connect-health" className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1">
+        <label id="connect-server-label" htmlFor="connect-relay-server" className="col-span-full">Relay server</label>
+        <input id="connect-relay-server" type="url" required className={field} readOnly={running || paired} title={origin}
           placeholder="https://companion.example.com" value={origin} onChange={e => edit(e.target.value)}/>
-      </label>
-      {error && <p id="connect-error" role="alert" className="col-span-full text-red-400">{error}</p>}
-      {paired && <p id="connect-server-lock" className="col-span-full text-zinc-400">Devices are paired to this server. Revoke their access before changing servers.</p>}
-      <div id="connect-health" className="col-span-full flex flex-wrap items-center gap-2">
-        <Button id="connect-test-relay" size="sm" disabled={testing || !origin} onClick={test}>{testing ? "Testing…" : "Test relay"}</Button>
-        <span id="connect-health-result" role="status" className={failure ? "text-red-400" : "text-emerald-400"}>
+        <Button id="connect-test-relay" size="sm" className="whitespace-nowrap" disabled={testing || !origin} onClick={test}>{testing ? "Testing…" : "Test relay"}</Button>
+        <span id="connect-health-result" role="status" className={cn("col-span-full empty:hidden", failure ? "text-red-400" : "text-emerald-400")}>
           {failure || (latency !== undefined && "Reachable · " + latency + " ms")}
         </span>
       </div>
-      <div id="connect-register" className="col-span-full grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
-        <p id="connect-register-info" className="col-span-full text-zinc-400">Add this public ID to COMPANION_DESKTOP_IDS on the relay once.</p>
-        <code id="connect-desktop-id" className="select-text break-all font-mono">{desktopId}</code>
+      {error && <p id="connect-error" role="alert" className="col-span-full text-red-400">{error}</p>}
+      {(paired || running) && <p id="connect-server-lock" className="col-span-full text-zinc-400">
+        {paired ? "Revoke paired devices before changing servers." : "Stop the relay to edit these settings."}
+      </p>}
+      <div id="connect-register" className="col-span-full grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2">
+        <details id="connect-register-details" open={!running} className="min-w-0">
+          <summary id="connect-register-label" className="cursor-pointer rounded py-1.5 font-medium">Desktop ID</summary>
+          <code id="connect-desktop-id" className="select-text break-all font-mono text-zinc-300">{desktopId}</code>
+          <p id="connect-register-info" className="mt-1 text-zinc-400">Add this public ID to COMPANION_DESKTOP_IDS on the relay once.</p>
+        </details>
         <Button id="connect-copy-id" size="sm" className="whitespace-nowrap" disabled={!desktopId} onClick={() => desktopId && void writeText(desktopId).then(
           () => setCopy("Copied"), () => setCopy("Select the ID and copy it manually."))}><Copy size={14}/> Copy ID</Button>
         <span id="connect-id-result" role="status" className="col-span-full text-zinc-400 empty:hidden">{copy}</span>

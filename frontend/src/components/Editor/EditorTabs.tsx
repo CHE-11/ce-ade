@@ -23,7 +23,7 @@ import { usePlanChats } from "../../lib/agent/use-plan-chats";
 import { AgentPlanIcon } from "../Agent/AgentPlanIcon";
 import { sessionKey, useAgents } from "../../lib/stores/agents";
 import { useFileErrors } from "../../lib/monaco/errors";
-import { activeTabOf, MAX_GROUPS, tabTitle, useDocumentSlice, useEditor, type Group, type Tab } from "../../lib/stores/editor";
+import { activeTabOf, isExternalFile, MAX_GROUPS, tabTitle, useDocumentSlice, useEditor, type Group, type Tab } from "../../lib/stores/editor";
 import { useRailStripDropIndex } from "../../lib/rail-drag";
 import { openBrowserWindow, startTabGesture, useTabDraggingId, useTabStripDropIndex } from "../../lib/tab-drag";
 import { useTerminalStripDropIndex } from "../../lib/terminal-drag";
@@ -240,6 +240,8 @@ const EditorTabItem = memo(function EditorTabItem({
   archiveIds,
 }: TabItemProps) {
   const path = tabPath(tab, project);
+  const external = tab.kind === "file" && isExternalFile(project, tab.path);
+  const tooltip = external ? `${path}\nOutside this project. This tab will not reopen with the project.` : tabHoverTitle(tab, title, path, iconOnly);
   const errorCount = useFileErrors(files => tab.kind === "file" ? files[project + "\0" + tab.path]?.errors.length : 0);
   const mark = useDocumentSlice(path, doc => doc?.deleted ? "deleted" : doc?.dirty ? "dirty" : undefined);
   const dirty = mark === "dirty";
@@ -270,7 +272,7 @@ const EditorTabItem = memo(function EditorTabItem({
     <div
       id={domId("editor-tab", tab.id)}
       role="tab"
-      aria-label={iconOnly ? title : undefined}
+      aria-label={external ? `${title}, temporary tab outside this project` : iconOnly ? title : undefined}
       style={{
         width: tabStyle.width || undefined,
         maxWidth: tabStyle.width ? "none" : undefined,
@@ -281,7 +283,7 @@ const EditorTabItem = memo(function EditorTabItem({
       }}
       aria-selected={active || selected}
       data-tab-id={tab.id}
-      title={tabHoverTitle(tab, title, path, iconOnly)}
+      title={tooltip}
       onPointerDown={(event) => {
         const onButton = event.target instanceof Element && event.target.closest("button");
         if (event.button === 0 && !onButton) {
@@ -324,6 +326,9 @@ const EditorTabItem = memo(function EditorTabItem({
         dragging && "opacity-40",
       )}
     >
+      {external && (
+        <span id={domId("editor-tab-external", tab.id)} aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-red-500" />
+      )}
       {canArchive ? (
         <button
           id={domId("editor-tab-archive", tab.id)}
@@ -905,13 +910,17 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
                 label="Copy path"
                 onClick={run(() => void navigator.clipboard.writeText(filePath(project, menuPath)))}
               />
-              <ContextMenuItem
-                id="editor-tab-menu-copy-relative"
-                icon={<Copy />}
-                label="Copy relative path"
-                onClick={run(() => void navigator.clipboard.writeText(menuPath))}
-              />
-              <ContextMenuItem id="editor-tab-menu-reveal" icon={<FolderSearch />} label="Reveal in Explorer" onClick={run(() => onReveal(menuPath))} />
+              {!isExternalFile(project, menuPath) && (
+                <>
+                  <ContextMenuItem
+                    id="editor-tab-menu-copy-relative"
+                    icon={<Copy />}
+                    label="Copy relative path"
+                    onClick={run(() => void navigator.clipboard.writeText(menuPath))}
+                  />
+                  <ContextMenuItem id="editor-tab-menu-reveal" icon={<FolderSearch />} label="Reveal in Explorer" onClick={run(() => onReveal(menuPath))} />
+                </>
+              )}
               {menuTab.kind === "diff" ? (
                 <ContextMenuItem id="editor-tab-menu-open-file" icon={<FileIcon id="editor-tab-menu-open-file-glyph" path={menuPath} />} label="Open file" onClick={run(() => useEditor.getState().openFile(menuPath))} />
               ) : null}

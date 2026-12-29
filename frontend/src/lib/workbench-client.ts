@@ -1,6 +1,7 @@
 import { invoke } from "./performance/ipc";
 import { listen } from "@tauri-apps/api/event";
-import { relativeTo } from "./paths";
+import { fileName, isAbsolutePath, relativeTo } from "./paths";
+import { useEditor } from "./stores/editor";
 import { workspaceProjects } from "./stores/projects";
 import type {
   LspApplyEditEvent,
@@ -56,6 +57,15 @@ function fileLocation(project: string, path: string) {
     for (const saved of roots) {
       const relative = relativeTo(saved.path, path);
       if (relative !== null) return { project: saved.path, path: relative };
+    }
+  }
+  // Only an open editor file can use its own directory outside this workspace.
+  // Keep native reads, conflict checks and writes scoped to a relative filename.
+  if (isAbsolutePath(path)) {
+    const editor = useEditor.getState();
+    if (editor.project === project && Object.values(editor.tabs).some(tab => tab.kind === "file" && tab.path === path)) {
+      const name = fileName(path);
+      return { project: path.slice(0, -name.length), path: name };
     }
   }
   return { project, path };

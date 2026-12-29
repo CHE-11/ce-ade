@@ -29,7 +29,7 @@ const editorImports = {
 };
 
 test("live and background tab closes survive immediate workspace reloads", async () => {
-  const paths = { projectKey: path => path, sameProject: (a, b) => a === b };
+  const paths = { isAbsolutePath: () => false, projectKey: path => path, sameProject: (a, b) => a === b };
   let disk = {};
   async function reload() {
     const workspace = await load("./workspace-state", {
@@ -71,7 +71,7 @@ test("live and background tab closes survive immediate workspace reloads", async
 
 async function agentFixture() {
   const address = await load("./browser-address");
-  const paths = { projectKey: path => path, sameProject: (a, b) => a === b };
+  const paths = { isAbsolutePath: () => false, projectKey: path => path, sameProject: (a, b) => a === b };
   const saved = new Map();
   const editor = await load("./stores/editor", {
     ...editorImports,

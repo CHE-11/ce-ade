@@ -775,26 +775,33 @@ test("Connect auto-starts a saved relay, keeps independent approvals and stays r
     ["connect.sharing.v2", JSON.stringify({thread:"projects"})],
   ]);
   const slots = [], controls = new Map(), starts = [], toasts = [];
-  const computers = { devices: [] };
-  let i, panel, sharing, phase, stops=0, computerStarts=0, computerStops=0;
+  const computers = { devices: [], device(id) { return this.devices.find(d => d.id === id); } };
+  let i, sharing, phase, stops=0, computerStarts=0, computerStops=0;
+  const layout = [];
   const state = {ready:false,status:"Connecting…",connected:[]};
   const client = {};
   function jsx(type, props) {
     if (props.id) controls.set(props.id, props);
     if (props.setOrigin) controls.set("settings", props);
+    if (props.select && "mobilePairing" in props) controls.set("computers", props);
+    if (props.device && props.back) controls.set("detail", props);
     if (props.relay?.client && props.render) sharing = props.relay;
     return props;
   }
   const mocks = {
     react: {
-      useLayoutEffect(fn) { panel = fn; },
+      useLayoutEffect(fn, deps) {
+        const key = i++, previous = slots[key];
+        if (!previous || deps.some((value, j) => value !== previous[j])) layout.push(fn);
+        slots[key] = deps;
+      },
       useEffect(fn, deps) {
         const key = i++, old = slots[key];
         if (old && deps.every((value, j) => value === old.deps[j])) return;
         old?.cleanup?.();
         slots[key] = { deps, cleanup: fn() };
       },
-      useRef(value) { return { current: value }; },
+      useRef(value) { return slots[i++] ??= { current: value }; },
       useMemo(fn) { return fn(); },
       useState(value) {
         const key = i++;
@@ -817,6 +824,7 @@ test("Connect auto-starts a saved relay, keeps independent approvals and stays r
     },
     "@/lib/stores/remote-computers": {
       exchange: computers,
+      useComputers: read => read({hasDevices: !!computers.devices.length}),
       connectComputers(origin, self) {
         assert.equal(origin, "https://relay.test");
         assert.equal(self.id, "desktop");
@@ -829,10 +837,14 @@ test("Connect auto-starts a saved relay, keeps independent approvals and stays r
   };
   const exports = {};
   let visible = true;
-  const sidebar={dataset:{connectPanel:"sidebar"},getClientRects:()=>[{}]};
+  const sidebar={dataset:{connectPanel:"sidebar"},getClientRects:()=>[{}],appendChild(){}};
   const editor={dataset:{connectPanel:"editor"},getClientRects:()=>[{}]};
   const hosts=[sidebar];
-  const root={};
+  let focused;
+  const root={
+    addEventListener(){},
+    querySelector: selector => ({focus(){focused=selector;}}),
+  };
   let locate;
   const document = {createElement:()=>root,querySelectorAll: () => visible ? hosts : []};
   const window = {addEventListener(name,fn){if(name==="connect-panel")locate=fn;}, removeEventListener(){}};
@@ -842,6 +854,7 @@ test("Connect auto-starts a saved relay, keeps independent approvals and stays r
   function render() {
     i=0; sharing=undefined; controls.clear();
     exports.ConnectRuntime();
+    for (const effect of layout.splice(0)) effect();
   }
   render();
   assert.equal(starts.length,0);
@@ -866,7 +879,42 @@ test("Connect auto-starts a saved relay, keeps independent approvals and stays r
   assert.equal(starts[0].origin,"https://relay.test");
   assert.equal(sharing.grant.thread,"projects");
   assert.ok(controls.has("connect-invite"));
-  panel();
+  const device = {id:"office"};
+  computers.devices.push(device);
+  root.scrollTop=85;
+  controls.get("computers").select(device, {isConnected:true,focus(){focused="office";}});
+  render();
+  assert.equal(root.scrollTop,0);
+  assert.equal(focused,"#computer-back");
+  assert.equal(controls.get("connect-controls").hidden,true);
+  assert.equal(controls.get("detail").device,device);
+  computers.devices.unshift({id:"second"});
+  render();
+  assert.equal(controls.get("detail").device,device);
+  controls.get("detail").back();
+  render();
+  assert.equal(root.scrollTop,85);
+  assert.equal(focused,"office");
+  assert.equal(controls.get("connect-controls").hidden,false);
+  assert.ok(!controls.has("detail"));
+  controls.get("computers").select(device, {});
+  render();
+  computers.devices.length=0;
+  render();
+  assert.equal(focused,"#connect-computers-title");
+  assert.equal(controls.get("connect-controls").hidden,false);
+  assert.ok(!controls.has("detail"));
+  const toggle = () => controls.get("connect-settings-toggle");
+  assert.deepEqual(controls.get("connect-header").children.slice(-2).map(child => child.id),
+    ["connect-quick-stop", "connect-settings-toggle"]);
+  assert.equal(toggle()["aria-expanded"], false);
+  for (const open of [true, false]) {
+    toggle().onClick();
+    render();
+    assert.equal(toggle()["aria-expanded"], open);
+    assert.equal(controls.get("settings").open, open);
+    assert.equal(controls.get("connect-controls").children[1], controls.get("settings"));
+  }
   hosts.push(editor);
   locate();
   assert.equal(slots[0],editor);
@@ -882,11 +930,11 @@ test("Connect auto-starts a saved relay, keeps independent approvals and stays r
   locate();
   assert.equal(slots[0],sidebar);
   visible=false;
-  panel();
+  locate();
   render();
   assert.equal(sharing.client,client);
   visible=true;
-  panel();
+  locate();
   render();
   assert.equal(controls.get("settings").running,true);
   assert.equal(stops,0);
@@ -951,10 +999,14 @@ async function panelFixture(name, fetchMock, history = []) {
     "react/jsx-runtime":{jsx, jsxs:jsx},
     "@/lib/cn":{cn:()=>""},
     "./qr":{qrPath:()=>"path",qrSize:()=>49},
-    "@/lib/stores/remote-computers":{ useComputers() {}, exchange:{ devices:[], history } },
+    "@/lib/remote/protocol": await load("../remote/protocol.ts"),
+    "@/lib/stores/remote-computers":{
+      useComputers() {}, connectionLabel: () => "Offline",
+      exchange:{ devices:[], history, links: new Map(), update: (device, patch) => Object.assign(device,patch) },
+    },
   };
-  new Function("require","exports","requestAnimationFrame","setTimeout","fetch",outputText)(
-    key=>mocks[key] ?? {}, exports, ()=>{}, ()=>0, fetchMock);
+  new Function("require","exports","requestAnimationFrame","setTimeout","fetch","document",outputText)(
+    key=>mocks[key] ?? {}, exports, ()=>{}, ()=>0, fetchMock, {getElementById:()=>null});
   return props=>{
     index=0;
     controls.clear();
@@ -1034,6 +1086,41 @@ test("computer pairing shows one role at a time and preserves a partly entered c
   assert.equal(controls.get("computer-join").disabled,false);
   render({...props,mobilePairing:true});
   assert.equal(controls.get("computer-join").disabled,true);
+});
+
+test("computer details keep access scoped to the role, guide setup and separate revocation from Back", async () => {
+  const {denied} = await load("../remote/protocol.ts");
+  const history = [{state:"approval"}];
+  const render = await panelFixture("ComputerDetails", undefined, history);
+  const device = {id:"local", name:"Office", owner:"", rules:{...denied}, lastSeen:1, inbox:"", provider:""};
+  const visits = [];
+  const props = {device, ready:true, back:review=>visits.push(review)};
+  const controls = render(props);
+  assert.equal(controls.get("computer-preset").value,"Deny all");
+  assert.ok(!controls.has("computer-page-Workspace"));
+  assert.ok(controls.has("computer-receivePrompt") && !controls.has("computer-sendPrompt"));
+  controls.get("computer-preset").onValueChange("Chats and replies");
+  render(props);
+  assert.deepEqual(device.rules,{...denied,receivePrompt:"allow",sendResponse:"allow"});
+  assert.ok(controls.has("computer-reply-hint"));
+  controls.get("computer-workspace-link").onClick();
+  render(props);
+  assert.ok(controls.has("computer-inbox") && controls.has("computer-provider"));
+  assert.ok(!controls.has("computer-preset"));
+  controls.get("computer-page-Connection").onClick();
+  render(props);
+  assert.ok(!controls.has("computer-forget") && controls.has("computer-waiting"));
+  controls.get("computer-revoke").onClick();
+  render(props);
+  assert.ok(controls.has("computer-forget"));
+  const escape = () => controls.get("computer-detail").onKeyDown({key:"Escape",nativeEvent:{},stopPropagation(){}});
+  escape();
+  render(props);
+  assert.ok(!controls.has("computer-forget"));
+  assert.deepEqual(visits,[]);
+  escape();
+  controls.get("computer-review").onClick();
+  assert.deepEqual(visits,[undefined,true]);
 });
 
 test("only trusted text skips review and readiness never grants permission", async () => {

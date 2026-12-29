@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
-import { dirName } from "./paths";
+import { dirName, filePath } from "./paths";
+import { useEditor } from "./stores/editor";
 
 export type PathHover = {
   sourcePanelId: string;
@@ -164,6 +165,12 @@ function placeAt(x: number, y: number): Pick<PathDrag, "composerId" | "composerK
   return { composerId: null, composerKind: null, hoverPanelId, explorerFolder: folderInPanel(panel, el) };
 }
 
+export function editorDropGroup(target: Element) {
+  if (!target.closest("#editor-area") || target.closest("[data-explorer-panel], [data-spaces-panel]")) return null;
+  const pane = target.closest<HTMLElement>("[data-tab-strip], [data-editor-body]");
+  return pane?.dataset.tabStrip ?? pane?.dataset.editorBody ?? null;
+}
+
 function endGesture(commit: boolean, release?: PointerEvent) {
   window.removeEventListener("pointermove", onMove);
   window.removeEventListener("pointerup", onUp);
@@ -181,7 +188,8 @@ function endGesture(commit: boolean, release?: PointerEvent) {
     swallowClick = false;
   }, 0);
   if (!commit || !snapshot) return;
-  const spaces = release && document.elementFromPoint(release.clientX, release.clientY)?.closest("[data-spaces-drop]");
+  const target = release && document.elementFromPoint(release.clientX, release.clientY);
+  const spaces = target?.closest("[data-spaces-drop]");
   if (spaces) {
     const { project, path, folder } = current;
     const detail = current.agentItems?.length ? current.agentItems : [{ project, path, folder }];
@@ -201,7 +209,17 @@ function endGesture(commit: boolean, release?: PointerEvent) {
     );
     return;
   }
-  if (snapshot.hoverPanelId && snapshot.explorerFolder != null) current.onMove?.(snapshot.explorerFolder);
+  if (snapshot.hoverPanelId && snapshot.explorerFolder != null) {
+    current.onMove?.(snapshot.explorerFolder);
+    return;
+  }
+  const group = target && editorDropGroup(target);
+  if (group && useEditor.getState().project) {
+    const items = current.agentItems?.length ? current.agentItems : [current];
+    for (const item of items) {
+      if (!item.folder) useEditor.getState().openFile(filePath(item.project, item.path), { group });
+    }
+  }
 }
 
 function onMove(event: PointerEvent) {

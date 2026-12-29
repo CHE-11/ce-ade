@@ -97,34 +97,32 @@ export function projectChatStatus(record: TurnRecord | undefined, turn: RunningA
   return chatStatus(record, undefined, Boolean(recordId && turn?.recordId === recordId));
 }
 
-export function projectChatStatuses(
+/** Archived chats can still have cached activity or pending requests. Only listed chats contribute. */
+export function projectChatActivity(
   projectPath: string,
   sessions: { agent: string; session: string; recordId: string }[],
   activity: Record<string, TurnRecord>,
   turns: Record<string, RunningAgentTurn>,
   liveProject: string | null,
   liveRunning: ReadonlySet<string>,
+  requests: { approvals: readonly string[]; questions: readonly string[]; plans: ReadonlySet<string> },
 ) {
-  const seen = new Set<string>();
-  const found: AgentActivity[] = [];
-  const consider = (agent: string, session: string, recordId?: string) => {
+  const keys = new Set<string>();
+  const statuses: AgentActivity[] = [];
+  for (const { agent, session, recordId } of sessions) {
     const key = activityKey(projectPath, agent, session);
-    if (seen.has(key)) return;
-    seen.add(key);
+    if (keys.has(key)) continue;
+    keys.add(key);
     const live = Boolean(liveProject && sameProject(liveProject, projectPath) && liveRunning.has(`${agent}\0${session}`));
     const status = projectChatStatus(activity[key], turns[key], recordId, live);
-    if (status) found.push(status);
-  };
-  for (const item of sessions) consider(item.agent, item.session, item.recordId);
-  const prefix = `${projectOwner(projectPath)}\0`;
-  for (const key of Object.keys(activity)) {
-    if (!key.startsWith(prefix)) continue;
-    const rest = key.slice(prefix.length);
-    const split = rest.indexOf("\0");
-    if (split < 0) continue;
-    consider(rest.slice(0, split), rest.slice(split + 1));
+    if (status) statuses.push(status);
   }
-  return found;
+  return {
+    statuses,
+    hasApproval: requests.approvals.some(key => keys.has(key)),
+    hasQuestion: requests.questions.some(key => keys.has(key)),
+    hasPlan: [...requests.plans].some(key => keys.has(key)),
+  };
 }
 
 export async function pollSessionStatuses(targets: { project: string; agent: string; session: string }[], cancelled: () => boolean) {
