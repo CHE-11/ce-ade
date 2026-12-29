@@ -115,7 +115,7 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
     for (const id of new Set([selectedModel, ...hidden])) {
       if (id && !known.has(id)) rows.push({ id, name: id });
     }
-    return rows;
+    return rows.filter(model => !model.id.endsWith("-batch"));
   }, [models, selectedModel, hidden]);
 
   const needsDates = providerConfigured && models.length > 0;

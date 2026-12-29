@@ -1,4 +1,6 @@
+import type { AgentPreset } from "../../../types/git";
 import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, AGENT_MOVE_DRAFT_EVENT, requestAgentFocus } from "./agent-context";
+import { isSimpleMode } from "./agent-modes";
 import { hasConversation } from "./agent-continue";
 import { chatLabel } from "./agent-summary";
 import { chatProjects, scopeKey } from "./chat-projects";
@@ -30,6 +32,26 @@ function emptyChat(project: string, agent: string, name: string) {
   const session = useAgents.getState().states[sessionKey(agent, name)];
   return session?.historyLoaded && !session.items.length && !session.running && !session.queue.length &&
     !session.error && !session.plan && !session.rewind && !chatProjects(scopeKey(project, agent, name)).length;
+}
+
+export function applyAgentPreset(project: string, source: { agent: string; session: string }, preset: AgentPreset,
+  groupId = useEditor.getState().activeGroup) {
+  const agents = useAgents.getState();
+  if (!agents.project || !sameProject(project, agents.project)) return;
+  const mode = preset.mode ?? agents.states[sessionKey(source.agent, source.session)]?.workMode;
+  let target = source;
+  if (source.agent !== preset.provider) {
+    const id = switchAgentProvider(project, source, preset.provider, groupId, mode ? isSimpleMode(mode) : false);
+    const tab = id && useEditor.getState().tabs[id];
+    if (!tab || tab.kind !== "agent" || tab.agent !== preset.provider) return;
+    target = { agent: tab.agent, session: tab.session };
+  } else {
+    requestAgentFocus();
+  }
+  const chat = useAgents.getState().states[sessionKey(target.agent, target.session)];
+  if (mode && mode !== chat?.workMode) agents.setWorkMode(mode, target);
+  if (chat?.model === preset.model) agents.setThinking(preset.thinking, target);
+  else void agents.setModel(preset.model, target, preset.thinking);
 }
 
 export function switchAgentProvider(project: string, source: { agent: string; session: string }, nextAgent: string,

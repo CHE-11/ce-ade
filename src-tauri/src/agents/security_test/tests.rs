@@ -104,6 +104,15 @@ fn rejects_malformed_graphs_overrides_and_unavailable_providers() {
     .unwrap();
     assert!(validate(&req, &graph, None).is_ok());
     assert!(validate(&req, &graph, Some(&[])).is_err());
+    for (names, allowed) in [
+        (vec!["read_file", "git_diff"], true),
+        (vec!["tasks"], false),
+        (vec!["read_file", "read_file"], false),
+        (vec![], true),
+    ] {
+        req.mode_spec.as_mut().unwrap().tools = Some(names.into_iter().map(String::from).collect());
+        assert_eq!(validate(&req, &graph, None).is_ok(), allowed);
+    }
     req.allow_all = true;
     assert!(validate(&req, &graph, None).is_err());
     req.allow_all = false;
@@ -118,6 +127,111 @@ fn rejects_malformed_graphs_overrides_and_unavailable_providers() {
     graph.nodes[4].permission = READ.into();
     graph.edges.clear();
     assert!(validate(&req, &graph, None).is_err());
+}
+
+#[test]
+fn review_tools_are_filtered_bounded_and_isolated() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let run = |args: &[&str]| crate::git::command::git(root, args).unwrap();
+    run(&["init", "-b", "main"]);
+    fs::create_dir(root.join("src")).unwrap();
+    for (path, body) in [
+        ("src/lib.rs", "line one\nshared_function\n"),
+        ("src/private.rs", "never_disclose"),
+        (".agentignore", "src/private.rs\n"),
+        (".env", "never_disclose"),
+        ("src/config", "password = \"never_disclose\""),
+        ("src/bytes", "never_disclose\0"),
+    ] {
+        fs::write(root.join(path), body).unwrap();
+    }
+    run(&["add", "."]);
+    run(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-m",
+        "Initial context",
+    ]);
+    fs::write(root.join("src/new.rs"), "new change").unwrap();
+    let snap = snapshot::capture(root, root, || Ok(())).unwrap();
+    let ids = [
+        "read_file",
+        "search_code",
+        "list_directory",
+        "git_history",
+        "git_diff",
+    ]
+    .map(String::from);
+    let capture = || tools::Context::capture(root, root, &snap, &ids, || Ok(())).unwrap();
+    let ctx = capture();
+    let tools = tools::ReviewTools {
+        ids: &ids,
+        snapshot: &snap,
+        context: &ctx,
+    };
+    let mut round = 0;
+    let result = tools.review("Review", |input| {
+        round += 1;
+        assert!(!input.contains("never_disclose"));
+        match round {
+            1 => {
+                assert!(!input.contains("shared_function"));
+                Ok(json!({"requests":[{"tool":"list_directory","path":"src"},
+                    {"tool":"git_history"},{"tool":"git_diff","path":"src/new.rs"},
+                    {"tool":"search_code","query":"shared_function"}]})
+                .to_string())
+            }
+            2 => {
+                for expected in [
+                    "lib.rs",
+                    "Initial context",
+                    "new change",
+                    "src/lib.rs:2: shared_function",
+                ] {
+                    assert!(input.contains(expected), "{expected}");
+                }
+                assert!(!input.contains("private.rs"));
+                Ok(
+                    json!({"requests":[{"tool":"read_file","path":"src/lib.rs","start":2},
+                    {"tool":"read_file","path":"../outside"},
+                    {"tool":"read_file","path":".env"},{"tool":"shell"}]})
+                    .to_string(),
+                )
+            }
+            _ => {
+                assert!(input.contains("2: shared_function") && !input.contains("line one"));
+                assert_eq!(input.matches("Unavailable in filtered context").count(), 2);
+                assert!(input.contains("Tool disabled") && input.contains("final report now"));
+                Ok(json!(list()).to_string())
+            }
+        }
+    });
+    assert!(result.is_ok());
+    assert_eq!(round, 3);
+    let limited = tools::ReviewTools {
+        ids: &ids[..1],
+        ..tools
+    };
+    let mut calls = 0;
+    assert!(
+        limited
+            .review("Review", |input| {
+                calls += 1;
+                if calls > 1 {
+                    assert!(input.contains("Tool disabled") && !input.contains("Initial context"));
+                }
+                Ok(json!({"requests":[{"tool":"git_history"}]}).to_string())
+            })
+            .is_err()
+    );
+    assert_eq!(calls, 3);
+    fs::write(root.join("src/lib.rs"), "updated").unwrap();
+    assert_ne!(ctx.fingerprint(), capture().fingerprint());
+    assert!(!json!(snap).to_string().contains("new change"));
 }
 
 #[test]

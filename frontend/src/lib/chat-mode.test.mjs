@@ -58,7 +58,7 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
       "./agent-models": await import("./agent-models.ts"),
     }),
     "../agent-models": await import("./agent-models.ts"),
-    "../agent-work-modes": { workModeOf: () => ({ id: "agent" }) },
+    "../agent-work-modes": { workModeOf: id => ({ id: id ?? "agent" }) },
     "../agent-modes": { isSimpleMode: mode => mode === "simple" },
     "../agent-activity": { activityKey: (...parts) => parts.join("/") },
     "../tree": { messageOf: error => error.message },
@@ -80,12 +80,13 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
     "./paths": paths,
     "./stores/agents": agents, "./stores/editor": editor, "./stores/settings": { useSettings },
   }, globals);
-  const { openNewAgentChat, switchAgentProvider } = await loadHelper("reuse-editor-tab", {
+  const { openNewAgentChat, switchAgentProvider, applyAgentPreset } = await loadHelper("reuse-editor-tab", {
     "./agent-summary": await loadHelper("agent-summary"),
     "./chat-projects": { chatProjects: () => [], scopeKey: (...parts) => parts.join("/") },
     "./agent-models": await import("./agent-models.ts"),
     "./agent-continue": agentContinue,
     "./continue-agent-chat": continueChat,
+    "./agent-modes": { isSimpleMode: mode => mode === "simple" },
     "./stores/settings": { useSettings }, "./stores/editor": editor, "./stores/agents": agents, "./agent-context": context,
     "./paths": paths, "./workspace-state": workspace,
   }, globals);
@@ -127,10 +128,27 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
   agents.useAgents.setState({ attachments: { [from]: files } });
   live = "last keystroke ";
   assert.equal(switchAgentProvider("p", source, "codex"), undefined);
-  const moved = switchAgentProvider("p", source, "other");
+  const preset = { name: "Review", provider: "other", model: "review-model", thinking: "high" };
+  agents.useAgents.getState().setWorkMode("plan", source);
+  applyAgentPreset("p", source, preset);
+  const moved = group().active;
   const next = editor.useEditor.getState().tabs[moved];
   const to = agents.sessionKey("other", next.session);
   const nextKey = agents.composerDraftKey("p", "other", next.session);
+  const current = () => agents.useAgents.getState().states[to];
+  assert.equal(current().model, preset.model);
+  assert.equal(current().thinking, "high");
+  assert.equal(current().workMode, "plan");
+  applyAgentPreset("p", next, { ...preset, mode: "simple" });
+  assert.equal(current().workMode, "simple");
+  applyAgentPreset("p", next, { ...preset, model: "draft", thinking: "low" });
+  assert.equal(current().workMode, "simple");
+  assert.equal(current().model, "draft");
+  assert.equal(current().thinking, "low");
+  applyAgentPreset("different", next, preset);
+  assert.equal(current().model, "draft");
+  await agents.useAgents.getState().setModel("manual", next);
+  assert.equal(current().thinking, null);
   assert.equal(group().active, moved);
   assert.ok(!group().tabs.includes(first));
   assert.equal(values.get(key), "");
@@ -140,9 +158,15 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
 
   live = "";
   agents.useAgents.getState().states[to].items.push({ kind: "user", text: "earlier" });
-  const continued = switchAgentProvider("p", next, "codex");
+  applyAgentPreset("p", next, { ...preset, provider: "codex", mode: "my-review" });
+  const continued = group().active;
   const continuedTab = editor.useEditor.getState().tabs[continued];
   assert.equal(continuedTab.agent, "codex");
+  const destination = agents.useAgents.getState().states[agents.sessionKey("codex", continuedTab.session)];
+  assert.equal(destination.model, preset.model);
+  assert.equal(destination.thinking, preset.thinking);
+  assert.equal(destination.workMode, "my-review");
+  assert.equal(agents.savedWorkMode("p", "codex", continuedTab.session), "my-review");
   assert.notEqual(continuedTab.session, editor.useEditor.getState().tabs[second]?.session);
   assert.ok(!group().tabs.includes(moved));
   assert.match(agents.useAgents.getState().states[agents.sessionKey("codex", continuedTab.session)].continuedContext, /earlier/);

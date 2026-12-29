@@ -342,15 +342,15 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
     id: "agents",
     group: "ai",
     label: "AI Agent",
-    description: "Providers, models, thinking levels, chat controls and security for coding agents.",
+    description: "Harnesses, models, thinking levels, chat controls and security for coding agents.",
     keywords: "ce-ade daemon runtime service ai assistant provider model thinking price composer codex claude copilot opencode pi antigravity grok custom agent cli auth studio security",
     sections: [
       {
         id: "agent-settings-providers",
-        label: "Providers and Models",
+        label: "Harnesses and models",
         keywords: "provider model thinking price composer studio enable reorder cli version auth status default timeout",
         controls: [
-          { id: "agent-providers-overview", label: "Providers & Studio", keywords: "enable reorder cli version auth status default" },
+          { id: "agent-providers-overview", label: "Harnesses & Studio", keywords: "enable reorder cli version auth status default" },
           { id: "agent-runtimes", label: "Agent runtime", keywords: "ce-ade daemon service connection keep running test diagnostics" },
           { id: "agent-providers-default-agent-field", label: "Default agent" },
           { id: "agent-providers-default-model-field", label: "Default model", keywords: "default agent model" },
@@ -361,6 +361,12 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
           { id: "agent-providers-models-disable-all", label: "Disable all models", keywords: "hide every model" },
           { id: "agent-providers-custom", label: "Custom ACP Agents", keywords: "acp stdio argv command", revealedBy: "custom" },
         ],
+      },
+      {
+        id: "agent-settings-presets",
+        label: "Preset",
+        keywords: "presets harness provider model thinking work mode composer",
+        controls: [{ id: "agent-preset-add", label: "Add preset" }],
       },
       {
         id: "agent-settings-run",

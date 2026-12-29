@@ -142,6 +142,7 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   hiddenModels: {},
   modelFast: {},
   modelThinking: {},
+  presets: [],
   enabledAgents: null,
   agentOrder: [],
   autoContinue: false,

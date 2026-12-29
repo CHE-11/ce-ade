@@ -606,6 +606,40 @@ impl Default for AiChatSettings {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgentPreset {
+    pub name: String,
+    pub provider: String,
+    pub model: String,
+    pub thinking: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_preset_mode")]
+    pub mode: Option<String>,
+}
+
+fn read_preset_mode<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(JsonValue::deserialize(d)?
+        .as_str()
+        .map(str::trim)
+        .filter(|id| crate::agents::modes::valid_mode_id(id))
+        .map(str::to_owned))
+}
+
+fn read_agent_presets<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<AgentPreset>, D::Error> {
+    let JsonValue::Array(rows) = JsonValue::deserialize(d)? else {
+        return Ok(Vec::new());
+    };
+    Ok(rows.into_iter().filter_map(|row| {
+        let mut preset: AgentPreset = serde_json::from_value(row).ok()?;
+        preset.name = preset.name.trim().to_owned();
+        preset.model = preset.model.trim().to_owned();
+        if preset.name.is_empty() || !is_agent_name(&preset.provider) || preset.model.is_empty() {
+            return None;
+        }
+        preset.thinking = preset.thinking.filter(|level| THINKING_MODES.contains(&level.as_str()));
+        Some(preset)
+    }).collect())
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentSettings {
     pub default_agent: String,
@@ -640,6 +674,8 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "read_model_fast")]
     pub model_fast: BTreeMap<String, BTreeMap<String, bool>>,
     pub model_thinking: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default, deserialize_with = "read_agent_presets")]
+    pub presets: Vec<AgentPreset>,
     /// Agents offered in the editor and scanned for chats. `None` means every agent, so an older file stays unchanged.
     pub enabled_agents: Option<Vec<String>>,
     /// Agent names in menu order. Empty means the built-in order, so an older file stays unchanged.
@@ -742,6 +778,7 @@ impl Default for AgentSettings {
             hidden_models: BTreeMap::new(),
             model_fast: BTreeMap::new(),
             model_thinking: BTreeMap::new(),
+            presets: Vec::new(),
             enabled_agents: None,
             agent_order: Vec::new(),
             auto_continue: false,
@@ -4573,6 +4610,7 @@ mod tests {
         let loaded = super::read_portable_file(&path).unwrap().normalize();
         assert!(loaded.agents.hidden_models.is_empty());
         assert!(loaded.agents.model_thinking.is_empty());
+        assert!(loaded.agents.presets.is_empty());
         assert_eq!(
             loaded.agents.thinking.get("claude").map(String::as_str),
             Some("high")
@@ -4580,7 +4618,12 @@ mod tests {
 
         std::fs::write(
             &path,
-            br#"{"agents":{"hiddenModels":{"codex":[" gpt-5 ","gpt-5","","o3"],"nope!":["x"],"pi":[]},"modelThinking":{"codex":{"gpt-5":"low","o3":"bogus"," ":"high"},"claude":{"opus":"max"},"nope!":{"x":"low"}}}}"#,
+            br#"{"agents":{"presets":[
+                {"name":"Review","provider":"codex","model":"gpt-5","thinking":"low"},
+                null, {"name":"Draft","provider":"claude","model":"opus","thinking":"retired","mode":"plan"},
+                {"name":"Custom","provider":"codex","model":"o3","mode":"my-review"},
+                {"name":"Legacy","provider":"codex","model":"o3","mode":false}
+            ],"hiddenModels":{"codex":[" gpt-5 ","gpt-5","","o3"],"nope!":["x"],"pi":[]},"modelThinking":{"codex":{"gpt-5":"low","o3":"bogus"," ":"high"},"claude":{"opus":"max"},"nope!":{"x":"low"}}}}"#,
         )
         .unwrap();
         let loaded = super::read_portable_file(&path).unwrap().normalize();
@@ -4589,6 +4632,13 @@ mod tests {
             Some(&vec!["gpt-5".to_string(), "o3".to_string()])
         );
         assert_eq!(loaded.agents.hidden_models.len(), 1);
+        assert_eq!(loaded.agents.presets.len(), 4);
+        assert_eq!(loaded.agents.presets[0].mode, None);
+        assert_eq!(loaded.agents.presets[1].mode.as_deref(), Some("plan"));
+        assert_eq!(loaded.agents.presets[2].mode.as_deref(), Some("my-review"));
+        assert_eq!(loaded.agents.presets[3].mode, None);
+        assert_eq!(loaded.agents.presets[0].thinking.as_deref(), Some("low"));
+        assert_eq!(loaded.agents.presets[1].thinking, None);
         assert_eq!(loaded.agents.model_thinking.len(), 2);
         let codex = loaded.agents.model_thinking.get("codex").unwrap();
         assert_eq!(codex.len(), 1);

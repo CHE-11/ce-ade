@@ -1,9 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { attachmentSupport, filterPickerModels, modelIntelligence } from "./agent-models.ts";
+import { attachmentSupport, presetChoices, filterPickerModels, modelIntelligence } from "./agent-models.ts";
 import { rejectsImages, tokenPrice, composerModels, providerModels, sortModels, gatewayMetadata, orderAgents, DAEMON_AGENTS, reorderShown, runtimeAgents, BUILTIN_AGENTS, advertisedModelsFor, antigravityEffort, offeredThinking, clampThinking } from "./agent-models.ts";
 
 const model = id => ({ id, name: id });
+
+test("presets respect provider-specific thinking, hidden models and discovery", () => {
+  const settings = { models: { pi: "retired" }, hiddenModels: { pi: ["hidden"] } };
+  const preset = { provider: "pi", model: "a", thinking: "high" };
+  const rows = [{ agent: "pi", models: [{ ...model("a"), efforts: ["low"] }, model("hidden")] }];
+  const choices = presetChoices(preset, settings, {}, rows);
+  assert.deepEqual(choices.models.map(row => row.id), ["a"]);
+  assert.deepEqual(choices.offered, ["low"]);
+  assert.ok(choices.problem);
+  assert.equal(presetChoices({ ...preset, thinking: null }, settings, {}, rows).problem, null);
+  assert.ok(presetChoices({ ...preset, model: "hidden" }, settings, {}, rows).problem);
+  assert.ok(presetChoices({ ...preset, model: "retired" }, settings, {}, rows).problem);
+  assert.equal(presetChoices(preset, settings, {}, null).problem, null);
+  assert.deepEqual(presetChoices(preset, settings, { pi: [{ ...model("a"), reasoning: false }] }, null).offered, []);
+});
 
 test("file and image filters combine with each other, search and intelligence", () => {
   const files = { ...model("doc"), inputModalities: ["text", "image", "pdf"], reasoning: true };

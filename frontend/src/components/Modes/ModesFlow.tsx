@@ -78,7 +78,8 @@ export const ModesFlow = memo(function ModesFlow({
     if (!pane || listMode) return;
     const measure = () => {
       if (pane.clientWidth > 0 && pane.clientHeight > 0) {
-        setFit(fitModeGraphZoom(layout, pane.clientWidth - 24, pane.clientHeight - 24));
+        const bottomInset = parseFloat(getComputedStyle(pane).paddingBottom);
+        setFit(fitModeGraphZoom(layout, pane.clientWidth - 24, pane.clientHeight - bottomInset));
       }
     };
     const observer = new ResizeObserver(measure);
@@ -224,53 +225,54 @@ export const ModesFlow = memo(function ModesFlow({
           {listMode ? <Workflow id={`${id}-view-icon`} size={12} /> : <List id={`${id}-view-icon`} size={12} />}
           <span id={`${id}-view-label`}>{listMode ? "Graph" : "List"}</span>
         </button>
-        {!listMode ? (
-          <div id={`${id}-zoom`} className="flex items-center gap-0.5 rounded-md border border-zinc-800 bg-zinc-900/60 p-0.5">
-            <button
-              id={`${id}-zoom-out`}
-              type="button"
-              className={iconBtn}
-              aria-label="Zoom out"
-              title="Zoom out"
-              disabled={scale <= 40}
-              onClick={() => setZoom(stepModeGraphZoom(scale, -1))}
-            >
-              <Minus id={`${id}-zoom-out-icon`} size={12} />
-            </button>
-            <button
-              id={`${id}-zoom-reset`}
-              type="button"
-              className={cn(iconBtn, "w-10 tabular-nums")}
-              title="Reset zoom to 100%"
-              onClick={() => setZoom(100)}
-            >
-              {scale}%
-            </button>
-            <button
-              id={`${id}-zoom-in`}
-              type="button"
-              className={iconBtn}
-              aria-label="Zoom in"
-              title="Zoom in"
-              disabled={scale >= 200}
-              onClick={() => setZoom(stepModeGraphZoom(scale, 1))}
-            >
-              <Plus id={`${id}-zoom-in-icon`} size={12} />
-            </button>
-            <button
-              id={`${id}-zoom-fit`}
-              type="button"
-              aria-pressed={zoom === null}
-              title="Fit flowchart to view"
-              onClick={() => setZoom(null)}
-              className={cn(iconBtn, "gap-1", zoom === null && "bg-sky-500/15 text-sky-300")}
-            >
-              <Scan id={`${id}-zoom-fit-icon`} size={11} />
-              <span id={`${id}-zoom-fit-label`}>Fit</span>
-            </button>
-          </div>
-        ) : null}
       </div>
+
+      {!listMode ? (
+        <div id={`${id}-zoom`} role="group" aria-label="Graph zoom" className="absolute right-4 bottom-4 z-10 flex items-center gap-0.5 rounded-md border border-zinc-700 bg-zinc-900 p-0.5 shadow-md">
+          <button
+            id={`${id}-zoom-out`}
+            type="button"
+            className={iconBtn}
+            aria-label="Zoom out"
+            title="Zoom out"
+            disabled={scale <= 40}
+            onClick={() => setZoom(stepModeGraphZoom(scale, -1))}
+          >
+            <Minus id={`${id}-zoom-out-icon`} size={12} />
+          </button>
+          <button
+            id={`${id}-zoom-reset`}
+            type="button"
+            className={cn(iconBtn, "w-10 tabular-nums")}
+            title="Reset zoom to 100%"
+            onClick={() => setZoom(100)}
+          >
+            {scale}%
+          </button>
+          <button
+            id={`${id}-zoom-in`}
+            type="button"
+            className={iconBtn}
+            aria-label="Zoom in"
+            title="Zoom in"
+            disabled={scale >= 200}
+            onClick={() => setZoom(stepModeGraphZoom(scale, 1))}
+          >
+            <Plus id={`${id}-zoom-in-icon`} size={12} />
+          </button>
+          <button
+            id={`${id}-zoom-fit`}
+            type="button"
+            aria-pressed={zoom === null}
+            title="Fit flowchart to view"
+            onClick={() => setZoom(null)}
+            className={cn(iconBtn, "gap-1", zoom === null && "bg-sky-500/15 text-sky-300")}
+          >
+            <Scan id={`${id}-zoom-fit-icon`} size={11} />
+            <span id={`${id}-zoom-fit-label`}>Fit</span>
+          </button>
+        </div>
+      ) : null}
 
       {hasEngine ? (
         <div id={`${id}-engine-banner`} className="flex shrink-0 flex-wrap items-center gap-2 border-b border-amber-900/60 bg-amber-950/35 px-3 py-1.5 text-[11px] text-amber-200">
@@ -384,7 +386,7 @@ export const ModesFlow = memo(function ModesFlow({
             backgroundImage: "radial-gradient(circle, var(--app-zinc-800) 1px, transparent 1px)",
             backgroundSize: "18px 18px",
           }}
-          className="relative flex min-h-0 flex-1 overflow-auto overscroll-contain"
+          className="relative flex min-h-0 flex-1 scroll-pb-12 overflow-auto overscroll-contain pb-12"
         >
           <div
             id={`${id}-canvas`}

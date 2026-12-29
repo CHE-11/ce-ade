@@ -56,6 +56,7 @@ import {
   type CustomAgentDraft,
 } from "./agent-settings-shared";
 import { AgentCombobox } from "./AgentCombobox";
+import { AgentPresets } from "./AgentPresets";
 import { AgentRuntimes } from "./AgentRuntimes";
 import { ModelSortSelect } from "./ModelSortSelect";
 import { ModelGroupToggle } from "./ModelGroupToggle";
@@ -595,7 +596,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
           size="xs"
           type="button"
           disabled={modelsLoading || probing.length > 0}
-          title="Reload catalog prices, CLI versions, and probe active providers for models"
+          title="Reload catalog prices, CLI versions, and probe active harnesses for models"
           onClick={() => refreshAll(listed, online)}
         >
           {modelsLoading || probing.length > 0 ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
@@ -754,14 +755,14 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                 type="text"
                 value={providerQuery}
                 spellCheck={false}
-                placeholder="Filter providers..."
+                placeholder="Filter harnesses..."
                 onChange={(event) => setProviderQuery(event.target.value)}
                 className={cn(inputClass, "h-7 pr-7 pl-8 text-xs")}
               />
               {providerQuery ? (
                 <button
                   type="button"
-                  aria-label="Clear provider filter"
+                  aria-label="Clear harness filter"
                   onClick={() => setProviderQuery("")}
                   className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-zinc-500 hover:text-zinc-200"
                 >
@@ -803,11 +804,11 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
               <div
                 id="agent-providers-list"
                 ref={listRef}
-                aria-label="Providers"
+                aria-label="Harnesses"
                 className="flex flex-col gap-1 self-start rounded-lg border border-zinc-800 bg-zinc-950/60 p-1.5"
               >
                 {filteredProviders.length === 0 ? (
-                  <p className="px-2 py-4 text-center text-xs text-zinc-500">No providers match.</p>
+                  <p className="px-2 py-4 text-center text-xs text-zinc-500">No harnesses match.</p>
                 ) : null}
                 {filteredProviders.map((agent, visibleIndex) => {
                   const fullIndex = ordered.indexOf(agent);
@@ -1187,7 +1188,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                             variant="ghost"
                             type="button"
                             disabled={busy || activeData.rows.length === 0 || providerHidden.size === 0}
-                            title="Show every model for this provider"
+                            title="Show every model for this harness"
                             onClick={() => setAllProviderModelsShown(true)}
                           >
                             Enable all
@@ -1198,7 +1199,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                             variant="ghost"
                             type="button"
                             disabled={busy || activeData.rows.length === 0 || shownCount === 0}
-                            title="Hide every model for this provider"
+                            title="Hide every model for this harness"
                             onClick={() => setAllProviderModelsShown(false)}
                           >
                             Disable all
@@ -1312,7 +1313,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                               </button>
                               <div className="min-w-0">
                                 <p className="truncate text-sm font-medium text-zinc-200">Let the agent decide (Auto)</p>
-                                <p className="truncate text-[11px] text-zinc-500">Uses the provider's recommended model when starting a new chat.</p>
+                                <p className="truncate text-[11px] text-zinc-500">Uses the harness's recommended model when starting a new chat.</p>
                               </div>
                             </div>
                           </li>
@@ -1505,7 +1506,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                   </>
                 ) : (
                   <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-6 text-center text-xs text-zinc-500">
-                    Select a provider from the list to configure its models.
+                    Select a harness from the list to configure its models.
                   </div>
                 )}
               </div>
@@ -1519,6 +1520,8 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
         </form>
     </div>
     </div>
+
+    <AgentPresets value={value} providers={listed} labelFor={labelFor} busy={busy} onChange={onChange} />
 
     <Dialog
       id="agent-providers-custom-modal"

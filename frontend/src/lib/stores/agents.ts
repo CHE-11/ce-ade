@@ -415,7 +415,7 @@ type AgentStore = {
   removeContext: (id: string, target?: AgentTarget) => void;
   clearContext: (target?: AgentTarget) => void;
   clearTranscript: (target?: { agent: string; session: string }) => void;
-  setModel: (model: string, target?: { agent: string; session: string }) => Promise<void>;
+  setModel: (model: string, target?: { agent: string; session: string }, thinking?: ThinkingMode | null) => Promise<void>;
   setMode: (mode: string) => Promise<void>;
   setFast: (fast: boolean, target?: { agent: string; session: string }) => void;
   setComputerUse: (enabled: boolean, target?: { agent: string; session: string }) => void;
@@ -2882,12 +2882,12 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const project = get().project;
       if (project) writeState(workModeKey(project, agent, name), next);
     },
-    setModel: async (model, target) => {
+    setModel: async (model, target, thinking = null) => {
       const project = get().project;
       const agent = target?.agent ?? get().active.agent;
       const name = target?.session ?? get().active.name;
       const key = ensureState(agent, name);
-      patchSession(key, () => ({ model, thinking: null, fast: null }));
+      patchSession(key, () => ({ model, thinking, fast: null }));
       if (project) saveChatOptions(project, get().states[key]);
       if (!project || !model.trim() || isSimpleMode(get().states[key].workMode)) return;
       try {

@@ -1,4 +1,4 @@
-import type { AdvertisedModel, AgentModelQuote, AiChatModel, AgentSettings, SessionModelCatalog, ThinkingMode } from "../../../types/git";
+import type { AdvertisedModel, AgentModelQuote, AgentPreset, AiChatModel, AgentSettings, SessionModelCatalog, ThinkingMode } from "../../../types/git";
 import type { ChatRuntime } from "../../../types/agents";
 
 export type InputModel = Pick<AiChatModel, "id" | "inputModalities">;
@@ -539,6 +539,20 @@ export function composerModels(provider: ReturnType<typeof providerModels>, hidd
     const next = currentId(id);
     return !next || allowed(next) ? next : fallback;
   } };
+}
+
+export function presetChoices(preset: AgentPreset, settings: Pick<AgentSettings, "models" | "hiddenModels">,
+  catalog: Catalog, advertised: readonly SessionModelCatalog[] | null) {
+  const { provider, model, thinking } = preset;
+  const data = providerModels(provider, settings.models[provider] ?? "", catalog[provider] ?? [], advertised, catalog);
+  // A retired default can still appear in settings. Only offer live options once discovery finishes.
+  const choices = composerModels(data.accessible ? { ...data, rows: data.quotes } : data, settings.hiddenModels[provider]);
+  const selected = choices.catalog.find(row => row.id === model);
+  const offered = offeredThinking(advertised, provider, model) ?? knownEfforts(selected?.reasoningEfforts)
+    ?? (selected?.reasoning === false ? [] : null);
+  const unavailable = choices.resolve(model) !== model;
+  const problem = unavailable ? "Choose an available model." : !thinkingAllowed(offered, thinking) ? "Choose a supported thinking level." : null;
+  return { models: choices.catalog, offered, problem };
 }
 
 /** Output price per million tokens, used to color a model. */

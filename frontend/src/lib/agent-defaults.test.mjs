@@ -28,7 +28,7 @@ test("default provider, model, and thinking patches keep the other saved choices
 test("default menu labels name the choice being saved", () => {
   assert.equal(defaultChoiceMenuLabel("Grok Build"), "Set Default to Grok Build");
   assert.equal(defaultChoiceMenuLabel("Default"), "Set Default to Default");
-  assert.equal(defaultThinkingMenuLabel("Medium", "Provider"), "Set Default to Medium for Provider");
+  assert.equal(defaultThinkingMenuLabel("Medium", "Harness"), "Set Default to Medium for Harness");
   assert.equal(defaultThinkingMenuLabel("Medium", "Model"), "Set Default to Medium for Model");
 });
 

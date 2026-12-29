@@ -13,7 +13,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { SECURITY_PROVIDERS, securityProblem, securityRoles } from "../../lib/agent-modes";
+import { SECURITY_PROVIDERS, SECURITY_TOOLS, securityProblem, securityRoles, securityToolIds } from "../../lib/agent-modes";
 import { memo, useEffect, useMemo, useState } from "react";
 import type {
   AgentModelQuote,
@@ -175,29 +175,55 @@ export const ModeInspector = memo(function ModeInspector({
   const renderReviewSettings = () => {
     const roles = securityRoles(draft);
     const error = securityProblem(draft, providers);
-    return <div className="space-y-3 p-3">
-      <p className="text-xs text-zinc-400">Each provider receives the same filtered snapshot. Only tool-free providers are eligible.</p>
-      {error && <p role="status" className="text-xs text-amber-300">{error}</p>}
+    const tools = draft.tools ?? [];
+    return <div id={sid("security-settings")} className="space-y-3 p-3">
+      <fieldset id={sid("security-tools")} className="min-w-0 space-y-2" aria-describedby={sid("security-tools-hint")}>
+        <legend id={sid("security-tools-title")} className="float-left text-xs font-medium">Read-only tools</legend>
+        <button id={sid("security-tools-all")} type="button"
+          className="ml-auto block rounded px-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-500"
+          onClick={() => onPatchMode({ tools: tools.length ? [] : [...securityToolIds] })}>
+          {tools.length ? "Clear all" : "Enable all"}
+        </button>
+        <div id={sid("security-tool-options")} className="grid clear-both grid-cols-[repeat(auto-fit,minmax(min(100%,7rem),1fr))] gap-x-2">
+          {SECURITY_TOOLS.map(tool => (
+            <label id={sid(`security-${tool.id}-label`)} key={tool.id}
+              className="flex min-h-6 cursor-pointer items-center gap-1.5 rounded px-1 text-[11px] text-zinc-300 hover:bg-zinc-800">
+              <input id={sid(`security-${tool.id}`)} type="checkbox"
+                className="shrink-0 focus-visible:outline-2 focus-visible:outline-sky-500"
+                checked={tools.includes(tool.id)}
+                onChange={event => onPatchMode({ tools: securityToolIds.filter(id =>
+                  id === tool.id ? event.target.checked : tools.includes(id)) })} />
+              {tool.label}
+            </label>
+          ))}
+        </div>
+        <p id={sid("security-tools-hint")} className="text-[11px] leading-4 text-zinc-400">
+          {tools.length
+            ? "Both reviewers and the finalizer can request filtered context from this repository. No edits or shell commands."
+            : "Snapshot only. All three roles receive the filtered changes without additional tools."}
+        </p>
+      </fieldset>
+      {error && <p id={sid("security-error")} role="status" className="text-xs text-amber-300">{error}</p>}
       {roles.map(role => {
         const update = (change: Partial<ModeNode>) => onPatchMode({ graph: { ...draft.graph,
           nodes: draft.graph.nodes.map(item => item.id === role.id ? { ...item, ...change } : item) } });
         const provider = role.provider || "";
         const levels = offeredThinking(advertised, provider, role.model || "");
         const loading = probing.includes(provider);
-        return <fieldset key={role.id} className="min-w-0 space-y-2 border-t border-zinc-800 pt-2">
-          <legend className="pr-2 font-medium">{role.title}</legend>
-          <div className="flex items-center gap-1">
+        return <fieldset id={sid(role.id + "-settings")} key={role.id} className="min-w-0 space-y-2 border-t border-zinc-800 pt-2">
+          <legend id={sid(role.id + "-title")} className="pr-2 font-medium">{role.title}</legend>
+          <div id={sid(role.id + "-row")} className="flex items-center gap-1">
             <Combobox id={sid(role.id + "-provider")} aria-label={role.title + " provider"} value={provider}
               iconFor={providerIconFor} className="min-w-0 flex-1"
               onValueChange={value => update({ provider: value || null, model: null, thinking: null })}>
-              <option value="">Choose provider</option>
+              <option id={sid(role.id + "-empty")} value="">Choose provider</option>
               {SECURITY_PROVIDERS.map(id => {
                 const taken = roles.find(other => other !== role && other.provider === id);
                 const reason = !providers.includes(id) ? "disabled" : taken?.title;
-                return <option key={id} value={id} disabled={!!reason}>{providerLabel(id)}{reason ? " · " + reason : ""}</option>;
+                return <option id={sid(role.id + "-" + id)} key={id} value={id} disabled={!!reason}>{providerLabel(id)}{reason ? " · " + reason : ""}</option>;
               })}
             </Combobox>
-            <button type="button" className={iconAction} title="Refresh models" aria-label={"Refresh " + role.title + " models"}
+            <button id={sid(role.id + "-refresh")} type="button" className={iconAction} title="Refresh models" aria-label={"Refresh " + role.title + " models"}
               disabled={!provider || loading} onClick={() => probeProvider(provider, false)}>
               <RefreshCw size={12} className={cn(loading && "motion-safe:animate-spin")} />
             </button>
@@ -208,8 +234,8 @@ export const ModeInspector = memo(function ModeInspector({
           <Combobox id={sid(role.id + "-thinking")} aria-label={role.title + " reasoning"} value={role.thinking ?? ""}
             className="w-full" disabled={!provider} iconFor={thinkingIconFor}
             onValueChange={value => update({ thinking: (value || null) as ThinkingMode | null })}>
-            <option value="">Default reasoning</option>
-            {THINKING_LEVELS.map(level => <option key={level.id} value={level.id}
+            <option id={sid(role.id + "-default")} value="">Default reasoning</option>
+            {THINKING_LEVELS.map(level => <option id={sid(role.id + "-" + level.id)} key={level.id} value={level.id}
               disabled={levels != null && !levels.includes(level.id)}>{level.label}</option>)}
           </Combobox>
         </fieldset>;
@@ -981,7 +1007,7 @@ export const ModeInspector = memo(function ModeInspector({
       className={cn("flex min-h-0 shrink-0 flex-col bg-chrome", className)}
     >
       <div id={sid("modes-inspector-head")} className="flex h-10 shrink-0 items-center gap-1 border-b border-zinc-800 px-2.5">
-        {security ? <strong className="flex-1 font-medium">Security Test · Read only</strong> : <div id={sid("modes-inspector-tabs")} role="tablist" aria-label="Inspector section" className="flex min-w-0 flex-1 items-center gap-1">
+        {security ? <strong id={sid("security-title")} className="flex-1 font-medium">Security Test · Read only</strong> : <div id={sid("modes-inspector-tabs")} role="tablist" aria-label="Inspector section" className="flex min-w-0 flex-1 items-center gap-1">
           <button
             id={sid("modes-inspector-tab-step")}
             type="button"

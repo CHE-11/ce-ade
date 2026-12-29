@@ -97,7 +97,7 @@ function CodeModeSelector() {
       </Combobox>
     </div>
     <p id="agent-settings-code-mode-hint" className="mt-1 text-xs text-zinc-400">Combine operations in compatible MCP chats. Off restores ordinary tools. Changes save immediately.</p>
-    {mode !== "off" && <p id="agent-settings-code-mode-cache" className="mt-1 text-xs text-zinc-400">Use a new chat if the provider caches tools. Custom permission rules can restrict availability.</p>}
+    {mode !== "off" && <p id="agent-settings-code-mode-cache" className="mt-1 text-xs text-zinc-400">Use a new chat if the harness caches tools. Custom permission rules can restrict availability.</p>}
     {mode === "full" && <p id="agent-settings-code-mode-full" className="mt-1 text-xs text-zinc-400">Full mode saves local recovery data. Scoped commits skip Git hooks.</p>}
     {error && <p id="agent-settings-code-mode-error" role="alert">{error}</p>}
   </section>;
@@ -106,6 +106,7 @@ function CodeModeSelector() {
 export function agentDraftFrom(settings: AgentSettingsData): AgentSettingsDraft {
   return {
     ...settings,
+    presets: (settings.presets ?? []).map(preset => ({ ...preset })),
     permissionMode: normalizePermissionMode(settings.permissionMode),
     codeMode: settings.codeMode,
     computerUse: settings.computerUse !== false,
@@ -189,6 +190,8 @@ export function agentSettingsFromDraft(draft: AgentSettingsDraft, builtins: read
     parallelChats: draft.parallelChats ?? "share",
     approvalAskModel: draft.approvalAskModel?.trim() ?? "",
     approvalAskThinking: isThinkingLevel(draft.approvalAskThinking ?? "") ? draft.approvalAskThinking : "",
+    presets: draft.presets,
+    workModes: draft.workModes,
     models, thinking, hiddenModels, modelThinking, modelFast: draft.modelFast, enabledAgents, agentOrder, autoContinue: draft.autoContinue === true, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts), codeMode: draft.codeMode, chatRuntime: draft.chatRuntime, computerUse: draft.computerUse !== false, permissionAllow: Array.isArray(draft.permissionAllow) ? draft.permissionAllow.filter((rule) => rule && typeof rule.key === "string" && rule.key.trim()) : [] } };
 }
 
@@ -266,10 +269,10 @@ export const AgentSettings = memo(function AgentSettings({ headerActions, runSet
           />
           <span id="agent-settings-auto-continue-text" className="flex flex-col">
             <span id="agent-settings-auto-continue-title" className="text-sm text-zinc-100">
-              Continue when a provider runs out of usage
+              Continue when a harness reaches its usage limit
             </span>
             <span id="agent-settings-auto-continue-hint" className="text-xs text-zinc-500">
-              The chat moves to the next enabled provider in the order above, using that provider&apos;s default model and thinking, in Agent mode.
+              The chat moves to the next enabled harness in the order above and uses its default model and thinking level in Agent mode.
             </span>
           </span>
         </label>
@@ -569,7 +572,7 @@ export const AgentSettings = memo(function AgentSettings({ headerActions, runSet
             <JsonEditor id="agent-settings-policy" value={value.policyJson} disabled={busy} placeholder={POLICY_EXAMPLE} onChange={(policyJson) => onChange({ policyJson })} />
           </Suspense>
           <p id="agent-settings-policy-hint" className="mt-1 text-[11px] text-zinc-500">
-            Custom Policy respects Read toggles. Installs, credentials and environment access are restricted. Provider isolation is incomplete. autoApprove, autoDeny, and escalate list tool kinds or titles; autoDeny wins over autoApprove. defaultAction (approve, deny, or escalate) covers the rest. An escalation is denied, and the transcript offers Allow and retry. Always ask rules are added to autoDeny on each prompt.
+            Custom Policy respects Read toggles. Installs, credentials and environment access are restricted. Harness isolation is incomplete. autoApprove, autoDeny, and escalate list tool kinds or titles; autoDeny wins over autoApprove. defaultAction (approve, deny, or escalate) covers the rest. An escalation is denied, and the transcript offers Allow and retry. Always ask rules are added to autoDeny on each prompt.
           </p>
         </div>
       </section>

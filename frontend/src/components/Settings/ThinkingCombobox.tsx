@@ -3,7 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { THINKING_LEVELS } from "../../lib/agent-models";
 import { cn } from "../../lib/cn";
-import { ThinkingLevelIcon } from "../ThinkingLevelIcon";
+import { ThinkingLevelIcon, thinkingLevelColor } from "../ThinkingLevelIcon";
 
 const MENU_HEIGHT = 320;
 
@@ -106,7 +106,7 @@ export function ThinkingCombobox({ id, label, value, disabled, defaultLabel, off
         className="flex h-7 w-full items-center gap-2 rounded-md border border-zinc-700 bg-zinc-950 px-2 text-left text-xs outline-none focus:border-sky-500 disabled:opacity-50"
       >
         <ThinkingLevelIcon id={`${id}-icon`} level={selected.id || null} size={14} />
-        <span id={`${id}-value`} className="min-w-0 flex-1 truncate text-zinc-100">
+        <span id={`${id}-value`} className={cn("min-w-0 flex-1 truncate", thinkingLevelColor(selected.id || null))}>
           {selected?.label ?? defaultLabel}
         </span>
         <ChevronDown id={`${id}-chevron`} size={13} className="shrink-0 text-zinc-500" />
@@ -154,7 +154,7 @@ export function ThinkingCombobox({ id, label, value, disabled, defaultLabel, off
                         className={cn("flex w-full items-center gap-2 px-2.5 py-1.5 text-left", option.disabled ? "cursor-not-allowed text-zinc-500" : active ? "bg-zinc-800 text-zinc-50" : "text-zinc-200 hover:bg-zinc-800")}
                       >
                         <ThinkingLevelIcon id={`${id}-option-${index}-icon`} level={option.id || null} />
-                        <span id={`${id}-option-${index}-name`} className="min-w-0 flex-1 truncate text-sm">
+                        <span id={`${id}-option-${index}-name`} className={cn("min-w-0 flex-1 truncate text-sm", !option.disabled && thinkingLevelColor(option.id || null))}>
                           {option.label}
                         </span>
                       </button>

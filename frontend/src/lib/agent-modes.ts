@@ -58,8 +58,18 @@ function node(partial: Partial<ModeNode> & Pick<ModeNode, "id" | "kind" | "title
 }
 
 export const SECURITY_TEST = "security-test";
-// Only these daemon drivers implement the tool-free snapshot contract.
+// Providers run without native tools. Only ce-ade handles review requests.
 export const SECURITY_PROVIDERS = ["codex", "claude", "pi"];
+
+export const SECURITY_TOOLS = [
+  { id: "read_file", label: "Read files" },
+  { id: "search_code", label: "Search code" },
+  { id: "list_directory", label: "List directories" },
+  { id: "git_history", label: "Git history" },
+  { id: "git_diff", label: "File diffs" },
+] as const;
+
+export const securityToolIds = SECURITY_TOOLS.map(tool => tool.id);
 
 function securityGraph(): ModeGraph {
   const step = (id: string, kind: ModeNode["kind"], title: string, instruction: string) =>
@@ -88,7 +98,7 @@ export function securityProblem(mode: ModeDefinition, enabled?: readonly string[
   if (ids.length !== 3 || ids.some(id => !id)) return "Choose two reviewers and a finalizer in Modes.";
   if (new Set(ids).size !== 3) return "Choose three different providers.";
   if (ids.some(id => !SECURITY_PROVIDERS.includes(id) || (enabled != null && !enabled.includes(id))))
-    return "Enable three providers that support tool-free review in Agent settings.";
+    return "Enable Codex, Claude and Pi in Agent settings for isolated review.";
   return null;
 }
 
@@ -186,7 +196,7 @@ export const BUILTIN_MODES: readonly ModeDefinition[] = [
   builtin("simple", "Simple", "Chat or edit files without ce-ade rules, skills, task guidance or MCP servers.", "", "inherit"),
   builtin("swarm", "Swarm", "Coordinate specialists in parallel. Optionally review code drafts before the lead verifies the changes.", "You are the Swarm lead. The app manages specialist sessions. Do not spawn additional agents. Review the specialist evidence, handle missing assignments, make authorized changes yourself, and verify the integrated result. Report actual checks, failures and remaining limitations.", "inherit"),
   builtin(SECURITY_TEST, "Security Test", "Review branch changes with two independent security reviewers and a third agent that consolidates their findings.", "", "read-project-strict", {
-    slash: SECURITY_TEST, graph: securityGraph(), tools: [], context: SIMPLE_CONTEXT,
+    slash: SECURITY_TEST, graph: securityGraph(), tools: [...securityToolIds], context: SIMPLE_CONTEXT,
   }),
 ];
 
@@ -207,6 +217,8 @@ export function normalizeMode(raw: Partial<ModeDefinition> & { id: string }): Mo
   if (raw.id === SECURITY_TEST) {
     const locked = cloneMode(fallback);
     locked.hidden = raw.hidden === true;
+    // An existing empty list retains snapshot-only access.
+    locked.tools = securityToolIds.filter(id => Array.isArray(raw.tools) && raw.tools.includes(id));
     for (const role of securityRoles(locked)) {
       const saved = raw.graph?.nodes?.find(item => item.id === role.id);
       role.provider = saved?.provider?.trim().toLowerCase() || null;
@@ -390,6 +402,10 @@ export function previewPipelineSummary(mode: ModeDefinition, labelOf: (agent: st
   if (engine === "cheap") return "Uses the built-in Cheap engine to plan, delegate routine work to cheaper models, verify, review, and finalize.";
   if (engine === "swarm") return "Uses the built-in Swarm engine to plan, run parallel specialist worktrees, collect results, and finalize.";
   const lines: string[] = [];
+  if (mode.id === SECURITY_TEST) {
+    const tools = SECURITY_TOOLS.filter(tool => mode.tools?.includes(tool.id));
+    lines.push(tools.length ? "Read-only tools · " + tools.map(tool => tool.label).join(", ") : "Snapshot only");
+  }
   for (const item of mode.graph.nodes) {
     const outgoing = mode.graph.edges.filter((entry) => entry.from === item.id);
     const provider = item.kind === "jev" ? "TypeSafe · routine → lighter, otherwise → selected" : item.kind === "finish" && mode.id !== SECURITY_TEST
@@ -547,6 +563,7 @@ export function reviewLoopMode(id: string, label: string, workProvider: string |
 
 export function cloneAsCustom(source: ModeDefinition, id: string, label: string): ModeDefinition {
   const copy = cloneMode(source);
+  if (source.id === SECURITY_TEST) copy.tools = [];
   copy.id = id;
   copy.label = label;
   copy.builtin = false;

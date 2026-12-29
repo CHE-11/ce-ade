@@ -10,7 +10,7 @@ export function defaultChoiceMenuLabel(choice: string): string {
   return `Set Default to ${choice}`;
 }
 
-export function defaultThinkingMenuLabel(choice: string, scope: "Provider" | "Model"): string {
+export function defaultThinkingMenuLabel(choice: string, scope: "Harness" | "Model"): string {
   return `Set Default to ${choice} for ${scope}`;
 }
 

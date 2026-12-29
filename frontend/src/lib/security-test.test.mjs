@@ -23,6 +23,41 @@ function loadModule(source, imports = {}) {
   return exports;
 }
 
+test("Security Test inspector switches individual review tools and snapshot-only access", async () => {
+  const react = await import("react");
+  const jsx = await import("react/jsx-runtime");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const controls = new Map();
+  const { ModeInspector } = loadModule(await readFile(new URL("../components/Modes/ModeInspector.tsx", import.meta.url), "utf8"), {
+    react, "react/jsx-runtime": { ...jsx, jsx(type, props, key) {
+      if (type === "input" || type === "button") controls.set(props.id, props);
+      return jsx.jsx(type, props, key);
+    } },
+    "lucide-react": { RefreshCw: () => null },
+    "../../lib/agent-modes": modes,
+    "../../lib/agent-models": { THINKING_LEVELS: [], offeredThinking: () => null },
+    "../../lib/cn": { cn: () => "" },
+    "../../lib/stores/agent-catalog": { useAgentCatalog: select => select({ probing: [] }) },
+    "../Combobox": { Combobox: () => null },
+    "../Settings/ModelCombobox": { ModelCombobox: () => null },
+  });
+  let draft = modes.modeOf("security-test", []);
+  const render = () => renderToStaticMarkup(react.createElement(ModeInspector, {
+    sid: id => id, draft, node: null, providers: report.providers, defaultAgent: "codex",
+    providerLabel: name => name, modelsForProvider: () => [], onPatchMode: patch => { draft = { ...draft, ...patch }; },
+  }));
+  assert.equal(render().match(/type="checkbox"/g).length, 5);
+  controls.get("security-read_file").onChange({ target: { checked: false } });
+  render();
+  assert.equal(controls.get("security-read_file").checked, false);
+  assert.equal(controls.get("security-search_code").checked, true);
+  controls.get("security-tools-all").onClick();
+  assert.match(render(), /Snapshot only/);
+  assert.equal(draft.tools.length, 0);
+  controls.get("security-tools-all").onClick();
+  assert.deepEqual([...draft.tools], modes.securityToolIds);
+});
+
 test("saving and reopening the mode catalog keeps role settings separate from chat permissions", async () => {
   const source = await readFile(new URL("./mode-store.ts", import.meta.url), "utf8");
   const custom = modes.blankTurnMode("notes", "Notes");
@@ -41,6 +76,7 @@ test("saving and reopening the mode catalog keeps role settings separate from ch
     role.model = "role-" + i;
     role.thinking = "high";
   });
+  mode.tools = ["read_file", "list_directory"];
   await first.saveMode(mode);
   const reopened = open();
   const restored = reopened.currentCatalog().find(item => item.id === mode.id);

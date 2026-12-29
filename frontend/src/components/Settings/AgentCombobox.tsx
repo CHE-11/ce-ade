@@ -15,10 +15,11 @@ type AgentComboboxProps = {
   labelFor: (agent: string) => string;
   disabled: boolean;
   compact?: boolean;
+  label?: string;
   onChange: (agent: string) => void;
 };
 
-function AgentMark({ id, agent }: { id: string; agent: string }) {
+export function AgentMark({ id, agent }: { id: string; agent: string }) {
   if (hasAgentBrand(agent)) return <AgentBrandIcon id={id} agent={agent} className="size-3.5" />;
   return (
     <span id={id} className="flex size-3.5 shrink-0 items-center justify-center font-mono text-[10px] font-semibold text-zinc-300">
@@ -27,7 +28,7 @@ function AgentMark({ id, agent }: { id: string; agent: string }) {
   );
 }
 
-export function AgentCombobox({ id, value, agents, labelFor, disabled, compact = false, onChange }: AgentComboboxProps) {
+export function AgentCombobox({ id, value, agents, labelFor, disabled, label = "Default agent", compact = false, onChange }: AgentComboboxProps) {
   const listId = useId();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -108,8 +109,8 @@ export function AgentCombobox({ id, value, agents, labelFor, disabled, compact =
         role="combobox"
         aria-expanded={open}
         aria-controls={listId}
-        aria-label={compact ? `Simple mode provider, ${labelFor(value)}` : "Default agent"}
-        title={compact ? `${labelFor(value)} · Choose another provider to open a separate Simple chat` : undefined}
+        aria-label={compact ? `Simple mode harness, ${labelFor(value)}` : label}
+        title={compact ? `${labelFor(value)} · Choose another harness to open a separate Simple chat` : undefined}
         disabled={disabled}
         onKeyDown={(event) => {
           if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -148,8 +149,8 @@ export function AgentCombobox({ id, value, agents, labelFor, disabled, compact =
                   aria-expanded={open}
                   aria-controls={listId}
                   aria-activedescendant={optionId}
-                  aria-label={compact ? "Search providers" : "Search agents"}
-                  placeholder={compact ? "Search providers" : "Search agents"}
+                  aria-label="Search harnesses"
+                  placeholder="Search harnesses"
                   spellCheck={false}
                   autoComplete="off"
                   onChange={(event) => {
@@ -171,7 +172,7 @@ export function AgentCombobox({ id, value, agents, labelFor, disabled, compact =
                   className="h-8 w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 text-sm text-zinc-100 outline-none focus:border-sky-500"
                 />
               </div>
-              <ul id={listId} role="listbox" aria-label={compact ? "Providers" : "Agents"} className="max-h-72 overflow-auto py-1">
+              <ul id={listId} role="listbox" aria-label="Harnesses" className="max-h-72 overflow-auto py-1">
                 {matches.map((agent, index) => {
                   const active = agent === value;
                   return (
@@ -199,7 +200,7 @@ export function AgentCombobox({ id, value, agents, labelFor, disabled, compact =
                 })}
                 {matches.length === 0 ? (
                   <li id={`${id}-empty`} className="px-2.5 py-2 text-xs text-zinc-500">
-                    {compact ? "No providers match." : "No agents match."}
+                    No harnesses match.
                   </li>
                 ) : null}
               </ul>

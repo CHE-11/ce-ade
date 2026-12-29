@@ -6,13 +6,13 @@ import type { PickSource } from "../../lib/selection-capture";
 import { useAgentCatalog } from "../../lib/stores/agent-catalog";
 import { agentFast, supportsFast } from "../../lib/fast-mode";
 import { SwarmControls } from "./SwarmControls";
-import { Check, CheckSquare, FileText, List, ListOrdered, ListTree, Paperclip, Shield, Star } from "lucide-react";
+import { Check, CheckSquare, FileText, List, ListOrdered, Paperclip, Shield, Star } from "lucide-react";
 import { memo, useCallback, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
 import type { AgentPermissionMode, ThinkingMode } from "../../../../types/git";
 import { agentSettingsWithDefaultModel, agentSettingsWithModelThinking, agentSettingsWithProviderThinking, defaultChoiceMenuLabel, defaultThinkingMenuLabel } from "../../lib/agent-defaults";
 import { antigravityBaseModel, antigravityEffort, clampThinking, defaultThinking, offeredThinking, THINKING_LEVELS } from "../../lib/agent-models";
 import { AGENT_PERMISSIONS } from "../../lib/agent-security";
-import { catalogWorkModes, workModeOf, type WorkModeId } from "../../lib/agent-work-modes";
+import type { WorkModeId } from "../../lib/agent-work-modes";
 import { cn } from "../../lib/cn";
 import { useAgents, type SessionState } from "../../lib/stores/agents";
 import { saveAgentDefaults, saveAgentPermission, useSettings } from "../../lib/stores/settings";
@@ -21,7 +21,7 @@ import { ThinkingLevelIcon, thinkingLevelColor } from "../ThinkingLevelIcon";
 import { ModelCombobox } from "../Settings/ModelCombobox";
 import type { ComposerInputHandle } from "./ComposerInput";
 import type { useAgentComposerModels } from "./useAgentComposerModels";
-import { WORK_MODE_COLORS, WorkModeIcon, workModeColor } from "./WorkModeIcon";
+import { WorkModePicker } from "./WorkModePicker";
 
 const MemoModelCombobox = memo(ModelCombobox);
 
@@ -45,7 +45,7 @@ export function AgentComposerToolbar({
   picking: boolean;
   toggleList: (kind: "bullet" | "number" | "checklist") => void;
 }) {
-  const [menu, setMenu] = useState<{ kind: "permission" | "work" | "thinking" | "list" | "pick"; x: number; y: number; right: number } | null>(null);
+  const [menu, setMenu] = useState<{ kind: "permission" | "thinking" | "list" | "pick"; x: number; y: number; right: number } | null>(null);
   const [defaultMenu, setDefaultMenu] = useState<
     | { kind: "model"; model: string; x: number; y: number }
     | { kind: "thinking"; level: ThinkingMode | null; x: number; y: number }
@@ -65,7 +65,6 @@ export function AgentComposerToolbar({
     inputRef.current?.focusAtLastCaret();
   }, [target, inputRef]);
   const agentSettings = useSettings((state) => state.agents);
-  useSettings((state) => state.agents.workModes);
   const permission = AGENT_PERMISSIONS.find((item) => item.mode === (workMode === "security-test" ? "read-project-strict" : agentSettings.permissionMode)) ?? AGENT_PERMISSIONS.find(item => item.mode === "read-project-strict")!;
   const { accessible, catalog, modelsLoading, modelsError, resolve } = choices;
   const requested = session?.model ?? agentSettings.models[agent] ?? "";
@@ -81,8 +80,6 @@ export function AgentComposerToolbar({
   const thinking = thinkingValue ? THINKING_LEVELS.find((level) => level.id === thinkingValue) : undefined;
   const savedThinkingShown = clampThinking(savedThinking, offered);
   const savedThinkingLevel = savedThinkingShown ? THINKING_LEVELS.find((level) => level.id === savedThinkingShown) : undefined;
-  const workModes = catalogWorkModes();
-  const work = workModes.find((item) => item.id === workMode) ?? workModeOf(workMode);
 
   const closeMenu = () => {
     setMenu(null);
@@ -134,7 +131,7 @@ export function AgentComposerToolbar({
         {providerPicker}
         {workMode === "cheap" && (
           <span id={sid("agent-cheap-limit")} className="text-[10px] text-zinc-400"
-            title={`Maximum for this run · ${model || "Provider default"} · ${thinking?.label ?? "Default thinking"}`}>Max</span>
+            title={`Maximum for this run · ${model || "Harness default"} · ${thinking?.label ?? "Default thinking"}`}>Max</span>
         )}
         <MemoModelCombobox
             id={sid("agent-model")}
@@ -173,22 +170,10 @@ export function AgentComposerToolbar({
             <ThinkingLevelIcon id={sid("agent-thinking-icon")} level={thinking?.id} size={14} />
             <span id={sid("agent-thinking-label")}>{thinking?.label ?? "Default"}</span>
           </button>
-          <button
-            id={sid("agent-work-mode")}
-            type="button"
-            aria-label={`Work mode, ${work.label}`}
-            aria-haspopup="menu"
-            aria-expanded={menu?.kind === "work"}
-            title={`${work.label} mode. ${work.hint} Shift+Tab cycles modes.`}
-            onClick={(event) => {
-              const rect = event.currentTarget.getBoundingClientRect();
-              setMenu({ kind: "work", x: rect.left, y: rect.top, right: rect.right });
-            }}
-            className={cn("inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-sky-400", WORK_MODE_COLORS[work.id])}
-          >
-            <WorkModeIcon id={sid("agent-work-mode-icon")} mode={work.id} className="size-3.5" />
-            <span id={sid("agent-work-mode-label")}>{work.label}</span>
-          </button>
+          <WorkModePicker id={sid("agent-work-mode")} value={workMode}
+            onChange={mode => useAgents.getState().setWorkMode(mode, target)}
+            onEdit={mode => useEditor.getState().openModes(mode)}
+            onDismiss={closeMenu} />
         </div>
         {workMode !== "simple" && canFast && !modelUnavailable && (
           <FastToggle id={sid("agent-fast")} active={agentFast(agentSettings, agent, model, model === requested ? session?.fast : null)}
@@ -354,7 +339,7 @@ export function AgentComposerToolbar({
             <ContextMenuItem
               id={sid("agent-thinking-set-default-provider")}
               icon={<Star id={sid("agent-thinking-set-default-provider-icon")} size={14} />}
-              label={defaultThinkingMenuLabel(defaultMenu.level ? (THINKING_LEVELS.find((level) => level.id === defaultMenu.level)?.label ?? defaultMenu.level) : "Default", "Provider")}
+              label={defaultThinkingMenuLabel(defaultMenu.level ? (THINKING_LEVELS.find((level) => level.id === defaultMenu.level)?.label ?? defaultMenu.level) : "Default", "Harness")}
               title={defaultMenu.level ? `Use ${THINKING_LEVELS.find((level) => level.id === defaultMenu.level)?.label ?? defaultMenu.level} thinking as the default for ${agent}.` : `Leave thinking to ${agent} by default.`}
               disabled={(agentSettings.thinking[agent] ?? null) === defaultMenu.level}
               onClick={() => persistDefaults((agents) => agentSettingsWithProviderThinking(agents, agent, defaultMenu.level), "Could not save the default thinking level.")}
@@ -374,35 +359,6 @@ export function AgentComposerToolbar({
             <ContextMenuItem id={sid("agent-list-bullet")} icon={<List size={14} />} label="Bullet list" title="Start or toggle a bullet list (- )" onClick={() => chooseList("bullet")} />
             <ContextMenuItem id={sid("agent-list-number")} icon={<ListOrdered size={14} />} label="Numbered list" title="Start or toggle a numbered list (1. )" onClick={() => chooseList("number")} />
             <ContextMenuItem id={sid("agent-list-checklist")} icon={<CheckSquare size={14} />} label="Checklist" title="Start or toggle a checklist (- [ ] )" onClick={() => chooseList("checklist")} />
-          </ContextMenu>
-        ) : null}
-        {menu?.kind === "work" ? (
-          <ContextMenu id={sid("agent-work-mode-menu")} label="Work mode" x={menu.x} y={menu.y} anchorRight={menu.right} above {...menuDismiss}>
-            {workModes.map((item) => (
-              <ContextMenuItem
-                id={sid(`agent-work-mode-${item.id}`)}
-                key={item.id}
-                icon={<WorkModeIcon id={sid(`agent-work-mode-${item.id}-glyph`)} mode={item.id} className={workModeColor(item.id)} />}
-                label={item.label}
-                title={item.hint}
-                labelClassName={workModeColor(item.id)}
-                trailing={item.id === work.id ? <Check id={sid(`agent-work-mode-${item.id}-check`)} className="size-3.5 text-zinc-300" /> : null}
-                onClick={() => {
-                  useAgents.getState().setWorkMode(item.id, target);
-                  closeMenu();
-                }}
-              />
-            ))}
-            <ContextMenuItem
-              id={sid("agent-work-mode-edit")}
-              icon={<ListTree id={sid("agent-work-mode-edit-glyph")} size={12} />}
-              label="Edit modes"
-              title="Open the Modes builder"
-              onClick={() => {
-                useEditor.getState().openModes(work.id);
-                closeMenu();
-              }}
-            />
           </ContextMenu>
         ) : null}
     </>

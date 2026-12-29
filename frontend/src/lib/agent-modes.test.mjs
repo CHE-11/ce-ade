@@ -42,7 +42,7 @@ test("Security Test locks the graph and preserves all three role settings", () =
   const spec = modeSpecOf(saved);
   assert.equal(spec.engine, "pipeline");
   assert.equal(spec.permission, "read-project-strict");
-  assert.deepEqual(spec.tools, []);
+  assert.deepEqual(spec.tools, ["read_file", "search_code", "list_directory", "git_history", "git_diff"]);
   assert.deepEqual(modeProviders(saved), providers);
   assert.deepEqual(spec.graph.nodes.map(n => n.kind), ["parallel", "review", "review", "join", "finish"]);
   assert.equal(spec.graph.edges.length, 5);
@@ -55,6 +55,16 @@ test("Security Test locks the graph and preserves all three role settings", () =
   securityRoles(saved)[0].provider = "alias";
   assert.ok(validateMode(saved));
   assert.equal(modeSpecOf(multiProviderMode("mix", "Mix", providers)).graph.nodes.at(-1).provider, null);
+});
+
+test("Security Test keeps only selected review tools and respects snapshot-only saves", () => {
+  const mode = modeOf("security-test", []);
+  const restore = tools => modeOf(mode.id, JSON.parse(JSON.stringify([{ ...mode, tools }])));
+  const saved = restore(["read_file", "tasks", "git_history", "read_file"]);
+  assert.deepEqual(modeSpecOf(saved).tools, ["read_file", "git_history"]);
+  assert.deepEqual(modeSpecOf(restore([])).tools, []);
+  assert.deepEqual(modeSpecOf(restore(null)).tools, []);
+  assert.deepEqual(cloneAsCustom(saved, "copy", "Copy").tools, []);
 });
 
 test("legacy custom Security Test survives the new built-in", () => {

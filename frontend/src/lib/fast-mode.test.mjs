@@ -221,6 +221,102 @@ async function isolatedModule(path, modules) {
   return api;
 }
 
+test("preset and composer pickers share visible modes, including custom modes", async () => {
+  const saved = [{ id: "my-review", label: "My review" }, { id: "cheap", hidden: true }];
+  const modes = await isolatedModule("./agent-modes.ts", {});
+  modes.setModeCatalogReader(() => saved);
+  const catalog = await isolatedModule("./agent-work-modes.ts", { "./agent-modes": modes });
+  const nodes = new Map();
+  const jsx = (_, props) => nodes.set(props.id, props);
+  let menu, selected;
+  const { WorkModePicker } = await isolatedModule("../components/Agent/WorkModePicker.tsx", {
+    react: { useMemo: fn => fn(), useRef: () => ({}), useState: () => [menu, next => { menu = next; }] },
+    "react/jsx-runtime": { jsx, jsxs: jsx },
+    "../../lib/agent-work-modes": catalog,
+    "../../lib/stores/settings": { useSettings: read => read({ agents: { workModes: saved } }) },
+    "../../lib/cn": { cn: () => "" }, "./WorkModeIcon": { workModeColor: () => "" },
+  });
+  function open(optional) {
+    nodes.clear();
+    menu = null;
+    const render = () => WorkModePicker({ id: "mode", optional, value: "plan", onChange: id => { selected = id; } });
+    render();
+    nodes.get("mode").onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, right: 10 }) } });
+    render();
+    return [...nodes.values()].filter(item => item.labelClassName !== undefined).map(item => item.label);
+  }
+  const composer = open(false);
+  assert.ok(nodes.has("mode-edit"));
+  assert.deepEqual(open(true), composer);
+  assert.ok(composer.includes("My review"));
+  assert.ok(!nodes.has("mode-cheap"));
+  nodes.get("mode-my-review").onClick();
+  assert.equal(selected, "my-review");
+  open(true);
+  nodes.get("mode-keep-current").onClick();
+  assert.equal(selected, undefined);
+});
+
+test("the preset editor resets dependent fields and saves only a complete selection", async () => {
+  const nodes = new Map();
+  const jsx = (_, props) => nodes.set(props.id, props);
+  let edit;
+  const value = { presets: [], defaultAgent: "pi", models: {}, hiddenModels: {} };
+  const catalog = { probing: [], catalog: {}, advertised: [
+    { agent: "pi", models: [{ id: "one", name: "One", efforts: ["high"] }] },
+    { agent: "claude", models: [{ id: "two", name: "Two", efforts: ["low"] }] },
+  ] };
+  const colors = await isolatedModule("../components/ThinkingLevelIcon.tsx", {});
+  const { AgentPresets } = await isolatedModule("../components/Settings/AgentPresets.tsx", {
+    react: { useMemo: fn => fn(), useState: () => [edit, next => { edit = next; }] },
+    "react/jsx-runtime": { jsx, jsxs: jsx },
+    "../../lib/agent-models": await import("./agent-models.ts"),
+    "../ThinkingLevelIcon": colors,
+    "../../lib/agent-modes": await import("./agent-modes.ts"),
+    "../../lib/stores/agent-catalog": { useAgentCatalog: read => read(catalog) },
+  });
+  const field = id => {
+    nodes.clear();
+    AgentPresets({ value, providers: ["pi", "claude"], labelFor: name => name, onChange: patch => Object.assign(value, patch) });
+    return nodes.get("agent-preset-" + id);
+  };
+  let focused = 0;
+  const event = { currentTarget: { focus: () => { focused++; } } };
+  field("add").onClick(event);
+  field("name").onChange({ target: { value: " Review " } });
+  assert.equal(field("mode").value, undefined);
+  field("mode").onChange("plan");
+  assert.equal(field("save").disabled, true);
+  field("model").onChange("one");
+  field("thinking").onChange("high");
+  assert.equal(field("provider").label, "Harness");
+  field("provider").onChange("claude");
+  assert.equal(field("model").value, "");
+  assert.equal(field("thinking").value, "");
+  assert.deepEqual(field("model").models.map(row => row.id), ["two"]);
+  field("model").onChange("two");
+  assert.deepEqual(field("thinking").offered, ["low"]);
+  field("thinking").onChange("low");
+  assert.equal(field("save").disabled, false);
+  field("form").onSubmit({ preventDefault() {} });
+  assert.deepEqual(value.presets, [{ name: "Review", provider: "claude", model: "two", thinking: "low", mode: "plan" }]);
+  assert.equal(field("0-brand").agent, "claude");
+  assert.equal(field("0-thinking").children, "Low");
+  assert.equal(field("0-thinking").className, colors.thinkingLevelColor("low"));
+  field("0-edit").onClick(event);
+  field("name").onChange({ target: { value: "Edited" } });
+  field("cancel").onClick();
+  assert.equal(focused, 2);
+  assert.equal(value.presets[0].name, "Review");
+  field("0-edit").onClick(event);
+  assert.equal(field("mode").value, "plan");
+  field("mode").onChange(undefined);
+  field("form").onSubmit({ preventDefault() {} });
+  assert.equal(value.presets[0].mode, undefined);
+  field("0-remove").onClick();
+  assert.deepEqual(value.presets, []);
+});
+
 test("discarding a Fast draft leaves the saved default intact and saving preserves false", async () => {
   const identity = value => value;
   const api = await isolatedModule("../components/Settings/AgentSettings.tsx", {
@@ -231,6 +327,14 @@ test("discarding a Fast draft leaves the saved default intact and saving preserv
   });
   const old = { defaultAgent: "codex", models: {}, customAgents: [], policyJson: "", timeoutSecs: 300 };
   assert.deepEqual(api.agentDraftFrom(old).modelFast, {});
+  assert.deepEqual(api.agentDraftFrom(old).presets, []);
+  const presets = [{ name: "Review", provider: "codex", model: "a", thinking: "high" }];
+  const workModes = [{ id: "my-review", label: "My review" }];
+  const presetDraft = api.agentDraftFrom({ ...old, presets, workModes });
+  assert.deepEqual(api.agentSettingsFromDraft(presetDraft, ["codex"], []).settings.workModes, workModes);
+  assert.deepEqual(api.agentSettingsFromDraft(presetDraft, ["codex"], []).settings.presets, presets);
+  presetDraft.presets[0].name = "Draft";
+  assert.equal(presets[0].name, "Review");
   const retired = api.agentDraftFrom({ ...old, runtime: "retired" });
   const migrated = api.agentSettingsFromDraft(retired, ["codex"], []).settings;
   assert.equal("runtime" in migrated, false);

@@ -1104,7 +1104,17 @@ export interface CodeProgress {
 
 export type ParallelChats = "share" | "worktree" | "wait";
 
+export interface AgentPreset {
+  name: string;
+  provider: string;
+  model: string;
+  thinking: ThinkingMode | null;
+  /** Work mode ID. Omit to keep the current chat mode. */
+  mode?: string;
+}
+
 export interface AgentSettings {
+  presets: AgentPreset[];
   defaultAgent: string;
   permissionMode: AgentPermissionMode;
   /** JSON policy applied when `permissionMode` is `policy`. */

@@ -2,7 +2,7 @@
 use crate::git::command::prepare;
 use serde::Serialize;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -16,9 +16,11 @@ pub(super) struct Snapshot {
     pub omitted: usize,
     #[serde(skip)]
     pub patch: String,
+    #[serde(skip)]
+    pub diffs: BTreeMap<String, String>,
 }
 
-fn read(root: &Path, args: &[&str]) -> Result<String, String> {
+pub(super) fn read(root: &Path, args: &[&str]) -> Result<String, String> {
     let mut local = vec![
         "--literal-pathspecs",
         "-c",
@@ -108,6 +110,30 @@ fn unsafe_path(root: &Path, file: &str) -> bool {
     false
 }
 
+pub(super) fn eligible(root: &Path, original: &Path) -> Result<impl Fn(&str) -> bool, String> {
+    let ignored = crate::agent_ignore::matcher(root);
+    let inherited = crate::agent_ignore::matcher(original);
+    let original_root = original
+        .canonicalize()
+        .map_err(|_| "Project is unavailable.")?;
+    let prefix = root.strip_prefix(original_root).unwrap_or(Path::new(""));
+    Ok(move |file: &str| {
+        !file.is_empty()
+            && !file.contains(['\u{fffd}', ':', '\\'])
+            && !file
+                .split('/')
+                .any(|part| part.eq_ignore_ascii_case(".git"))
+            && !super::protection::sensitive(Path::new(file))
+            && !unsafe_path(root, file)
+            && !ignored(file, false)
+            && !inherited(&prefix.join(file).to_string_lossy(), false)
+    })
+}
+
+pub(super) fn secret_pattern() -> regex::Regex {
+    regex::Regex::new(r#"(?i)-----BEGIN [A-Z ]*PRIVATE KEY|(?:password|api[_-]?key|access[_-]?token|secret)["']?\s*[:=]\s*(?:['"][^'"]{6,}|[^\s'"]{6,})|(?:sk-|ghp_|AKIA)[\w-]{16,}"#).unwrap()
+}
+
 pub(super) fn capture(
     root: &Path,
     original: &Path,
@@ -151,14 +177,10 @@ pub(super) fn capture(
         files: BTreeSet::new(),
         omitted: 0,
         patch: String::new(),
+        diffs: BTreeMap::new(),
     };
-    let ignored = crate::agent_ignore::matcher(root);
-    let inherited = crate::agent_ignore::matcher(original);
-    let original_root = original
-        .canonicalize()
-        .map_err(|_| "Project is unavailable.")?;
-    let prefix = root.strip_prefix(&original_root).unwrap_or(Path::new(""));
-    let secret = regex::Regex::new(r#"(?i)-----BEGIN [A-Z ]*PRIVATE KEY|(?:password|api[_-]?key|access[_-]?token|secret)\s*[:=]\s*['"][^'"]{6,}|(?:sk-|ghp_|AKIA)[\w-]{16,}"#).unwrap();
+    let eligible = eligible(root, original)?;
+    let secret = secret_pattern();
     for (label, range) in [
         ("Committed", vec![ancestor.as_str(), head.as_str()]),
         ("Staged", vec!["--cached", head.as_str()]),
@@ -185,15 +207,7 @@ pub(super) fn capture(
         for file in names.split_terminator('\0') {
             check()?;
             // Treat renames as delete + add so both paths pass the policy separately.
-            if file.is_empty()
-                || file.contains('\u{fffd}')
-                || super::protection::sensitive(Path::new(file))
-                || ignored(file, false)
-                || inherited(&prefix.join(file).to_string_lossy(), false)
-                || unsafe_path(root, file)
-                || result.patch.len() >= TOTAL
-                || result.files.len() >= 200
-            {
+            if !eligible(file) || result.patch.len() >= TOTAL || result.files.len() >= 200 {
                 result.omitted += 1;
                 continue;
             }
@@ -224,9 +238,13 @@ pub(super) fn capture(
                 continue;
             }
             result.files.insert(file.into());
+            let section = format!("\n{label} {file:?}\n{patch}\n");
+            result.patch.push_str(&section);
             result
-                .patch
-                .push_str(&format!("\n{label} {file:?}\n{patch}\n"));
+                .diffs
+                .entry(file.into())
+                .or_default()
+                .push_str(&section);
         }
     }
     Ok(result)
