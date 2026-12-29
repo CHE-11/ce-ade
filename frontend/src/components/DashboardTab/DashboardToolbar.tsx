@@ -27,13 +27,12 @@ type Props = {
 export function DashboardToolbar({ id, settings: { view, boardGroup }, waiting, actions, onReview }: Props) {
   const onView = (view: DashboardLayout) => writeDashboardView({ view });
   return (
-    <div id={id} className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-zinc-800 px-3 py-1.5 @2xl:px-5">
-      <h1 id={id + "-title"} className="sr-only text-[13px] font-medium text-zinc-100 @4xl:not-sr-only">Dashboard</h1>
+    <div id={id} className="grid shrink-0 grid-cols-1 items-center gap-x-3 gap-y-1 border-b border-zinc-800 px-3 py-1.5 @2xl:grid-cols-[1fr_auto_1fr] @2xl:px-5">
       <div
         id={id + "-views"}
         role="tablist"
         aria-label="Dashboard views"
-        className="flex items-center gap-0.5"
+        className="flex items-center justify-self-center gap-0.5 @2xl:col-start-2"
         onKeyDown={(event) => {
           if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
           if (!event.key.startsWith("Arrow") && event.key !== "Home" && event.key !== "End") return;
@@ -78,7 +77,7 @@ export function DashboardToolbar({ id, settings: { view, boardGroup }, waiting, 
           );
         })}
       </div>
-      <div id={id + "-actions"} className="ml-auto flex items-center gap-1.5">
+      <div id={id + "-actions"} className="flex flex-wrap items-center justify-end gap-1.5">
         {waiting > 0 ? (
           <button id={id + "-review"} type="button" onClick={onReview} title="Show all waiting requests"
             aria-label={`Review ${waiting} waiting ${waiting === 1 ? "request" : "requests"}`}
@@ -89,7 +88,7 @@ export function DashboardToolbar({ id, settings: { view, boardGroup }, waiting, 
         {actions}
       </div>
       {view === "board" ? (
-        <div id={id + "-group-row"} className="flex basis-full flex-wrap items-center gap-2 py-0.5">
+        <div id={id + "-group-row"} className="col-span-full flex flex-wrap items-center gap-2 py-0.5">
           <span id={id + "-groups-label"} className="text-xs text-zinc-400">Group by</span>
           <Segmented id={id + "-groups"} label="Board columns" value={boardGroup} options={GROUPS}
             onChange={(boardGroup) => writeDashboardView({ boardGroup })} />

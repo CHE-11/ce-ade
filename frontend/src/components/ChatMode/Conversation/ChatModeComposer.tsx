@@ -46,7 +46,7 @@ import { dragHas, isPathDrag, readPathDrag } from "@/lib/workbench-drag";
 import { ComposerInput, type ComposerInputHandle } from "../../Agent/ComposerInput";
 import { useSuggestionScroll } from "../../Agent/AgentComposerSuggestions";
 import { ContextMenu, ContextMenuItem } from "../../ContextMenu";
-import { ThinkingLevelIcon } from "../../ThinkingLevelIcon";
+import { ThinkingLevelIcon, thinkingLevelColor } from "../../ThinkingLevelIcon";
 import { FileIcon } from "../../Editor/FileIcon";
 import { focusedCodeEditor } from "../../Editor/CodeEditor";
 import { ModelCombobox } from "../../Settings/ModelCombobox";
@@ -1065,23 +1065,6 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena }
             </span>
           )}
           <div id={sid("ai-chat-composer-mode-thinking")} className="inline-flex shrink-0 items-center gap-0.5">
-              <button
-                id={sid("ai-chat-mode")}
-                type="button"
-                title={`${mode.label} mode. ${mode.hint}`}
-                aria-label={`Chat mode, ${mode.label}`}
-                aria-haspopup="menu"
-                aria-expanded={menu?.kind === "mode"}
-                disabled={running}
-                onClick={event => {
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  setMenu({ kind: "mode", x: rect.left, y: rect.top, right: rect.right });
-                }}
-                className={cn("inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-sky-400 disabled:opacity-50", mode.color)}
-              >
-                <ModeIcon id={sid("ai-chat-mode-icon")} size={14} />
-                <span id={sid("ai-chat-mode-label")}>{mode.label}</span>
-              </button>
             {!arena && <button
               id={sid("ai-chat-thinking")}
               disabled={running}
@@ -1094,10 +1077,28 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena }
                 const rect = event.currentTarget.getBoundingClientRect();
                 setMenu({ kind: "thinking", x: rect.left, y: rect.top, right: rect.right });
               }}
-              className="inline-flex size-6 shrink-0 items-center justify-center rounded hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-sky-400"
+              className={cn("inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-sky-400 disabled:opacity-50", thinkingLevelColor(thinking?.id))}
             >
               <ThinkingLevelIcon id={sid("ai-chat-thinking-icon")} level={thinking?.id} size={14} />
+              <span id={sid("ai-chat-thinking-label")}>{thinking?.label ?? "Default"}</span>
             </button>}
+            <button
+              id={sid("ai-chat-mode")}
+              type="button"
+              title={`${mode.label} mode. ${mode.hint}`}
+              aria-label={`Chat mode, ${mode.label}`}
+              aria-haspopup="menu"
+              aria-expanded={menu?.kind === "mode"}
+              disabled={running}
+              onClick={event => {
+                const rect = event.currentTarget.getBoundingClientRect();
+                setMenu({ kind: "mode", x: rect.left, y: rect.top, right: rect.right });
+              }}
+              className={cn("inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-sky-400 disabled:opacity-50", mode.color)}
+            >
+              <ModeIcon id={sid("ai-chat-mode-icon")} size={14} />
+              <span id={sid("ai-chat-mode-label")}>{mode.label}</span>
+            </button>
           </div>
           {!arena && <ChatModeFastToggle id={sid("ai-chat-fast")} model={model} models={shownModels}
             active={selection.fast} onChange={chooseFast} />}

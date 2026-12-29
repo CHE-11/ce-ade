@@ -62,16 +62,6 @@ export function DashboardFilters({ filters: { query, projectId, filter }, data, 
           <option id={"dashboard-project-" + id} key={id} value={id} title={path}>{data.projects.some((p) => p.id === id) ? name || fileName(path) : "Workspace · " + name}</option>
         ))}
       </select>
-      {!insights ? (
-        <div id="dashboard-quick-filters" className="flex gap-0.5">
-          <IconButton id="dashboard-show-edited" icon={GitBranch} label="Edited projects only" aria-pressed={filter === "edited"}
-            className="size-8 aria-pressed:bg-sky-500/15 aria-pressed:text-sky-300"
-            onClick={() => update({ filter: filter === "edited" ? "all" : "edited" })} />
-          <IconButton id="dashboard-needs-attention" icon={CircleAlert} label="Needs attention only" aria-pressed={filter === "attention"}
-            className="size-8 aria-pressed:bg-sky-500/15 aria-pressed:text-sky-300"
-            onClick={() => update({ filter: filter === "attention" ? "all" : "attention" })} />
-        </div>
-      ) : null}
       {view === "dashboard" ? (
         <Button id="dashboard-brief-toggle" size="sm" variant="secondary" aria-expanded={briefOpen}
           aria-controls={briefOpen ? "dashboard-brief" : undefined} onClick={onBrief} className="ml-auto h-8">

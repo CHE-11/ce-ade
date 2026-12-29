@@ -15,6 +15,7 @@
   options:
     env:
       CE_ADE_DEV_HIDDEN: "1"
+      CE_ADE_AUTO_CLEAN: "1"
   presentation:
     reveal: silent
   isBackground: true
@@ -23,6 +24,9 @@
 
 "Run Dev":
   command: "node scripts/run-dev.mjs"
+  options:
+    env:
+      CE_ADE_AUTO_CLEAN: "1"
   detail: "Show the running debug window or start one. A reused window stays attached to its original task."
   color: "#cef413"
   isBackground: true
@@ -56,6 +60,12 @@
   command: |
     cd src-tauri
     cargo audit --file "Cargo.lock"
+  color: "#ffb22d"
+
+"Quick Clean":
+  command: "cargo run --quiet --locked --offline --manifest-path scripts/cache-maintenance/Cargo.toml -- quick"
+  detail: "Clear Rust incremental caches and abandoned archives when Cargo is idle. Keep compiled dependencies and installers."
+  showInStatusBar: false
   color: "#ffb22d"
 
 "Cargo Clean":

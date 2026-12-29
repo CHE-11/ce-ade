@@ -100,6 +100,14 @@ ce-ade copies older history and plugin files when safe and leaves originals in p
 - `pnpm build:exe` builds the Windows installer.
 - `pnpm build:app` builds the macOS app.
 
+### Rust cache maintenance
+
+In the Tasks panel, **Quick Clean** clears incremental compilation caches and temporary Rust archives of any age. The next build recompiles affected code. Compiled dependencies, executables, installers and Provider Gate results stay in place. **Cargo Clean** still removes the entire Cargo target directory.
+
+**Run Dev** and **Run Dev Hidden** check for maintenance one minute after startup, then hourly. At most once every 24 hours, they clear only caches and archives whose entire contents have gone seven days without modification. The last successful check is recorded in `src-tauri/target/.ce-ade-cache-maintenance`. The timer stops with the dev server.
+
+Both modes cover the main debug and release profiles and the separate Provider Gate and agent CLI test debug builds under `src-tauri/target`. If Cargo holds a build lock, Quick Clean asks you to retry and automatic maintenance waits for the next check. Linked directories are excluded. The helper builds independently with no external dependencies.
+
 ## Live Swarm test
 
 On Windows, `node scripts/test-swarm-live.mjs --live` uses the signed-in Codex account through ce-ade's agent service and consumes provider usage. It requires the native build dependencies and Node.js with TypeScript stripping. Ordinary test runs skip it.

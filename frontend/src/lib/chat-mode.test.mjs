@@ -565,7 +565,7 @@ test("the composer switches Agent to Arena and routes Enter and click through th
     "@/lib/agent-slash": { slashCommands: () => [] }, "../../Agent/AgentComposerSuggestions": { useSuggestionScroll() {} },
     "../../../lib/use-mention-search": { useMentionSearch: () => ({ hits: [] }) },
     "@/lib/path-drag": { usePathDragComposer() {} }, "@/lib/tab-drag": { useTabComposerOver() {} },
-    "../../ThinkingLevelIcon": {}, "../../ContextMenu": {},
+    "../../ThinkingLevelIcon": { thinkingLevelColor: () => "" }, "../../ContextMenu": {},
   };
   const arena = await loadHelper("../components/ChatMode/Conversation/ChatModeArena", imports, {}, ".tsx");
   const { ChatModeComposer } = await loadHelper("../components/ChatMode/Conversation/ChatModeComposer", imports, {}, ".tsx");
@@ -576,11 +576,22 @@ test("the composer switches Agent to Arena and routes Enter and click through th
   }
   const enter = () => nodes.get("ai-chat-input").handlersRef.current.onKeyDown({ key: "Enter", nativeEvent: {}, preventDefault() {} });
   render();
+  const controls = nodes.get("ai-chat-composer-mode-thinking").children;
+  assert.equal(controls[0].id, "ai-chat-thinking");
+  assert.equal(controls[1].id, "ai-chat-mode");
+  assert.equal(nodes.get("ai-chat-thinking-label").children, "Low");
+  assert.equal(nodes.get("ai-chat-mode-label").children, "Agent");
+  state.tabOptions.thinking = "";
+  render();
+  assert.equal(nodes.get("ai-chat-thinking-label").children, "Default");
+  state.tabOptions.thinking = "low";
+  render();
   nodes.get("ai-chat-mode").onClick({ currentTarget: { getBoundingClientRect: () => ({}) } });
   render();
   nodes.get("ai-chat-mode-arena").onClick();
   render();
   assert.equal(state.editFiles, false);
+  assert.equal(nodes.has("ai-chat-thinking"), false);
   assert.equal(nodes.get("ai-chat-arena-0-thinking").value, "low");
   assert.equal(nodes.get("ai-chat-send").disabled, true);
   enter();

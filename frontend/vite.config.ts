@@ -1,19 +1,43 @@
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const sampleProject = path.resolve(rootDir, "..", "sample_project");
 const host = process.env.TAURI_DEV_HOST;
 
+// Both native dev tasks own this server. A reused window shares its timer.
+const cacheMaintenance: Plugin = {
+  name: "ce-ade-cache-maintenance",
+  configureServer(server) {
+    if (process.env.CE_ADE_AUTO_CLEAN !== "1" || !server.httpServer) return;
+    const args = ["run", "--quiet", "--locked", "--offline", "--manifest-path", "scripts/cache-maintenance/Cargo.toml", "--", "auto"];
+    let closed = false;
+    function check() {
+      execFile("cargo", args, { cwd: path.dirname(rootDir), windowsHide: true }, (error, output) => {
+        if (error) server.config.logger.warn(`Cache maintenance failed: ${error.message}`);
+        else if (output.trim()) server.config.logger.info(`Cache maintenance: ${output.trim()}`);
+        // The helper remembers successful daily sweeps across dev restarts.
+        if (!closed) timer = setTimeout(check, 60 * 60_000);
+      });
+    }
+    let timer = setTimeout(check, 60_000);
+    server.httpServer.once("close", () => {
+      closed = true;
+      clearTimeout(timer);
+    });
+  },
+};
+
 export default defineConfig(({ command }) => ({
   define: {
     "import.meta.env.DEV_SAMPLE_PROJECT": JSON.stringify(command === "serve" && existsSync(sampleProject) ? sampleProject : null),
   },
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), cacheMaintenance],
   resolve: {
     dedupe: ["react", "react-dom"],
     alias: {
