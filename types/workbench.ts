@@ -184,6 +184,8 @@ export interface ProjectTask {
   statusBar: boolean;
   /** Task group kind such as `build` or `test`. Empty when ungrouped. */
   group: string;
+  /** Display settings from the matching entry in Groups, when declared. */
+  groupOptions?: { name: string; color: string | null; groupInTaskbar: boolean } | null;
   isDefault: boolean;
   detail: string;
   /** Shown in the Tasks panel unless explicitly disabled. */

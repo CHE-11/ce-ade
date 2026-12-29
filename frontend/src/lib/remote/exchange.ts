@@ -1,6 +1,6 @@
 import type { Computer, ComputerLink } from "../../../../companion/src/lib/relay";
 import type { ComputerResult, ComputerSelection, ExchangeFile, ExchangeNative } from "../../../../types/git";
-import { actions, chunkBytes, denied, packet, permits, required, sizeOf, uuid, type Offer, type Packet, type Rules } from "./protocol";
+import { actions, chunkBytes, denied, packet, permits, required, sizeOf, uuid, type AgentReadiness, type Offer, type Packet, type Rules } from "./protocol";
 
 export type Device = Computer & {
   id: string; revision: number; rules: Rules; lastSeen: number; paused: boolean;
@@ -27,6 +27,7 @@ const errorText = (e: unknown) => e instanceof Error ? e.message : String(e);
 export class Exchange {
   devices: Device[] = [];
   links = new Map<string, ComputerLink>();
+  readiness = new Map<string, AgentReadiness>();
   history: Item[] = [];
   private receipts: Receipt[] = [];
   private active = new Map<string, Active>();
@@ -41,6 +42,7 @@ export class Exchange {
     if (this.namespace === scope) return;
     this.namespace = scope;
     this.devices = [];
+    this.readiness.clear();
     this.history = [];
     this.receipts = [];
     const data = JSON.parse(this.storage.getItem(scope) ?? "{}");
@@ -68,11 +70,20 @@ export class Exchange {
     try { this.save(); } catch (error) { this.devices.shift(); throw error; }
     this.changed();
   };
+  private announce(d: Device, link: ComputerLink) {
+    if (d.owner) return;
+    const { receivePrompt, receiveFiles, sendResponse } = d.rules;
+    const chats = receivePrompt === "deny" ? "deny" : !d.inbox ? "inbox" : !d.provider ? "provider" : receivePrompt;
+    void this.send(d, link, {
+      kind: "readiness", chats, replies: sendResponse, files: d.inbox ? receiveFiles : "deny",
+    }).catch(() => { /* Advisory only. The receiver always checks its current grants. */ });
+  }
   open = (link: ComputerLink) => {
     const d = this.devices.find(row => row.key === link.key && !row.paused);
     if (!d || this.links.has(d.id)) return link.close();
     this.links.set(d.id, link);
     d.lastSeen = Date.now();
+    this.announce(d, link);
     this.save();
     this.changed();
     for (const item of this.history) {
@@ -86,6 +97,7 @@ export class Exchange {
     for (const [id, active] of this.links) {
       if (active !== link) continue;
       this.links.delete(id);
+      this.readiness.delete(id);
       for (const op of this.active.values()) {
         if (op.link === link && !op.item.accepted) this.fail(op, "Disconnected. Reconnect to check the receipt.");
       }
@@ -121,7 +133,10 @@ export class Exchange {
       this.storage.removeItem(this.namespace);
       d.rules = { ...denied };
       throw e;
-    } finally { this.changed(); }
+    } finally {
+      if (link && invalidate && this.links.get(d.id) === link) this.announce(d, link);
+      this.changed();
+    }
   }
 
   private current(d: Device, link: ComputerLink, revision: number) {
@@ -192,7 +207,7 @@ export class Exchange {
     } else this.fail(op, "Cancelled.", true);
   }
 
-  // Called only from the local review UI. Approval is scoped to this one submission.
+  // The composer can submit trusted text directly. Files and ask rules go through review.
   submit(d: Device, owner: string, prompt: string, selection: ComputerSelection | undefined, responses: boolean, selected?: ReadonlySet<number>) {
     const link = this.links.get(d.id);
     if (!link || this.device(d.id) !== d) throw Error("Reconnect this computer first.");
@@ -214,6 +229,13 @@ export class Exchange {
   receive = (link: ComputerLink, value: unknown) => {
     const d = this.devices.find(row => this.links.get(row.id) === link);
     if (!d || !packet(value)) return;
+    if (value.kind === "readiness") {
+      if (d.owner) {
+        this.readiness.set(d.id, value);
+        this.changed();
+      }
+      return;
+    }
     const k = key(d.id, value.id);
     const op = this.active.get(k);
     if (value.kind === "offer" || value.kind === "resume") {

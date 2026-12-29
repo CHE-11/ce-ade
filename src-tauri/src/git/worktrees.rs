@@ -75,6 +75,27 @@ fn managed(repo: &Path, path: &Path) -> bool {
     storage(repo).is_ok_and(|folder| path.parent() == Some(folder.as_path()))
 }
 
+#[derive(serde::Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum ProjectGitAccess {
+    NotRepository,
+    LocalOnly,
+    WithRemote,
+}
+
+pub fn project_git_access(project: &str) -> Result<ProjectGitAccess, String> {
+    // Git would otherwise inherit a parent repository when given a subfolder.
+    if !Path::new(project).join(".git").try_exists().map_err(|e| e.to_string())? {
+        return Ok(ProjectGitAccess::NotRepository);
+    }
+    let repo = repository(project, ".")?;
+    Ok(if git(&repo, &["remote"])?.trim().is_empty() {
+        ProjectGitAccess::LocalOnly
+    } else {
+        ProjectGitAccess::WithRemote
+    })
+}
+
 pub fn list(project: &str, relative: &str) -> Result<Vec<Checkout>, String> {
     let repo = repository(project, relative)?;
     let root = Path::new(project).canonicalize().map_err(|e| e.to_string())?;
@@ -221,7 +242,12 @@ fn sidekick_checkout_lifecycle() {
     git(&repo,&["init","-b","main"]).unwrap();
     git(&repo,&["-c","user.name=Sidekick","-c","user.email=test@example.invalid","-c","commit.gpgSign=false","commit","--allow-empty","-m","initial"]).unwrap();
     assert!(create(project,"nested","inside","bad",Some("HEAD".into())).is_err());
+    assert_eq!(project_git_access(project).unwrap(), ProjectGitAccess::NotRepository);
     let project = repo.to_str().unwrap();
+    assert_eq!(project_git_access(project).unwrap(), ProjectGitAccess::LocalOnly);
+    git(&repo, &["remote", "add", "upstream", "https://example.invalid/test"]).unwrap();
+    assert_eq!(project_git_access(project).unwrap(), ProjectGitAccess::WithRemote);
+    git(&repo, &["remote", "remove", "upstream"]).unwrap();
     for invalid in ["../outside", "sub/folder", "sub\\folder", ".", "C:outside"] {
         assert!(create(project,".",invalid,"bad",Some("HEAD".into())).is_err());
     }

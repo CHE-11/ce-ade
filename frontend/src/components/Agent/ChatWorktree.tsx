@@ -147,7 +147,18 @@ export const ChatWorktree = memo(function ChatWorktree({ draft, getDraft, id, pr
     }
   }
 
-  if (!eligible) return null;
+  if (!eligible) {
+    const reason = "Worktrees need a Git repository. Open the main repository folder as your project.";
+    return <div id={id} title={reason} tabIndex={0} aria-label={reason}
+      className="ml-auto min-w-0 max-w-[45%] cursor-not-allowed rounded focus-visible:outline-sky-500">
+      <button id={id + "-toggle"} type="button" disabled aria-label={"Git worktree. " + reason}
+        className="pointer-events-none flex h-6 max-w-full items-center gap-1 px-1 text-xs text-zinc-400">
+        <Folder size={14} className="shrink-0"/>
+        <span id={id + "-name"} className="truncate">{label}</span>
+        <ChevronDown size={12} className="shrink-0"/>
+      </button>
+    </div>;
+  }
   const matches = rows.filter(row => !row.main && !sameProject(row.path, project) &&
     (row.branch + " " + row.path).toLowerCase().includes(query.trim().toLowerCase()));
   return (

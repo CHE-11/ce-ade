@@ -1,10 +1,11 @@
 import { useId, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Monitor } from "lucide-react";
+import { cn } from "@/lib/cn";
+import { ChevronRight, FileUp, Folder, Monitor, Plus } from "lucide-react";
 import type { relayClient } from "../../../../../companion/src/lib/relay";
 import { computerFiles, revealInExplorer } from "@/lib/git-client";
 import { filePath } from "@/lib/paths";
-import { denied, localRole, maxFiles, maxMiB, permits, roleActions, sizeOf, type Action, type Rule, type Rules } from "@/lib/remote/protocol";
+import { chatBlock, denied, localRole, maxFiles, maxMiB, permits, roleActions, sizeOf, type Action, type Rule, type Rules } from "@/lib/remote/protocol";
 import type { Device, Item } from "@/lib/remote/exchange";
 import { cancelPairing, connectionLabel, disconnect, exchange, joinComputer, joining, reconnect, useComputers } from "@/lib/stores/remote-computers";
 import { showToast } from "@/lib/stores/toasts";
@@ -45,86 +46,120 @@ function ComputerPermissions({ device: d }: { device: Device }) {
       : { receivePrompt: "allow", sendResponse: "allow" },
   };
   const preset = Object.keys(presets).find(name => actions.every(a => d.rules[a] === (presets[name][a] ?? "deny")));
+  const remote = exchange.readiness.get(d.id);
+  const [expanded, setExpanded] = useState(d.revision === 1 && preset === "Deny all");
   const chatStatus = controller
-    ? permits(d, "sendPrompt") ? "Sending enabled" : "Sending off"
-    : !permits(d, "receivePrompt") ? "Incoming chats off"
-      : !d.inbox ? "Choose an inbox" : !d.provider ? "Choose a provider" : "Runs with " + (d.provider === "codex" ? "Codex" : "Claude");
-  return <details id={"computer-"+d.id} className="min-w-0 border-t border-zinc-800 py-2">
-    <summary id={id+"-summary"} className="cursor-pointer break-words rounded focus-visible:outline-sky-500">
-      <bdi id={id+"-name"} className="font-medium">{d.name}</bdi> · {peerRole}
-      <span id={id+"-connection"} className="text-zinc-400"> · {connectionLabel(d)}</span>
-      <span id={id+"-status"} className="mt-0.5 block text-zinc-400">This computer is the {role} · {chatStatus}</span>
-    </summary>
-    <div id={id+"-settings"} className="mt-2 grid min-w-0 gap-2">
-      <p id={id+"-last-seen"} className="text-zinc-400">Last connected {new Date(d.lastSeen).toLocaleString()}</p>
-      <label id={id+"-rename"} className="grid gap-1">{peerRole} name<input id={id+"-name-input"} className={field} maxLength={40} defaultValue={d.name}
-        onBlur={e => { if (e.target.value.trim()) update({name:e.target.value.trim()}); }}/></label>
-      <div id={id+"-actions"} className="flex flex-wrap gap-1">
-        <Button id={id+"-connect"} size="xs" disabled={offline && !controller && !d.paused}
-          title={offline && !controller ? "Reconnect from the Controller." : undefined} onClick={() => attempt(() => offline ? reconnect(d) : disconnect(d))}>
-          {offline ? controller ? "Reconnect" : d.paused ? "Allow reconnection" : "Waiting for Controller" : "Disconnect"}
-        </Button>
-        <Button id={id+"-revoke"} size="xs" variant="ghost" onClick={() => setConfirm(!confirm)}>Revoke access</Button>
-      </div>
-      {confirm && <div id={id+"-confirm"} className="grid gap-1">
-        <p id={id+"-confirm-hint"}>Forget this computer and stop its jobs? Pair again to restore access. Delivered files stay in place.</p>
-        <Button id={id+"-forget"} size="sm" variant="destructive" onClick={() => attempt(() => disconnect(d,true))}>Revoke and forget</Button>
-      </div>}
-      <h4 id={id+"-permissions"} className="mt-1 font-medium">{role} permissions on this computer</h4>
-      <p id={id+"-setup"} className="text-zinc-400">{controller
-        ? "Choose This computer (local) to run your own agents without remote permissions. To use this Agent, enable Send chats here and Incoming chats on the Agent."
-        : "Allow incoming chats, then choose an inbox and a provider here. The Controller sends chats to this computer."}</p>
-      <p id={id+"-warning"} className="text-zinc-400">Changing permissions cancels active work for this pairing.</p>
-      <label id={id+"-preset-label"} className="flex items-center justify-between gap-2">Preset
+    ? !permits(d, "sendPrompt") ? "Outgoing chats off"
+      : offline ? "Chats offline" : !remote ? "Agent readiness unknown"
+      : chatBlock(remote) || (remote.chats === "ask" || (remote.replies === "ask" && permits(d, "receiveResponse"))
+        ? "Agent approval required" : remote.replies === "deny" || !permits(d, "receiveResponse")
+          ? "Ready · Receipt only" : "Ready for chats and replies")
+    : !permits(d, "receivePrompt") ? "Incoming chats are off"
+      : !d.inbox ? "Choose an inbox" : !d.provider ? "Choose a provider"
+      : (d.rules.receivePrompt === "ask" ? "Ask before running" : "Run with") + " " + (d.provider === "codex" ? "Codex" : "Claude");
+  return <section id={"computer-"+d.id} className="grid min-w-0 gap-2 border-t border-zinc-800 py-3 first:border-0">
+    <button id={id+"-summary"} type="button" aria-expanded={expanded} aria-controls={id+"-settings"}
+      className="flex min-w-0 items-center gap-2 rounded py-1 text-left hover:bg-zinc-800/50"
+      onClick={() => setExpanded(!expanded)}>
+      <Monitor size={16} className="shrink-0 text-zinc-400"/>
+      <span id={id+"-identity"} className="min-w-0 flex-1">
+        <span id={id+"-heading"} className="flex flex-wrap items-baseline gap-x-2">
+          <bdi id={id+"-name"} className="font-medium text-zinc-100">{d.name}</bdi>
+          <span id={id+"-connection"} className={offline ? "text-zinc-400" : "text-emerald-400"}>{connectionLabel(d)}</span>
+        </span>
+        <span id={id+"-status"} role="status" className="mt-0.5 block text-zinc-400">{peerRole} · {chatStatus}</span>
+      </span>
+      <ChevronRight size={14} className={cn("shrink-0 text-zinc-400", expanded && "rotate-90")}/>
+    </button>
+    {permits(d, "sendFiles") && <div id={id+"-send-files"} className="flex flex-wrap items-center gap-2 pl-6">
+      {[false,true].map(folder => <Button id={id+"-pick-"+folder} key={String(folder)} size="xs"
+        disabled={offline || !!paths.length || remote?.files === "deny"}
+        onClick={() => attempt(async () => setPaths(await pickFiles(folder)))}>
+        {folder ? <Folder size={13}/> : <FileUp size={13}/>}{folder ? "Send folder" : "Send files"}
+      </Button>)}
+      {remote?.files === "deny" && <span id={id+"-files-off"} className="text-zinc-400">Agent file inbox unavailable</span>}
+    </div>}
+    {!!paths.length && <RemoteSendReview device={d} paths={paths} close={() => setPaths([])}/>}
+    <div id={id+"-settings"} hidden={!expanded} className="grid min-w-0 gap-2 pl-2 [&[hidden]]:hidden @min-[360px]:pl-6">
+      {preset === "Deny all" && <p id={id+"-setup"} className="text-zinc-400">{controller
+        ? "For remote chats, choose Chats and replies. Select this Agent in a chat for a Git project with a remote."
+        : "To run without prompting here, choose Chats and replies, an inbox and a provider."}</p>}
+      <p id={id+"-warning"} className="text-zinc-400">Presets replace permissions and stop active jobs.</p>
+      <label id={id+"-preset-label"} className="flex items-center justify-between gap-2">Access preset
         <select id={id+"-preset"} className={field} value={preset ?? "Custom"} onChange={e => update({rules:{ ...denied, ...presets[e.target.value] }})}>
           <option id={id+"-custom"} disabled>Custom</option>
           {Object.keys(presets).map((name, index) => <option id={id+"-preset-"+index} key={name}>{name}</option>)}
         </select>
       </label>
-      {actions.map(a => <label id={id+"-"+a+"-label"} key={a} className="flex items-center justify-between gap-2">{labels[a]}
-        <select id={id+"-"+a} className={field} value={d.rules[a]} onChange={e => update({ rules: { ...d.rules, [a]:e.target.value as Rule } })}>
-          <option id={id+"-"+a+"-deny"} value="deny">Deny</option>
-          <option id={id+"-"+a+"-ask"} value="ask">Ask every time</option>
-          <option id={id+"-"+a+"-allow"} value="allow">Allow</option>
-        </select>
-      </label>)}
-      {permits(d, "sendResponse") && <p id={id+"-reply-hint"} className="text-amber-400">Replies may include file contents even when sending files is denied.</p>}
+      <details id={id+"-customize"}>
+        <summary id={id+"-permissions"} className="cursor-pointer py-1 text-zinc-300">Individual permissions</summary>
+        <div id={id+"-rules"} className="grid gap-1">
+          {actions.map(a => <label id={id+"-"+a+"-label"} key={a} className="flex items-center justify-between gap-2">{labels[a]}
+            <select id={id+"-"+a} className={field} value={d.rules[a]} onChange={e => update({ rules: { ...d.rules, [a]:e.target.value as Rule } })}>
+              <option id={id+"-"+a+"-deny"} value="deny">Deny</option>
+              <option id={id+"-"+a+"-ask"} value="ask">Ask every time</option>
+              <option id={id+"-"+a+"-allow"} value="allow">Allow</option>
+            </select>
+          </label>)}
+        </div>
+      </details>
+      {permits(d, "sendResponse") && <p id={id+"-reply-hint"} className="text-zinc-300">Replies can include file contents even when file sharing is off.</p>}
       {(permits(d, "receiveFiles") || permits(d, "receivePrompt")) && <>
-        <p id={id+"-storage"} className="mt-1 font-medium">{controller ? "File inbox" : "Inbox and job storage"}</p>
-        <p className="break-all text-zinc-400">{d.inbox || "Choose a folder outside your projects to receive requests."}</p>
-        <Button id={id+"-inbox"} size="xs" onClick={() => chooseFolder("inbox")}>Choose inbox</Button>
-        {(["limit","count"] as const).map(k => <label key={k} className="flex items-center justify-between gap-2">
-          {k === "limit" ? "Maximum MiB" : "Maximum files"}
-          <input type="number" className={field+" w-20"} defaultValue={d[k]} min={1} max={k === "limit" ? maxMiB : maxFiles}
-            onBlur={e => {
-              const n = Number(e.target.value);
-              if (e.target.validity.valid && n > 0 && n !== d[k]) update({[k]:n});
-              e.target.value = String(d[k]);
-            }}/>
-        </label>)}
+        <div id={id+"-inbox-row"} className="mt-1 flex flex-wrap items-center justify-between gap-1">
+          <p id={id+"-storage"} className="font-medium">{controller ? "File inbox" : "Job inbox"}</p>
+          <Button id={id+"-inbox"} size="xs" onClick={() => chooseFolder("inbox")}>{d.inbox ? "Change folder" : "Choose inbox"}</Button>
+        </div>
+        <p id={id+"-folder"} title={d.inbox} tabIndex={0} dir={d.inbox ? "rtl" : undefined}
+          className="truncate text-left text-zinc-400 focus:whitespace-normal">{d.inbox || "Choose a folder outside your projects."}</p>
+        <details id={id+"-limits"}>
+          <summary id={id+"-limits-title"} className="cursor-pointer text-zinc-400">Limits · {d.limit} MiB · {d.count} files</summary>
+          {(["limit","count"] as const).map(k => <label id={id+"-label-"+k} key={k} className="flex items-center justify-between gap-2">
+            {k === "limit" ? "Maximum MiB" : "Maximum files"}
+            <input id={id+"-"+k} type="number" className={cn(field,"w-20")} defaultValue={d[k]} min={1} max={k === "limit" ? maxMiB : maxFiles}
+              onBlur={e => {
+                const n = Number(e.target.value);
+                if (e.target.validity.valid && n > 0 && n !== d[k]) update({[k]:n});
+                e.target.value = String(d[k]);
+              }}/>
+          </label>)}
+        </details>
       </>}
       {permits(d, "receivePrompt") && <>
-        <label id={id+"-provider-label"} className="mt-1 grid gap-1">Run chats on this Agent with
+        <label id={id+"-provider-label"} className="mt-1 flex flex-wrap items-center justify-between gap-1">Provider
           <select id={id+"-provider"} className={field} value={d.provider} onChange={e => update({provider:e.target.value as Device["provider"],edit:false})}>
             <option id={id+"-disabled"} value="">Disabled</option>
             <option id={id+"-codex"} value="codex">Codex · Read only</option>
             <option id={id+"-claude"} value="claude">Claude</option>
           </select>
         </label>
-        {d.provider === "claude" && <label><input type="checkbox" checked={d.edit} onChange={e => update({edit:e.target.checked})}/> Allow edits to the working copy within local limits</label>}
-        <p className="break-all text-zinc-400">{d.project ? "Use a filtered copy of " + d.project : "Use a standalone workspace for each job."}</p>
-        <div className="flex flex-wrap gap-1">
+        {d.provider === "claude" && <label id={id+"-edit-label"}><input id={id+"-edit"} type="checkbox" checked={d.edit} onChange={e => update({edit:e.target.checked})}/> Allow edits to the working copy within local limits</label>}
+        <p id={id+"-workspace-info"} className="break-all text-zinc-400">{d.project ? "Use a filtered copy of " + d.project : "Each job uses its own workspace."}</p>
+        <div id={id+"-workspace-actions"} className="flex flex-wrap gap-1">
           <Button id={id+"-project"} size="xs" onClick={() => chooseFolder("project")}>Approve project</Button>
           {d.project && <Button id={id+"-remove"} size="xs" onClick={() => update({project:null})}>Clear</Button>}
         </div>
       </>}
-      {permits(d, "sendFiles") && <div id={id+"-send-files"} className="flex flex-wrap gap-1">
-        {[false,true].map(folder => <Button id={id+"-pick-"+folder} key={String(folder)} size="xs" disabled={offline}
-          onClick={() => attempt(async () => setPaths(await pickFiles(folder)))}>{folder ? "Send folder" : "Send files"}</Button>)}
-      </div>}
-      {!!paths.length && <RemoteSendReview device={d} paths={paths} close={() => setPaths([])}/>}
+      <details id={id+"-manage"} className="min-w-0">
+        <summary id={id+"-manage-label"} className="cursor-pointer py-1">Manage connection</summary>
+        <div id={id+"-management"} className="grid gap-2 py-2">
+          <p id={id+"-last-seen"} className="text-zinc-400">Last connected {new Date(d.lastSeen).toLocaleString()}</p>
+          <label id={id+"-rename"} className="grid gap-1">{peerRole} name<input id={id+"-name-input"} className={field} maxLength={40} defaultValue={d.name}
+            onBlur={e => { if (e.target.value.trim()) update({name:e.target.value.trim()}); }}/></label>
+          <div id={id+"-actions"} className="flex flex-wrap gap-1">
+            <Button id={id+"-connect"} size="xs" disabled={offline && !controller && !d.paused}
+              title={offline && !controller ? "Reconnect from the Controller." : undefined} onClick={() => attempt(() => offline ? reconnect(d) : disconnect(d))}>
+              {offline ? controller ? "Reconnect" : d.paused ? "Allow reconnection" : "Waiting for Controller" : "Disconnect"}
+            </Button>
+            <Button id={id+"-revoke"} size="xs" variant="ghost" onClick={() => setConfirm(!confirm)}>Revoke access</Button>
+          </div>
+          {confirm && <div id={id+"-confirm"} className="grid gap-1">
+            <p id={id+"-confirm-hint"}>Forget this computer and stop its jobs? Pair again to restore access. Delivered files stay in place.</p>
+            <Button id={id+"-forget"} size="sm" variant="destructive" onClick={() => attempt(() => disconnect(d,true))}>Revoke and forget</Button>
+          </div>}
+        </div>
+      </details>
     </div>
-  </details>;
+  </section>;
 }
 
 export function TransferStatus({item:i}: {item:Item}) {
@@ -133,20 +168,20 @@ export function TransferStatus({item:i}: {item:Item}) {
   const d = exchange.device(i.peer);
   const total = sizeOf(i.files);
   const working = ["receiving","sending","waiting"].includes(i.state);
-  return <div className="grid min-w-0 gap-1 py-1 text-xs">
-    <p role="status" className="break-words text-zinc-400">{i.incoming ? "From" : "To"} {i.name} · {i.state === "accepted" ? "Submission received" : i.state}
+  return <div id={id} className="grid min-w-0 gap-1 py-2 text-xs">
+    <p id={id+"-transfer"} role="status" className="break-words text-zinc-400">{i.incoming ? "From" : "To"} {i.name} · {i.state === "accepted" ? "Submission received" : i.state}
       {!!i.files.length && " · " + i.files.length + " files · " + bytes(total)}</p>
-    {working && total > 0 && <progress className="h-1 w-full" value={i.progress} max={total}/>}
-    {i.error && <p role="alert" className="break-all text-red-400">{i.error}</p>}
-    {i.incoming && <details open={i.state === "approval" || undefined}>
-      <summary className="cursor-pointer">{i.prompt ? "Review job" : "Review files"}</summary>
-      {i.prompt && <p className="max-h-40 overflow-auto whitespace-pre-wrap break-words py-1">{i.prompt}</p>}
+    {working && total > 0 && <progress id={id+"-progress"} className="h-1 w-full" value={i.progress} max={total}/>}
+    {i.error && <p id={id+"-error"} role="alert" className="break-all text-red-400">{i.error}</p>}
+    {i.incoming && <details id={id+"-review"} open={i.state === "approval" || undefined}>
+      <summary id={id+"-review-label"} className="cursor-pointer">{i.prompt ? "Review job" : "Review files"}</summary>
+      {i.prompt && <p id={id+"-prompt"} className="max-h-40 overflow-auto whitespace-pre-wrap break-words py-1">{i.prompt}</p>}
       {!!i.files.length && <FileList files={i.files}/>}
-      {i.path && <p className="break-all py-1 text-zinc-400">{i.path}</p>}
-      {i.text && <p className="max-h-40 overflow-auto whitespace-pre-wrap break-words">{i.text}</p>}
-      {!!i.result?.conflicts.length && <p>Incoming versions used in the working copy for {i.result.conflicts.join(", ")}. Host originals were preserved.</p>}
+      {i.path && <p id={id+"-path"} className="break-all py-1 text-zinc-400">{i.path}</p>}
+      {i.text && <p id={id+"-text"} className="max-h-40 overflow-auto whitespace-pre-wrap break-words">{i.text}</p>}
+      {!!i.result?.conflicts.length && <p id={id+"-conflicts"}>Incoming versions used in the working copy for {i.result.conflicts.join(", ")}. Host originals were preserved.</p>}
     </details>}
-    <div className="flex flex-wrap gap-1">
+    <div id={id+"-transfer-actions"} className="flex flex-wrap gap-1 empty:hidden">
       {i.state === "approval" && <>
         <Button id={id+"-allow"} size="xs" variant="primary" onClick={() => void exchange.approve(i,i.responses)}>
           {i.responses ? "Allow and return text" : "Allow once"}
@@ -173,42 +208,58 @@ export function TransferStatus({item:i}: {item:Item}) {
 export function ComputersView({relay,mobilePairing}:{relay?:ReturnType<typeof relayClient>; mobilePairing:boolean}) {
   useComputers(s => s.version);
   const [code,setCode] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [agent, setAgent] = useState(false);
   const state = relay?.state;
   const active = exchange.devices.length;
   const client = joining?.relay.state;
-  return <section id="connect-computers" className="grid min-w-0 gap-2 border-t border-zinc-800 py-3">
-    <h3 id="connect-computers-title" className="flex items-center gap-2 font-medium">
-      <Monitor size={16} className="shrink-0"/>Computers{active ? " · " + active : ""}
-    </h3>
-    {!state?.ready && <p id="computer-offline" className="text-zinc-400">
-      Run agents locally anytime. To send chats from a Controller to an Agent, connect both computers to the relay.
+  const pairing = !!state?.computerInvite || !!client;
+  return <section id="connect-computers" className="grid min-w-0 gap-1 py-2">
+    <div id="computer-heading" className="flex flex-wrap items-center justify-between gap-2 py-1">
+      <h3 id="connect-computers-title" className="font-medium text-zinc-100">
+        {active ? "Paired computers" : "Pair a computer"}
+      </h3>
+      {!!active && state?.ready && !pairing && <Button id="computer-add" size="xs" variant="ghost"
+        aria-expanded={adding} onClick={() => setAdding(!adding)}>
+        {!adding && <Plus size={14}/>}{adding ? "Cancel" : "Pair computer"}
+      </Button>}
+    </div>
+    {!state?.ready && <p id="computer-offline" className="pb-2 text-zinc-400">
+      Connect to the relay to use paired computers.
     </p>}
-    {relay && state?.ready && <>
-      {!state.computerInvite && !client && <>
-        <p id="computer-roles" className="text-zinc-400">Choose this computer’s role for each pairing. Set permissions on both computers after pairing.</p>
-        <form id="computer-controller" className="grid min-w-0 gap-1" onSubmit={e => {
+    {relay && state?.ready && (!active || adding || pairing) && <div id="computer-pairing" className="grid min-w-0 gap-3 pb-3">
+      {!pairing && <>
+        <p id="computer-roles" className="text-zinc-400">Pair once. These computers reconnect automatically while the relay is running.</p>
+        <div id="computer-roles-choice" role="group" aria-label="Role of this computer" className="grid grid-cols-2 gap-1 rounded-md bg-zinc-900 p-1">
+          {["Controller", "Agent"].map((name, index) => <button id={"computer-role-"+index} key={name}
+            type="button" aria-pressed={agent === !!index} onClick={() => setAgent(!!index)}
+            className={cn("min-h-7 rounded px-1 font-medium", agent === !!index
+              ? "bg-zinc-700 text-zinc-100" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200")}>{name}</button>)}
+        </div>
+        {!agent ? <form id="computer-controller" className="grid min-w-0 gap-1" onSubmit={e => {
           e.preventDefault();
           if (mobilePairing || code.length !== 9) return;
-          attempt(() => { joinComputer(code); setCode(""); });
+          attempt(() => { joinComputer(code); setCode(""); setAdding(false); });
         }}>
           <label id="computer-code-label" htmlFor="computer-code" className="font-medium">
-            Controller <span id="computer-controller-purpose" className="font-normal text-zinc-400">· Run locally or send chats to an Agent</span>
+            Send chats from here
+            <span id="computer-controller-purpose" className="mt-1 block font-normal text-zinc-400">Choose Agent on the other computer and enter its code here.</span>
           </label>
           <div id="computer-controller-actions" className="flex flex-wrap gap-1">
-            <input id="computer-code" className={field+" w-28 flex-auto"} inputMode="numeric" placeholder="Code from Agent"
+            <input id="computer-code" className={cn(field,"w-28 flex-auto px-2 font-mono")} inputMode="numeric" placeholder="Code from Agent"
               aria-label="Nine-digit code from Agent" disabled={mobilePairing} value={code} autoComplete="off"
               onChange={e => setCode(e.target.value.replace(/\D/g, "").slice(0, 9))}/>
-            <Button id="computer-join" size="sm" type="submit" disabled={mobilePairing || code.length !== 9}>Pair Agent</Button>
+            <Button id="computer-join" variant="primary" size="sm" type="submit" disabled={mobilePairing || code.length !== 9}>Pair Agent</Button>
           </div>
-        </form>
-        <div id="computer-agent" className="grid min-w-0 gap-1">
+        </form> : <div id="computer-agent" className="grid min-w-0 gap-1">
           <p id="computer-agent-label" className="font-medium">
-            Agent <span id="computer-agent-purpose" className="font-normal text-zinc-400">· Run agents here</span>
+            Run chats here
+            <span id="computer-agent-purpose" className="mt-1 block font-normal text-zinc-400">Enter the code on the Controller.</span>
           </p>
-          <Button id="computer-invite" size="sm" disabled={mobilePairing} onClick={() => attempt(() => relay.invite(true))}>
+          <Button id="computer-invite" size="sm" disabled={mobilePairing} variant="primary" onClick={() => attempt(() => { relay.invite(true); setAdding(false); })}>
             Show code for Controller
           </Button>
-        </div>
+        </div>}
         {mobilePairing && <p id="computer-pair-busy" role="status" className="text-zinc-400">Finish pairing your phone or tablet first.</p>}
       </>}
       {state.computerInvite && <>
@@ -227,11 +278,13 @@ export function ComputersView({relay,mobilePairing}:{relay?:ReturnType<typeof re
         <p id="computer-join-status" role="status">{client.match ? "Approve on the Agent only if it also shows " + client.match + "." : client.status}</p>
         <Button id="computer-join-cancel" size="xs" onClick={cancelPairing}>Cancel pairing</Button>
       </>}
-    </>}
-    {exchange.devices.map(d => <ComputerPermissions key={d.id} device={d}/>)}
-    {!!exchange.history.length && <div className="grid min-w-0 divide-y divide-zinc-800 border-t border-zinc-800">
-      <h4 className="py-2 font-medium">Inbox and activity</h4>
-      {exchange.history.map(i => <TransferStatus key={i.peer+i.id} item={i}/>)}
     </div>}
+    {exchange.devices.map(d => <ComputerPermissions key={d.id} device={d}/>)}
+    {!!exchange.history.length && <details id="computer-history" open className="min-w-0 divide-y divide-zinc-800 border-t border-zinc-800">
+      <summary id="computer-history-toggle" className="cursor-pointer rounded py-2 hover:bg-zinc-800/50 focus-visible:outline-sky-500">
+        <h4 id="computer-history-title" className="inline font-medium">Inbox and activity</h4>
+      </summary>
+      {exchange.history.map(i => <TransferStatus key={i.peer+i.id} item={i}/>)}
+    </details>}
   </section>;
 }

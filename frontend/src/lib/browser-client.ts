@@ -37,6 +37,7 @@ let revision = Date.now() * 1000;
 type Placement = Omit<BrowserSurfaceLayout, "revision">;
 type Page = {
   opened?: Promise<void>;
+  keepRendering?: boolean;
   applied?: Placement;
   pending?: Placement;
   moving?: Promise<void>;
@@ -56,12 +57,31 @@ export function browserOpen(label: string, url: string, bounds: BrowserBounds) {
   return page.opened;
 }
 
+const OFFSCREEN = { x: -4096, y: -4096, width: 1280, height: 800 };
+
+/** A hidden native webview can suspend rendering. Keep agent pages offscreen
+ * until the editor places them, and reuse any page already on display. */
+export async function prepareAgentBrowser(label: string, url: string) {
+  const existing = hasBrowser(label);
+  const opened = browserOpen(label, url, OFFSCREEN);
+  const page = pages.get(label)!;
+  page.keepRendering = true;
+  await opened;
+  if (page.moving) await page.moving;
+  if (page.applied?.visible === false && !page.moving) {
+    await browserLayout(label, OFFSCREEN, true);
+  }
+  return existing;
+}
+
 // Native layout runs on a blocking thread pool. Serialize changes per page
 // and replace superseded positions while an earlier request is in flight.
 export function browserLayout(label: string, bounds: BrowserBounds, visible: boolean, inspector: Placement['inspector'] = null, viewport: Placement['viewport'] = null, zoom = 1) {
   const page = pages.get(label);
   if (isDetached(label) || !page?.opened) return Promise.resolve();
-  page.pending = { page: bounds, visible, inspector, viewport, zoom };
+  page.pending = !visible && page.keepRendering
+    ? { page: OFFSCREEN, visible: true, inspector: null, viewport: null, zoom }
+    : { page: bounds, visible, inspector, viewport, zoom };
   if (!page.moving) {
     page.moving = page.opened.then(async () => {
       while (page.pending) {

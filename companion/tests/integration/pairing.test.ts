@@ -223,7 +223,9 @@ it("rejects reverse chats per pairing even with permissive grants after restart"
   await vi.waitFor(()=>expect(agent.send).toHaveBeenCalledWith({kind:"denied",id:offer.id},expect.any(Function)));
   expect(native.receive).not.toHaveBeenCalled();
   expect(()=>restarted.submit(restarted.devices.find(d=>d.key==="controller")!,"chat","reverse",undefined,true)).toThrow();
-  expect(controller.send).not.toHaveBeenCalled();
+  expect(controller.send.mock.calls.map(([v])=>v)).toEqual([
+    {kind:"readiness",chats:"allow",replies:"allow",files:"deny"},
+  ]);
   expect(restarted.history).toHaveLength(0);
   restarted.receive(controller,{...offer,id:crypto.randomUUID()});
   await vi.waitFor(()=>expect(native.receive).toHaveBeenCalledTimes(1));
@@ -271,6 +273,7 @@ it("keeps computers out of Companion and enforces per-direction grants on encryp
     expect(host.state.connected).toEqual([phoneId.key]);
     const left=a.exchange.devices[0],right=b.exchange.devices[0];
     expect(left.rules).toEqual(denied);
+    await wait(()=>a.exchange.readiness.get(left.id)?.chats==="deny");
     expect(()=>a.exchange.submit(left,"chat","hello",undefined,true)).toThrow();
     a.exchange.update(left,{rules:{...denied,sendPrompt:"allow",receiveResponse:"allow",sendFiles:"allow"}});
     expect(await a.exchange.submit(left,"chat","hello",undefined,true)).toBe(false);
@@ -282,6 +285,8 @@ it("keeps computers out of Companion and enforces per-direction grants on encryp
     expect(b.native.run).toHaveBeenCalledTimes(1);
     await a.exchange.links.get(left.id)!.send({kind:"offer",id:receipt.id,prompt:"replayed",files:[],responses:true},()=>true);
     b.exchange.update(right,{rules:{...right.rules,sendResponse:"allow",receiveFiles:"ask"}});
+    await wait(()=>a.exchange.readiness.get(left.id)?.files==="ask");
+    expect(a.exchange.readiness.get(left.id)).toEqual({kind:"readiness",chats:"allow",replies:"allow",files:"ask"});
     const files=[{path:"nested/π.bin",size:chunkBytes+3,hash:"b".repeat(64)}];
     const unchecked={...files[0],path:"unchecked.bin"};
     const pending=a.exchange.submit(left,"one","attached",{token:"a",files:[unchecked,...files]},true,new Set([1]));
@@ -307,6 +312,7 @@ it("keeps computers out of Companion and enforces per-direction grants on encryp
     await wait(()=>b.exchange.history[0].state==="approval");
     b.exchange.update(right,{},true);
     expect(await blocked).toBe(false);
+    await wait(()=>!a.exchange.readiness.has(left.id));
     expect(b.native.run).toHaveBeenCalledTimes(2);
     expect(phone.state.ready).toBe(true);
     const restarted=new Exchange(b.native,b.storage,update,update);
@@ -349,7 +355,8 @@ it("recovers only the originating job and cuts off pending output and the exact 
   exchange.open(next);
   exchange.receive(next,{kind:"resume",id});
   await vi.waitFor(()=>expect(received).toContainEqual(expect.objectContaining({kind:"response",id,text:"before"})));
-  expect(second.send).not.toHaveBeenCalled();
+  expect(second.send).toHaveBeenCalledTimes(1);
+  expect(second.send).toHaveBeenCalledWith({kind:"readiness",chats:"deny",replies:"deny",files:"deny"},expect.any(Function));
   const restarted=new Exchange(native,storage,()=>{},()=>{});
   restarted.load("test");
   restarted.open(link);

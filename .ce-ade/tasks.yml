@@ -5,107 +5,126 @@
 # Set showInStatusBar: false to keep a task off the status bar.
 # MCP servers for this project go in mcp.json next to this file.
 
-"Install Deps":
-  command: "pnpm install"
-  color: "#8fbce1"
+"Groups":
+  "Companion": 
+    color: "#08cab4"
+    groupInTaskbar: true
+  "Tests": 
+    color: "#cef413"
+    groupInTaskbar: true
 
-"Run Dev Hidden":
-  command: "pnpm tauri dev"
-  detail: "Default for agent testing. Inspect the hidden app with ce-ade ui_tree and screenshot (PNG on Windows). Reuse either active dev task."
-  options:
-    env:
-      CE_ADE_DEV_HIDDEN: "1"
-      CE_ADE_AUTO_CLEAN: "1"
-  presentation:
-    reveal: silent
-  isBackground: true
-  readyPattern: "Finished .*dev.* profile"
-  mcpServer: "ce-ade"
+"Tasks":
+  "Install Deps":
+    command: "pnpm install"
+    color: "#8fbce1"
 
-"Run Dev":
-  command: "node scripts/run-dev.mjs"
-  options:
-    env:
-      CE_ADE_AUTO_CLEAN: "1"
-  detail: "Show the running debug window or start one. A reused window stays attached to its original task."
-  color: "#cef413"
-  isBackground: true
-  readyPattern: "Finished .*dev.* profile"
+  "Run Dev Hidden":
+    command: "pnpm tauri dev"
+    detail: "Default for agent testing. Inspect the hidden app with ce-ade ui_tree and screenshot (PNG on Windows). Reuse either active dev task."
+    options:
+      env:
+        CE_ADE_DEV_HIDDEN: "1"
+        CE_ADE_AUTO_CLEAN: "1"
+    presentation:
+      reveal: silent
+    isBackground: true
+    readyPattern: "Finished .*dev.* profile"
+    mcpServer: "ce-ade"
 
-"Run Daemon":
-  command: "node scripts/run-daemon.mjs"
-  detail: "Starts the debug profile's agent daemon without opening the window. It still stops after 60 seconds with nothing to do."
-  isBackground: true
-  readyPattern: "Daemon ready"
+  "Run Dev":
+    command: "node scripts/run-dev.mjs"
+    options:
+      env:
+        CE_ADE_AUTO_CLEAN: "1"
+    detail: "Show the running debug window or start one. A reused window stays attached to its original task."
+    color: "#cef413"
+    isBackground: true
+    readyPattern: "Finished .*dev.* profile"
 
-"Hosted Companion":
-  command: "pnpm --dir companion dev"
-  isBackground: true
-  readyPattern: "Companion ready at http://localhost:3000/demo"
+  "Run Daemon":
+    command: "node scripts/run-daemon.mjs"
+    detail: "Starts the debug profile's agent daemon without opening the window. It still stops after 60 seconds with nothing to do."
+    isBackground: true
+    readyPattern: "Daemon ready"
 
-"Hosted Companion Tests":
-  command: "pnpm --dir companion test"
-  group: test
+  "Hosted Companion":
+    command: "pnpm --dir companion dev"
+    isBackground: true
+    readyPattern: "Companion ready at http://localhost:3000/demo"
+    group: Companion
 
-"TS Check":
-  command: "pnpm ts:check"
-  color: "#16c498"
+  "Hosted Companion Build":
+    command: "pnpm --dir companion build"
+    group: Companion
 
-"Build":
-  command: "pnpm build:exe"
-  detail: "Signed Windows installer. This does not start the debug window."
-  color: "#35f835"
+  "Hosted Companion Tests":
+    command: "pnpm --dir companion test"
+    group: Companion
 
-"Cargo Audit":
-  command: |
-    cd src-tauri
-    cargo audit --file "Cargo.lock"
-  color: "#ffb22d"
+  "TS Check":
+    command: "pnpm ts:check"
+    color: "#16c498"
+    group: Tests
 
-"Quick Clean":
-  command: "cargo run --quiet --locked --offline --manifest-path scripts/cache-maintenance/Cargo.toml -- quick"
-  detail: "Clear Rust incremental caches and abandoned archives when Cargo is idle. Keep compiled dependencies and installers."
-  showInStatusBar: false
-  color: "#ffb22d"
+  "Build":
+    command: "pnpm build:exe"
+    detail: "Signed Windows installer. This does not start the debug window."
+    color: "#35f835"
+    group: Tests
 
-"Cargo Clean":
-  command: |
-    cd src-tauri
-    cargo clean
-  color: "#ff0202"
-  
-"Cargo Check":
-  command: "cargo check"
-  options:
-    cwd: "src-tauri"
-  color: "#16c498"
+  "Cargo Audit":
+    command: |
+      cd src-tauri
+      cargo audit --file "Cargo.lock"
+    color: "#ffb22d"
+    group: Tests
 
-"Sandbox Tests":
-  command: "cargo test --manifest-path src-tauri/Cargo.toml --test sandbox -- --nocapture"
-  group: test
-  showInStatusBar: false
+  "Quick Clean":
+    command: "cargo run --quiet --locked --offline --manifest-path scripts/cache-maintenance/Cargo.toml -- quick"
+    detail: "Clear Rust incremental caches and abandoned archives when Cargo is idle. Keep compiled dependencies and installers."
+    showInStatusBar: false
+    color: "#ffb22d"
+    group: Tests
 
-"Sandbox Benchmark":
-  command: "cargo test --manifest-path src-tauri/Cargo.toml --test sandbox -- --ignored --exact windows_worker::measure_windows --nocapture"
-  group: test
-  showInStatusBar: false
+  "Cargo Clean":
+    command: |
+      cd src-tauri
+      cargo clean
+    color: "#ff0202"
+    group: Tests
+    
+  "Cargo Check":
+    command: "cargo check"
+    options:
+      cwd: "src-tauri"
+    color: "#16c498"
+    group: Tests
 
-"Provider Gate":
-  command: "node scripts/provider-gate.mjs"
-  detail: "Checks every installed agent CLI against ce-ade's rules. Uses your sign-ins and small models, about 3 minutes."
-  group: test
-  color: "#b48ef0"
-  showInStatusBar: false
+  "Sandbox Tests":
+    command: "cargo test --manifest-path src-tauri/Cargo.toml --test sandbox -- --nocapture"
+    group: Tests
 
-"Provider Gate (changed)":
-  command: "node scripts/provider-gate.mjs --changed"
-  detail: "Only the agents whose CLI version or driver code changed since they last passed."
-  group: test
-  color: "#b48ef0"
-  showInStatusBar: false
+  "Sandbox Benchmark":
+    command: "cargo test --manifest-path src-tauri/Cargo.toml --test sandbox -- --ignored --exact windows_worker::measure_windows --nocapture"
+    showInStatusBar: false
+    group: Tests
 
-"Bump":
-  command: |
-    node scripts/bump-version.mjs
-    exit $LASTEXITCODE
-  color: "#c49816"
+  "Provider Gate":
+    command: "node scripts/provider-gate.mjs"
+    detail: "Checks every installed agent CLI against ce-ade's rules. Uses your sign-ins and small models, about 3 minutes."
+    group: Tests
+    color: "#b48ef0"
+    showInStatusBar: false
+
+  "Provider Gate (changed)":
+    command: "node scripts/provider-gate.mjs --changed"
+    detail: "Only the agents whose CLI version or driver code changed since they last passed."
+    group: Tests
+    color: "#b48ef0"
+    showInStatusBar: false
+
+  "Bump":
+    command: |
+      node scripts/bump-version.mjs
+      exit $LASTEXITCODE
+    color: "#c49816"

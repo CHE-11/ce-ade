@@ -25,7 +25,23 @@ export type Offer = {
   kind: "offer"; id: string; files: ExchangeFile[]; prompt: string; responses: boolean;
 };
 type Control = "finish" | "cancel" | "denied" | "resume" | "missing";
-export type Packet = Offer
+// Only the effective capabilities cross the link. No paths, keys or project names.
+export type AgentReadiness = {
+  kind: "readiness"; chats: Rule | "inbox" | "provider"; replies: Rule; files: Rule;
+};
+export function chatBlock(status?: AgentReadiness) {
+  switch (status?.chats) {
+    case "deny": return "Incoming chats are off on the Agent";
+    case "inbox": return "The Agent needs an inbox";
+    case "provider": return "The Agent needs a provider";
+    default: return "";
+  }
+}
+export function directText(rules: Rules, status: AgentReadiness | undefined, hasFiles: boolean) {
+  return !hasFiles && rules.sendPrompt === "allow" && status?.chats === "allow" &&
+    rules.receiveResponse !== "ask" && (rules.receiveResponse === "deny" || status.replies !== "ask");
+}
+export type Packet = Offer | AgentReadiness
   | { kind: "chunk"; id: string; index: number; offset: number; data: string }
   | { kind: "ready"; id: string; step: number }
   | { [K in Control]: { kind: K; id: string } }[Control]
@@ -44,6 +60,11 @@ function validFile(f: ExchangeFile) {
 export function packet(value: unknown): value is Packet {
   if (!value || typeof value !== "object") return false;
   const p = value as Packet;
+  if (p.kind === "readiness") {
+    const rule = (v: unknown) => v === "allow" || v === "ask" || v === "deny";
+    return Object.keys(p).length === 4 && rule(p.replies) && rule(p.files) &&
+      (rule(p.chats) || p.chats === "inbox" || p.chats === "provider");
+  }
   if (typeof p.id !== "string" || !uuid.test(p.id)) return false;
   const keys = Object.keys(p).length;
   switch (p.kind) {

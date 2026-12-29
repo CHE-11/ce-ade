@@ -918,7 +918,7 @@ test("Connect auto-starts a saved relay, keeps independent approvals and stays r
   assert.equal(starts.length,2);
 });
 
-async function panelFixture(name, fetchMock) {
+async function panelFixture(name, fetchMock, history = []) {
   const source = await readFile(new URL("../../components/Panels/ConnectPanel/" + name + ".tsx", import.meta.url), "utf8");
   const {outputText} = ts.transpileModule(source, {compilerOptions:{
     jsx:ts.JsxEmit.ReactJSX, module:ts.ModuleKind.CommonJS, target:ts.ScriptTarget.ES2022,
@@ -926,8 +926,9 @@ async function panelFixture(name, fetchMock) {
   const slots=[], controls=new Map(), exports={};
   let index=0;
   function jsx(type, props) {
-    if (props.id) controls.set(props.id, props);
-    return props;
+    const element = { ...props, tag: type };
+    if (props.id) controls.set(props.id, element);
+    return element;
   }
   const mocks={
     react:{
@@ -950,6 +951,7 @@ async function panelFixture(name, fetchMock) {
     "react/jsx-runtime":{jsx, jsxs:jsx},
     "@/lib/cn":{cn:()=>""},
     "./qr":{qrPath:()=>"path",qrSize:()=>49},
+    "@/lib/stores/remote-computers":{ useComputers() {}, exchange:{ devices:[], history } },
   };
   new Function("require","exports","requestAnimationFrame","setTimeout","fetch",outputText)(
     key=>mocks[key] ?? {}, exports, ()=>{}, ()=>0, fetchMock);
@@ -961,6 +963,114 @@ async function panelFixture(name, fetchMock) {
     return controls;
   };
 }
+
+test("execution picker stays local until the current project has a Git remote", async () => {
+  const source = await readFile(new URL("../../components/Agent/RemoteConversation.tsx", import.meta.url), "utf8");
+  const js = ts.transpileModule(source, {compilerOptions:{
+    jsx:ts.JsxEmit.ReactJSX, module:ts.ModuleKind.CommonJS, target:ts.ScriptTarget.ES2022,
+  }}).outputText;
+  const requests = new Map(), controls = new Map(), api = {};
+  const jsx = (tag,props) => { if (props.id) controls.set(props.id,props); return props; };
+  let result, cleanup, current;
+  const device = {owner:"peer",id:"agent",name:"Agent",rules:{sendPrompt:"allow"}};
+  const mocks = {
+    react:{
+      useState:()=>[result,value=>{result=value;}],
+      useEffect(effect,[project]) {
+        if (current === project) return;
+        current=project;
+        cleanup?.();
+        cleanup=effect();
+      },
+    },
+    "react/jsx-runtime":{jsx,jsxs:jsx},
+    "@/lib/git-client":{projectGitAccess:project=>new Promise(resolve=>requests.set(project,resolve))},
+    "@/lib/remote/protocol":await load("../remote/protocol.ts"),
+    "@/lib/stores/remote-computers":{useComputers(){},exchange:{
+      devices:[device],links:new Map([["agent",{}]]),readiness:new Map(),
+    }},
+  };
+  new Function("require","exports","window",js)(name=>mocks[name]??{},api,new EventTarget());
+  function render(project) {
+    controls.clear();
+    api.ExecutionComputerPicker({id:"picker",project});
+    return controls.get("picker");
+  }
+  assert.equal(render("old").disabled,true);
+  assert.equal(render("folder").disabled,true);
+  requests.get("folder")("notRepository");
+  await Promise.resolve();
+  requests.get("old")("withRemote");
+  await Promise.resolve();
+  assert.equal(render("folder").disabled,true);
+  assert.match(controls.get("picker-local").children,/not a Git repo/i);
+  render("local");
+  requests.get("local")("localOnly");
+  await Promise.resolve();
+  assert.equal(render("local").disabled,true);
+  assert.match(controls.get("picker-local").children,/no Git remote/i);
+  render("shared");
+  requests.get("shared")("withRemote");
+  await Promise.resolve();
+  assert.equal(typeof render("shared").onValueChange,"function");
+  assert.equal(controls.has("picker-agents"),true);
+  cleanup();
+});
+
+test("computer pairing shows one role at a time and preserves a partly entered code", async () => {
+  const render = await panelFixture("ComputersView");
+  const props = {relay:{state:{ready:true}},mobilePairing:false};
+  const controls = render(props);
+  assert.equal(controls.has("computer-invite"),false);
+  assert.equal(controls.get("computer-join").disabled,true);
+  controls.get("computer-code").onChange({target:{value:"123 456-789"}});
+  controls.get("computer-role-1").onClick();
+  render(props);
+  assert.equal(controls.has("computer-invite"),true);
+  assert.equal(controls.has("computer-code"),false);
+  controls.get("computer-role-0").onClick();
+  render(props);
+  assert.equal(controls.get("computer-code").value,"123456789");
+  assert.equal(controls.get("computer-join").disabled,false);
+  render({...props,mobilePairing:true});
+  assert.equal(controls.get("computer-join").disabled,true);
+});
+
+test("only trusted text skips review and readiness never grants permission", async () => {
+  const {directText, denied, packet, chatBlock} = await load("../remote/protocol.ts");
+  const local = {...denied,sendPrompt:"allow",receiveResponse:"allow"};
+  const agent = {kind:"readiness",chats:"allow",replies:"allow",files:"allow"};
+  assert.equal(packet(agent),true);
+  assert.equal(packet({...agent,project:"private"}),false);
+  assert.equal(packet({...agent,chats:"unknown"}),false);
+  assert.equal(directText(local,agent,false),true);
+  assert.equal(directText(local,agent,true),false);
+  assert.equal(directText(local,undefined,false),false);
+  assert.equal(directText(denied,agent,false),false);
+  for (const key of ["sendPrompt","receiveResponse"]) {
+    assert.equal(directText({...local,[key]:"ask"},agent,false),false);
+  }
+  for (const key of ["chats","replies"]) {
+    assert.equal(directText(local,{...agent,[key]:"ask"},false),false);
+  }
+  for (const chats of ["deny","inbox","provider"]) {
+    assert.ok(chatBlock({...agent,chats}));
+    assert.equal(directText(local,{...agent,chats},false),false);
+  }
+});
+
+test("Inbox and activity groups transfers in an initially open disclosure only when history exists", async () => {
+  const history = [];
+  const render = await panelFixture("ComputersView", undefined, history);
+  assert.equal(render({}).has("computer-history"), false);
+  history.push({ peer: "desktop", id: "one" }, { peer: "desktop", id: "two" });
+  const section = render({}).get("computer-history");
+  assert.equal(section?.tag, "details");
+  assert.equal(section.open, true);
+  const [summary, rows] = section.children;
+  assert.equal(summary.tag, "summary");
+  assert.deepEqual(rows.map(row => row.item), history);
+});
 
 test("Stop relay cancels form activation before switching to Connect",async()=>{
   const render=await panelFixture("RelaySettings");

@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { browserAddress, browserLabel, BROWSER_TAB_LIMIT, markBrowserLocation, newBrowserKey } from "./browser-address";
 import { sameProject } from "./paths";
-import { browserOpen, browserNavigate, releaseBrowser, retainBrowser, browserReload, browserReply, browserSyncTabs, type BrowserTabSnapshot } from "./browser-client";
+import { prepareAgentBrowser, browserNavigate, releaseBrowser, retainBrowser, browserReload, browserReply, browserSyncTabs, type BrowserTabSnapshot } from "./browser-client";
 import { savedBrowsers, saveBackgroundBrowser, activeTabOf, tabTitle, useEditor, type BrowserEditorTab } from "./stores/editor";
 
 type BrowserRequest = {
@@ -93,118 +93,68 @@ function releasePage(key: string) {
   if (owners.delete(key)) releaseBrowser(browserLabel(key));
 }
 
-async function runBackgroundRequest({ project, action, key, url }: BrowserRequest) {
-  const { tabs, active } = savedBrowsers(project);
+async function runRequest({ project, action, key, url }: BrowserRequest) {
+  if (!project) throw new Error("Browser project missing. Start a new agent session.");
+  const editor = useEditor.getState();
+  const live = isVisibleProject(project);
+  const { tabs, active } = live
+    ? { tabs: browserTabs(), active: activeTabOf(editor)?.id ?? null }
+    : savedBrowsers(project);
   if (action === "list") return { tabs: tabs.map(tab => describe(tab, active)) };
-  const current = key ? tabs.find(tab => tab.key === key) : tabs.find(tab => tab.id === active) ?? tabs[0];
+
+  const current = key ? tabs.find(tab => tab.key === key)
+    : live ? focusedBrowser() : tabs.find(tab => tab.id === active) ?? tabs[0];
   if (key && !current) throw new Error("That browser tab is not open in this project.");
-  if (action === "close" && current && key) {
-    useEditor.getState().dropSavedTabs(project, [current.id]);
+  if (action === "close") {
+    if (!key || !current) throw new Error("That browser tab is not open.");
+    editor.dropSavedTabs(project, [current.id]);
     return { key };
   }
-  const opening = action === "open" || (action === "navigate" && !current);
+
   let tab = current;
-  if (opening || action === "navigate") {
+  if (action === "open" || action === "navigate") {
     const address = browserAddress(url ?? "");
     if (!address) throw new Error("That address cannot be opened.");
-    if (opening && tabs.length >= BROWSER_TAB_LIMIT) throw new Error("Close a browser tab first.");
-    tab = saveBackgroundBrowser(project, opening || !current
-      ? { kind: "browser", key: newBrowserKey(), id: "", url: address, title: "" }
-      : { ...current, url: address }, true);
+    if (action === "open" || !current) {
+      if (tabs.length >= BROWSER_TAB_LIMIT) {
+        throw new Error(`Close a browser tab first. ${BROWSER_TAB_LIMIT} are already open.`);
+      }
+      if (live) {
+        const id = editor.openBrowser(address, { group: preferredBrowserGroup(), background: true });
+        const opened = useEditor.getState().tabs[id];
+        if (opened?.kind !== "browser") throw new Error("That address cannot be opened.");
+        tab = opened;
+      } else {
+        tab = saveBackgroundBrowser(project, { kind: "browser", key: newBrowserKey(), id: "", url: address, title: "" });
+      }
+    } else if (current.url !== address) {
+      if (live) {
+        // The bridge drives navigation even before BrowserTab has ever been visible.
+        // Suppress a second navigation from its URL effect when mounted.
+        markBrowserLocation(current.key, address);
+        editor.setBrowser(current.id, { url: address });
+        tab = { ...current, url: address };
+      } else {
+        tab = saveBackgroundBrowser(project, { ...current, url: address });
+      }
+    }
   } else if (action !== "show" && action !== "reload") {
     throw new Error("Unknown browser request.");
   }
+
   if (!tab?.url) throw new Error("That browser tab is not open.");
   const label = browserLabel(tab.key);
   retainPage(project, tab.key);
-  await browserOpen(label, tab.url, { x: -4096, y: -4096, width: 1280, height: 800 });
-  if (action === "reload" || (action === "navigate" && current?.url === tab.url)) {
+  const existing = await prepareAgentBrowser(label, tab.url);
+  if (existing && (action === "reload" || (action === "navigate" && current?.url === tab.url))) {
     await browserReload(label);
-  } else if (action === "navigate" && current) {
+  } else if (existing && action === "navigate") {
     await browserNavigate(label, tab.url);
   }
-  return describe(tab, opening || action === "navigate" ? tab.id : active);
+  return describe(tab, active);
 }
 
-async function runRequest(request: BrowserRequest) {
-  if (!request.project) throw new Error("Browser project missing. Start a new agent session.");
-  if (!isVisibleProject(request.project)) return runBackgroundRequest(request);
-  const editor = useEditor.getState();
-  const url = request.url?.trim() ?? "";
-  const key = request.key?.trim() ?? "";
-  if (request.action === "list") {
-    return { tabs: currentTabSnapshots() };
-  }
-  if (key && !tabByKey(key)) throw new Error("That browser tab is not open in this project.");
-  if (request.action === "open") {
-    if (browserTabs().length >= BROWSER_TAB_LIMIT) {
-      throw new Error(`Close a browser tab first. ${BROWSER_TAB_LIMIT} are already open.`);
-    }
-    const group = preferredBrowserGroup();
-    const id = editor.openBrowser(url, group ? { group } : undefined);
-    const tab = id ? useEditor.getState().tabs[id] : undefined;
-    if (!id || tab?.kind !== "browser") throw new Error("That address cannot be opened.");
-    retainPage(request.project, tab.key);
-    return describe(tab, tab.id);
-  }
-  if (request.action === "navigate") {
-    const current = key ? tabByKey(key) : focusedBrowser();
-    if (!current) {
-      if (browserTabs().length >= BROWSER_TAB_LIMIT) {
-        throw new Error(`Close a browser tab first. ${BROWSER_TAB_LIMIT} are already open.`);
-      }
-      const group = preferredBrowserGroup();
-      const id = editor.openBrowser(url, group ? { group } : undefined);
-      const tab = id ? useEditor.getState().tabs[id] : undefined;
-      if (!id || tab?.kind !== "browser") throw new Error("That address cannot be opened.");
-      retainPage(request.project, tab.key);
-      return describe(tab, tab.id);
-    }
-    retainPage(request.project, current.key);
-    const sameUrl = current.url === url;
-    if (!sameUrl && !editor.setBrowser(current.id, { url })) throw new Error("That address cannot be opened.");
-    const group = useEditor.getState().groups.find((item) => item.tabs.includes(current.id));
-    useEditor.getState().activate(current.id, group?.id);
-    if (sameUrl) await browserReload(browserLabel(current.key));
-    const next = useEditor.getState().tabs[current.id];
-    if (next?.kind !== "browser") throw new Error("That browser tab is not open.");
-    return describe(next, next.id);
-  }
-  if (request.action === "reload") {
-    const current = key ? tabByKey(key) : focusedBrowser();
-    if (!current) throw new Error("That browser tab is not open.");
-    retainPage(request.project, current.key);
-    const group = useEditor.getState().groups.find((item) => item.tabs.includes(current.id));
-    useEditor.getState().activate(current.id, group?.id);
-    await browserReload(browserLabel(current.key));
-    const next = useEditor.getState().tabs[current.id];
-    if (next?.kind !== "browser") throw new Error("That browser tab is not open.");
-    return describe(next, next.id);
-  }
-  if (request.action === "show") {
-    const current = key ? tabByKey(key) : focusedBrowser();
-    if (!current) throw new Error("That browser tab is not open.");
-    retainPage(request.project, current.key);
-    const group = useEditor.getState().groups.find((item) => item.tabs.includes(current.id));
-    if (group && group.active !== current.id) {
-      useEditor.getState().activate(current.id, group.id);
-    } else if (!group) {
-      useEditor.getState().activate(current.id, undefined);
-    }
-    const next = useEditor.getState().tabs[current.id];
-    if (next?.kind !== "browser") throw new Error("That browser tab is not open.");
-    return describe(next, next.id);
-  }
-  if (request.action === "close") {
-    const tab = tabByKey(key);
-    if (!tab) throw new Error("That browser tab is not open.");
-    useEditor.getState().closeTabs([tab.id]);
-    return { key: tab.key };
-  }
-  throw new Error("Unknown browser request.");
-}
-
-/** Opens, moves, and lists editor browser tabs when the agent asks. */
+/** Serve agent requests without changing the user's editor selection. */
 export function startBrowserAgent() {
   let lastSnapshot = "";
   const pushTabs = () => {

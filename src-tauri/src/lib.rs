@@ -2275,6 +2275,11 @@ async fn linked_worktree_names(paths: Vec<String>) -> Result<std::collections::H
 }
 
 #[tauri::command]
+async fn project_git_access(project: String) -> Result<git::worktrees::ProjectGitAccess, String> {
+    blocking(move || git::worktrees::project_git_access(&project)).await
+}
+
+#[tauri::command]
 async fn list_worktrees(project:String, repo:String) -> Result<Vec<git::worktrees::Checkout>,String> {
     blocking(move || git::worktrees::list(&project,&repo)).await
 }
@@ -3184,7 +3189,7 @@ pub fn run() {
             save_agent_media,
             swarm_prompt,
             swarm_cleanup,
-            linked_worktree_names, list_worktrees, worktree_status, create_worktree, lock_worktree, unlock_worktree, remove_worktree,
+            linked_worktree_names, project_git_access, list_worktrees, worktree_status, create_worktree, lock_worktree, unlock_worktree, remove_worktree,
             swarm_worktree_tasks,
             swarm_control,
             swarm_recovery,

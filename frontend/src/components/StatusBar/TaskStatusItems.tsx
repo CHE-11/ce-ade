@@ -15,7 +15,7 @@ function statusItems(tasks: ProjectTask[]) {
   const groups = new Map<string, ProjectTask[]>();
   for (const task of tasks) {
     if (!task.statusBar) continue;
-    if (!task.group) {
+    if (!task.group || task.groupOptions?.groupInTaskbar === false) {
       items.push(task);
       continue;
     }
@@ -30,9 +30,9 @@ function statusItems(tasks: ProjectTask[]) {
   return items;
 }
 
-function TaskGroup({ kind, children }: { kind: string; children: ReactNode }) {
+function TaskGroup({ kind, options, children }: { kind: string; options: ProjectTask["groupOptions"]; children: ReactNode }) {
   const id = `status-task-group-${useId()}`;
-  const label = kind.charAt(0).toUpperCase() + kind.slice(1);
+  const label = options?.name ?? (kind.charAt(0).toUpperCase() + kind.slice(1));
   const panel = useRef<HTMLDivElement>(null);
   return (
     <>
@@ -44,8 +44,11 @@ function TaskGroup({ kind, children }: { kind: string; children: ReactNode }) {
           panel.current.style.left = `clamp(8px, ${rect.left + rect.width / 2}px - 8rem, 100vw - 16rem - 8px)`;
           panel.current.style.bottom = `${window.innerHeight - rect.top + 4}px`;
         }}>
+        {options?.color && (
+          <span id={`${id}-color`} className="size-2 shrink-0 rounded-full" style={{ backgroundColor: options.color }} />
+        )}
         <span id={`${id}-label`} className="max-w-28 truncate">{label}</span>
-        <ChevronUp size={12} aria-hidden="true" />
+        <ChevronUp id={`${id}-icon`} size={12} aria-hidden="true" />
       </button>
       <div id={`${id}-popover`} ref={panel} popover="auto" role="dialog" aria-label={label}
         className="fixed inset-auto m-0 max-h-[calc(100vh-4rem)] w-64 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-lg border border-zinc-700 bg-zinc-900 p-1 text-xs text-zinc-200 shadow-xl">
@@ -140,7 +143,7 @@ export function TaskStatusItems() {
       <div id="status-tasks-scroll" key={path} ref={scroller} className="min-w-0 overflow-x-auto overflow-y-hidden [scrollbar-width:none]">
         <div id="status-task-row" ref={row} className="flex h-full w-max gap-[var(--status-bar-task-gap)]">
           {items.map(item => "kind" in item ? (
-            <TaskGroup key={`group:${item.kind}`} kind={item.kind}>
+            <TaskGroup key={`group:${item.kind}`} kind={item.kind} options={item.tasks[0]?.groupOptions}>
               {item.tasks.map(task => taskButton(task, true))}
             </TaskGroup>
           ) : taskButton(item, false))}

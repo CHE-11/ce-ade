@@ -136,6 +136,8 @@ export interface CheckoutChange extends FileChange {
 
 export type LinkedWorktreeNames = Record<string, string>;
 
+export type ProjectGitAccess = "notRepository" | "localOnly" | "withRemote";
+
 export interface WorktreeCheckout {
   path: string;
   branch: string;

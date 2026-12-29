@@ -246,35 +246,42 @@ export function ConnectRuntime() {
     setPairError("");
     setSettings(false);
   }
+  const [mobile, setMobile] = useState(false);
+  useEffect(() => {
+    if (pending) setMobile(true);
+    else if (state?.computerInvite) setMobile(false);
+  }, [pending, state?.computerInvite]);
   const expanded = settings;
   const showPairing = ready && (pending || pairing);
   if (!main) return null;
+  const relaySettings = <RelaySettings open={expanded} toggle={() => setSettings(!expanded)} origin={relayUrl}
+        setOrigin={value => { setRelayUrl(value); setError(""); }} name={label} setName={setLabel}
+        desktopId={self?.id} paired={!!phones.length} running={!!relay} start={() => startRelay()} stop={stop} error={error}/>;
   return <>
     {connection && <Hosted key={session} relay={connection} observe={observe} bridge={bridge} sources={connectSources()}
       sharing={SharingControls} render={view => sharing ? createPortal(view, sharing) : null} />}
     {createPortal(<section id="connect-controls" className="mx-auto max-w-2xl px-3 pb-4 text-xs text-zinc-200 [overflow-wrap:anywhere] [&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-sky-500 [&_button:active]:brightness-90 [&_button]:motion-reduce:transition-none">
-      <header id="connect-header" className="flex h-10 items-center">
-        <h2 id="connect-title" className="text-sm font-medium text-zinc-100">Connect</h2>
-      </header>
-      <div id="connect-summary" className="flex items-start gap-2 pb-3 pt-1">
-        <Monitor size={16} className="shrink-0 text-zinc-400"/>
-        <div id="connect-desktop" className="min-w-0 flex-1">
-          <div id="connect-name-row" className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-            <strong id="connect-name" className="font-medium text-zinc-100">{label.trim() || "My desktop"}</strong>
-            <span id="connect-state" role="status" className="flex items-center gap-1.5 text-zinc-400">
-              {connecting ? <LoaderCircle size={12} className="motion-safe:animate-spin"/> :
-                <span id="connect-indicator" className={cn("size-1.5 shrink-0 rounded-full", ready ? "bg-emerald-400" : relay ? "bg-amber-400" : "bg-zinc-500")}/>}
-              {status}
-            </span>
+      <header id="connect-header" className="flex items-center gap-2 py-3">
+        <h2 id="connect-title" className="sr-only">Connect</h2>
+        <div id="connect-summary" className="flex min-w-0 flex-1 items-center gap-2">
+          <Monitor size={18} className="shrink-0 text-zinc-400"/>
+          <div id="connect-desktop" className="min-w-0">
+            <div id="connect-name-row" className="flex flex-wrap items-center gap-x-2">
+              <strong id="connect-name" className="font-medium text-zinc-100">{label.trim() || "My desktop"}</strong>
+              <span id="connect-state" role="status" className="flex items-center gap-1.5 text-zinc-400">
+                {connecting ? <LoaderCircle size={12} className="motion-safe:animate-spin"/> :
+                  <span id="connect-indicator" className={cn("size-1.5 shrink-0 rounded-full", ready ? "bg-emerald-400" : relay ? "bg-amber-400" : "bg-zinc-500")}/>}
+                {ready ? "Relay connected" : status}
+              </span>
+            </div>
+            {relayUrl ? <p id="connect-host" tabIndex={0} title={relayUrl} aria-label={relayUrl}
+              className="truncate text-zinc-400 focus:whitespace-normal">{relayUrl.replace(/^https:\/\//, "")}</p>
+              : <p id="connect-intro" className="mt-1 text-zinc-400">Use the same relay on each device to pair them.</p>}
           </div>
-          {relayUrl ? <p id="connect-host" tabIndex={0} title={relayUrl} aria-label={relayUrl}
-            className="mt-1 truncate text-zinc-400 focus:whitespace-normal">{relayUrl.replace(/^https:\/\//, "")}</p>
-            : <p id="connect-intro" className="mt-1 text-zinc-400">Connect to your relay to pair another computer or use Companion on a phone or tablet.</p>}
         </div>
-      </div>
-      {ready && <Button id="connect-quick-stop" size="sm" className="mb-3 w-full" onClick={stop}>
-        <Unplug size={14}/> Stop Relay
-      </Button>}
+        {ready && <Button id="connect-quick-stop" size="sm" variant="ghost" className="size-7 shrink-0 p-0"
+          title="Stop relay" aria-label="Stop relay" onClick={stop}><Unplug size={14}/></Button>}
+      </header>
       {!relay && !expanded && <Button id="connect-quick-start" size="sm" className="mb-3 w-full" variant="primary"
         disabled={!self} onClick={() => relayUrl ? startRelay() : setSettings(true)}>{relayUrl ? "Connect" : "Set up connection"}</Button>}
       {relay && !ready && <Button id="connect-recovery" size="sm" className="mb-3" onClick={() => failed ? startRelay(true) : stop()}>
@@ -282,74 +289,88 @@ export function ConnectRuntime() {
       </Button>}
       {notice && <p id="connect-notice" role="status">{notice}</p>}
       {error && !expanded && <p id="connect-summary-error" role="alert" className="text-red-400">{error}</p>}
-      <RelaySettings open={expanded} toggle={() => setSettings(!expanded)} origin={relayUrl}
-        setOrigin={value => { setRelayUrl(value); setError(""); }} name={label} setName={setLabel}
-        desktopId={self?.id} paired={!!phones.length} running={!!relay} start={() => startRelay()} stop={stop} error={error}/>
-      <ComputersView relay={relay} mobilePairing={!!pending || pairing} />
-      <div id="connect-grants" ref={setSharing}/>
-      <details id="connect-notifications" className="group border-t border-zinc-800">
-        <summary id="connect-notifications-label" className="flex cursor-pointer list-none items-center gap-2 rounded py-3 hover:bg-zinc-800/50 focus-visible:outline-sky-500">
-          <Bell size={16} className="shrink-0 text-zinc-400"/>
-          <span id="connect-notifications-text" className="min-w-0 flex-1">
-            <span id="connect-notifications-title" className="block font-medium">Chat Notifications</span>
-            <span id="connect-notifications-summary" role="status" className="block text-zinc-400">
-              {alerts ? `On · ${alertOptions.length - muted.length} of ${alertOptions.length} alerts` : "Off"}
-            </span>
-          </span>
-          <ChevronRight size={14} className="shrink-0 text-zinc-400 group-open:rotate-90"/>
-        </summary>
-        <label id="connect-alerts-label" className="flex items-start gap-2 pb-3">
-          <input id="connect-alerts" type="checkbox" checked={alerts} className="mt-0.5" onChange={e => {
-            const enabled = e.currentTarget.checked;
-            localStorage.setItem("relay.alerts", enabled ? "on" : "off");
-            setAlerts(enabled);
-          }}/>
-          <span id="connect-alerts-text">Send chat notifications
-            <span id="connect-alerts-hint" className="mt-1 block text-zinc-400">Shared chats only. Keep this desktop connected to the relay.</span>
-          </span>
-        </label>
-        {alerts && <fieldset id="connect-alert-options" className="grid gap-1 pb-3 pl-5">
-          <legend className="sr-only">Chat notifications</legend>
-          {alertOptions.map(([event, label]) =>
-            <label key={event} className="flex min-h-6 items-center gap-2">
-              <input id={"connect-alert-" + event} type="checkbox" checked={!muted.includes(event)}
-                onChange={e => {
-                  const enabled = e.currentTarget.checked;
-                  localStorage.setItem("relay.alerts." + event, enabled ? "on" : "off");
-                  setMuted(enabled ? muted.filter(item => item !== event) : [...muted, event]);
-                }}/>
-              {label}
-            </label>)}
-          <p id="connect-alert-status" role="status" className="mt-1 text-zinc-400">
-            {!connection?.grant ? "Start sharing to send alerts. " : ""}
-            {phones.length > 0 && `${phones.filter(phone => phone.subscription).length} of ${phones.length} devices subscribed. `}
-            {phones.some(phone => !phone.subscription) && "Enable notifications in Companion settings on each device."}
-          </p>
-        </fieldset>}
-      </details>
-      {pairError && <p id="connect-pair-error" role="alert" className="text-red-400">{pairError}</p>}
-      {showPairing && relay && (waiting && !pending ? <p id="connect-generating" role="status">Creating invitation…</p> :
-        <PairDevice key={pending || offer?.token} relay={relay} access={sharingSummary(connection?.grant, true)}
-          close={closePairing} refresh={invite} approve={() => {
-            try { relay.approve(pending!); closePairing(); }
-            catch { setPairError("Could not save this device. Check desktop storage and pair again."); closePairing(); }
-          }}/>)}
-      {(!!phones.length || ready) && <section id="connect-device-list" className="border-t border-zinc-800 py-3">
-        <DeviceList phones={phones} connected={state?.connected ?? []} visible={!!target} revoke={revokeRelay}
-          notification={ready ? notification : undefined}
-          disconnect={key => relay?.disconnect(key)} rename={(key, name) => {
-            if (relay) relay.rename(key, name);
-            else savePhones(phones.map(p => p.key === key ? {...p, name} : p));
-          }}/>
-        {!phones.length && !showPairing && <div id="connect-empty" className="grid justify-items-center gap-1 py-4 text-center">
-          <Smartphone size={22} className="mb-1 text-zinc-400"/>
-          <strong id="connect-empty-title" className="font-medium">No phones or tablets paired</strong>
-          <p id="connect-empty-hint" className="text-zinc-400">Pair a phone or tablet to use Companion.</p>
-        </div>}
-        {ready && !showPairing && !state?.computerInvite && <Button id="connect-invite" size="sm" variant="primary" className="mt-2 w-full px-1"
-          onClick={offer ? () => setPairing(true) : invite}><QrCode size={14}/>{offer ? "Show QR" : "Pair phone or tablet"}</Button>}
-        {ready && !!phones.length && notification.feedback}
-      </section>}
+      {!ready && relaySettings}
+      <div id="connect-devices-area" hidden={!relay && !relayUrl && !phones.length && !exchange.devices.length}>
+        <nav id="connect-device-types" aria-label="Device type" className="flex gap-4 border-b border-zinc-800">
+          {([false, true] as const).map(phone => <button id={phone ? "connect-mobile-tab" : "connect-computers-tab"}
+            key={String(phone)} type="button" aria-pressed={mobile === phone}
+            aria-controls={phone ? "connect-mobile" : "connect-desktops"} onClick={() => setMobile(phone)}
+            className={cn("flex min-w-0 items-center gap-1.5 border-b-2 py-2 font-medium",
+              mobile === phone ? "border-sky-500 text-zinc-100" : "border-transparent text-zinc-400 hover:text-zinc-200")}>
+            {phone ? <Smartphone size={14}/> : <Monitor size={14}/>}
+            {phone ? "Phones & tablets" : "Computers"}
+          </button>)}
+        </nav>
+        <div id="connect-desktops" hidden={mobile}>
+          <ComputersView relay={relay} mobilePairing={!!pending || pairing} />
+        </div>
+        <div id="connect-mobile" hidden={!mobile}>
+          <div id="connect-grants" ref={setSharing}/>
+          <details id="connect-notifications" className="group border-t border-zinc-800">
+            <summary id="connect-notifications-label" className="flex cursor-pointer list-none items-center gap-2 rounded py-3 hover:bg-zinc-800/50 focus-visible:outline-sky-500">
+              <Bell size={16} className="shrink-0 text-zinc-400"/>
+              <span id="connect-notifications-text" className="min-w-0 flex-1">
+                <span id="connect-notifications-title" className="block font-medium">Chat notifications</span>
+                <span id="connect-notifications-summary" role="status" className="block text-zinc-400">
+                  {alerts ? `On · ${alertOptions.length - muted.length} of ${alertOptions.length} alerts` : "Off"}
+                </span>
+              </span>
+              <ChevronRight size={14} className="shrink-0 text-zinc-400 group-open:rotate-90"/>
+            </summary>
+            <label id="connect-alerts-label" className="flex items-start gap-2 pb-3">
+              <input id="connect-alerts" type="checkbox" checked={alerts} className="mt-0.5" onChange={e => {
+                const enabled = e.currentTarget.checked;
+                localStorage.setItem("relay.alerts", enabled ? "on" : "off");
+                setAlerts(enabled);
+              }}/>
+              <span id="connect-alerts-text">Send chat notifications
+                <span id="connect-alerts-hint" className="mt-1 block text-zinc-400">Shared chats only. Keep this desktop connected to the relay.</span>
+              </span>
+            </label>
+            {alerts && <fieldset id="connect-alert-options" className="grid gap-1 pb-3 pl-5">
+              <legend id="connect-alert-legend" className="sr-only">Chat notifications</legend>
+              {alertOptions.map(([event, label]) =>
+                <label id={"connect-label-"+event} key={event} className="flex min-h-6 items-center gap-2">
+                  <input id={"connect-alert-" + event} type="checkbox" checked={!muted.includes(event)}
+                    onChange={e => {
+                      const enabled = e.currentTarget.checked;
+                      localStorage.setItem("relay.alerts." + event, enabled ? "on" : "off");
+                      setMuted(enabled ? muted.filter(item => item !== event) : [...muted, event]);
+                    }}/>
+                  {label}
+                </label>)}
+              <p id="connect-alert-status" role="status" className="mt-1 text-zinc-400">
+                {!connection?.grant ? "Start sharing to send alerts. " : ""}
+                {phones.length > 0 && `${phones.filter(phone => phone.subscription).length} of ${phones.length} devices subscribed. `}
+                {phones.some(phone => !phone.subscription) && "Enable notifications in Companion settings on each device."}
+              </p>
+            </fieldset>}
+          </details>
+          {pairError && <p id="connect-pair-error" role="alert" className="text-red-400">{pairError}</p>}
+          {showPairing && relay && (waiting && !pending ? <p id="connect-generating" role="status">Creating invitation…</p> :
+            <PairDevice key={pending || offer?.token} relay={relay} access={sharingSummary(connection?.grant, true)}
+              close={closePairing} refresh={invite} approve={() => {
+                try { relay.approve(pending!); closePairing(); }
+                catch { setPairError("Could not save this device. Check desktop storage and pair again."); closePairing(); }
+              }}/>)}
+          {(!!phones.length || ready) && <section id="connect-device-list" className="border-t border-zinc-800 py-3">
+            <DeviceList phones={phones} connected={state?.connected ?? []} visible={!!target && mobile} revoke={revokeRelay}
+              notification={ready ? notification : undefined}
+              disconnect={key => relay?.disconnect(key)} rename={(key, name) => {
+                if (relay) relay.rename(key, name);
+                else savePhones(phones.map(p => p.key === key ? {...p, name} : p));
+              }}/>
+            {!phones.length && !showPairing && <div id="connect-empty" className="grid justify-items-center gap-1 py-4 text-center">
+              <strong id="connect-empty-title" className="font-medium">No phones or tablets paired</strong>
+              <p id="connect-empty-hint" className="text-zinc-400">Pair a phone or tablet to use Companion.</p>
+            </div>}
+            {ready && !showPairing && !state?.computerInvite && <Button id="connect-invite" size="sm" variant="primary" className="mt-2 w-full px-1"
+              onClick={offer ? () => setPairing(true) : invite}><QrCode size={14}/>{offer ? "Show QR" : "Pair phone or tablet"}</Button>}
+            {ready && !!phones.length && notification.feedback}
+          </section>}
+        </div>
+      </div>
+      {ready && relaySettings}
     </section>, root)}
   </>;
 }

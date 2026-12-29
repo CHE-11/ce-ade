@@ -3,6 +3,7 @@
 //! The agent service launches this executable with `--ce-ade-browser-mcp`. The server talks
 //! to the running app over the loopback bridge and does not open a window.
 
+use std::cell::RefCell;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
@@ -17,7 +18,7 @@ use crate::mcp_stdio::{self, ServerMeta};
 const META: ServerMeta<'_> = ServerMeta {
     name: "ce-ade-browser",
     version: "1.0.0",
-    instructions: "Open and inspect http/https pages (including local dev servers like localhost:3000 or localhost:5173) as tabs inside the ce-ade editor. Use list_browsers to see already-open tabs, open_browser or navigate_browser to load a local URL, reload_browser after edits, read_browser to inspect DOM controls, headings, text, and recent errors, inspect_browser to inspect element styles/bounds/HTML, console_browser to inspect console logs and failed network requests, eval_browser to run JS or inspect app state, wait_browser to wait for async UI updates or loading spinners to disappear, and click_browser / hover_browser / select_browser / type_browser / press_browser / scroll_browser / screenshot_browser to interact and verify visually.",
+    instructions: "Open and inspect http/https pages (including local dev servers like localhost:3000 or localhost:5173) in background tabs inside the ce-ade editor. Omit key to keep using the last tab addressed by this session. Pass a key from list_browsers to target a specific tab. Use list_browsers to see already-open tabs, open_browser or navigate_browser to load a local URL, reload_browser after edits, read_browser to inspect DOM controls, headings, text, and recent errors, inspect_browser to inspect element styles/bounds/HTML, console_browser to inspect console logs and failed network requests, eval_browser to run JS or inspect app state, wait_browser to wait for async UI updates or loading spinners to disappear, and click_browser / hover_browser / select_browser / type_browser / press_browser / scroll_browser / screenshot_browser to interact and verify visually.",
 };
 
 struct Endpoint {
@@ -32,14 +33,54 @@ pub fn serve() {
     let stdin = std::io::stdin();
     let mut reader = stdin.lock();
     let mut stdout = std::io::stdout();
-    let _ = mcp_stdio::run_loop(&mut reader, &mut stdout, &META, &tools, &call_tool);
+    let call = session_tools(call_tool);
+    let _ = mcp_stdio::run_loop(&mut reader, &mut stdout, &META, &tools, &call);
+}
+
+// Each stdio server serves one agent. Keep its target independent of the user's
+// editor selection and of other agents working in the same project.
+fn session_tools(
+    call: impl Fn(&str, &Value) -> Result<Value, String>,
+) -> impl Fn(&str, &Value) -> Result<Value, String> {
+    let target = RefCell::new(None::<String>);
+    move |name, args| {
+        if name == "list_browsers" {
+            return call(name, args);
+        }
+        if name == "close_browser" {
+            let result = call(name, args)?;
+            if result["key"].as_str() == target.borrow().as_deref() {
+                target.replace(None);
+            }
+            return Ok(result);
+        }
+
+        let explicit = args["key"].as_str().is_some_and(|s| !s.trim().is_empty());
+        let result = if name == "open_browser" || explicit {
+            call(name, args)?
+        } else if let Some(key) = target.borrow().as_ref() {
+            let mut args = args.clone();
+            let fields = args.as_object_mut().ok_or("Expected browser arguments.")?;
+            fields.insert("key".into(), json!(key));
+            call(name, &args)?
+        } else if name == "navigate_browser" {
+            // Don't redirect an unrelated editor tab on the first navigation.
+            call("open_browser", args)?
+        } else {
+            call(name, args)?
+        };
+        if let Some(key) = result.get("key").and_then(Value::as_str) {
+            target.replace(Some(key.to_owned()));
+        }
+        Ok(result)
+    }
 }
 
 pub fn tools() -> Value {
     json!([
         {
             "name": "open_browser",
-            "description": "Open a new browser tab in the ce-ade editor and load an http(s) page. Localhost/127.0.0.1 defaults to http when no scheme is given. At most 12 browser tabs can be open.",
+            "description": "Open a new background browser tab in the ce-ade editor without changing editor focus and load an http(s) page. Localhost/127.0.0.1 defaults to http when no scheme is given. At most 12 browser tabs can be open.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -51,7 +92,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "navigate_browser",
-            "description": "Load a URL in an open ce-ade browser tab. Omit key to use the focused browser tab (or open one if none is open).",
+            "description": "Load a URL without changing editor focus. Omit key to use the last tab addressed by this session or open a new background tab.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -64,7 +105,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "reload_browser",
-            "description": "Reload an open ce-ade browser tab after code changes. Omit key to use the focused browser tab.",
+            "description": "Reload an open ce-ade browser tab after code changes. Omit key to reuse this session's last tab.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -490,6 +531,32 @@ fn run(
 mod tests {
     use super::*;
     use crate::browser::MCP_FLAG;
+
+    #[test]
+    fn background_targets_are_per_session_and_only_change_after_success() {
+        let bridge = |name: &str, args: &Value| match name {
+            "open_browser" => Ok(json!({ "key": args["url"] })),
+            "list_browsers" => Ok(json!({ "tabs": [{ "key": "user", "active": true }] })),
+            _ if args["key"] == "missing" => Err("Tab closed".to_string()),
+            _ => Ok(json!({ "key": args["key"] })),
+        };
+        let first = session_tools(bridge);
+        let second = session_tools(bridge);
+        first("open_browser", &json!({ "url": "a" })).unwrap();
+        second("navigate_browser", &json!({ "url": "b" })).unwrap();
+        first("list_browsers", &json!({})).unwrap();
+        assert_eq!(first("read_browser", &json!({})).unwrap()["key"], "a");
+        assert_eq!(first("wait_browser", &json!({ "key": " " })).unwrap()["key"], "a");
+        assert!(first("click_browser", &json!([])).is_err());
+        assert_eq!(second("click_browser", &json!({})).unwrap()["key"], "b");
+        first("read_browser", &json!({ "key": "c" })).unwrap();
+        first("close_browser", &json!({ "key": "a" })).unwrap();
+        assert!(first("read_browser", &json!({ "key": "missing" })).is_err());
+        assert_eq!(first("screenshot_browser", &json!({})).unwrap()["key"], "c");
+        first("close_browser", &json!({ "key": "c" })).unwrap();
+        assert_eq!(first("navigate_browser", &json!({ "url": "d" })).unwrap()["key"], "d");
+        assert_eq!(second("reload_browser", &json!({})).unwrap()["key"], "b");
+    }
 
     #[test]
     fn initialize_and_tool_list_answer_and_notifications_do_not() {

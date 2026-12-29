@@ -282,8 +282,8 @@ export function BrowserTab({ tab, active, updateTab, defaultZoom = DEFAULT_BROWS
   }, [hasFrame, label, tab.key, tab.url, visible]);
 
   useEffect(() => {
-    if (!tab.url || !opened.current) return;
-    if (consumeBrowserLocation(tab.key, tab.url)) return;
+    // Consume agent-driven URL changes even before this tab has been selected.
+    if (!tab.url || consumeBrowserLocation(tab.key, tab.url) || !opened.current) return;
     let cancelled = false;
     void browserNavigate(label, tab.url)
       .then(() => {

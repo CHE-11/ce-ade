@@ -15,17 +15,25 @@ Open the pencil in the panel header to edit the file. Saving it refreshes the li
 
 ## The file
 
-Each entry is a task name. The value is the command, either as a string or as a `command` field. `color` is the dot shown beside the name.
+List commands by name under `Tasks`. Use the optional `Groups` section to style a group and control how its tasks appear on the status bar. Existing files with task names at the top level still work.
 
 ```yaml
-"Dev":
-  command: "pnpm dev"
-  color: "#cef413"
-
-"Test": "pnpm test"
+Groups:
+  Tests:
+    color: "#08cab4"
+    groupInTaskbar: true
+Tasks:
+  Dev: "pnpm dev"
+  Unit:
+    command: "pnpm test"
+    group: Tests
+  Integration:
+    command: "pnpm test:integration"
+    group: Tests
+    color: "#cef413"
 ```
 
-A command can be several lines. The color is a hex value: `#rgb`, `#rrggbb`, or `#rrggbbaa`. Anything else falls back to `#8fbce1`.
+A command can span several lines. Group names match without regard to case. A group's color marks the panel heading and status bar menu. Tasks inherit that color unless they specify their own. Use `#rgb`, `#rrggbb`, or `#rrggbbaa`. The default is `#8fbce1`.
 
 The file holds up to 40 tasks, in the order they are written. A name is compared without regard to case, and a repeated name is skipped. A task needs a command or `dependsOn`. A command longer than 16 KB is skipped.
 
@@ -95,7 +103,7 @@ The split button in the terminal tab bar opens another shell beside the active o
 
 ## Status bar
 
-Tasks are shown on the status bar in the order written in the file. Set `showInStatusBar: false` to leave one off. Click a task there to run it, or to stop it when it is already running. The dot uses the task color and pulses while the command is running. A failed run turns the label red.
+Tasks appear in file order. By default, tasks with the same `group` share a menu at the position of the first visible member. Set `groupInTaskbar: false` on the group for separate buttons while keeping the panel heading. Set `showInStatusBar: false` on a task to omit it from both buttons and menus. Click a task to run or restart it. Its label pulses while running and turns red on failure.
 
 ## Tasks MCP
 

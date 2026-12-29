@@ -13,11 +13,20 @@ async function load(file, imports = {}) {
   });
   const exports = {};
   vm.runInNewContext(outputText, {
-    exports, require: name => imports[name], URL, crypto: webcrypto, console,
+    exports, require: name => imports[name], URL, crypto: webcrypto, console, queueMicrotask, Error,
     window: { setTimeout: () => 1, clearTimeout() {}, addEventListener() {} },
   });
   return exports;
 }
+
+const editorImports = {
+  zustand: { create: createStore },
+  "../skills-library": { migrateSkillTab: tab => tab },
+  "../sidekick-navigation": { migrateViewTab: tab => tab },
+  "../interaction-metrics": { beginInteraction() {} },
+  "../monaco/view-state": { dropViewState() {}, moveViewState() {} },
+  "../runtime/resource-subscriptions": { resourceSubscriptions: () => () => {} },
+};
 
 test("live and background tab closes survive immediate workspace reloads", async () => {
   const paths = { projectKey: path => path, sameProject: (a, b) => a === b };
@@ -32,10 +41,8 @@ test("live and background tab closes survive immediate workspace reloads", async
     });
     await workspace.loadWorkspaceState();
     const editor = await load("./stores/editor", {
-      zustand: { create: createStore },
+      ...editorImports,
       "../paths": paths,
-      "../monaco/view-state": { dropViewState() {} },
-      "../runtime/resource-subscriptions": { resourceSubscriptions: () => () => {} },
       "../workspace-state": workspace,
     });
     return { ...editor, state: editor.useEditor.getState, flush: workspace.flushWorkspaceState };
@@ -62,15 +69,14 @@ test("live and background tab closes survive immediate workspace reloads", async
   assert.equal(third.listedTabs("a").length, 2);
 });
 
-test("background browser requests stay in the agent project while another editor has focus", async () => {
+async function agentFixture() {
   const address = await load("./browser-address");
   const paths = { projectKey: path => path, sameProject: (a, b) => a === b };
   const saved = new Map();
   const editor = await load("./stores/editor", {
-    zustand: { create: createStore },
+    ...editorImports,
     "../browser-address": address,
     "../paths": paths,
-    "../runtime/resource-subscriptions": { resourceSubscriptions: () => () => {} },
     "../workspace-state": {
       beforeWorkspaceFlush() {},
       async flushWorkspaceState() {},
@@ -79,21 +85,23 @@ test("background browser requests stay in the agent project while another editor
     },
   });
   const state = editor.useEditor.getState;
-  state().setProject("typing");
-  const visible = state().openBrowser("https://visible.example");
-  state().openAgent("codex", "writing");
-  const before = state();
+  state().setProject("agent");
   const listeners = {};
   const released = [];
-  const opened = [];
+  const actions = [];
+  const layouts = [];
+  const client = await load("./browser-client", {
+    "./performance/ipc": { async invoke(name, args) { actions.push({ name, ...args }); } },
+    "./git-client": { async browserSurfaceLayout(label, layout) { layouts.push({ label, ...layout }); } },
+    "./browser-devtools": { forgetDock() {} },
+  });
   let reply;
   const bridge = await load("./browser-agent", {
     "./stores/editor": editor, "./browser-address": address, "./paths": paths,
     "@tauri-apps/api/event": { async listen(name, fn) { listeners[name] = fn; return () => {}; } },
     "./browser-client": {
-      browserSyncTabs() {}, retainBrowser() {}, releaseBrowser: label => released.push(label),
-      browserOpen: (label, url, bounds) => opened.push({ label, url, bounds }),
-      browserNavigate() {}, browserReload() {},
+      ...client, browserSyncTabs() {},
+      releaseBrowser(label) { released.push(label); client.releaseBrowser(label); },
       browserReply: (_, result, error) => error ? reply.reject(Error(error)) : reply.resolve(result),
     },
   });
@@ -102,6 +110,105 @@ test("background browser requests stay in the agent project while another editor
     reply = { resolve, reject };
     listeners["browser-request"]({ payload: { project: "agent", action, ...fields } });
   });
+  return { editor, state, request, stop, bridge, listeners, released, address, actions, layouts, client };
+}
+
+test("agent browsing keeps both split selections and the focused chat while driving the page", async () => {
+  const { editor, state, request, stop, bridge, address, actions, client, layouts } = await agentFixture();
+  const file = state().openFile("work.ts");
+  state().splitRight();
+  const chat = state().openAgent("codex", "writing");
+  const focus = () => [state().activeGroup, ...state().groups.map(group => group.active)];
+  const before = focus();
+  const tab = await request("open", { url: "https://agent.example" });
+  assert.deepEqual(focus(), before);
+  assert.equal(tab.active, false);
+  const key = tab.key;
+  const label = address.browserLabel(key);
+  assert.equal(actions[0].name, "browser_open");
+  assert.ok(actions[0].x + actions[0].width < 0);
+  assert.equal((await request("show", { key })).active, false);
+  assert.deepEqual(focus(), before);
+  const next = await request("navigate", { key, url: "https://next.example" });
+  assert.equal(next.url, "https://next.example/");
+  assert.deepEqual(focus(), before);
+  await request("navigate", { key, url: next.url });
+  await request("reload", { key });
+  assert.deepEqual(focus(), before);
+  assert.deepEqual(actions.map(a => a.name), ["browser_open", "browser_navigate", "browser_reload", "browser_reload"]);
+  assert.ok(actions.every(a => a.label === label));
+  assert.equal((await request("list")).tabs[0].active, false);
+
+  // Manually selecting the tab still works. Agent reads must leave it in place.
+  const id = bridge.focusOrOpenBrowser(next.url);
+  assert.equal(editor.activeTabOf(state()).id, id);
+  const bounds = { x: 10, y: 20, width: 750, height: 440 };
+  await client.browserLayout(label, bounds, true);
+  assert.equal((await request("show", { key })).active, true);
+  assert.equal(layouts.at(-1).page.x, 10);
+  state().activate(chat);
+  assert.equal((await request("show", { key })).active, false);
+  assert.equal(layouts.at(-1).page.x, 10);
+  assert.equal(editor.activeTabOf(state()).id, chat);
+  state().activate(file);
+  state().activate(chat);
+  await client.browserLayout(label, bounds, false);
+  // A wait or screenshot may already be in flight when the user leaves.
+  assert.equal(layouts.at(-1).visible, true);
+  assert.ok(layouts.at(-1).page.x + layouts.at(-1).page.width < 0);
+  await request("show", { key });
+  assert.deepEqual(focus(), before);
+  await request("close", { key });
+  assert.deepEqual(focus(), before);
+  await assert.rejects(request("show", { key }), /not open/);
+  stop();
+});
+
+test("an agent can take over rendering of a hidden webview without switching tabs", async () => {
+  const { state, editor, request, actions, layouts, address, client, stop } = await agentFixture();
+  const id = state().openBrowser("https://existing.example");
+  const { key, url } = state().tabs[id];
+  const label = address.browserLabel(key);
+  const bounds = { x: 50, y: 50, width: 800, height: 600 };
+  await client.browserOpen(label, url, bounds);
+  const file = state().openFile("typing.ts");
+  await client.browserLayout(label, bounds, false);
+  assert.equal(layouts.at(-1).visible, false);
+  await request("show", { key });
+  assert.equal(layouts.at(-1).visible, true);
+  assert.ok(layouts.at(-1).page.x + layouts.at(-1).page.width < 0);
+  assert.deepEqual(actions.map(a => a.name), ["browser_open"]);
+  assert.equal(editor.activeTabOf(state()).id, file);
+  stop();
+});
+
+test("an agent can start with navigate and inspect a restored tab without selecting it", async () => {
+  const { state, editor, request, actions, stop } = await agentFixture();
+  const file = state().openFile("keep.ts");
+  await assert.rejects(request("navigate", { url: "file:///private" }), /cannot be opened/);
+  const tab = await request("navigate", { url: "localhost:3000" });
+  assert.equal(editor.activeTabOf(state()).id, file);
+  assert.equal(actions[0].url, "http://localhost:3000/");
+  const restored = state().openBrowser("https://restore.example");
+  const key = state().tabs[restored].key;
+  state().activate(file);
+  state().setProject("typing");
+  await request("navigate", { key: tab.key, url: "https://next.example" });
+  state().setProject("agent");
+  assert.equal(editor.activeTabOf(state()).id, file);
+  await request("show", { key });
+  assert.equal(actions.at(-1).name, "browser_open");
+  assert.equal(actions.at(-1).url, "https://restore.example/");
+  assert.equal(editor.activeTabOf(state()).id, file);
+  stop();
+});
+
+test("background browser requests stay in the agent project while another editor has focus", async () => {
+  const { state, editor, request, bridge, address, actions, released, listeners, stop } = await agentFixture();
+  state().setProject("typing");
+  const visible = state().openBrowser("https://visible.example");
+  state().openAgent("codex", "writing");
+  const before = state();
   assert.equal((await request("list")).tabs.length, 0);
   await assert.rejects(request("navigate", { key: before.tabs[visible].key, url: "https://wrong.example" }), /not open/);
   const { key } = await request("open", { url: "https://agent.example" });
@@ -110,7 +217,7 @@ test("background browser requests stay in the agent project while another editor
   bridge.retainPage("agent", key);
   bridge.retainPage("agent", key);
   assert.equal((await request("list")).tabs.filter(tab => tab.key === key).length, 1);
-  assert.ok(opened[0].bounds.x + opened[0].bounds.width < 0);
+  assert.ok(actions[0].x + actions[0].width < 0);
   await request("show", { key });
   await request("reload", { key });
   await request("navigate", { url: "https://next.example" });

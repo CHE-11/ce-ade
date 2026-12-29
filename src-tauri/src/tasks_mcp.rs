@@ -26,12 +26,13 @@ Use list_tasks, then run_task, instead of starting the same command in a shell. 
 Attach with run_task before using an existing service. Inspect task_status and task_log before cleanup. Respect shared and required services. Use exact name and runId with stop_task to keep output or close_task to stop and dismiss a tab. Verify status afterward.
 To add or change a task, edit .ce-ade/tasks.yml yourself. Its keys follow VS Code tasks.json; call tasks_schema for the full reference before writing one. ce-ade reloads the file when it is saved. After editing, call list_tasks: its "warnings" list names keys or dependencies that were ignored, so fix those. Use run_task with command for a visible temporary task without editing the file."##;
 
-const SCHEMA: &str = r##".ce-ade/tasks.yml is a YAML map. Each key is a task name (up to 40 tasks, names compared without case).
+const SCHEMA: &str = r##".ce-ade/tasks.yml is a YAML map. Put named commands under Tasks (up to 40 tasks, names compared without case). Flat task maps also work.
+Optional Groups maps group names to settings. A group's color supplies the default task color. groupInTaskbar defaults to true for a shared status bar menu. Use false for separate buttons. Set group on each member task.
 The value is a command string, or a map with these keys (all optional except that a task needs command or dependsOn):
 
 command: shell command. Several lines allowed. Runs in PowerShell on Windows, the login shell elsewhere.
 args: list of extra arguments added after command. Arguments with spaces are quoted.
-color: hex dot color, #rgb, #rrggbb or #rrggbbaa. Default #8fbce1.
+color: hex dot color, #rgb, #rrggbb or #rrggbbaa. Defaults to the group color or #8fbce1.
 detail: short description shown under the name.
 group: kind such as build or test, or { kind: build, isDefault: true }. The panel lists tasks under one heading per kind.
 showInPanel: false keeps it out of the Tasks panel. It can still run as a dependency; true or omitted shows it.
@@ -53,20 +54,25 @@ Variables in command, args, options.cwd and options.env: ${workspaceFolder}, ${w
 A bad value falls back to its default and is reported in list_tasks warnings; it never rejects the file. Unknown and circular dependencies are dropped.
 
 Example:
-"Dev All":
-  dependsOn: ["Run Dev", "Watch Types"]
-  detail: "App and type checker, side by side"
-"Run Dev":
-  command: "pnpm dev"
-  color: "#cef413"
-  group: build
-  isBackground: true
-  readyPattern: "ready in \\d+"
-"Watch Types":
-  command: "pnpm exec tsc --noEmit --watch"
-  options:
-    cwd: "${workspaceFolder}/frontend"
-  showInPanel: false"##;
+Groups:
+  Build:
+    color: "#cef413"
+    groupInTaskbar: true
+Tasks:
+  "Dev All":
+    dependsOn: ["Run Dev", "Watch Types"]
+    detail: "App and type checker, side by side"
+  "Run Dev":
+    command: "pnpm dev"
+    group: Build
+    isBackground: true
+    readyPattern: "ready in \\d+"
+  "Watch Types":
+    command: "pnpm exec tsc --noEmit --watch"
+    group: Build
+    options:
+      cwd: "${workspaceFolder}/frontend"
+    showInPanel: false"##;
 
 fn tools() -> Value {
     json!([

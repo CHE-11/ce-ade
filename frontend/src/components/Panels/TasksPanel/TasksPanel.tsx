@@ -452,6 +452,7 @@ export function TasksPanel({ project, visible = true }: Props) {
               </p>
             ) : null}
             {sections.map((section) => {
+              const options = section.tasks[0]?.groupOptions;
               const open = !collapsed.has(section.kind);
               const sectionId = section.kind ? slugOf(section.kind) : "ungrouped";
               return (
@@ -465,8 +466,11 @@ export function TasksPanel({ project, visible = true }: Props) {
                       className="flex h-6 w-full items-center gap-1 px-2 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase hover:text-zinc-300"
                     >
                       {open ? <ChevronDown id={`tasks-section-open-${sectionId}`} size={12} /> : <ChevronRight id={`tasks-section-closed-${sectionId}`} size={12} />}
+                      {options?.color && (
+                        <span id={`tasks-section-color-${sectionId}`} className="size-2 shrink-0 rounded-full" style={{ backgroundColor: options.color }} />
+                      )}
                       <span id={`tasks-section-title-${sectionId}`} className="min-w-0 flex-1 truncate text-left">
-                        {sectionTitle(section.kind)}
+                        {options?.name ?? sectionTitle(section.kind)}
                       </span>
                       <span id={`tasks-section-count-${sectionId}`} className="tabular-nums">
                         {section.tasks.length}

@@ -742,6 +742,36 @@ test("task panel offers distinct restart, cancel and stop actions for parents an
   }
 });
 
+test("task panel keeps a colored section when members use individual status buttons", async () => {
+  const source = await readFile(new URL("../../components/Panels/TasksPanel/TasksPanel.tsx", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    fileName: "TasksPanel.tsx",
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const member = {
+    group: "web ui", showInPanel: true,
+    groupOptions: { name: "Web UI", color: "#08cab4", groupInTaskbar: false },
+  };
+  const tasks = [{ ...member, name: "Check" }, { ...member, name: "Test", statusBar: false }];
+  const loaded = { repo: { tasks, adeDir: true, tasksFile: true, tasksWarnings: [] } };
+  const nodes = new Map();
+  const render = (type, props) => {
+    if (props.id) nodes.set(props.id, props);
+    return { type, props };
+  };
+  const imports = {
+    jsx: render, jsxs: render, useMemo: fn => fn(), useEffect() {}, usePanelScroll() {}, cn: () => "",
+    useState: init => [typeof init === "function" ? init() : init, () => {}],
+    projectKey: p => p, useTasks: select => select({ loaded }),
+  };
+  const exports = {};
+  vm.runInNewContext(outputText, { exports, require: () => imports });
+  exports.TasksPanel({ project: "repo" });
+  assert.equal(nodes.get("tasks-section-title-web-ui").children, "Web UI");
+  assert.equal(nodes.get("tasks-section-color-web-ui").style.backgroundColor, "#08cab4");
+  assert.equal(nodes.get("tasks-section-count-web-ui").children, 2);
+});
+
 test("taskbar keeps partial failures visible and disables restart while busy", async () => {
   const source = await readFile(new URL("../../components/StatusBar/TaskStatusItems.tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, {
@@ -760,12 +790,15 @@ test("taskbar keeps partial failures visible and disables restart while busy", a
   const render = (type, props) => ({ type, props });
   const imports = {
     jsx: render, jsxs: render, useMemo: fn => fn(), cn: (...args) => args.join(" "),
+    useRef: current => ({ current }), useLayoutEffect() {}, useState: value => [value, () => {}],
+    useId: () => "test",
     projectKey: p => p, useActiveProject: () => ({ path: "repo" }),
     taskRunKey: (_, name) => name, useTasks: Object.assign(fn => fn(state), { getState: () => state }),
   };
   vm.runInNewContext(outputText, { exports, require: () => imports });
-  const button = () => exports.TaskStatusItems().props.children[0].props.children.props;
-  assert.equal(exports.TaskStatusItems().props.children.length, 1);
+  const items = () => exports.TaskStatusItems().props.children[1].props.children.props.children;
+  const button = () => items()[0].props;
+  assert.equal(items().length, 1);
   const restart = button();
   assert.match(restart.title, /Backend failed/);
   assert.equal(restart["aria-label"], "Restart Run");
@@ -774,6 +807,23 @@ test("taskbar keeps partial failures visible and disables restart while busy", a
   run.state = "restarting";
   assert.equal(button().disabled, true);
   assert.equal(button()["aria-label"], "Run is restarting");
+
+  const options = { name: "Web UI", color: "#08cab4", groupInTaskbar: true };
+  const member = { group: "web ui", groupOptions: options, statusBar: true, command: "pnpm test" };
+  state.loaded.repo.tasks = [
+    { ...member, name: "Check" },
+    { ...member, name: "Hidden", statusBar: false },
+    { ...member, name: "Test" },
+  ];
+  const grouped = items();
+  assert.equal(grouped.length, 1);
+  const menu = grouped[0].type(grouped[0].props);
+  const [trigger, popup] = menu.props.children;
+  assert.equal(trigger.props.title, "Web UI");
+  assert.equal(trigger.props.children[0].props.style.backgroundColor, "#08cab4");
+  assert.deepEqual(Array.from(popup.props.children, item => item.props["aria-label"]), ["Run Check", "Run Test"]);
+  options.groupInTaskbar = false;
+  assert.deepEqual(Array.from(items(), item => item.props.id), ["status-task-check", "status-task-test"]);
 });
 
 test("task snapshots recover the current terminal and reject older compound runs", async () => {
@@ -852,10 +902,11 @@ test("agent tasks reveal output without claiming keyboard focus or hiding an in-
   const zustand = { create: (await import("zustand/vanilla")).createStore };
   const paths = { projectKey: p => p, projectOwner: p => p, newId: () => String(++seq), fileName: p => p };
   const { useTerminals } = await load("stores/terminals", {}, { zustand, "../paths": paths });
-  const layout = { bottomOpen: false, update(patch) { Object.assign(this, patch); } };
+  const layout = { bottomOpen: false, showTool(tool) { this.bottomOpen = tool === "terminal"; } };
   const document = { getElementById: () => ({ contains: () => workingInPanel }) };
   const replies = [];
   const { useTasks, startTaskPump } = await load("stores/tasks", { document }, {
+    "@tauri-apps/api/window": { getCurrentWindow: () => ({ label: "main" }) },
     "../task-dismiss": await load("task-dismiss"),
     zustand, "../paths": paths,
     "../runtime/task-config": { coalesceRefresh: () => (_, run) => run() },
@@ -917,6 +968,7 @@ test("task pump rejects stale terminal requests and exits without a mounted rend
   let terminalChange;
   const events = {}, terminals = [], pending = [], restarts = [];
   const { useTasks, startTaskPump, taskRunKey } = await load("stores/tasks", {}, {
+    "@tauri-apps/api/window": { getCurrentWindow: () => ({ label: "main" }) },
     zustand: await import("zustand/vanilla").then(({ createStore }) => ({ create: createStore })),
     "../runtime/task-config": { coalesceRefresh: () => (_, run) => run() },
     "../paths": { projectKey: p => p },

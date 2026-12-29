@@ -317,7 +317,7 @@ export function savedBrowsers(project: string) {
   };
 }
 
-export function saveBackgroundBrowser(project: string, tab: BrowserEditorTab, select = false) {
+export function saveBackgroundBrowser(project: string, tab: BrowserEditorTab) {
   const live = useEditor.getState();
   if (live.project && sameProject(live.project, project)) throw new Error("The project is already visible.");
   const state = restore(project, true);
@@ -330,10 +330,6 @@ export function saveBackgroundBrowser(project: string, tab: BrowserEditorTab, se
     throw new Error("That browser tab is not open.");
   }
   state.tabs[tab.id] = tab;
-  if (select) {
-    group.active = tab.id;
-    state.activeGroup = group.id;
-  }
   persist({ project, ...state });
   useEditor.setState({ savedRevision: live.savedRevision + 1 });
   return tab;
@@ -836,7 +832,7 @@ export const useEditor = create<EditorStore>((set, get) => {
         ids.splice(at, 0, id);
       }
     }
-    const groups = state.groups.map((item) => (item.id === group.id ? { ...item, tabs: ids, active: options.background && item.active ? item.active : id } : item));
+    const groups = state.groups.map((item) => (item.id === group.id ? { ...item, tabs: ids, active: options.background ? item.active : id } : item));
     let recent = state.recent;
     if (draft.kind === "file") {
       recent = [draft.path, ...state.recent.filter((path) => path !== draft.path)].slice(0, RECENT_LIMIT);
@@ -845,7 +841,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       options.line && options.line > 0
         ? { tabId: id, line: options.line, column: options.column ?? 1, endColumn: options.endColumn, nonce: Date.now() + Math.random() }
         : state.reveal;
-    commit({ tabs, groups, activeGroup: group.id, recent, reveal });
+    commit({ tabs, groups, activeGroup: options.background ? state.activeGroup : group.id, recent, reveal });
     return id;
   };
 

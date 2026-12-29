@@ -1,6 +1,7 @@
 //! Project settings that live in `<project>/.ce-ade`.
 //!
-//! `tasks.yml` is a map of task name to a command, or to VS Code `tasks.json`
+//! `tasks.yml` maps names to commands under `Tasks` or directly at the root.
+//! Optional `Groups` configure display. Task definitions accept VS Code `tasks.json`
 //! keys (`command`, `dependsOn`, `group`, `options`, `presentation`, ...). `mcp.json` is the
 //! MCP servers for this project, merged over the servers in ce-ade.json when
 //! an agent starts. `${workspaceFolder}` in a command, argument, URL, or
@@ -46,6 +47,14 @@ impl Default for TaskPresentation {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskGroupOptions {
+    pub name: String,
+    pub color: Option<String>,
+    pub group_in_taskbar: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectTask {
@@ -56,6 +65,7 @@ pub struct ProjectTask {
     pub status_bar: bool,
     /// VS Code task group kind, such as `build` or `test`. Empty when ungrouped.
     pub group: String,
+    pub group_options: Option<TaskGroupOptions>,
     pub is_default: bool,
     pub detail: String,
     /// Shown in the Tasks panel unless explicitly disabled. Can still run as a dependency.
@@ -279,8 +289,37 @@ pub fn parse_tasks(text: &str, root: &Path) -> Result<ParsedTasks, String> {
     };
     let mut tasks = Vec::new();
     let mut warnings = Vec::new();
-    let mut names = HashSet::new();
+    let mut groups = HashMap::new();
+    let mut entries = Vec::new();
     for (key, spec) in map {
+        let section = yaml_name(key).to_ascii_lowercase();
+        // Flat files can contain real tasks named "Tasks" or "Groups".
+        if !matches!(section.as_str(), "groups" | "tasks")
+            || spec.is_string()
+            || spec.get("command").is_some_and(|value| value_text(value).is_some())
+            || spec.get("dependsOn").is_some_and(|value| !value.is_mapping())
+            || (map.len() == 1 && ["windows", "linux", "osx"].iter().any(|os| {
+                spec.get(*os).is_some_and(|fields| fields.get("command").is_some() || fields.get("dependsOn").is_some())
+            }))
+        {
+            entries.push((key, spec));
+            continue;
+        }
+        let Some(items) = spec.as_mapping() else {
+            if !spec.is_null() {
+                warnings.push(format!("{} must be a map of names.", yaml_name(key)));
+            }
+            continue;
+        };
+        if section == "groups" {
+            parse_groups(items, &mut groups, &mut warnings);
+        } else {
+            entries.extend(items);
+        }
+    }
+
+    let mut names = HashSet::new();
+    for (key, spec) in entries {
         if tasks.len() >= MAX_TASKS {
             warnings.push(format!("Only the first {MAX_TASKS} tasks are loaded."));
             break;
@@ -295,7 +334,7 @@ pub fn parse_tasks(text: &str, root: &Path) -> Result<ParsedTasks, String> {
             ));
             continue;
         }
-        if let Some(task) = parse_task(name, spec, &context, &mut warnings) {
+        if let Some(task) = parse_task(name, spec, &context, &groups, &mut warnings) {
             tasks.push(task);
         }
     }
@@ -358,10 +397,47 @@ fn platform_key() -> &'static str {
     }
 }
 
+fn parse_groups(
+    items: &serde_yaml::Mapping,
+    groups: &mut HashMap<String, TaskGroupOptions>,
+    warnings: &mut Vec<String>,
+) {
+    for (key, spec) in items {
+        let name = yaml_name(key);
+        let id = name.to_ascii_lowercase();
+        if name.is_empty() || !spec.is_mapping() {
+            warnings.push(format!("Group \"{name}\" needs a name and a map of options."));
+            continue;
+        }
+        if groups.contains_key(&id) {
+            warnings.push(format!("Group \"{name}\" is listed twice. The first one is used."));
+            continue;
+        }
+        let color = spec.get("color").and_then(|value| {
+            let color = value.as_str().unwrap_or_default().trim();
+            if is_hex_color(color) {
+                Some(color.to_ascii_lowercase())
+            } else {
+                warnings.push(format!("Group \"{name}\" needs a hex color like #8fbce1."));
+                None
+            }
+        });
+        let group_in_taskbar = match spec.get("groupInTaskbar") {
+            None => true,
+            Some(value) => value_flag(Some(value)).unwrap_or_else(|| {
+                warnings.push(format!("Group \"{name}\" needs true or false for groupInTaskbar."));
+                true
+            }),
+        };
+        groups.insert(id, TaskGroupOptions { name, color, group_in_taskbar });
+    }
+}
+
 fn parse_task(
     name: String,
     spec: &serde_yaml::Value,
     context: &TaskContext,
+    groups: &HashMap<String, TaskGroupOptions>,
     warnings: &mut Vec<String>,
 ) -> Option<ProjectTask> {
     let empty = serde_yaml::Mapping::new();
@@ -420,34 +496,6 @@ fn parse_task(
         }
     }
 
-    let color = match lookup("color").and_then(value_text) {
-        Some(color) if is_hex_color(color.trim()) => color.trim().to_ascii_lowercase(),
-        Some(_) => {
-            warnings.push(format!(
-                "\"{name}\" has a color that is not a hex value like #8fbce1."
-            ));
-            DEFAULT_COLOR.to_string()
-        }
-        None => statusbar
-            .and_then(|map| map.get("color"))
-            .and_then(value_text)
-            .map(|color| color.trim().to_ascii_lowercase())
-            .filter(|color| is_hex_color(color))
-            .unwrap_or_else(|| DEFAULT_COLOR.to_string()),
-    };
-    let status_bar = [
-        "showInStatusBar",
-        "show_in_status_bar",
-        "showInTaskbar",
-        "show_in_taskbar",
-        "statusBar",
-        "status_bar",
-    ]
-    .iter()
-    .find_map(|key| value_flag(lookup(key)))
-    .or_else(|| value_flag(statusbar.and_then(|map| map.get("hide"))).map(|hide| !hide))
-    .unwrap_or(true);
-
     let (group, is_default) = match lookup("group") {
         Some(serde_yaml::Value::Mapping(map)) => (
             map.get("kind").and_then(value_text).unwrap_or_default(),
@@ -463,6 +511,38 @@ fn parse_task(
     } else {
         group
     };
+
+    let group_options = groups.get(&group).cloned();
+    let fallback_color = group_options.as_ref()
+        .and_then(|options| options.color.as_deref())
+        .unwrap_or(DEFAULT_COLOR);
+    let color = match lookup("color").and_then(value_text) {
+        Some(color) if is_hex_color(color.trim()) => color.trim().to_ascii_lowercase(),
+        Some(_) => {
+            warnings.push(format!(
+                "\"{name}\" has a color that is not a hex value like #8fbce1."
+            ));
+            fallback_color.to_string()
+        }
+        None => statusbar
+            .and_then(|map| map.get("color"))
+            .and_then(value_text)
+            .map(|color| color.trim().to_ascii_lowercase())
+            .filter(|color| is_hex_color(color))
+            .unwrap_or_else(|| fallback_color.to_string()),
+    };
+    let status_bar = [
+        "showInStatusBar",
+        "show_in_status_bar",
+        "showInTaskbar",
+        "show_in_taskbar",
+        "statusBar",
+        "status_bar",
+    ]
+    .iter()
+    .find_map(|key| value_flag(lookup(key)))
+    .or_else(|| value_flag(statusbar.and_then(|map| map.get("hide"))).map(|hide| !hide))
+    .unwrap_or(true);
 
     let mut depends_on: Vec<String> = Vec::new();
     for dependency in value_strings(lookup("dependsOn")) {
@@ -517,6 +597,7 @@ fn parse_task(
         color,
         status_bar,
         group,
+        group_options,
         is_default,
         detail: lookup("detail")
             .and_then(value_text)
@@ -1241,6 +1322,67 @@ mod tests {
 
     fn parse(text: &str) -> ParsedTasks {
         parse_tasks(text, &root()).unwrap()
+    }
+
+    #[test]
+    fn task_sections_apply_group_defaults_and_keep_task_overrides() {
+        let parsed = parse(r##"
+"Groups":
+  "Web UI":
+    color: "#08CAB4"
+    groupInTaskbar: false
+"Tasks":
+  Setup: pnpm install
+  Dev:
+    command: pnpm dev
+    group: web ui
+    presentation: { group: servers }
+  Check:
+    dependsOn: [Setup, Dev]
+    group: { kind: Web UI, isDefault: true }
+    color: "#cef413"
+    showInStatusBar: false
+"##);
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        let [setup, dev, check] = &parsed.tasks[..] else { panic!("Expected three tasks") };
+        assert_eq!(setup.name, "Setup");
+        assert_eq!(dev.group, "web ui");
+        assert_eq!(dev.color, "#08cab4");
+        assert_eq!(dev.presentation.group, "servers");
+        let data = serde_json::to_value(dev).unwrap();
+        assert_eq!(data["groupOptions"]["name"], "Web UI");
+        assert_eq!(data["groupOptions"]["color"], "#08cab4");
+        assert_eq!(data["groupOptions"]["groupInTaskbar"], false);
+        assert!(dev.status_bar);
+        assert!(check.is_default && !check.status_bar);
+        assert_eq!(check.color, "#cef413");
+        assert_eq!(check.depends_on, ["Setup", "Dev"]);
+    }
+
+    #[test]
+    fn invalid_group_settings_warn_without_dropping_tasks() {
+        let parsed = parse(r#"
+tasks:
+  Check: { command: pnpm test, group: Tests }
+  Dev: { command: pnpm dev, group: build }
+groups:
+  Tests: { color: red, groupInTaskbar: sometimes }
+  Unused: []
+"#);
+        assert_eq!(parsed.warnings.len(), 3);
+        assert_eq!(parsed.tasks.len(), 2);
+        let check = &parsed.tasks[0];
+        assert_eq!(check.color, super::DEFAULT_COLOR);
+        assert!(check.group_options.as_ref().unwrap().group_in_taskbar);
+        assert!(parsed.tasks[1].group_options.is_none());
+    }
+
+    #[test]
+    fn section_names_still_work_as_flat_tasks() {
+        let parsed = parse("Tasks: echo hello\nGroups: { dependsOn: Tasks }");
+        assert!(parsed.warnings.is_empty());
+        assert_eq!(parsed.tasks.len(), 2);
+        assert_eq!(parsed.tasks[1].depends_on, ["Tasks"]);
     }
 
     #[test]

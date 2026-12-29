@@ -119,6 +119,9 @@ type Checkout = import("../../../types/git").WorktreeCheckout;
 export function linkedWorktreeNames(paths: string[]) {
   return invoke<import("../../../types/git").LinkedWorktreeNames>("linked_worktree_names", { paths });
 }
+export function projectGitAccess(project: string) {
+  return invoke<import("../../../types/git").ProjectGitAccess>("project_git_access", { project });
+}
 export function listWorktrees(project:string, repo:string) {
   return invoke<Checkout[]>("list_worktrees",{project,repo});
 }
