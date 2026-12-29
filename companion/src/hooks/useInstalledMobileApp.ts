@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 
 /** iPad mini logical points: 768×1024 (mini 5) and 744×1133 (mini 6/7), either orientation. */
 const IPAD_MINI_SHORT_SIDE = 768;
@@ -72,13 +72,14 @@ function readSafeAreaInsets(installed: boolean): SafeAreaInsets {
 }
 
 export function useInstalledMobileApp() {
-  const [active, setActive] = useState(fitsIpadMiniOrSmaller);
-  const [installed, setInstalled] = useState(isInstalledDisplay);
+  // Match the server markup, then measure before painting the hydrated page.
+  const [active, setActive] = useState(false);
+  const [installed, setInstalled] = useState(false);
   const [safeAreaInsets, setSafeAreaInsets] = useState<SafeAreaInsets>(() =>
     readSafeAreaInsets(isInstalledDisplay()),
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const widthQuery = window.matchMedia(WIDTH_QUERY);
     const heightQuery = window.matchMedia(HEIGHT_QUERY);
     const shortSideQuery = window.matchMedia(SHORT_SIDE_QUERY);

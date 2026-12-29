@@ -1,5 +1,4 @@
 import { useLayoutEffect, useRef } from "react";
-import { useInstalledMobileApp } from "./useInstalledMobileApp";
 
 // On touch, pointerup precedes the compatibility mouse events that focus the
 // field. WebKit skips its zoom-to-reveal step for preventScroll focus. Keep
@@ -30,7 +29,6 @@ export function viewportBounds(resting: number, height: number, offset: number, 
 }
 
 export function useMobileViewport() {
-  const { installed, active } = useInstalledMobileApp();
   const shell = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const root = shell.current;
@@ -70,5 +68,5 @@ export function useMobileViewport() {
       viewport?.removeEventListener("scroll", schedule);
     };
   }, []);
-  return { shell, installed, active };
+  return { shell };
 }

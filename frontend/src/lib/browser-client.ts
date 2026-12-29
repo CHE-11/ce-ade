@@ -1,8 +1,9 @@
 import { invoke } from "./performance/ipc";
 
-import { browserSurfaceLayout } from "./git-client";
-import { forgetDock } from "./browser-devtools";
-import type { BrowserSurfaceBounds as BrowserBounds, BrowserSurfaceLayout } from "../../../types/git";
+import { browserCapabilities, browserInspector, browserSurfaceLayout } from "./git-client";
+import { beginOpening, dockingIssue, finishOpening, forgetDock, getDock, isOpening, updateDock } from "./browser-devtools";
+import { environment, requestedPreview } from "./browser-viewport";
+import type { BrowserSurfaceBounds as BrowserBounds, BrowserSurfaceLayout, BrowserViewport } from "../../../types/git";
 export type { BrowserBounds };
 
 // A floating host adopts the existing native page without opening its URL.
@@ -38,9 +39,11 @@ type Placement = Omit<BrowserSurfaceLayout, "revision">;
 type Page = {
   opened?: Promise<void>;
   keepRendering?: boolean;
+  background?: boolean;
   applied?: Placement;
   pending?: Placement;
   moving?: Promise<void>;
+  layoutError?: unknown;
 };
 const pages = new Map<string, Page>();
 
@@ -48,6 +51,7 @@ export function browserOpen(label: string, url: string, bounds: BrowserBounds) {
   const page: Page = pages.get(label) ?? {};
   if (page.opened) return page.opened;
   pages.set(label, page);
+  page.background = bounds === OFFSCREEN;
   page.opened = invoke<void>("browser_open", { label, url, ...bounds }).then(() => {
     page.applied = { page: bounds, visible: true, inspector: null, viewport: null, zoom: 1 };
   }, error => {
@@ -59,6 +63,18 @@ export function browserOpen(label: string, url: string, bounds: BrowserBounds) {
 
 const OFFSCREEN = { x: -4096, y: -4096, width: 1280, height: 800 };
 
+function backgroundLayout(label: string, zoom: number): Placement {
+  const preview = getDock(label).preview;
+  if (!preview) return { page: OFFSCREEN, visible: true, inspector: null, viewport: null, zoom };
+  const { width, height } = preview;
+  const scale = preview.scale === "fit" ? 1 : preview.scale;
+  return {
+    page: { x: -8192, y: -8192, width: width * scale, height: height * scale },
+    viewport: { width, height, scale, x: 0, y: 0, environment: environment(preview) },
+    visible: true, inspector: null, zoom,
+  };
+}
+
 /** A hidden native webview can suspend rendering. Keep agent pages offscreen
  * until the editor places them, and reuse any page already on display. */
 export async function prepareAgentBrowser(label: string, url: string) {
@@ -69,7 +85,7 @@ export async function prepareAgentBrowser(label: string, url: string) {
   await opened;
   if (page.moving) await page.moving;
   if (page.applied?.visible === false && !page.moving) {
-    await browserLayout(label, OFFSCREEN, true);
+    await browserLayout(label, OFFSCREEN, false, null, null, page.applied.zoom);
   }
   return existing;
 }
@@ -79,8 +95,9 @@ export async function prepareAgentBrowser(label: string, url: string) {
 export function browserLayout(label: string, bounds: BrowserBounds, visible: boolean, inspector: Placement['inspector'] = null, viewport: Placement['viewport'] = null, zoom = 1) {
   const page = pages.get(label);
   if (isDetached(label) || !page?.opened) return Promise.resolve();
-  page.pending = !visible && page.keepRendering
-    ? { page: OFFSCREEN, visible: true, inspector: null, viewport: null, zoom }
+  page.background = !visible && page.keepRendering;
+  page.pending = page.background
+    ? backgroundLayout(label, page.applied?.zoom ?? zoom)
     : { page: bounds, visible, inspector, viewport, zoom };
   if (!page.moving) {
     page.moving = page.opened.then(async () => {
@@ -92,8 +109,10 @@ export function browserLayout(label: string, bounds: BrowserBounds, visible: boo
         try {
           await browserSurfaceLayout(label, { ...next, revision: ++revision });
           page.applied = next;
+          page.layoutError = undefined;
         } catch (error) {
           page.applied = undefined;
+          page.layoutError = error;
           window.dispatchEvent(new CustomEvent('browser-layout-error', { detail: { label, error } }));
         }
       }
@@ -104,6 +123,84 @@ export function browserLayout(label: string, bounds: BrowserBounds, visible: boo
     });
   }
   return page.moving;
+}
+
+export async function openBrowserDock(label: string, nativeFallback?: () => Promise<void>) {
+  const dock = getDock(label);
+  if (dock.status === "ready") return;
+  if (dock.status === "opening") throw new Error("DevTools are opening. Check status and retry.");
+  const request = beginOpening(label);
+  try {
+    const capabilities = await browserCapabilities(label);
+    if (!isOpening(label, request)) throw new Error("DevTools opening cancelled.");
+    if (!capabilities.supported) {
+      updateDock(label, { status: "closed", request: undefined });
+      if (nativeFallback) return nativeFallback();
+      throw new Error("Embedded DevTools require Windows.");
+    }
+    const issue = dockingIssue(capabilities);
+    if (issue) throw new Error(issue);
+    await browserInspector(label, true);
+    if (!isOpening(label, request)) throw new Error("DevTools opening cancelled.");
+    finishOpening(label, request);
+  } catch (error) {
+    finishOpening(label, request, error instanceof Error ? error.message : String(error));
+    throw error;
+  }
+}
+
+export async function closeBrowserDock(label: string) {
+  updateDock(label, { status: "closed", preview: null, request: undefined, error: undefined });
+  await browserInspector(label, false);
+}
+
+/** Visible tabs place themselves after React commits the toolbar change.
+ * Background tabs have no mounted surface to drive the native layout. */
+async function syncAgentPreview(label: string, preview: BrowserViewport | null) {
+  const page = pages.get(label);
+  if (!page || isDetached(label)) throw new Error("Return the browser tab to the editor first.");
+  if (page.moving) await page.moving;
+  if (page.background) {
+    await browserLayout(label, OFFSCREEN, false);
+  } else {
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    if (page.moving) await page.moving;
+  }
+  if (page.layoutError) throw page.layoutError;
+  const applied = page.applied?.viewport;
+  if (pages.get(label) !== page || isDetached(label) || getDock(label).preview !== preview ||
+      applied?.width !== preview?.width || applied?.height !== preview?.height ||
+      JSON.stringify(applied?.environment) !== JSON.stringify(preview ? environment(preview) : undefined)) {
+    throw new Error("The preview changed or was not applied. Check DevTools status and retry.");
+  }
+}
+
+export async function controlPreview(label: string, action: "viewport" | "devtools", options: Record<string, unknown>) {
+  if (isDetached(label)) throw new Error("Return the browser tab to the editor first.");
+  if (action === "viewport") {
+    const preview = requestedPreview(getDock(label).preview, options);
+    if (preview) await openBrowserDock(label);
+    updateDock(label, { preview });
+    try {
+      await syncAgentPreview(label, preview);
+    } catch (error) {
+      if (pages.has(label) && getDock(label).preview === preview) {
+        updateDock(label, { preview: null });
+        if (pages.get(label)?.background) await browserLayout(label, OFFSCREEN, false);
+      }
+      throw error;
+    }
+  } else if (options.command === "open") {
+    await openBrowserDock(label);
+  } else if (options.command === "close") {
+    await closeBrowserDock(label);
+    await syncAgentPreview(label, null);
+  } else if (options.command !== "status") {
+    throw new Error("Choose status, open or close.");
+  }
+  const capabilities = await browserCapabilities(label);
+  const { status, preview, error } = getDock(label);
+  return { status, capabilities, preview, error, environment: preview && environment(preview) };
 }
 
 export function browserNavigate(label: string, url: string) {

@@ -18,7 +18,7 @@ use crate::mcp_stdio::{self, ServerMeta};
 const META: ServerMeta<'_> = ServerMeta {
     name: "ce-ade-browser",
     version: "1.0.0",
-    instructions: "Open and inspect http/https pages (including local dev servers like localhost:3000 or localhost:5173) in background tabs inside the ce-ade editor. Omit key to keep using the last tab addressed by this session. Pass a key from list_browsers to target a specific tab. Use list_browsers to see already-open tabs, open_browser or navigate_browser to load a local URL, reload_browser after edits, read_browser to inspect DOM controls, headings, text, and recent errors, inspect_browser to inspect element styles/bounds/HTML, console_browser to inspect console logs and failed network requests, eval_browser to run JS or inspect app state, wait_browser to wait for async UI updates or loading spinners to disappear, and click_browser / hover_browser / select_browser / type_browser / press_browser / scroll_browser / screenshot_browser to interact and verify visually.",
+    instructions: "Open and inspect http/https pages (including local dev servers like localhost:3000 or localhost:5173) in background tabs inside the ce-ade editor. Omit key to keep using the last tab addressed by this session. Pass a key from list_browsers to target a specific tab. Use list_browser_devices, devtools_browser and viewport_browser for responsive and installed web app previews on Windows. Use list_browsers to see already-open tabs, open_browser or navigate_browser to load a local URL, reload_browser after edits, read_browser to inspect DOM controls, headings, text, and recent errors, inspect_browser to inspect element styles/bounds/HTML, console_browser to inspect console logs and failed network requests, eval_browser to run JS or inspect app state, wait_browser to wait for async UI updates or loading spinners to disappear, and click_browser / hover_browser / select_browser / type_browser / press_browser / scroll_browser / screenshot_browser to interact and verify visually.",
 };
 
 struct Endpoint {
@@ -44,7 +44,7 @@ fn session_tools(
 ) -> impl Fn(&str, &Value) -> Result<Value, String> {
     let target = RefCell::new(None::<String>);
     move |name, args| {
-        if name == "list_browsers" {
+        if matches!(name, "list_browsers" | "list_browser_devices") {
             return call(name, args);
         }
         if name == "close_browser" {
@@ -140,6 +140,44 @@ pub fn tools() -> Value {
             "name": "list_browsers",
             "description": "List browser tabs open in the ce-ade editor with key, URL, title, and active state.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "list_browser_devices",
+            "description": "List the in-app device presets with IDs, names, groups and CSS pixel dimensions. No tab required.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "devtools_browser",
+            "description": "Check capabilities and current preview, open or close embedded DevTools for this tab. Closing resets emulation. Requires Windows and Embedded developer tools for previews.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string", "description": "Browser tab key." },
+                    "command": { "type": "string", "enum": ["status", "open", "close"] }
+                },
+                "required": ["command"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "viewport_browser",
+            "description": "Preview a responsive page in embedded DevTools on Windows. Set a preset ID from list_browser_devices or both custom dimensions, or adjust the current preview. A new size starts with defaults. Mobile options apply to mobile previews only. Use preset full alone to reset. Inspect the rendered result with read_browser and screenshot_browser.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string", "description": "Browser tab key." },
+                    "preset": { "type": "string", "description": "Device ID or full." },
+                    "width": { "type": "integer", "minimum": 100, "maximum": 4096 },
+                    "height": { "type": "integer", "minimum": 100, "maximum": 4096 },
+                    "orientation": { "type": "string", "enum": ["portrait", "landscape"] },
+                    "scale": { "enum": ["fit", 0.25, 0.5, 0.75, 1, 1.25, 1.5], "description": "Preview zoom, independent of CSS dimensions." },
+                    "installed": { "type": "boolean", "description": "Simulate standalone display mode and safe areas." },
+                    "keyboard": { "type": "boolean", "description": "Simulate the on-screen keyboard." },
+                    "cutout": { "type": "boolean", "description": "Show the device cutout." },
+                    "homeBar": { "type": "boolean", "description": "Show the home indicator." }
+                },
+                "additionalProperties": false
+            }
         },
         {
             "name": "close_browser",
@@ -363,6 +401,9 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "back_browser" => post(&endpoint, "/browser/back", args),
         "forward_browser" => post(&endpoint, "/browser/forward", args),
         "list_browsers" => post(&endpoint, "/browser/tabs", &json!({})),
+        "list_browser_devices" => post(&endpoint, "/browser/devices", &json!({})),
+        "devtools_browser" => post(&endpoint, "/browser/devtools", args),
+        "viewport_browser" => post(&endpoint, "/browser/viewport", args),
         "close_browser" => {
             let key = required_text(args, "key")?;
             post(&endpoint, "/browser/close", &json!({ "key": key }))
@@ -545,6 +586,9 @@ mod tests {
         first("open_browser", &json!({ "url": "a" })).unwrap();
         second("navigate_browser", &json!({ "url": "b" })).unwrap();
         first("list_browsers", &json!({})).unwrap();
+        first("list_browser_devices", &json!({})).unwrap();
+        assert_eq!(first("viewport_browser", &json!({"preset": "small"})).unwrap()["key"], "a");
+        assert_eq!(first("devtools_browser", &json!({"command": "status"})).unwrap()["key"], "a");
         assert_eq!(first("read_browser", &json!({})).unwrap()["key"], "a");
         assert_eq!(first("wait_browser", &json!({ "key": " " })).unwrap()["key"], "a");
         assert!(first("click_browser", &json!([])).is_err());
@@ -593,6 +637,9 @@ mod tests {
                 "back_browser",
                 "forward_browser",
                 "list_browsers",
+                "list_browser_devices",
+                "devtools_browser",
+                "viewport_browser",
                 "close_browser",
                 "read_browser",
                 "inspect_browser",
@@ -667,7 +714,7 @@ mod tests {
         assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
         let list: Value = serde_json::from_str(lines[1]).unwrap();
         assert_eq!(list["id"], 2);
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 19);
+        assert_eq!(list["result"]["tools"], tools());
     }
 
     #[test]

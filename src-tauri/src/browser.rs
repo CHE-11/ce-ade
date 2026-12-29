@@ -1074,13 +1074,22 @@ impl Browser {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(id.clone(), tx);
+        let mut request = json!({ "project": project, "id": id, "action": action, "url": url, "key": key });
+        let mut timeout = ASK_TIMEOUT;
+        if matches!(action, "devtools" | "viewport") {
+            // Attaching the inspector can take longer than a normal editor request.
+            timeout = Duration::from_secs(22);
+            let mut options = payload.clone();
+            if let Some(fields) = options.as_object_mut() {
+                fields.remove("project");
+                fields.remove("key");
+            }
+            request["options"] = options;
+        }
         self.app
-            .emit_to(target,
-                "browser-request",
-                json!({ "project": project, "id": id, "action": action, "url": url, "key": key }),
-            )
+            .emit_to(target, "browser-request", request)
             .map_err(|error| error.to_string())?;
-        match rx.recv_timeout(ASK_TIMEOUT) {
+        match rx.recv_timeout(timeout) {
             Ok(result) => result,
             Err(_) => {
                 self.waiters
@@ -1228,6 +1237,14 @@ fn route(request: &HttpRequest, browser: &Browser) -> (u16, String) {
         ("GET", "/browser/health") => Ok(json!({ "ok": true, "pid": std::process::id() })),
         ("POST", "/browser/tabs") => json_body(&request.body)
             .and_then(|payload| browser.ask(&payload, "list", None, None)),
+        ("POST", "/browser/devices") => json_body(&request.body)
+            .and_then(|payload| browser.ask(&payload, "devices", None, None)),
+        ("POST", "/browser/devtools" | "/browser/viewport") => json_body(&request.body)
+            .and_then(|payload| {
+                let key = active_key(browser, &payload, optional_key(&payload)?)?;
+                let action = if request.path == "/browser/devtools" { "devtools" } else { "viewport" };
+                browser.ask(&payload, action, None, Some(&key))
+            }),
         ("POST", "/browser/open") => post_open(browser, &request.body),
         ("POST", "/browser/navigate") => post_navigate(browser, &request.body),
         ("POST", "/browser/reload") => post_reload(browser, &request.body),

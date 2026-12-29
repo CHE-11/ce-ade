@@ -1,9 +1,9 @@
 import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { browserCapabilities, browserClearData, browserInspector } from "@/lib/git-client";
+import { browserClearData } from "@/lib/git-client";
 import type { BrowserClearTarget } from "../../../../types/git";
 import { Camera, Check, Cookie, Eraser, LoaderCircle } from "lucide-react";
-import { beginOpening, dockingIssue, finishOpening, getDock, isOpening, split, subscribeDock, updateDock } from "@/lib/browser-devtools";
+import { getDock, split, subscribeDock, updateDock } from "@/lib/browser-devtools";
 import { environment, frame } from "@/lib/browser-viewport";
 import { BrowserDevtoolsDivider } from "./BrowserDevtoolsDivider";
 import { BrowserDownloads } from "./BrowserDownloads";
@@ -26,7 +26,7 @@ import {
   consumeBrowserLocation,
   markBrowserLocation,
 } from "../../lib/browser-address";
-import { hasBrowser, isDetached, subscribeHost, browserLayout, browserNavigate, browserOpen, browserOpenExternal, browserPick, browserPickCancel, browserReload, browserDevtools, browserZoom, releaseBrowser, retainBrowser, type BrowserBounds, type BrowserElement } from "../../lib/browser-client";
+import { hasBrowser, isDetached, subscribeHost, browserLayout, browserNavigate, browserOpen, browserOpenExternal, browserPick, browserPickCancel, browserReload, browserDevtools, browserZoom, closeBrowserDock, openBrowserDock, releaseBrowser, retainBrowser, type BrowserBounds, type BrowserElement } from "../../lib/browser-client";
 import { useTabDragging } from "../../lib/tab-drag";
 import { useTerminalDragActive } from "../../lib/terminal-drag";
 import { messageOf } from "../../lib/tree";
@@ -298,30 +298,11 @@ export function BrowserTab({ tab, active, updateTab, defaultZoom = DEFAULT_BROWS
   }, [label, tab.key, tab.url]);
 
   const native = () => browserDevtools(label).catch(e => setProblem(messageOf(e)));
-  const closeDock = async () => {
-    updateDock(label, { status: "closed", preview: null, error: undefined });
-    await browserInspector(label, false).catch(e => setProblem(messageOf(e)));
-  };
+  const closeDock = () => closeBrowserDock(label).catch(e => setProblem(messageOf(e)));
   const openDock = async () => {
     setProblem(null);
-    const request = beginOpening(label);
-    try {
-      const capabilities = await browserCapabilities(label);
-      if (!isOpening(label, request)) return;
-      if (!capabilities.supported) {
-        updateDock(label, { status: "closed", request: undefined });
-        return native();
-      }
-      const issue = dockingIssue(capabilities);
-      if (issue) {
-        finishOpening(label, request, issue);
-        return;
-      }
-      await browserInspector(label, true);
-      finishOpening(label, request);
-    } catch (error) {
-      finishOpening(label, request, messageOf(error));
-    }
+    // The dock renders attachment errors with the retry and native actions.
+    await openBrowserDock(label, native).catch(() => undefined);
   };
   useEffect(() => {
     if (!visible || !loaded) return;

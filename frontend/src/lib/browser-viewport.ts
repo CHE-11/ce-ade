@@ -88,6 +88,47 @@ export function dimension(value: number) {
 export function rotate(p: BrowserViewport) {
   return { ...p, width: p.height, height: p.width };
 }
+
+/** Validate tool input before opening the inspector or changing a tab. */
+export function requestedPreview(current: BrowserViewport | null, options: Record<string, unknown>) {
+  const { preset: id, width, height, orientation, scale, ...flags } = options;
+  if (!Object.keys(options).length) throw new Error("Specify a preset, dimensions or a preview change.");
+  let next = current;
+  if (id !== undefined) {
+    if (id === "full") {
+      if (Object.keys(options).length !== 1) throw new Error("Use preset full alone to reset.");
+      return null;
+    }
+    const device = devices.find(d => d.id === id);
+    if (!device) throw new Error("Unknown preset. Use list_browser_devices for device IDs.");
+    if (width !== undefined || height !== undefined) throw new Error("Choose a preset or custom dimensions.");
+    next = preset(device.id, device.width, device.height);
+  } else if (width !== undefined || height !== undefined) {
+    if (typeof width !== "number" || typeof height !== "number" ||
+        dimension(width) !== width || dimension(height) !== height) {
+      throw new Error("Pass both width and height as integers from 100 to 4096.");
+    }
+    next = preset("responsive", width, height);
+  }
+  if (!next) throw new Error("Choose a preset or custom dimensions first.");
+  if (orientation !== undefined) {
+    if (orientation !== "portrait" && orientation !== "landscape") throw new Error("Invalid orientation.");
+    if ((orientation === "landscape") !== (next.width > next.height)) next = rotate(next);
+  }
+  if (scale !== undefined) {
+    if (scale !== "fit" && (typeof scale !== "number" || ![.25, .5, .75, 1, 1.25, 1.5].includes(scale))) {
+      throw new Error("Invalid preview scale.");
+    }
+    next = { ...next, scale };
+  }
+  for (const [field, value] of Object.entries(flags)) {
+    if (!["installed", "keyboard", "homeBar", "cutout"].includes(field) || typeof value !== "boolean") {
+      throw new Error("Expected boolean installed, keyboard, homeBar or cutout options.");
+    }
+    if (!mobile(next)) throw new Error("These options require a mobile preview.");
+  }
+  return { ...next, ...flags };
+}
 export function customSize(p: BrowserViewport, dims: Partial<Pick<BrowserViewport, "width" | "height">>) {
   return normalize({ ...p, ...dims, sourceId: profile(p)?.id ?? p.sourceId, presetId: null });
 }

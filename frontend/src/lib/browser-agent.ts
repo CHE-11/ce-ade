@@ -1,16 +1,10 @@
 import { listen } from "@tauri-apps/api/event";
 import { browserAddress, browserLabel, BROWSER_TAB_LIMIT, markBrowserLocation, newBrowserKey } from "./browser-address";
 import { sameProject } from "./paths";
-import { prepareAgentBrowser, browserNavigate, releaseBrowser, retainBrowser, browserReload, browserReply, browserSyncTabs, type BrowserTabSnapshot } from "./browser-client";
+import { controlPreview, prepareAgentBrowser, browserNavigate, releaseBrowser, retainBrowser, browserReload, browserReply, browserSyncTabs, type BrowserTabSnapshot } from "./browser-client";
 import { savedBrowsers, saveBackgroundBrowser, activeTabOf, tabTitle, useEditor, type BrowserEditorTab } from "./stores/editor";
-
-type BrowserRequest = {
-  project: string;
-  id: string;
-  action: string;
-  url?: string | null;
-  key?: string | null;
-};
+import type { BrowserRequest } from "../../../types/git";
+import { devices, mobile } from "./browser-viewport";
 
 function browserTabs() {
   return Object.values(useEditor.getState().tabs).filter((tab): tab is BrowserEditorTab => tab.kind === "browser");
@@ -93,8 +87,13 @@ function releasePage(key: string) {
   if (owners.delete(key)) releaseBrowser(browserLabel(key));
 }
 
-async function runRequest({ project, action, key, url }: BrowserRequest) {
+async function runRequest({ project, action, key, url, options = {} }: BrowserRequest) {
   if (!project) throw new Error("Browser project missing. Start a new agent session.");
+  if (action === "devices") {
+    return { devices: devices.map(({ id, name, group, width, height }) => ({
+      id, name, group, width, height, mobileOptions: mobile({ presetId: id, width, height, scale: "fit" }),
+    })) };
+  }
   const editor = useEditor.getState();
   const live = isVisibleProject(project);
   const { tabs, active } = live
@@ -138,7 +137,7 @@ async function runRequest({ project, action, key, url }: BrowserRequest) {
         tab = saveBackgroundBrowser(project, { ...current, url: address });
       }
     }
-  } else if (action !== "show" && action !== "reload") {
+  } else if (!["show", "reload", "devtools", "viewport"].includes(action)) {
     throw new Error("Unknown browser request.");
   }
 
@@ -146,6 +145,9 @@ async function runRequest({ project, action, key, url }: BrowserRequest) {
   const label = browserLabel(tab.key);
   retainPage(project, tab.key);
   const existing = await prepareAgentBrowser(label, tab.url);
+  if (action === "devtools" || action === "viewport") {
+    return { key: tab.key, ...await controlPreview(label, action, options) };
+  }
   if (existing && (action === "reload" || (action === "navigate" && current?.url === tab.url))) {
     await browserReload(label);
   } else if (existing && action === "navigate") {

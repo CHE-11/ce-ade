@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
+import { useInstalledMobileApp } from "../../hooks/useInstalledMobileApp";
 import type { Snapshot } from "../../lib/api";
 import type { Catalog, Chat, Request } from "../../lib/catalog";
 import type { Feed, MobileClient } from "../../lib/hosted";
@@ -174,6 +175,7 @@ export function simulate(previous: Catalog, request: Request, id: string, update
 }
 
 export function DemoShell({ snapshot }: { snapshot: Snapshot }) {
+  const { active: mobile, installed } = useInstalledMobileApp();
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const [name, setName] = useState("");
@@ -239,7 +241,7 @@ export function DemoShell({ snapshot }: { snapshot: Snapshot }) {
     })),
   };
   return (
-    <div className="companion">
+    <div className="companion" data-mobile={mobile} data-installed={installed}>
       <CompanionShell feed={feed} client={client} error="" disconnect={async (id) => {
         setDisconnected(old => {
           const ids = id ? [id] : Object.keys(catalogs);

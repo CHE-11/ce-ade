@@ -69,7 +69,7 @@ test("live and background tab closes survive immediate workspace reloads", async
   assert.equal(third.listedTabs("a").length, 2);
 });
 
-async function agentFixture() {
+async function agentFixture(enabled = true) {
   const address = await load("./browser-address");
   const paths = { isAbsolutePath: () => false, projectKey: path => path, sameProject: (a, b) => a === b };
   const saved = new Map();
@@ -90,13 +90,20 @@ async function agentFixture() {
   const released = [];
   const actions = [];
   const layouts = [];
+  const dock = await load("./browser-devtools");
+  const viewport = await load("./browser-viewport");
+  const git = {
+    async browserCapabilities() { return { supported: true, enabled, reopen: false }; },
+    async browserInspector(label, open) { actions.push({ name: "inspector", label, open }); },
+    async browserSurfaceLayout(label, layout) { layouts.push({ label, ...layout }); },
+  };
   const client = await load("./browser-client", {
     "./performance/ipc": { async invoke(name, args) { actions.push({ name, ...args }); } },
-    "./git-client": { async browserSurfaceLayout(label, layout) { layouts.push({ label, ...layout }); } },
-    "./browser-devtools": { forgetDock() {} },
+    "./git-client": git, "./browser-devtools": dock, "./browser-viewport": viewport,
   });
   let reply;
   const bridge = await load("./browser-agent", {
+    "./browser-viewport": viewport,
     "./stores/editor": editor, "./browser-address": address, "./paths": paths,
     "@tauri-apps/api/event": { async listen(name, fn) { listeners[name] = fn; return () => {}; } },
     "./browser-client": {
@@ -112,6 +119,53 @@ async function agentFixture() {
   });
   return { editor, state, request, stop, bridge, listeners, released, address, actions, layouts, client };
 }
+
+test("device previews follow background pages and reset without taking focus", async () => {
+  const { request, stop, actions, layouts, state, editor, client, address } = await agentFixture();
+  const chat = state().openAgent("codex", "writing");
+  const catalog = await request("devices");
+  assert.ok(catalog.devices.some(d => d.id === "iphone-16" && d.width === 393));
+  const { key } = await request("open", { url: "https://agent.example" });
+  const set = options => request("viewport", { key, options });
+  const tools = command => request("devtools", { key, options: { command } });
+  assert.equal((await tools("status")).status, "closed");
+  await assert.rejects(set({ preset: "typo" }), /preset/);
+  await assert.rejects(set({ width: 99, height: 500 }), /100/);
+  await assert.rejects(set({ preset: "desktop", keyboard: true }), /mobile/);
+  assert.equal(actions.length, 1);
+  const result = await set({ preset: "iphone-16", installed: true });
+  assert.equal(result.status, "ready");
+  assert.equal(result.environment.top, 59);
+  assert.equal(layouts.at(-1).viewport.width, 393);
+  assert.equal(layouts.at(-1).page.width, 393);
+  assert.equal((await set({ orientation: "landscape", keyboard: true })).preview.width, 852);
+  await client.browserLayout(address.browserLabel(key), { x: 0, y: 0, width: 800, height: 600 }, false);
+  await request("show", { key });
+  assert.equal(layouts.at(-1).viewport.environment.keyboard, true);
+  assert.equal(layouts.at(-1).viewport.environment.left, 59);
+  assert.equal((await tools("status")).preview.installed, true);
+  await set({ width: 350, height: 640 });
+  assert.equal(layouts.at(-1).viewport.width, 350);
+  await set({ preset: "full" });
+  assert.equal(layouts.at(-1).viewport, null);
+  assert.equal((await tools("status")).status, "ready");
+  await set({ preset: "pixel-9" });
+  assert.equal((await tools("close")).preview, null);
+  assert.equal(layouts.at(-1).viewport, null);
+  assert.deepEqual(actions.filter(a => a.name === "inspector").map(a => a.open), [true, false]);
+  assert.equal(editor.activeTabOf(state()).id, chat);
+  stop();
+});
+
+test("device tools respect debugging preferences and project ownership", async () => {
+  const { request, stop, actions } = await agentFixture(false);
+  const { key } = await request("open", { url: "https://agent.example" });
+  const options = { preset: "iphone-se" };
+  await assert.rejects(request("viewport", { key, project: "unrelated", options }), /not open/);
+  await assert.rejects(request("viewport", { key, options }), /Enable Embedded/);
+  assert.equal(actions.length, 1);
+  stop();
+});
 
 test("agent browsing keeps both split selections and the focused chat while driving the page", async () => {
   const { editor, state, request, stop, bridge, address, actions, client, layouts } = await agentFixture();

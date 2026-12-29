@@ -7,6 +7,7 @@ import { BrowserViewportHandles } from "@/components/Editor/BrowserViewportHandl
 import { BrowserTab } from "@/components/Editor/BrowserTab";
 import { BrowserSettings } from "@/components/Settings/BrowserSettings";
 import { fixture } from "./browser-test-services";
+import { controlPreview } from "@/lib/browser-client";
 import type { BrowserViewport } from "../../types/git";
 import styles from "../src/index.css?inline";
 
@@ -150,6 +151,14 @@ export async function editor() {
     throw Error("Inspector covers its zoom controls");
   const bar = "browser-viewport-"+label+"-";
   if (find(bar+"mobile")) throw Error("Mobile actions in full size");
+  await controlPreview(label, "viewport", { preset: "iphone-16", installed: true });
+  if (layout()?.viewport?.environment?.top !== 59 || find(bar+"installed").ariaPressed !== "true")
+    throw Error("The agent preview did not reach the visible toolbar and page");
+  find(bar+"rotate").click();
+  const state = await controlPreview(label, "devtools", { command: "status" });
+  if (state.preview?.width !== 852) throw Error("The agent did not see the toolbar rotation");
+  await controlPreview(label, "viewport", { preset: "full" });
+  if (layout()?.viewport || !layout()?.inspector) throw Error("Agent reset did not preserve the inspector");
   selectOption(bar+"preset", bar+"option-laptop");
   await wait("laptop layout", () => layout()?.viewport?.width === 1280);
   if (find(bar+"mobile")) throw Error("Mobile actions on desktop");
@@ -164,9 +173,13 @@ export async function editor() {
     throw Error("Inspector zoom affected device emulation");
   const checkRows = () => {
     const row = find(bar+"mobile");
-    if (row.querySelectorAll("button").length !== 4 ||
-        row.getBoundingClientRect().top < find(bar+"sizing").getBoundingClientRect().bottom ||
-        layout()!.page.y + 1 < row.getBoundingClientRect().bottom) throw Error("Viewport rows overlap");
+    const buttons = row.querySelectorAll("button").length;
+    const { top, bottom } = row.getBoundingClientRect();
+    const sizing = find(bar+"sizing").getBoundingClientRect().bottom;
+    const page = layout()!.page.y;
+    // WebView2 rounds adjacent DOMRect edges independently at fractional DPI.
+    if (buttons !== 4 || top + 0.001 < sizing || page + 1 < bottom)
+      throw Error("Viewport rows overlap " + JSON.stringify({ buttons, top, bottom, sizing, page, scrollY }));
   };
   checkRows();
   for (const key of ["installed","cutout","homeBar","keyboard"] as const) {

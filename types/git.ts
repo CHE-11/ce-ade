@@ -1809,6 +1809,14 @@ export type BrowserDownload = {
 };
 
 export type BrowserClearTarget = "cache" | "site" | "mediaPermissions";
+export type BrowserRequest = {
+  project: string;
+  id: string;
+  action: string;
+  url?: string | null;
+  key?: string | null;
+  options?: Record<string, unknown>;
+};
 export type BrowserMobile = {
   cutout: boolean; homeBar: boolean; installed: boolean; keyboard: boolean;
 };

@@ -6,6 +6,7 @@ import { PairScanner } from "../components/PairScanner";
 import { invitation } from "../lib/invitation";
 import {Hosted} from "../components/Hosted";
 import {CompanionShell} from "../components/CompanionShell";
+import { useInstalledMobileApp } from "../hooks/useInstalledMobileApp";
 import {identity,relayClient,type Computer} from "../lib/relay";
 import {linkPush, unlinkPush, setPush, showChatNotification, takeNotificationTarget, updateAppBadge} from "../lib/push";
 import {showTestNotification} from "../lib/notifications";
@@ -72,7 +73,9 @@ function session(options:{computer?:Computer;code:string;name:string},update:(fe
   }};
   return {client,feed,stop(){closed=true;if(feed.me)unlinkPush(feed.me);stop?.();for(const item of pending.values())clearTimeout(item.timer);pending.clear();}};
 }
+
 export default function Page(){
+  const { active: mobile, installed } = useInstalledMobileApp();
   const [legacy,showLegacy]=useState(false);
   const [saved,setSaved]=useState<Computer[]>([]);
   const confirm=useConfirm();
@@ -240,7 +243,7 @@ export default function Page(){
   const link=links[current];
   const items=saved.map(pc=>({id:pc.owner,name:pc.name || "Desktop",
     status:links[pc.owner]?.feed.online?"Connected":links[pc.owner]?.message || "Connect"}));
-  return <div className="companion">
+  return <div className="companion" data-mobile={mobile} data-installed={installed}>
     {Object.entries(links).map(([owner,connection])=>owner!=="pair" &&
       <Activity key={owner} mode={owner===current?"visible":"hidden"}>
         <CompanionShell client={connection.client} feed={connection.feed}

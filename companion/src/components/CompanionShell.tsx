@@ -304,7 +304,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
     const timer=setInterval(()=>tick(Date.now()),60000);
     return ()=>clearInterval(timer);
   },[]);
-  const { shell, installed, active } = useMobileViewport();
+  const { shell } = useMobileViewport();
   const confirm = useConfirm();
   const [historyError, warn] = useState("");
   const [drafts, write] = useState<Record<string, LocalDraft>>({});
@@ -983,7 +983,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
       : [];
   const canLeave = feed.me.length === 64 && problems.some(item => item.id === chosen || !relay);
   return (
-    <div id="companion-shell" className="shell" ref={shell} data-installed={installed} data-mobile={active}>
+    <div id="companion-shell" className="shell" ref={shell}>
       {problems.length > 0 && (
         <ConnectionNotice
           key={JSON.stringify(problems)}
