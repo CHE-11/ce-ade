@@ -62,14 +62,14 @@ function ModelIcons({ id, model }: { id: string; model: AgentModelQuote }) {
   const description = input && (formats ? input.label + " (" + formats + ")" : input.label);
   const estimate = level && `Estimated intelligence ${TIERS[level].label} · ${TIERS[level].hint}`;
   return (
-    <>
-      {input && <span id={id + "-input"} role="img" aria-label={description} title={description} className="shrink-0 text-zinc-400">
+    <span id={id + "-icons"} className="grid grid-cols-[1rem_1rem] place-items-center gap-2">
+      {input && <span id={id + "-input"} role="img" aria-label={description} title={description} className="col-start-1 text-zinc-400">
         <input.icon id={id + "-input-icon"} size={14} aria-hidden="true" />
       </span>}
-      {level && <span id={id + "-tier"} role="img" aria-label={estimate} title={estimate} className="shrink-0">
+      {level && <span id={id + "-tier"} role="img" aria-label={estimate} title={estimate} className="col-start-2">
         <ThinkingLevelIcon id={id + "-tier-icon"} level={level} size={16} />
       </span>}
-    </>
+    </span>
   );
 }
 
@@ -293,7 +293,9 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                   searchRef.current?.focus({ preventScroll: true });
                 }} />
               </div>
-              <ul id={listId} role="listbox" aria-label="Models" className="max-h-72 overflow-auto py-1">
+              {/* Share the widest price column across rows so prices never push individual icons left. */}
+              <ul id={listId} role="listbox" aria-label="Models"
+                className="grid max-h-72 grid-cols-[auto_minmax(0,1fr)_auto_max-content] gap-x-2 overflow-auto py-1 [&>li]:col-span-full">
                 {!filtered && <li id={`${id}-default-row`} role="presentation">
                   <button
                     id={`${id}-default`}
@@ -312,7 +314,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                   const tone = priced ? TONE[priceTone(model.outputPerMillion)] : null;
                   const active = model.id === value;
                   return (
-                    <li id={`${id}-option-${index}-row`} key={model.id} role="presentation">
+                    <li id={`${id}-option-${index}-row`} key={model.id} role="presentation" className="grid grid-cols-subgrid">
                       <button
                         id={`${id}-option-${index}`}
                         type="button"
@@ -321,10 +323,10 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                         title={model.name + " · " + model.id}
                         onClick={() => choose(model.id)}
                         onContextMenu={(event) => openDefaultMenu(event, model.id)}
-                        className={cn("flex w-full items-center gap-2 px-2.5 py-1.5 text-left", active && tone ? tone.row : "hover:bg-zinc-800", active && !tone && "bg-zinc-800", current === model.id && highlightStyle)}
+                        className={cn("col-span-full grid grid-cols-subgrid items-center px-2.5 py-1.5 text-left", active && tone ? tone.row : "hover:bg-zinc-800", active && !tone && "bg-zinc-800", current === model.id && highlightStyle)}
                       >
                         <span id={`${id}-option-${index}-dot`} className={cn("size-2 shrink-0 rounded-full", tone?.dot ?? "bg-zinc-500")} aria-hidden="true" />
-                        <span id={`${id}-option-${index}-text`} className="min-w-0 flex-1">
+                        <span id={`${id}-option-${index}-text`} className="min-w-0">
                           <span id={`${id}-option-${index}-name`} className="block truncate text-sm text-zinc-100">
                             {model.name}
                           </span>
