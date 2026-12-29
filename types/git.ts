@@ -1574,6 +1574,19 @@ export interface ExchangeFile { path: string; size: number; hash: string }
 export interface ComputerSelection { token: string; files: ExchangeFile[] }
 export interface ComputerResult { workspace: string; changed: ExchangeFile[]; conflicts: string[] }
 
+/** Keep the exchange protocol usable without loading the desktop Tauri client types. */
+export interface ExchangeNative {
+  read(token: string, index: number, offset: number): Promise<string>;
+  receive(inbox: string, peer: string, files: ExchangeFile[], limit: number, count: number): Promise<string>;
+  write(token: string, index: number, offset: number, data: string): Promise<void>;
+  finish(token: string): Promise<string>;
+  abort(token: string): Promise<void>;
+  run(
+    token: string, project: string | null, provider: string, edit: boolean,
+    prompt: string, update: (text: string) => void,
+  ): Promise<ComputerResult>;
+}
+
 export interface AppSettings {
   settingsFolder: string;
   settingsFile: string;

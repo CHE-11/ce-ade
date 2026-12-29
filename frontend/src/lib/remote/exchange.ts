@@ -1,6 +1,5 @@
 import type { Computer, ComputerLink } from "../../../../companion/src/lib/relay";
-import type { ComputerResult, ComputerSelection, ExchangeFile } from "../../../../types/git";
-import type { computerFiles } from "../git-client";
+import type { ComputerResult, ComputerSelection, ExchangeFile, ExchangeNative } from "../../../../types/git";
 import { actions, chunkBytes, denied, packet, permits, required, sizeOf, uuid, type Offer, type Packet, type Rules } from "./protocol";
 
 export type Device = Computer & {
@@ -35,7 +34,7 @@ export class Exchange {
   private jobs = new Map<string, Promise<void>>();
   private namespace = "";
   private nextFrame = 0;
-  constructor(private native: typeof computerFiles, private storage: Pick<Storage, "getItem" | "setItem" | "removeItem">, public changed: () => void,
+  constructor(private native: ExchangeNative, private storage: Pick<Storage, "getItem" | "setItem" | "removeItem">, public changed: () => void,
     private notify: (message: string) => void) {}
 
   load(scope: string) {
