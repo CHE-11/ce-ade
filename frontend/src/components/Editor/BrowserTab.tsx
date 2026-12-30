@@ -593,6 +593,12 @@ export function BrowserTab({ tab, active, updateTab, defaultZoom = DEFAULT_BROWS
               aria-label="Search DuckDuckGo or enter a URL"
               spellCheck={false}
               onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                event.stopPropagation();
+                go(event.currentTarget.value, true);
+              }}
               onFocus={() => setFocused(true)}
               onBlur={() => setFocused(false)}
               className="relative block w-full min-w-full max-w-[100cqw] rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:z-10 focus:border-sky-700 supports-[field-sizing:content]:focus:not-placeholder-shown:w-auto field-sizing-content"
