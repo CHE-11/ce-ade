@@ -84,7 +84,7 @@ export function relayClient(config:Config){
   }
   // Keep receipts across socket reconnects so a repeated prompt runs only once.
   const receipts=new Map<string,Promise<boolean>>();
-  const state={status:"Connecting…",match:"",name:"",ready:false,offer:undefined as Offer|undefined,connected:[] as string[],computerInvite:false};
+  const state={hostingRejected:false,status:"Connecting…",match:"",name:"",ready:false,offer:undefined as Offer|undefined,connected:[] as string[],computerInvite:false};
   let emit=()=>{},deliver=(_data:string)=>{},command:Parameters<DesktopClient["start"]>[0]["command"]=async()=>false;
   const active=(p:Peer)=>peers.get(p.sid)===p&&p.active;
   const mobile=(p:Peer)=>active(p)&&!p.computer;
@@ -289,6 +289,7 @@ export function relayClient(config:Config){
   function dial(){
     reset();
     if(stopped)return;
+    state.hostingRejected=false;
     const ws=socket=new WebSocket(origin.replace(/^https/,"wss")+"/api/v3/relay");
     let queue=Promise.resolve(),depth=0;
     const arm=()=>{clearTimeout(watch);watch=setTimeout(()=>ws.close(),35000);};
@@ -312,8 +313,9 @@ export function relayClient(config:Config){
       reset();
       // Allow the server's heartbeat to reap the previous socket after sleep.
       const occupied=e.code===4409 && desktop && attempt<7;
+      state.hostingRejected=desktop && e.code===4401;
       stopped=!occupied && [4401,4403,4408,4409,1008].includes(e.code);
-      state.status=occupied?"Waiting for the previous connection to close…":e.code===4408?"Disconnected by desktop. Return to My computers.":e.code===4409?"Desktop already connected.":e.code===4401?"Register this desktop ID with the relay.":
+      state.status=occupied?"Waiting for the previous connection to close…":e.code===4408?"Disconnected by desktop. Return to My computers.":e.code===4409?"Desktop already connected.":state.hostingRejected?"Register this desktop ID with the relay.":
         stopped?"Access denied or invitation expired. Pair again.":e.code===4004?"Desktop offline. Reconnecting…":"Relay offline. Reconnecting…";
       update();
       if(!stopped)retry=setTimeout(dial,Math.min(15000,500*2**attempt++));

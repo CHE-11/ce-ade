@@ -82,7 +82,7 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
   }, globals);
   const { openNewAgentChat, switchAgentProvider, applyAgentPreset } = await loadHelper("reuse-editor-tab", {
     "./stores/remote-computers": {useComputers:{getState:()=>({targets:{}})}},
-    "./remote/protocol": await import("./remote/protocol.ts"),
+    "./remote/protocol": await loadHelper("remote/protocol",{"./capabilities":await import("./remote/capabilities.ts")}),
     "./agent-summary": await loadHelper("agent-summary"),
     "./chat-projects": { chatProjects: () => [], scopeKey: (...parts) => parts.join("/") },
     "./agent-models": await import("./agent-models.ts"),
@@ -210,7 +210,7 @@ test("Editor tab actions move only matching, untouched tabs in the requested pan
   const targets = {};
   const { reuseEditorTab } = await loadHelper("reuse-editor-tab", {
     "./stores/remote-computers": {useComputers:{getState:()=>({targets})}},
-    "./remote/protocol": await import("./remote/protocol.ts"),
+    "./remote/protocol": await loadHelper("remote/protocol",{"./capabilities":await import("./remote/capabilities.ts")}),
     "./chat-projects": { chatProjects: () => [], scopeKey: (...parts) => parts.join("/") },
     "./paths": { sameProject: (a, b) => a === b },
     "./stores/editor": { useEditor: { getState: () => editor } },

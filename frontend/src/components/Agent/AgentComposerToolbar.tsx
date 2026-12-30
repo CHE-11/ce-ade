@@ -26,8 +26,10 @@ import { WorkModePicker } from "./WorkModePicker";
 const MemoModelCombobox = memo(ModelCombobox);
 
 export function AgentComposerToolbar({
-  sid, project, multiProject, session, choices, target, inputRef, agent, workMode, providerPicker, onSummarize, pickMedia, pickComponent, picking, toggleList,
+  execution, computerPicker, sid, project, multiProject, session, choices, target, inputRef, agent, workMode, providerPicker, onSummarize, pickMedia, pickComponent, picking, toggleList,
 }: {
+  computerPicker?: React.ReactNode;
+  execution?:import("./useComposerExecution").Execution;
   choices: ReturnType<typeof useAgentComposerModels>;
   sid: (id: string) => string;
   project: string | null;
@@ -61,20 +63,20 @@ export function AgentComposerToolbar({
   const browsers = editor?.groups.map(group => group.active ? editor.tabs[group.active] : null)
     .filter((tab): tab is BrowserEditorTab => tab?.kind === "browser" && !!tab.url) ?? [];
   const setModel = useCallback((next: string) => {
-    void useAgents.getState().setModel(next, target);
+    if(execution)execution.update({model:next}); else void useAgents.getState().setModel(next, target);
     inputRef.current?.focusAtLastCaret();
-  }, [target, inputRef]);
+  }, [target, inputRef, execution]);
   const agentSettings = useSettings((state) => state.agents);
-  const permission = AGENT_PERMISSIONS.find((item) => item.mode === (workMode === "security-test" ? "read-project-strict" : agentSettings.permissionMode)) ?? AGENT_PERMISSIONS.find(item => item.mode === "read-project-strict")!;
+  const permission = AGENT_PERMISSIONS.find((item) => item.mode === (workMode === "security-test" ? "read-project-strict" : execution?.config.permissionMode??agentSettings.permissionMode)) ?? AGENT_PERMISSIONS.find(item => item.mode === "read-project-strict")!;
   const { accessible, catalog, modelsLoading, modelsError, resolve } = choices;
   const requested = session?.model ?? agentSettings.models[agent] ?? "";
   const model = resolve(requested);
   const modelUnavailable = Boolean(model && accessible && !accessible.some(item => item.id === model));
-  const advertised = useAgentCatalog(state => state.advertised);
+  const advertised = useAgentCatalog(state => execution?.catalog.providers??state.advertised);
   const canFast = supportsFast(advertised, agent, model);
   const offered = offeredThinking(advertised, agent, model);
   const remapped = Boolean(model && requested && model !== requested && antigravityBaseModel(requested) === model);
-  const savedThinking = defaultThinking(agentSettings, agent, model);
+  const savedThinking = execution?null:defaultThinking(agentSettings, agent, model);
   const thinkingOverride = model === requested || remapped ? session?.thinking ?? null : null;
   const thinkingValue = clampThinking(thinkingOverride ?? (remapped ? antigravityEffort(requested) : null) ?? savedThinking, offered);
   const thinking = thinkingValue ? THINKING_LEVELS.find((level) => level.id === thinkingValue) : undefined;
@@ -88,6 +90,7 @@ export function AgentComposerToolbar({
   };
   const openDefaultMenu = (event: MouseEvent<HTMLElement>, next: NonNullable<typeof defaultMenu>) => {
     event.preventDefault();
+    if(execution)return;
     event.stopPropagation();
     if (next.kind !== "thinking" || menu?.kind !== "thinking") setMenu(null);
     setDefaultMenu(next);
@@ -107,6 +110,10 @@ export function AgentComposerToolbar({
   };
 
   const setPermission = (mode: AgentPermissionMode) => {
+    if(execution){
+      if(mode==="read-project-strict" || mode==="edit-project-ask")execution.update({permissionMode:mode});
+      closeMenu();return;
+    }
     void saveAgentPermission(mode).catch((error) => {
       useAgents.getState().showNotice(`Could not change permissions. ${String(error)}`);
     });
@@ -115,7 +122,7 @@ export function AgentComposerToolbar({
 
   const setThinking = (level: ThinkingMode | null) => {
     if (level && offered && !offered.includes(level)) return;
-    useAgents.getState().setThinking(level, target);
+    if(execution)execution.update({thinking:level});else useAgents.getState().setThinking(level, target);
     closeMenu();
   };
 
@@ -170,18 +177,19 @@ export function AgentComposerToolbar({
             <ThinkingLevelIcon id={sid("agent-thinking-icon")} level={thinking?.id} size={14} />
             <span id={sid("agent-thinking-label")}>{thinking?.label ?? "Default"}</span>
           </button>
-          <WorkModePicker id={sid("agent-work-mode")} value={workMode}
-            onChange={mode => useAgents.getState().setWorkMode(mode, target)}
+          <WorkModePicker remote={!!execution} id={sid("agent-work-mode")} value={workMode}
+            onChange={mode => execution ? execution.update({workMode:mode as typeof execution.config.workMode}):useAgents.getState().setWorkMode(mode, target)}
             onEdit={mode => useEditor.getState().openModes(mode)}
             onDismiss={closeMenu} />
         </div>
-        {workMode !== "simple" && canFast && !modelUnavailable && (
+        {(execution || workMode !== "simple") && canFast && !modelUnavailable && (
           <FastToggle id={sid("agent-fast")} active={agentFast(agentSettings, agent, model, model === requested ? session?.fast : null)}
             onChange={fast => {
-              useAgents.getState().setFast(fast, target);
+              if(execution)execution.update({fast});else useAgents.getState().setFast(fast, target);
               inputRef.current?.focusAtLastCaret();
             }} />
         )}
+        {computerPicker}
         <div id={sid("agent-toolbar-spacer")} className="flex-1" />
         <button
           id={sid("agent-summarize")}
@@ -202,8 +210,8 @@ export function AgentComposerToolbar({
           type="button"
           aria-label="Computer use"
           aria-pressed={session?.computerUse === true}
-          disabled={!session || agentSettings.computerUse === false}
-          title={agentSettings.computerUse === false
+          disabled={!!execution || !session || agentSettings.computerUse === false}
+          title={execution?"Desktop control is unavailable on a remote workspace.":agentSettings.computerUse === false
             ? "Computer use is turned off in Agent settings."
             : session?.computerUse
               ? "Computer use is on for this chat. Applies on the next turn."
@@ -253,12 +261,12 @@ export function AgentComposerToolbar({
         }}>
           <Paperclip size={13} />
         </ToolbarButton>
-        {workMode !== "simple" && (
+        {(execution || workMode !== "simple") && (
           <button
             id={sid("agent-permission")}
             type="button"
             title={`${workMode === "ask" || workMode === "plan" ? "This work mode uses Read Only. Saved protection: " : ""}${permission.label}. ${permission.hint} Changes apply on the next turn.`}
-            disabled={workMode === "security-test"}
+            disabled={workMode === "security-test" || !!execution && ["ask","plan"].includes(workMode)}
             aria-label={permission.label}
             onClick={(event) => {
               const rect = event.currentTarget.getBoundingClientRect();
@@ -274,7 +282,7 @@ export function AgentComposerToolbar({
           <ContextMenu id={sid("agent-permission-menu")} label="Permission mode" x={menu.x} y={menu.y} anchorRight={menu.right} above className="max-w-md" {...menuDismiss}>
             {AGENT_PERMISSIONS.map((item) => {
               const selected = item.mode === permission.mode;
-              const locked = item.mode === "policy" && !agentSettings.policyJson.trim();
+              const locked = execution ? item.mode!=="read-project-strict" && !(item.mode==="edit-project-ask" && execution.catalog.edit) : item.mode === "policy" && !agentSettings.policyJson.trim();
               return (
                 <ContextMenuItem
                   id={sid(`agent-permission-${item.mode}`)}

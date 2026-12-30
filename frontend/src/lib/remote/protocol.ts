@@ -1,4 +1,6 @@
-import type { ComputerTask, ComputerReport, ExchangeFile } from "../../../../types/git";
+import {validCatalog,validConfig,type CatalogPacket} from "./capabilities";
+import type { Delta } from "./stream";
+import type { RemoteDecision, RemoteTurnConfiguration, ComputerTask, ComputerReport, ExchangeFile } from "../../../../types/git";
 
 export const chunkBytes = 192 * 1024;
 export const maxFiles = 2000;
@@ -22,7 +24,7 @@ export const roleActions: Record<ReturnType<typeof localRole>, readonly Action[]
 };
 
 export type Offer = {
-  kind: "offer"; returnFor?: string; conversation?: string; task?: ComputerTask; id: string; files: ExchangeFile[]; prompt: string; responses: boolean;
+  kind: "offer"; config?:RemoteTurnConfiguration; returnFor?: string; conversation?: string; task?: ComputerTask; id: string; files: ExchangeFile[]; prompt: string; responses: boolean;
 };
 type Control = "finish" | "cancel" | "denied" | "resume" | "missing";
 // Only the effective capabilities cross the link. No paths, keys or project names.
@@ -42,13 +44,17 @@ export function directText(rules: Rules, status: AgentReadiness | undefined, has
     rules.receiveResponse !== "ask" && (rules.receiveResponse === "deny" || status.replies !== "ask");
 }
 export type Capabilities = { kind: "capabilities"; version: 2; provider: string; edit: boolean; activity: boolean; sync: boolean; check: boolean; commit: boolean; push: boolean };
-export type Progress = { kind: "progress"; problem?:string; id: string; seq: number; text: string; stages: string[]; model?: string; edit?: boolean; report?: ComputerReport; status: "queued" | "running" | "done" | "failed" | "cancelled" };
-export type Packet = Offer | AgentReadiness | Capabilities | Progress
+export type Progress = { changes?:{files:ExchangeFile[];deleted:string[]}; kind: "progress"; problem?:string; id: string; seq: number; text: string; stages: string[]; model?: string; edit?: boolean; report?: ComputerReport; status: "queued" | "running" | "done" | "failed" | "cancelled" };
+export type Packet = {kind:"fetchChanges";id:string} | {kind:"decisions";id:string;pending:RemoteDecision[]}
+  | {kind:"decide";id:string;request:string;choice:"once"|"deny"|"answer";answers:(string|null)[]|null}
+  | CatalogPacket | Delta | Offer | AgentReadiness | Capabilities | Progress
   | { kind: "reuseFiles" }
+  | { kind: "streamOptions"; version: 1 }
+  | { kind: "replay"; id: string; after: number }
   | { kind: "chunk"; id: string; index: number; offset: number; data: string }
   | { kind: "ready"; id: string; step: number; reused?: number[] }
   | { [K in Control]: { kind: K; id: string } }[Control]
-  | { kind: "receipt"; id: string; responses: boolean }
+  | { kind: "receipt"; id: string; responses: boolean; config?: RemoteTurnConfiguration }
   | { kind: "response"; id: string; seq: number; status: "running" | "done" | "failed"; text: string };
 
 export function transferProgress(files: ExchangeFile[], bytes: number, reused: number[] = []) {
@@ -74,6 +80,8 @@ function validFile(f: ExchangeFile) {
 export function packet(value: unknown): value is Packet {
   if (!value || typeof value !== "object") return false;
   const p = value as Packet;
+  if (p.kind==="catalog") return validCatalog(p);
+  if (p.kind === "streamOptions") return p.version===1 && Object.keys(p).length===2;
   if (p.kind === "reuseFiles") return Object.keys(p).length === 1;
   if (p.kind === "readiness") {
     const rule = (v: unknown) => v === "allow" || v === "ask" || v === "deny";
@@ -85,8 +93,27 @@ export function packet(value: unknown): value is Packet {
   if (typeof p.id !== "string" || !uuid.test(p.id)) return false;
   const keys = Object.keys(p).length;
   switch (p.kind) {
+    case "replay": return keys===3 && integer(p.after);
+    case "fetchChanges":return keys===2;
+    case "decide":
+      return keys===5 && typeof p.request==="string" && p.request.length>0 && p.request.length<=128 &&
+        ["once","deny","answer"].includes(p.choice) && (p.answers===null || p.choice==="answer" &&
+        Array.isArray(p.answers) && p.answers.length>0 && p.answers.length<=6 && p.answers.every(a=>a===null || typeof a==="string" && a.length<=8000));
+    case "decisions":
+      return keys===3 && Array.isArray(p.pending) && p.pending.length<=32 && JSON.stringify(p.pending).length<100000 &&
+        new Set(p.pending.map(d=>d?.id)).size===p.pending.length &&
+        p.pending.every(d=>d && typeof d.id==="string" && d.id.length>0 && d.id.length<=128 && Object.keys(d).length===2 &&
+        (typeof d.prompt==="string" && d.prompt.length<=4096 || Array.isArray(d.questions) && d.questions.length>0 && d.questions.length<=6 &&
+          d.questions.every(q=>q && typeof q.id==="string" && typeof q.question==="string" && typeof q.multiSelect==="boolean" &&
+          Array.isArray(q.options) && q.options.every(o=>o && typeof o.label==="string" && typeof o.recommended==="boolean" &&
+            (o.description==null || typeof o.description==="string")))));
+    case "delta": return (keys===5 && p.stages===undefined || keys===6 && Array.isArray(p.stages) && p.stages.length<=48 && p.stages.every(s=>typeof s==="string" && s.length<=120)) && integer(p.seq) && integer(p.after) && p.seq>p.after && typeof p.delta==="string" && p.delta.length<=262144;
     case "progress":
-      return Object.keys(p).every(k=>["kind","id","seq","status","text","stages","model","edit","report","problem"].includes(k)) &&
+      return Object.keys(p).every(k=>["changes","kind","id","seq","status","text","stages","model","edit","report","problem"].includes(k)) &&
+        (!p.changes || p.status==="done" && Object.keys(p.changes).length===2 && Array.isArray(p.changes.files) &&
+          p.changes.files.length<=maxFiles && p.changes.files.every(validFile) && sizeOf(p.changes.files)<=maxMiB*1048576 &&
+          Array.isArray(p.changes.deleted) && p.changes.deleted.length<=maxFiles &&
+          p.changes.deleted.every(name=>typeof name==="string" && name.length<=480)) &&
         (p.problem==null || typeof p.problem==="string" && p.problem.length<=180) && integer(p.seq) && ["queued","running","done","failed","cancelled"].includes(p.status) &&
         typeof p.text === "string" && p.text.length <= 262144 && Array.isArray(p.stages) && p.stages.length <= 48 &&
         p.stages.every(s => typeof s === "string" && s.length <= 120) &&
@@ -109,7 +136,8 @@ export function packet(value: unknown): value is Packet {
           || typeof b.branch !== "string" || b.branch.length > 255 || !/^[0-9a-f]{64}$/.test(b.remote)
           || !/^[0-9a-f]{40,64}$/.test(b.head)) return false;
       }
-      return keys === 5 + Number(!!p.returnFor) + Number(!!p.conversation) + Number(!!p.task) && Array.isArray(p.files) && p.files.length <= maxFiles && p.files.every(validFile) &&
+      if(p.config!==undefined && (!validConfig(p.config)||!p.responses||!p.conversation)) return false;
+      return keys === 5 + Number(!!p.config) + Number(!!p.returnFor) + Number(!!p.conversation) + Number(!!p.task) && Array.isArray(p.files) && p.files.length <= maxFiles && p.files.every(validFile) &&
         sizeOf(p.files) <= maxMiB * 1048576 && typeof p.prompt === "string" && p.prompt.length <= 30000 &&
         (p.prompt ? !!p.prompt.trim() : p.files.length > 0) && typeof p.responses === "boolean";
     case "chunk": return keys === 5 && integer(p.index) && integer(p.offset) &&
@@ -117,7 +145,8 @@ export function packet(value: unknown): value is Packet {
     case "ready": return integer(p.step) && (keys === 3 && p.reused === undefined ||
       keys === 4 && p.step === 0 && Array.isArray(p.reused) && p.reused.length <= maxFiles &&
       p.reused.every((n,k) => integer(n) && n < maxFiles && (!k || n > p.reused![k-1])));
-    case "receipt": return keys === 3 && typeof p.responses === "boolean";
+    case "receipt": return typeof p.responses==="boolean" &&
+      (p.config===undefined ? keys===3 : keys===4 && p.responses && validConfig(p.config));
     case "response": return keys === 5 && integer(p.seq) && typeof p.text === "string" &&
       p.text.length <= 262144 && ["running", "done", "failed"].includes(p.status);
     case "denied": case "finish": case "cancel": case "resume": case "missing": return keys === 2;

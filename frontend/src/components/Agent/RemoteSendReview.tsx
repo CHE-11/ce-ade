@@ -22,17 +22,18 @@ export function FileList({ files, selected, toggle }: {
 }
 
 type Props = {
+  config?:import("../../../../types/git").RemoteTurnConfiguration;
   returnFor?:string; task?: import("../../../../types/git").ComputerTask; repo?: string;
   device: Device; paths: string[]; owner?: string; prompt?: string; project?: string;
   cancel?: () => void; close: () => void; sent?: (accepted: Promise<boolean>) => void;
 };
-export function RemoteSendReview({ device: d, paths, project, task, repo, prompt = "", owner = "", returnFor, close, cancel, sent }: Props) {
+export function RemoteSendReview({ config, device: d, paths, project, task, repo, prompt = "", owner = "", returnFor, close, cancel, sent }: Props) {
   const id = useId();
   const [selection, setSelection] = useState<ComputerSelection>();
   const [selected, select] = useState(new Set<number>());
   const [error, setError] = useState("");
   const [revision] = useState(d.revision);
-  const [responses, setResponses] = useState(!!task || d.rules.receiveResponse === "allow");
+  const [responses, setResponses] = useState(!!config || !!task || d.rules.receiveResponse === "allow");
   const transferred = useRef(false);
   const review = useRef<HTMLElement>(null);
   useEffect(() => { review.current?.focus(); }, []);
@@ -62,7 +63,7 @@ export function RemoteSendReview({ device: d, paths, project, task, repo, prompt
   function send() {
     if (blocked || preparing || transferred.current) return;
     try {
-      const accepted = exchange.submit(d, owner, prompt, selection, responses, selected, task, repo, returnFor);
+      const accepted = exchange.submit(d, owner, prompt, selection, responses, selected, task, repo, returnFor,config);
       transferred.current = true;
       sent?.(accepted);
       close();
@@ -86,9 +87,9 @@ export function RemoteSendReview({ device: d, paths, project, task, repo, prompt
       <p className="text-zinc-400">Only checked files will be sent. Review for secrets. Ignored and protected paths are excluded.</p>
     </>}
     {prompt && <>
-      <p id={id+"-execution"} className="text-zinc-400">The Agent computer uses its own provider and working copy. Conflicting files are kept separately. Originals stay intact.</p>
+      <p id={id+"-execution"} className="text-zinc-400">{config?config.provider+" · "+(config.model||"Provider default")+" · "+config.workMode:"Agent defaults"} · Isolated working copy. Conflicting files are kept separately. Originals stay intact.</p>
       {permits(d, "receiveResponse") && <label id={id+"-reply-label"} className="flex items-center gap-2">
-        <input id={id+"-reply"} disabled={!!task} type="checkbox" checked={responses} onChange={e => setResponses(e.target.checked)} /> Receive replies if the Agent allows them
+        <input id={id+"-reply"} disabled={!!config || !!task} type="checkbox" checked={responses} onChange={e => setResponses(e.target.checked)} /> Receive replies if the Agent allows them
       </label>}
       {!responses && <p>Submission receipt only</p>}
     </>}

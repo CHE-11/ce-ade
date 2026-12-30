@@ -20,7 +20,8 @@ async function hasRepository(project: string) {
 
 export async function startConnectedChat(device:Device, sync?: "clone" | "pull" | "status" | "fresh") {
   const {project,active}=useAgents.getState();
-  if (!project || !await hasRepository(project)) throw Error("Open a project containing a Git repository with a remote first.");
+  if (!project) throw Error("Open a project first.");
+  if (sync && !await hasRepository(project)) throw Error("Open a project containing a Git repository with a remote first.");
   if (project!==useAgents.getState().project || !exchange.links.has(device.id)) return;
   const id=openNewAgentChat(active.agent);
   const tab=useEditor.getState().tabs[id??""];

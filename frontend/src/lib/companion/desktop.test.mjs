@@ -1017,7 +1017,7 @@ async function panelFixture(name, fetchMock, history = []) {
     "@/lib/remote/protocol": await load("../remote/protocol.ts"),
     "@/lib/stores/remote-computers":{
       useComputers() {}, connectionLabel: () => "Offline",
-      exchange:{ devices:[], history, links: new Map(), update: (device, patch) => Object.assign(device,patch) },
+      exchange:{ available:true, devices:[], history, links: new Map(), update: (device, patch) => Object.assign(device,patch) },
     },
   };
   new Function("require","exports","requestAnimationFrame","setTimeout","fetch","document",outputText)(
@@ -1031,7 +1031,7 @@ async function panelFixture(name, fetchMock, history = []) {
   };
 }
 
-test("execution picker stays local until the current project has a Git remote", async () => {
+test("execution picker permits any project without waiting on Git and excludes sibling repos", async () => {
   const source = await readFile(new URL("../../components/Agent/RemoteConversation.tsx", import.meta.url), "utf8");
   const js = ts.transpileModule(source, {compilerOptions:{
     jsx:ts.JsxEmit.ReactJSX, module:ts.ModuleKind.CommonJS, target:ts.ScriptTarget.ES2022,
@@ -1063,34 +1063,30 @@ test("execution picker stays local until the current project has a Git remote", 
     api.ExecutionComputerPicker({id:"picker",project,repos});
     return controls.get("picker");
   }
-  assert.equal(render("old").disabled,true);
-  assert.equal(render("folder").disabled,true);
-  requests.get("folder")("notRepository");
-  await Promise.resolve();
-  requests.get("old")("withRemote");
-  await Promise.resolve();
-  assert.equal(render("folder").disabled,true);
-  assert.match(controls.get("picker-local").children,/not a Git repo/i);
-  render("local");
-  requests.get("local")("localOnly");
-  await Promise.resolve();
-  assert.equal(render("local").disabled,true);
-  assert.match(controls.get("picker-local").children,/no Git remote/i);
-  render("shared");
-  requests.get("shared")("withRemote");
-  await Promise.resolve();
-  assert.equal(typeof render("shared").onValueChange,"function");
-  assert.equal(controls.has("picker-agents"),true);
+  for(const folder of ["folder","local","shared"]) {
+    assert.equal(typeof render(folder).onValueChange,"function");
+    assert.ok(controls.has("picker-agents"));
+  }
+  assert.equal(requests.size,0);
   const {connectedRepositories} = await load("../remote/protocol.ts");
   assert.deepEqual(connectedRepositories("C:/Parent/", ["C:/Parent","c:/parent/repos/sub","C:/Parent/repos/sub","C:/Parent/../Other","C:/Parent2/unrelated"]),["c:/parent/repos/sub"]);
   assert.deepEqual(connectedRepositories("/work", ["/WORK/sub","/work/child","/work/../sibling"]),["/work/child"]);
-  render("parent",["parent/nested"]);
-  requests.get("parent")("notRepository");
-  await Promise.resolve();
-  requests.get("parent/nested")("withRemote");
-  await Promise.resolve();
   assert.equal(typeof render("parent",["parent/nested"]).onValueChange,"function");
-  cleanup();
+  cleanup?.();
+});
+
+test("a Controller can enter an Agent invitation when desktop hosting is unavailable",async()=>{
+  const render = await panelFixture("ComputersView");
+  const props = {relay:{state:{ready:false,hostingRejected:true}},controllerOnly:true,mobilePairing:false};
+  const controls = render(props);
+  assert.equal(controls.get("computer-role-1").disabled,true);
+  assert.equal(controls.has("computer-invite"),false);
+  controls.get("computer-code").onChange({target:{value:"123 456 789"}});
+  render(props);
+  assert.equal(controls.get("computer-join").disabled,false);
+  render({...props,controllerOnly:false});
+  assert.equal(controls.has("computer-join"),false);
+  assert.ok(controls.has("computer-offline"));
 });
 
 test("computer pairing shows one role at a time and preserves a partly entered code", async () => {

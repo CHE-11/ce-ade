@@ -73,6 +73,11 @@ export const computerRepository = {
     invoke<ComputerDiff>("computer_review", { project, base, report, merge, fileIndex, page }),
 };
 export const computerFiles = {
+  change:(project:string,source:string|undefined,before:ExchangeFile|undefined,after:ExchangeFile|undefined,apply=false)=>
+    invoke<import("../../../types/git").ComputerChange|null>("computer_change",{project,source,before,after,apply}),
+  decide: (workspace:string,turn:string,request:string,choice:string,answers?:Array<string|null>) =>
+    invoke<void>("computer_decide",{workspace,turn,request,choice,answers}),
+  models: (provider: string) => probeAgentModels(provider),
   access: (provider: string) => invoke<{ available: boolean; edit: boolean }>("computer_access", { provider }),
   reuse: (token: string, source: string) => invoke<number[]>("computer_reuse", {token, source}),
   resume(turn:string,workspace:string,update:(event:ComputerEvent)=>void) {

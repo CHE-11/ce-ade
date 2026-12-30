@@ -22,6 +22,19 @@ async function load(file, imports = {}) {
 const { focusCandidates, focusChatStatus, focusTerminalStatus, focusPrompt, focusRows, focusDelay, scheduleFocus } =
   await load("./projects-focus.ts");
 
+test("pending questions and approvals keep priority over an acknowledged follow-up",async()=>{
+  const {activeConnectedJob,connectedActivity}=await load("./agent-activity.ts");
+  const newest={name:"Studio",incoming:false,state:"running"};
+  for(const request of [{id:"one",prompt:"Edit file?"},{id:"two",questions:[{}]}]){
+    const original={...newest,pending:[request]};
+    assert.equal(activeConnectedJob([newest,original]),original);
+    assert.equal(connectedActivity(original,true).label,"Waiting for you");
+    assert.equal(connectedActivity(original,false).label,"Reconnect to answer");
+    assert.equal(connectedActivity({...original,state:"cancelled"},true).kind,"cancelled");
+    assert.equal(activeConnectedJob([newest,{...original,state:"done"}]),newest);
+  }
+});
+
 test("connected activity distinguishes running, disconnected and review-ready jobs",async()=>{
   const {connectedActivity}=await load("./agent-activity.ts");
   const row={name:"Studio",incoming:true,state:"running",stages:["Read file","cargo test"]};

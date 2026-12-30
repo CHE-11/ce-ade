@@ -611,6 +611,26 @@ impl View<'_> {
                     let result = events.iter().find_map(|event| {
                         if let Some((_, channel)) = computer {
                             let data = &event["data"];
+                            let id=data["id"].as_str().unwrap_or_default();
+                            match event["event"].as_str() {
+                                Some("permissionCleared"|"questionCleared") => {let _=channel.send(json!({"withdraw":id}));}
+                                Some("permission") if !answered.contains(id) => {
+                                    let preview=data["preview"].as_str().unwrap_or_default().replace(&self.request.project,".");
+                                    if preview.is_empty() || preview.len()>4096 {
+                                        let _=permission(turn,id,"deny");
+                                    } else {
+                                        let _=channel.send(json!({"decision":{"id":id,"prompt":preview}}));
+                                    }
+                                }
+                                Some("question") if !answered.contains(id) => {
+                                    if let Ok((_,questions))=crate::agent_questions::normalize_questions(&data["body"]) {
+                                        let _=channel.send(json!({"decision":{"id":id,"questions":questions}}));
+                                    } else {
+                                        let _=call(json!({"op":"question","turn":turn,"request":id,"answers":null}));
+                                    }
+                                }
+                                _=>{}
+                            }
                             if event["event"] == "update" && data["sessionUpdate"] == "tool_call" {
                                 // Never relay raw inputs, output, paths or provider-supplied titles.
                                 let label = match data["kind"].as_str() {
@@ -625,7 +645,12 @@ impl View<'_> {
                     });
                     if let Some((stop, reply)) = computer {
                         if before != self.tracker.reply.len() && !stop.load(Ordering::Acquire) {
-                            if self.tracker.reply.len() > 256 * 1024 || reply.send(json!({"text":self.tracker.reply})).is_err() {
+                            if self.tracker.reply.len() > 256 * 1024 {
+                                stop.store(true,Ordering::Release);
+                                let _=reply.send(json!({"overflow":true}));
+                            } else if reply.send(if seen==events.len() || before==0 {
+                                json!({"text":self.tracker.reply})
+                            } else { json!({"delta":self.tracker.reply.get(before..).unwrap_or_default()}) }).is_err() {
                                 stop.store(true, Ordering::Release);
                             }
                         }
@@ -813,6 +838,23 @@ pub(super) fn temporary_chat() -> String {
     format!("{TEMPORARY}{}", uuid::Uuid::new_v4())
 }
 
+pub(crate) fn computer_decide(workspace:uuid::Uuid,turn:&str,id:&str,choice:&str,
+    answers:Option<Vec<Option<String>>>) -> Result<(),String> {
+    let (rules,chat,_) = started(turn).ok_or("Request expired.")?;
+    if chat!=format!("once-computer-{workspace}") || rules.request.turn_id!=turn || id.is_empty() || id.len()>128 {
+        return Err("Computer session changed.".into());
+    }
+    if answers.as_ref().is_some_and(|rows| choice != "answer" || rows.len() > crate::agent_questions::MAX_QUESTIONS ||
+        rows.iter().flatten().any(|answer| answer.encode_utf16().count() > 8000)) {
+        return Err("Invalid remote answer.".into());
+    }
+    match choice {
+        "once"|"deny"=>permission(turn,id,choice),
+        "answer"=>call(json!({"op":"question","turn":turn,"request":id,"answers":answers})).map(drop),
+        _=>Err("Unknown decision.".into()),
+    }
+}
+
 /// Attach only to the computer turn bound to this locally generated workspace.
 /// A reconnect never sends a second prompt to the provider.
 pub(crate) fn resume_computer(turn:&str, workspace:uuid::Uuid, stopped:&AtomicBool,
@@ -832,6 +874,7 @@ pub(crate) fn resume_computer(turn:&str, workspace:uuid::Uuid, stopped:&AtomicBo
     match finished.status {
         Status::Done=>Ok(()),
         Status::Cancelled=>Err("Job cancelled.".into()),
+        Status::Timeout=>Err("Remote agent timed out.".into()),
         _=>Err("Remote agent failed.".into()),
     }
 }
@@ -839,7 +882,7 @@ pub(crate) fn resume_computer(turn:&str, workspace:uuid::Uuid, stopped:&AtomicBo
 /// Private computer workspace with optional Agent-local provider continuity.
 pub(crate) fn computer_turn(
     app: &AppHandle, request: &mut PromptRequest, stopped: &AtomicBool, reply: &tauri::ipc::Channel<Value>,
-    session: Option<uuid::Uuid>,
+    session: Option<uuid::Uuid>, supervised: bool,
 ) -> Result<String, String> {
     // Small explicit media selections also use the ordinary provider image blocks.
     // Large project manifests stay on disk and are referenced by workspace path.
@@ -860,7 +903,19 @@ pub(crate) fn computer_turn(
     protection::prepare(request)?;
     request.prompt = prompt_payload(&simple::input(request)?, &request.attachments)?;
     let chat = session.map_or_else(temporary_chat, |id| format!("once-computer-{id}"));
-    let mut spec = spec(None, request, &chat, Vec::new())?;
+    let mut tools=Vec::new();
+    if supervised && !request.simple_turn() {
+        let server=crate::agent_questions::agent_server(&request.project,&request.session)?;
+        tools=mcp_document(&[server])["mcpServers"].take().as_array().cloned().unwrap_or_default();
+        let guidance=match request.work_mode.as_deref() {
+            Some("ask")=>"Answer the question using the workspace. Read only.",
+            Some("plan")=>"Investigate read only. Return a Markdown implementation plan with a title and checklist. Ask clarifying questions when needed.",
+            _=>"Work within the isolated workspace. Use the question tool if clarification is required.",
+        };
+        request.prompt=format!("{guidance}\n{}",request.prompt);
+    }
+    let mut spec = spec(None, request, &chat, tools)?;
+    spec.rules["supervised"]=json!(supervised);
     spec.rules["computer"] = json!(true);
     spec.rules["memory"] = json!(Memory::of(Some(app)));
     spec.temporary = session.is_none();

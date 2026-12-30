@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { cn } from "@/lib/cn";
 import { ArrowDownLeft, ArrowUpRight, ChevronRight, FileUp, Folder, Inbox, Monitor, Plus, RotateCw } from "lucide-react";
@@ -7,6 +7,7 @@ import { computerFiles, revealInExplorer } from "@/lib/git-client";
 import { filePath } from "@/lib/paths";
 import { chatBlock, localRole, permits, roleActions, sizeOf } from "@/lib/remote/protocol";
 import type { Device, Item } from "@/lib/remote/exchange";
+import { useRemoteText } from "../../Agent/useRemoteText";
 import { cancelPairing, connectionLabel, exchange, joinComputer, joining, reconnect, useComputers } from "@/lib/stores/remote-computers";
 import { showToast } from "@/lib/stores/toasts";
 import { Button } from "../../Button";
@@ -31,10 +32,16 @@ function ComputerRow({ device: d, ready, select }: { device: Device; ready: bool
   const canSend = permits(d, "sendFiles");
   const noAccess = !roleActions[role].some(action => permits(d, action));
   const needsInbox = (permits(d, "receivePrompt") || permits(d, "receiveFiles")) && !d.inbox;
-  const needsProvider = permits(d, "receivePrompt") && !d.provider;
+  const needsProvider = permits(d, "receivePrompt") && !d.managed && !d.provider;
   const setup = noAccess ? "Set up access" : needsInbox ? "Choose an inbox" : needsProvider ? "Choose a provider" : "";
   function summary() {
+    if (!controller && !exchange.available) return "Remote work disabled";
+    if (d.paused) return "Disconnected";
     if (setup) return setup;
+    const active=exchange.history.filter(i=>i.peer===d.id && ["running","queued"].includes(i.state)).length;
+    const providers=exchange.catalogs?.get(d.id)?.providers.map(p=>p.agent).join(", ");
+    if(controller && providers)return providers+(active?" · "+active+" active":"");
+    if(d.managed)return active?active+" active":"Available for remote work";
     if (permits(d, "sendPrompt")) {
       if (offline) return "Outgoing chats enabled";
       if (!remote) return "Agent readiness unknown";
@@ -69,14 +76,14 @@ function ComputerRow({ device: d, ready, select }: { device: Device; ready: bool
       </span>
       <ChevronRight size={15} className="shrink-0 text-zinc-400"/>
     </button>
-    {controller && exchange.capabilities?.has(d.id) && <p id={id+"-ready"} className="pb-1 pl-8 text-xs text-zinc-400">
-      {exchange.capabilities.get(d.id)?.provider || "Check provider in Agent settings"} · {exchange.capabilities.get(d.id)?.sync ? "Git enabled" : "Choose an inbox and approve Git access on Agent"} · {exchange.history.filter(i=>i.peer===d.id && i.state==="running").length} running
-    </p>}
+
     {controller && !offline && permits(d,"sendPrompt") && <Button id={id+"-chat"} size="xs" className="mb-2 ml-8"
       onClick={()=>attempt(async()=>{
         const {startConnectedChat}=await import("../../Agent/startConnectedChat");
         await startConnectedChat(d);
       })}>Open chat</Button>}
+    <details id={id+"-actions"} className="ml-8 text-xs text-zinc-400">
+      <summary id={id+"-more"} className="cursor-pointer py-1 hover:text-zinc-200">Activity and transfers</summary>
     {controller && !offline && permits(d,"sendPrompt") && exchange.capabilities?.get(d.id)?.sync &&
       <select id={id+"-sync"} aria-label={"Sync repository on "+d.name} value="" className={cn(field,"ml-2 mb-2 max-w-36")}
         onChange={e=>{
@@ -107,7 +114,13 @@ function ComputerRow({ device: d, ready, select }: { device: Device; ready: bool
       {remote?.files === "deny" && <span id={id+"-files-off"} className="text-zinc-400">Agent file inbox unavailable</span>}
     </div>}
     {!!paths.length && <RemoteSendReview device={d} paths={paths} close={() => setPaths([])}/>}
+    </details>
   </section>;
+}
+
+function ReceivedText({item,id}:{item:Item;id:string}) {
+  useRemoteText(useMemo(()=>[item],[item]));
+  return item.text ? <p id={id} className="max-h-40 overflow-auto whitespace-pre-wrap break-words">{item.text}</p> : null;
 }
 
 export function TransferStatus({item:i}: {item:Item}) {
@@ -128,7 +141,7 @@ export function TransferStatus({item:i}: {item:Item}) {
       {i.prompt && <p id={id+"-prompt"} className="max-h-40 overflow-auto whitespace-pre-wrap break-words py-1">{i.prompt}</p>}
       {!!i.files.length && <FileList files={i.files}/>}
       {i.path && <p id={id+"-path"} className="break-all py-1 text-zinc-400">{i.path}</p>}
-      {i.text && <p id={id+"-text"} className="max-h-40 overflow-auto whitespace-pre-wrap break-words">{i.text}</p>}
+      <ReceivedText item={i} id={id+"-text"}/>
       {!!i.result?.conflicts.length && <p id={id+"-conflicts"}>Incoming versions saved separately for {i.result.conflicts.join(", ")}. Host originals were preserved.</p>}
     </details>}
     <div id={id+"-transfer-actions"} className="flex flex-wrap gap-1 empty:hidden">
@@ -155,10 +168,11 @@ export function TransferStatus({item:i}: {item:Item}) {
   </div>;
 }
 
-export function ComputersView({relay, mobilePairing, select}: {
-  relay?: ReturnType<typeof relayClient>; mobilePairing: boolean; select: SelectComputer;
+export function ComputersView({relay, controllerOnly = false, mobilePairing, select}: {
+  relay?: ReturnType<typeof relayClient>; controllerOnly?: boolean; mobilePairing: boolean; select: SelectComputer;
 }) {
-  useComputers(s => s.version);
+  useComputers(()=>JSON.stringify([exchange.available,exchange.devices.map(d=>[d.id,d.revision,d.name,d.paused,connectionLabel(d),exchange.readiness.get(d.id),exchange.catalogs?.get(d.id)?.providers.map(p=>p.agent)]),
+    exchange.history.map(i=>[i.id,i.state,i.progress,i.pending?.length,i.stages?.at(-1)]),joining?.relay.state.status,joining?.relay.state.match]));
   const [code,setCode] = useState("");
   const [adding, setAdding] = useState(false);
   const [agent, setAgent] = useState(false);
@@ -166,28 +180,38 @@ export function ComputersView({relay, mobilePairing, select}: {
   const active = exchange.devices.length;
   const client = joining?.relay.state;
   const pairing = !!state?.computerInvite || !!client;
+  const canJoin = !!state?.ready || controllerOnly;
   const approvals = exchange.history.filter(item => item.state === "approval").length;
+  const controllers=exchange.devices.filter(d=>!d.owner);
+  const enabled = exchange.available;
   return <section id="connect-computers" className="min-w-0 pt-3">
+    {controllers.length>0 && <div id="computer-availability" className="mb-3 flex items-center justify-between gap-2 border-b border-zinc-800 pb-3">
+      <span id="computer-availability-label">{enabled?"Available for remote work":"Remote work disabled"}</span>
+      <Button id="computer-availability-toggle" size="sm" onClick={()=>attempt(()=>exchange.setAvailable(!enabled))}>
+        {enabled?"Disable Connect":"Enable Connect"}
+      </Button>
+    </div>}
     <div id="computer-heading" className="flex min-h-7 flex-wrap items-center justify-between gap-2">
       <h3 id="connect-computers-title" tabIndex={-1} className="flex items-center gap-2 font-medium text-zinc-100">
         {active ? "Paired computers" : "Pair a computer"}
         {!!active && <span id="computer-count" className="font-normal tabular-nums text-zinc-400">{active}</span>}
       </h3>
-      {!!active && state?.ready && !pairing && <Button id="computer-add" size="sm" variant={adding ? "ghost" : "secondary"}
+      {!!active && canJoin && !pairing && <Button id="computer-add" size="sm" variant={adding ? "ghost" : "secondary"}
         aria-expanded={adding} onClick={() => setAdding(!adding)}>
         {!adding && <Plus size={14}/>}{adding ? "Cancel" : "Pair computer"}
       </Button>}
     </div>
-    {!state?.ready && <p id="computer-offline" className="pb-2 text-zinc-400">
+    {!canJoin && <p id="computer-offline" className="pb-2 text-zinc-400">
       Connect to the relay to use paired computers.
     </p>}
-    {relay && state?.ready && (!active || adding || pairing) && <div id="computer-pairing" className="grid min-w-0 gap-3 border-b border-zinc-800 py-3">
+    {relay && state && (canJoin || client) && (!active || adding || pairing) && <div id="computer-pairing" className="grid min-w-0 gap-3 border-b border-zinc-800 py-3">
       {!pairing && <>
         <p id="computer-roles" className="text-zinc-400">What do you want to do on this computer?</p>
         <div id="computer-roles-choice" role="group" aria-labelledby="computer-roles" className="grid grid-cols-2 gap-2">
           {["Controller", "Agent"].map((name, index) => <button id={"computer-role-"+index} key={name}
-            type="button" aria-pressed={agent === !!index} onClick={() => setAgent(!!index)}
-            className={cn("grid min-w-0 justify-items-start gap-1 rounded-md border p-2.5 text-left", agent === !!index
+            type="button" disabled={!!index && !state.ready} title={index && !state.ready ? "Register this desktop to run chats here" : undefined}
+            aria-pressed={(agent && state.ready) === !!index} onClick={()=>setAgent(!!index)}
+            className={cn("grid min-w-0 justify-items-start gap-1 rounded-md border p-2.5 text-left disabled:opacity-50", (agent && state.ready) === !!index
               ? "border-sky-500 bg-sky-950/40 text-zinc-100" : "border-zinc-700 text-zinc-300 hover:bg-zinc-800")}>
             <span id={"computer-role-title-"+index} className="flex items-center gap-1 font-medium">
               {index ? <ArrowDownLeft size={14}/> : <ArrowUpRight size={14}/>}{index ? "Run chats" : "Send chats"}
@@ -195,7 +219,7 @@ export function ComputersView({relay, mobilePairing, select}: {
             <span id={"computer-role-name-"+index} className="text-zinc-400">{name}</span>
           </button>)}
         </div>
-        {!agent ? <form id="computer-controller" className="grid min-w-0 gap-1" onSubmit={e => {
+        {!agent || !state.ready ? <form id="computer-controller" className="grid min-w-0 gap-1" onSubmit={e => {
           e.preventDefault();
           if (mobilePairing || code.length !== 9) return;
           attempt(() => { joinComputer(code); setCode(""); setAdding(false); });
@@ -238,7 +262,7 @@ export function ComputersView({relay, mobilePairing, select}: {
         <Button id="computer-join-cancel" size="xs" onClick={cancelPairing}>Cancel pairing</Button>
       </>}
     </div>}
-    {exchange.devices.map(d => <ComputerRow key={d.id} device={d} select={select} ready={!!state?.ready}/>)}
+    {exchange.devices.map(d => <ComputerRow key={d.id} device={d} select={select} ready={d.owner ? canJoin : !!state?.ready}/>)}
     {!!exchange.history.length && <details id="computer-history" open className="group/history min-w-0 divide-y divide-zinc-800">
       <summary id="computer-history-toggle" className="flex cursor-pointer list-none items-center gap-2 rounded py-3 hover:bg-zinc-800/50 focus-visible:outline-sky-500">
         <Inbox size={15} className="shrink-0 text-zinc-400"/>

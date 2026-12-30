@@ -202,7 +202,12 @@ impl Host for AppHost {
         }
         // Rules that cannot be read allow nothing.
         let Ok(rules) = Rules::read(&spec.rules) else { return Decision::Deny(None) };
-        match decide(&rules, call, preview) {
+        let verdict=decide(&rules, call, preview);
+        if spec.rules["supervised"]==true && matches!(verdict,access::Access::Ask(_))
+            && (!in_scope(&rules.request,call) || call["kind"]=="execute" || spec.access!="edit") {
+            return Decision::Deny(None);
+        }
+        match verdict {
             access::Access::Allow => Decision::Allow,
             access::Access::Deny(notice) => Decision::Deny(notice),
             access::Access::Ask(rule) => Decision::Ask {

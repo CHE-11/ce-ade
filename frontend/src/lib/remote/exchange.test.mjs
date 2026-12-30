@@ -10,8 +10,9 @@ async function load(name, deps={}) {
   new Function("require","exports",js)(name=>deps[name],api);
   return api;
 }
-const protocol=await load("./protocol.ts");
-const {Exchange}=await load("./exchange.ts",{"./protocol":protocol});
+const modules={"./capabilities":await load("./capabilities.ts"),"./stream":await load("./stream.ts")};
+const protocol=await load("./protocol.ts",modules);
+const {Exchange}=await load("./exchange.ts",{"./protocol":protocol,...modules});
 const id=()=>crypto.randomUUID();
 function fixture() {
   const db=new Map(), calls=[], packets=[], aborts=[];
@@ -62,6 +63,237 @@ test("Agent availability and read-only policy constrain every advertised workflo
   await pending;
   await wait(100);
   assert.equal(f.packets.length,before);
+});
+
+test("managed turns validate provider options and pin the selection across queued changes",async()=>{
+  const f=fixture(),d=f.exchange.devices[0];
+  f.exchange.native.access=async()=>({available:true,edit:true});
+  f.exchange.native.models=async agent=>({agent,session:"private",cwd:"private",models:[{id:"model",name:"Example",efforts:["high"],fast:true}]});
+  f.exchange.update(d,{managed:true,edit:true});
+  await wait(240);
+  const catalog=f.packets.filter(p=>p.kind==="catalog").at(-1);
+  assert.ok(protocol.packet(catalog));
+  assert.equal(JSON.stringify(catalog).includes("private"),false);
+  const config={provider:"claude",model:"model",thinking:"high",fast:true,permissionMode:"edit-project-ask",copy:false,workMode:"agent",capabilityRevision:d.revision};
+  const offer={kind:"offer",id:id(),conversation:id(),prompt:"test",files:[],config,responses:true};
+  f.exchange.receive(f.link,{...offer,id:id(),config:{...config,model:"missing"}});
+  f.exchange.receive(f.link,offer);
+  await wait(90);
+  f.exchange.receive(f.link,{kind:"finish",id:offer.id});
+  await wait(130);
+  assert.equal(f.calls.length,1);
+  assert.deepEqual(f.calls[0].config,config);
+  assert.ok(f.packets.some(p=>p.kind==="denied"));
+  f.exchange.setAvailable(false);
+  assert.equal(f.exchange.known("peer"),false);
+  assert.equal(JSON.parse(f.db.get("test")).available,false);
+  assert.equal(JSON.parse(f.db.get("test")).devices[0].paused,false);
+});
+
+test("global availability survives restart independently of individual disconnects",()=>{
+  const f=fixture();
+  f.exchange.paired({key:"other",owner:"",name:"Other Controller"});
+  f.exchange.update(f.exchange.devices[0],{paused:true});
+  f.exchange.paired({key:"outgoing",owner:"local",name:"Other Agent"});
+  f.exchange.setAvailable(false);
+  assert.equal(f.exchange.links.size,0);
+  const restored=new Exchange(f.exchange.native,f.exchange.storage,()=>{},()=>{});
+  restored.load("test");
+  assert.equal(restored.known("outgoing"),true);
+  assert.equal(restored.known("peer"),false);
+  restored.open(f.link);
+  assert.equal(restored.links.size,0);
+  restored.setAvailable(true);
+  assert.equal(restored.known("other"),false);
+  assert.equal(restored.known("peer"),true);
+});
+
+test("disable cancels active and queued work even when a late native success arrives",async()=>{
+  const f=fixture();
+  let finish;
+  const pending=new Promise(resolve=>{finish=resolve;});
+  const conversation=id();
+  const calls=[];
+  f.exchange.native.run=async token=>{calls.push(token);return pending;};
+  await run(f,conversation);
+  await run(f,conversation);
+  assert.deepEqual(f.exchange.history.map(i=>i.state),["queued","running"]);
+  f.exchange.setAvailable(false);
+  assert.ok(f.aborts.includes(calls[0]));
+  finish({workspace:"private",changed:[],conflicts:[]});
+  await wait(10);
+  assert.equal(calls.length,1);
+  assert.deepEqual(f.exchange.history.map(i=>i.state),["cancelled","cancelled"]);
+  assert.deepEqual(JSON.parse(f.db.get("test.sessions")).history.map(i=>i.state),["cancelled","cancelled"]);
+});
+
+test("late recovery tokens are aborted even if availability was restored",async()=>{
+  const f=fixture();
+  const item={id:id(),peer:f.exchange.devices[0].id,revision:1,turn:id(),workspaceId:id(),files:[],
+    incoming:true,accepted:true,responses:true,prompt:"recover",text:"before",state:"running",seq:2};
+  f.db.set("test.sessions",JSON.stringify({history:[item]}));
+  let resume;
+  const gate=new Promise(resolve=>{resume=resolve;});
+  const next=new Exchange({...f.exchange.native,resume:async(t,w,update)=>{
+    await gate;
+    update({token:"late",text:"after"});
+  }},f.exchange.storage,()=>{},()=>{});
+  next.load("test");
+  next.setAvailable(false);
+  next.setAvailable(true);
+  resume();
+  await wait(10);
+  assert.deepEqual(f.aborts,["late"]);
+  assert.equal(next.history[0].state,"cancelled");
+  assert.equal(next.history[0].text,"before");
+});
+
+test("an idle relay admits a short handshake and checks the link again after waiting", async()=>{
+  const f=fixture(), d=f.exchange.devices[0];
+  await wait(130);
+  f.packets.length=0;
+  const packet={kind:"resume",id:id()};
+  const burst=Array.from({length:6},()=>f.exchange.send(d,f.link,packet));
+  assert.equal(f.packets.length,5);
+  f.exchange.closed(f.link);
+  const outcomes=await Promise.allSettled(burst);
+  assert.deepEqual(outcomes.map(o=>o.status),[...Array(5).fill("fulfilled"),"rejected"]);
+  assert.equal(f.packets.length,5);
+});
+
+test("decisions bind to the pending request and only failed answers can be retried",async()=>{
+  const f=fixture(),d=f.exchange.devices[0];
+  d.managed=true;
+  const row={id:id(),peer:d.id,revision:d.revision,incoming:true,workspaceId:id(),turn:id(),accepted:true,
+    responses:true,config:{},state:"running",pending:[{id:"p",prompt:"Edit?"},{id:"q",questions:[{}]}]};
+  f.exchange.history.push(row);
+  const calls=[];
+  let resolve,reject;
+  f.exchange.native.decide=(...args)=>{
+    calls.push(args);
+    return new Promise((yes,no)=>{resolve=yes;reject=no;});
+  };
+  const decide=(overrides={})=>f.exchange.receive(f.link,{kind:"decide",id:row.id,request:"p",choice:"once",answers:null,...overrides});
+  decide({id:id()});
+  decide({request:"q"});
+  decide({request:"q",choice:"answer",answers:["A","B"]});
+  decide({choice:"alwaysProject"});
+  d.revision++;
+  decide();
+  d.revision--;
+  assert.equal(calls.length,0);
+  decide();
+  decide({choice:"deny"});
+  assert.deepEqual(calls,[[row.workspaceId,row.turn,"p","once",undefined]]);
+  reject(Error("temporarily unavailable"));
+  await wait(0);
+  decide({choice:"deny"});
+  resolve();
+  await wait(0);
+  decide();
+  assert.equal(calls.length,2);
+  assert.equal(calls[1][3],"deny");
+  assert.deepEqual(row.pending.map(p=>p.id),["q"]);
+  decide({request:"q",choice:"answer",answers:["yes"]});
+  assert.equal(calls.length,3);
+  const replacement={id:"q",questions:[{question:"Replacement?"}]};
+  f.exchange.event(row,{decision:replacement});
+  resolve();
+  await wait(0);
+  assert.deepEqual(row.pending,[replacement]);
+  f.exchange.event(row,{withdraw:"q"});
+  decide({request:"q",choice:"answer",answers:["no"]});
+  assert.equal(calls.length,3);
+});
+
+test("managed replay repairs a dropped delta without retransmitting earlier text or starting a turn",async()=>{
+  const agent=fixture(),client=fixture();
+  const a=agent.exchange.devices[0],c=client.exchange.devices[0];
+  c.owner="controller";
+  c.rules={...protocol.denied,receiveResponse:"allow"};
+  a.managed=true;
+  const job={id:id(),peer:a.id,revision:a.revision,conversation:id(),config:{},accepted:true,responses:true,
+    incoming:true,state:"running",seq:1,text:"previous text"};
+  const row={...job,peer:c.id,incoming:false};
+  client.exchange.history.push(row);
+  const stream={item:job,previous:job.text};
+  agent.exchange.streams.set(a.id+"/"+job.id,stream);
+  const config={provider:"codex",model:"test",thinking:null,fast:false,workMode:"agent",
+    permissionMode:"read-project-strict",copy:false,capabilityRevision:1};
+  job.config=config;
+  row.config={...config};
+  const plain=agent.exchange.receipt(agent.link,job.id,true,job);
+  assert.deepEqual(plain,{kind:"receipt",id:job.id,responses:true});
+  agent.exchange.receive(agent.link,{kind:"streamOptions",version:1});
+  const receipt=agent.exchange.receipt(agent.link,job.id,true,job);
+  assert.equal(protocol.packet(receipt),true);
+  assert.equal(protocol.packet({...receipt,responses:false}),false);
+  assert.equal(protocol.packet({...receipt,config:{...config,private:"hidden"}}),false);
+  client.exchange.receive(client.link,receipt);
+  assert.deepEqual(row.confirmedConfig,config);
+  for(const text of [" missing"," final"]){
+    job.text+=text;
+    agent.exchange.publish(stream);
+    await wait(80);
+  }
+  const frames=agent.packets.filter(p=>p.kind==="delta");
+  assert.equal(frames.length,2);
+  client.exchange.receive(client.link,frames[1]);
+  client.exchange.receive(client.link,frames[1]);
+  const requests=client.packets.filter(p=>p.kind==="replay");
+  assert.deepEqual(requests,[{kind:"replay",id:job.id,after:1}]);
+  assert.equal(protocol.packet({...requests[0],after:-1}),false);
+  assert.equal(protocol.packet({...requests[0],prompt:"ignored"}),false);
+  agent.exchange.receive(agent.link,requests[0]);
+  const repair=agent.packets.at(-1);
+  assert.equal(repair.delta," missing final");
+  client.exchange.receive(client.link,repair);
+  client.exchange.receive(client.link,frames[0]);
+  assert.equal(row.text,job.text);
+  assert.equal(row.seq,job.seq);
+  agent.exchange.receive(agent.link,{...requests[0],after:0});
+  await wait(80);
+  const checkpoint=agent.packets.at(-1);
+  assert.equal(checkpoint.kind,"progress");
+  assert.equal(checkpoint.text,job.text);
+  assert.equal(stream.replay,undefined);
+  assert.equal(agent.calls.length,0);
+  const count=agent.packets.length;
+  a.revision++;
+  agent.exchange.receive(agent.link,requests[0]);
+  await wait(80);
+  assert.equal(agent.packets.length,count);
+  client.exchange.closed(client.link);
+  const legacy={...client.link};
+  client.exchange.open(legacy);
+  client.exchange.receive(legacy,{...frames[1],seq:row.seq+2,after:row.seq+1});
+  await wait(80);
+  assert.equal(client.packets.at(-1).kind,"resume");
+  client.exchange.receive(legacy,{...receipt,config:{...config,model:"unexpected"}});
+  assert.equal(row.state,"failed");
+  assert.match(row.error,/different settings/);
+  assert.deepEqual(row.config,config);
+  assert.equal(client.packets.at(-1).kind,"cancel");
+});
+
+test("the replay window evicts old cursors and bounds the reply suffix",()=>{
+  const window=new modules["./stream"].ReplayWindow();
+  for(let n=0;n<33;n++)window.remember(n,n);
+  assert.equal(window.since(0,"abc"),undefined);
+  assert.equal(window.since(1,"abc"),"bc");
+  assert.equal(window.since(1,"a".repeat(65538)),undefined);
+  assert.equal(window.since(1,undefined),undefined);
+});
+
+test("stream gaps never corrupt the displayed answer",()=>{
+  const row={seq:1,text:"abc"};
+  const event={kind:"delta",seq:3,after:2,id:id(),delta:"ghi"};
+  const {appendDelta}=modules["./stream"];
+  assert.equal(appendDelta(row,event),"gap");
+  assert.equal(appendDelta(row,{...event,after:1,seq:2,delta:"def"}),"ok");
+  assert.equal(appendDelta(row,event),"ok");
+  assert.equal(appendDelta(row,event),"stale");
+  assert.equal(row.text,"abcdefghi");
 });
 test("storage pressure retains active jobs and undecided reviews ahead of completed history",()=>{
   const f=fixture();

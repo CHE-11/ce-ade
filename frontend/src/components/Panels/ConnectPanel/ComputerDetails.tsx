@@ -27,7 +27,8 @@ type Props = {
 };
 
 export function ComputerDetails({ device: d, ready, back }: Props) {
-  useComputers(s => s.version);
+  useComputers(()=>JSON.stringify([exchange.available,d.name,d.muted,d.managed,d.paused,d.revision,exchange.links.has(d.id),
+    exchange.history.filter(i=>i.state==="approval").length]));
   const [checks,setChecks] = useState<{id:string;name:string;command:string}[]>([]);
   const approvedChecks = d.check ? [d.check, ...(d.additionalChecks ?? [])] : [];
   const [confirm, setConfirm] = useState(false);
@@ -39,7 +40,7 @@ export function ComputerDetails({ device: d, ready, back }: Props) {
   const actions = roleActions[role];
   const receivesJobs = permits(d, "receivePrompt");
   const workspace = receivesJobs || permits(d, "receiveFiles");
-  const missing = !d.inbox ? "Choose an inbox" : receivesJobs && !d.provider ? "Choose a provider" : "";
+  const missing = !d.inbox ? "Choose an inbox" : receivesJobs && !d.managed && !d.provider ? "Choose a provider" : "";
   const [page, setPage] = useState<Page>(workspace && missing ? "Workspace" : "Access");
   const pages: Page[] = workspace ? ["Access", "Workspace", "Connection"] : ["Access", "Connection"];
   const approvals = exchange.history.filter(item => item.state === "approval").length;
@@ -101,6 +102,22 @@ export function ComputerDetails({ device: d, ready, back }: Props) {
         </p>
       </div>
     </header>
+    {!controller && d.managed && <label id="computer-managed-files-label" className="flex items-start gap-2 py-2">
+      <input id="computer-managed-files" type="checkbox" checked={d.rules.receiveFiles==="allow" && d.rules.sendFiles==="allow"}
+        onChange={e=>{const rule=e.target.checked?"allow":"deny";update({rules:{...d.rules,receiveFiles:rule,sendFiles:rule}});}}/>
+      Allow project copies and return changes to this Controller
+    </label>}
+    {!controller && <section id="computer-trust" className="grid gap-2 border-y border-zinc-800 py-3 text-xs">
+      <strong id="computer-trust-title">Controller access</strong>
+      <p id="computer-trust-info" className="text-zinc-400">Allow {d.name} to start chats and receive replies using enabled providers in your isolated workspace. File and Git limits still apply.</p>
+      <Button id="computer-trust-action" size="sm" disabled={!d.inbox && !d.managed} onClick={()=>update(d.managed?
+        {managed:false,rules:{...denied}}:{managed:true,rules:{...d.rules,receivePrompt:"allow",sendResponse:"allow"},activity:true})}>
+        {d.managed?"Turn off Controller access":d.inbox?"Allow Controller access":"Choose an inbox first"}
+      </Button>
+      {!d.inbox && <Button id="computer-trust-folder" size="sm" onClick={()=>void chooseFolder("inbox")}>Choose workspace inbox</Button>}
+    </section>}
+    {controller && <label id="computer-muted-label" className="flex gap-2 py-2"><input id="computer-muted" type="checkbox"
+      checked={!!d.muted} onChange={e=>update({muted:e.target.checked})}/>Mute notifications from this computer</label>}
     <div id="computer-pages" role="group" aria-label="Computer settings" className="flex gap-1 rounded-lg bg-zinc-900 p-1">
       {pages.map(label => <button id={"computer-page-" + label} key={label} type="button" aria-pressed={page === label}
         className={cn("min-h-7 min-w-0 flex-1 rounded-md px-1 font-medium", page === label
@@ -142,7 +159,7 @@ export function ComputerDetails({ device: d, ready, back }: Props) {
           {missing || (receivesJobs ? "Job workspace" : "File inbox")}
           <span id="computer-workspace-summary" className="mt-0.5 block font-normal text-zinc-400">
             {missing ? (receivesJobs ? "Required to run incoming chats." : "Required to receive files.")
-              : receivesJobs ? ((d.provider === "codex" ? "Codex" : "Claude") + (d.edit ? " · Edits requested" : " · Read only")) : d.inbox}
+              : d.managed?"Managed by Controller":receivesJobs ? ((d.provider === "codex" ? "Codex" : "Claude") + (d.edit ? " · Edits requested" : " · Read only")) : d.inbox}
           </span>
         </span>
         <ChevronRight size={14} className="shrink-0 text-zinc-400"/>
@@ -150,7 +167,7 @@ export function ComputerDetails({ device: d, ready, back }: Props) {
       {(preset === "Deny all" || (controller && permits(d, "sendPrompt"))) &&
         <p id="computer-setup" className="leading-5 text-zinc-400">{preset === "Deny all"
           ? "Nothing is shared yet. Choose a preset or set permissions individually."
-          : "To send a chat, select this Agent in a Git project with a remote."}</p>}
+          : "To send a chat, select this Agent in the chat composer."}</p>}
     </div>}
     {page === "Workspace" && workspace && <div id="computer-workspace" className="grid min-w-0 gap-3 pt-3">
       <div id="computer-inbox-row" className={row}>
@@ -174,7 +191,7 @@ export function ComputerDetails({ device: d, ready, back }: Props) {
         </label>)}
       </details>
       {receivesJobs && <>
-        <div id="computer-provider-row" className={cn(row, "border-t border-zinc-800 pt-3")}>
+        {!d.managed && <><div id="computer-provider-row" className={cn(row, "border-t border-zinc-800 pt-3")}>
           <label id="computer-provider-label" htmlFor="computer-provider" className="font-medium">Provider</label>
           <Combobox id="computer-provider" value={d.provider} aria-labelledby="computer-provider-label" className={picker}
             onValueChange={value => update({ provider: value as Device["provider"], edit: false, model:"" })}>
@@ -187,7 +204,8 @@ export function ComputerDetails({ device: d, ready, back }: Props) {
           <input id="computer-model" key={d.provider} defaultValue={d.model} maxLength={100} placeholder="Agent default" className={field}
             onBlur={e=>{const model=e.target.value.trim();if (model!==(d.model??"")) update({model});}}/>
         </label>}
-        {d.provider && <label id="computer-edit-label" className="flex items-start gap-2">
+        </>}
+        {(d.managed || d.provider) && <label id="computer-edit-label" className="flex items-start gap-2">
           <input id="computer-edit" type="checkbox" className="mt-0.5" checked={d.edit} onChange={e => update({ edit: e.target.checked })}/>
           Allow edits to the working copy within local limits
         </label>}
@@ -233,13 +251,13 @@ export function ComputerDetails({ device: d, ready, back }: Props) {
             <button id="computer-reset-checks" className="text-left text-amber-400" onClick={()=>update({check:"",additionalChecks:[],commit:false,push:false})}>
               Approved checks changed. Clear and approve again
             </button>}
-          <label id="computer-review-label">Review provider
+          {!d.managed && <label id="computer-review-label">Review provider
             <select id="computer-reviewer" className={field} value={d.reviewer??""} onChange={e=>update({reviewer:e.target.value})}>
               <option id="computer-review-auto" value="">Same provider</option>
               <option id="computer-review-codex" value="codex">Codex</option>
               <option id="computer-review-claude" value="claude">Claude</option>
             </select>
-          </label>
+          </label>}
           <label id="computer-commit-label" className="flex gap-2"><input id="computer-commit" type="checkbox" disabled={!d.check} checked={!!d.commit} onChange={e=>update({commit:e.target.checked,push:false})}/>Commit verified task changes</label>
           <label id="computer-push-label" className="flex gap-2"><input id="computer-push" type="checkbox" disabled={!d.commit} checked={!!d.push} onChange={e=>update({push:e.target.checked})}/>Push verified task branches to origin</label>
         </>}
@@ -260,7 +278,8 @@ export function ComputerDetails({ device: d, ready, back }: Props) {
       </form>
       <div id="computer-connection-actions" className={cn(row, "border-t border-zinc-800 pt-3")}>
         <p id="computer-last-seen" className="text-zinc-400">Last connected {new Date(d.lastSeen).toLocaleString()}</p>
-        {offline && !ready ? <p id="computer-start-relay">Connect to the relay first.</p> :
+        {!controller && !exchange.available ? <p id="computer-disabled">Enable Connect in Computers to allow remote work.</p> :
+          offline && !ready ? <p id="computer-start-relay">Connect to the relay first.</p> :
           offline && !controller && !d.paused ? <p id="computer-waiting">Reconnect from the Controller.</p> :
           <Button id="computer-connect" size="sm" onClick={() => {
             try { if (offline) reconnect(d); else disconnect(d); }

@@ -3211,6 +3211,8 @@ pub fn run() {
             remote_computers::computer_finish,
             remote_computers::computer_abort,
             remote_computers::computer_run,
+            remote_computers::computer_decide,
+            remote_computers::changes::computer_change,
             remote_computers::computer_resume,
             remote_computers::workflow::computer_base,
             remote_computers::workflow::computer_checks,

@@ -25,7 +25,7 @@ pub const SERVER_NAME: &str = "ce-ade-questions";
 const QUESTION_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const MAX_CONNECTIONS: usize = 16;
 const MAX_BODY: usize = 256 * 1024;
-const MAX_QUESTIONS: usize = 6;
+pub(crate) const MAX_QUESTIONS: usize = 6;
 const MAX_OPTIONS: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

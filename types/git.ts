@@ -1665,17 +1665,33 @@ export interface ComputerTask { mode: ComputerMode; base: ComputerBase; retry?: 
 export interface ComputerReport {
   head: string; branch: string; behind?: number; check?: string; review?: string; ready?: boolean; attempts?: number
 }
-export interface ComputerEvent { token?: string; text?: string; stage?: string; turn?: string; model?: string; edit?: boolean }
+export interface RemoteTurnConfiguration {
+  provider: string;
+  model: string;
+  thinking: ThinkingMode | null;
+  fast: boolean;
+  workMode: "simple" | "agent" | "ask" | "plan";
+  permissionMode: "read-project-strict" | "edit-project-ask";
+  capabilityRevision: number;
+  copy: boolean;
+}
+export type RemoteDecision = {id:string;prompt?:string;questions?:import("./agents").AgentQuestionItem[]};
+export interface ComputerEvent { decision?:RemoteDecision; withdraw?:string; overflow?:boolean; delta?: string; token?: string; text?: string; stage?: string; turn?: string; model?: string; edit?: boolean }
 export interface ComputerSession {
+  config?: RemoteTurnConfiguration;
   id: string;
   model?: string;
   workflow?: ComputerTask & { project: string; check?: string; additionalChecks?: string[]; reviewer?: string; remoteUrl?: string };
 }
 export interface ComputerDiff { files: string[]; diff: string; commits: string; head: string; index: number; page: number; pages: number }
-export interface ComputerResult { report?: ComputerReport; workspace: string; changed: ExchangeFile[]; conflicts: string[] }
+export interface ComputerChange { before:string|null; after:string|null }
+export interface ComputerResult { deleted?:string[]; report?: ComputerReport; workspace: string; changed: ExchangeFile[]; conflicts: string[] }
 
 /** Keep the exchange protocol usable without loading the desktop Tauri client types. */
 export interface ExchangeNative {
+  prepare(project:string|null, selections:string[]):Promise<ComputerSelection>;
+  decide?(workspace:string,turn:string,request:string,choice:"once"|"deny"|"answer",answers?:Array<string|null>):Promise<void>;
+  models?(provider:string):Promise<SessionModelCatalog>;
   access?(provider: string): Promise<{ available: boolean; edit: boolean }>;
   reuse?(token:string, source:string):Promise<number[]>;
   resume?(turn:string,workspace:string,update:(event:ComputerEvent)=>void):Promise<void>;

@@ -574,7 +574,7 @@ impl Request {
                     &mut review,
                     &op.stopped,
                     reply,
-                    None,
+                    None, false,
                 )?;
                 let _ = reply.send(json!({"text":answer}));
                 report["review"] = json!(review.chars().take(3500).collect::<String>());
@@ -652,7 +652,7 @@ impl Request {
                 &mut repair,
                 &op.stopped,
                 reply,
-                session,
+                session, false,
             )?;
         }
         Err("No verified result.".into())

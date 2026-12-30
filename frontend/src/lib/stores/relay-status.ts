@@ -1,7 +1,7 @@
 import { create } from "zustand";
 
 type RelayStatus = {
-  phase: "setup" | "stopped" | "connecting" | "reconnecting" | "connected" | "failed";
+  phase: "setup" | "stopped" | "connecting" | "reconnecting" | "connected" | "controller" | "failed";
   detail: string;
 };
 

@@ -1,6 +1,7 @@
 //! Local capabilities for the desktop exchange. Only the main window owns the relay.
 //! The sender's identifiers are never used as filenames, source handles or daemon turn IDs.
 mod files;
+pub mod changes;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use files::*;
 use serde::{Deserialize, Serialize};
@@ -9,10 +10,43 @@ use serde_json::{Value, json};
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
+    config: Option<Configuration>,
     id: Uuid,
     model: Option<String>,
     #[serde(default)]
     workflow: Option<workflow::Request>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase", deny_unknown_fields)]
+struct Configuration {
+    provider: String,
+    model: String,
+    thinking: Option<String>,
+    fast: bool,
+    work_mode: String,
+    permission_mode: String,
+    capability_revision: u64,
+    copy: bool,
+}
+
+impl Configuration {
+    fn validate(&self, provider:&str, permission:&str) -> Outcome<()> {
+        if self.provider != provider || self.permission_mode != permission || self.capability_revision == 0
+            || !matches!(self.work_mode.as_str(), "simple"|"agent"|"ask"|"plan")
+            || (matches!(self.work_mode.as_str(),"ask"|"plan") && permission!="read-project-strict")
+            || self.model.len()>100 || self.model.starts_with('-') || self.model.chars().any(char::is_control)
+            || self.thinking.as_deref().is_some_and(|v| !matches!(v,"none"|"minimal"|"low"|"medium"|"high"|"xhigh"|"max"))
+        { return Err("Unsupported remote configuration or access mode.".into()); }
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub async fn computer_decide(window:tauri::Webview, workspace:Uuid, turn:Uuid, request:String,
+    choice:String, answers:Option<Vec<Option<String>>>) -> Outcome<()> {
+    main_window(&window)?;
+    crate::blocking(move || crate::agents::remote::computer_decide(workspace, &turn.to_string(), &request, &choice, answers)).await
 }
 
 static BUSY: LazyLock<Mutex<std::collections::HashSet<PathBuf>>> = LazyLock::new(Default::default);
@@ -407,6 +441,7 @@ pub async fn computer_save(
 pub struct JobResult {
     workspace: PathBuf,
     changed: Vec<Entry>,
+    deleted: Vec<String>,
     conflicts: Vec<String>,
     report: Option<Value>,
 }
@@ -527,6 +562,11 @@ pub async fn computer_run(
             return Err("Enable an approved provider in Agent settings.".into());
         }
         let permission = computer_permission(&settings.permission_mode, edit, provider == "claude" || session.is_some())?;
+        let config=session.as_ref().and_then(|s|s.config.as_ref());
+        if let Some(c)=config {
+            c.validate(&provider,permission)?;
+            if crate::agent_cli::usage_program(&provider).is_none() {return Err("Unavailable provider.".into());}
+        }
         let home = match &session {
             Some(s) => child(input.dir.parent().ok_or("Invalid inbox")?, &format!("session-{}", s.id))?,
             None => input.dir.clone(),
@@ -537,7 +577,7 @@ pub async fn computer_run(
         let base = if let Some(task) = task {
             let repo = task.prepare(&home, &reply, &op)?;
             if task.sync_only() {
-                return Ok(JobResult { workspace: home, changed: vec![], conflicts: vec![], report: Some(repo.1) });
+                return Ok(JobResult { workspace: home, changed: vec![], deleted:vec![], conflicts: vec![], report: Some(repo.1) });
             }
             if permission != "edit-project-ask" { return Err("Enable workspace editing on the Agent.".into()); }
             Some(repo.0)
@@ -598,7 +638,13 @@ pub async fn computer_run(
         request.agent = provider;
         request.always_ask = settings.always_ask;
         request.permission_mode = permission.into();
-        request.work_mode = Some("simple".into());
+        request.work_mode = Some(config.map_or("simple",|c|c.work_mode.as_str()).into());
+        if let Some(c)=config {
+            request.model=(!c.model.is_empty()).then(||c.model.clone());
+            request.fast=Some(c.fast);
+            request.thinking=c.thinking.clone();
+            if c.copy { paths.clear(); }
+        }
         request.timeout_secs = if settings.timeout_secs == 0 {
             900
         } else {
@@ -624,7 +670,7 @@ pub async fn computer_run(
                 fs::write(&checkpoint,json!({"complete":false}).to_string()).map_err(|e|e.to_string())?;
             }
             let _ = reply.send(json!({"stage":"Working","turn":request.turn_id, "model":request.model,"edit":permission=="edit-project-ask"}));
-            let answer=crate::agents::remote::computer_turn(&app, &mut request, &op.stopped, &reply, id)?;
+            let answer=crate::agents::remote::computer_turn(&app, &mut request, &op.stopped, &reply, id, config.is_some())?;
             if task.is_some() {
                 fs::write(&checkpoint,json!({"prompt":original_request.prompt,"complete":true}).to_string()).map_err(|e|e.to_string())?;
             }
@@ -640,12 +686,15 @@ pub async fn computer_run(
         if let Some(summary) = change_summary(&before, &files) {
             let _ = reply.send(json!({"stage":summary}));
         }
+        let deleted=before.iter().filter(|old| !files.iter().any(|new|new.path==old.path))
+            .map(|old|old.path.clone()).collect();
         let changed = files.into_iter()
             .filter(|entry| !before.contains(entry))
             .collect();
         Ok(JobResult {
             workspace,
             changed,
+            deleted,
             conflicts,
             report,
         })

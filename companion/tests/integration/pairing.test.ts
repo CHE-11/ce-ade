@@ -191,8 +191,8 @@ function computer() {
     read:vi.fn(async(_token:string,_index:number,offset:number)=>Buffer.alloc(offset?3:chunkBytes,29).toString("base64")),
     write:vi.fn(async(_token:string,_index:number,_offset:number,_data:string)=>{}),
     finish:vi.fn(async()=>"inbox"),
-    run:vi.fn(async(_token:string,_project:string|null,_provider:string,_edit:boolean,_prompt:string,reply:(s:string)=>void)=>{
-      reply("assistant text");
+    run:vi.fn(async(_token:string,_project:string|null,_provider:string,_edit:boolean,_prompt:string,reply:(s:import("../../../types/git").ComputerEvent)=>void)=>{
+      reply({text:"assistant text"});
       return {workspace:"scratch",changed:[],conflicts:[]};
     }),
     prepare:vi.fn(), save:vi.fn()
@@ -223,7 +223,9 @@ it("rejects reverse chats per pairing even with permissive grants after restart"
   await vi.waitFor(()=>expect(agent.send).toHaveBeenCalledWith({kind:"denied",id:offer.id},expect.any(Function)));
   expect(native.receive).not.toHaveBeenCalled();
   expect(()=>restarted.submit(restarted.devices.find(d=>d.key==="controller")!,"chat","reverse",undefined,true)).toThrow();
+  await vi.waitFor(()=>expect(controller.send).toHaveBeenCalledTimes(2));
   expect(controller.send.mock.calls.map(([v])=>v)).toEqual([
+    {kind:"capabilities",version:2,provider:"codex",edit:false,activity:false,sync:false,check:false,commit:false,push:false},
     {kind:"readiness",chats:"allow",replies:"allow",files:"deny"},
   ]);
   expect(restarted.history).toHaveLength(0);
@@ -325,6 +327,94 @@ it("keeps computers out of Companion and enforces per-direction grants on encryp
   }
 },15000);
 
+it("pairs a Controller without hosting privileges and rejoins a supervised turn without another launch",async()=>{
+  const [agent,controller]=await Promise.all([fixture(),fixture()]);
+  const a=computer(), b=computer(), origin="https://relay.test", update=()=>{};
+  const hub=pairing([agent.id]);
+  const server=createServer();
+  server.on("upgrade",(req,socket,head)=>hub.handleUpgrade(req,socket,head,(ws:WebSocket)=>hub.emit("connection",ws,req)));
+  await new Promise<void>(done=>server.listen(0,"127.0.0.1",done));
+  const url="ws://127.0.0.1:"+(server.address() as {port:number}).port;
+  vi.stubGlobal("WebSocket",class extends WebSocket { constructor(){super(url);} });
+  vi.stubGlobal("document",new EventTarget());
+  const stops:(()=>void)[]=[];
+  const wait=(test:()=>boolean)=>vi.waitFor(()=>expect(test()).toBe(true),{timeout:3500,interval:15});
+  const turn=crypto.randomUUID();
+  const answer=vi.fn(async()=>{});
+  let emit!:(event:import("../../../types/git").ComputerEvent)=>void;
+  let finish!:()=>void;
+  const pending=new Promise<void>(resolve=>{finish=resolve;});
+  const alerts:string[]=[];
+  a.exchange.onAlert=(_,decision)=>alerts.push(decision?.id??"done");
+  Object.assign(b.native,{
+    access:async(provider:string)=>({available:provider==="claude",edit:true}),
+    models:async()=>({models:[{id:"demo",name:"Demo",efforts:["high"]}]}),
+    decide:answer,
+  });
+  b.native.run.mockImplementationOnce(async(_token,_project,provider,_edit,_prompt,reply)=>{
+    expect(provider).toBe("claude");
+    emit=reply;
+    reply({turn,text:"First"});
+    await pending;
+    return {workspace:"private",changed:[],conflicts:[]};
+  });
+  try {
+    const local=relayClient({origin,self:controller,name:"Laptop",phones:[],computers:a.exchange,update});
+    const host=relayClient({origin,self:agent,name:"Studio",phones:[],computers:b.exchange,update});
+    stops.push(local.client.start({state:update,fatal:update}),host.client.start({state:update,fatal:update}));
+    await wait(()=>local.state.hostingRejected && host.state.ready);
+    expect(local.state.ready).toBe(false);
+    host.invite(true);
+    await wait(()=>!!host.state.offer);
+    const join=relayClient({origin,self:controller,name:"Laptop",code:host.state.offer!.code,computers:a.exchange,update});
+    const disconnect=join.start();
+    stops.push(disconnect);
+    await wait(()=>!!join.state.match && join.state.match===host.state.match);
+    host.approve(host.state.match,true);
+    await wait(()=>join.state.ready);
+    const left=a.exchange.devices[0],right=b.exchange.devices[0];
+    a.exchange.update(left,{rules:{...denied,sendPrompt:"allow",receiveResponse:"allow"}});
+    b.exchange.update(right,{managed:true,edit:true,inbox:"work",rules:{...denied,receivePrompt:"allow",sendResponse:"allow"}});
+    await wait(()=>a.exchange.catalogs.get(left.id)?.providers[0]?.models[0]?.id==="demo");
+    const config={provider:"claude",model:"demo",thinking:"high",workMode:"agent",permissionMode:"edit-project-ask",
+      fast:false,copy:false,capabilityRevision:right.revision} as const;
+    expect(await a.exchange.submit(left,"chat","hello",undefined,true,undefined,undefined,undefined,undefined,config)).toBe(true);
+    const job=a.exchange.history[0];
+    await wait(()=>job.text==="First");
+    emit({delta:" part",decision:{id:"check",prompt:"Proceed?"}});
+    await wait(()=>job.text==="First part" && job.pending?.[0]?.id==="check");
+    disconnect();
+    await wait(()=>!b.exchange.links.has(right.id));
+    emit({delta:" while offline"});
+    const restored=relayClient({origin,self:controller,name:"Laptop",computer:left,computers:a.exchange,update});
+    stops.push(restored.start());
+    await wait(()=>restored.state.ready && job.text==="First part while offline");
+    await a.exchange.decide(job,"check","once");
+    await wait(()=>answer.mock.calls.length===1);
+    expect(answer).toHaveBeenCalledWith(b.exchange.history[0].workspaceId,turn,"check","once",undefined);
+    emit({withdraw:"check"});
+    emit({decision:{id:"question",questions:[{id:"q",question:"Which?",multiSelect:false,options:[]}]}});
+    await wait(()=>job.pending?.[0]?.id==="question");
+    await a.exchange.decide(job,"question","answer",["A"]);
+    await wait(()=>answer.mock.calls.length===2);
+    expect(answer).toHaveBeenLastCalledWith(b.exchange.history[0].workspaceId,turn,"question","answer",["A"]);
+    emit({withdraw:"question",delta:" and done"});
+    finish();
+    await wait(()=>job.state==="done");
+    expect(job.text).toBe("First part while offline and done");
+    expect(alerts).toEqual(["check","question","done"]);
+    expect(b.native.run).toHaveBeenCalledTimes(1);
+    expect(b.exchange.history[0].config).toEqual(config);
+    expect(job.confirmedConfig).toEqual(config);
+    expect(local.state.ready).toBe(false);
+  } finally {
+    finish();
+    stops.forEach(stop=>stop());
+    for(const socket of hub.clients)socket.terminate();
+    hub.close();server.close();vi.unstubAllGlobals();
+  }
+},20000);
+
 it("recovers only the originating job and cuts off pending output and the exact turn on revocation",async()=>{
   const {exchange,storage,native}=computer();
   exchange.paired({key:"one",name:"Work",owner:""});
@@ -339,9 +429,9 @@ it("recovers only the originating job and cuts off pending output and the exact 
   let end!:()=>void;
   const running=new Promise<void>(resolve=>{end=resolve;});
   native.run.mockImplementationOnce(async(_token,_project,_provider,_edit,_prompt,reply)=>{
-    reply("before");
+    reply({text:"before"});
     await running;
-    reply("after");
+    reply({text:"after"});
     return {workspace:"temp",changed:[],conflicts:[]};
   });
   const id=crypto.randomUUID();
@@ -355,7 +445,8 @@ it("recovers only the originating job and cuts off pending output and the exact 
   exchange.open(next);
   exchange.receive(next,{kind:"resume",id});
   await vi.waitFor(()=>expect(received).toContainEqual(expect.objectContaining({kind:"response",id,text:"before"})));
-  expect(second.send).toHaveBeenCalledTimes(1);
+  expect(second.send).toHaveBeenCalledTimes(2);
+  expect(second.send).toHaveBeenCalledWith({kind:"capabilities",version:2,provider:"",edit:false,activity:false,sync:false,check:false,commit:false,push:false},expect.any(Function));
   expect(second.send).toHaveBeenCalledWith({kind:"readiness",chats:"deny",replies:"deny",files:"deny"},expect.any(Function));
   const restarted=new Exchange(native,storage,()=>{},()=>{});
   restarted.load("test");
@@ -369,13 +460,17 @@ it("recovers only the originating job and cuts off pending output and the exact 
   await vi.waitFor(()=>expect(received).toContainEqual({kind:"ready",id:queued,step:0}));
   exchange.receive(next,{kind:"finish",id:queued});
   await vi.waitFor(()=>expect(exchange.history[0].state).toBe("queued"));
+  // Forget removes the peer's history. Retain both jobs to verify their final states.
+  const revoked = exchange.history.filter(job => job.peer === one.id);
+  expect(revoked.map(job => job.id)).toEqual([queued, id]);
   exchange.update(one,{},true);
   expect(native.abort).toHaveBeenCalledWith(native.run.mock.calls[0][0]);
   expect(exchange.links.get(two.id)).toBe(second);
   end();
   await new Promise(done=>setTimeout(done,250));
   expect(native.run).toHaveBeenCalledTimes(1);
-  expect(exchange.history[0].state).toBe("cancelled");
+  expect(revoked.map(job => job.state)).toEqual(["cancelled", "cancelled"]);
+  expect(exchange.history.some(job => job.peer === one.id)).toBe(false);
   expect(JSON.stringify(received)).not.toContain("after");
 });
 

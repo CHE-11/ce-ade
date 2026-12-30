@@ -6,7 +6,7 @@ import { useSettings } from "../../lib/stores/settings";
 import { ContextMenu, ContextMenuItem } from "../ContextMenu";
 import { WorkModeIcon, workModeColor } from "./WorkModeIcon";
 
-type Props = { id: string; disabled?: boolean } & (
+type Props = { remote?:boolean; id: string; disabled?: boolean } & (
   | { optional: true; value?: WorkModeId; onChange: (mode?: WorkModeId) => void }
   | { optional?: false; value: WorkModeId; onChange: (mode: WorkModeId) => void;
       onEdit: (mode: WorkModeId) => void; onDismiss: () => void }
@@ -63,6 +63,7 @@ export function WorkModePicker(props: Props) {
               icon={<WorkModeIcon id={id + "-" + item.id + "-glyph"} mode={item.id} className={workModeColor(item.id)} />}
               label={item.label} title={item.hint} labelClassName={workModeColor(item.id)}
               trailing={item.id === selected?.id && <Check id={id + "-" + item.id + "-check"} className="size-3.5 text-zinc-300" />}
+              disabled={!!props.remote && !["simple","agent","ask","plan"].includes(item.id)}
               onClick={() => { props.onChange(item.id); dismiss(); }} />
           ))}
           {!props.optional && (

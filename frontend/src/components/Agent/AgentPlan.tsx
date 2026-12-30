@@ -15,6 +15,7 @@ type Props = {
   workMode: WorkModeId;
   disabled: boolean;
   filename: string;
+  isolated?: boolean;
   onEdit: () => void;
   onDiscard: () => void;
   onBuild: () => void;
@@ -22,7 +23,7 @@ type Props = {
 
 const action = "rounded px-2 py-1 text-zinc-300 hover:bg-zinc-700 disabled:opacity-40";
 
-export function AgentPlan({ id, project, markdown, busy, building, updating = false, workMode, disabled, filename, onEdit, onDiscard, onBuild }: Props) {
+export function AgentPlan({ id, isolated = false, project, markdown, busy, building, updating = false, workMode, disabled, filename, onEdit, onDiscard, onBuild }: Props) {
   const build = planBuildAction(workMode);
   const [open, setOpen] = useState(false);
   const [discard, setDiscard] = useState<Pick<SessionState, "key" | "plan">[] | null>(null);
@@ -65,8 +66,8 @@ export function AgentPlan({ id, project, markdown, busy, building, updating = fa
               onClick={onBuild}>
               <Play size={12} /> {building ? "Building…" : done && next ? "Resume" : "Build"}
             </button>
-            <button type="button" className={action} aria-label="Discard plan" title="Discard plan or clean up idle drafts" disabled={busy}
-              onClick={() => setDiscard(Object.values(useAgents.getState().states)
+            <button type="button" className={action} aria-label="Discard plan" title={isolated ? "Discard this plan" : "Discard plan or clean up idle drafts"} disabled={busy}
+              onClick={() => setDiscard(isolated ? [] : Object.values(useAgents.getState().states)
                 .filter((chat) => chat.plan && !chat.running && !chat.queue.length)
                 .map(({ key, plan }) => ({ key, plan })))}><X size={13} /></button>
           </>

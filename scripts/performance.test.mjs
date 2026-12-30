@@ -53,6 +53,41 @@ async function load(name, globals = {}, dependencies = {}) {
   return exports;
 }
 
+test("remote text wakes only its transcript, batches storage and releases subscriptions", async () => {
+  const deps={"./stream":await load("remote/stream"),"./capabilities":await load("remote/capabilities")};
+  deps["./protocol"]=await load("remote/protocol",{},deps);
+  let timer, scheduled=0, updates=0, other=0, global=0, writes=0;
+  const {Exchange}=await load("remote/exchange",{
+    setTimeout(fn){timer=fn;return ++scheduled;},clearTimeout(){}
+  },deps);
+  const device={id:crypto.randomUUID(),owner:"agent",key:"key",revision:1,rules:{...deps["./protocol"].denied,receiveResponse:"allow"}};
+  const db={getItem:k=>k==="test"?JSON.stringify({devices:[device]}):null,setItem(){writes++;}};
+  const exchange=new Exchange({},db,()=>{global++;},()=>{});
+  exchange.load("test");
+  const link={};
+  exchange.links.set(device.id,link);
+  const job={id:crypto.randomUUID(),peer:device.id,revision:1,prompt:"test",config:{},accepted:true,
+    state:"running",responses:true,seq:0,text:"",stages:["Read file"]};
+  const unrelated={...job,id:crypto.randomUUID()};
+  exchange.history.push(job,unrelated);
+  const before=global;
+  const stop=exchange.watchText([job],()=>{updates++;});
+  const dispose=exchange.watchText([unrelated],()=>{other++;});
+  const send=()=>exchange.receive(link,{kind:"delta",id:job.id,after:job.seq,seq:job.seq+1,delta:"abc",stages:["Read file"]});
+  for(let n=0;n<100;n++)send();
+  assert.equal(job.text,"abc".repeat(100));
+  assert.equal(updates,100);
+  assert.equal(other,0);
+  assert.equal(global,before);
+  assert.equal(exchange.textSnapshot([unrelated]),0);
+  assert.equal(scheduled,1);
+  stop(); dispose();
+  send();
+  assert.equal(updates,100);
+  timer();
+  assert.equal(writes,1);
+});
+
 test("graph activity pauses while hidden, serializes reads and disposes late results", async () => {
   let dispose, pending, timer, reads = 0, interval;
   const values = [];

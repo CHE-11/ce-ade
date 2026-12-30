@@ -419,6 +419,7 @@ const relayIndicators = {
   connecting: { label: "Relay connecting…", Icon: Loader2, color: "motion-safe:animate-spin" },
   reconnecting: { label: "Relay reconnecting…", Icon: Loader2, color: "motion-safe:animate-spin text-amber-400" },
   connected: { label: "Relay connected", Icon: CheckCircle2, color: "text-emerald-400" },
+  controller: { label: "Controller only", Icon: TriangleAlert, color: "text-amber-400" },
   failed: { label: "Relay failed", Icon: TriangleAlert, color: "text-amber-400" },
 };
 
@@ -432,6 +433,9 @@ function RelayStatusItem() {
       className="focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-500">
       <Icon id="status-relay-icon" aria-hidden="true" className={cn("size-[1.1em]", color)} />
       <span id="status-relay-label" className="sr-only lg:not-sr-only">{label}</span>
+      {(status.phase === "failed" || status.phase === "controller") && status.detail && (
+        <span id="status-relay-reason" className="sr-only">. {status.detail.replace(/[.!]$/, "")}</span>
+      )}
       <span id="status-relay-action" className="sr-only">. Open Connect</span>
     </Item>
   );

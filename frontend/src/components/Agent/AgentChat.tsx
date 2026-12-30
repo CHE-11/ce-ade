@@ -1,6 +1,9 @@
 import { useWriter, WriterNotice } from "@/components/ConversationWriter";
 import { captureEdit, editHasSelection, restoreEdit, type SavedEdit } from "@/lib/composer-edit";
 import { ConnectedChat, transcriptItems } from "./ConnectedChat";
+import {useComposerExecution} from "./useComposerExecution";
+import {configurationIssue} from "@/lib/remote/capabilities";
+import {changeSelection} from "@/lib/remote/selection";
 import { ownerKey } from "@/lib/remote/protocol";
 import { exchange, useComputers } from "@/lib/stores/remote-computers";
 import { projectKey } from "../../lib/paths";
@@ -141,7 +144,10 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
   const catalog = useAgentCatalog(state => menu?.kind === "preset" ? state.catalog : null);
   const advertised = useAgentCatalog(state => menu?.kind === "preset" ? state.advertised : null);
   const [defaultMenu, setDefaultMenu] = useState<{ provider: string; x: number; y: number } | null>(null);
-  const { agents, labelOf } = useChatProviders();
+  const { agents:localAgents, labelOf } = useChatProviders();
+  const execution=useComposerExecution(owner,computer);
+  const chosen=execution?.config.provider??agent;
+  const agents=execution?execution.catalog.providers.map(p=>p.agent):localAgents;
   const composer = useRef<ComposerActions>(null);
   const savedEdit = useRef<SavedEdit | null>(null);
   const [chatMenu, setChatMenu] = useState<{
@@ -266,6 +272,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
   const pick = (nextAgent: string) => {
     setMenu(null);
     setDefaultMenu(null);
+    if(execution){execution.update({provider:nextAgent});return;}
     if (project) switchAgentProvider(project, target, nextAgent, groupId, header.workMode === "simple");
   };
 
@@ -273,6 +280,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
     event.preventDefault();
     event.stopPropagation();
     setChatMenu(null);
+    if(execution)return;
     setDefaultMenu({ provider, x: event.clientX, y: event.clientY });
   };
 
@@ -315,12 +323,12 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
                   <Bookmark id={sid("agent-preset-icon")} size={14} />
                 </button>
                 <button id={sid("agent-picker")} type="button" aria-haspopup="menu" aria-expanded={menu?.kind === "provider"}
-                  aria-label={"Harness: " + labelOf(agent)} title={"Harness: " + labelOf(agent)}
+                  aria-label={"Harness: " + labelOf(chosen)} title={"Harness: " + labelOf(chosen)}
                   onClick={event => openPicker(event, "provider")}
-                  onContextMenu={event => openProviderDefaultMenu(event, agent)}
+                  onContextMenu={event => openProviderDefaultMenu(event, chosen)}
                   className={pickerButtonClass}>
-                  {hasAgentBrand(agent) ? (
-                    <AgentBrandIcon id={sid("agent-picker-brand")} agent={agent} className={cn(header.running && "agent-pulse")} />
+                  {hasAgentBrand(chosen) ? (
+                    <AgentBrandIcon id={sid("agent-picker-brand")} agent={chosen} className={cn(header.running && "agent-pulse")} />
                   ) : (
                     <Sparkles id={sid("agent-picker-brand")} size={14} className={cn("shrink-0 text-violet-300", header.running && "agent-pulse")} />
                   )}
@@ -520,6 +528,8 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
             const id = sid("agent-preset-item-" + index);
             const mode = presetModes.find(item => item.id === preset.mode);
             const problem = preset.mode && !mode ? "Mode unavailable. Edit this preset to choose another mode."
+              : execution ? configurationIssue(changeSelection(execution.config,{provider:preset.provider,model:preset.model,thinking:preset.thinking,
+                workMode:(preset.mode??execution.config.workMode) as typeof execution.config.workMode}),execution.catalog)
               : agents.includes(preset.provider) ? presetChoices(preset, presetSettings, catalog, advertised).problem
               : "Harness disabled or unavailable.";
             const thinking = THINKING_LEVELS.find(level => level.id === preset.thinking)?.label ?? "Default";
@@ -536,7 +546,9 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
                 title={[preset.name, detail, problem].filter(Boolean).join(" · ")}
                 onClick={() => {
                   setMenu(null);
-                  applyAgentPreset(project, target, preset, groupId);
+                  if(execution) execution.update({provider:preset.provider,model:preset.model,thinking:preset.thinking,
+                    workMode:(preset.mode??execution.config.workMode) as typeof execution.config.workMode});
+                  else applyAgentPreset(project, target, preset, groupId);
                 }} />
             );
           })}
@@ -567,7 +579,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
                     <Sparkles />
                   )
                 }
-                trailing={hasAgentBrand(name) && name === agent ? <Check id={domId(sid("agent-picker-check"), name)} className="size-3.5 text-zinc-300" /> : null}
+                trailing={hasAgentBrand(name) && name === chosen ? <Check id={domId(sid("agent-picker-check"), name)} className="size-3.5 text-zinc-300" /> : null}
                 label={labelOf(name)}
                 onClick={() => pick(name)}
                 onContextMenu={(event) => openProviderDefaultMenu(event, name)}
@@ -576,6 +588,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
           )}
           <ContextMenuSeparator id={sid("agent-picker-separator")} />
           <ContextMenuItem
+            disabled={!!execution}
             id={sid("agent-picker-default")}
             icon={<Check className={useSettings.getState().agents.defaultAgent === agent ? "text-sky-400" : "opacity-0"} />}
             label={`Use ${labelOf(agent)} by default`}
@@ -807,7 +820,7 @@ const ChatBody = memo(function ChatBody({
   const openDiff = useCallback((path: string) => openDiffRef.current(path), []);
   const owner = ownerKey(project, agent, sessionName, session?.recordId);
   const peer = useComputers(s => s.targets[owner]);
-  if (peer && session) return <ConnectedChat key={owner+peer} {...{peer,owner,session,scope,project,repos,visible,focusNonce,composer}}
+  if (peer && session) return <ConnectedChat providerPicker={providerPicker} key={owner+peer} {...{peer,owner,session,scope,project,repos,visible,focusNonce,composer}}
     disabled={!access.writable} onDirty={setDraftDirty} />;
   return (
     <>

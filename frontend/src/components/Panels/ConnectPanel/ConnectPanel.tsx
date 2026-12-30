@@ -107,6 +107,15 @@ export function ConnectRuntime() {
     }
   }, [computer, root]);
   const main = getCurrentWindow().label === "main";
+  useEffect(()=>{
+    if(!main || !exchange)return;
+    exchange.onAlert=(item,decision)=>{
+      if(exchange.device(item.peer)?.muted)return;
+      void import("@/lib/remote/notifications").then(m=>m.notifyRemote(item,decision))
+        .catch(()=>showToast("Check notification permissions on this computer."));
+    };
+    return ()=>{exchange.onAlert=undefined;};
+  },[main]);
   useLayoutEffect(() => {
     if (!main) return;
     const find = (event?: Event) => {
@@ -222,27 +231,31 @@ export function ConnectRuntime() {
   }, [relay, connection, alerts, muted]);
   const state = relay?.state;
   const ready = state?.ready;
+  const controllerOnly = !!state?.hostingRejected && !error;
+  const canJoin = !!ready || controllerOnly;
+  const relayStarted = !!relay;
   const notification = useNotificationTest(ready && phones.length ? relay : undefined, phones);
   const connecting = state?.status === "Connecting…" || (!!startupOrigin && !error);
   const reconnecting = state?.status.includes("Reconnecting") || state?.status.startsWith("Waiting");
   const failed = relay && !ready && !connecting && !reconnecting;
   const status = ready ? "Connected" : connecting ? "Connecting…" : state?.status || (relayUrl ? "Relay stopped" : "Set up connection");
-  const phase = ready ? "connected" : reconnecting ? "reconnecting" : connecting ? "connecting"
+  const phase = ready ? "connected" : controllerOnly ? "controller" : reconnecting ? "reconnecting" : connecting ? "connecting"
     : failed || error ? "failed" : relayUrl ? "stopped" : "setup";
-  const detail = error || state?.status || "";
+  const detail = controllerOnly ? "Pair an Agent using its code. Register this desktop to host agents or share with phones." : error || state?.status || "";
   useEffect(() => {
     if (main) useRelayStatus.setState({ phase, detail });
   }, [main, phase, detail]);
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || exchange.devices.some(device => !device.owner && device.managed)) return;
     const id = showToast({ id: "relay-connected", tone: "success", message: "Connected to Relay!" });
     return () => dismissToast(id);
   }, [ready]);
   useEffect(() => {
-    if (!main || !self || !relay) return;
+    // Retrying the incoming listener must leave existing outbound chats connected.
+    if (!main || !self || !relayStarted) return;
     try { return connectComputers(relayUrl, self, label); }
     catch { setError("Computer pairings could not be loaded. Check desktop storage."); }
-  }, [main, self, relay]);
+  }, [main, self, relayStarted, relayUrl, label]);
   const pending = state?.computerInvite ? undefined : state?.match;
   const offer = state?.computerInvite ? undefined : state?.offer;
   const [waiting, setWaiting] = useState(false);
@@ -298,7 +311,7 @@ export function ConnectRuntime() {
                 className={cn("flex min-w-0 items-center gap-1.5 text-zinc-400", ready && "@min-[400px]:shrink-0")}>
                 {connecting ? <LoaderCircle size={12} className="motion-safe:animate-spin"/> :
                   <span id="connect-indicator" className={cn("size-1.5 shrink-0 rounded-full", ready ? "bg-emerald-400" : relay ? "bg-amber-400" : "bg-zinc-500")}/>}
-                {ready ? "Relay connected" : status}
+                {ready ? "Relay connected" : controllerOnly ? "Controller only" : status}
               </span>
               {relayUrl && ready && <span id="connect-host" tabIndex={0} title={relayUrl} aria-label={relayUrl}
                 className="hidden truncate text-zinc-400 focus:whitespace-normal @min-[400px]:block">{relayUrl.replace(/^https:\/\//, "")}</span>}
@@ -317,8 +330,11 @@ export function ConnectRuntime() {
         desktopId={self?.id} paired={!!phones.length || hasComputers} running={!!relay} start={() => startRelay()} stop={stop} error={error}/>
       {!relay && !settings && <Button id="connect-quick-start" size="sm" className="mb-3 w-full" variant="primary"
         disabled={!self} onClick={() => relayUrl ? startRelay() : setSettings(true)}>{relayUrl ? "Connect" : "Set up connection"}</Button>}
+      {controllerOnly && <p id="connect-controller-help" className="mb-2 text-zinc-400">
+        Enter an Agent’s code to control it. To run agents here or pair a phone, check this desktop’s registration in Relay settings.
+      </p>}
       {relay && !ready && <Button id="connect-recovery" size="sm" className="mb-3" onClick={() => failed ? startRelay(true) : stop()}>
-        {failed ? "Retry" : connecting ? "Cancel" : "Stop"}
+        {controllerOnly ? "Retry hosting" : failed ? "Retry" : connecting ? "Cancel" : "Stop"}
       </Button>}
       {notice && <p id="connect-notice" role="status">{notice}</p>}
       {error && !settings && <p id="connect-summary-error" role="alert" className="text-red-400">{error}</p>}
@@ -334,7 +350,7 @@ export function ConnectRuntime() {
           </button>)}
         </nav>
         <div id="connect-desktops" hidden={mobile}>
-          <ComputersView relay={relay} mobilePairing={!!pending || pairing} select={(device, trigger) => {
+          <ComputersView relay={relay} controllerOnly={controllerOnly} mobilePairing={!!pending || pairing} select={(device, trigger) => {
             listPosition.current = { trigger, top: root.scrollTop, review: false };
             setComputerId(device.id);
           }}/>
@@ -406,7 +422,7 @@ export function ConnectRuntime() {
         </div>
       </div>
     </section>
-    {computer && <ComputerDetails key={computer.id} device={computer} ready={!!ready} back={review => {
+    {computer && <ComputerDetails key={computer.id} device={computer} ready={computer.owner ? canJoin : !!ready} back={review => {
       if (listPosition.current) listPosition.current.review = !!review;
       setComputerId("");
     }}/>}

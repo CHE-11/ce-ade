@@ -38,21 +38,12 @@ export function useComputerAccess(project: string | null, repos: string[] = []) 
 }
 
 type Target = { project: string; agent: string; session: string; recordId?: string | null; id: string };
-export function ExecutionComputerPicker({ id, project, agent, session, recordId, repos, onSwitch, value = "" }: Target & {
+export function ExecutionComputerPicker({ id, project, agent, session, recordId, onSwitch, value = "" }: Target & {
   onSwitch?: (id:string) => void; repos?: string[]; value?: string;
 }) {
-  useComputers(s => s.hasDevices ? s.version : 0);
+  useComputers(()=>exchange.devices.map(d=>[d.id,d.name,d.revision,exchange.links.has(d.id),exchange.readiness.get(d.id)?.chats].join("/")).join("|"));
   const agents = exchange.devices.filter(d => localRole(d) === "Controller");
-  const reason = useComputerAccess(agents.length && !value ? project : null, repos)?.reason ?? "Checking Git…";
   if (!agents.length && !value) return null;
-  if (reason && !value) return <span id={id+"-reason"} tabIndex={0} aria-label={reason}
-    title={reason + ". Remote chats require a Git repository with a configured remote."}
-    className="min-w-0 cursor-not-allowed rounded focus-visible:outline-sky-500">
-    <button id={id} role="combobox" aria-label={"Execution computer. " + reason} aria-expanded={false}
-      type="button" disabled className="pointer-events-none flex h-6 max-w-full items-center gap-1 px-1 text-xs text-zinc-400">
-      <Monitor size={14} className="shrink-0"/><span id={id+"-local"} className="truncate">{reason}</span>
-    </button>
-  </span>;
   return <Combobox
     id={id}
     aria-label="Execution computer"

@@ -16,9 +16,20 @@ export type TurnRecord = {
   seen: boolean;
 };
 
-export function connectedActivity(item:import("./remote/exchange").Item, online:boolean):AgentActivity {
+type ConnectedItem = import("./remote/exchange").Item;
+
+export function activeConnectedJob(jobs:ConnectedItem[]) {
+  // A newer submission can be acknowledged before its queued status arrives.
+  return jobs.find(i=>i.state==="running" && i.pending?.length)
+    ?? jobs.find(i=>i.state==="running" || i.state==="stopping")
+    ?? jobs.find(i=>["waiting","queued","sending"].includes(i.state));
+}
+
+export function connectedActivity(item:ConnectedItem, online:boolean):AgentActivity {
+  if(!item.incoming && item.state==="running" && item.pending?.length)
+    return {kind:"attention",label:online?"Waiting for you":"Reconnect to answer",detail:"On "+item.name};
   const live=["queued","running","waiting","receiving","sending","stopping","unknown"].includes(item.state);
-  const review=item.report?.ready && !item.decision;
+  const review=(item.report?.ready || item.changes) && !item.decision;
   const kind:AgentActivityKind=live ? "running" : item.state==="failed" ? "failure"
     : review || item.state==="approval" ? "attention" : item.state==="cancelled" ? "cancelled" : "done";
   const label=live && !online ? "Disconnected" : review ? "Ready for review" :

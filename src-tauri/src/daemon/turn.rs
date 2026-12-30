@@ -90,6 +90,15 @@ impl<'a> Turn<'a> {
         self.publish("update", update);
     }
 
+    fn supervised(&self) -> bool {
+        self.spec.unattended && self.spec.rules["computer"] == true
+            && self.spec.rules["supervised"] == true && self.spec.chat.starts_with("once-computer-")
+    }
+
+    fn unattended(&self) -> bool {
+        self.spec.unattended && !self.supervised()
+    }
+
     fn permission(&mut self, driver: &mut dyn Driver, provider: String, call: Value, preview: String) -> Result<(), String> {
         match self.host.decide(&self.spec, &call, &preview) {
             Decision::Allow => driver.allow(&provider, true),
@@ -99,7 +108,7 @@ impl<'a> Turn<'a> {
                 }
                 driver.allow(&provider, false)
             }
-            Decision::Ask { .. } if self.spec.unattended => driver.allow(&provider, false),
+            Decision::Ask { .. } if self.unattended() => driver.allow(&provider, false),
             Decision::Ask { rule, reason } => {
                 self.waiting.push_back(Waiting { provider, call, preview, rule, reason });
                 self.show_next(driver)
@@ -127,6 +136,10 @@ impl<'a> Turn<'a> {
 
     fn decided(&mut self, driver: &mut dyn Driver, id: &str, choice: &str) -> Result<(), String> {
         const EXPIRED: &str = "That permission request is no longer active.";
+        // A Controller may answer this request only. It cannot update local policy.
+        if self.supervised() && !matches!(choice, "once" | "deny") {
+            return Err("Choose Allow once or Deny for a remote request.".into());
+        }
         let allow = match choice {
             "once" | "alwaysProject" | "alwaysAny" | "allowTurn" | "allowChat" => true,
             "deny" | "never" => false,
@@ -189,7 +202,7 @@ impl<'a> Turn<'a> {
         match event {
             Event::Update(update) => self.update(update),
             Event::Permission { id, call, preview } => self.permission(driver, id, call, preview)?,
-            Event::Question { id, .. } if self.spec.unattended => driver.answer(&id, None)?,
+            Event::Question { id, .. } if self.unattended() => driver.answer(&id, None)?,
             Event::Question { id, body } => self.ask(Asker::Provider(id), body),
             Event::Resolved(id) => self.resolved(driver, &id)?,
             Event::Done(outcome) => return Ok(Some(outcome)),
@@ -206,7 +219,9 @@ impl<'a> Turn<'a> {
         let mut stopping: Option<(Instant, Status)> = None;
         let mut healthy = true;
         let outcome = loop {
-            let mut stop = None;
+            // Withdraw before draining the inbox so a late answer cannot win a timeout.
+            let mut stop = deadline.filter(|end| stopping.is_none() && Instant::now() >= *end).map(|_| Status::Timeout);
+            if stop.is_some() { self.withdraw(); }
             while let Ok(control) = control.try_recv() {
                 match control {
                     Control::Permission { id, choice, reply } => {
@@ -215,18 +230,17 @@ impl<'a> Turn<'a> {
                     Control::Question { id, answers, reply } => {
                         let _ = reply.send(self.answered(driver, &id, answers));
                     }
-                    Control::Ask { reply, .. } if self.spec.unattended || stopping.is_some() => {
+                    Control::Ask { reply, .. } if self.unattended() || stop.is_some() || stopping.is_some() => {
                         let _ = reply.send(None);
                     }
                     Control::Ask { body, reply } => self.ask(Asker::Tool(reply), body),
-                    Control::Stop => stop = Some(Status::Cancelled),
+                    Control::Stop => {
+                        self.withdraw();
+                        stop = Some(Status::Cancelled);
+                    }
                 }
             }
-            if stop.is_none() && deadline.is_some_and(|end| Instant::now() >= end) {
-                stop = Some(Status::Timeout);
-            }
             if let (Some(status), None) = (stop, &stopping) {
-                self.withdraw();
                 stopping = Some((Instant::now(), status));
                 if driver.interrupt().is_err() {
                     healthy = false;
@@ -288,4 +302,96 @@ impl<'a> Turn<'a> {
 
 pub fn failed(message: String) -> Finished {
     Finished { status: Status::Error, stop_reason: None, usage: Value::Null, message: Some(message) }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use super::*;
+    use crate::daemon::fake::FakeHost;
+
+    #[derive(Default)]
+    struct Provider {
+        permissions: Vec<bool>,
+        answers: Vec<Option<Answers>>,
+        interrupted: bool,
+    }
+
+    impl Driver for Provider {
+        fn start(&mut self, _: &Spec) -> Result<(), String> { Ok(()) }
+        fn next(&mut self, _: Duration) -> Result<Option<Event>, String> {
+            Ok(Some(Event::Done(Outcome::default())))
+        }
+        fn allow(&mut self, _: &str, allow: bool) -> Result<(), String> {
+            self.permissions.push(allow);
+            Ok(())
+        }
+        fn answer(&mut self, _: &str, answers: Option<Answers>) -> Result<(), String> {
+            self.answers.push(answers);
+            Ok(())
+        }
+        fn interrupt(&mut self) -> Result<(), String> { self.interrupted = true; Ok(()) }
+        fn handle(&self) -> Option<Value> { None }
+        fn fits(&self, _: &Spec) -> bool { true }
+        fn alive(&mut self) -> bool { true }
+    }
+
+    fn computer() -> Spec {
+        Spec {
+            chat: "once-computer-test".into(),
+            unattended: true,
+            rules: json!({"computer":true,"supervised":true}),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn computer_limits_decisions_to_one_pending_request() {
+        let log = Log::default();
+        let mut turn = Turn::new(&FakeHost, &log, computer());
+        let mut driver = Provider::default();
+        turn.permission(&mut driver, "write".into(), json!({}), "Edit".into()).unwrap();
+        let id = turn.asked.as_ref().unwrap().shown.clone();
+        for choice in ["alwaysProject", "alwaysAny", "allowChat", "allowTurn", "never"] {
+            assert!(turn.decided(&mut driver, &id, choice).is_err());
+        }
+        assert!(turn.decided(&mut driver, "stale", "once").is_err());
+        turn.decided(&mut driver, &id, "once").unwrap();
+        assert!(turn.decided(&mut driver, &id, "once").is_err());
+        assert_eq!(driver.permissions, [true]);
+        turn.ask(Asker::Provider("q".into()), json!({}));
+        let question = turn.questions[0].1.clone();
+        turn.resolved(&mut driver, "q").unwrap();
+        assert!(turn.answered(&mut driver, &question, None).is_err());
+        assert!(driver.answers.is_empty());
+    }
+
+    #[test]
+    fn computer_stop_withdraws_before_late_approval_in_same_batch() {
+        let log = Log::default();
+        let mut turn = Turn::new(&FakeHost, &log, computer());
+        let mut driver = Provider::default();
+        turn.permission(&mut driver, "write".into(), json!({}), "Edit".into()).unwrap();
+        let id = turn.asked.as_ref().unwrap().shown.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (reply, result) = std::sync::mpsc::channel();
+        tx.send(Control::Stop).unwrap();
+        tx.send(Control::Permission { id, choice: "once".into(), reply }).unwrap();
+        assert_eq!(turn.run(&mut driver, &rx).0.status, Status::Cancelled);
+        assert!(result.try_recv().unwrap().is_err());
+        assert!(driver.interrupted && driver.permissions.is_empty());
+    }
+
+    #[test]
+    fn computer_supervision_does_not_extend_to_unattended_jobs() {
+        let log = Log::default();
+        for rules in [json!({}), json!({"computer":true}), json!({"supervised":true})] {
+            let mut turn = Turn::new(&FakeHost, &log, Spec { rules, ..computer() });
+            let mut driver = Provider::default();
+            turn.permission(&mut driver, "write".into(), json!({}), "Edit".into()).unwrap();
+            turn.event(&mut driver, Event::Question { id: "q".into(), body: json!({}) }).unwrap();
+            assert_eq!(driver.permissions, [false]);
+            assert_eq!(driver.answers, [None]);
+            assert!(turn.asked.is_none() && turn.questions.is_empty());
+        }
+    }
 }
