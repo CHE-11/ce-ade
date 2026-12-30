@@ -82,16 +82,16 @@
   "Quick Clean":
     command: "cargo run --quiet --locked --offline --manifest-path scripts/cache-maintenance/Cargo.toml -- quick"
     detail: "Clear Rust incremental caches and abandoned archives when Cargo is idle. Keep compiled dependencies and installers."
-    showInStatusBar: false
+    showInStatusBar: true
     color: "#ffb22d"
-    group: Tests
+    group: Clean
 
   "Cargo Clean":
     command: |
       cd src-tauri
       cargo clean
     color: "#ff0202"
-    group: Tests
+    group: Clean
     
   "Cargo Check":
     command: "cargo check"
