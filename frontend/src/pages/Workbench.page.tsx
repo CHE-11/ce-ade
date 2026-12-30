@@ -318,7 +318,6 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     const stop = getCurrentWebview().onDragDropEvent(({payload}) => {
       if (disposed || payload.type !== "drop" || document.querySelector("[aria-modal=true]")) return;
       const target = document.elementFromPoint(payload.position.x / window.devicePixelRatio, payload.position.y / window.devicePixelRatio);
-      if (target?.closest("[data-spaces-panel]")) return;
       if (target?.closest("#local-chat-editor, #welcome-view, #editor-area") && !target.closest("[id*='composer'],[id*='chat-panel'],[id*='projects-tree'],[id*='explorer-panel']")) {
         const { project } = useEditor.getState();
         const group = editorDropGroup(target);
@@ -868,7 +867,6 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
       run: () => void applyFoldLevel(focusedCodeEditor(), level, useSettings.getState().editor.foldSubLevels),
     })),
     { id: "show-connect", label: "Show Connect", group: "View", keywords: "mobile chat phone pair QR relay", run: () => useLayout.getState().toggleTool("connect") },
-    { id: "show-spaces", label: "Show Spaces", group: "View", keywords: "s3 aws digitalocean storage buckets upload", run: () => useLayout.getState().toggleTool("spaces") },
     { id: "show-endpointer", label: "Show Endpointer", group: "View", keywords: "routes api endpoints", run: () => useLayout.getState().toggleTool("endpointer") },
     { id: "quick-open", label: "Go to file", group: "Go", keybinding: "Mod+P", global: true, disabled: !hasProject, run: () => openQuick("") },
     { id: "command-palette", label: "Show all commands", group: "View", keybinding: "Mod+Shift+P", global: true, run: () => openQuick(">") },

@@ -57,6 +57,19 @@ test("moving modes across rails updates modesDock without opening a side panel",
   assert.equal(railBandItems(moved, "left", "bottom")[0], "modes");
 });
 
+test("saved layouts skip Spaces and select a remaining panel", () => {
+  assert.equal(isEditorTool("spaces"), false);
+  writeState("layout", {
+    left: { order: ["explorer", "spaces", "projects"], topCount: 2, active: "spaces", open: true },
+  });
+  const { left } = savedLayout();
+  assert.equal(left.order.includes("spaces"), false);
+  assert.equal(left.active, "explorer");
+  assert.equal(left.open, true);
+  assert.equal(left.order[left.topCount], "projects");
+  writeState("layout", null);
+});
+
 test("removing the Dashboard launcher preserves other dock positions across reloads", () => {
   assert.equal(isToolId("dashboard"), false);
   writeState("layout", null);

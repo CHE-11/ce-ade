@@ -77,7 +77,6 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   { id: "show-logs", label: "Show Logs", group: "View", binding: "" },
   { id: "show-usage", label: "Show resource usage in Logs", group: "View", binding: "" },
   { id: "show-connect", label: "Show Connect", group: "View", binding: "" },
-  { id: "show-spaces", label: "Show Spaces", group: "View", binding: "" },
   { id: "show-endpointer", label: "Show Endpointer", group: "View", binding: "" },
   ...foldCommands,
   { id: "show-ai-usage", label: "Show AI Usage", group: "View", binding: "" },

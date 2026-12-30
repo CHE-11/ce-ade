@@ -1575,24 +1575,6 @@ export interface TabStyle {
 export type DecisionProvider = "jev" | "gemini-decisions";
 export type DecisionKeyRequest = { action: "status" | "remove" } | { action: "save"; key: string };
 
-export interface SpacesConnection {
-  endpoint: string;
-  bucket: string;
-  region: string;
-  pathStyle: boolean;
-  cdn: string;
-  accessKey: string;
-  secretKey: string;
-}
-
-export interface SpacesPage {
-  name: string;
-  base: string;
-  folders: { prefix: string }[];
-  objects: { key: string; size: number; lastModified: string }[];
-  nextContinuationToken: string | null;
-}
-
 export interface AppSettingsPatch {
   theme?: AppSettings["theme"];
   colorMode?: AppSettings["colorMode"];

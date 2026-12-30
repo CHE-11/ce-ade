@@ -82,16 +82,6 @@ test("pointer drops preserve Explorer selections and single search attachments",
     ...expected, agentItems, panelId: "explorer", label: "2 items",
   }) } }, true);
   assert.deepEqual(opened, [["A/src/example.ts", "g2"]]);
-
-  const spaces = new Element();
-  spaces.closest = selector => selector === "[data-spaces-drop]" ? spaces : null;
-  document.elementFromPoint = () => spaces;
-  const uploads = [];
-  spaces.addEventListener("ce-ade-spaces-drop", event => uploads.push(event.detail));
-  gesture(header, true);
-  assert.equal(uploads.length, 1);
-  assert.equal(uploads[0][0].path, path);
-  assert.equal(uploads[0][0].project, "A");
   assert.equal(drops.length, 3);
 });
 

@@ -53,16 +53,6 @@ import { getVersion } from "@tauri-apps/api/app";
 import type { SwarmOptions, SwarmAction } from "../../../types/git";
 import type { PromptRequest as SwarmRequest, TurnResult as SwarmResult } from "../../../types/agents";
 import { invoke } from "./performance/ipc";
-import type { SpacesConnection, SpacesPage } from "../../../types/git";
-
-export const spaces = {
-  connect: (connection: SpacesConnection) => invoke<string>("spaces_connect", { connection }),
-  forget: (id: string) => invoke<void>("spaces_forget", { id }),
-  list: (id: string, prefix: string, token: string | null) =>
-    invoke<SpacesPage>("spaces_list", { id, prefix, token }),
-  upload: (id: string, prefix: string, path: string) =>
-    invoke<void>("spaces_upload", { id, prefix, path }),
-};
 import { Channel } from "@tauri-apps/api/core";
 import type { ComputerBase, ComputerDiff, ComputerEvent, ComputerReport, ComputerSession, ExchangeFile, ComputerSelection, ComputerResult } from "../../../types/git";
 

@@ -361,7 +361,8 @@ it("pairs a Controller without hosting privileges and rejoins a supervised turn 
   try {
     const local=relayClient({origin,self:controller,name:"Laptop",phones:[],computers:a.exchange,update});
     const host=relayClient({origin,self:agent,name:"Studio",phones:[],computers:b.exchange,update});
-    stops.push(local.client.start({state:update,fatal:update}),host.client.start({state:update,fatal:update}));
+    const listener={state:update,fatal:update,command:async()=>false};
+    stops.push(local.client.start(listener),host.client.start(listener));
     await wait(()=>local.state.hostingRejected && host.state.ready);
     expect(local.state.ready).toBe(false);
     host.invite(true);

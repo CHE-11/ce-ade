@@ -23,7 +23,6 @@ mod app_settings;
 mod settings_backup;
 mod app_storage;
 mod local_config;
-mod spaces;
 mod agent_transcripts;
 mod batch;
 mod browser;
@@ -2936,10 +2935,6 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             usage::usage_snapshot,
-            spaces::spaces_connect,
-            spaces::spaces_forget,
-            spaces::spaces_list,
-            spaces::spaces_upload,
             provider_usage::provider_usage,
             drag_folder,
             git_available,

@@ -20,7 +20,7 @@ export type PathPoint = {
 
 type PathDrag = PathHover & PathPoint & { composerId: string | null; composerKind: "agent" | "aichat" | null };
 
-export type AgentDragItem = { project: string; path: string; folder: boolean };
+type AgentDragItem = { project: string; path: string; folder: boolean };
 
 type Gesture = {
   agentItems?: AgentDragItem[];
@@ -166,7 +166,7 @@ function placeAt(x: number, y: number): Pick<PathDrag, "composerId" | "composerK
 }
 
 export function editorDropGroup(target: Element) {
-  if (!target.closest("#editor-area") || target.closest("[data-explorer-panel], [data-spaces-panel]")) return null;
+  if (!target.closest("#editor-area") || target.closest("[data-explorer-panel]")) return null;
   const pane = target.closest<HTMLElement>("[data-tab-strip], [data-editor-body]");
   return pane?.dataset.tabStrip ?? pane?.dataset.editorBody ?? null;
 }
@@ -189,13 +189,6 @@ function endGesture(commit: boolean, release?: PointerEvent) {
   }, 0);
   if (!commit || !snapshot) return;
   const target = release && document.elementFromPoint(release.clientX, release.clientY);
-  const spaces = target?.closest("[data-spaces-drop]");
-  if (spaces) {
-    const { project, path, folder } = current;
-    const detail = current.agentItems?.length ? current.agentItems : [{ project, path, folder }];
-    spaces.dispatchEvent(new CustomEvent("ce-ade-spaces-drop", { detail }));
-    return;
-  }
   if (snapshot.composerId) {
     document.getElementById(snapshot.composerId)?.dispatchEvent(
       new CustomEvent("ce-ade-attach-path", {

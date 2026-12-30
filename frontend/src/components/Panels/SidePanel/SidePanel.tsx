@@ -3,7 +3,6 @@ import { LogsPanel } from "../LogsPanel/LogsPanel";
 import { TerminalPanel } from "../TerminalPanel/TerminalPanel";
 import { SidekickPanel } from "../SidekickPanel/SidekickPanel";
 import { EndpointerPanel } from "../EndpointerPanel/EndpointerPanel";
-import { SpacesPanel } from "../SpacesPanel/SpacesPanel";
 import { memo, useCallback, useMemo, useState } from "react";
 import { cn } from "../../../lib/cn";
 import { useLayout, type SideId } from "../../../lib/stores/layout";
@@ -67,7 +66,6 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
       {sideVisible && view === "logs" && <LogsPanel project={project} />}
       {sideVisible && view === "errors" && <ErrorsPanel project={project} />}
       {sideVisible && view === "connect" && <ConnectPanel />}
-      {sideVisible && view === "spaces" && <SpacesPanel />}
       {order.includes("endpointer") && (
         <div id={`side-view-endpointer-${side}`} className={cn("min-h-0 min-w-0 flex-1 flex-col", view === "endpointer" ? "flex" : "hidden")}>
           <EndpointerPanel />
