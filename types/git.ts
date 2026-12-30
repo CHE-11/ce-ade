@@ -1598,6 +1598,7 @@ export interface AppSettingsPatch {
   colorMode?: AppSettings["colorMode"];
   projectsBottomPadding?: number;
   tabStyle?: TabStyle;
+  hiddenStatusBarItems?: string[];
   defaultProjectsFolder?: string;
   keepAwake?: KeepAwakeSettings;
 }
@@ -1795,6 +1796,7 @@ export interface AppSettings {
   statusBarGroupGap: number;
   /** Space between task items on the status bar, in pixels. */
   statusBarTaskGap: number;
+  hiddenStatusBarItems: string[];
   /** Text size of agent chat messages, in pixels. */
   chatTextSize: number;
   /** Agent chat line height as a percent of the font size. 160 is the relaxed spacing. */

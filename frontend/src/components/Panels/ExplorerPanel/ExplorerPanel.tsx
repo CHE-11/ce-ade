@@ -1439,7 +1439,10 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         }
         void importExternal(folder, paths);
       }}
-      className="flex min-h-0 flex-1 flex-col bg-chrome"
+      className={cn(
+        "flex min-h-0 flex-1 flex-col bg-chrome",
+        inactiveProject && "outline-2 -outline-offset-2 outline-red-500/80",
+      )}
     >
       {!chatFiles?.hideHeader && (
         <div id={sid("explorer-header")} className={cn("flex h-8 shrink-0 items-center gap-1 px-3", shownDrop === "" && "bg-sky-500/15")}>

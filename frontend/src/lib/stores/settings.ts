@@ -167,6 +167,7 @@ type SettingsStore = {
   singleProjectOpen: boolean;
   iconOnlyTabs: boolean;
   showIconNamesOnHover: boolean;
+  toggleStatusBarItem: (id: string) => Promise<void>;
   tabStyle: AppSettings["tabStyle"];
   saveTabStyle: (patch: Partial<AppSettings["tabStyle"]>) => Promise<void>;
   linkTarget: LinkTarget;
@@ -223,6 +224,7 @@ export async function currentAgentPermissions() {
 
 export const DEFAULT_TAB_STYLE = { width: 0, showTitle: true, textSize: 12, padding: 12, verticalPadding: 0 };
 let savingTabs = false;
+let savingStatusBar = false;
 
 export const useSettings = create<SettingsStore>((set, get) => ({
   settings: null,
@@ -245,7 +247,9 @@ export const useSettings = create<SettingsStore>((set, get) => ({
   },
   apply: (settings) => {
     set({
-      settings,
+      settings: savingStatusBar && get().settings
+        ? { ...settings, hiddenStatusBarItems: get().settings!.hiddenStatusBarItems }
+        : settings,
       editor: { ...DEFAULT_EDITOR_SETTINGS, ...settings.editor },
       codeRunner: normalizeCodeRunner(settings.codeRunner),
       agents: {
@@ -317,6 +321,28 @@ export const useSettings = create<SettingsStore>((set, get) => ({
     set({ keybindings: next });
     await patchAppSettings({ keybindings: next });
     await get().load();
+  },
+  toggleStatusBarItem: async (id) => {
+    const settings = get().settings;
+    if (!settings) return;
+    let saved = settings.hiddenStatusBarItems ?? [];
+    const hiddenStatusBarItems = saved.includes(id) ? saved.filter(item => item !== id) : [...saved, id];
+    set({ settings: { ...settings, hiddenStatusBarItems } });
+    // Keep rapid menu toggles in order while a previous patch is in flight.
+    if (savingStatusBar) return;
+    savingStatusBar = true;
+    try {
+      while (saved !== get().settings!.hiddenStatusBarItems) {
+        const next = get().settings!.hiddenStatusBarItems;
+        await patchAppSettings({ hiddenStatusBarItems: next });
+        saved = next;
+      }
+    } catch (error) {
+      set(state => ({ settings: state.settings && { ...state.settings, hiddenStatusBarItems: saved } }));
+      throw error;
+    } finally {
+      savingStatusBar = false;
+    }
   },
   saveTabStyle: async (patch) => {
     let saved = get().tabStyle;

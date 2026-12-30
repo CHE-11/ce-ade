@@ -149,6 +149,7 @@ export function ContextMenuItem({
   label,
   title,
   disabled,
+  checked,
   danger,
   hasPopup,
   expanded,
@@ -163,6 +164,7 @@ export function ContextMenuItem({
   label: string;
   title?: string;
   disabled?: boolean;
+  checked?: boolean;
   danger?: boolean;
   hasPopup?: boolean;
   expanded?: boolean;
@@ -176,7 +178,8 @@ export function ContextMenuItem({
     <button
       id={id}
       type="button"
-      role="menuitem"
+      role={checked === undefined ? "menuitem" : "menuitemcheckbox"}
+      aria-checked={checked}
       data-scope={scope}
       title={title}
       aria-haspopup={hasPopup ? "menu" : undefined}

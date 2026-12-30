@@ -31,6 +31,17 @@ function scheduleExpiry(key: string, entry: ManagedSession, delayMs: number) {
   }, delayMs);
 }
 
+/** Explicit closure also ends a session between views, before its handoff expires. */
+export function closeTerminalSession(key: string) {
+  for (const sessions of [live, pending]) {
+    const entry = sessions.get(key);
+    if (!entry) continue;
+    sessions.delete(key);
+    clearTimer(entry);
+    entry.session.dispose();
+  }
+}
+
 /** Registers the active TerminalView session for `key`. */
 export function registerTerminalSession(key: string, session: TerminalSessionHandle, adopted: boolean) {
   const existing = live.get(key);

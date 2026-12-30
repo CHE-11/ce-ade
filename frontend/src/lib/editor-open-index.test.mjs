@@ -24,7 +24,7 @@ async function load(name, imports = {}) {
 
 const paths = await load("paths", { "./tree": await load("tree") });
 
-async function editorStore(workspace, project = "fixture", members = []) {
+async function editorStore(workspace, project = "fixture", members = [], terminalImports = {}) {
   const saved = new Map(workspace ? [["editor:" + project, workspace]] : []);
   const imports = {
     zustand: { create: createStore },
@@ -51,6 +51,7 @@ async function editorStore(workspace, project = "fixture", members = []) {
       newBrowserKey: () => "b1",
     },
     "../terminal-session": { handoffTerminalSession() {} },
+    ...terminalImports,
     "../agent-plan": { planFileName: (agent, session) => `${agent}-${session}.md` },
     "../editor-group-order": { visualGroupIds: (tree) => tree },
     "../sidekick-navigation": { migrateViewTab: (tab) => tab },
@@ -59,8 +60,67 @@ async function editorStore(workspace, project = "fixture", members = []) {
   const exports = await load("stores/editor", imports);
   const state = exports.useEditor.getState;
   state().setProject(project);
-  return Object.assign(() => state(), { listed: exports.listedTabs, saved: () => saved.get("editor:" + project) });
+  return Object.assign(() => state(), {
+    listed: exports.listedTabs, saved: () => saved.get("editor:" + project),
+    closeTerminals: exports.closeProjectTerminals,
+  });
 }
+
+async function terminalWorkspace() {
+  const sessions = await load("terminal-session");
+  const paths = await load("paths", { "./tree": await load("tree") });
+  const panel = await load("stores/terminals", {
+    zustand: { create: createStore },
+    "../paths": paths,
+  });
+  const state = await editorStore(null, "/repo", [], {
+    "../terminal-session": sessions,
+    "./terminals": panel,
+    "../paths": paths,
+  });
+  return { state, sessions, terminals: panel.useTerminals.getState, owners: paths.projectOwners };
+}
+
+test("closing a project disposes its shells and transfers, preserving nested projects and files", async () => {
+  const { state, sessions, terminals, owners } = await terminalWorkspace();
+  owners.set("/old", "repo-id");
+  const shell = terminals().add("/old");
+  const split = terminals().split(shell);
+  owners.delete("/old");
+  owners.set("/repo", "repo-id");
+  const task = terminals().add("/repo", "/elsewhere", { task: "Build", taskRunId: 1 });
+  const other = terminals().add("/repo/nested", "/repo");
+  const file = state().openFile("keep.ts");
+  const editor = state().openTerminal("/repo");
+  state().pinTab(editor, true);
+  const key = state().tabs[editor].key;
+  const disposed = [];
+  for (const id of [shell, split, task, other, key]) {
+    sessions.registerTerminalSession(id, { dispose: () => disposed.push(id) }, false);
+  }
+  sessions.handoffTerminalSession(key, key);
+  state.closeTerminals("/repo");
+  assert.deepEqual(Object.keys(state().tabs), [file]);
+  assert.deepEqual(Array.from(terminals().terminals, tab => tab.key), [other]);
+  assert.deepEqual({ ...terminals().active }, { "/repo/nested": other });
+  assert.equal(sessions.claimTerminalSession(key), null);
+  assert.deepEqual(disposed.sort(), [shell, split, task, key].sort());
+});
+
+test("closing an inactive project removes saved shells without changing the active editor", async () => {
+  const { state, terminals } = await terminalWorkspace();
+  const task = terminals().add("/repo", "/repo", { task: "Check", taskRunId: 1 });
+  terminals().exited(task, 0);
+  const file = state().openFile("keep.ts");
+  state().openTerminal("/repo");
+  state().setProject("/other");
+  const other = state().openTerminal("/other");
+  state.closeTerminals("/repo");
+  assert.equal(terminals().terminals.length, 0);
+  assert.deepEqual(Object.keys(state().tabs), [other]);
+  state().setProject("/repo");
+  assert.deepEqual(Object.keys(state().tabs), [file]);
+});
 
 test("external tabs stay live across splits but never enter the project layout or recent files", async () => {
   const state = await editorStore(null, "/repo");

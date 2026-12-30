@@ -24,7 +24,14 @@ export function MultiRootExplorerPanel({ projects, title = "Projects", workspace
 
   if (projects.length === 0) {
     return (
-      <div id={sid("multi-root-explorer")} data-text-find="" className="flex min-h-0 flex-1 flex-col bg-chrome">
+      <div
+        id={sid("multi-root-explorer")}
+        data-text-find=""
+        className={cn(
+          "flex min-h-0 flex-1 flex-col bg-chrome",
+          inactiveProject && "outline-2 -outline-offset-2 outline-red-500/80",
+        )}
+      >
         {onClose || onToggleSync ? (
           <div id={sid("multi-root-explorer-header")} className="flex h-8 shrink-0 items-center justify-between gap-1 border-b border-zinc-800 px-3">
             <span className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">{title}</span>
@@ -60,7 +67,9 @@ export function MultiRootExplorerPanel({ projects, title = "Projects", workspace
             ) : null}
           </div>
         ) : null}
-        <p className="m-auto px-4 text-center text-xs text-zinc-500">No projects in this group.</p>
+        <p id={sid("multi-root-explorer-empty")} className="m-auto px-4 text-center text-xs text-zinc-500">
+          No projects in this group.{inactiveProject && " A different project is selected."}
+        </p>
       </div>
     );
   }

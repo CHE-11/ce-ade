@@ -54,6 +54,7 @@ test("named and icon-only tabs keep provider before status", async () => {
     memo: fn => fn, useMemo: fn => fn(), useCallback: fn => fn, useShallow: fn => fn,
     useState: initial => [initial, () => {}], useRef: current => ({ current }), useEffect() {}, useLayoutEffect() {},
     useActiveProject: () => ({ path: "repo" }),
+    isExternalFile: () => false,
     useSettings: select => select(settings), useEditor: select => select({ tabs, groups: [group] }),
     useAgents: select => select({ project: "repo", active: { agent: "codex" }, sessions: [], activity: {}, states: {}, changed: {} }),
     usePlanChats: () => [imports.activityKey("repo", "codex", "chat")], useQuestionChats: () => [], useTabDraggingId() {}, useTabStripDropIndex() {},
@@ -204,6 +205,7 @@ test("each pane emits only its selected chat, utility or ready code host", async
   const imports = {
     lazy: (await import("react")).lazy,
     isExcalidrawPath: () => false,
+    isExternalFile: () => false,
     memo: fn => fn, useEffect() {}, useMemo: fn => fn(), useShallow: fn => fn,
     useState: initial => [initial, () => {}],
     useRef: current => ({ current }), useCallback: fn => fn,

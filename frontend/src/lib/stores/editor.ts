@@ -7,12 +7,13 @@ import { resourceSubscriptions } from "../runtime/resource-subscriptions";
 import { beginInteraction } from "../interaction-metrics";
 import type { LineEnding, TextEncoding } from "../../../../types/workbench";
 import { BROWSER_TAB_LIMIT, browserAddress, clampBrowserZoom, newBrowserKey } from "../browser-address";
-import { fileName, isAbsolutePath, projectKey, sameProject } from "../paths";
+import { fileName, isAbsolutePath, projectKey, projectOwner, sameProject } from "../paths";
 import { editorPathForFile } from "./projects";
 import { isEditorTool, TOOL_LABELS, type EditorToolId } from "./layout";
 import { dropViewState, moveViewState } from "../monaco/view-state";
 import { beforeWorkspaceFlush, flushWorkspaceState, readState, writeState } from "../workspace-state";
-import { handoffTerminalSession } from "../terminal-session";
+import { closeTerminalSession, handoffTerminalSession } from "../terminal-session";
+import { useTerminals } from "./terminals";
 
 import { planFileName } from "../agent-plan";
 
@@ -1375,9 +1376,22 @@ export const useEditor = create<EditorStore>((set, get) => {
 });
 
 export function closeProjectTerminals(project: string) {
+  const path = projectKey(project);
+  const owner = projectOwner(project);
+  const panel = useTerminals.getState();
+  for (const tab of panel.terminals) {
+    // A linked project can move while its shells still have the original path.
+    const linked = tab.projectId && tab.projectId !== tab.project;
+    if (linked ? tab.projectId !== owner : tab.project !== path) continue;
+    panel.remove(tab.key);
+    closeTerminalSession(tab.key);
+  }
+
   const state = useEditor.getState();
   const source = state.project && sameProject(state.project, project) ? state : restore(project, true);
-  state.dropSavedTabs(project, Object.values(source.tabs).filter(tab => tab.kind === "terminal").map(tab => tab.id));
+  const terminals = Object.values(source.tabs).filter(tab => tab.kind === "terminal");
+  state.dropSavedTabs(project, terminals.map(tab => tab.id));
+  for (const tab of terminals) closeTerminalSession(tab.key);
 }
 
 /** Closes editor tabs that show these agent chats, including a project that is not open. */

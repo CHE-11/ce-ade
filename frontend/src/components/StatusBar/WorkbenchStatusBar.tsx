@@ -3,7 +3,7 @@ import { applyFoldLevel, foldCommands, visibleLevels } from "../../lib/fold-leve
 import { focusedCodeEditor } from "../Editor/CodeEditor";
 import { onSecond } from "../../lib/runtime/shared-clock";
 import { listen } from "@tauri-apps/api/event";
-import { Braces, CheckCircle2, Coffee, Database, GitBranch, Loader2, Minus, Plus, Sparkles, Timer, TriangleAlert, Unplug, WifiOff } from "lucide-react";
+import { Braces, Check, CheckCircle2, Coffee, Database, GitBranch, Loader2, Minus, Plus, Sparkles, Timer, TriangleAlert, Unplug, WifiOff } from "lucide-react";
 import { agentServiceStatus } from "../../lib/agent-client";
 import type { AgentServiceStatus } from "../../../../types/agents";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -30,6 +30,8 @@ import type { CodeGraphStatus } from "../../../../types/git";
 import { TaskStatusItems } from "./TaskStatusItems";
 import { CompletionModelSelector } from "../Settings/CompletionModelSelector";
 import { NumberInput } from "../NumberInput";
+import { ContextMenu, ContextMenuItem } from "../ContextMenu";
+import { toastError } from "../../lib/stores/toasts";
 
 const completionNumberClass = "h-7 w-full rounded border border-zinc-700 bg-zinc-950 px-2 text-zinc-100 outline-none focus:border-sky-500 disabled:opacity-50";
 
@@ -52,7 +54,7 @@ const ENCODING_LABELS: Record<string, string> = {
 
 function Group({ id, children }: { id: string; children: ReactNode }) {
   return (
-    <div id={id} className="flex h-full items-stretch">
+    <div id={id} className="flex h-full items-stretch empty:hidden">
       {children}
     </div>
   );
@@ -401,15 +403,90 @@ function IndexStatusItem({ index }: { index: IndexStatus | null }) {
   );
 }
 
-function StatusBar({ id, className, children }: { id: string; className: string; children: ReactNode }) {
+const sharedItems = [
+  ["keepAwake", "Keep awake"],
+  ["completion", "Inline AI completion"],
+  ["zoom", "Font zoom"],
+  ["version", "Version and updates"],
+] as const;
+
+const workbenchItems = [
+  ["offline", "Offline indicator"],
+  ["branch", "Git branch"],
+  ["gitMissing", "Git missing warning"],
+  ["index", "Project index"],
+  ["tasks", "Project tasks"],
+  ["fold", "Fold levels"],
+  ["cursor", "Cursor position"],
+  ["indent", "Indentation"],
+  ["encoding", "File encoding"],
+  ["eol", "Line endings"],
+  ["lsp", "Language server"],
+  ["language", "Language"],
+  ["relay", "Relay status"],
+  ...sharedItems,
+] as const;
+
+type StatusBarItem = typeof workbenchItems[number];
+
+function useItemVisibility() {
+  const hidden = useSettings(state => state.settings?.hiddenStatusBarItems);
+  return (key: StatusBarItem[0]) => !hidden?.includes(key);
+}
+
+function StatusBar({ id, items, className, children }: {
+  id: string;
+  items: readonly StatusBarItem[];
+  className: string;
+  children: ReactNode;
+}) {
+  const visible = useItemVisibility();
+  const loaded = useSettings(state => !!state.settings);
+  const bar = useRef<HTMLElement>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; trigger: HTMLElement } | null>(null);
+
   return (
-    <footer
-      id={id}
-      style={{ fontSize: "var(--status-bar-text-size)", minHeight: "max(1.5rem, calc(var(--status-bar-text-size) + 0.5rem))" }}
-      className={cn("flex min-h-6 shrink-0 items-stretch border-t border-zinc-800 bg-zinc-950 leading-none text-zinc-400 select-none", className)}
-    >
-      {children}
-    </footer>
+    <>
+      <footer
+        id={id}
+        ref={bar}
+        tabIndex={0}
+        aria-label="Status bar"
+        aria-haspopup="menu"
+        aria-expanded={!!menu}
+        onContextMenu={event => {
+          const target = event.target;
+          if (!(target instanceof Element) || !event.currentTarget.contains(target) || target.closest("[popover]")) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const trigger = target.closest("button") ?? event.currentTarget;
+          setMenu({ x: event.clientX || trigger.getBoundingClientRect().left, y: event.currentTarget.getBoundingClientRect().top, trigger });
+        }}
+        style={{ fontSize: "var(--status-bar-text-size)", minHeight: "max(1.5rem, calc(var(--status-bar-text-size) + 0.5rem))" }}
+        className={cn("flex min-h-6 shrink-0 items-stretch border-t border-zinc-800 bg-zinc-950 leading-none text-zinc-400 select-none focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-sky-500", className)}
+      >
+        {children}
+      </footer>
+      {menu && (
+        <ContextMenu id={`${id}-menu`} label="Status bar items" x={menu.x} y={menu.y} above
+          className="max-h-[calc(100vh-3rem)] max-w-[calc(100vw-1rem)] overflow-y-auto"
+          onClose={() => {
+            setMenu(null);
+            (menu.trigger.isConnected && !menu.trigger.matches(":disabled") ? menu.trigger : bar.current)?.focus({ preventScroll: true });
+          }}>
+          {items.map(([key, label]) => {
+            const checked = visible(key);
+            const itemId = `${id}-toggle-${key}`;
+            return (
+              <ContextMenuItem key={key} id={itemId} label={label} checked={checked} disabled={!loaded}
+                icon={<Check id={`${itemId}-check`} aria-hidden="true" className={cn(!checked && "invisible")} />}
+                onClick={() => void useSettings.getState().toggleStatusBarItem(key).catch(() =>
+                  toastError("Couldn’t save status bar items. Try again."))} />
+            );
+          })}
+        </ContextMenu>
+      )}
+    </>
   );
 }
 
@@ -490,6 +567,7 @@ function KeepAwakeItem() {
 type StatusControlsProps = { updates: AppUpdates; onOpenEditorSettings: () => void };
 
 function StatusControls({ updates, onOpenEditorSettings }: StatusControlsProps) {
+  const visible = useItemVisibility();
   const zoom = useFontZoom();
   const [version, setVersion] = useState<string | null>(null);
 
@@ -501,9 +579,9 @@ function StatusControls({ updates, onOpenEditorSettings }: StatusControlsProps) 
 
   return (
     <>
-      <KeepAwakeItem />
-      <InlineCompletionItem onOpenEditorSettings={onOpenEditorSettings} />
-      <Group id="status-group-zoom">
+      {visible("keepAwake") && <KeepAwakeItem />}
+      {visible("completion") && <InlineCompletionItem onOpenEditorSettings={onOpenEditorSettings} />}
+      {visible("zoom") && <Group id="status-group-zoom">
         <span id="status-zoom" className="flex h-full items-center px-1">
           <button
             id="status-zoom-out"
@@ -537,8 +615,8 @@ function StatusControls({ updates, onOpenEditorSettings }: StatusControlsProps) 
             <Plus id="status-zoom-in-icon" className="size-[1em]" />
           </button>
         </span>
-      </Group>
-      {updates.availableVersion ? (
+      </Group>}
+      {visible("version") && (updates.availableVersion ? (
         <Group id="status-group-version">
           <Item id="status-update" onClick={updates.showPending} className="text-sky-300" title={`Update to v${updates.availableVersion}`}>
             Update to v{updates.availableVersion}
@@ -550,14 +628,14 @@ function StatusControls({ updates, onOpenEditorSettings }: StatusControlsProps) 
             v{version}
           </Item>
         </Group>
-      ) : null}
+      ) : null)}
     </>
   );
 }
 
 export function ChatModeStatusBar(props: StatusControlsProps) {
   return (
-    <StatusBar id="chat-mode-status-bar" className="justify-end gap-[var(--status-bar-group-gap)]">
+    <StatusBar id="chat-mode-status-bar" items={sharedItems} className="justify-end gap-[var(--status-bar-group-gap)]">
       <StatusControls {...props} />
     </StatusBar>
   );
@@ -574,6 +652,7 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
   const project = useEditor((state) => state.project);
   const editorSettings = useSettings((state) => state.editor);
   const status = workspace.activeStatus;
+  const visible = useItemVisibility();
 
   const showDoc = tab?.kind === "file" && doc?.status === "ready";
   const languageServer =
@@ -585,9 +664,9 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
   const lspTitle = liveServer?.message ? `${languageServer?.label}: ${liveServer.message}` : `${languageServer?.label ?? ""} language server`;
 
   return (
-    <StatusBar id="workbench-status-bar" className="justify-between">
+    <StatusBar id="workbench-status-bar" items={workbenchItems} className="justify-between">
       <div id="status-left" className="flex min-w-0 items-stretch gap-[var(--status-bar-group-gap)] overflow-hidden">
-        {!online ? (
+        {visible("offline") && !online ? (
           <Group id="status-group-offline">
             <Item
               id="status-offline"
@@ -602,7 +681,7 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
         ) : null}
         {!allProjects && (status || !workspace.gitReady) ? (
           <Group id="status-group-git">
-            {status ? (
+            {visible("branch") && status ? (
               <Item
                 id="status-branch"
                 title="Switch or create a branch"
@@ -626,7 +705,7 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
                 <span id="status-sync-ahead">{status.ahead}</span>
               </Item>
             ) : null} */}
-            {!workspace.gitReady ? (
+            {visible("gitMissing") && !workspace.gitReady ? (
               <Item id="status-git-missing" className="text-amber-300" title="Install Git and make sure git is on PATH">
                 <TriangleAlert id="status-git-missing-icon" className="size-[1.1em]" />
                 Git missing
@@ -634,17 +713,17 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
             ) : null}
           </Group>
         ) : null}
-        {hasProject && !allProjects ? (
+        {visible("index") && hasProject && !allProjects ? (
           <Group id="status-group-index">
             <IndexStatusItem index={index} />
           </Group>
         ) : null}
       </div>
-      {hasProject && !allProjects ? <TaskStatusItems /> : null}
+      {visible("tasks") && hasProject && !allProjects ? <TaskStatusItems /> : null}
       <div id="status-right" className="flex shrink-0 items-stretch gap-[var(--status-bar-group-gap)]">
         {showDoc ? (
           <Group id="status-group-editor">
-            <div id="status-fold-levels" className="flex items-stretch tabular-nums">
+            {visible("fold") && <div id="status-fold-levels" className="flex items-stretch tabular-nums">
               {visibleLevels(editorSettings.foldLevels).map(level => (
                 <button id={`status-fold-${level}`} key={level} type="button" title={foldCommands[level].label}
                   aria-label={foldCommands[level].label} className="min-w-4 px-1 hover:bg-zinc-800 hover:text-zinc-100"
@@ -653,12 +732,12 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
                   {level || "∞"}
                 </button>
               ))}
-            </div>
-            <CursorPosition />
-            <Item id="status-indent">{editorSettings.insertSpaces ? `Spaces: ${editorSettings.tabSize}` : `Tab size: ${editorSettings.tabSize}`}</Item>
-            <Item id="status-encoding">{ENCODING_LABELS[doc.encoding] ?? doc.encoding}</Item>
-            <Item id="status-eol">{doc.eol === "crlf" ? "CRLF" : "LF"}</Item>
-            {languageServer ? (
+            </div>}
+            {visible("cursor") && <CursorPosition />}
+            {visible("indent") && <Item id="status-indent">{editorSettings.insertSpaces ? `Spaces: ${editorSettings.tabSize}` : `Tab size: ${editorSettings.tabSize}`}</Item>}
+            {visible("encoding") && <Item id="status-encoding">{ENCODING_LABELS[doc.encoding] ?? doc.encoding}</Item>}
+            {visible("eol") && <Item id="status-eol">{doc.eol === "crlf" ? "CRLF" : "LF"}</Item>}
+            {visible("lsp") && languageServer ? (
               <Item
                 id="status-lsp"
                 title={lspTitle}
@@ -677,12 +756,10 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
                 </span>
               </Item>
             ) : null}
-            <Item id="status-language" className="capitalize">
-              {doc.language}
-            </Item>
+            {visible("language") && <Item id="status-language" className="capitalize">{doc.language}</Item>}
           </Group>
         ) : null}
-        <RelayStatusItem />
+        {visible("relay") && <RelayStatusItem />}
         <StatusControls updates={updates} onOpenEditorSettings={() => useEditor.getState().openSettings("editor")} />
       </div>
     </StatusBar>

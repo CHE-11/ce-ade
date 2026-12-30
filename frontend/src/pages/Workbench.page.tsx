@@ -471,10 +471,6 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     ]);
     void shutdown.catch(error => workspaceRef.current.reportError(messageOf(error)));
     closeProjectTerminals(project);
-    const panel = useTerminals.getState();
-    for (const tab of panel.terminals) {
-      if (tab.project === projectKey(project)) panel.remove(tab.key);
-    }
   }), []);
 
   useEffect(() => installWindowClose(

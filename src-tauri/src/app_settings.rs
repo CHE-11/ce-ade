@@ -295,6 +295,7 @@ pub struct AppSettings {
     pub status_bar_group_gap: u32,
     /// Space between task items on the status bar, in pixels.
     pub status_bar_task_gap: u32,
+    pub hidden_status_bar_items: Vec<String>,
     /// Text size of agent chat messages, in pixels.
     pub chat_text_size: u32,
     /// Agent chat line height as a percent of the font size. 160 is the relaxed spacing.
@@ -1082,6 +1083,7 @@ pub struct AppSettingsPatch {
     pub icon_only_tabs: Option<bool>,
     pub show_icon_names_on_hover: Option<bool>,
     pub tab_style: Option<TabStyle>,
+    pub hidden_status_bar_items: Option<Vec<String>>,
     pub backup_time_zone: Option<String>,
     pub default_projects_folder: Option<String>,
     pub keep_awake: Option<crate::daemon::keep_awake::Settings>,
@@ -1115,6 +1117,7 @@ impl Default for AppSettingsPatch {
             icon_only_tabs: None,
             show_icon_names_on_hover: None,
             tab_style: None,
+            hidden_status_bar_items: None,
             backup_time_zone: None,
             default_projects_folder: None,
             keep_awake: None,
@@ -1188,6 +1191,8 @@ struct PortableFile {
     status_bar_group_gap: u32,
     #[serde(deserialize_with = "read_status_bar_task_gap")]
     status_bar_task_gap: u32,
+    #[serde(deserialize_with = "read_hidden_status_bar_items")]
+    hidden_status_bar_items: Vec<String>,
     chat_text_size: u32,
     chat_line_height: u32,
     chat_message_gap: u32,
@@ -1251,6 +1256,7 @@ impl Default for PortableFile {
             status_bar_text_size: DEFAULT_STATUS_BAR_TEXT_SIZE,
             status_bar_group_gap: 0,
             status_bar_task_gap: 0,
+            hidden_status_bar_items: Vec::new(),
             chat_text_size: DEFAULT_CHAT_TEXT_SIZE,
             chat_line_height: DEFAULT_CHAT_LINE_HEIGHT,
             chat_message_gap: DEFAULT_CHAT_MESSAGE_GAP,
@@ -1605,6 +1611,9 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
         if let Some(style) = patch.tab_style {
             file.tab_style = style;
         }
+        if let Some(items) = patch.hidden_status_bar_items {
+            file.hidden_status_bar_items = items;
+        }
         if let Some(zone) = patch.backup_time_zone {
             jiff::tz::TimeZone::get(&zone).map_err(|_| "Choose a valid backup time zone.")?;
             file.backup_time_zone = zone;
@@ -1919,6 +1928,7 @@ fn view_of(loaded: &Loaded) -> AppSettings {
         status_bar_text_size: file.status_bar_text_size,
         status_bar_group_gap: file.status_bar_group_gap,
         status_bar_task_gap: file.status_bar_task_gap,
+        hidden_status_bar_items: file.hidden_status_bar_items.clone(),
         chat_text_size: file.chat_text_size,
         chat_line_height: file.chat_line_height,
         chat_message_gap: file.chat_message_gap,
@@ -2566,6 +2576,13 @@ impl PortableFile {
         self.prompts = normalize_prompts(std::mem::take(&mut self.prompts));
         self.keybindings = normalize_keybindings(std::mem::take(&mut self.keybindings));
     }
+}
+
+fn read_hidden_status_bar_items<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(value.as_array().into_iter().flatten()
+        .filter_map(|item| item.as_str().map(str::to_owned))
+        .collect())
 }
 
 fn read_status_bar_task_gap<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
@@ -3912,6 +3929,18 @@ mod tests {
     }
 
     #[test]
+    fn malformed_status_bar_preferences_keep_other_settings() {
+        for (raw, expected) in [
+            (r#"{"fontZoom":130,"hiddenStatusBarItems":false}"#, vec![]),
+            (r#"{"fontZoom":130,"hiddenStatusBarItems":["zoom",42]}"#, vec!["zoom"]),
+        ] {
+            let loaded: PortableFile = serde_json::from_str(raw).unwrap();
+            assert_eq!(loaded.font_zoom, 130);
+            assert_eq!(loaded.hidden_status_bar_items, expected);
+        }
+    }
+
+    #[test]
     fn partial_settings_round_trip_through_the_file() {
         let directory = std::env::temp_dir().join(format!(
             "ce-ade-settings-{}",
@@ -3959,6 +3988,7 @@ mod tests {
         assert_eq!(loaded.status_bar_text_size, 11);
         assert_eq!(loaded.status_bar_group_gap, 0);
         assert_eq!(loaded.status_bar_task_gap, 0);
+        assert!(loaded.hidden_status_bar_items.is_empty());
         assert_eq!(loaded.chat_text_size, 12);
         assert_eq!(loaded.chat_line_height, 160);
         assert_eq!(loaded.chat_message_gap, 12);
@@ -3996,6 +4026,7 @@ mod tests {
         next.status_bar_text_size = 99;
         next.status_bar_group_gap = 99;
         next.status_bar_task_gap = 8;
+        next.hidden_status_bar_items = vec!["zoom".into(), "cursor".into()];
         next.chat_text_size = 99;
         next.chat_line_height = 50;
         next.chat_message_gap = 99;
@@ -4032,6 +4063,7 @@ mod tests {
         assert_eq!(saved.status_bar_text_size, 18);
         assert_eq!(saved.status_bar_group_gap, 24);
         assert_eq!(saved.status_bar_task_gap, 8);
+        assert_eq!(saved.hidden_status_bar_items, ["zoom", "cursor"]);
         assert_eq!(saved.chat_text_size, 20);
         assert_eq!(saved.chat_line_height, 120);
         assert_eq!(saved.chat_message_gap, 32);
