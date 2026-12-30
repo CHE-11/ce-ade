@@ -108,6 +108,19 @@ fn is_worker_tool(call: &Value) -> bool {
 
 struct Saved(chats::Turn);
 
+// Provider resume handles stay on the Agent, outside the shared workspace.
+struct ComputerRecord(PathBuf);
+
+impl Record for ComputerRecord {
+    fn observe(&mut self, _: &Value) {}
+    fn finish(self: Box<Self>, handle: Option<Value>) -> Result<(), String> {
+        if let Some(handle) = handle {
+            fs::write(&self.0, handle.to_string()).map_err(|_| "Cannot save computer session.")?;
+        }
+        Ok(())
+    }
+}
+
 impl Record for Saved {
     fn observe(&mut self, update: &Value) {
         self.0.observe(update);
@@ -162,6 +175,19 @@ impl Host for AppHost {
     }
 
     fn record(&self, spec: &Spec) -> Result<(Box<dyn Record>, Option<Value>), String> {
+        if spec.unattended && spec.rules["computer"] == true {
+            let id = spec.chat.strip_prefix("once-computer-")
+                .and_then(|s| uuid::Uuid::parse_str(s).ok()).ok_or("Invalid computer session.")?;
+            let dir = self.chats.with_file_name("computer-sessions");
+            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let path = dir.join(format!("{id}.json"));
+            let handle = match fs::read(&path) {
+                Ok(data) => Some(serde_json::from_slice(&data).map_err(|_| "Invalid saved session.")?),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.to_string()),
+            };
+            return Ok((Box::new(ComputerRecord(path)), handle));
+        }
         if !valid_record_id(&spec.chat) || chats::Owner::of(&spec.chat) != Some(chats::Owner::Daemon) {
             return Err("Invalid chat record.".into());
         }

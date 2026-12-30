@@ -1,3 +1,23 @@
+export type RunawayCombo = { model: string; thinking: string };
+export type RunawayProvider = { agent: string; star: number; combos: RunawayCombo[] };
+export type RunawayTarget = { path: string; projectId?: string };
+export type RunawayGoal = { id: string; text: string; targets: RunawayTarget[] };
+export type RunawayConfig = { providers: RunawayProvider[]; goals: RunawayGoal[] };
+export type RunawayTask = {
+  id: string; path: string; goal: string; title: string; criteria: string; reason: string;
+  after: string[]; priority: number; combo: number; attempts: number; state: string;
+  evidence: string; review: string; agent: string; selection: RunawayCombo;
+  turn: string; files: string[];
+  assignments: {turn:string; role:string; agent:string; selection:RunawayCombo}[];
+};
+export type RunawayRun = {
+  id: string; revision: number; config: RunawayConfig; index: number;
+  phase: string; note: string; tasks: RunawayTask[]; handoffs: string[];
+  disabled: string[]; started: number; elapsed: number; since: number;
+  remaining: number | null; version: number;
+  requests: Array<import("./agents").AgentQuestionRequest | {turnId:string; requestId:string; prompt:string; call:unknown}>;
+};
+export type RunawayCommand = "start" | "snapshot" | "pause" | "resume" | "stop" | "add" | "exit";
 export type ProcessUsage = {
   pid: number;
   name: string;
@@ -1639,10 +1659,26 @@ export type TurnCapture = {
 
 export interface ExchangeFile { path: string; size: number; hash: string }
 export interface ComputerSelection { token: string; files: ExchangeFile[] }
-export interface ComputerResult { workspace: string; changed: ExchangeFile[]; conflicts: string[] }
+export type ComputerMode = "status" | "clone" | "pull" | "fresh" | "code" | "check" | "commit" | "publish";
+export interface ComputerBase { remote: string; branch: string; head: string; dirty: boolean }
+export interface ComputerTask { mode: ComputerMode; base: ComputerBase; retry?: string }
+export interface ComputerReport {
+  head: string; branch: string; behind?: number; check?: string; review?: string; ready?: boolean; attempts?: number
+}
+export interface ComputerEvent { token?: string; text?: string; stage?: string; turn?: string; model?: string; edit?: boolean }
+export interface ComputerSession {
+  id: string;
+  model?: string;
+  workflow?: ComputerTask & { project: string; check?: string; additionalChecks?: string[]; reviewer?: string; remoteUrl?: string };
+}
+export interface ComputerDiff { files: string[]; diff: string; commits: string; head: string; index: number; page: number; pages: number }
+export interface ComputerResult { report?: ComputerReport; workspace: string; changed: ExchangeFile[]; conflicts: string[] }
 
 /** Keep the exchange protocol usable without loading the desktop Tauri client types. */
 export interface ExchangeNative {
+  access?(provider: string): Promise<{ available: boolean; edit: boolean }>;
+  reuse?(token:string, source:string):Promise<number[]>;
+  resume?(turn:string,workspace:string,update:(event:ComputerEvent)=>void):Promise<void>;
   read(token: string, index: number, offset: number): Promise<string>;
   receive(inbox: string, peer: string, files: ExchangeFile[], limit: number, count: number): Promise<string>;
   write(token: string, index: number, offset: number, data: string): Promise<void>;
@@ -1650,7 +1686,7 @@ export interface ExchangeNative {
   abort(token: string): Promise<void>;
   run(
     token: string, project: string | null, provider: string, edit: boolean,
-    prompt: string, update: (text: string) => void,
+    prompt: string, update: (event: ComputerEvent) => void, session?: ComputerSession,
   ): Promise<ComputerResult>;
 }
 

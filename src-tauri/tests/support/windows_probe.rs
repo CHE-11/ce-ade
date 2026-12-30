@@ -36,8 +36,13 @@ fn probe(exe:&Path, args:&str)->Result<String,String> {
 #[test]
 fn descendants_run_in_private_job() {
     let cmd = Path::new(r"C:\Windows\System32\cmd.exe");
-    let result=probe(cmd,r"/d /c cd /d C:\Windows\System32 && C:\Windows\System32\cmd.exe /d /c echo child").unwrap();
-    assert_eq!(result,"child");
+    // Starting a child does not require directory listing or traversal via cd.
+    // Exercise the nested command directly in the inherited AppContainer and job.
+    let output = probe(cmd, r"/d /c echo parent& C:\Windows\System32\cmd.exe /d /c echo child").unwrap();
+    let mut lines = output.lines();
+    assert_eq!(lines.next(), Some("parent"), "worker cmd failed: {output}");
+    assert_eq!(lines.next(), Some("child"), "nested cmd failed: {output}");
+    assert_eq!(lines.next(), None, "unexpected child output: {output}");
 }
 
 pub fn measure() {

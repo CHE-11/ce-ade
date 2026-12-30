@@ -36,6 +36,10 @@ test("legacy saved layouts migrate modes from side order to modesDock without st
     right: { order: ["skills", "models"], topCount: 2, active: "skills", open: false },
   });
   const migrated = savedLayout();
+  assert.equal(isEditorTool("runaway"),true);
+  assert.equal(migrated.right.order.filter(id=>id==="runaway").length,1);
+  assert.equal(migrated.right.active,"skills");
+  assert.deepEqual(migrated.right.order.slice(0,2),["skills","models"]);
   assert.equal(migrated.left.order.includes("modes"), false);
   assert.equal(migrated.left.active, "projects");
   assert.deepEqual(migrated.modesDock, { side: "left", band: "top", index: 1 });

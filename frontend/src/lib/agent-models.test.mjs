@@ -5,6 +5,13 @@ import { rejectsImages, tokenPrice, composerModels, providerModels, sortModels, 
 
 const model = id => ({ id, name: id });
 
+test("Runaway choices stay bound to the selected provider", () => {
+  const catalog = ["codex","claude"].map((agent,i)=>({agent,session:"ce-ade-models",cwd:"",models:[{id:"shared",name:"Shared",efforts:i?["low"]:["high"]}]}));
+  assert.deepEqual(offeredThinking(catalog,"codex","shared"),["high"]);
+  assert.deepEqual(offeredThinking(catalog,"claude","shared"),["low"]);
+  assert.equal(offeredThinking(catalog,"claude","missing"),null);
+});
+
 test("presets respect provider-specific thinking, hidden models and discovery", () => {
   const settings = { models: { pi: "retired" }, hiddenModels: { pi: ["hidden"] } };
   const preset = { provider: "pi", model: "a", thinking: "high" };

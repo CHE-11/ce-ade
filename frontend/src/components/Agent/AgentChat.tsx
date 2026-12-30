@@ -1,8 +1,8 @@
 import { useWriter, WriterNotice } from "@/components/ConversationWriter";
 import { captureEdit, editHasSelection, restoreEdit, type SavedEdit } from "@/lib/composer-edit";
-import { RemoteConversation } from "./RemoteConversation";
+import { ConnectedChat, transcriptItems } from "./ConnectedChat";
 import { ownerKey } from "@/lib/remote/protocol";
-import { useComputers } from "@/lib/stores/remote-computers";
+import { exchange, useComputers } from "@/lib/stores/remote-computers";
 import { projectKey } from "../../lib/paths";
 import { openTaskConfiguration } from "../../lib/open-task-configuration";
 import { watchTaskConfig } from "../../lib/runtime/task-config";
@@ -198,7 +198,9 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
     const element = event.target instanceof Element ? event.target : null;
     const userId = element?.closest<HTMLElement>("[data-chat-user]")?.dataset.chatUser ?? null;
     const messageId = userId ?? element?.closest<HTMLElement>("[data-chat-reply]")?.dataset.chatReply;
-    const message = messageId && useAgents.getState().states[sessionKey(agent, sessionName)]?.items.find(item => item.id === messageId);
+    const message = messageId && (computer
+      ? transcriptItems(exchange.history.filter(i=>i.owner===owner && i.peer===computer))
+      : useAgents.getState().states[sessionKey(agent, sessionName)]?.items)?.find(item => item.id === messageId);
     const messageText = message && (message.kind === "user" || message.kind === "message") ? message.text : "";
     const messageDraft = message && message.kind === "user" && (message.context.length > 0 || message.media.length > 0)
       ? { text: message.text, context: message.context, media: message.media }
@@ -252,7 +254,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
     void navigator.clipboard.writeText(text).catch((caught: unknown) => useAgents.getState().showNotice(messageOf(caught)));
   };
 
-  const copyEntireChat = () => copyText(transcriptPlain(useAgents.getState().states[sessionKey(agent, sessionName)]?.items ?? []));
+  const copyEntireChat = () => copyText(transcriptPlain(computer ? transcriptItems(exchange.history.filter(i => i.owner === owner && i.peer === computer)) : useAgents.getState().states[sessionKey(agent, sessionName)]?.items ?? []));
 
   const openPicker = (event: ReactMouseEvent, kind: "provider" | "preset") => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -289,7 +291,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
       id={sid("agent-panel")}
       data-text-find=""
       className="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-900"
-      onContextMenu={computer ? undefined : openChatMenu}
+      onContextMenu={openChatMenu}
       onPointerDownCapture={(event) => {
         // The transcript and panel background don't necessarily take DOM focus.
         if (event.button === 0) selectPanel();
@@ -297,9 +299,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
       onFocusCapture={selectPanel}
     >
       {input}
-      {project && computer && <RemoteConversation key={owner + computer} owner={owner} computer={computer}
-        id={sid("remote-chat")} project={project} agent={agent} session={sessionName} recordId={header.recordId} visible={visible} />}
-      <div id={sid("agent-body")} inert={!!computer} className="mx-auto flex min-h-0 w-full max-w-full flex-1 flex-col" style={{ maxWidth: "min(100%, var(--chat-width))", display: computer ? "none" : undefined }}>
+      <div id={sid("agent-body")} className="mx-auto flex min-h-0 w-full max-w-full flex-1 flex-col" style={{ maxWidth: "min(100%, var(--chat-width))" }}>
         {!project ? (
           <p id={sid("agent-no-project")} className="m-auto px-6 text-center text-xs text-zinc-500">
             Open a project to talk to an agent. Sessions are kept per project folder.
@@ -333,7 +333,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
             repos={repos}
             agent={agent}
             sessionName={sessionName}
-            visible={visible && !computer}
+            visible={visible}
             focusNonce={focusNonce}
             groupId={groupId}
             onOpenDiff={onOpenDiff}
@@ -370,7 +370,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
                 id={sid("agent-chat-menu-copy-prompt")}
                 icon={<Copy />}
                 label="Copy prompt from log"
-                disabled={!loggedPrompt}
+                disabled={!!computer || !loggedPrompt}
                 title={loggedPrompt ? "Includes instructions sent to the agent. Long prompts may be truncated and image data omitted." : "This prompt is unavailable in the runtime log."}
                 onClick={() => copyText(loggedPrompt)}
               />
@@ -378,8 +378,8 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
                 id={sid("agent-chat-menu-edit")}
                 icon={<Pencil />}
                 label="Edit message"
-                disabled={header.running}
-                title="Change this message and continue from here"
+                disabled={!!computer || header.running}
+                title={computer ? "Remote history is read only" : "Change this message and continue from here"}
                 onClick={() => {
                   const userId = chatMenu.userId;
                   closeChatMenu();
@@ -390,8 +390,8 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
                 id={sid("agent-chat-menu-revert")}
                 icon={<Undo2 />}
                 label="Revert to here"
-                disabled={header.running}
-                title="Drop the reply and everything after this message"
+                disabled={!!computer || header.running}
+                title={computer ? "Remote history is read only" : "Drop the reply and everything after this message"}
                 onClick={() => {
                   const userId = chatMenu.userId;
                   closeChatMenu();
@@ -435,7 +435,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
               onClick={() => copyInput(chatMenu.messageDraft)}
             />
           )}
-          <ContextMenuItem id={sid("agent-chat-menu-copy-entire-chat")} icon={<Copy />} label="Copy Entire Chat" disabled={!header.hasSession || header.itemCount === 0} onClick={copyEntireChat} />
+          <ContextMenuItem id={sid("agent-chat-menu-copy-entire-chat")} icon={<Copy />} label="Copy Entire Chat" disabled={!!computer || !header.hasSession || header.itemCount === 0} onClick={copyEntireChat} />
           <ContextMenuSeparator id={sid("agent-chat-menu-separator-actions")} />
           <ContextMenuItem id={sid("agent-chat-menu-new")} icon={<MessageSquarePlus />} label="New chat" onClick={() => { closeChatMenu(); createChat(); }} />
           <ContextMenuItem id={sid("agent-chat-menu-rename")} icon={<Pencil />} label="Rename" disabled={!project || !recordId} title={recordId ? "Rename this chat" : "This chat is not saved yet"} onClick={() => { closeChatMenu(); startRename(); }} />
@@ -443,7 +443,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
             id={sid("agent-chat-menu-clear")}
             icon={<Eraser />}
             label="Clear transcript"
-            disabled={!header.hasSession || header.itemCount === 0}
+            disabled={!!computer || !header.hasSession || header.itemCount === 0}
             onClick={() => {
               closeChatMenu();
               useAgents.getState().clearTranscript(target);
@@ -453,7 +453,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
             id={sid("agent-chat-menu-validate")}
             icon={<ShieldCheck />}
             label="Run validation checks"
-            disabled={!project}
+            disabled={!!computer || !project}
             onClick={() => {
               closeChatMenu();
               if (project) void useWorkspace.getState().runChecks(project, sessionKey(agent, sessionName));
@@ -480,7 +480,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
             }}
           />
           <ContextMenuSeparator id={sid("agent-chat-menu-separator-session")} />
-          {header.running ? (
+          {!computer && header.running ? (
             <ContextMenuItem
               id={sid("agent-chat-menu-stop")}
               icon={<Square />}
@@ -805,6 +805,10 @@ const ChatBody = memo(function ChatBody({
   });
   const retry = useCallback<typeof onRetry>((...args) => retryRef.current(...args), []);
   const openDiff = useCallback((path: string) => openDiffRef.current(path), []);
+  const owner = ownerKey(project, agent, sessionName, session?.recordId);
+  const peer = useComputers(s => s.targets[owner]);
+  if (peer && session) return <ConnectedChat key={owner+peer} {...{peer,owner,session,scope,project,repos,visible,focusNonce,composer}}
+    disabled={!access.writable} onDirty={setDraftDirty} />;
   return (
     <>
       {session?.continuedContext ? (
@@ -1057,6 +1061,7 @@ const ChatBody = memo(function ChatBody({
       ) : null}
       <WriterNotice id={sid("agent-writer")} access={access} />
       <AgentComposer
+        repos={repos}
         providerPicker={providerPicker}
         onDirty={setDraftDirty}
         actions={composer}

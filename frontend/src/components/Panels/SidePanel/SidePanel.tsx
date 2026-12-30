@@ -21,6 +21,7 @@ import { PullRequestsPanel } from "../PullRequestsPanel/PullRequestsPanel";
 import { SkillsPanel } from "../SkillsPanel/SkillsPanel";
 import { TasksPanel } from "../TasksPanel/TasksPanel";
 import { AIUsagePanel } from "../AIUsagePanel/AIUsagePanel";
+import { RunawayPanel } from "../RunawayPanel/RunawayPanel";
 import { ModelsPanel } from "../ModelsPanel/ModelsPanel";
 
 type Props = {
@@ -77,6 +78,7 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
           <AIUsagePanel settings={openAgentSettings} visible={usageVisible} instance={side} />
         </div>
       ) : null}
+      {order.includes("runaway") && view === "runaway" && <RunawayPanel instance={side} visible={sideVisible} />}
       {order.includes("models") ? (
         <div id={`side-view-models-${side}`} className={cn("min-h-0 min-w-0 flex-1 flex-col", view === "models" ? "flex" : "hidden")}>
           <ModelsPanel instance={side} visible={sideVisible && view === "models"} />

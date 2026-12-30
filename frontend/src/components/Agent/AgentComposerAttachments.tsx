@@ -7,12 +7,13 @@ import { domId } from "../../lib/tree";
 import { FileIcon } from "../Editor/FileIcon";
 import { AttachmentPreviewButton } from "./AttachmentPreviewButton";
 
-export function AgentComposerAttachments({ sid, project, context, media, compact, onRemoveContext, onRemoveMedia }: {
+export function AgentComposerAttachments({ sid, project, context, media, compact, progress, onRemoveContext, onRemoveMedia }: {
   sid: (id: string) => string;
   project: string | null;
   context: AgentContext[];
   media: AgentMedia[];
   compact?: boolean;
+  progress?: (path: string) => number | undefined;
   onRemoveContext: (id: string) => void;
   onRemoveMedia: (id: string) => void;
 }) {
@@ -48,6 +49,7 @@ export function AgentComposerAttachments({ sid, project, context, media, compact
             {item.folder ? "/" : ""}
             {item.startLine ? `:${item.startLine}${item.endLine && item.endLine !== item.startLine ? `-${item.endLine}` : ""}` : ""}
           </span>
+          {progress?.(item.path) != null && <span id={domId(sid("context-progress"), item.id)} className="tabular-nums">{progress(item.path)}%</span>}
           {item.diagnostics?.length ? (
             <span
               id={domId("agent-context-diagnostics", item.id)}
@@ -88,6 +90,7 @@ export function AgentComposerAttachments({ sid, project, context, media, compact
           <span id={domId(sid("agent-media-label"), item.id)} className="truncate font-mono">
             {item.name}
           </span>
+          {progress?.(item.path) != null && <span id={domId(sid("media-progress"), item.id)} className="tabular-nums">{progress(item.path)}%</span>}
           <AttachmentPreviewButton id={domId(sid("agent-media-view"), item.id)} project={project} item={item} />
           <button
             id={domId(sid("agent-media-remove"), item.id)}

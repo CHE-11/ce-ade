@@ -1371,6 +1371,17 @@ export function useWorkspace({ roots: projectRoots, onAddProject }: WorkspaceOpt
     setDetailToken((token) => token + 1);
   };
 
+  useEffect(() => {
+    const merged = (event: Event) => {
+      const path = (event as CustomEvent<string>).detail;
+      if (!repos.some(repo => repo.path === path)) return;
+      void loadStatuses(repos.map(repo=>repo.path), true);
+      setDetailToken(token => token + 1);
+    };
+    window.addEventListener("ce-ade-merged-repository", merged);
+    return () => window.removeEventListener("ce-ade-merged-repository", merged);
+  }, [repos, loadStatuses]);
+
   /** Open pull request counts for `paths`. Repos without a GitHub origin or sign-in are left out. */
   const loadPrCounts = useCallback(async (paths: readonly string[]) => {
     if (!isOnline()) {

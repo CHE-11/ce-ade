@@ -4254,6 +4254,7 @@ fn base64_value(byte: u8) -> Result<u8, String> {
 }
 
 pub mod swarm;
+pub mod runaway;
 pub(crate) mod native;
 pub mod cheap;
 pub mod modes;

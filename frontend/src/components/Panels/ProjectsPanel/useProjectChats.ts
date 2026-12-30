@@ -1,3 +1,4 @@
+import { exchange } from "@/lib/stores/remote-computers";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { attentionStatus } from "../../../../../companion/src/lib/catalog";
 import type { AgentSession, RunningAgentTurn } from "../../../../../types/agents";
@@ -319,6 +320,7 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
   const turnsRef = useRef(turns);
   turnsRef.current = turns;
   const hasWork = useCallback((path: string, agent: string, name: string) => {
+    if (exchange.history.some(i=>i.owner && i.owner.startsWith(JSON.stringify([path,agent,name]).slice(0,-1)+","))) return true;
     const store = useAgents.getState();
     const key = activityKey(path, agent, name);
     if (store.hasChatWork(path, agent, name)) return true;

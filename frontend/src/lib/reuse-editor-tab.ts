@@ -1,5 +1,7 @@
 import type { AgentPreset } from "../../../types/git";
 import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, AGENT_MOVE_DRAFT_EVENT, requestAgentFocus } from "./agent-context";
+import { useComputers } from "./stores/remote-computers";
+import { ownerKey } from "./remote/protocol";
 import { isSimpleMode } from "./agent-modes";
 import { hasConversation } from "./agent-continue";
 import { chatLabel } from "./agent-summary";
@@ -30,6 +32,7 @@ export function openNewAgentChat(agent: string, groupId = useEditor.getState().a
 
 function emptyChat(project: string, agent: string, name: string) {
   const session = useAgents.getState().states[sessionKey(agent, name)];
+  if (useComputers.getState().targets[ownerKey(project,agent,name,session?.recordId)]) return false;
   return session?.historyLoaded && !session.items.length && !session.running && !session.queue.length &&
     !session.error && !session.plan && !session.rewind && !chatProjects(scopeKey(project, agent, name)).length;
 }

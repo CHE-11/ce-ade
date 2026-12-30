@@ -22,7 +22,7 @@ async function close({
   const modules = {
     "@tauri-apps/api/window": { getCurrentWindow: () => host },
     "@tauri-apps/plugin-dialog": { confirm: () => discard },
-    "./git-client": { windowActivity: () => ({ busy: true, unsavedDraft: true, lastWorkspace }) },
+    "./git-client": { runaway: async action => calls.push("runaway:"+action), windowActivity: () => ({ busy: true, unsavedDraft: true, lastWorkspace }) },
     "./workspace-state": { flushWorkspaceState: () => calls.push("save") },
     "./agent-client": {
       agentServiceStatus: async () => ({ turns: daemonTurns }),
@@ -45,7 +45,7 @@ async function close({
 }
 
 test("the last workspace can exit with active conversations after saving", async () => {
-  assert.deepEqual(await close(), ["save", "destroy"]);
+  assert.deepEqual(await close(), ["runaway:exit", "save", "destroy"]);
   assert.deepEqual(await close({ lastWorkspace: false }), ["blocked"]);
 });
 
@@ -56,8 +56,8 @@ test("pending writes and cancelled prompts preserve the running window", async (
 });
 
 test("running daemon turns ask whether to keep or kill the daemon", async () => {
-  assert.deepEqual(await close({ daemonTurns: 2, daemonChoice: "keep" }), ["ask:2", "keep", "save", "destroy"]);
-  assert.deepEqual(await close({ daemonTurns: 1, daemonChoice: "kill" }), ["ask:1", "stop", "kill-exit", "save", "destroy"]);
+  assert.deepEqual(await close({ daemonTurns: 2, daemonChoice: "keep" }), ["ask:2", "runaway:exit", "keep", "save", "destroy"]);
+  assert.deepEqual(await close({ daemonTurns: 1, daemonChoice: "kill" }), ["ask:1", "runaway:exit", "stop", "kill-exit", "save", "destroy"]);
   assert.deepEqual(await close({ daemonTurns: 2, daemonChoice: "cancel" }), ["ask:2"]);
 });
 

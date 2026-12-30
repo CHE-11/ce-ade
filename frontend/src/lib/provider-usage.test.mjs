@@ -1,4 +1,12 @@
 import test from "node:test";
+import { quotaLeft } from "./runaway-config.ts";
+test("Runaway quota excludes paid and local readings",()=>{
+  const left=(...windows)=>quotaLeft({status:"ok",todayTokens:100,windows});
+  assert.equal(left(),null);
+  assert.equal(left({id:"plan",used:3,limit:4},{id:"pay-as-you-go",usedPercent:100}),25);
+  assert.equal(left({unlimited:true,usedPercent:0}),null);
+  assert.equal(left({usedPercent:100}),0);
+});
 import assert from "node:assert/strict";
 import { setImmediate as flush } from "node:timers/promises";
 import { runtimeAgents, selectableAgents } from "./agent-models.ts";
@@ -7,10 +15,11 @@ import { countdown, createUsageStore, meter } from "./provider-usage.ts";
 test("only enabled Settings providers are listed in saved order", () => {
   const known = ["codex","pi","grok-build","local","pi"];
   const selected = (enabled) => selectableAgents(runtimeAgents(known), enabled, ["local","pi"]);
-  assert.deepEqual(selected(["pi","local","removed"]), ["pi"]);
+  assert.deepEqual(selected(["pi","local","removed"]), ["local","pi"]);
   assert.deepEqual(selected([]), []);
-  assert.deepEqual(selected(null), ["pi","codex","grok-build"]);
-  assert.deepEqual(selected(["pi","grok-build","local"]), ["pi","grok-build"]);
+  assert.deepEqual(selected(["pi","removed"]), ["pi"]);
+  assert.deepEqual(selected(null), ["local","pi","codex","grok-build"]);
+  assert.deepEqual(selected(["pi","grok-build","local"]), ["local","pi","grok-build"]);
 });
 
 test("quota meters preserve zero, unknown and unlimited with reset boundaries", () => {

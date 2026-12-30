@@ -81,6 +81,8 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
     "./stores/agents": agents, "./stores/editor": editor, "./stores/settings": { useSettings },
   }, globals);
   const { openNewAgentChat, switchAgentProvider, applyAgentPreset } = await loadHelper("reuse-editor-tab", {
+    "./stores/remote-computers": {useComputers:{getState:()=>({targets:{}})}},
+    "./remote/protocol": await import("./remote/protocol.ts"),
     "./agent-summary": await loadHelper("agent-summary"),
     "./chat-projects": { chatProjects: () => [], scopeKey: (...parts) => parts.join("/") },
     "./agent-models": await import("./agent-models.ts"),
@@ -205,7 +207,10 @@ test("Editor tab actions move only matching, untouched tabs in the requested pan
   };
   let draft = " ";
   const input = { value: "query" };
+  const targets = {};
   const { reuseEditorTab } = await loadHelper("reuse-editor-tab", {
+    "./stores/remote-computers": {useComputers:{getState:()=>({targets})}},
+    "./remote/protocol": await import("./remote/protocol.ts"),
     "./chat-projects": { chatProjects: () => [], scopeKey: (...parts) => parts.join("/") },
     "./paths": { sameProject: (a, b) => a === b },
     "./stores/editor": { useEditor: { getState: () => editor } },
@@ -217,6 +222,10 @@ test("Editor tab actions move only matching, untouched tabs in the requested pan
   const browser = { kind: "browser" };
   assert.equal(reuseEditorTab("g", chat), undefined);
   draft = "";
+  const owner=JSON.stringify(["p","a","chat","new"]);
+  targets[owner]="peer";
+  assert.equal(reuseEditorTab("g", chat), undefined);
+  delete targets[owner];
   agents.attachments.chat = { media: [{}], context: [] };
   assert.equal(reuseEditorTab("g", chat), undefined);
   delete agents.attachments.chat;

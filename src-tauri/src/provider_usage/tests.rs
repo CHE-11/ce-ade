@@ -121,3 +121,16 @@ fn copilot_limits_and_unknown_providers() {
     assert!(s.windows.iter().any(|w| w.used_percent == Some(25.)));
     assert_eq!(probe("custom").status, Status::Unsupported);
 }
+
+#[test]
+fn runaway_scoped_and_paid_windows_keep_distinct_ids() {
+    let mut s = empty();
+    claude_usage(
+        &mut s,
+        &json!({"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":12},"seven_day_opus":{"utilization":100},"extra_usage":{"is_enabled":true,"utilization":33}}}),
+    );
+    assert_eq!(
+        s.windows.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(),
+        vec!["five_hour", "seven_day_opus", "extra"]
+    );
+}

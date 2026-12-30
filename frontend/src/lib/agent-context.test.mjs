@@ -12,6 +12,14 @@ test("remote drafts resolve media once and never include another chat or a brows
   ], [{path:"/a/shot.png"}, {path:"/outside/movie.mp4"}]);
   assert.deepEqual(result, { paths:["/a/src","/a/shot.png","/outside/movie.mp4"], inline:["only this line"], skipped:true });
 });
+test("remote selections are inline and repeated attachment paths are scoped to the selected project",()=>{
+  const context=[{path:"notes.md",text:"selection"},{path:"shot.png",text:null}];
+  for(const project of ["/one","/two"]) {
+    const transfer=remoteAttachmentContext(project,context,[{path:"shot.png"},{path:"file.pdf"}]);
+    assert.deepEqual(transfer.paths,[project+"/shot.png",project+"/file.pdf"]);
+    assert.deepEqual(transfer.inline,["selection"]);
+  }
+});
 import { fileAttachment, fileHistory } from "./standalone-context.ts";
 
 test("standalone chat includes one current snapshot and permits media", () => {

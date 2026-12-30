@@ -233,7 +233,7 @@ export type TranscriptItem =
   | { kind: "permission"; id: string; turnId: string; title: string; toolKind: string }
   | { kind: "result"; id: string; turnId: string; result: TurnResult; prompt: string; context: AgentContext[]; media: AgentAttachment[]; durationMs: number };
 
-type AgentTarget = { agent: string; session: string };
+type AgentTarget = { agent: string; session: string; attachmentSlot?: string };
 type ComposerAttachments = { context: AgentContext[]; media: AgentMedia[] };
 const EMPTY_ATTACHMENTS: ComposerAttachments = { context: [], media: [] };
 
@@ -372,7 +372,8 @@ type AgentStore = {
   createSession: (agent: string, name?: string, detached?: boolean, simple?: boolean) => string | null;
   /** Seeds a destination chat with the previous conversation after a provider switch. */
   carryConversation: (target: { agent: string; session: string }, carry: { continuedContext: string; continueTried: string[]; workMode: WorkModeId; model: string; thinking: ThinkingMode | null }) => void;
-  pasteAttachments: (key: string, draft: ComposerTransfer) => void;
+  pasteAttachments: (key: string, draft: ComposerTransfer, slot?: string) => void;
+  acknowledgeAttachments: (project: string, slot: string, sent?: ComposerAttachments) => boolean;
   closeSession: (agent: string, name: string) => Promise<void>;
   deleteSession: (target: import("../../../../types/git").DeleteAgentSession) => Promise<void>;
   /** Soft-closes every named chat. Chats that fail to close stay in `error`. */
@@ -853,7 +854,8 @@ const agentStore = () => create<AgentStore>((set, get) => {
     else sessions[key] = { ...sessions[key], ...patch(sessions[key]) };
   };
 
-  const attachmentKey = (target?: AgentTarget) => sessionKey(target?.agent ?? get().active.agent, target?.session ?? get().active.name);
+  const draftProjects = new Map<string, Record<string, ComposerAttachments>>();
+  const attachmentKey = (target?: AgentTarget) => target?.attachmentSlot ?? sessionKey(target?.agent ?? get().active.agent, target?.session ?? get().active.name);
   const attachmentsFor = (key: string) => get().attachments[key] ?? EMPTY_ATTACHMENTS;
   const patchAttachments = (key: string, patch: Partial<ComposerAttachments>) => {
     set({ attachments: { ...get().attachments, [key]: { ...attachmentsFor(key), ...patch } } });
@@ -2125,15 +2127,25 @@ const agentStore = () => create<AgentStore>((set, get) => {
       restoredHistory.clear();
       lastViewed.clear();
       useChatStats.getState().hydrate(project);
+      if (previous.project) {
+        const saved = Object.fromEntries(Object.entries(previous.attachments)
+          .filter(([, a]) => a.context.length || a.media.length));
+        if (Object.keys(saved).length) draftProjects.set(projectKey(previous.project), saved);
+      }
       if (!project) {
-        releaseAttachments(get().attachments);
         set({ project: null, sessions: [], states: {}, attachments: {}, notice: null, changed: {}, logs: {}, composerDraft: null, plansHydratedFor: null });
         return;
       }
       const active = chat ? { agent: chat.agent, name: chat.name } : savedActive(project);
       migrateProjectWorkMode(project, active.agent, active.name);
-      releaseAttachments(get().attachments);
       const nextKey = projectKey(project);
+      const restoredAttachments = draftProjects.get(nextKey) ?? {};
+      draftProjects.delete(nextKey);
+      while (draftProjects.size > 10) {
+        const oldest = draftProjects.keys().next().value!;
+        releaseAttachments(draftProjects.get(oldest)!);
+        draftProjects.delete(oldest);
+      }
       const cached = projectSnapshots.get(nextKey);
       // The list is only trusted briefly. A transcript stays on screen while its saved history is read again.
       const validCache = cached && Date.now() - cached.at < 30_000 ? cached : null;
@@ -2175,7 +2187,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         active,
         sessions: validCache && validCache.agent === active.agent ? validCache.sessions : [],
         states,
-        attachments: {},
+        attachments: restoredAttachments,
         notice: null,
         changed: combinedChanged(states),
         logs: {},
@@ -2373,10 +2385,24 @@ const agentStore = () => create<AgentStore>((set, get) => {
         writeState(workModeKey(project, target.agent, target.session), carry.workMode);
       }
     },
-    pasteAttachments: (key, draft) => {
+    acknowledgeAttachments: (project, slot, sent) => {
+      const active = get().project === project;
+      const entries = active ? get().attachments : draftProjects.get(projectKey(project));
+      if (entries?.[slot] !== sent) return false;
+      if (entries && sent) {
+        releaseAttachments({ [slot]: sent });
+        if (active) {
+          const attachments = { ...entries };
+          delete attachments[slot];
+          set({ attachments });
+        } else delete entries[slot];
+      }
+      return true;
+    },
+    pasteAttachments: (key, draft, slot = key) => {
       if (!get().states[key] || (!draft.context.length && !draft.media.length)) return;
       // Copied references follow the same send-time ignore checks as restored drafts.
-      patchAttachments(key, appendAttachments(attachmentsFor(key), draft, newId, projectKey));
+      patchAttachments(slot, appendAttachments(attachmentsFor(slot), draft, newId, projectKey));
     },
     deleteSession: async (target) => {
       const { project, agent, name, recordId } = target;

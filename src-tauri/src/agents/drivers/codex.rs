@@ -75,6 +75,10 @@ fn profile_config(spec: &Spec, profile: &str, guarded: bool) -> Vec<(String, Val
             }
             json!({"filesystem": filesystem, "network": {"enabled": false}})
         }
+        EDIT if spec.rules["computer"] == true => {
+            project.insert(".".into(), json!("write"));
+            json!({"filesystem": {":minimal": "read", "glob_scan_max_depth": 12, ":workspace_roots": project}, "network": {"enabled": false}})
+        }
         EDIT => json!({"extends": ":workspace", "workspace_roots": roots,
             "filesystem": {"glob_scan_max_depth": 12, ":workspace_roots": project}, "network": {"enabled": false}}),
         _ => return Vec::new(),
@@ -82,7 +86,7 @@ fn profile_config(spec: &Spec, profile: &str, guarded: bool) -> Vec<(String, Val
     let mut config = vec![("default_permissions".to_owned(), json!(profile)), (format!("permissions.{profile}"), body)];
     if guarded {
         config.extend(READERS.map(|name| (format!("features.{name}"), json!(false))));
-    } else if cfg!(windows) && profile == READ {
+    } else if cfg!(windows) && (profile == READ || spec.rules["computer"] == true) {
         config.push(("windows.sandbox".into(), json!("mxc")));
     }
     config
@@ -179,6 +183,8 @@ impl<W: Wire> Codex<W> {
                 config.insert("features.js_repl".into(), json!(false));
             }
             if spec.rules["computer"] == true || spec.rules["securityTest"] == true {
+                config.insert("features.multi_agent".into(), json!(false));
+                config.insert("features.js_repl".into(), json!(false));
                 config.insert("mcp_servers".into(), json!({}));
                 config.insert("features.apps".into(), json!(false));
                 config.insert("web_search".into(), json!("disabled"));

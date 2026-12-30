@@ -51,7 +51,10 @@ import {
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { AgentSession } from "../../../../../types/agents";
 import type { LinkedWorktreeNames, Project, ProjectGroup } from "../../../../../types/git";
-import { activityKey, projectChatActivity, rollupActivity, type AgentActivity, type AgentActivityKind } from "../../../lib/agent-activity";
+import { ConnectedJobs, JobMirror, jobTarget, useConnectedJobs } from "./ConnectedJobs";
+import { exchange, selectComputer } from "@/lib/stores/remote-computers";
+import type { Item as ConnectedItem } from "@/lib/remote/exchange";
+import { connectedActivity, activityKey, projectChatActivity, rollupActivity, type AgentActivity, type AgentActivityKind } from "../../../lib/agent-activity";
 import { chatLabel } from "../../../lib/agent-summary";
 import { formatDuration } from "../../../lib/chat-stats";
 import { lastRunDuration } from "../../../lib/stores/chat-stats";
@@ -471,9 +474,28 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
     return true;
   };
 
+  const connected = useConnectedJobs();
+  const [mirror, setMirror] = useState<ConnectedItem>();
+  const openConnected = async (job:ConnectedItem) => {
+    const [path,agent,name] = jobTarget(job);
+    const project = ordered.find(p => sameProject(p.path,path));
+    if (!job.incoming && project) {
+      selectComputer(job.owner,job.peer,path);
+      if (await openChat(project,agent,name)) {onFocusOpen?.(); return;}
+    }
+    setMirror(job);
+  };
+  const unmatched = connected.filter(i=>!ordered.some(p=>sameProject(p.path,jobTarget(i)[0])));
   const focusItems = useMemo(() => {
     if (!focusActive) return [];
     const items: FocusItem[] = [];
+    for (const job of connected) {
+      const status=connectedActivity(job,exchange.links.has(job.peer));
+      if (status.kind==="failure" || status.kind==="attention") items.push({
+        key:"connected:"+job.peer+job.id,project:job.name,title:status.label,kind:"chat",
+        status:status.kind,open:()=>openConnected(job),
+      });
+    }
     for (const project of ordered) {
       const path = projectKey(project.path);
       const name = project.name || fileName(project.path);
@@ -524,7 +546,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
       }
     }
     return items;
-  }, [focusActive, ordered, chats, approvals, questions, plans, activity, turns, liveProject, liveRunning,
+  }, [connected, focusActive, ordered, chats, approvals, questions, plans, activity, turns, liveProject, liveRunning,
     terminalsByProject, editorProject, tabsByProject, reviewed, onFocusOpen]);
 
   const stopChats = (project: Project, agent: string, sessions: string[]) => {
@@ -917,7 +939,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
     if (selection && selectedIds.length !== selection.size) setSelection(selectedIds.length ? new Set(selectedIds) : null);
   }, [selection, selectedIds]);
 
-  const focus = <FocusPanelView visible={focusVisible} items={focusItems} planCount={plans.size} view={view} onView={patchView} />;
+  const focus = <>{mirror && <JobMirror job={mirror} close={()=>setMirror(undefined)}/>}<FocusPanelView visible={focusVisible} items={focusItems} planCount={plans.size} view={view} onView={patchView} /></>;
   if (focusOnly) return focus;
 
   const selectRow = (event: MouseEvent, id: string) => {
@@ -1706,6 +1728,10 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
         </button>
       </div>
       <RecentFiles />
+      {!!unmatched.length && <section id="unmatched-connected-jobs" className="max-h-40 overflow-auto">
+        <h3 id="unmatched-connected-title" className="px-3 text-xs text-zinc-400">Connected jobs</h3>
+        <ConnectedJobs jobs={unmatched} open={openConnected}/>
+      </section>}
       {focusedGroupId ? (
         <button
           id="projects-unfocus-group"
@@ -1758,7 +1784,8 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
               const terminals = projectTerminals?.panel ?? [];
               const showTabs = !view.agentsOnly && tabs.length > 0;
               const showTerminals = !view.hideTerminals && (editorTerminals.length > 0 || terminals.length > 0);
-              const hasChildren = showTabs || showTerminals || flatChats.length > 0
+              const jobs=connected.filter(i=>sameProject(project.path,jobTarget(i)[0]));
+              const hasChildren = jobs.length>0 || showTabs || showTerminals || flatChats.length > 0
                 || Boolean(cache?.error && !absent)
                 || shown.some(agent => agent.error && (view.agents === "provider" || !absent));
               const terminalSummary = projectTerminals && summarizeTerminals(projectTerminals.statuses);
@@ -2124,6 +2151,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                   </div>
                   {hasChildren && open ? (
                     <div id={domId("project-children", project.id)} role="group">
+                      <ConnectedJobs jobs={jobs} open={openConnected}/>
                       {showTabs && view.tabs === "split" ? (
                         <div id={domId("project-tabs", project.id)} role="none">
                           <div

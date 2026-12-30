@@ -2260,6 +2260,11 @@ async fn save_agent_media(
 }
 
 #[tauri::command]
+async fn runaway(app: tauri::AppHandle, action: String, id: Option<String>, config: Option<agents::runaway::Config>) -> Result<Option<agents::runaway::Run>, String> {
+    blocking(move || agents::runaway::command(&app, &action, id, config)).await
+}
+
+#[tauri::command]
 async fn swarm_prompt(app: tauri::AppHandle, request: agents::PromptRequest, options: agents::swarm::Options) -> Result<agents::TurnResult, String> {
     blocking(move || agents::backend::guarded(&app, request, |request| agents::swarm::start(&app, request, options))).await
 }
@@ -3187,6 +3192,7 @@ pub fn run() {
             all_projects_workspace,
             project_group_workspace,
             save_agent_media,
+            runaway,
             swarm_prompt,
             swarm_cleanup,
             linked_worktree_names, project_git_access, list_worktrees, worktree_status, create_worktree, lock_worktree, unlock_worktree, remove_worktree,
@@ -3199,10 +3205,16 @@ pub fn run() {
             remote_computers::computer_prepare,
             remote_computers::computer_read,
             remote_computers::computer_receive,
+            remote_computers::computer_access,
+            remote_computers::computer_reuse,
             remote_computers::computer_write,
             remote_computers::computer_finish,
             remote_computers::computer_abort,
             remote_computers::computer_run,
+            remote_computers::computer_resume,
+            remote_computers::workflow::computer_base,
+            remote_computers::workflow::computer_checks,
+            remote_computers::workflow::computer_review,
             remote_computers::computer_save,
             cheap_prompt,
             pipeline_prompt,

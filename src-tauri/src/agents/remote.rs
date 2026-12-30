@@ -471,6 +471,7 @@ fn session_update(update: &Value) -> Value {
 }
 
 fn clear_permission(app: &AppHandle, turn: &str, id: &Value) {
+    super::runaway::permission(turn, Value::Null);
     let mut pending = pending_permissions().lock().unwrap_or_else(|e| e.into_inner());
     if pending.get(turn).is_some_and(|known| *id == known.request_id.as_str()) {
         pending.remove(turn);
@@ -480,6 +481,25 @@ fn clear_permission(app: &AppHandle, turn: &str, id: &Value) {
 }
 
 /// Follows one turn of the daemon.
+fn command_summary(command: Option<&str>) -> &'static str {
+    let mut words=command.unwrap_or_default().split_whitespace();
+    match (words.next(),words.next()) {
+        (Some("cargo"),Some("test")) => "cargo test",
+        (Some("cargo"),Some("check")) => "cargo check",
+        (Some("cargo"),Some("build")) => "cargo build",
+        (Some("git"),Some("status")) => "git status",
+        (Some("git"),Some("diff")) => "git diff",
+        (Some("git"),Some("log")) => "git log",
+        (Some("pnpm"),Some("ts:check")) => "pnpm ts:check",
+        (Some("pnpm"),Some("test")) => "pnpm test",
+        (Some("npm"),Some("test")) => "npm test",
+        (Some("node"),Some("--test")) => "node --test",
+        (Some("pytest"),_) => "pytest",
+        (Some("rg"),_) => "Search project",
+        _ => "Run command",
+    }
+}
+
 struct View<'a> {
     /// `None` keeps the turn out of the chat.
     app: Option<&'a AppHandle>,
@@ -519,6 +539,7 @@ impl View<'_> {
                 pending_permissions().lock().unwrap_or_else(|e| e.into_inner()).insert(turn.clone(), PendingPermission {
                     request_id: id.clone(), reply: PermissionReply::Daemon(self.source.to_owned()), project: request.project.clone(), rule,
                 });
+                super::runaway::permission(turn, json!({"requestId":id,"turnId":turn,"prompt":data["preview"],"call":data["call"]}));
                 self.emit(json!({"method": "session/request_permission", "params": {"toolCall": data["call"]}}));
                 let _ = crate::windows::emit_turn(app, turn, "agent-permission-request", json!({
                     "turnId": turn, "requestId": id, "toolCall": data["call"], "prompt": data["preview"],
@@ -551,7 +572,7 @@ impl View<'_> {
         self.watch_with(None)
     }
 
-    fn watch_with(&mut self, computer: Option<(&AtomicBool, &tauri::ipc::Channel<String>)>) -> Result<Finished, String> {
+    fn watch_with(&mut self, computer: Option<(&AtomicBool, &tauri::ipc::Channel<Value>)>) -> Result<Finished, String> {
         let turn = self.source;
         let me = with_link(|link| {
             let stream = link.streams.entry(turn.to_owned()).or_default();
@@ -587,10 +608,24 @@ impl View<'_> {
                         .filter(|event| matches!(event["event"].as_str(), Some("permissionCleared" | "questionCleared")))
                         .filter_map(|event| event["data"]["id"].as_str().map(str::to_owned)).collect();
                     let before = self.tracker.reply.len();
-                    let result = events.iter().find_map(|event| self.show(event, &answered));
+                    let result = events.iter().find_map(|event| {
+                        if let Some((_, channel)) = computer {
+                            let data = &event["data"];
+                            if event["event"] == "update" && data["sessionUpdate"] == "tool_call" {
+                                // Never relay raw inputs, output, paths or provider-supplied titles.
+                                let label = match data["kind"].as_str() {
+                                    Some("read") => "Read file", Some("edit") => "Edit file",
+                                    Some("search") => "Search project", Some("execute") => command_summary(data["rawInput"]["command"].as_str()),
+                                    Some("delete") => "Delete file", _ => "Use tool",
+                                };
+                                let _ = channel.send(json!({"stage":label}));
+                            }
+                        }
+                        self.show(event, &answered)
+                    });
                     if let Some((stop, reply)) = computer {
                         if before != self.tracker.reply.len() && !stop.load(Ordering::Acquire) {
-                            if self.tracker.reply.len() > 256 * 1024 || reply.send(self.tracker.reply.clone()).is_err() {
+                            if self.tracker.reply.len() > 256 * 1024 || reply.send(json!({"text":self.tracker.reply})).is_err() {
                                 stop.store(true, Ordering::Release);
                             }
                         }
@@ -778,11 +813,34 @@ pub(super) fn temporary_chat() -> String {
     format!("{TEMPORARY}{}", uuid::Uuid::new_v4())
 }
 
-/// Single-use remote workspace. Never registers a normal chat, starts project MCP
-/// servers or forwards tool events. Unattended turns deny interactive escalations.
+/// Attach only to the computer turn bound to this locally generated workspace.
+/// A reconnect never sends a second prompt to the provider.
+pub(crate) fn resume_computer(turn:&str, workspace:uuid::Uuid, stopped:&AtomicBool,
+    reply:&tauri::ipc::Channel<Value>) -> Result<(),String> {
+    client(false)?;
+    let end=Instant::now()+Duration::from_secs(3);
+    let (rules,chat,_) = loop {
+        if let Some(record)=started(turn) {break record;}
+        if Instant::now()>=end {return Err("Previous session is no longer available.".into());}
+        std::thread::sleep(Duration::from_millis(40));
+    };
+    if chat!=format!("once-computer-{workspace}") || rules.request.turn_id!=turn {
+        return Err("Computer session changed.".into());
+    }
+    let mut view=View{app:None, request:&rules.request,source:turn,tracker:Default::default()};
+    let finished=view.watch_with(Some((stopped,reply)))?;
+    match finished.status {
+        Status::Done=>Ok(()),
+        Status::Cancelled=>Err("Job cancelled.".into()),
+        _=>Err("Remote agent failed.".into()),
+    }
+}
+
+/// Private computer workspace with optional Agent-local provider continuity.
 pub(crate) fn computer_turn(
-    app: &AppHandle, request: &mut PromptRequest, stopped: &AtomicBool, reply: tauri::ipc::Channel<String>,
-) -> Result<(), String> {
+    app: &AppHandle, request: &mut PromptRequest, stopped: &AtomicBool, reply: &tauri::ipc::Channel<Value>,
+    session: Option<uuid::Uuid>,
+) -> Result<String, String> {
     // Small explicit media selections also use the ordinary provider image blocks.
     // Large project manifests stay on disk and are referenced by workspace path.
     if request.rule_paths.len() <= 8 {
@@ -801,18 +859,19 @@ pub(crate) fn computer_turn(
     }
     protection::prepare(request)?;
     request.prompt = prompt_payload(&simple::input(request)?, &request.attachments)?;
-    let mut spec = spec(None, request, &temporary_chat(), Vec::new())?;
+    let chat = session.map_or_else(temporary_chat, |id| format!("once-computer-{id}"));
+    let mut spec = spec(None, request, &chat, Vec::new())?;
     spec.rules["computer"] = json!(true);
     spec.rules["memory"] = json!(Memory::of(Some(app)));
-    spec.temporary = true;
+    spec.temporary = session.is_none();
     spec.unattended = true;
     spec.launch.clear();
     if stopped.load(Ordering::Acquire) { return Err("Job cancelled.".into()); }
     begin(request, &spec)?;
     let mut view = View { app: None, request, source: &spec.turn, tracker: Default::default() };
-    let finished = view.watch_with(Some((stopped, &reply)))?;
+    let finished = view.watch_with(Some((stopped, reply)))?;
     match finished.status {
-        Status::Done => Ok(()),
+        Status::Done => Ok(view.tracker.reply),
         Status::Cancelled => Err("Job cancelled.".into()),
         _ => Err(finished.message.unwrap_or_else(|| "Remote agent failed.".into())),
     }

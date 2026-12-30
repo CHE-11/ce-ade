@@ -23,6 +23,7 @@ type SelectComputer = (device: Device, trigger: HTMLButtonElement) => void;
 function ComputerRow({ device: d, ready, select }: { device: Device; ready: boolean; select: SelectComputer }) {
   const id = useId();
   const [paths, setPaths] = useState<string[]>([]);
+  const [inspect, setInspect] = useState(false);
   const offline = !exchange.links.has(d.id);
   const role = localRole(d);
   const controller = role === "Controller";
@@ -68,6 +69,32 @@ function ComputerRow({ device: d, ready, select }: { device: Device; ready: bool
       </span>
       <ChevronRight size={15} className="shrink-0 text-zinc-400"/>
     </button>
+    {controller && exchange.capabilities?.has(d.id) && <p id={id+"-ready"} className="pb-1 pl-8 text-xs text-zinc-400">
+      {exchange.capabilities.get(d.id)?.provider || "Check provider in Agent settings"} · {exchange.capabilities.get(d.id)?.sync ? "Git enabled" : "Choose an inbox and approve Git access on Agent"} · {exchange.history.filter(i=>i.peer===d.id && i.state==="running").length} running
+    </p>}
+    {controller && !offline && permits(d,"sendPrompt") && <Button id={id+"-chat"} size="xs" className="mb-2 ml-8"
+      onClick={()=>attempt(async()=>{
+        const {startConnectedChat}=await import("../../Agent/startConnectedChat");
+        await startConnectedChat(d);
+      })}>Open chat</Button>}
+    {controller && !offline && permits(d,"sendPrompt") && exchange.capabilities?.get(d.id)?.sync &&
+      <select id={id+"-sync"} aria-label={"Sync repository on "+d.name} value="" className={cn(field,"ml-2 mb-2 max-w-36")}
+        onChange={e=>{
+          const action=e.target.value as "status"|"clone"|"pull"|"fresh";
+          attempt(async()=> (await import("../../Agent/startConnectedChat")).startConnectedChat(d,action));
+        }}>
+        <option id={id+"-sync-label"} value="">Sync repository…</option>
+        <option id={id+"-sync-status"} value="status">Check sync</option>
+        <option id={id+"-sync-clone"} value="clone">Clone on Agent</option>
+        <option id={id+"-sync-pull"} value="pull">Pull latest</option>
+        <option id={id+"-sync-fresh"} value="fresh">Fresh clone</option>
+      </select>}
+    {exchange.history?.some(i=>i.peer===d.id && i.prompt) && <>
+      <Button id={id+"-inspect"} variant="ghost" size="xs" aria-expanded={inspect} onClick={()=>setInspect(!inspect)}>{inspect?"Hide jobs":"Inspect jobs"}</Button>
+      {inspect && <div id={id+"-jobs"} className="max-h-64 overflow-auto divide-y divide-zinc-800 px-2">
+        {exchange.history.filter(i=>i.peer===d.id && i.prompt).map(i=><TransferStatus key={i.id} item={i}/>)}
+      </div>}
+    </>}
     {canReconnect && <Button id={id+"-reconnect"} size="xs" className="mb-2 ml-8" onClick={() => attempt(() => reconnect(d))}>
       <RotateCw size={12}/>{controller ? "Reconnect" : "Allow reconnection"}
     </Button>}
@@ -92,22 +119,24 @@ export function TransferStatus({item:i}: {item:Item}) {
   return <div id={id} className="grid min-w-0 gap-1 py-2 text-xs">
     <p id={id+"-transfer"} role="status" className="break-words text-zinc-400">{i.incoming ? "From" : "To"} {i.name} · {i.state === "accepted" ? "Submission received" : i.state}
       {!!i.files.length && " · " + i.files.length + " files · " + bytes(total)}</p>
+    {i.prompt && <p id={id+"-job"} title={i.prompt} className="truncate">{i.prompt.split("\n")[0]} · {i.stages?.at(-1) ?? i.state}</p>}
     {working && total > 0 && <progress id={id+"-progress"} className="h-1 w-full" value={i.progress} max={total}/>}
     {i.error && <p id={id+"-error"} role="alert" className="break-all text-red-400">{i.error}</p>}
     {i.incoming && <details id={id+"-review"} open={i.state === "approval" || undefined}>
       <summary id={id+"-review-label"} className="cursor-pointer">{i.prompt ? "Review job" : "Review files"}</summary>
+      {i.task && <p id={id+"-task"} className="text-amber-400">Requested workflow · {i.task.mode} · {i.task.base.branch} at {i.task.base.head.slice(0,8)}</p>}
       {i.prompt && <p id={id+"-prompt"} className="max-h-40 overflow-auto whitespace-pre-wrap break-words py-1">{i.prompt}</p>}
       {!!i.files.length && <FileList files={i.files}/>}
       {i.path && <p id={id+"-path"} className="break-all py-1 text-zinc-400">{i.path}</p>}
       {i.text && <p id={id+"-text"} className="max-h-40 overflow-auto whitespace-pre-wrap break-words">{i.text}</p>}
-      {!!i.result?.conflicts.length && <p id={id+"-conflicts"}>Incoming versions used in the working copy for {i.result.conflicts.join(", ")}. Host originals were preserved.</p>}
+      {!!i.result?.conflicts.length && <p id={id+"-conflicts"}>Incoming versions saved separately for {i.result.conflicts.join(", ")}. Host originals were preserved.</p>}
     </details>}
     <div id={id+"-transfer-actions"} className="flex flex-wrap gap-1 empty:hidden">
       {i.state === "approval" && <>
         <Button id={id+"-allow"} size="xs" variant="primary" onClick={() => void exchange.approve(i,i.responses)}>
           {i.responses ? "Allow and return text" : "Allow once"}
         </Button>
-        {i.responses && <Button id={id+"-only"} size="xs" onClick={() => void exchange.approve(i,false)}>Receipt only</Button>}
+        {i.responses && !i.task && <Button id={id+"-only"} size="xs" onClick={() => void exchange.approve(i,false)}>Receipt only</Button>}
       </>}
       {(working || i.state === "approval" || (i.incoming && (i.state === "running" || i.state === "queued"))) &&
         <Button id={id+"-cancel"} size="xs" onClick={() => exchange.cancel(i)}>{i.state === "approval" ? "Decline" : "Cancel"}</Button>}
@@ -122,7 +151,7 @@ export function TransferStatus({item:i}: {item:Item}) {
       {d && !!i.result?.changed.length && <Button id={id+"-return"} size="xs" disabled={!permits(d, "sendFiles")}
         onClick={() => setReview(i.result!.changed.map(file => filePath(i.result!.workspace,file.path)))}>Send results</Button>}
     </div>
-    {d && !!review.length && <RemoteSendReview device={d} paths={review} project={i.result?.workspace} close={() => setReview([])}/>}
+    {d && !!review.length && <RemoteSendReview device={d} paths={review} returnFor={i.conversation ? i.id : undefined} project={i.result?.workspace} close={() => setReview([])}/>}
   </div>;
 }
 

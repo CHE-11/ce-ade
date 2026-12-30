@@ -9,6 +9,28 @@ fn entry(name: &str, bytes: &[u8]) -> Entry {
     }
 }
 #[test]
+fn change_counts_do_not_disclose_paths_or_duplicate_moves() {
+    let before = [entry("private.path",b"old"),entry("gone",b"delete"),entry("move",b"same")];
+    let after = [entry("private.path",b"new"),entry("renamed",b"same"),entry("copy",b"same")];
+    assert_eq!(change_summary(&before, &before), None);
+    assert_eq!(change_summary(&before, &after).as_deref(),
+        Some("Files · 1 added, 1 modified, 1 deleted, 1 renamed"));
+}
+
+#[test]
+fn connected_edits_require_local_access_grant_and_isolation() {
+    for mode in ["read-project-ask", "read-project-strict"] {
+        assert_eq!(computer_permission(mode, true, true).unwrap(), "read-project-strict");
+    }
+    for mode in ["full-access", "edit-project-ask", "read-anywhere-edit-project"] {
+        assert_eq!(computer_permission(mode, true, false).unwrap(), "read-project-strict");
+        assert_eq!(computer_permission(mode, false, true).unwrap(), "read-project-strict");
+        assert_eq!(computer_permission(mode, true, true).unwrap(), "edit-project-ask");
+    }
+    assert!(computer_permission("unknown", true, true).is_err());
+}
+
+#[test]
 fn hostile_names_duplicates_and_limits() {
     for name in [
         "../x",
@@ -60,6 +82,16 @@ fn staged_round_trip_and_revocation() {
     let done = input.finish(&op).unwrap();
     assert_eq!(fs::read(done.join("nested/ø.bin")).unwrap(), bytes);
     assert!(input.finish(&op).is_err());
+    let mut same = start();
+    assert_eq!(same.reuse(done.clone(), &op).unwrap(), vec![0, 1]);
+    assert!(same.finish(&op).is_ok());
+    let mut mixed = Incoming::start(base.clone(), peer, vec![entry("nested/ø.bin", b"new"), entry("empty", b"")], 8, 2).unwrap();
+    assert_eq!(mixed.reuse(done.clone(), &op).unwrap(), vec![1]);
+    mixed.write(0, 0, b"new").unwrap();
+    assert!(mixed.finish(&op).is_ok());
+    let mut unrelated = Incoming::start(base.clone(), Uuid::new_v4(), files.clone(), MAX_BYTES, MAX_FILES).unwrap();
+    assert!(unrelated.reuse(done.clone(), &op).unwrap().is_empty());
+    drop(unrelated);
     let mut another = start();
     for (i, data) in bytes.chunks(CHUNK).enumerate() {
         another.write(0, (i * CHUNK) as u64, data).unwrap();

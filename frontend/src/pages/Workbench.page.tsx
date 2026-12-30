@@ -946,6 +946,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     { id: "show-logs", label: "Show Logs", group: "View", keywords: "completion focus agent ce-ade daemon test runtime sessions cpu gpu memory processes performance resources", run: () => useLayout.getState().toggleTool("logs") },
     { id: "show-usage", label: "Show resource usage in Logs", group: "View", keywords: "cpu gpu memory performance lag diagnostics resources", run: () => { const layout = useLayout.getState(); layout.update({ logsTab: "usage" }); layout.showTool("logs"); } },
     { id: "show-ai-usage", label: "Show AI Usage", group: "View", keywords: "providers quotas limits credits tokens costs reset weekly", run: () => useLayout.getState().toggleTool("usage") },
+    { id: "show-runaway", label: "Show Runaway Mode", group: "View", keywords: "agents autonomous quota", run: () => useLayout.getState().toggleTool("runaway") },
     { id: "show-models", label: "Show Models", group: "View", keywords: "models.dev catalog llm pricing context enabled", run: () => useLayout.getState().toggleTool("models") },
     { id: "show-dashboard", label: "Open Dashboard", group: "View", keywords: "projects overview board chats insights", run: () => showWorkspace("dashboard") },
     { id: "show-modes", label: "Open Modes", group: "View", keywords: "work mode builder flowchart prompt instruction pipeline window", run: () => useEditor.getState().openModes() },
@@ -1121,7 +1122,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     },
   });
 
-  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "codeGraph" || tool === "projects" || tool === "search" || tool === "skills" || tool === "history" || tool === "sidekick" || tool === "logs" || tool === "usage" || tool === "models" || tool === "connect";
+  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "codeGraph" || tool === "projects" || tool === "search" || tool === "skills" || tool === "history" || tool === "sidekick" || tool === "logs" || tool === "usage" || tool === "models" || tool === "runaway" || tool === "connect";
   const showLeft = leftPane.open && !zen && leftPane.count > 0 && (hasProject || showsWithoutProject(leftPane.active));
   const showRight = rightPane.open && rightPane.count > 0 && !zen && (hasProject || showsWithoutProject(rightPane.active));
   const hasProjectsExplorerTarget = useMemo(

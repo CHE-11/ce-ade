@@ -22,6 +22,17 @@ async function load(file, imports = {}) {
 const { focusCandidates, focusChatStatus, focusTerminalStatus, focusPrompt, focusRows, focusDelay, scheduleFocus } =
   await load("./projects-focus.ts");
 
+test("connected activity distinguishes running, disconnected and review-ready jobs",async()=>{
+  const {connectedActivity}=await load("./agent-activity.ts");
+  const row={name:"Studio",incoming:true,state:"running",stages:["Read file","cargo test"]};
+  assert.equal(connectedActivity(row,true).label,"cargo test");
+  assert.equal(connectedActivity(row,false).label,"Disconnected");
+  assert.equal(connectedActivity(row,true).detail,"From Studio");
+  const done={...row,state:"done",report:{ready:true}};
+  assert.equal(connectedActivity(done,true).kind,"attention");
+  assert.equal(connectedActivity({...done,decision:"merged"},true).kind,"done");
+});
+
 test("Explorer tabs show Focus only when active and outside the Projects split", async () => {
   const layout = { left: { open: false, active: "projects" }, right: {}, projectsExplorerProjectId: "repo" };
   const projects = { projects: [], groups: [] };

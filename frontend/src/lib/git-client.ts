@@ -1,5 +1,9 @@
 import type { AppSettingsPatch, ConversationKey, DecisionKeyRequest, DecisionProvider, WriterAction } from "../../../types/git";
 
+export function runaway(action: import("../../../types/git").RunawayCommand, id?: string, config?: import("../../../types/git").RunawayConfig) {
+  return invoke<import("../../../types/git").RunawayRun | null>("runaway", { action, id, config });
+}
+
 export function decisionModelKey(provider: DecisionProvider, request: DecisionKeyRequest) {
   return invoke<boolean>("decision_model_key", { provider, request });
 }
@@ -60,9 +64,22 @@ export const spaces = {
     invoke<void>("spaces_upload", { id, prefix, path }),
 };
 import { Channel } from "@tauri-apps/api/core";
-import type { ExchangeFile, ComputerSelection, ComputerResult } from "../../../types/git";
+import type { ComputerBase, ComputerDiff, ComputerEvent, ComputerReport, ComputerSession, ExchangeFile, ComputerSelection, ComputerResult } from "../../../types/git";
 
+export const computerRepository = {
+  inspect: (project: string, branch?: string) => invoke<ComputerBase>("computer_base", { project, branch }),
+  checks: (project: string) => invoke<{ name: string; id: string; command: string }[]>("computer_checks", { project }),
+  review: (project: string, base: ComputerBase, report: ComputerReport, merge = false, fileIndex = 0, page = 0) =>
+    invoke<ComputerDiff>("computer_review", { project, base, report, merge, fileIndex, page }),
+};
 export const computerFiles = {
+  access: (provider: string) => invoke<{ available: boolean; edit: boolean }>("computer_access", { provider }),
+  reuse: (token: string, source: string) => invoke<number[]>("computer_reuse", {token, source}),
+  resume(turn:string,workspace:string,update:(event:ComputerEvent)=>void) {
+    const reply = new Channel<ComputerEvent>();
+    reply.onmessage = update;
+    return invoke<void>("computer_resume",{turn,workspace,reply});
+  },
   prepare: (project: string | null, selections: string[]) =>
     invoke<ComputerSelection>("computer_prepare", { project, selections }),
   read: (token: string, index: number, offset: number) =>
@@ -75,10 +92,10 @@ export const computerFiles = {
   abort: (token: string) => invoke<void>("computer_abort", { token }),
   save: (source: string, destination: string, files: ExchangeFile[]) =>
     invoke<string>("computer_save", { source, destination, files }),
-  run(token: string, project: string | null, provider: string, edit: boolean, prompt: string, update: (text: string) => void) {
-    const reply = new Channel<string>();
+  run(token: string, project: string | null, provider: string, edit: boolean, prompt: string, update: (event: ComputerEvent) => void, session?: ComputerSession) {
+    const reply = new Channel<ComputerEvent>();
     reply.onmessage = update;
-    return invoke<ComputerResult>("computer_run", { token, project, provider, edit, prompt, reply });
+    return invoke<ComputerResult>("computer_run", { token, project, provider, edit, prompt, reply, session });
   },
 };
 import type { SuggestionIgnoreRequest } from "../../../types/git";

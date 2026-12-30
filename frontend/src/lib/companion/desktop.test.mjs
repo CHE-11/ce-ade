@@ -31,6 +31,21 @@ test("execution computer and draft receipts stay with the original chat and pres
   };
   new Function("require", "exports", "localStorage", js)(key => mocks[key] ?? {}, store, {});
   const local = { text: "local draft", media: [], context: [{ path: "notes.md", text: null }] };
+  store.selectComputer("first", "peer", "/project");
+  assert.deepEqual(store.useComputers.getState().drafts,{});
+  assert.notEqual(store.connectedDraftKey("first","peer"),store.connectedDraftKey("first","other"));
+  assert.notEqual(store.connectedDraftKey("first","peer"),store.connectedDraftKey("second","peer"));
+  const slot = store.connectedDraftKey("first", "peer");
+  const older = store.sendingConnectedDraft(slot);
+  const other = store.sendingConnectedDraft(store.connectedDraftKey("first", "other"));
+  store.changedConnectedDraft(slot);
+  assert.equal(older(), false);
+  const first = store.sendingConnectedDraft(slot);
+  const second = store.sendingConnectedDraft(slot);
+  assert.equal(first(), false);
+  assert.equal(second(), true);
+  assert.equal(second(), false);
+  assert.equal(other(), true);
   store.selectComputer("first", "peer", "/project", local);
   const state = store.useComputers.getState;
   const draft = state().drafts.firstpeer;
@@ -1043,9 +1058,9 @@ test("execution picker stays local until the current project has a Git remote", 
     }},
   };
   new Function("require","exports","window",js)(name=>mocks[name]??{},api,new EventTarget());
-  function render(project) {
+  function render(project,repos) {
     controls.clear();
-    api.ExecutionComputerPicker({id:"picker",project});
+    api.ExecutionComputerPicker({id:"picker",project,repos});
     return controls.get("picker");
   }
   assert.equal(render("old").disabled,true);
@@ -1066,6 +1081,15 @@ test("execution picker stays local until the current project has a Git remote", 
   await Promise.resolve();
   assert.equal(typeof render("shared").onValueChange,"function");
   assert.equal(controls.has("picker-agents"),true);
+  const {connectedRepositories} = await load("../remote/protocol.ts");
+  assert.deepEqual(connectedRepositories("C:/Parent/", ["C:/Parent","c:/parent/repos/sub","C:/Parent/repos/sub","C:/Parent/../Other","C:/Parent2/unrelated"]),["c:/parent/repos/sub"]);
+  assert.deepEqual(connectedRepositories("/work", ["/WORK/sub","/work/child","/work/../sibling"]),["/work/child"]);
+  render("parent",["parent/nested"]);
+  requests.get("parent")("notRepository");
+  await Promise.resolve();
+  requests.get("parent/nested")("withRemote");
+  await Promise.resolve();
+  assert.equal(typeof render("parent",["parent/nested"]).onValueChange,"function");
   cleanup();
 });
 
@@ -1106,6 +1130,9 @@ test("computer details keep access scoped to the role, guide setup and separate 
   controls.get("computer-workspace-link").onClick();
   render(props);
   assert.ok(controls.has("computer-inbox") && controls.has("computer-provider"));
+  assert.equal(controls.get("computer-activity").checked,false);
+  assert.equal(controls.get("computer-sync").checked,false);
+  assert.equal(controls.get("computer-sync").disabled,true);
   assert.ok(!controls.has("computer-preset"));
   controls.get("computer-page-Connection").onClick();
   render(props);

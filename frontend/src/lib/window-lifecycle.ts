@@ -3,7 +3,7 @@ import { confirm } from "@tauri-apps/plugin-dialog";
 import type { Command } from "./commands";
 import { agentServiceStatus, prepareAgentClose, stopAgentService } from "./agent-client";
 import { askDaemonClose } from "./daemon-close";
-import { newWindow, windowActivity } from "./git-client";
+import { newWindow, windowActivity, runaway } from "./git-client";
 import { messageOf } from "./tree";
 import { flushWorkspaceState } from "./workspace-state";
 import type { WindowMode } from "../../../types/git";
@@ -43,9 +43,10 @@ export function installWindowClose(busy: () => boolean, confirmFiles: () => Prom
       }
       if (check.detail.dirty && !await confirm("Discard unsaved drafts or Chat Mode documents and close this window?")) return;
       if (!await confirmFiles()) return;
-      if (daemonTurns > 0) {
-        const choice = await askDaemonClose(daemonTurns);
-        if (choice === "cancel") return;
+      const choice = daemonTurns > 0 ? await askDaemonClose(daemonTurns) : null;
+      if (choice === "cancel") return;
+      if (activity.lastWorkspace) await runaway("exit");
+      if (choice) {
         if (choice === "kill") await stopAgentService();
         await prepareAgentClose(choice === "keep");
       }

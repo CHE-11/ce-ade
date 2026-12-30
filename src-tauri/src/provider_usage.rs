@@ -385,7 +385,7 @@ fn empty() -> Snapshot {
     }
 }
 
-fn probe(provider: &str) -> Snapshot {
+pub(crate) fn probe(provider: &str) -> Snapshot {
     use transport::{document, run};
     let mut s = empty();
     let (result, parse): (_, fn(&mut Snapshot, &Value)) = match provider {

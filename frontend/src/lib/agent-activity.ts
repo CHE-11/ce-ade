@@ -16,6 +16,16 @@ export type TurnRecord = {
   seen: boolean;
 };
 
+export function connectedActivity(item:import("./remote/exchange").Item, online:boolean):AgentActivity {
+  const live=["queued","running","waiting","receiving","sending","stopping","unknown"].includes(item.state);
+  const review=item.report?.ready && !item.decision;
+  const kind:AgentActivityKind=live ? "running" : item.state==="failed" ? "failure"
+    : review || item.state==="approval" ? "attention" : item.state==="cancelled" ? "cancelled" : "done";
+  const label=live && !online ? "Disconnected" : review ? "Ready for review" :
+    item.state==="running" ? item.stages?.at(-1) ?? "Running" : item.decision ?? item.state;
+  return {kind,label,detail:(item.incoming ? "From " : "On ")+item.name};
+}
+
 const RANK: AgentActivityKind[] = ["attention", "failure", "running", "cancelled", "done"];
 
 export function activityKey(project: string, agent: string, session: string) {

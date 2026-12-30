@@ -11,7 +11,15 @@ type State = {
   version: number; hasDevices: boolean;
   targets: Record<string, string>; drafts: Record<string, Draft>;
 };
-export const useComputers = create<State>(() => ({ version: 0, hasDevices: false, targets: {}, drafts: {} }));
+const targetStorage = "connected-chat-targets.v2";
+function restoredTargets(): Record<string,string> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(targetStorage) ?? "{}");
+    return Object.fromEntries(Object.entries(saved).filter((entry):entry is [string,string]=>
+      typeof entry[1]==="string" && entry[0].startsWith("[")));
+  } catch {return {};}
+}
+export const useComputers = create<State>(() => ({ version: 0, hasDevices: false, targets: restoredTargets(), drafts: {} }));
 function changed() {
   useComputers.setState(s => ({ version: s.version + 1, hasDevices: !!exchange.devices.length }));
 }
@@ -28,6 +36,31 @@ export async function trackSubmission(key: string, draft: Draft, accepted: Promi
   if (current) setRemoteDraft(key, ok && pending === current ? { ...emptyDraft } : { ...current, pending: false });
 }
 
+type SyncIntent = "clone" | "pull" | "status" | "fresh";
+const pendingSync = new Map<string, SyncIntent>();
+export function requestComputerSync(owner:string, peer:string, mode:SyncIntent) {
+  pendingSync.set(connectedDraftKey(owner,peer),mode);
+}
+export function takeComputerSync(owner:string, peer:string) {
+  const key = connectedDraftKey(owner,peer);
+  const value = pendingSync.get(key);
+  pendingSync.delete(key);
+  return value;
+}
+// Track only pending sends. An edit invalidates its receipt even after a remount
+// or if the user types exactly the previous text again.
+const pendingDrafts = new Map<string, symbol>();
+export function changedConnectedDraft(key: string) {
+  pendingDrafts.delete(key);
+}
+export function sendingConnectedDraft(key: string) {
+  const receipt = Symbol();
+  pendingDrafts.set(key, receipt);
+  return () => pendingDrafts.get(key) === receipt && pendingDrafts.delete(key);
+}
+export function connectedDraftKey(owner: string, peer: string) {
+  return "computer-draft:" + owner + peer;
+}
 export function selectComputer(owner: string, id: string, project: string, draft?: ComposerTransfer) {
   const key = owner + id;
   if (id && draft && !useComputers.getState().drafts[key]) {
@@ -36,7 +69,10 @@ export function selectComputer(owner: string, id: string, project: string, draft
     setRemoteDraft(key, { text: [draft.text, ...inline].join("\n\n"), includeProject: false,
       paths });
   }
-  useComputers.setState(s => ({ targets: { ...s.targets, [owner]: id } }));
+  const targets = {...useComputers.getState().targets};
+  targets[owner]=id;
+  useComputers.setState({targets});
+  try {localStorage.setItem?.(targetStorage,JSON.stringify(targets));} catch {showToast("Could not save execution computer.");}
 }
 
 type Dial = { relay: ReturnType<typeof relayClient>; stop: () => void };

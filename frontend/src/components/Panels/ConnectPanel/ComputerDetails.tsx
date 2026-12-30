@@ -1,3 +1,4 @@
+import { computerRepository } from "@/lib/git-client";
 import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ArrowLeft, ChevronRight, Folder, Inbox, Monitor, Unplug } from "lucide-react";
@@ -27,6 +28,8 @@ type Props = {
 
 export function ComputerDetails({ device: d, ready, back }: Props) {
   useComputers(s => s.version);
+  const [checks,setChecks] = useState<{id:string;name:string;command:string}[]>([]);
+  const approvedChecks = d.check ? [d.check, ...(d.additionalChecks ?? [])] : [];
   const [confirm, setConfirm] = useState(false);
   const [name, setName] = useState(d.name);
   const offline = !exchange.links.has(d.id);
@@ -43,6 +46,9 @@ export function ComputerDetails({ device: d, ready, back }: Props) {
   const presets: Record<string, Partial<Rules>> = {
     "Deny all": {},
     "File drop": { receiveFiles: "allow" },
+    "Chats with attachments": controller
+      ? {sendPrompt:"allow",receiveResponse:"allow",sendFiles:"allow",receiveFiles:"ask"}
+      : {receivePrompt:"allow",sendResponse:"allow",receiveFiles:"allow",sendFiles:"ask"},
     "Chats only": controller ? { sendPrompt: "allow" } : { receivePrompt: "allow" },
     "Chats and replies": controller
       ? { sendPrompt: "allow", receiveResponse: "allow" }
@@ -57,7 +63,7 @@ export function ComputerDetails({ device: d, ready, back }: Props) {
   async function chooseFolder(key: "project" | "inbox") {
     try {
       const path = await open({ directory: true, multiple: false });
-      if (path && path !== d[key]) update({ [key]: path });
+      if (path && path !== d[key]) {setChecks([]); update({ [key]: path, sync:false, check:"",additionalChecks:[],push:false,commit:false });}
     } catch (error) { showToast(String(error)); }
   }
   function navigate(next: Page) {
@@ -136,7 +142,7 @@ export function ComputerDetails({ device: d, ready, back }: Props) {
           {missing || (receivesJobs ? "Job workspace" : "File inbox")}
           <span id="computer-workspace-summary" className="mt-0.5 block font-normal text-zinc-400">
             {missing ? (receivesJobs ? "Required to run incoming chats." : "Required to receive files.")
-              : receivesJobs ? (d.provider === "codex" ? "Codex · Read only" : "Claude") : d.inbox}
+              : receivesJobs ? ((d.provider === "codex" ? "Codex" : "Claude") + (d.edit ? " · Edits requested" : " · Read only")) : d.inbox}
           </span>
         </span>
         <ChevronRight size={14} className="shrink-0 text-zinc-400"/>
@@ -171,24 +177,72 @@ export function ComputerDetails({ device: d, ready, back }: Props) {
         <div id="computer-provider-row" className={cn(row, "border-t border-zinc-800 pt-3")}>
           <label id="computer-provider-label" htmlFor="computer-provider" className="font-medium">Provider</label>
           <Combobox id="computer-provider" value={d.provider} aria-labelledby="computer-provider-label" className={picker}
-            onValueChange={value => update({ provider: value as Device["provider"], edit: false })}>
+            onValueChange={value => update({ provider: value as Device["provider"], edit: false, model:"" })}>
             <option id="computer-disabled" value="">Disabled</option>
-            <option id="computer-codex" value="codex">Codex · Read only</option>
+            <option id="computer-codex" value="codex">Codex</option>
             <option id="computer-claude" value="claude">Claude</option>
           </Combobox>
         </div>
-        {d.provider === "claude" && <label id="computer-edit-label" className="flex items-start gap-2">
+        {d.provider && <label id="computer-model-label" className="grid gap-1">Model
+          <input id="computer-model" key={d.provider} defaultValue={d.model} maxLength={100} placeholder="Agent default" className={field}
+            onBlur={e=>{const model=e.target.value.trim();if (model!==(d.model??"")) update({model});}}/>
+        </label>}
+        {d.provider && <label id="computer-edit-label" className="flex items-start gap-2">
           <input id="computer-edit" type="checkbox" className="mt-0.5" checked={d.edit} onChange={e => update({ edit: e.target.checked })}/>
           Allow edits to the working copy within local limits
         </label>}
+        <label id="computer-activity-label" className="flex items-center gap-2">
+          <input id="computer-activity" type="checkbox" checked={!!d.activity} onChange={e=>update({activity:e.target.checked})}/>
+          Share command summaries with replies
+        </label>
         <div id="computer-project-row" className={cn(row, "border-t border-zinc-800 pt-3")}>
           <h3 id="computer-project-title" className="font-medium">Project</h3>
           <div id="computer-workspace-actions" className="flex flex-wrap gap-1">
             <Button id="computer-project" size="sm" onClick={() => void chooseFolder("project")}>{d.project ? "Change project" : "Approve project"}</Button>
-            {d.project && <Button id="computer-remove" size="sm" variant="ghost" onClick={() => update({ project: null })}>Clear</Button>}
+            {d.project && <Button id="computer-remove" size="sm" variant="ghost" onClick={() => {setChecks([]);update({ project:null,sync:false,check:"",additionalChecks:[],commit:false,push:false });}}>Clear</Button>}
           </div>
         </div>
         <p id="computer-workspace-info" className="-mt-2 leading-5 text-zinc-400">{d.project ? "Jobs use a filtered copy of " + d.project : "Each job uses its own workspace."}</p>
+        <label id="computer-origin-label" className="grid gap-1">Approved Git origin
+          <input id="computer-origin" className={field} defaultValue={d.remoteUrl} placeholder={d.project ? "Use approved project origin" : "https://host/owner/repository.git"}
+            onBlur={e=>{
+              const url=e.target.value.trim();
+              if(url && !/^(https:\/\/[^@\s?#]+|(?:ssh:\/\/)?git@[^\s?#]+)$/.test(url)) {e.target.value=d.remoteUrl??"";showToast("Use HTTPS or SSH without credentials.");return;}
+              if(url!==(d.remoteUrl??"")) update({remoteUrl:url,sync:false,check:"",additionalChecks:[],commit:false,push:false});
+            }}/>
+        </label>
+        <label id="computer-sync-label" className="flex gap-2">
+          <input id="computer-sync" type="checkbox" disabled={!d.inbox || !(d.project||d.remoteUrl)} checked={!!d.sync} onChange={e=>update({sync:e.target.checked})}/>
+          Allow clones and clean pulls inside this inbox
+        </label>
+        {d.sync && d.edit && <>
+          <p id="computer-approval-hint" className="text-amber-400">Checks run workspace code on this computer. Only approve trusted repositories and Controllers.</p>
+          <Button id="computer-checks" size="xs" disabled={!d.project} onClick={async()=>{
+            const rev=d.revision;
+            try { const rows=await computerRepository.checks(d.project!); if(rev===d.revision) {setChecks(rows); if(!rows.length) showToast("No standalone check or test in this repository.");} }
+            catch(error){showToast(String(error));}
+          }}>{d.project ? d.check ? "Review checks (" + approvedChecks.length + ")" : "Choose checks" : "Approve a project for checks"}</Button>
+          {checks.map((task,n)=><label id={"computer-task-"+n} className="flex gap-2 break-all" key={task.id}>
+            <input id={"computer-task-grant-"+n} type="checkbox" checked={approvedChecks.includes(task.id)} onChange={e=>{
+              const ids = e.target.checked ? [...approvedChecks,task.id] : approvedChecks.filter(id=>id!==task.id);
+              update({check:ids[0] ?? "",additionalChecks:ids.slice(1),commit:false,push:false});
+            }}/>
+            {task.name} · {task.command}
+          </label>)}
+          {!!checks.length && approvedChecks.some(id=>!checks.some(t=>t.id===id)) &&
+            <button id="computer-reset-checks" className="text-left text-amber-400" onClick={()=>update({check:"",additionalChecks:[],commit:false,push:false})}>
+              Approved checks changed. Clear and approve again
+            </button>}
+          <label id="computer-review-label">Review provider
+            <select id="computer-reviewer" className={field} value={d.reviewer??""} onChange={e=>update({reviewer:e.target.value})}>
+              <option id="computer-review-auto" value="">Same provider</option>
+              <option id="computer-review-codex" value="codex">Codex</option>
+              <option id="computer-review-claude" value="claude">Claude</option>
+            </select>
+          </label>
+          <label id="computer-commit-label" className="flex gap-2"><input id="computer-commit" type="checkbox" disabled={!d.check} checked={!!d.commit} onChange={e=>update({commit:e.target.checked,push:false})}/>Commit verified task changes</label>
+          <label id="computer-push-label" className="flex gap-2"><input id="computer-push" type="checkbox" disabled={!d.commit} checked={!!d.push} onChange={e=>update({push:e.target.checked})}/>Push verified task branches to origin</label>
+        </>}
       </>}
     </div>}
     {page === "Connection" && <div id="computer-management" className="grid min-w-0 gap-4 pt-4">
