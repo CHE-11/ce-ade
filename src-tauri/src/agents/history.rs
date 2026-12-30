@@ -1,15 +1,41 @@
 use super::*;
 use crate::agent_cache::{self as cache, Page, index};
-use crate::agent_runtime::bindings::SearchSource;
+use crate::agent_cache::legacy_codex::{self, SearchSource};
 use std::sync::mpsc::{SyncSender, sync_channel};
 
 fn enabled() -> bool {
     CACHE_CHAT_PAGES.load(Ordering::Relaxed)
 }
 
+fn legacy_codex_path(app: &AppHandle) -> Result<PathBuf, String> {
+    use tauri::Manager;
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    Ok(dir.join(if cfg!(debug_assertions) {
+        "native-threads-dev.sqlite"
+    } else {
+        "native-threads.sqlite"
+    }))
+}
+
+pub(crate) fn legacy_codex_page(
+    app: &AppHandle,
+    project: &str,
+    name: &str,
+    id: &str,
+    cursor: Option<&Value>,
+    limit: Option<u32>,
+) -> Result<Option<Value>, String> {
+    let path = legacy_codex_path(app)?;
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    selected_record_path(project, "codex", name, id)?;
+    legacy_codex::history(&path, id, project, name, cursor, limit)
+}
+
 fn source_path(app: &AppHandle, agent: &str) -> Result<Option<PathBuf>, String> {
     (agent == "codex")
-        .then(|| native::binding_path(app))
+        .then(|| legacy_codex_path(app))
         .transpose()
 }
 
@@ -137,8 +163,8 @@ pub fn detail(
     let id = cursor["recordId"].as_str().ok_or(stale)?;
     let path = selected_record_path(project, agent, name, id)?;
     if agent == "codex"
-        && let Some(value) = crate::agent_runtime::bindings::detail(
-            &super::native::binding_path(app)?,
+        && let Some(value) = legacy_codex::detail(
+            &legacy_codex_path(app)?,
             id,
             project,
             name,

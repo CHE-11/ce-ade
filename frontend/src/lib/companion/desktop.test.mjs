@@ -1040,6 +1040,7 @@ test("execution picker permits any project without waiting on Git and excludes s
   const jsx = (tag,props) => { if (props.id) controls.set(props.id,props); return props; };
   let result, cleanup, current;
   const device = {owner:"peer",id:"agent",name:"Agent",rules:{sendPrompt:"allow"}};
+  const devices = [device];
   const mocks = {
     react:{
       useState:()=>[result,value=>{result=value;}],
@@ -1054,15 +1055,24 @@ test("execution picker permits any project without waiting on Git and excludes s
     "@/lib/git-client":{projectGitAccess:project=>new Promise(resolve=>requests.set(project,resolve))},
     "@/lib/remote/protocol":await load("../remote/protocol.ts"),
     "@/lib/stores/remote-computers":{useComputers(){},exchange:{
-      devices:[device],links:new Map([["agent",{}]]),readiness:new Map(),
+      devices,links:new Map([["agent",{}]]),readiness:new Map(),
     }},
   };
   new Function("require","exports","window",js)(name=>mocks[name]??{},api,new EventTarget());
-  function render(project,repos) {
+  function render(project,repos,value = "") {
     controls.clear();
-    api.ExecutionComputerPicker({id:"picker",project,repos});
+    api.ExecutionComputerPicker({id:"picker",project,repos,value});
     return controls.get("picker");
   }
+  const local = render("folder");
+  assert.equal(controls.get("picker-local").children,"This computer (local)");
+  assert.match(local.className, /\bml-auto\b/);
+  assert.equal(render("folder", [], "agent").value,"agent");
+  devices.pop();
+  assert.equal(render("folder").disabled,true);
+  assert.equal(render("folder", [], "agent").disabled,false);
+  assert.ok(controls.has("picker-unavailable"));
+  devices.push(device);
   for(const folder of ["folder","local","shared"]) {
     assert.equal(typeof render(folder).onValueChange,"function");
     assert.ok(controls.has("picker-agents"));
@@ -1106,6 +1116,52 @@ test("computer pairing shows one role at a time and preserves a partly entered c
   assert.equal(controls.get("computer-join").disabled,false);
   render({...props,mobilePairing:true});
   assert.equal(controls.get("computer-join").disabled,true);
+});
+
+test("Git approval drafts preserve legacy grants until saved and require fresh sync permission", async () => {
+  const render = await panelFixture("ComputerDetails");
+  const device = { id:"local", name:"Controller", owner:"", rules:{receivePrompt:"allow",sendResponse:"allow"},
+    inbox:"inbox", provider:"codex", project:"approved", remoteUrl:"https://github.com/CHE-11/ce-ade.git",
+    sync:true, check:"check", additionalChecks:["other"], commit:true, push:true };
+  const props = {device,ready:true};
+  const controls = render(props);
+  controls.get("computer-page-Workspace").onClick();
+  render(props);
+  const enter = (key, value) => {
+    controls.get("computer-" + key).onChange({target:{value}});
+    render(props);
+  };
+  const save = () => { controls.get("computer-git-save").onClick(); render(props); };
+  assert.equal(controls.get("computer-scope").value,"repository");
+  assert.equal(controls.get("computer-origin").value,device.remoteUrl);
+  enter("scope","owner");
+  for (const invalid of ["*", "CHE-11/ce-ade", "https://github.com.evil/CHE-11/*", "a,b"]) {
+    enter("origin",invalid);
+    assert.equal(controls.get("computer-git-save").disabled,true);
+  }
+  assert.equal(device.sync,true);
+  assert.equal(controls.get("computer-sync").disabled,true);
+  enter("origin","github.com/CHE-11/*");
+  save();
+  assert.deepEqual(device.githubOwners,["CHE-11"]);
+  assert.equal(device.remoteUrl,undefined);
+  assert.deepEqual([device.sync,device.check,device.additionalChecks,device.commit,device.push],[false,"",[],false,false]);
+  assert.equal(controls.get("computer-sync").disabled,false);
+  enter("scope","owners");
+  for (const invalid of ["CHE-11", "CHE-11,che-11", "CHE-11,", "CHE-11, *"]) {
+    enter("origin",invalid);
+    assert.equal(controls.get("computer-git-save").disabled,true);
+  }
+  enter("origin","CHE-11, MyOrganisation");
+  save();
+  assert.deepEqual(device.githubOwners,["CHE-11","MyOrganisation"]);
+  enter("scope","repository");
+  enter("origin","github.com/CHE-11/*");
+  assert.equal(controls.get("computer-git-save").disabled,true);
+  enter("origin","github.com/CHE-11/ce-ade");
+  save();
+  assert.equal(device.remoteUrl,"https://github.com/CHE-11/ce-ade");
+  assert.equal(device.githubOwners,undefined);
 });
 
 test("computer details keep access scoped to the role, guide setup and separate revocation from Back", async () => {

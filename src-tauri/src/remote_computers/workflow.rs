@@ -13,6 +13,8 @@ use tauri::ipc::Channel;
 #[derive(Deserialize, Serialize, Clone)]
 pub struct Base {
     remote: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    github: Option<String>,
     branch: String,
     head: String,
     dirty: bool,
@@ -25,6 +27,7 @@ pub(super) struct Request {
     retry: Option<Uuid>,
     project: String,
     remote_url: Option<String>,
+    github_owners: Option<Vec<String>>,
     check: Option<String>,
     #[serde(default)]
     additional_checks: Vec<String>,
@@ -62,6 +65,35 @@ fn identity(url: &str) -> Outcome<String> {
     }
     Ok(digest(&repo))
 }
+// Only a GitHub owner/repository pair may cross the connection for owner grants.
+fn github_owner(name: &str) -> bool {
+    (1..=39).contains(&name.len())
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && !name.contains("--")
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+}
+
+fn github_path(path: &str) -> Option<(&str, &str)> {
+    let (owner, repo) = path.split_once('/')?;
+    (github_owner(owner)
+        && (1..=100).contains(&repo.len())
+        && !matches!(repo, "." | "..")
+        && !repo.to_ascii_lowercase().ends_with(".git")
+        && repo.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)))
+    .then_some((owner, repo))
+}
+
+fn github_repository(url: &str) -> Option<String> {
+    let raw = url.strip_prefix("https://github.com/")
+        .or_else(|| url.strip_prefix("git@github.com:"))
+        .or_else(|| url.strip_prefix("ssh://git@github.com/"))?
+        .trim_end_matches('/');
+    let path = raw.strip_suffix(".git").unwrap_or(raw);
+    github_path(path)?;
+    Some(path.to_owned())
+}
+
 fn read(repo: &Path, args: &[&str]) -> Outcome<String> {
     git(repo, args).map(|s| s.trim().to_owned())
 }
@@ -123,8 +155,10 @@ fn inspect(repo: &Path) -> Outcome<Base> {
     if !read(repo, &["rev-parse", "--show-prefix"])?.is_empty() {
         return Err("Select the repository root.".into());
     }
+    let url = origin(repo)?;
     Ok(Base {
-        remote: identity(&origin(repo)?)?,
+        remote: identity(&url)?,
+        github: github_repository(&url),
         branch: branch(repo)?,
         head: head(repo)?,
         dirty: clean(repo).is_err(),
@@ -257,6 +291,37 @@ impl Request {
     pub(super) fn sync_only(&self) -> bool {
         matches!(self.mode.as_str(), "clone" | "pull" | "fresh" | "status")
     }
+    fn approved_origin(&self) -> Outcome<String> {
+        let project_origin = || origin(&folder(Path::new(&self.project))?);
+        let url = if let Some(owners) = &self.github_owners {
+            let path = self.base.github.as_deref().unwrap_or_default();
+            let (owner, _) = github_path(path).ok_or("Select a GitHub repository for this owner approval.")?;
+            if self.remote_url.as_deref().is_some_and(|url| !url.is_empty())
+                || !(1..=64).contains(&owners.len())
+                || !owners.iter().all(|name| github_owner(name))
+                || !owners.iter().any(|name| owner.eq_ignore_ascii_case(name))
+            {
+                return Err("Verify the approved GitHub owner in Connect.".into());
+            }
+            // Checks are pinned to the Agent's project, even under a broader clone grant.
+            if matches!(self.mode.as_str(), "check" | "commit" | "publish")
+                && identity(&project_origin()?)? != self.base.remote
+            {
+                return Err("The approved check belongs to another repository.".into());
+            }
+            format!("https://github.com/{path}.git")
+        } else {
+            match self.remote_url.as_deref().filter(|url| !url.is_empty()) {
+                Some(url) => url.to_owned(),
+                None => project_origin()?,
+            }
+        };
+        if identity(&url)? != self.base.remote {
+            return Err("Verify the approved origin and branch in Connect.".into());
+        }
+        Ok(url)
+    }
+
     pub(super) fn prepare(
         &self,
         home: &Path,
@@ -269,12 +334,8 @@ impl Request {
         {
             return Err("Unknown workflow".into());
         }
-        let url = match self.remote_url.as_deref().filter(|url| !url.is_empty()) {
-            Some(url) => url.to_owned(),
-            None => origin(&folder(Path::new(&self.project))?)?,
-        };
-        if identity(&url)? != base.remote
-            || !valid_sha(&base.head)
+        let url = self.approved_origin()?;
+        if !valid_sha(&base.head)
             || base.branch.starts_with('-')
             || base.branch.contains('@')
             || base.branch.len() > 250
@@ -297,19 +358,13 @@ impl Request {
                 return Err("Clone this repository on the Agent first.".into());
             }
             step(home, reply, "Clone repository")?;
-            network(
-                home,
-                &[
-                    "clone",
-                    "--no-tags",
-                    "--single-branch",
-                    "--branch",
-                    &base.branch,
-                    "--",
-                    url,
-                    "Base",
-                ],
-            )?;
+            let mut args = vec!["clone", "--no-tags", "--single-branch", "--branch", &base.branch];
+            if self.github_owners.is_some() {
+                // A transferred repository must not redirect the grant to a different owner.
+                args.extend(["--config", "http.followRedirects=false"]);
+            }
+            args.extend(["--", url, "Base"]);
+            network(home, &args)?;
         }
         if folder(&repo)? != repo || origin(&repo)? != url || branch(&repo)? != base.branch {
             return Err("Agent checkout changed. Choose Fresh clone.".into());
@@ -784,6 +839,38 @@ mod tests {
     }
 
     #[test]
+    fn github_grants_validate_owner_path_and_repository_identity() {
+        let url = "https://github.com/CHE-11/ce-ade.git";
+        let mut request: Request = serde_json::from_value(json!({
+            "base": {"remote":identity(url).unwrap(),"branch":"main","head":"a".repeat(40),"dirty":false},
+            "project":"","mode":"clone","remoteUrl":url
+        })).unwrap();
+        assert_eq!(request.approved_origin().unwrap(), url);
+        assert!(request.base.github.is_none());
+        request.github_owners = Some(vec!["che-11".into()]);
+        request.remote_url = None;
+        assert!(request.approved_origin().is_err());
+        for origin in [url, "git@github.com:CHE-11/ce-ade.git", "ssh://git@github.com/CHE-11/ce-ade"] {
+            request.base.github = github_repository(origin);
+            assert_eq!(request.approved_origin().unwrap(), url);
+        }
+        request.github_owners = Some(vec!["Other".into(), "CHE-11".into()]);
+        assert_eq!(request.approved_origin().unwrap(), url);
+        request.base.github = Some("CHE-11/another".into());
+        assert!(request.approved_origin().is_err());
+        for path in ["CHE-110/repo", "CHE-11/../other", "CHE-11/%2e%2e", "CHE-11/.", "CHE-11/..",
+                     "CHE-11/repo?x", "CHE-11/repo.git", "CHE-11/repo#ref", "CHE-11@evil.com/repo"] {
+            request.base.github = Some(path.into());
+            request.base.remote = digest(&format!("github.com/{path}"));
+            assert!(request.approved_origin().is_err(), "{path}");
+        }
+        for url in ["https://github.com.evil/CHE-11/repo", "https://token@github.com/CHE-11/repo",
+                    "file:///CHE-11/repo", "git@github.com:CHE-11/repo/sub"] {
+            assert!(github_repository(url).is_none());
+        }
+    }
+
+    #[test]
     fn origin_binding_and_private_workspace_ownership() {
         assert_eq!(
             identity("git@example.com:team/repo.git"),
@@ -817,8 +904,8 @@ mod tests {
         };
         git(&origin,&["init","-b","main"]).unwrap();
         commit(&origin,"first");
-        let mut req=Request{base:Base{branch:"main".into(),head:head(&origin).unwrap(),remote:String::new(),dirty:false},
-            mode:"clone".into(),retry:None,project:String::new(),remote_url:None,reviewer:None,check:None,additional_checks:vec![]};
+        let mut req=Request{base:Base{branch:"main".into(),head:head(&origin).unwrap(),remote:String::new(),github:None,dirty:false},
+            mode:"clone".into(),retry:None,project:String::new(),remote_url:None,github_owners:None,reviewer:None,check:None,additional_checks:vec![]};
         let channel=Channel::new(|_|Ok(()));
         let op=Operation{stopped:AtomicBool::new(false),body:Mutex::new(Body::Running)};
         let (base,_)=req.sync(&home,&channel,&op,&url).unwrap();
@@ -893,6 +980,7 @@ mod tests {
         assert!(clean(&repo).is_err());
         let approved = Base {
             remote: String::new(),
+            github: None,
             branch: "main".into(),
             head: base.clone(),
             dirty: false,

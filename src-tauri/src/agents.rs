@@ -426,7 +426,6 @@ struct PendingPermission {
 
 enum PermissionReply {
     Terminal(Arc<Mutex<Box<dyn Write + Send>>>),
-    Native(std::sync::mpsc::Sender<bool>),
     /// The daemon holds the request for this turn of its own, so it can outlive this window.
     Daemon(String),
 }
@@ -544,12 +543,10 @@ pub fn respond_permission(turn_id: Option<&str>, request_id: &str, allow: bool, 
     if request.request_id != request_id {
         return Err("That permission request is no longer active.".into());
     }
-    if matches!(&request.reply, PermissionReply::Native(_) | PermissionReply::Daemon(_))
-        && !allowed_permission_decision(&decision)
-    {
-        return Err("Unknown native permission decision.".into());
-    }
     if let PermissionReply::Daemon(source) = &request.reply {
+        if !allowed_permission_decision(&decision) {
+            return Err("Unknown permission decision.".into());
+        }
         let source = source.clone();
         let project = request.project.clone();
         // Only the settings belong to the window. The daemon saves the project's rules.
@@ -571,8 +568,6 @@ pub fn respond_permission(turn_id: Option<&str>, request_id: &str, allow: bool, 
     remember_allow_all(Some(turn_id), &project, &decision);
     if !allow { cheap::deny(turn_id); }
     let writer = match request.reply {
-        PermissionReply::Native(tx) => return tx.send(allow)
-            .map_err(|_| "That native permission request expired.".to_string()),
         PermissionReply::Terminal(writer) => writer,
         PermissionReply::Daemon(_) => unreachable!("answered above"),
     };
@@ -684,12 +679,9 @@ fn shell_arg(arg: &str) -> String {
 
 
 
-static CODEX_IDLE_SECS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(30);
 static CACHE_CHAT_PAGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(crate) fn configure_performance(settings: &crate::app_settings::AgentSettings) {
-    CODEX_IDLE_SECS.store(settings.codex_idle_secs.clamp(10, 600), Ordering::Relaxed);
-    native::configure();
     CACHE_CHAT_PAGES.store(settings.cache_chat_pages, Ordering::Relaxed);
     host::remember_custom(&settings.custom_agents);
 }
@@ -4255,7 +4247,6 @@ fn base64_value(byte: u8) -> Result<u8, String> {
 
 pub mod swarm;
 pub mod runaway;
-pub(crate) mod native;
 pub mod cheap;
 pub mod modes;
 pub mod pipeline;

@@ -25,7 +25,7 @@ const artifact = run("cargo", args, true).trim().split(/\r?\n/).map(line => JSON
   .find(event => event.target?.name === "ce_ade_lib" && event.profile?.test && event.executable);
 if (!artifact) throw new Error("Missing agent test executable");
 run(artifact.executable, [
-  "agent_cache::", "agent_runtime::", "agents::native::", "agents::history::", "chat_cache_and_idle_settings_preserve_existing_values",
+  "agent_cache::", "agent_cli::codex_catalog::", "agents::drivers::codex::", "agents::history::", "chat_cache_and_idle_settings_preserve_existing_values",
   "codex_app_server_models_",
   ...["missing_session_retry_", "attempt_tracker_", "history_", "saved_messages_reopen", "local_session_headers", "relinking_keeps",
     "session_records_are_read_leniently", "fast_mode_requires", "reasoning_is_set",

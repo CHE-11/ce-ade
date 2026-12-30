@@ -13,7 +13,6 @@ mod agent_rules;
 mod agents;
 mod remote_computers;
 mod agent_cache;
-mod agent_runtime;
 mod ai;
 mod ai_chat;
 mod decision_models;
@@ -2132,7 +2131,7 @@ async fn agent_session_history(
 ) -> Result<serde_json::Value, String> {
     blocking(move || {
         if agent == "codex" && let Some(id) = record_id.as_deref().filter(|v|!v.is_empty())
-            && let Some(page) = agents::native::history(&app,&project,&name,id,cursor.as_ref(),(paged!=Some(true)).then_some(limit))? {
+            && let Some(page) = agents::history::legacy_codex_page(&app,&project,&name,id,cursor.as_ref(),(paged!=Some(true)).then_some(limit))? {
             return Ok(page);
         }
         if paged == Some(true) && let Some(id) = record_id.as_deref() {
@@ -3272,7 +3271,6 @@ pub fn run() {
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
                 agent_cli::shutdown_catalog();
-                agents::native::shutdown();
                 agents::remote::shutdown(app_settings::keep_agents_running(_app));
                 _app.state::<code_graph::Service>().stop();
                 browser::shutdown();

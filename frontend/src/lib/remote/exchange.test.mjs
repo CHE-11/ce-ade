@@ -418,6 +418,75 @@ test("a restart rejoins only the original peer workspace and does not replay a p
   assert.equal(next.history[0].state,"done");
   assert.equal(f.calls.length,0);
 });
+test("GitHub grants negotiate names only for owner sync and reject other owners and stale clients", async () => {
+  const controller = fixture(), agent = fixture();
+  const c = controller.exchange, a = agent.exchange;
+  c.closed(controller.link);
+  a.closed(agent.link);
+  const d = c.devices[0], host = a.devices[0];
+  d.owner = "agent";
+  d.rules = {...protocol.denied, sendPrompt:"allow", receiveResponse:"allow"};
+  const owners = ["CHE-11", "MyOrganisation"];
+  a.update(host, { sync:true, githubOwners:owners });
+  const offers = [], announcements = [];
+  const ctrl = { key:"peer", close(){}, send:async p => {
+    assert.ok(protocol.packet(p));
+    if (p.kind === "offer") offers.push(p);
+    setTimeout(() => a.receive(executor, p), 0);
+  }};
+  const executor = { key:"peer", close(){}, send:async p => {
+    assert.ok(protocol.packet(p));
+    if (p.kind === "capabilities") announcements.push(p);
+    setTimeout(() => c.receive(ctrl, p), 0);
+  }};
+  c.open(ctrl);
+  a.open(executor);
+  await wait(150);
+  assert.equal(announcements[0].sync, false);
+  assert.equal(c.capabilities.get(d.id).github, true);
+  assert.ok(!JSON.stringify(announcements).includes("CHE-11"));
+  const restored = new Exchange(a.native, a.storage, () => {}, () => {});
+  restored.load("test");
+  assert.deepEqual(restored.devices[0].githubOwners, owners);
+  assert.equal(restored.devices[0].sync, true);
+  const base = {remote:"a".repeat(64),head:"b".repeat(40),branch:"main",dirty:false};
+  const submit = github => c.submit(d,"chat","sync",undefined,true,undefined,
+    {mode:"clone",base:github ? {...base,github} : base});
+  assert.throws(() => submit(), /GitHub origin/);
+  assert.equal(await submit("myorganisation/one"),true);
+  await wait(200);
+  assert.equal(agent.calls[0].workflow.base.github, "myorganisation/one");
+  assert.deepEqual(agent.calls[0].workflow.githubOwners, owners);
+  assert.equal(agent.calls[0].workflow.remoteUrl, undefined);
+  const offer = offers[0];
+  for (const github of ["CHE-11/../repo", "CHE-11/%2f", "CHE-11/repo?x", "CHE-11/repo.git", "bad@github.com/repo"]) {
+    assert.equal(protocol.packet({...offer,task:{mode:"clone",base:{...base,github}}}),false);
+  }
+  for (const path of ["CHE-110/one", undefined]) {
+    const task = {mode:"clone",base:path ? {...base,github:path} : base};
+    a.receive(executor, {...offer,id:id(),task});
+  }
+  await wait(100);
+  assert.equal(a.history.length,1);
+  a.update(host, {githubOwners:["CHE-11"]});
+  await wait(150);
+  a.receive(executor, {...offer,id:id()});
+  await wait(100);
+  assert.equal(a.history.length,1);
+  assert.equal(await submit("che-11/ce-ade"),true);
+  await wait(200);
+  assert.deepEqual(agent.calls.at(-1).workflow.githubOwners,["CHE-11"]);
+  assert.notEqual(agent.calls[0].id,agent.calls.at(-1).id);
+  a.update(host, {githubOwners:undefined, remoteUrl:"https://github.com/CHE-11/ce-ade.git"});
+  await wait(150);
+  assert.equal(c.capabilities.get(d.id).github,undefined);
+  assert.equal(await submit("CHE-11/ce-ade"),true);
+  assert.deepEqual(offers.at(-1).task.base,base);
+  await wait(200);
+  assert.equal(agent.calls.at(-1).workflow.remoteUrl,host.remoteUrl);
+  assert.equal(agent.calls.at(-1).workflow.githubOwners,undefined);
+});
+
 test("changed grants and forged retries cannot publish a task",async()=>{
   const f=fixture(),d=f.exchange.devices[0];
   f.exchange.update(d,{sync:true,project:"approved",check:"pinned",edit:true,commit:true,push:true});

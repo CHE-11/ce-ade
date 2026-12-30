@@ -10,6 +10,7 @@ import { useInstalledMobileApp } from "../hooks/useInstalledMobileApp";
 import {identity,relayClient,type Computer} from "../lib/relay";
 import {linkPush, unlinkPush, setPush, showChatNotification, takeNotificationTarget, updateAppBadge} from "../lib/push";
 import {showTestNotification} from "../lib/notifications";
+import { watchBuild } from "../lib/updates";
 import type {Feed,MobileClient} from "../lib/hosted";
 
 const storage="relay.computers.v3",last="relay.last.v3";
@@ -95,14 +96,37 @@ export default function Page(){
   const [openChat,setOpenChat]=useState<{owner:string;chat:string}>();
   const [links,setLinks]=useState<Record<string,{feed:Feed;client:MobileClient;message:string}>>({});
   const sessions=useRef(new Map<string,ReturnType<typeof session>>());
+  // Drafts can live in inactive desktops and chats with no mounted input.
+  const edited = useRef(false);
+  const deferUpdateUntil = useRef(0);
+  const approveUpdate = useEffectEvent(async () => {
+    if (code || current === "pair" || Date.now() < deferUpdateUntil.current ||
+        document.querySelector("dialog:modal, video") ||
+        document.activeElement?.matches("input, textarea, select")) return false;
+    if (!legacy && !edited.current) return true;
+    const ok = await confirm({
+      title: "Update Companion?",
+      description: "Reloading clears unsent drafts on this device.",
+      confirmLabel: "Reload",
+      cancelLabel: "Later",
+      danger: true,
+    });
+    if (!ok) deferUpdateUntil.current = Date.now() + 30 * 60_000;
+    return ok;
+  });
+  useEffect(() => {
+    const build = document.documentElement.dataset.build;
+    if (build) return watchBuild(build, () => approveUpdate());
+  }, []);
   function remove(id:string){
+    if (id === current && id !== "pair") void updateAppBadge(0);
     sessions.current.get(id)?.stop();
     sessions.current.delete(id);
     setLinks(old=>{const next={...old};delete next[id];return next;});
   }
   function forget(id:string){
-    if (!id || current === id) void updateAppBadge(0);
     if(!id){
+      if (!current || current === "pair") void updateAppBadge(0);
       for(const pc of computers()){
         void setPush(pc.owner,false).catch(()=>{});
         remove(pc.owner);
@@ -166,6 +190,7 @@ export default function Page(){
     let notices = 0;
     function openNotice(owner: string, chat: unknown) {
       notices++;
+      deferUpdateUntil.current = Math.max(deferUpdateUntil.current, Date.now() + 60_000);
       const pc = computers().find(x => x.owner === owner);
       if (!pc) {
         setOpenChat(undefined);
@@ -243,7 +268,9 @@ export default function Page(){
   const link=links[current];
   const items=saved.map(pc=>({id:pc.owner,name:pc.name || "Desktop",
     status:links[pc.owner]?.feed.online?"Connected":links[pc.owner]?.message || "Connect"}));
-  return <div className="companion" data-mobile={mobile} data-installed={installed}>
+  return <div className="companion" data-mobile={mobile} data-installed={installed}
+    onClickCapture={() => { deferUpdateUntil.current = Math.max(deferUpdateUntil.current, Date.now() + 20_000); }}
+    onInputCapture={() => { edited.current = true; }}>
     {Object.entries(links).map(([owner,connection])=>owner!=="pair" &&
       <Activity key={owner} mode={owner===current?"visible":"hidden"}>
         <CompanionShell client={connection.client} feed={connection.feed}

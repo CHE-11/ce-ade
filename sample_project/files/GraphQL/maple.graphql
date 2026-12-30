@@ -1,3 +1,0 @@
-query MapleStock {
-  stock(species: "maple") { trays total }
-}

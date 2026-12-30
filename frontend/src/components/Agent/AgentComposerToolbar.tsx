@@ -26,9 +26,8 @@ import { WorkModePicker } from "./WorkModePicker";
 const MemoModelCombobox = memo(ModelCombobox);
 
 export function AgentComposerToolbar({
-  execution, computerPicker, sid, project, multiProject, session, choices, target, inputRef, agent, workMode, providerPicker, onSummarize, pickMedia, pickComponent, picking, toggleList,
+  execution, sid, project, multiProject, session, choices, target, inputRef, agent, workMode, providerPicker, onSummarize, pickMedia, pickComponent, picking, toggleList,
 }: {
-  computerPicker?: React.ReactNode;
   execution?:import("./useComposerExecution").Execution;
   choices: ReturnType<typeof useAgentComposerModels>;
   sid: (id: string) => string;
@@ -189,7 +188,6 @@ export function AgentComposerToolbar({
               inputRef.current?.focusAtLastCaret();
             }} />
         )}
-        {computerPicker}
         <div id={sid("agent-toolbar-spacer")} className="flex-1" />
         <button
           id={sid("agent-summarize")}

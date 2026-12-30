@@ -3,14 +3,29 @@ import {appendDelta, ReplayWindow} from "./stream";
 import type {ComputerEvent, RemoteDecision, RemoteTurnConfiguration} from "../../../../types/git";
 import type { Computer, ComputerLink } from "../../../../companion/src/lib/relay";
 import type { ComputerReport, ComputerTask, ComputerResult, ComputerSelection, ExchangeFile, ExchangeNative } from "../../../../types/git";
-import { actions, chunkBytes, denied, packet, permits, required, sizeOf, uuid, type Capabilities, type AgentReadiness, type Offer, type Packet, type Rules } from "./protocol";
+import { actions, chunkBytes, denied, githubOwner, githubRepository, packet, permits, required, sizeOf, uuid, type Capabilities, type AgentReadiness, type Offer, type Packet, type Rules } from "./protocol";
 
 export type Device = Computer & {
   id: string; revision: number; rules: Rules; lastSeen: number; paused: boolean;
   muted?:boolean; managed?:boolean; inbox: string; project: string | null; provider: "" | "codex" | "claude"; edit: boolean;
   limit: number; count: number;
-  model?:string; activity?: boolean; sync?: boolean; check?: string; additionalChecks?: string[]; reviewer?: string; commit?: boolean; push?: boolean; remoteUrl?: string;
+  model?:string; activity?: boolean; sync?: boolean; check?: string; additionalChecks?: string[]; reviewer?: string; commit?: boolean; push?: boolean; remoteUrl?: string; githubOwners?: string[];
 };
+function gitApproved(d: Device) {
+  if (!d.sync || !d.inbox) return false;
+  if (d.githubOwners === undefined) return !!(d.project || d.remoteUrl);
+  return !d.remoteUrl && Array.isArray(d.githubOwners) && d.githubOwners.length > 0
+    && d.githubOwners.length <= 64 && d.githubOwners.every(githubOwner);
+}
+
+function allowsRepository(d: Device, path?: string) {
+  if (!gitApproved(d)) return false;
+  if (!d.githubOwners) return path === undefined;
+  if (!githubRepository(path)) return false;
+  const owner = path.split("/")[0].toLowerCase();
+  return d.githubOwners.some(name => name.toLowerCase() === owner);
+}
+
 type Receipt = { peer: string; id: string; revision: number; responses: boolean };
 export type Item = Receipt & {
   at?: number; returnFor?:string; conversation?: string; workspaceId?: string; task?: ComputerTask; repo?: string;
@@ -357,6 +372,13 @@ export class Exchange {
   private async announce(d: Device, link: ComputerLink) {
     if (d.owner) return;
     const revision = d.revision;
+    const advertise = async (caps: Capabilities) => {
+      if (caps.sync && d.githubOwners) {
+        // Older Controllers recognize only the exact-origin packet. Keep chat available.
+        await this.send(d, link, {...caps, sync:false, check:false, commit:false, push:false});
+        if (this.current(d,link,revision)) await this.send(d, link, {...caps, github:true});
+      } else await this.send(d, link, caps);
+    };
     if(d.managed && this.native.access) {
       const allowed=d.rules.receivePrompt==="allow" && d.rules.sendResponse==="allow" && !!d.inbox;
       const providers=allowed ? await Promise.all(["codex","claude"].map(async agent=>{
@@ -367,11 +389,11 @@ export class Exchange {
       if(!this.current(d,link,revision))return;
       const available=providers.filter(p=>p!==null);
       const edit=!!d.edit && available.length>0 && available.every(p=>p.edit);
-      const sync=!!d.sync && !!(d.project || d.remoteUrl) && allowed;
+      const sync = allowed && gitApproved(d);
       const check=sync && edit && !!d.check && !!d.project;
       const send=(p:Packet)=>this.send(d,link,p).catch(()=>{});
       // Older Controllers must not accidentally run with unspecified settings.
-      await send({kind:"capabilities",version:2,provider:"",activity:!!d.activity,edit,sync,check,commit:check&&!!d.commit,push:check&&!!d.commit&&!!d.push});
+      await advertise({kind:"capabilities",version:2,provider:"",activity:!!d.activity,edit,sync,check,commit:check&&!!d.commit,push:check&&!!d.commit&&!!d.push}).catch(() => {});
       if(!this.current(d,link,revision))return;
       const catalog:CatalogPacket={kind:"catalog",version:3,revision,edit,limit:d.limit,count:d.count,
         providers:available.map(p=>publicModels(p.agent,[]))};
@@ -395,9 +417,9 @@ export class Exchange {
       : {available:!!d.provider, edit:!!d.provider};
     if (!this.current(d,link,revision)) return;
     const edit = access.available && access.edit && !!d.edit;
-    const sync = !!(access.available && d.sync && d.inbox && (d.project || d.remoteUrl));
+    const sync = access.available && gitApproved(d);
     const check = !!(sync && edit && d.check && d.project);
-    void this.send(d, link, { kind: "capabilities", version: 2, provider:access.available ? d.provider : "",
+    void advertise({ kind: "capabilities", version: 2, provider:access.available ? d.provider : "",
       edit, activity:!!d.activity, sync, check, commit:check && !!d.commit, push:check && !!d.commit && !!d.push }).catch(() => {});
     const { receivePrompt, receiveFiles, sendResponse } = d.rules;
     const chats = receivePrompt === "deny" ? "deny" : !d.inbox ? "inbox" : !access.available ? "provider" : receivePrompt;
@@ -592,7 +614,16 @@ export class Exchange {
       const scope = JSON.stringify([d.id,owner,task?.base.remote,task?.base.branch]);
       if (task?.mode === "fresh") delete this.conversations[scope];
       offer.conversation = this.conversations[scope] ??= crypto.randomUUID();
-      if (task) offer.task = task;
+      if (task) {
+        const { github, ...base } = task.base;
+        if (this.capabilities.get(d.id)?.github) {
+          if (!githubRepository(github)) throw Error("Select a repository with a GitHub origin for this Agent.");
+          offer.task = task;
+        } else {
+          // Exact grants compare fingerprints without sharing repository names.
+          offer.task = { ...task, base };
+        }
+      }
     }
     const catalog=this.catalogs.get(d.id);
     if(prompt && (config || catalog)) {
@@ -700,7 +731,7 @@ export class Exchange {
         void this.send(d,link,{kind:"denied",id:value.id}).catch(()=>{});
         return;
       }
-      const forbidden = mode && (invalidRetry || !d.sync || !(d.project || d.remoteUrl) || !value.responses || !permits(d,"sendResponse") ||
+      const forbidden = mode && (invalidRetry || !allowsRepository(d, value.task?.base.github) || !value.responses || !permits(d,"sendResponse") ||
         (["code","check","commit","publish"].includes(mode) && !d.edit) ||
         (["check","commit","publish"].includes(mode) && !(d.check && d.project)) ||
         (["commit","publish"].includes(mode) && !d.commit) || (mode === "publish" && !d.push));
@@ -714,7 +745,8 @@ export class Exchange {
       if (value.conversation) {
         const scope = JSON.stringify([d.id,d.revision,value.config?.provider??d.provider,value.conversation,value.task?.base.remote,value.task?.base.branch]);
         incoming.item.workspaceId = this.conversations[scope] ??= crypto.randomUUID();
-        incoming.item.repo = d.project ?? undefined;
+        // An owner grant may target a different repository from the local checks project.
+        incoming.item.repo = value.task && d.githubOwners ? undefined : d.project ?? undefined;
       }
       incoming.item.responses = !!value.prompt && value.responses && permits(d, "sendResponse");
       if (need.some(a => d.rules[a] === "ask") || (incoming.item.responses && d.rules.sendResponse === "ask")) {
@@ -988,6 +1020,7 @@ export class Exchange {
           .slice(0,12).reverse().map(row=>"User: "+row.prompt+"\nAssistant: "+row.text).join("\n").slice(-12000)+"\nNew request:\n" : "";
       const session = i.workspaceId ? { id:i.workspaceId, config:i.config, model:i.config?.model??d.model, workflow:i.task ? {
         ...i.task, project:d.project ?? "", check:d.check, additionalChecks:d.additionalChecks, reviewer:d.reviewer, remoteUrl:d.remoteUrl,
+        githubOwners:d.githubOwners,
       } : undefined } : undefined;
       const result = await this.native.run(op.token,i.config ? null : d.project,i.config?.provider??d.provider,i.config ? i.config.permissionMode==="edit-project-ask" : d.edit,continuation+i.prompt,event => {
         if (d.revision !== i.revision || i.state !== "running") return;

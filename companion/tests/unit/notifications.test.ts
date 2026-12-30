@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { showTestNotification } from "../../src/lib/notifications";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { showChatNotification, takeNotificationTarget, updateAppBadge } from "../../src/lib/push";
+import { showChatNotification, takeNotificationTarget, updateAppBadge, watchAppBadge } from "../../src/lib/push";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -94,8 +94,71 @@ it("reconciles the live badge and tolerates unavailable APIs", async () => {
   await updateAppBadge(0);
   expect(setAppBadge).toHaveBeenCalledExactlyOnceWith(4);
   expect(clearAppBadge).toHaveBeenCalledTimes(1);
+  vi.stubGlobal("navigator", { setAppBadge });
+  await updateAppBadge(0);
+  expect(setAppBadge).toHaveBeenLastCalledWith(0);
   vi.stubGlobal("navigator", {});
   await updateAppBadge(2);
+});
+
+it("restores the live empty list after a late push and on Home Screen resume", async () => {
+  let badge = 2;
+  const doc = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  const win = new EventTarget();
+  const serviceWorker = new EventTarget();
+  const navigator = {
+    serviceWorker,
+    setAppBadge: (value: number) => { badge = value; },
+    clearAppBadge: () => { badge = 0; },
+  };
+  vi.stubGlobal("navigator", navigator);
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("window", win);
+  const client = {
+    url: "https://relay.test/",
+    get visibilityState() { return doc.visibilityState; },
+    postMessage: (data: unknown) => serviceWorker.dispatchEvent(new MessageEvent("message", { data })),
+  };
+  const listeners = new Map();
+  const self = {
+    navigator,
+    registration: { scope: "https://relay.test/push/" + "a".repeat(64) + "/", showNotification: vi.fn() },
+    clients: { matchAll: vi.fn(async () => [client]) },
+    addEventListener: listeners.set.bind(listeners),
+  };
+  runInNewContext(readFileSync(new URL("../../public/sw.js", import.meta.url), "utf8"), { self, URL });
+  async function push() {
+    const pending: Promise<unknown>[] = [];
+    listeners.get("push")({ data: { json: () => ({ event: "done", badge: 2 }) },
+      waitUntil: (task: Promise<unknown>) => pending.push(task) });
+    await Promise.all(pending);
+  }
+
+  const stop = watchAppBadge(0);
+  expect(badge).toBe(0);
+  await push();
+  expect(self.clients.matchAll).toHaveBeenCalledWith({ type: "window", includeUncontrolled: true });
+  expect(badge).toBe(0);
+  doc.visibilityState = "hidden";
+  await push();
+  expect(badge).toBe(2);
+  doc.visibilityState = "visible";
+  win.dispatchEvent(new Event("pageshow"));
+  expect(badge).toBe(0);
+  stop();
+  await push();
+  win.dispatchEvent(new Event("focus"));
+  expect(badge).toBe(2);
+});
+
+it("clears a resolved count when the live snapshot arrives after the app was hidden", () => {
+  const clearAppBadge = vi.fn();
+  vi.stubGlobal("navigator", { clearAppBadge });
+  vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "hidden" }));
+  vi.stubGlobal("window", new EventTarget());
+  const stop = watchAppBadge(0);
+  expect(clearAppBadge).toHaveBeenCalledOnce();
+  stop();
 });
 
 it("sets and clears the background badge without blocking notifications", async () => {

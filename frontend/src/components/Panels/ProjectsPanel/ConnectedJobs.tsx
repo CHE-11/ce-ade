@@ -1,6 +1,4 @@
-import { useEffect, useRef, useState } from "react";
-import { Monitor, Square } from "lucide-react";
-import { connectedActivity } from "@/lib/agent-activity";
+import { useEffect, useRef } from "react";
 import { exchange, useComputers } from "@/lib/stores/remote-computers";
 import type { Item } from "@/lib/remote/exchange";
 import { LiveTranscript } from "../../Agent/ConnectedChat";
@@ -22,26 +20,17 @@ export function useConnectedJobs() {
   });
 }
 
-export function ConnectedJobs({jobs,open}:{jobs:Item[];open:(job:Item)=>void}) {
-  const [now,time]=useState(Date.now);
-  const live=jobs.some(j=>j.state==="running");
-  useEffect(()=>{if (!live) return;const timer=setInterval(()=>time(Date.now()),1000);return ()=>clearInterval(timer);},[live]);
-  return jobs.map(job=>{
-    const id="project-job-"+job.peer+job.id;
-    const status=connectedActivity(job,exchange.links.has(job.peer));
-    const elapsed=Math.max(0, Math.floor((now-(job.at??now))/1000));
-    return <div id={id} key={id} className="flex min-w-0 items-center gap-1 rounded pl-5 text-xs hover:bg-zinc-800">
-      <button id={id+"-open"} className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left" onClick={()=>open(job)} title={job.prompt.slice(0,200)}>
-        <Monitor size={13} className="shrink-0 text-zinc-400"/>
-        <span id={id+"-label"} className="min-w-0 truncate">
-          {job.prompt.split("\n")[0]}
-          <span id={id+"-progress"} className="block truncate text-zinc-400">{status.detail} · {status.label}{job.state==="running" ? " · "+Math.floor(elapsed/60)+"m "+elapsed%60+"s" : ""}</span>
-        </span>
-      </button>
-      {status.kind==="running" && job.state!=="stopping" && (job.incoming || exchange.links.has(job.peer)) &&
-        <button id={id+"-stop"} className="p-2 hover:text-red-400" title="Stop connected job" aria-label="Stop connected job" onClick={()=>exchange.cancel(job)}><Square size={11}/></button>}
-    </div>;
-  });
+function connectedProvider(job: Item) {
+  return job.confirmedConfig?.provider || job.config?.provider || exchange.device(job.peer)?.provider || jobTarget(job)[1];
+}
+
+export function connectedChatProps(job: Item) {
+  return {
+    agent: connectedProvider(job),
+    label: job.prompt.trim().split(/\r?\n/, 1)[0],
+    title: job.prompt.slice(0, 200),
+    computer: job.incoming ? undefined : `On ${job.name}`,
+  };
 }
 
 export function JobMirror({job,close}:{job:Item;close:()=>void}) {
@@ -51,7 +40,7 @@ export function JobMirror({job,close}:{job:Item;close:()=>void}) {
   const ref=useRef<HTMLDialogElement>(null);
   useEffect(()=>{const dialog=ref.current!;dialog.showModal();return ()=>dialog.close();},[]);
   const id="connected-job-"+job.id;
-  const session={key:id,agent:job.config?.provider||exchange.device(job.peer)?.provider||"codex",name:id,recordId:null,historyLoaded:true,error:null,
+  const session={key:id,agent:connectedProvider(job) || "codex",name:id,recordId:null,historyLoaded:true,error:null,
     mode:null,thinking:null,fast:null,computerUse:false,allowAllApprovals:false,model:job.model??"",changed:{},workMode:"simple" as const,
     running:null,queue:[],items:[]};
   return <dialog id={id} ref={ref} aria-label="Connected conversation" onCancel={close}

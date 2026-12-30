@@ -13,7 +13,7 @@ import { useConfirm } from "./ConfirmDialog";
 import { ChatComposer, Timeline } from "./ConversationView";
 import { needsAttention, type Catalog, type Chat, type Inference, type Request } from "../lib/catalog";
 import type { Feed } from "../lib/hosted";
-import { updateAppBadge } from "../lib/push";
+import { watchAppBadge } from "../lib/push";
 
 type Project = Catalog["projects"][number];
 function resolveLocation(selectedProject: Project | undefined, location: string, branch: string) {
@@ -402,14 +402,11 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
     if (!openChat || noticeKey) onOpenChat?.();
   }, [openChat, noticeKey, onOpenChat]);
   const attention = entries.filter((e) => e.chat.project && needsAttention(e.chat));
-  const badge = hosted && feed.online && feed.threads.length ? attention.length : undefined;
+  const badge = relay && relay.owner === relay.current && feed.online ? attention.length : undefined;
   useEffect(() => {
-    if (badge === undefined) return;
-    const sync = () => { if (document.visibilityState === "visible") void updateAppBadge(badge); };
-    sync();
-    document.addEventListener("visibilitychange", sync);
-    return () => document.removeEventListener("visibilitychange", sync);
-  }, [badge]);
+    // Every fresh snapshot supersedes a push, even if both snapshots had zero items.
+    if (badge !== undefined) return watchAppBadge(badge);
+  }, [badge, feed.threads]);
   const urgent = attention.filter((e) => e.chat.actions.length);
   const targets: Target[] = projects.filter(({desktop, project}) => canCreate(desktop) && project.agents.length)
           .map(({ desktop, project }) => ({ desktop, project: project.id, agent: project.agents[0] }));

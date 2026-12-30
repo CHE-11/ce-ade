@@ -7,6 +7,7 @@ export type ExplorerView = {
   changedOnly: boolean;
   agentOnly: boolean;
   flat: boolean;
+  hideDotfiles: boolean;
 };
 
 export type ExplorerRow = {
@@ -29,6 +30,7 @@ function readView(): StoredView {
     changedOnly: record.changedOnly === true,
     agentOnly: record.agentOnly === true,
     flat: record.flat === true,
+    hideDotfiles: record.hideDotfiles === true,
   };
 }
 
@@ -55,6 +57,23 @@ export function useExplorerView() {
     };
   }, []);
   return view;
+}
+
+export function toggleExplorerDotfiles() {
+  setExplorerView({ hideDotfiles: !explorerView().hideDotfiles });
+}
+
+export function handleExplorerVisibilityShortcut(event: React.KeyboardEvent) {
+  if (event.defaultPrevented || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
+  if (event.key.toLowerCase() !== "h") return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (!event.repeat) toggleExplorerDotfiles();
+}
+
+export function explorerHiddenMatcher(hideDotfiles: boolean, excluded?: (path: string) => boolean) {
+  if (!hideDotfiles) return excluded;
+  return (path: string) => /(^|[\\/])\./.test(path) || excluded?.(path) === true;
 }
 
 export function parentFolders(path: string) {

@@ -1,3 +1,5 @@
+mod codex_catalog;
+
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -210,7 +212,7 @@ type CodexModels = Vec<(String, String, bool, Option<Vec<String>>, Option<Vec<St
 
 pub(crate) fn codex_models() -> Result<CodexModels, String> {
     let program = codex_program().ok_or_else(|| "The Codex CLI is not installed.".to_string())?;
-    type Startups = crate::agent_runtime::provider::Startups<PathBuf,CodexModels>;
+    type Startups = codex_catalog::Startups<PathBuf, CodexModels>;
     static STARTING: std::sync::OnceLock<Startups> = std::sync::OnceLock::new();
     STARTING.get_or_init(Startups::new).run(program.clone(), || load_codex_models(&program))
 }
@@ -218,9 +220,9 @@ pub(crate) fn codex_models() -> Result<CodexModels, String> {
 static CATALOG_CHILD: Mutex<Option<std::sync::Weak<Mutex<Child>>>> = Mutex::new(None);
 static CATALOG_CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub(crate) struct OwnedCatalogChild(pub(crate) std::sync::Arc<Mutex<Child>>);
+struct OwnedCatalogChild(std::sync::Arc<Mutex<Child>>);
 
-pub(crate) fn stop_catalog_child(child: &Mutex<Child>) {
+fn stop_catalog_child(child: &Mutex<Child>) {
     let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
     if matches!(child.try_wait(), Ok(None)) {
         stop_tree(&mut child);
@@ -274,11 +276,11 @@ fn load_codex_models(program: &Path) -> Result<CodexModels, String> {
         (process.stdin.take().ok_or("Codex app-server has no stdin.")?,
          process.stdout.take().ok_or("Codex app-server has no stdout.")?)
     };
-    let client = crate::agent_runtime::Client::connect(stdin,stdout,deadline)?;
+    let client = codex_catalog::Client::connect(stdin,stdout,deadline)?;
     list_models(client, deadline)
 }
 
-fn list_models(mut client: crate::agent_runtime::Client<impl std::io::Write>, deadline: Instant)
+fn list_models(mut client: codex_catalog::Client<impl std::io::Write>, deadline: Instant)
     -> Result<CodexModels, String> {
         let mut models = Vec::new();
         let mut cursor: Option<String> = None;
@@ -1433,7 +1435,7 @@ mod tests {
             "{\"id\":3,\"result\":{\"data\":[{\"model\":\"b\"}]}}\n"
         );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        let client = crate::agent_runtime::Client::connect(
+        let client = super::codex_catalog::Client::connect(
             Vec::new(), std::io::Cursor::new(frames.as_bytes()), deadline
         ).unwrap();
         let models = super::list_models(client, deadline).unwrap();

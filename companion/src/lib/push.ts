@@ -22,9 +22,30 @@ export async function takeNotificationTarget(): Promise<{ owner: string; chat: s
 
 export async function updateAppBadge(count: number) {
   try {
-    if (count) await navigator.setAppBadge?.(count);
-    else await navigator.clearAppBadge?.();
+    if (!count && typeof navigator.clearAppBadge === "function") await navigator.clearAppBadge();
+    else await navigator.setAppBadge?.(count);
   } catch { /* Badge permission and availability depend on the platform. */ }
+}
+
+export function watchAppBadge(count: number) {
+  const sync = () => {
+    if (document.visibilityState === "visible") void updateAppBadge(count);
+  };
+  const onMessage = (event: MessageEvent) => {
+    if (event.data?.kind === "sync-badge") sync();
+  };
+  // A read receipt can arrive just after the phone has gone to the Home Screen.
+  void updateAppBadge(count);
+  document.addEventListener("visibilitychange", sync);
+  window.addEventListener("pageshow", sync);
+  window.addEventListener("focus", sync);
+  navigator.serviceWorker?.addEventListener("message", onMessage);
+  return () => {
+    document.removeEventListener("visibilitychange", sync);
+    window.removeEventListener("pageshow", sync);
+    window.removeEventListener("focus", sync);
+    navigator.serviceWorker?.removeEventListener("message", onMessage);
+  };
 }
 
 export function pushSettings(owner: string) {

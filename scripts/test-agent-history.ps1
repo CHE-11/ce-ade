@@ -11,7 +11,8 @@ try {
     $binary = $records | ConvertFrom-Json | Where-Object { $_.target.name -eq "ce_ade_lib" -and $_.profile.test -and $_.executable } | Select-Object -Last 1
     if (!$binary) { throw "Missing agent test executable" }
     $filters = @(
-        "agent_cache::", "agent_runtime::", "chat_cache_and_idle_settings_preserve_existing_values",
+        "agent_cache::", "agent_cli::codex_catalog::", "agents::drivers::codex::", "agents::history::",
+        "chat_cache_and_idle_settings_preserve_existing_values", "codex_app_server_models_",
         "agents::tests::history_", "agents::tests::saved_messages_reopen", "agents::tests::local_session_headers",
         "agents::tests::relinking_keeps", "agents::tests::session_records_are_read_leniently",
         "agents::tests::fast_mode_requires", "agents::tests::reasoning_is_set", "agents::tests::advertised_models_",

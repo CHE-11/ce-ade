@@ -43,11 +43,13 @@ export function ExecutionComputerPicker({ id, project, agent, session, recordId,
 }) {
   useComputers(()=>exchange.devices.map(d=>[d.id,d.name,d.revision,exchange.links.has(d.id),exchange.readiness.get(d.id)?.chats].join("/")).join("|"));
   const agents = exchange.devices.filter(d => localRole(d) === "Controller");
-  if (!agents.length && !value) return null;
+  const localOnly = !agents.length && !value;
   return <Combobox
     id={id}
     aria-label="Execution computer"
-    className="h-6 max-w-48 gap-1 rounded border-0 bg-transparent px-1 font-normal text-zinc-200"
+    className="ml-auto h-6 max-w-[min(100%,12rem)] gap-1 rounded border-0 bg-transparent px-1 font-normal text-zinc-200"
+    disabled={localOnly}
+    title={localOnly ? "Pair an Agent in Connect to run on another computer" : undefined}
     value={value}
     searchable={agents.length >= 5}
     iconFor={computer => {

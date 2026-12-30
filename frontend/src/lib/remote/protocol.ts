@@ -43,7 +43,18 @@ export function directText(rules: Rules, status: AgentReadiness | undefined, has
   return !hasFiles && rules.sendPrompt === "allow" && status?.chats === "allow" &&
     rules.receiveResponse !== "ask" && (rules.receiveResponse === "deny" || status.replies !== "ask");
 }
-export type Capabilities = { kind: "capabilities"; version: 2; provider: string; edit: boolean; activity: boolean; sync: boolean; check: boolean; commit: boolean; push: boolean };
+export function githubOwner(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i.test(value) && !value.includes("--");
+}
+
+export function githubRepository(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const [owner, repo, extra] = value.split("/");
+  return githubOwner(owner) && extra === undefined && !!repo && /^[a-z0-9._-]{1,100}$/i.test(repo)
+    && repo !== "." && repo !== ".." && !/\.git$/i.test(repo);
+}
+
+export type Capabilities = { kind: "capabilities"; version: 2; github?: true; provider: string; edit: boolean; activity: boolean; sync: boolean; check: boolean; commit: boolean; push: boolean };
 export type Progress = { changes?:{files:ExchangeFile[];deleted:string[]}; kind: "progress"; problem?:string; id: string; seq: number; text: string; stages: string[]; model?: string; edit?: boolean; report?: ComputerReport; status: "queued" | "running" | "done" | "failed" | "cancelled" };
 export type Packet = {kind:"fetchChanges";id:string} | {kind:"decisions";id:string;pending:RemoteDecision[]}
   | {kind:"decide";id:string;request:string;choice:"once"|"deny"|"answer";answers:(string|null)[]|null}
@@ -88,7 +99,9 @@ export function packet(value: unknown): value is Packet {
     return Object.keys(p).length === 4 && rule(p.replies) && rule(p.files) &&
       (rule(p.chats) || p.chats === "inbox" || p.chats === "provider");
   }
-  if (p.kind === "capabilities") return p.version === 2 && Object.keys(p).length === 9 &&
+  if (p.kind === "capabilities") return p.version === 2 &&
+    (p.github === undefined || (p.github === true && p.sync === true)) &&
+    Object.keys(p).length === 9 + Number(p.github === true) &&
     ["", "codex", "claude"].includes(p.provider) && [p.edit,p.activity,p.sync,p.check,p.commit,p.push].every(v => typeof v === "boolean");
   if (typeof p.id !== "string" || !uuid.test(p.id)) return false;
   const keys = Object.keys(p).length;
@@ -132,7 +145,9 @@ export function packet(value: unknown): value is Packet {
         const b = p.task?.base;
         if (!p.conversation || !b || !["status","clone","pull","fresh","code","check","commit","publish"].includes(p.task.mode)
           || (p.task.retry!==undefined && (typeof p.task.retry!=="string" || !uuid.test(p.task.retry)))
-          || Object.keys(p.task).length !== (p.task.retry ? 3 : 2) || Object.keys(b).length !== 4 || typeof b.dirty !== "boolean"
+          || Object.keys(p.task).length !== (p.task.retry ? 3 : 2) || typeof b.dirty !== "boolean"
+          || (b.github !== undefined && !githubRepository(b.github))
+          || Object.keys(b).length !== 4 + Number(b.github !== undefined)
           || typeof b.branch !== "string" || b.branch.length > 255 || !/^[0-9a-f]{64}$/.test(b.remote)
           || !/^[0-9a-f]{40,64}$/.test(b.head)) return false;
       }

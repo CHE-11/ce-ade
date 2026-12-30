@@ -1,3 +1,0 @@
-digraph willow {
-  "Willow" -> "16 trays" -> "112 seedlings";
-}

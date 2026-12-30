@@ -1,3 +1,0 @@
-query WillowStock {
-  stock(species: "willow") { trays total }
-}

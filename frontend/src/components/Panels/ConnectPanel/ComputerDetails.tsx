@@ -6,7 +6,7 @@ import { Button } from "@/components/Button";
 import { Combobox } from "@/components/Combobox";
 import { cn } from "@/lib/cn";
 import type { Device } from "@/lib/remote/exchange";
-import { denied, localRole, maxFiles, maxMiB, permits, roleActions, type Action, type Rule, type Rules } from "@/lib/remote/protocol";
+import { denied, githubOwner, githubRepository, localRole, maxFiles, maxMiB, permits, roleActions, type Action, type Rule, type Rules } from "@/lib/remote/protocol";
 import { connectionLabel, disconnect, exchange, reconnect, useComputers } from "@/lib/stores/remote-computers";
 import { showToast } from "@/lib/stores/toasts";
 
@@ -19,6 +19,24 @@ const field = "h-7 min-w-0 rounded-md border border-zinc-700 bg-zinc-950 px-2 fo
 const row = "flex min-w-0 flex-wrap items-center justify-between gap-2";
 const picker = "w-[136px] text-[12px] font-normal";
 type Page = "Access" | "Workspace" | "Connection";
+type GitScope = "repository" | "owner" | "owners";
+
+function gitApproval(scope: GitScope, text: string) {
+  const input = text.trim();
+  if (scope === "repository") {
+    const remoteUrl = input.replace(/^github\.com\//i, "https://github.com/");
+    if (remoteUrl && !/^(https:\/\/[^@\s?#*]+|(?:ssh:\/\/)?git@[^\s?#*]+)$/.test(remoteUrl)) return null;
+    const github = /^(?:https:\/\/github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])(.*)$/i.exec(remoteUrl);
+    if (github && !githubRepository(github[1].replace(/\/$/, "").replace(/\.git$/, ""))) return null;
+    return { remoteUrl, githubOwners: undefined };
+  }
+  const owners = input.split(",").map(value => value.trim()
+    .replace(/^(?:https:\/\/)?github\.com\//i, "").replace(/\/(?:\*)?$/, ""));
+  if (owners.length > 64 || !owners.every(githubOwner)) return null;
+  const unique = new Set(owners.map(owner => owner.toLowerCase()));
+  if (unique.size !== owners.length || (scope === "owner" ? owners.length !== 1 : owners.length < 2)) return null;
+  return { remoteUrl: undefined, githubOwners: owners };
+}
 
 type Props = {
   device: Device;
@@ -33,6 +51,13 @@ export function ComputerDetails({ device: d, ready, back }: Props) {
   const approvedChecks = d.check ? [d.check, ...(d.additionalChecks ?? [])] : [];
   const [confirm, setConfirm] = useState(false);
   const [name, setName] = useState(d.name);
+  const [gitDraft, setGitDraft] = useState<{scope: GitScope; text: string} | null>(null);
+  const savedScope = d.githubOwners === undefined ? "repository" : d.githubOwners?.length === 1 ? "owner" : "owners";
+  const savedText = savedScope === "repository" ? d.remoteUrl ?? "" : Array.isArray(d.githubOwners) ? d.githubOwners.join(", ") : "";
+  const scope = gitDraft?.scope ?? savedScope;
+  const gitText = gitDraft?.text ?? savedText;
+  const changed = scope !== savedScope || gitText !== savedText;
+  const approval = gitApproval(scope, gitText);
   const offline = !exchange.links.has(d.id);
   const role = localRole(d);
   const controller = role === "Controller";
@@ -58,8 +83,8 @@ export function ComputerDetails({ device: d, ready, back }: Props) {
   const preset = Object.keys(presets).find(key => actions.every(a => d.rules[a] === (presets[key][a] ?? "deny")));
 
   function update(patch: Partial<Device>) {
-    try { exchange.update(d, patch); }
-    catch (error) { showToast(String(error)); }
+    try { exchange.update(d, patch); return true; }
+    catch (error) { showToast(String(error)); return false; }
   }
   async function chooseFolder(key: "project" | "inbox") {
     try {
@@ -221,19 +246,45 @@ export function ComputerDetails({ device: d, ready, back }: Props) {
           </div>
         </div>
         <p id="computer-workspace-info" className="-mt-2 leading-5 text-zinc-400">{d.project ? "Jobs use a filtered copy of " + d.project : "Each job uses its own workspace."}</p>
-        <label id="computer-origin-label" className="grid gap-1">Approved Git origin
-          <input id="computer-origin" className={field} defaultValue={d.remoteUrl} placeholder={d.project ? "Use approved project origin" : "https://host/owner/repository.git"}
-            onBlur={e=>{
-              const url=e.target.value.trim();
-              if(url && !/^(https:\/\/[^@\s?#]+|(?:ssh:\/\/)?git@[^\s?#]+)$/.test(url)) {e.target.value=d.remoteUrl??"";showToast("Use HTTPS or SSH without credentials.");return;}
-              if(url!==(d.remoteUrl??"")) update({remoteUrl:url,sync:false,check:"",additionalChecks:[],commit:false,push:false});
-            }}/>
+        <label id="computer-scope-label" className="grid gap-1">Git access
+          <select id="computer-scope" className={cn(field, "w-full truncate")} value={scope} onChange={e => {
+            const next = e.target.value as GitScope;
+            setGitDraft(next === savedScope ? null : { scope: next, text: "" });
+          }}>
+            <option id="computer-scope-repo" value="repository">Single repository</option>
+            <option id="computer-scope-owner" value="owner">All repositories under an owner</option>
+            <option id="computer-scope-owners" value="owners">Multiple approved owners</option>
+          </select>
         </label>
+        <label id="computer-origin-label" className="grid gap-1">
+          {scope === "repository" ? "Approved Git origin" : scope === "owner" ? "GitHub owner" : "GitHub owners"}
+          <input id="computer-origin" className={field} value={gitText} spellCheck={false} autoComplete="off"
+            aria-invalid={!approval} aria-describedby="computer-origin-hint"
+            placeholder={scope === "owners" ? "CHE-11, MyOrganisation" : scope === "owner" ? "github.com/CHE-11/*"
+              : d.project ? "Use approved project origin" : "github.com/CHE-11/ce-ade"}
+            onChange={e => setGitDraft({ scope, text: e.target.value })}/>
+        </label>
+        <p id="computer-origin-hint" className={cn("-mt-2 text-xs", !approval && gitText ? "text-amber-400" : "text-zinc-400")}>
+          {scope === "repository" ? "Use a repository URL without credentials. HTTPS and SSH are supported."
+            : !approval && gitText ? scope === "owner" ? "Enter one GitHub owner or github.com/owner/*."
+              : "Enter 2–64 distinct GitHub owners, separated by commas."
+            : "Includes current and future GitHub repositories for the listed owners. Clones use HTTPS. Checks, commits and pushes require a matching approved project."}
+        </p>
+        {changed && <div id="computer-git-actions" className="flex flex-wrap items-center gap-2">
+          <p id="computer-git-warning" className="w-full text-xs text-zinc-400">Saving stops active jobs and resets Git sync, checks, commit and push permissions.</p>
+          <Button id="computer-git-save" size="sm" disabled={!approval} onClick={() => {
+            if (!approval || !update({ ...approval, sync:false, check:"", additionalChecks:[], commit:false, push:false })) return;
+            setChecks([]);
+            setGitDraft(null);
+          }}>Save Git access</Button>
+          <Button id="computer-git-cancel" size="sm" variant="ghost" onClick={() => setGitDraft(null)}>Cancel</Button>
+        </div>}
         <label id="computer-sync-label" className="flex gap-2">
-          <input id="computer-sync" type="checkbox" disabled={!d.inbox || !(d.project||d.remoteUrl)} checked={!!d.sync} onChange={e=>update({sync:e.target.checked})}/>
+          <input id="computer-sync" type="checkbox" disabled={changed || !approval || !d.inbox || !(d.project || d.remoteUrl || d.githubOwners?.length)}
+            checked={!!d.sync} onChange={e=>update({sync:e.target.checked})}/>
           Allow clones and clean pulls inside this inbox
         </label>
-        {d.sync && d.edit && <>
+        {!changed && d.sync && d.edit && <>
           <p id="computer-approval-hint" className="text-amber-400">Checks run workspace code on this computer. Only approve trusted repositories and Controllers.</p>
           <Button id="computer-checks" size="xs" disabled={!d.project} onClick={async()=>{
             const rev=d.revision;

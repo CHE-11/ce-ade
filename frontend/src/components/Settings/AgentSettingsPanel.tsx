@@ -676,7 +676,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
             </div>
 
 
-            <div id="agent-providers-timeout-row" className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <div id="agent-providers-timeout-row" className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div id="agent-settings-timeout-field" className={settingBoxClass}>
                 <label id="agent-settings-timeout-label" htmlFor="agent-settings-timeout" className="text-[11px] font-medium text-zinc-500 uppercase" title="Zero lets a turn run until the agent finishes.">
                   Turn timeout (seconds)
@@ -694,16 +694,6 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                 </div>
               </div>
 
-              <div id="agent-settings-codex-idle-field" className={settingBoxClass}>
-                <label id="agent-settings-codex-idle-label" htmlFor="agent-settings-codex-idle" className="text-[11px] font-medium text-zinc-500 uppercase">
-                  Codex idle time (seconds)
-                </label>
-                <NumberInput id="agent-settings-codex-idle" min={10} max={600}
-                  value={value.codexIdleSecs ?? 30} disabled={busy}
-                  onChange={(codexIdleSecs) => onChange({ codexIdleSecs })}
-                  className={cn(inputClass, "mt-1 h-7 px-2 text-xs")} />
-                <p id="agent-settings-codex-idle-hint" className="mt-1 text-xs text-zinc-400">Try 300 for faster follow-ups. Longer times keep processes in memory.</p>
-              </div>
               <label id="agent-settings-cache-chat-pages-field" className={checkboxBoxClass}>
                 <input id="agent-settings-cache-chat-pages" type="checkbox" className="mt-0.5 shrink-0" disabled={busy} checked={value.cacheChatPages === true}
                   onChange={event => onChange({ cacheChatPages: event.target.checked })} />

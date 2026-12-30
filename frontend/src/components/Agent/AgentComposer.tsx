@@ -612,7 +612,7 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
             <ChatProjects getDraft={getDraft} readOnly={security || workMode === "plan" || workMode === "ask"} id={sid("agent-projects")} project={project}
               agent={session.agent} session={session.name} recordId={session.recordId} running={running} />
           )}
-          {remote && !execution && computerPicker}
+          {computerPicker}
         </div>
       )}
       <div id={sid("agent-composer-box")} className={cn("relative rounded-lg border border-zinc-700 focus-within:border-zinc-500", dropTarget === rootId && "border-sky-500 bg-sky-500/5")}>
@@ -857,7 +857,7 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
           {!execution && <button id={sid("connected-attach")} type="button" onClick={pickMedia}>+ Attach</button>}
           {remote.controls}
         </div>}
-        {(!remote || execution) && <AgentComposerToolbar execution={execution} computerPicker={computerPicker}
+        {(!remote || execution) && <AgentComposerToolbar execution={execution}
           choices={choices}
           sid={sid}
           project={project}

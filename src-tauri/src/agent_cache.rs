@@ -1,6 +1,8 @@
 //! Disposable display pages. The caller must validate ownership before every lookup.
 #[path = "agent_cache/index.rs"]
 pub(crate) mod index;
+#[path = "agent_cache/legacy_codex.rs"]
+pub(crate) mod legacy_codex;
 #[path = "agent_cache/paging.rs"]
 pub(crate) mod paging;
 use rusqlite::{Connection, OptionalExtension, params};

@@ -92,7 +92,7 @@ The daemon implements `AgentBackend` (`agents/backend.rs`): `start`, `send`, `ca
 - **Keep agents running after closing ce-ade** is on by default. Off stops every agent with the window. After the last window leaves and the last turn ends, an idle daemon stops after 60 seconds. An unused provider process stays open for 15 minutes.
 - A rebuilt app replaces an idle daemon from the previous build. A busy daemon from another build stays until it is idle or stopped from **Settings → Agents**.
 - While the daemon is running it shows a tray icon titled **ce-ade daemon**. Right-click **Kill daemon** to stop the daemon and every agent in it, including after the window has crashed.
-- **Native Codex** (`agent_runtime/`, `agents/native.rs`) talks directly to `codex app-server`. It is compiled in but disabled (`CHAT_ENABLED = false`). The daemon's Codex driver already uses `codex app-server`.
+- The daemon handles all Codex chat turns. The model picker uses a short-lived `codex app-server` connection without opening a thread. Older desktop Codex transcripts remain readable and searchable through `agent_cache/legacy_codex.rs`.
 
 ### Drivers
 

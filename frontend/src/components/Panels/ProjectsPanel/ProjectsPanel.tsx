@@ -51,8 +51,9 @@ import {
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { AgentSession } from "../../../../../types/agents";
 import type { LinkedWorktreeNames, Project, ProjectGroup } from "../../../../../types/git";
-import { ConnectedJobs, JobMirror, jobTarget, useConnectedJobs } from "./ConnectedJobs";
-import { exchange, selectComputer } from "@/lib/stores/remote-computers";
+import { connectedChatProps, JobMirror, jobTarget, useConnectedJobs } from "./ConnectedJobs";
+import { chatBackground, ProjectChatRow } from "./ProjectChatRow";
+import { exchange, selectComputer, useComputers } from "@/lib/stores/remote-computers";
 import type { Item as ConnectedItem } from "@/lib/remote/exchange";
 import { connectedActivity, activityKey, projectChatActivity, rollupActivity, type AgentActivity, type AgentActivityKind } from "../../../lib/agent-activity";
 import { chatLabel } from "../../../lib/agent-summary";
@@ -110,12 +111,13 @@ type Props = {
 
 const TREE_KEY = "projects-tree";
 
-const chatRowBackground = "odd:bg-zinc-800/15 even:bg-zinc-800/40 odd:hover:bg-zinc-800/75 even:hover:bg-zinc-800/75";
-const plainChatRowBackground = "hover:bg-zinc-800/60";
-
 function ChatRunTime({ id, project, agent, name }: { id: string; project: string; agent: string; name: string }) {
   const key = sessionKey(agent, name);
   const startedAt = useAgents(state => state.projectSessions(project)?.[key]?.running?.startedAt);
+  return <RunTime id={id} startedAt={startedAt} duration={startedAt == null ? lastRunDuration(project, key) : undefined} />;
+}
+
+function RunTime({ id, startedAt, duration }: { id: string; startedAt?: number | null; duration?: number | null }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (startedAt == null) return;
@@ -124,7 +126,7 @@ function ChatRunTime({ id, project, agent, name }: { id: string; project: string
     return () => window.clearInterval(timer);
   }, [startedAt]);
 
-  const ms = startedAt == null ? lastRunDuration(project, key) : now - startedAt;
+  const ms = startedAt == null ? duration : now - startedAt;
   if (ms == null) return null;
   const time = formatDuration(ms);
   const label = startedAt == null ? `Last run took ${time}` : `Running for ${time}`;
@@ -475,6 +477,12 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
   };
 
   const connected = useConnectedJobs();
+  const targets = useComputers(state => state.targets);
+  const focusedJob = connected.find(job => {
+    if (job.incoming || targets[job.owner] !== job.peer) return false;
+    const [path, agent, name] = jobTarget(job);
+    return focusedKey === `agent\0${projectKey(path)}\0${agent}\0${name}`;
+  });
   const [mirror, setMirror] = useState<ConnectedItem>();
   const openConnected = async (job:ConnectedItem) => {
     const [path,agent,name] = jobTarget(job);
@@ -484,6 +492,38 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
       if (await openChat(project,agent,name)) {onFocusOpen?.(); return;}
     }
     setMirror(job);
+  };
+  const connectedRow = (job: ConnectedItem, depth: number) => {
+    const id = "project-job-" + job.peer + job.id;
+    const online = exchange.links.has(job.peer);
+    const status = connectedActivity(job, online);
+    const pending = job.state === "running" && online && job.pending?.[0];
+    const canStop = status.kind === "running" && (job.incoming || online);
+    return (
+      <ProjectChatRow
+        id={id}
+        key={id}
+        {...connectedChatProps(job)}
+        focused={job === focusedJob || job === mirror}
+        view={view}
+        style={projectsRowStyle(depth, view.chatDetails)}
+        onOpen={() => void openConnected(job)}
+        status={
+          <StatusMark
+            id={id + (canStop ? "-stop" : "-progress")}
+            status={status}
+            hasApproval={Boolean(pending && !pending.questions)}
+            hasQuestion={Boolean(pending && pending.questions)}
+            hasPlan={false}
+            stopLabel="Stop connected job"
+            stopping={job.state === "stopping"}
+            onStop={canStop ? () => exchange.cancel(job) : undefined}
+          />
+        }
+      >
+        {view.chatDetails && job.state === "running" && <RunTime id={id + "-time"} startedAt={job.at} />}
+      </ProjectChatRow>
+    );
   };
   const unmatched = connected.filter(i=>!ordered.some(p=>sameProject(p.path,jobTarget(i)[0])));
   const focusItems = useMemo(() => {
@@ -1730,7 +1770,9 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
       <RecentFiles />
       {!!unmatched.length && <section id="unmatched-connected-jobs" className="max-h-40 overflow-auto">
         <h3 id="unmatched-connected-title" className="px-3 text-xs text-zinc-400">Connected jobs</h3>
-        <ConnectedJobs jobs={unmatched} open={openConnected}/>
+        <div id="unmatched-connected-tree" role="tree" aria-labelledby="unmatched-connected-title">
+          {unmatched.map(job => connectedRow(job, 1))}
+        </div>
       </section>}
       {focusedGroupId ? (
         <button
@@ -1861,7 +1903,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                 const item = session.transcript;
                 if (item) return (
                   <div id={domId("project-saved-row", project.id + item.id)} key={item.id}
-                    className={cn("grid grid-cols-[minmax(0,1fr)_var(--projects-icon-slot)_1.08em] items-center gap-x-1 [&>button>span]:mr-(--projects-indent)", view.alternatingRows ? chatRowBackground : plainChatRowBackground)} style={projectsRowStyle(depth, view.chatDetails)}>
+                    className={cn("grid grid-cols-[minmax(0,1fr)_var(--projects-icon-slot)_1.08em] items-center gap-x-1 [&>button>span]:mr-(--projects-indent)", chatBackground(view.alternatingRows))} style={projectsRowStyle(depth, view.chatDetails)}>
                     <SavedChatRow id={domId("project-saved", project.id + item.id)}
                       item={item} grouped={false} wrap={view.chatDetails}
                       style={{ minWidth: 0, alignSelf: "stretch", gridColumn: "1 / -1", gridRow: 1 }}
@@ -1883,46 +1925,63 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                 const extras = chatProjects(scopeKey(project.path, agentName, session.name));
                 const worktree = project.localPath && worktrees[session.cwd || project.path];
                 const editing = renaming?.key === chatKey;
-                const focused = focusedKey === `agent\0${key}\0${agentName}\0${session.name}`;
+                const focused = !focusedJob && focusedKey === `agent\0${key}\0${agentName}\0${session.name}`;
                 const status = statusFor(project.path, agentName, session);
                 const hasApproval = approvals.includes(activityKey(project.path, agentName, session.name));
                 const hasQuestion = questions.includes(activityKey(project.path, agentName, session.name));
                 const hasPlan = plans.has(activityKey(project.path, agentName, session.name));
                 return (
-                  <div
+                  <ProjectChatRow
                     id={domId("project-chat", chatKey)}
                     key={chatKey}
-                    role="treeitem"
-                    aria-selected={focused}
-                    tabIndex={editing ? -1 : 0}
-                    title={editing ? undefined : chatLabel(session)}
+                    chatKey={chatKey}
+                    agent={agentName}
+                    label={chatLabel(session)}
+                    focused={focused}
+                    editing={editing}
+                    view={view}
+                    style={projectsRowStyle(depth, view.chatDetails)}
                     onPointerDown={(event) => {
                       if (!editing && session.recordId) beginPointerDrag(event, "chat", chatKey, chatLabel(session), () => ({
                         kind: "chat",
                         chat: { project: project.path, agent: agentName, session: session.name, recordId: session.recordId, title: chatLabel(session) },
                       }));
                     }}
-                    onClick={() => {
-                      if (!editing) void openChat(project, agentName, session.name);
-                    }}
+                    onOpen={() => void openChat(project, agentName, session.name)}
                     onContextMenu={(event) => showMenu(event, { kind: "chat", project, agent: agentName, session, x: event.clientX, y: event.clientY })}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && event.target === event.currentTarget) void openChat(project, agentName, session.name);
-                    }}
-                    className={cn(
-                      "group/chat flex w-full cursor-pointer items-center gap-1 text-left focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-400",
-                      view.alternatingRows ? chatRowBackground : plainChatRowBackground,
-                      view.chatDetails && "py-1",
-                      focused ? "font-bold text-zinc-100" : "text-zinc-400 hover:text-zinc-200",
+                    actions={
+                      <div id={domId("project-chat-actions", chatKey)}
+                        className="pointer-events-none flex gap-1 opacity-0 group-hover/chat:pointer-events-auto group-hover/chat:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
+                        {editing ? null : (
+                          <>
+                            {session.recordId && (
+                              <RowAction id={domId("project-chat-rename", chatKey)} label="Rename chat" onClick={() => startRename(chatKey, session)}>
+                                <Pencil id={domId("project-chat-rename-icon", chatKey)} size="0.92em" />
+                              </RowAction>
+                            )}
+                            <RowAction id={domId("project-chat-close", chatKey)} label={isDraftChat(session) ? "Delete draft" : "Archive chat"} danger={isDraftChat(session)} onClick={() => removeChat(project, agentName, session)}>
+                              {isDraftChat(session)
+                                ? <Trash2 id={domId("project-chat-close-icon", chatKey)} size="0.92em" />
+                                : <Archive id={domId("project-chat-close-icon", chatKey)} size="0.92em" />}
+                            </RowAction>
+                          </>
+                        )}
+                      </div>
+                    }
+                    status={!editing && (status || hasApproval || hasQuestion || hasPlan) && (
+                      <StatusMark
+                        id={domId("project-chat-status", chatKey)}
+                        hasApproval={hasApproval}
+                        hasQuestion={hasQuestion}
+                        hasPlan={hasPlan}
+                        status={status}
+                        stopLabel="Stop this chat"
+                        stopping={Boolean(stopping[activityKey(project.path, agentName, session.name)])}
+                        onStop={() => stopChats(project, agentName, [session.name])}
+                      />
                     )}
-                    style={projectsRowStyle(depth, view.chatDetails)}
                   >
-                    {hasAgentBrand(agentName) ? (
-                      <AgentBrandIcon id={domId("project-chat-icon", chatKey)} agent={agentName} className="size-[0.92em] shrink-0" />
-                    ) : (
-                      <Sparkles id={domId("project-chat-icon", chatKey)} size="0.92em" className="shrink-0 text-violet-300" />
-                    )}
-                    {editing ? (
+                    {editing && (
                       <input
                         id={domId("project-chat-rename-input", chatKey)}
                         value={renaming.value}
@@ -1960,13 +2019,6 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                         }}
                         className="min-w-0 flex-1 bg-transparent text-zinc-100 outline-none select-text"
                       />
-                    ) : (
-                      <span
-                        id={domId("project-chat-name", chatKey)}
-                        className={cn("min-w-0 flex-1", view.chatDetails ? "break-all whitespace-normal" : "truncate", focused && "underline decoration-zinc-100 underline-offset-2")}
-                      >
-                        {chatLabel(session)}
-                      </span>
                     )}
                     {view.chatDetails && !editing && !session.draft && (
                       <ChatRunTime id={domId("project-chat-time", chatKey)} project={project.path} agent={agentName} name={session.name} />
@@ -1984,40 +2036,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                       title={extras.map(row => row.path).join("\n")} className="shrink-0 whitespace-nowrap text-[10px] text-zinc-400">
                       {extras.length + 1} projects
                     </span>}
-                    <div id={domId("project-chat-icons", chatKey)} className="flex shrink-0 items-center gap-1">
-                      <div id={domId("project-chat-actions", chatKey)}
-                        className="pointer-events-none flex gap-1 opacity-0 group-hover/chat:pointer-events-auto group-hover/chat:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
-                        {editing ? null : (
-                          <>
-                            {session.recordId && (
-                              <RowAction id={domId("project-chat-rename", chatKey)} label="Rename chat" onClick={() => startRename(chatKey, session)}>
-                                <Pencil id={domId("project-chat-rename-icon", chatKey)} size="0.92em" />
-                              </RowAction>
-                            )}
-                            <RowAction id={domId("project-chat-close", chatKey)} label={isDraftChat(session) ? "Delete draft" : "Archive chat"} danger={isDraftChat(session)} onClick={() => removeChat(project, agentName, session)}>
-                              {isDraftChat(session)
-                                ? <Trash2 id={domId("project-chat-close-icon", chatKey)} size="0.92em" />
-                                : <Archive id={domId("project-chat-close-icon", chatKey)} size="0.92em" />}
-                            </RowAction>
-                          </>
-                        )}
-                      </div>
-                      <span id={domId("project-chat-status-slot", chatKey)} className="grid size-(--projects-icon-slot) place-items-center">
-                        {editing || (!status && !hasApproval && !hasQuestion && !hasPlan) ? null : (
-                          <StatusMark
-                            id={domId("project-chat-status", chatKey)}
-                            hasApproval={hasApproval}
-                            hasQuestion={hasQuestion}
-                            hasPlan={hasPlan}
-                            status={status}
-                            stopLabel="Stop this chat"
-                            stopping={Boolean(stopping[activityKey(project.path, agentName, session.name)])}
-                            onStop={() => stopChats(project, agentName, [session.name])}
-                          />
-                        )}
-                      </span>
-                    </div>
-                  </div>
+                  </ProjectChatRow>
                 );
               };
               return (
@@ -2151,7 +2170,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                   </div>
                   {hasChildren && open ? (
                     <div id={domId("project-children", project.id)} role="group">
-                      <ConnectedJobs jobs={jobs} open={openConnected}/>
+                      {jobs.map(job => connectedRow(job, depth + 1))}
                       {showTabs && view.tabs === "split" ? (
                         <div id={domId("project-tabs", project.id)} role="none">
                           <div

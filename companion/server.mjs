@@ -1,10 +1,14 @@
 import {Server} from "node:http";
+import {readFile} from "node:fs/promises";
 import next from "next";
 import {relay} from "./server/relay.mjs";
 import {pairing} from "./server/pairing.mjs";
 import {endpoint} from "./src/lib/protocol.ts";
 
 const dev=process.argv.includes("--dev");
+// Use the ID from next build so restarting the same release doesn't reload phones.
+const build=dev?"":(await readFile(".next/BUILD_ID","utf8")).trim();
+process.env.COMPANION_BUILD_ID=build;
 const smoke=process.argv.includes("--smoke");
 const hostname=dev || smoke?"127.0.0.1":"0.0.0.0";
 const port=smoke?0:Number(process.env.PORT || 3000);
@@ -15,6 +19,7 @@ const pairs=pairing(smoke?[]:(process.env.COMPANION_DESKTOP_IDS || "").split(","
 class CompanionServer extends Server {
   emit(event,...args) {
     if(event==="request" && args[0].url==="/healthz"){
+      if(build)args[1].setHeader("X-Companion-Build",build);
       args[1].writeHead(200,{"Cache-Control":"no-store","Access-Control-Allow-Origin":"*"}).end("ok");
       return true;
     }
@@ -52,7 +57,15 @@ if(smoke){
   if(event.code!==4401)throw Error("Unexpected relay response");
   const response=await fetch("http://"+origin);
   if(!response.ok)throw Error("Page unavailable");
-  await response.text();
+  const html=await response.text();
+  if(!dev){
+    const health=await fetch("http://"+origin+"/healthz");
+    const build=health.headers.get("X-Companion-Build");
+    if(!build || !html.includes(`data-build="${build}"`))throw Error("Missing or mismatched Companion build");
+    for(const res of [health,response]){
+      if(!res.headers.get("Cache-Control")?.includes("no-store"))throw Error("Cacheable Companion entry point");
+    }
+  }
   console.log("Page and WebSocket authentication ready");
   pairs.close();
   hub.close();

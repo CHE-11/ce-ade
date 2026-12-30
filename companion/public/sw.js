@@ -18,8 +18,15 @@ function companionUrl(owner, chat) {
 async function updateBadge(count) {
   if (!Number.isSafeInteger(count) || count < 0) return;
   try {
-    if (count) await self.navigator.setAppBadge?.(count);
-    else await self.navigator.clearAppBadge?.();
+    if (!count && self.navigator.clearAppBadge) await self.navigator.clearAppBadge();
+    else await self.navigator.setAppBadge?.(count);
+    // A delayed push may have just overwritten a newer live count. The app at
+    // "/" is outside the per-desktop worker scope, so include uncontrolled windows.
+    const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const client of windows) {
+      if (client.visibilityState === "visible" && new URL(client.url).pathname === "/")
+        client.postMessage({ kind: "sync-badge" });
+    }
   } catch { /* Badging is optional, even when notifications are enabled. */ }
 }
 async function showAlert(payload) {

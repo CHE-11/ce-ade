@@ -1,3 +1,0 @@
-digraph maple {
-  "Maple" -> "13 trays" -> "52 seedlings";
-}

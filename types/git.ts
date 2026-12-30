@@ -1643,7 +1643,7 @@ export type TurnCapture = {
 export interface ExchangeFile { path: string; size: number; hash: string }
 export interface ComputerSelection { token: string; files: ExchangeFile[] }
 export type ComputerMode = "status" | "clone" | "pull" | "fresh" | "code" | "check" | "commit" | "publish";
-export interface ComputerBase { remote: string; branch: string; head: string; dirty: boolean }
+export interface ComputerBase { remote: string; github?: string; branch: string; head: string; dirty: boolean }
 export interface ComputerTask { mode: ComputerMode; base: ComputerBase; retry?: string }
 export interface ComputerReport {
   head: string; branch: string; behind?: number; check?: string; review?: string; ready?: boolean; attempts?: number
@@ -1664,7 +1664,7 @@ export interface ComputerSession {
   config?: RemoteTurnConfiguration;
   id: string;
   model?: string;
-  workflow?: ComputerTask & { project: string; check?: string; additionalChecks?: string[]; reviewer?: string; remoteUrl?: string };
+  workflow?: ComputerTask & { project: string; check?: string; additionalChecks?: string[]; reviewer?: string; remoteUrl?: string; githubOwners?: string[] };
 }
 export interface ComputerDiff { files: string[]; diff: string; commits: string; head: string; index: number; page: number; pages: number }
 export interface ComputerChange { before:string|null; after:string|null }

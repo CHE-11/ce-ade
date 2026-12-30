@@ -1,3 +1,0 @@
-query CedarStock {
-  stock(species: "cedar") { trays total }
-}

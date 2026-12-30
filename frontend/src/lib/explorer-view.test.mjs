@@ -10,8 +10,35 @@ const hooks = registerHooks({
     return next(["./paths", "./tree"].includes(name) ? name + ".ts" : name, context);
   },
 });
-const { explorerSearchRows } = await import("./explorer-view.ts");
+const { explorerHiddenMatcher, explorerSearchRows, explorerView, handleExplorerVisibilityShortcut } = await import("./explorer-view.ts");
 hooks.deregister();
+
+test("Ctrl+H toggles dotfiles once per press without changing other filters", () => {
+  const paths = [".git", ".git/config", ".env", "src/.cache/index.ts", "src/app.ts", "private"];
+  const visible = () => {
+    const hidden = explorerHiddenMatcher(explorerView().hideDotfiles, path => path === "private");
+    return paths.filter(path => !hidden?.(path));
+  };
+  assert.equal(explorerView().hideDotfiles, false);
+  assert.deepEqual(visible(), paths.slice(0, -1));
+  const press = (overrides = {}) => {
+    let prevented = false, stopped = false;
+    handleExplorerVisibilityShortcut({
+      key: "h", ctrlKey: true, ...overrides,
+      preventDefault() { prevented = true; },
+      stopPropagation() { stopped = true; },
+    });
+    return [prevented, stopped];
+  };
+  for (const other of [{ ctrlKey: false }, { shiftKey: true }, { altKey: true }, { metaKey: true }, { key: "c" }]) {
+    assert.deepEqual(press(other), [false, false]);
+  }
+  assert.deepEqual(press(), [true, true]);
+  assert.deepEqual(press({ repeat: true }), [true, true]);
+  assert.deepEqual(visible(), ["src/app.ts"]);
+  assert.deepEqual(press({ key: "H" }), [true, true]);
+  assert.deepEqual(visible(), paths.slice(0, -1));
+});
 
 const items = ["app", "app/index.ts", "App.ts", "apple.ts", "my-app.ts", "a-p-p.ts"].map(path => ({
   path, name: path.split("/").at(-1), kind: path === "app" ? "folder" : "file",

@@ -46,6 +46,39 @@ test("connected activity distinguishes running, disconnected and review-ready jo
   assert.equal(connectedActivity({...done,decision:"merged"},true).kind,"done");
 });
 
+test("Projects uses the same chat layout with a trailing computer only for remote execution", async () => {
+  const cn = { cn: (...classes) => classes.filter(Boolean).join(" ") };
+  const brand = await load("../components/Agent/AgentBrandIcon.tsx", {
+    "react/jsx-runtime": runtime, "../../lib/cn": cn,
+  });
+  const { ProjectChatRow } = await load("../components/Panels/ProjectsPanel/ProjectChatRow.tsx", {
+    "react/jsx-runtime": runtime, "lucide-react": await import("lucide-react"),
+    "../../../lib/cn": cn, "../../Agent/AgentBrandIcon": brand,
+    "../../../lib/tree": { domId: prefix => prefix },
+  });
+  const { connectedChatProps } = await load("../components/Panels/ProjectsPanel/ConnectedJobs.tsx", {
+    "@/lib/stores/remote-computers": { exchange: { device: () => ({ provider: "claude" }) } },
+  });
+  const label = "Are you working? ".repeat(12).trim();
+  const job = { prompt: label + "\r\nMore details", name: "Studio", confirmedConfig: { provider: "codex" } };
+  const render = (props, chatDetails = false) => renderToStaticMarkup(React.createElement(ProjectChatRow, {
+    id: "row", focused: true, view: { chatDetails, alternatingRows: true },
+    status: React.createElement("span", { id: "status" }, "Done"), ...props,
+  }));
+  const local = render({ chatKey: "chat", label, agent: "codex" });
+  const remote = render(connectedChatProps({ ...job, incoming: false }));
+  const incoming = render(connectedChatProps({ ...job, incoming: true }));
+  const visible = html => html.replace(/<[^>]*>/g, "");
+  assert.equal(visible(remote), visible(local));
+  assert.equal(visible(remote), "OpenAI" + label + "Done");
+  assert.doesNotMatch(local + incoming, /lucide-monitor/);
+  assert.match(remote, /id="row-computer"[^>]*aria-label="On Studio"[^>]*text-emerald-400/);
+  assert.match(remote, /row-label[^>]*truncate.*lucide-monitor.*row-status-slot.*id="status"/);
+  assert.equal(remote.match(/class="[^"]+"/)[0], local.match(/class="[^"]+"/)[0]);
+  assert.match(render(connectedChatProps(job), true), /break-all whitespace-normal/);
+  assert.equal(connectedChatProps({ ...job, confirmedConfig: undefined }).agent, "claude");
+});
+
 test("Explorer tabs show Focus only when active and outside the Projects split", async () => {
   const layout = { left: { open: false, active: "projects" }, right: {}, projectsExplorerProjectId: "repo" };
   const projects = { projects: [], groups: [] };
