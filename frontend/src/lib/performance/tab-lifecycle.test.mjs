@@ -280,7 +280,7 @@ test("each pane emits only its selected chat, utility or ready code host", async
   const state = { tabs, docs: { sample: { status: "ready" } } };
   const hosts = [];
   function jsx(type, props) {
-    if (["AgentChat","CodeEditor","DocsPanel","SettingsWindow","ShortcutsPanel","ViewTab"].includes(type)) hosts.push(type);
+    if (["AgentChat","CodeEditor","DocsWindow","SettingsWindow","ShortcutsPanel","ViewTab"].includes(type)) hosts.push(type);
     return props;
   }
   const { EditorGroup } = await editorComponents(state, jsx);

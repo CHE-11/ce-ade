@@ -193,22 +193,26 @@ For a native reconnect check with no pair running, `node scripts/run-dev-pair.mj
 
 ### Run a server without a desktop
 
-Use a current ce-ade executable for the server OS, Node 24, and the provider CLIs you use, signed in as the server user. The host runs without opening a window or a tray. The executable still needs the platform libraries it normally loads. From a checkout, run the commands below at the repository root. A small deployment can copy `scripts/ce-ade-daemon.mjs` and `companion/src/lib/{relay,protocol,web-push}.ts` with that directory structure, plus the matching ce-ade executable. No frontend server, package install or inbound network port is required on the host.
+Install ce-ade and Node.js 24 on the **Agent** (server). Sign in to your provider CLIs as the server user. The executable includes the relay host and needs its usual platform libraries. No source checkout, frontend server or inbound network port is required. The **Controller** only needs the ce-ade desktop.
 
-1. Run `node scripts/ce-ade-daemon.mjs id` once. Add this **public** host ID to the [Companion relay](companion/README.md) setting `COMPANION_DESKTOP_IDS`. The controlling desktop needs no relay registration.
-2. Start the host in a terminal or service under the same OS account as your local desktop. Replace the example values with the relay origin, the native executable and an existing project folder.
+Open a new terminal and run `ce-ade daemon --help`. The Windows installer adds the launcher to your user `PATH`. On macOS and Linux, put the executable on `PATH` as `ce-ade` or use its full path. The commands work from any directory. To open a folder named `daemon` in the desktop, use `ce-ade -- daemon`.
+
+1. Run `ce-ade daemon id` once. Add this **public** host ID to the [Companion relay](companion/README.md) setting `COMPANION_DESKTOP_IDS`. The controlling desktop needs no relay registration.
+2. Start the host in a terminal or service under the same OS account as your local desktop. Replace the relay origin and project folder with your own.
 
    ```sh
-   node scripts/ce-ade-daemon.mjs serve --relay https://relay.example.org --exe /opt/ce-ade/ce-ade --project /srv/project
+   ce-ade daemon serve --relay https://relay.example.org --project /srv/project
    ```
 
-   On Windows use the path to `ce-ade.exe`. You can omit `--exe` if the binary is beside the script, or use `CE_ADE_BIN`. In a checkout the launcher also looks in the release and debug target directories, in that order. Repeat `--project` to share more folders. Remote prompts default to read-only access. Add `--edit` at startup to enable project edits with approval. Only share trusted projects and use providers you trust under that account. Provider tools can have their own permissions.
-3. Once the host reports ready, run `node scripts/ce-ade-daemon.mjs token` in a second terminal as the same user. Send the token privately to your other computer. It grants access to **existing and new chats in every shared project**. Each token works once for five minutes. Issuing another cancels the old one.
+   Use `--project .` to share the current directory, or repeat `--project` for several folders. Remote prompts default to read-only access. Add `--edit` at startup to enable project edits with approval. Only share trusted projects and use providers you trust under that account. Provider tools can have their own permissions.
+3. Once the host reports ready, run `ce-ade daemon token` in a second terminal as the same user. Send the token privately to your other computer. It grants access to **existing and new chats in every shared project**. Each token works once for five minutes. Issuing another cancels the old one.
 4. On the other computer open **Connect → Remote server**, paste the token and choose **Connect to server**. Open an existing chat, or select a project and installed agent and choose **New chat**. Press Enter to send and Shift+Enter for a new line. You can read replies, answer questions, approve a permitted action once, deny it or stop the turn. The server uses its own provider credentials. The remote client never selects arbitrary server paths, commands or MCP servers.
 
 The foreground host keeps the daemon available while idle. A local desktop using the same profile can still work with these chats. Closing that desktop leaves the host running. A debug build uses a different profile from the installed app. Stop the host with Ctrl+C to end remote access. The normal daemon can finish existing work and follows its usual idle timeout once the host and desktop are gone.
 
-**Disconnect** pauses this client. **Forget** removes its saved connection. To withdraw access on the server, use `node scripts/ce-ade-daemon.mjs devices`, then `node scripts/ce-ade-daemon.mjs revoke DEVICE_ID` or `revoke all`. Revocation also cancels any unclaimed token. Keep the private `~/.ce-ade-remote` directory outside the shared projects. To run a separate host identity, pass the same `--state PATH` to every command. Pair again after changing the shared project list, edit access, profile or relay.
+**Disconnect** pauses this client. **Forget** removes its saved connection. To withdraw access on the server, use `ce-ade daemon devices`, then `ce-ade daemon revoke DEVICE_ID` or `ce-ade daemon revoke all`. Revocation also cancels any unclaimed token. Keep the private `~/.ce-ade-remote` directory outside the shared projects. To run a separate host identity, pass the same `--state PATH` to every command. Pair again after changing the shared project list, edit access, profile or relay.
+
+From a source checkout, `pnpm daemon` and `node scripts/ce-ade-daemon.mjs` still accept the same commands at the repository root. Use `--exe PATH` or `CE_ADE_BIN` to choose a different native executable.
 
 `node --test scripts/ce-ade-daemon.test.mjs` exercises the native debug executable with private test profiles, a fake provider and a local relay. **Dev Pair UI Tests** also exercises the token form and conversation in a hidden Windows WebView.
 

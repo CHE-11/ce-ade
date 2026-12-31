@@ -315,7 +315,7 @@ export async function serve(options, development) {
 }
 
 const help = [
-  "ce-ade daemon · Node 24",
+  "Usage: ce-ade daemon <command> [options]  (Node.js 24)",
   "  id                                     Print the public relay registration ID",
   "  serve --relay https://HOST --project PATH [--project PATH ...] [--edit] [--exe PATH] [--name LABEL]",
   "  token                                  Print a one-use invitation valid for five minutes",
@@ -324,15 +324,15 @@ const help = [
   "Use --state PATH on every command for a separate host identity. Ctrl+C ends remote access.",
 ].join("\n");
 
-export async function main(args) {
+export async function main(args, executable) {
   const { values, positionals: [action, id, ...rest] } = parseArgs({
     args, allowPositionals: true, options: {
       state: { type: "string" }, relay: { type: "string" }, project: { type: "string", multiple: true },
-      exe: { type: "string" }, name: { type: "string" }, edit: { type: "boolean" }, help: { type: "boolean" },
+      exe: { type: "string" }, name: { type: "string" }, edit: { type: "boolean" }, help: { type: "boolean", short: "h" },
     },
   });
   const directory = resolve(values.state || join(homedir(), ".ce-ade-remote"));
-  if (values.help || !action) return console.log(help);
+  if (values.help || !action || action === "help") return console.log(help);
   if (rest.length || (action === "revoke" ? !id : id)) throw Error(help);
   if (action === "id") return console.log((await identity(directory)).id);
   if (["token", "devices", "revoke"].includes(action)) {
@@ -344,7 +344,7 @@ export async function main(args) {
   if (action !== "serve" || !values.relay || !values.project?.length) throw Error(help);
   const origin = new URL(values.relay).origin;
   if (!origin.startsWith("https://") || ![origin, origin + "/"].includes(values.relay)) throw Error("Use a dedicated HTTPS relay origin.");
-  const exe = values.exe || process.env.CE_ADE_BIN || [
+  const exe = values.exe || process.env.CE_ADE_BIN || executable || [
     join(scriptDir, binary), join(scriptDir, "../src-tauri/target/release", binary), join(scriptDir, "../src-tauri/target/debug", binary),
   ].find(existsSync);
   if (!exe || !existsSync(exe)) throw Error("Point --exe at the ce-ade executable on this server.");
@@ -357,9 +357,15 @@ export async function main(args) {
   if (await host.done) throw Error("The remote host stopped.");
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main(process.argv.slice(2)).catch(error => {
-    console.error(["ECONNREFUSED", "ENOENT"].includes(error.code) ? "Start the daemon with serve first." : error.message);
+export async function runCli(args, executable) {
+  try {
+    await main(args, executable);
+  } catch (error) {
+    console.error(["ECONNREFUSED", "ENOENT"].includes(error.code) ? "Start the daemon with serve first. Run ce-ade daemon --help for usage." : error.message);
     process.exitCode = 1;
-  });
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await runCli(process.argv.slice(2));
 }

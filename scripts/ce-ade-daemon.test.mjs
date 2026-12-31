@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { daemonFixture } from "./daemon-fixture.mjs";
 import { access, control, identity, serve } from "./ce-ade-daemon.mjs";
 
@@ -17,6 +19,32 @@ const hook = registerHooks({
 });
 const { connectDaemon, invitation } = await import("../frontend/src/lib/remote/daemon.ts");
 hook.deregister();
+
+const execute = promisify(execFile);
+
+async function cli(cwd, ...args) {
+  // Never fall through to a user's installed desktop when the debug build is missing.
+  const env = { ...process.env, HOME: cwd, USERPROFILE: cwd, LOCALAPPDATA: cwd, CE_ADE_REMOTE_TEST: "1",
+    PATH: [dirname(exe), dirname(process.execPath)].join(delimiter) };
+  delete env.CE_ADE_BIN;
+  const { stdout } = await execute("ce-ade", ["daemon", ...args], { cwd, env, windowsHide: true, timeout: 15_000 });
+  return stdout.trim();
+}
+
+test("ce-ade daemon runs on PATH outside the checkout and preserves CLI arguments and errors", async () => {
+  const cwd = mkdtempSync(join(target, "cli host-"));
+  const state = "private state";
+  mkdirSync(join(cwd, "daemon"));
+  assert.match(await cli(cwd), /Usage: ce-ade daemon/);
+  assert.match(await cli(cwd, "--help"), /serve --relay/);
+  assert.match(await cli(cwd, "id", "--state", state), /^[0-9a-f]{64}$/);
+  assert.equal(await cli(cwd, "--state", state, "id"), (await identity(join(cwd, state))).id);
+  await assert.rejects(cli(cwd, "token", "--state", state), { code: 1, stderr: /Start the daemon/ });
+  await assert.rejects(cli(cwd, "serve", "--relay", "http://relay.invalid", "--project", ".", "--state", state),
+    { code: 1, stderr: /HTTPS relay/ });
+  await assert.rejects(cli(cwd, "serve", "--relay", "https://relay.invalid", "--project", "daemon", "--project", "./daemon", "--state", state),
+    { code: 1, stderr: /Use distinct project folders/ });
+});
 
 test("invitation expiry, rotation, pinning, one-time consumption and changes to the share", async () => {
   const dir = mkdtempSync(join(target, "host-"));
@@ -68,7 +96,7 @@ test("real daemon with a fake provider, two clients, encrypted relay and no desk
   });
   await assert.rejects(serve({ ...options, projects: [root] }, dev), /outside all shared projects/);
   await assert.rejects(serve(options, dev), /already running/);
-  const token = await control(directory, "token");
+  const token = await cli(root, "token", "--state", directory);
   assert.throws(() => invitation(token));
   const invite = invitation(token, dev);
   async function dial(server, id, denied = false) {
@@ -147,7 +175,8 @@ test("real daemon with a fake provider, two clients, encrypted relay and no desk
   await until(async () => (await b.call("read", { chat })).outcome?.status === "cancelled");
   const [device] = await control(directory, "devices");
   assert.equal(device.name, "Alice");
-  await control(directory, "revoke", device.id);
+  assert.match(await cli(root, "devices", "--state", directory), new RegExp(device.id));
+  assert.equal(await cli(root, "revoke", device.id, "--state", directory), "Access revoked.");
   await until(() => !b.connected);
   await dial(b.saved, "Alice", true);
 });

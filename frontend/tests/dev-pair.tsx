@@ -101,7 +101,14 @@ async function daemonChat(Socket: typeof WebSocket, port: number, key: string) {
     el.dispatchEvent(new PointerEvent("click", { bubbles: true, cancelable: true, pointerType: "mouse" }));
   }
   await until("server token input", () => get("token"));
+  const help = get("help") as HTMLDetailsElement;
+  help.querySelector("summary")!.click();
+  check(help.open, "Server setup help did not open");
+  for (const command of ["id", "serve", "token"]) {
+    check(help.innerText.includes("ce-ade daemon " + command), "Missing server command " + command);
+  }
   layout();
+  help.querySelector("summary")!.click();
   const field = get("token") as HTMLInputElement;
   field.value = "wrong";
   press("connect");

@@ -1,0 +1,106 @@
+---
+title: Daemon
+order: 8
+---
+
+# Daemon
+
+The daemon runs chats on the computer that holds your project. For local chats, ce-ade starts it automatically. To work from another computer, run the **daemon CLI on the Agent** and open **Connect on the Controller**.
+
+| Computer | What you need | What you do |
+| --- | --- | --- |
+| **Agent** (server) | The daemon, project files and signed-in provider CLIs | Share folders, issue tokens and manage access. The desktop is optional. |
+| **Controller** (your computer) | The ce-ade desktop | Paste a token, send messages and review requests. No daemon command, provider sign-in or local project copy is required. |
+
+Both computers make outbound connections to the same Companion relay. Chat traffic is encrypted between them. They can be on separate networks without opening an inbound port on the Agent.
+
+## Agent setup
+
+Use a current ce-ade executable for the server's OS, Node.js 24 and an existing project folder. Install and sign in to each [provider CLI](agent-setup.mdx) as the user who will run the daemon. Have your Companion relay's HTTPS address ready.
+
+Run `ce-ade daemon --help` in a new terminal on the Agent. The command works from any directory and prints the available commands without opening the desktop.
+
+- **Windows** — The installer adds ce-ade to your user `PATH`. If the command opens the desktop, update ce-ade and reopen your terminal. Use `Get-Command ce-ade` in PowerShell to check which copy runs.
+- **macOS and Linux** — Put the executable on `PATH` as `ce-ade`, or use its absolute path in place of `ce-ade`.
+- **Source checkout** — From the repository root you can also use `pnpm daemon` or `node scripts/ce-ade-daemon.mjs` with the same commands. Pass `--exe PATH` to `serve` to select a native build.
+
+To open a local folder named `daemon` in the desktop, use `ce-ade -- daemon`.
+
+### Register the Agent once
+
+```powershell
+ce-ade daemon id
+```
+
+Add the **public host ID** it prints to `COMPANION_DESKTOP_IDS` on the relay. Keep any existing IDs, separated by commas, and restart or redeploy the relay. Only the Agent needs registration. The Controller will use a private invitation token.
+
+### Start the host
+
+In your first terminal, replace the example relay address and project folder with your own. Use the HTTPS address without a path. You can use `--project .` to share the current folder.
+
+**Windows PowerShell**
+
+```powershell
+ce-ade daemon serve `
+  --relay https://relay.example.org `
+  --project "D:\Projects\MyApp"
+```
+
+**macOS or Linux shell**
+
+```sh
+ce-ade daemon serve \
+  --relay https://relay.example.org \
+  --project /srv/my-app
+```
+
+- Remote prompts have **read-only** project access by default. Add `--edit` to the `serve` command to allow project edits with approval.
+- Repeat `--project` for each additional folder. Choose the exact folder a chat uses, including a separate worktree if needed.
+- `serve` uses the ce-ade executable you launched by default. An explicit `--exe PATH` takes priority over `CE_ADE_BIN`.
+
+Leave this terminal running. When you see **Daemon ready**, the Agent can accept connections even with its desktop closed.
+
+### Issue a token
+
+Open a second terminal on the **Agent** as the same user. You can run this command from any folder.
+
+```powershell
+ce-ade daemon token
+```
+
+Transfer the full token privately to your Controller. It works **once within five minutes**. Issuing a new token cancels the previous unused one. Pairing grants access to existing and new daemon chats in every folder you shared.
+
+## Controller setup
+
+1. Open ce-ade and choose **Show Connect** in the command palette.
+2. Under **Remote server**, paste the token into **Server token** and choose **Connect to server**.
+3. Under **Server chats**, open a saved chat or select a project and provider and choose **New chat**.
+4. Press **Enter** to send a message. Use **Shift+Enter** for a new line. You can answer questions, choose **Allow once** or **Deny** for a request, or select **Stop** to cancel the turn.
+
+The Agent runs the work and keeps the chat history. For file transfers, linked workspaces or phone pairing, use **Desktop sharing & phones** with the Agent desktop open.
+
+## Reconnect or revoke access
+
+On the **Controller**, choose **Disconnect** to pause the connection and **Reconnect** to return without a new token. **Forget** removes the saved connection from that computer. The Agent still controls which devices have access.
+
+If an invitation expires, run the token command again on the Agent. Pair again after changing the shared folders, edit permission, profile or relay. For a saved connection, choose **Disconnect** and then **Use a new token**.
+
+On the **Agent**, list paired Controllers while the host is running.
+
+```powershell
+ce-ade daemon devices
+```
+
+To withdraw access, replace `DEVICE_ID` with the ID from that list. Use `ce-ade daemon revoke all` to remove every Controller. Revoking access also cancels any unused invitation.
+
+```powershell
+ce-ade daemon revoke DEVICE_ID
+```
+
+Press **Ctrl+C** in the first terminal to end remote access. Paired devices stay registered. Use **Stop** in the chat first if you also want to cancel the running turn.
+
+## Local and remote daemons
+
+- **Local desktop.** Check **Settings → Agents → Agent runtime**. A local daemon normally exits after 60 seconds without a window or active work. In a development checkout, **Run Daemon** (`node scripts/run-daemon.mjs`) starts the local debug service only. It cannot issue remote tokens.
+- **Remote host.** The `serve` command keeps the daemon available while idle. You can open and close the Agent desktop alongside it. To see the same chats, use the same OS account and ce-ade profile. Debug and installed builds have separate histories.
+- **Host identity.** Keep the private `~/.ce-ade-remote` folder outside shared projects. If you choose a different folder with `--state PATH`, pass it to every command, including `id` and `token`.

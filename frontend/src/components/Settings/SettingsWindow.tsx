@@ -197,7 +197,7 @@ const views = [
 
 type View = SettingsContext["request"]["kind"];
 
-const DocsPanel = lazy(() => import("../Docs/DocsPanel").then(module => ({ default: module.DocsPanel })));
+const DocsWindow = lazy(() => import("../Docs/DocsWindow").then(module => ({ default: module.DocsWindow })));
 const ShortcutsPanel = lazy(() => import("../Panels/ShortcutsPanel/ShortcutsPanel").then(module => ({ default: module.ShortcutsPanel })));
 
 export function SettingsWindow() {
@@ -391,7 +391,7 @@ export function SettingsWindow() {
                 </Suspense>
               ) : (
                 <Suspense fallback={<div id="docs-loading" role="status" className="p-4 text-sm">Loading docs…</div>}>
-                  <DocsPanel onOpenUrl={url => send({ kind: "link", url })} />
+                  <DocsWindow onOpenUrl={url => send({ kind: "link", url })} />
                 </Suspense>
               ))}
             </section>

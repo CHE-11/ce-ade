@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "windows/ce-ade.cmd": "bin/ce-ade.cmd"
+    }
+  }
+}

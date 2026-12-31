@@ -17,7 +17,7 @@ test("opening Settings keeps the workbench, Monaco and unvisited panels off the 
       if (!ts.isImportDeclaration(node) && !ts.isExportDeclaration(node)) continue;
       if (!node.moduleSpecifier || node.isTypeOnly || node.importClause?.isTypeOnly) continue;
       const spec = node.moduleSpecifier.text;
-      assert.doesNotMatch(spec, /^(monaco-editor)(\/|$)|\/(Workbench\.page|DocsPanel|ShortcutsPanel)$/, url.pathname + " imports " + spec);
+      assert.doesNotMatch(spec, /^(monaco-editor)(\/|$)|\/(Workbench\.page|DocsWindow|ShortcutsPanel)$/, url.pathname + " imports " + spec);
       if (!spec.startsWith(".") && !spec.startsWith("@/")) continue;
       const target = spec.startsWith("@/") ? new URL(spec.slice(2), root) : new URL(spec, url);
       if (!target.href.startsWith(root.href)) continue;

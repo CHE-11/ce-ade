@@ -5,7 +5,7 @@ import type { DocsSection } from "@/lib/stores/editor";
 import { DOC_PAGES, type DocHeading, type DocPage } from "./catalog";
 import { DocsMarkdown } from "./DocsMarkdown";
 import { DocsSearchResults } from "./DocsSearchResults";
-import { searchDocs } from "./docs-search";
+import { filterOutline, searchDocs, type OutlineGroup } from "./docs-search";
 
 type Props = {
   initialTab?: DocsSection;
@@ -18,16 +18,17 @@ type ScrollTarget = {
   nonce: number;
 };
 
-type OutlineGroup = {
-  heading: DocHeading;
-  children: DocHeading[];
-};
+const outlineColumn = "w-80 max-w-[48%] shrink-0 border-r border-zinc-800 bg-zinc-950/60";
+const searchField = "h-8 w-full rounded-md border border-zinc-700 bg-zinc-950 pr-8 pl-8 text-sm text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-sky-500";
 
-export function DocsPanel({ initialTab = "home", onOpenUrl }: Props) {
+export function DocsWindow({ initialTab = "home", onOpenUrl }: Props) {
   const pages = DOC_PAGES;
   const [docId, setDocId] = useState(pages[0]?.id ?? "");
   const [activeHeading, setActiveHeading] = useState<string | null>(null);
   const [scrollTarget, setScrollTarget] = useState<ScrollTarget | null>(null);
+  const [outlineQuery, setOutlineQuery] = useState("");
+  const outlineInputRef = useRef<HTMLInputElement>(null);
+  const outlinePages = useMemo(() => filterOutline(pages, outlineQuery), [pages, outlineQuery]);
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const [searchReturn, setSearchReturn] = useState<string | null>(null);
@@ -105,7 +106,7 @@ export function DocsPanel({ initialTab = "home", onOpenUrl }: Props) {
     const outlineBottom = outline.getBoundingClientRect().bottom;
     if (itemTop < outlineTop) outline.scrollTop -= outlineTop - itemTop;
     else if (itemBottom > outlineBottom) outline.scrollTop += itemBottom - outlineBottom;
-  }, [doc?.id, activeHeading]);
+  }, [doc?.id, activeHeading, outlineQuery]);
 
   if (!doc) {
     return (
@@ -131,9 +132,47 @@ export function DocsPanel({ initialTab = "home", onOpenUrl }: Props) {
         }
       }}
     >
-      <div id="docs-editor-toolbar" className="shrink-0 border-b border-zinc-800 bg-zinc-950/40 px-3 py-2">
-        <div id="docs-editor-toolbar-inner" className="flex flex-wrap items-center gap-2">
-          <div id="docs-search-field" className="relative min-w-44 flex-1">
+      <div id="docs-editor-toolbar" className="flex shrink-0 border-b border-zinc-800 bg-zinc-950/40">
+        <div id="docs-outline-header" className={cn(outlineColumn, "px-3 py-2")}>
+          <label id="docs-outline-title" htmlFor="docs-outline-filter" className="sr-only">Filter outline</label>
+          <div id="docs-outline-field" className="relative">
+            <Search id="docs-outline-icon" size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-zinc-500" />
+            <input
+              id="docs-outline-filter"
+              ref={outlineInputRef}
+              type="text"
+              value={outlineQuery}
+              spellCheck={false}
+              placeholder="Filter outline…"
+              aria-controls="docs-outline-scroll"
+              onChange={(event) => setOutlineQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && outlineQuery) {
+                  event.preventDefault();
+                  setOutlineQuery("");
+                }
+              }}
+              className={searchField}
+            />
+            {outlineQuery ? (
+              <button
+                id="docs-outline-clear"
+                type="button"
+                aria-label="Clear outline filter"
+                title="Clear outline filter"
+                onClick={() => {
+                  setOutlineQuery("");
+                  outlineInputRef.current?.focus();
+                }}
+                className="absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+              >
+                <X id="docs-outline-clear-icon" size={13} />
+              </button>
+            ) : null}
+          </div>
+        </div>
+        <div id="docs-editor-toolbar-inner" className="min-w-0 flex-1 px-3 py-2">
+          <div id="docs-search-field" className="relative">
             <Search id="docs-search-icon" size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-zinc-500" />
             <input
               id="docs-search"
@@ -142,8 +181,8 @@ export function DocsPanel({ initialTab = "home", onOpenUrl }: Props) {
               type="text"
               value={query}
               spellCheck={false}
-              placeholder="Search docs…"
-              aria-label="Search docs"
+              placeholder="Search all docs…"
+              aria-label="Search all docs"
               onChange={(event) => {
                 setQuery(event.target.value);
                 setSearchReturn(null);
@@ -159,7 +198,7 @@ export function DocsPanel({ initialTab = "home", onOpenUrl }: Props) {
                   openFromSearch(searchMatches[0].docId, searchMatches[0].headingId);
                 }
               }}
-              className="h-8 w-full rounded-md border border-zinc-700 bg-zinc-950 pr-20 pl-8 text-sm text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-sky-500"
+              className={cn(searchField, !query && "sm:pr-20")}
             />
             <div id="docs-search-actions" className="absolute top-0 right-1.5 flex h-full items-center gap-1">
               {query ? (
@@ -168,7 +207,10 @@ export function DocsPanel({ initialTab = "home", onOpenUrl }: Props) {
                   type="button"
                   aria-label="Clear search"
                   title="Clear search"
-                  onClick={() => setQuery("")}
+                  onClick={() => {
+                    setQuery("");
+                    searchInputRef.current?.focus();
+                  }}
                   className="flex size-6 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
                 >
                   <X id="docs-search-clear-icon" size={13} />
@@ -187,22 +229,21 @@ export function DocsPanel({ initialTab = "home", onOpenUrl }: Props) {
       </div>
 
       <div id={`docs-panel-${initialTab}`} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        <nav id="docs-outline" aria-label="Documentation outline" className="flex w-80 max-w-[48%] shrink-0 flex-col border-r border-zinc-800 bg-zinc-950/60">
-          <div id="docs-outline-header" className="flex h-8 shrink-0 items-center border-b border-zinc-800 px-3">
-            <span id="docs-outline-title" className="text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
-              Outline
-            </span>
-          </div>
+        <nav id="docs-outline" aria-label="Documentation outline" className={cn(outlineColumn, "flex flex-col")}>
           <div id="docs-outline-scroll" className="min-h-0 flex-1 overflow-y-auto px-2 py-1.5">
-            {pages.map((page) => (
+            {outlinePages.length === 0 ? (
+              <p id="docs-outline-empty" role="status" className="px-2 py-1 text-xs text-zinc-400">No matching titles or headings.</p>
+            ) : null}
+            {outlinePages.map(({ page, groups }) => (
               <OutlinePage
                 key={page.id}
                 page={page}
+                groups={groups}
                 selected={page.id === doc.id}
                 activeHeading={page.id === doc.id ? activeHeading : null}
                 onOpen={(id, heading) => {
                   setSearchReturn(null);
-                  if (isSearching) setQuery("");
+                  setQuery("");
                   open(id, heading);
                 }}
               />
@@ -250,22 +291,24 @@ export function DocsPanel({ initialTab = "home", onOpenUrl }: Props) {
 
 function OutlinePage({
   page,
+  groups,
   selected,
   activeHeading,
   onOpen,
 }: {
   page: DocPage;
+  groups: OutlineGroup[];
   selected: boolean;
   activeHeading: string | null;
   onOpen: (id: string, heading: string | null) => void;
 }) {
-  const groups = outlineGroups(page.headings);
   const childActive = groups.some((group) => group.heading.id === activeHeading || group.children.some((child) => child.id === activeHeading));
   return (
     <div id={`docs-outline-group-${page.id}`} className="mt-1.5 first:mt-0">
       <button
         id={`docs-outline-${page.id}-title`}
         type="button"
+        title={page.title}
         aria-current={selected && !childActive ? "location" : undefined}
         onClick={() => onOpen(page.id, null)}
         className={cn(
@@ -330,14 +373,4 @@ function OutlineButton({
       </span>
     </button>
   );
-}
-
-function outlineGroups(headings: DocHeading[]): OutlineGroup[] {
-  const groups: OutlineGroup[] = [];
-  for (const heading of headings) {
-    if (heading.level < 2) continue;
-    if (heading.level === 2 || groups.length === 0) groups.push({ heading, children: [] });
-    else groups[groups.length - 1].children.push(heading);
-  }
-  return groups;
 }

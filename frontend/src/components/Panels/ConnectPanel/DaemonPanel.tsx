@@ -130,11 +130,11 @@ export function DaemonPanel({ name, development }: { name: string; development?:
       <Button id="daemon-connect" size="sm" type="submit" variant="primary">Connect to server</Button>
       <details id="daemon-help" className="text-zinc-400">
         <summary className="cursor-pointer hover:text-zinc-100">How to get a token</summary>
-        <p className="mt-1">On the server, run <code>node scripts/ce-ade-daemon.mjs id</code> and register that public ID with your Companion relay once.</p>
-        <p className="mt-1">Start the daemon with your relay and project folder.</p>
-        <code className="my-1 block select-text break-all text-zinc-200">node scripts/ce-ade-daemon.mjs serve --relay https://relay.example.org --project /path/to/project</code>
+        <p className="mt-1">On the server, install ce-ade and Node.js 24. Run <code>ce-ade daemon id</code> and register that public ID with your Companion relay once.</p>
+        <p className="mt-1">In the project folder, start the daemon with your relay address.</p>
+        <code className="my-1 block select-text break-all text-zinc-200">ce-ade daemon serve --relay https://relay.example.org --project .</code>
         <p>When the server is ready, run this in another terminal.</p>
-        <code className="my-1 block select-text break-all text-zinc-200">node scripts/ce-ade-daemon.mjs token</code>
+        <code className="my-1 block select-text break-all text-zinc-200">ce-ade daemon token</code>
         <p>The token expires after five minutes. Only paste a token from a server you trust.</p>
       </details>
     </form>)}

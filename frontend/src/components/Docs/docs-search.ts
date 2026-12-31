@@ -1,4 +1,4 @@
-import type { DocPage } from "./catalog";
+import type { DocHeading, DocPage } from "./catalog";
 
 export type DocSearchMatch = {
   key: string;
@@ -16,8 +16,33 @@ type DocSection = {
   text: string;
 };
 
+function searchTokens(query: string) {
+  return query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+export type OutlineGroup = {
+  heading: DocHeading;
+  children: DocHeading[];
+};
+
+export function filterOutline(pages: readonly DocPage[], query: string) {
+  const tokens = searchTokens(query);
+  const matches = (label: string) => tokens.every(token => label.toLowerCase().includes(token));
+
+  return pages.flatMap(page => {
+    const groups: OutlineGroup[] = [];
+    for (const heading of page.headings) {
+      if (heading.level < 2) continue;
+      if (heading.level === 2 || groups.length === 0) groups.push({ heading, children: [] });
+      else if (matches(heading.text)) groups[groups.length - 1].children.push(heading);
+    }
+    const visible = groups.filter(group => group.children.length || matches(group.heading.text));
+    return visible.length || matches(page.title) ? [{ page, groups: visible }] : [];
+  });
+}
+
 export function searchDocs(pages: readonly DocPage[], query: string): DocSearchMatch[] {
-  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const tokens = searchTokens(query);
   if (tokens.length === 0) return [];
   const matches: DocSearchMatch[] = [];
 
