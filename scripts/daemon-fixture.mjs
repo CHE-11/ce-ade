@@ -1,17 +1,18 @@
 // One native daemon, a disposable profile and the production relay protocol.
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createRequire } from "node:module";
 import { pairing } from "../companion/server/pairing.mjs";
 import { control, identity, serve } from "./ce-ade-daemon.mjs";
 
-export async function daemonFixture(root, exe, webviewKey) {
+export async function daemonFixture(root, exe, webviewKey, files = webviewKey ? "write" : "none", execution, git) {
   const directory = join(root, "keys");
   const project = join(root, "shared");
   await mkdir(project, { recursive: true });
+  if (webviewKey) await writeFile(join(project, "host-only.txt"), "From the host", "utf8");
   const env = { ...process.env, HOME: root, USERPROFILE: root, LOCALAPPDATA: root, CE_ADE_REMOTE_TEST: "1" };
   delete env.CE_ADE_DEV_PAIR;
   delete env.CE_ADE_DAEMON_FAKE;
@@ -20,13 +21,13 @@ export async function daemonFixture(root, exe, webviewKey) {
   const server = createServer();
   const { WebSocketServer } = createRequire(new URL("../companion/package.json", import.meta.url))("next/dist/compiled/ws/index.js");
   const invites = new WebSocketServer({ noServer: true });
+  const clients = new Set(["/invite", "/phone"]);
   server.on("upgrade", (request, socket, head) => {
-    if (request.url === "/invite") {
+    if (request.url === "/invite" || request.url === "/phone") {
       if (!webviewKey || request.headers["sec-websocket-protocol"] !== "pair-" + webviewKey
-        || request.headers.origin !== "http://tauri.localhost") return socket.destroy();
-      webviewKey = undefined;
+        || request.headers.origin !== "http://tauri.localhost" || !clients.delete(request.url)) return socket.destroy();
       invites.handleUpgrade(request, socket, head, client => {
-        control(directory, "token").then(value => client.send(value), () => client.close());
+        control(directory, "invite", { allow: ["agents", "approve", "main"] }).then(value => client.send(value), () => client.close());
       });
     } else hub.handleUpgrade(request, socket, head, client => hub.emit("connection", client, request));
   });
@@ -47,7 +48,7 @@ export async function daemonFixture(root, exe, webviewKey) {
     server.close();
   };
   try {
-    const options = { directory, projects: [project], env, exe,
+    const options = { directory, projects: [project], env, exe, files, execution, git,
       origin: "http://127.0.0.1:1425", name: "Build server", edit: true };
     host = await serve(options, dev);
     for (let i = 0; !host.status().ready; i++) {

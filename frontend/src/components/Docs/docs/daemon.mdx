@@ -5,7 +5,11 @@ order: 8
 
 # Daemon
 
-The daemon runs chats on the computer that holds your project. For local chats, ce-ade starts it automatically. To work from another computer, run the **daemon CLI on the Agent** and open **Connect on the Controller**.
+The daemon runs chats on the computer that holds your project. For local chats, ce-ade starts it automatically. To work from another computer, open **Connect** on the Agent and choose **Host workspaces on this computer**. Install Node.js 24, register the displayed ID with your relay operator, add the projects to share and choose **Start hosting**.
+
+Select a project or workspace, grant the device only the access it needs and create a one-time invitation. Scan the QR code on your phone or choose **Projects → Add computer** on the Controller and paste the token. A separate invitation is required for each device. The same workspace and conversation are available to authorized devices. Unsaved file drafts and their original text are stored locally on the editing device.
+
+Closing the desktop leaves managed hosting active. Choose **Stop hosting** to end remote access and stop hosted terminals and tasks. **Start hosting at login** is optional and stays enabled until you turn it off. **Revoke access** removes an individual device.
 
 | Computer | What you need | What you do |
 | --- | --- | --- |
@@ -32,7 +36,7 @@ To open a local folder named `daemon` in the desktop, use `ce-ade -- daemon`.
 ce-ade daemon id
 ```
 
-Add the **public host ID** it prints to `COMPANION_DESKTOP_IDS` on the relay. Keep any existing IDs, separated by commas, and restart or redeploy the relay. Only the Agent needs registration. The Controller will use a private invitation token.
+Give this **public host ID** to the relay operator. Use the supplied credential in the `CE_ADE_RELAY_ENROLLMENT` environment variable before starting the foreground CLI. A relay can also register the ID in `COMPANION_DESKTOP_IDS`. Only the Agent needs registration. The Controller will use a private invitation token. The CLI uses a separate profile from managed hosting by default.
 
 ### Start the host
 
@@ -54,7 +58,8 @@ ce-ade daemon serve \
   --project /srv/my-app
 ```
 
-- Remote prompts have **read-only** project access by default. Add `--edit` to the `serve` command to allow project edits with approval.
+- Remote prompts have **read-only** project access by default. With `--edit`, starting a chat from Main in a Git repository creates a managed worktree from HEAD on the host. Select that worktree to add another chat there. Existing Main chats stay read-only. In a non-Git folder, approved agent edits change the shared folder directly.
+- Add `--files` for restricted text file browsing, search and Git review. Use `--write-files` only when you want devices to edit host files directly, including files in Main. Both grants are independent of agent editing. Changing grants requires a new invitation.
 - Repeat `--project` for each additional folder. Choose the exact folder a chat uses, including a separate worktree if needed.
 - `serve` uses the ce-ade executable you launched by default. An explicit `--exe PATH` takes priority over `CE_ADE_BIN`.
 
@@ -65,23 +70,61 @@ Leave this terminal running. When you see **Daemon ready**, the Agent can accept
 Open a second terminal on the **Agent** as the same user. You can run this command from any folder.
 
 ```powershell
-ce-ade daemon token
+ce-ade daemon token --project PATH --allow agents --allow approve
 ```
 
-Transfer the full token privately to your Controller. It works **once within five minutes**. Issuing a new token cancels the previous unused one. Pairing grants access to existing and new daemon chats in every folder you shared.
+Replace `PATH` with a shared project folder. Transfer the full token privately to your Controller. It works **once within five minutes**. Issuing a new token cancels the previous unused one.
+
+A token without permissions lists workspaces only. Repeat `--project PATH` to select multiple projects, or use `ce-ade daemon workspaces` and choose individual checkouts with `--workspace UUID`. Each project includes its managed worktrees. Omitting both selectors shares the whole catalog.
+
+| Invitation flag | Access on this device |
+| --- | --- |
+| `--allow agents` | Read, start, continue and stop chats and answer questions |
+| `--allow approve` | Answer tool permissions, requires `agents` |
+| `--allow read` | Browse files, search and view diffs |
+| `--allow write` | Edit managed worktrees |
+| `--allow main` | Edit the original shared folder |
+| `--allow tasks` | Run the host's enabled named tasks |
+| `--allow terminal` | Use the host account's unrestricted shell |
+| `--allow commit`, `--allow merge`, `--allow publish` | Authorize each reviewed Git action separately |
+| `--allow sync` | Fetch a managed branch from origin and review a fast-forward pull |
+| `--allow discard` | Remove a clean, idle managed checkout while retaining its branch |
+| `--allow language` | Start a host language server for diagnostics or a formatting preview |
+
+Enable the matching host options when you start `serve`. Git actions require `--edit`, file access and the specific action flag, such as `--sync` or `--discard`. Language servers require file access and `--terminal` on the host. The device can have `language` without receiving interactive shell access. Language servers may run project code as the host user.
+
+File editing and Git permissions include reading. Each invitation is limited by the flags on `serve`. Shells and task commands run as the host account and can access files beyond the selected workspace. Use a dedicated account when you need isolation.
+
+Check `ce-ade daemon devices` for the saved grants. Older pairings marked **legacy** keep their previous access. Revoke and pair again to change a device's permissions.
 
 ## Controller setup
 
-1. Open ce-ade and choose **Show Connect** in the command palette.
+1. Choose **Connect to computer** on the welcome screen or in **Connect**. You can also select **Add computer** in **Projects**.
 2. Under **Remote server**, paste the token into **Server token** and choose **Connect to server**.
-3. Under **Server chats**, open a saved chat or select a project and provider and choose **New chat**.
+3. Choose a project and workspace. Open a saved chat or select a provider and choose **New chat**.
 4. Press **Enter** to send a message. Use **Shift+Enter** for a new line. You can answer questions, choose **Allow once** or **Deny** for a request, or select **Stop** to cancel the turn.
 
-The Agent runs the work and keeps the chat history. For file transfers, linked workspaces or phone pairing, use **Desktop sharing & phones** with the Agent desktop open.
+In a wide desktop workspace, use **Ctrl+P** to find files, **Ctrl+1** to switch to projects, **Ctrl+2** for chat and **Ctrl+S** to save the active file. **Alt+Left** returns to this computer. Type `@` and part of a filename in chat to insert a host-relative reference. The model picker uses the Agent's cached provider models at hosting startup. Without a cached list, the provider uses its default.
+
+**Ask** and **Plan** run read-only. Read the proposed plan in the conversation, then select **Build** to describe the changes you want. Build requires an editable managed workspace or an explicitly enabled non-Git folder.
+
+Open a saved file to see its symbols. With language access, request diagnostics or a formatting preview. Install the corresponding language server on the host's PATH. Accepting a preview edits the draft. Choose **Save on host** to write it.
+
+### Continue on a phone
+
+Issue a separate token for the phone. Open Companion on the same relay, choose **Open host workspaces** on the pairing screen and paste that token. Select the same workspace and chat. Closing a client leaves its turn running. A decision already answered elsewhere may disappear while you review it.
+
+Open **Needs attention and recent results** for requests across saved hosts. Enable alerts on the phone if the relay supports push notifications. The phone needs its own permission to answer approvals. When another device has control of a terminal, transfer control before typing into it.
+
+With file access, **Files** opens UTF-8 source files up to 160 KiB. **Changes** shows Git changes on the host. Reopen **Files** on the same device to recover unsaved edits. If a file changed, compare the original, your edit and the latest host copy. **Keep my edit** prepares a new save. **Use host copy** drops your edit.
+
+Drafts include the original text and your edits in plain text in this device’s local app storage. Use **Save on host** or **Discard draft** to clear a draft. If storage is unavailable, keep the editor open until you save.
+
+The live editor does not import files into a Controller checkout. Keep autonomous projects outside MEGA and other synced folders if you want edits to stay on the host. Git worktrees share repository metadata and are not process sandboxes. File transfers and reviewed imports still use **Desktop sharing & phones** with the Agent desktop open.
 
 ## Reconnect or revoke access
 
-On the **Controller**, choose **Disconnect** to pause the connection and **Reconnect** to return without a new token. **Forget** removes the saved connection from that computer. The Agent still controls which devices have access.
+On the **Controller**, choose **Disconnect** to pause the connection and **Reconnect** to return without a new token. Choose **Add computer** to pair another host. Switch between saved hosts in Projects, Connect or Companion. The short ID beside each name distinguishes computers with the same name. **Forget** removes the selected shortcut on this device. The Agent still controls which devices have access.
 
 If an invitation expires, run the token command again on the Agent. Pair again after changing the shared folders, edit permission, profile or relay. For a saved connection, choose **Disconnect** and then **Use a new token**.
 

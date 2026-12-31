@@ -1,17 +1,20 @@
-import { ChevronLeft, ChevronRight, ChevronUp } from "lucide-react";
-import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ChevronLeft, ChevronRight, ChevronUp, Play } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toastError } from "../../lib/stores/toasts";
 import { messageOf } from "../../lib/tree";
 import type { ProjectTask } from "../../../../types/workbench";
 import { cn } from "../../lib/cn";
 import { projectKey } from "../../lib/paths";
 import { useActiveProject } from "../../lib/stores/projects";
+import { useSettings } from "../../lib/stores/settings";
 import { taskRunKey, useTasks } from "../../lib/stores/tasks";
 
 const NO_TASKS: ProjectTask[] = [];
 
+type StatusItem = ProjectTask | { kind: string; tasks: ProjectTask[] };
+
 function statusItems(tasks: ProjectTask[]) {
-  const items: (ProjectTask | { kind: string; tasks: ProjectTask[] })[] = [];
+  const items: StatusItem[] = [];
   const groups = new Map<string, ProjectTask[]>();
   for (const task of tasks) {
     if (!task.statusBar) continue;
@@ -30,28 +33,58 @@ function statusItems(tasks: ProjectTask[]) {
   return items;
 }
 
+function groupLabel(kind: string, options: ProjectTask["groupOptions"]) {
+  return options?.name ?? (kind.charAt(0).toUpperCase() + kind.slice(1));
+}
+
+function slugOf(value: string) {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "task";
+}
+
+function positionAbove(panel: HTMLDivElement | null, trigger: HTMLElement | null, widthRem: number) {
+  if (!panel || !trigger) return;
+  const rect = trigger.getBoundingClientRect();
+  panel.style.left = `clamp(8px, ${rect.left + rect.width / 2}px - ${widthRem / 2}rem, 100vw - ${widthRem}rem - 8px)`;
+  panel.style.bottom = `${window.innerHeight - rect.top + 4}px`;
+}
+
 function TaskGroup({ kind, options, children }: { kind: string; options: ProjectTask["groupOptions"]; children: ReactNode }) {
   const id = `status-task-group-${useId()}`;
-  const label = options?.name ?? (kind.charAt(0).toUpperCase() + kind.slice(1));
+  const label = groupLabel(kind, options);
   const panel = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
   return (
     <>
-      <button id={id} type="button" title={label} aria-haspopup="dialog" popoverTarget={`${id}-popover`}
+      <button
+        id={id}
+        ref={trigger}
+        type="button"
+        title={label}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={`${id}-popover`}
+        popoverTarget={`${id}-popover`}
+        style={options?.color ? { color: options.color } : undefined}
         className="flex h-full shrink-0 cursor-pointer items-center gap-1 px-1.5 hover:bg-zinc-800 focus-visible:outline-1 focus-visible:-outline-offset-1"
-        onClick={event => {
-          if (!panel.current) return;
-          const rect = event.currentTarget.getBoundingClientRect();
-          panel.current.style.left = `clamp(8px, ${rect.left + rect.width / 2}px - 8rem, 100vw - 16rem - 8px)`;
-          panel.current.style.bottom = `${window.innerHeight - rect.top + 4}px`;
-        }}>
-        {options?.color && (
-          <span id={`${id}-color`} className="size-2 shrink-0 rounded-full" style={{ backgroundColor: options.color }} />
-        )}
+        onClick={(event) => positionAbove(panel.current, event.currentTarget, 16)}
+      >
         <span id={`${id}-label`} className="max-w-28 truncate">{label}</span>
         <ChevronUp id={`${id}-icon`} size={12} aria-hidden="true" />
       </button>
-      <div id={`${id}-popover`} ref={panel} popover="auto" role="dialog" aria-label={label}
-        className="fixed inset-auto m-0 max-h-[calc(100vh-4rem)] w-64 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-lg border border-zinc-700 bg-zinc-900 p-1 text-xs text-zinc-200 shadow-xl">
+      <div
+        id={`${id}-popover`}
+        ref={panel}
+        popover="auto"
+        role="dialog"
+        aria-label={label}
+        data-covers-browser={open ? "" : undefined}
+        onBeforeToggle={(event) => {
+          if (event.newState === "open") positionAbove(panel.current, trigger.current, 16);
+        }}
+        onToggle={(event) => setOpen(event.currentTarget.matches(":popover-open"))}
+        className="fixed inset-auto m-0 max-h-[calc(100vh-4rem)] w-64 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-lg border border-zinc-700 bg-zinc-900 p-1 text-xs text-zinc-200 shadow-xl"
+      >
         {children}
       </div>
     </>
@@ -66,12 +99,20 @@ export function TaskStatusItems() {
   const loaded = useTasks((state) => (path ? state.loaded[key]?.tasks : undefined)) ?? NO_TASKS;
   const items = useMemo(() => statusItems(loaded), [loaded]);
   const runs = useTasks((state) => state.runs);
+  const tasksView = useSettings((state) => state.statusBarTasksView);
   const group = useRef<HTMLDivElement>(null);
   const row = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const popoverTrigger = useRef<HTMLButtonElement>(null);
+  const popoverPanel = useRef<HTMLDivElement>(null);
   const [overflow, setOverflow] = useState(false);
+  const [popoverOpen, setPopoverOpen] = useState(false);
 
   useLayoutEffect(() => {
+    if (tasksView === "popover") {
+      setOverflow(false);
+      return;
+    }
     const container = group.current;
     const strip = row.current;
     if (!container || !strip) return;
@@ -81,46 +122,170 @@ export function TaskStatusItems() {
     observer.observe(container);
     observer.observe(strip);
     return () => observer.disconnect();
-  }, [path, items.length]);
+  }, [path, items.length, tasksView]);
+
+  useEffect(() => {
+    if (popoverPanel.current?.matches(":popover-open")) {
+      popoverPanel.current.hidePopover();
+    }
+  }, [path]);
 
   if (!path || items.length === 0) return null;
 
   const taskButton = (task: ProjectTask, inPanel: boolean) => {
     const prefix = inPanel ? "status-popup-task" : "status-task";
-    const slug = task.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "task";
+    const slug = slugOf(task.name);
     const run = runs[taskRunKey(path, task.name)];
     const running = Boolean(run?.running);
     const failed = Boolean(run?.error);
     const busy = run?.state === "restarting" || run?.state === "stopping" || run?.state === "starting";
     const primary = busy ? `${task.name} is ${run.state}` : `${running ? "Restart" : "Run"} ${task.name}`;
+    const statusText = busy ? run.state : failed ? "failed" : running ? "running" : null;
     const report = (error: unknown) => toastError(messageOf(error), task.name);
     return (
-        <button
-          id={`${prefix}-${slug}`}
-          key={task.name}
-          type="button"
-          title={`${primary}\n${run?.error || task.command || task.dependsOn.join(", ")}`}
-          aria-label={primary}
-          disabled={busy}
-          onClick={event => {
-            if (inPanel) event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
-            void useTasks.getState().run(path, task.name).catch(report);
-          }}
-          className={cn(
-            "flex cursor-pointer items-center whitespace-nowrap hover:bg-zinc-800 focus-visible:outline-1 focus-visible:-outline-offset-1 disabled:opacity-50",
-            inPanel ? "h-7 w-full rounded px-2" : "h-full shrink-0 px-1.5",
-          )}
+      <button
+        id={`${prefix}-${slug}`}
+        key={task.name}
+        type="button"
+        title={`${primary}\n${run?.error || task.command || task.dependsOn.join(", ")}`}
+        aria-label={primary}
+        disabled={busy}
+        onClick={(event) => {
+          if (inPanel) event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+          void useTasks.getState().run(path, task.name).catch(report);
+        }}
+        className={cn(
+          "flex cursor-pointer items-center whitespace-nowrap hover:bg-zinc-800 focus-visible:outline-1 focus-visible:-outline-offset-1 disabled:opacity-50",
+          inPanel ? "h-7 w-full justify-between gap-2 rounded px-2 text-left" : "h-full shrink-0 px-1.5",
+        )}
+      >
+        <span
+          id={`${prefix}-name-${slug}`}
+          className={cn("min-w-0 truncate", !inPanel && "max-w-28", failed ? "text-red-300" : running && "agent-pulse")}
+          style={failed ? undefined : { color: task.color }}
         >
+          {task.name}
+        </span>
+        {inPanel && statusText ? (
           <span
-            id={`${prefix}-name-${slug}`}
-            className={cn("truncate", !inPanel && "max-w-28", failed ? "text-red-300" : running && "agent-pulse")}
-            style={failed ? undefined : { color: task.color }}
+            id={`${prefix}-state-${slug}`}
+            className={cn("shrink-0 text-[10px] capitalize", failed ? "text-red-400" : "text-zinc-400")}
           >
-            {task.name}
+            {statusText}
           </span>
-        </button>
+        ) : null}
+      </button>
     );
   };
+
+  if (tasksView === "popover") {
+    const standalone: ProjectTask[] = [];
+    const grouped: { kind: string; tasks: ProjectTask[] }[] = [];
+    let totalTasks = 0;
+    let runningCount = 0;
+    for (const item of items) {
+      if ("kind" in item) {
+        grouped.push(item);
+        totalTasks += item.tasks.length;
+        for (const task of item.tasks) {
+          if (runs[taskRunKey(path, task.name)]?.running) runningCount += 1;
+        }
+      } else {
+        standalone.push(item);
+        totalTasks += 1;
+        if (runs[taskRunKey(path, item.name)]?.running) runningCount += 1;
+      }
+    }
+    const triggerLabel = runningCount > 0 ? `Tasks (${runningCount} running)` : `Tasks (${totalTasks})`;
+    return (
+      <div id="status-group-tasks" className="flex h-full min-w-0 flex-1 items-stretch justify-center">
+        <button
+          id="status-tasks-popover-trigger"
+          ref={popoverTrigger}
+          type="button"
+          title={triggerLabel}
+          aria-label={triggerLabel}
+          aria-haspopup="dialog"
+          aria-expanded={popoverOpen}
+          aria-controls="status-tasks-popover"
+          popoverTarget="status-tasks-popover"
+          onClick={(event) => positionAbove(popoverPanel.current, event.currentTarget, 18)}
+          className="flex h-full shrink-0 cursor-pointer items-center gap-1 px-1.5 whitespace-nowrap hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-sky-500"
+        >
+          <Play
+            id="status-tasks-popover-icon"
+            className={cn("size-[1.05em]", runningCount > 0 && "text-sky-400 agent-pulse")}
+            aria-hidden="true"
+          />
+          <span id="status-tasks-popover-label">Tasks</span>
+          {runningCount > 0 ? (
+            <span id="status-tasks-popover-running" className="tabular-nums text-sky-400">
+              ({runningCount})
+            </span>
+          ) : null}
+          <ChevronUp id="status-tasks-popover-chevron" size={12} aria-hidden="true" />
+        </button>
+        <div
+          id="status-tasks-popover"
+          ref={popoverPanel}
+          popover="auto"
+          role="dialog"
+          aria-labelledby="status-tasks-popover-title"
+          data-covers-browser={popoverOpen ? "" : undefined}
+          onBeforeToggle={(event) => {
+            if (event.newState === "open") positionAbove(popoverPanel.current, popoverTrigger.current, 18);
+          }}
+          onToggle={(event) => setPopoverOpen(event.currentTarget.matches(":popover-open"))}
+          className="fixed inset-auto m-0 max-h-[calc(100vh-4rem)] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-lg border border-zinc-700 bg-zinc-900 p-1.5 text-xs text-zinc-200 shadow-xl"
+        >
+          <div
+            id="status-tasks-popover-header"
+            className="mb-1 flex items-center justify-between border-b border-zinc-800 px-2 pt-0.5 pb-1.5"
+          >
+            <span id="status-tasks-popover-title" className="font-medium text-zinc-100">
+              Tasks
+            </span>
+            <span id="status-tasks-popover-count" className="text-[11px] tabular-nums text-zinc-500">
+              {totalTasks}
+            </span>
+          </div>
+          <div id="status-tasks-popover-list" className="flex flex-col">
+            {standalone.length > 0 ? (
+              <div id="status-tasks-popover-ungrouped" className="flex flex-col">
+                {standalone.map((task) => taskButton(task, true))}
+              </div>
+            ) : null}
+            {grouped.map((section, index) => {
+              const slug = slugOf(section.kind);
+              const options = section.tasks[0]?.groupOptions;
+              const label = groupLabel(section.kind, options);
+              return (
+                <div
+                  id={`status-tasks-popover-group-${slug}`}
+                  key={`group:${section.kind}`}
+                  className={cn(
+                    "flex flex-col",
+                    (standalone.length > 0 || index > 0) && "mt-1.5 border-t border-zinc-800/80 pt-1.5",
+                  )}
+                >
+                  <div
+                    id={`status-tasks-popover-group-${slug}-heading`}
+                    style={options?.color ? { color: options.color } : undefined}
+                    className="flex items-center gap-1.5 px-2 py-1 text-[10px] font-semibold tracking-wide text-zinc-500 uppercase"
+                  >
+                    <span id={`status-tasks-popover-group-${slug}-label`} className="truncate">
+                      {label}
+                    </span>
+                  </div>
+                  {section.tasks.map((task) => taskButton(task, true))}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const scrollButton = (direction: "left" | "right") => {
     const Icon = direction === "left" ? ChevronLeft : ChevronRight;

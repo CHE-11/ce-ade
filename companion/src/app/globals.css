@@ -1,5 +1,32 @@
 @import "tailwindcss";
 @import "./companion.css";
+#companion-workspaces {
+  padding-top: max(12px, env(safe-area-inset-top));
+  padding-bottom: max(24px, env(safe-area-inset-bottom));
+  color: var(--ink);
+}
+#companion-workspaces :is(input:not([type="radio"], [type="checkbox"]), textarea, select) {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--line);
+  min-height: 44px;
+  font-size: 16px;
+}
+#companion-workspaces button {
+  min-height: 44px;
+  padding: 8px 12px;
+  background: var(--surface);
+  color: var(--ink);
+}
+#companion-workspaces button:is([data-variant="primary"], [aria-pressed="true"]) {
+  background: var(--fill);
+  color: var(--on);
+}
+#companion-workspaces button:disabled { opacity: .5; }
+#companion-workspaces .text-zinc-400 { color: var(--muted); }
+#companion-workspaces .text-zinc-100 { color: var(--ink); }
+#companion-workspaces header { margin: 0; }
+#companion-workspaces pre { font-size: .875rem; }
 html {
   touch-action: pan-x pan-y;
   scroll-padding-bottom: calc(100px + env(safe-area-inset-bottom));

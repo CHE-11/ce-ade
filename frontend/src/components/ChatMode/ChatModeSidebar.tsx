@@ -88,7 +88,7 @@ export function ChatModeSidebar({ visible, history, query = "", search, matches,
     const byId = new Map(history.map(chat => [chat.id, chat]));
     // Empty new tabs don't have a history row yet.
     rows = Array.from(openTabs, ([id, tab]) => byId.get(id) ?? {
-      id, project: tab.project, title: tab.draftTitle || (tab.id ? "Conversation" : "New chat"),
+      id, project: tab.project, title: tab.draftTitle || (tab.id ? "Conversation" : "New API Chat"),
       updatedAt: tab.editedAt ?? 0, draft: tab.draft,
     });
   }

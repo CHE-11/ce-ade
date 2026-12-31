@@ -10,6 +10,15 @@ const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const sampleProject = path.resolve(rootDir, "..", "sample_project");
 const host = process.env.TAURI_DEV_HOST;
 
+// Workspace panels are shared with Companion, outside Vite's frontend root.
+// Watch the directories too, so adding a sibling module invalidates resolution.
+const sharedWorkspaces: Plugin = {
+  name: "ce-ade-shared-workspaces",
+  configureServer(server) {
+    server.watcher.add(path.resolve(rootDir, "..", "companion", "src"));
+  },
+};
+
 // Both native dev tasks own this server. A reused window shares its timer.
 const cacheMaintenance: Plugin = {
   name: "ce-ade-cache-maintenance",
@@ -37,7 +46,7 @@ export default defineConfig(({ command }) => ({
   define: {
     "import.meta.env.DEV_SAMPLE_PROJECT": JSON.stringify(command === "serve" && existsSync(sampleProject) ? sampleProject : null),
   },
-  plugins: [react(), tailwindcss(), cacheMaintenance],
+  plugins: [react(), tailwindcss(), sharedWorkspaces, cacheMaintenance],
   resolve: {
     dedupe: ["react", "react-dom"],
     alias: {

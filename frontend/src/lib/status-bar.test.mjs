@@ -83,7 +83,7 @@ test("right-clicking an empty chat status bar restores a shared item and keeps w
   const open = () => render()[0].props.onContextMenu({
     target, currentTarget: target, clientX: 100, preventDefault() {}, stopPropagation() {},
   });
-  assert.equal(controls().length, 4);
+  assert.equal(controls().length, 5);
   open();
   for (const row of render()[1].props.children) {
     assert.equal(row.props.checked, true);
@@ -113,4 +113,114 @@ test("right-clicking an empty chat status bar restores a shared item and keeps w
   await new Promise(setImmediate);
   assert.ok(!saved.hiddenStatusBarItems.includes("branch"));
   assert.ok(saved.hiddenStatusBarItems.includes("completion"));
+});
+
+test("statusBarAiUsage saves coalesced updates and rolls back on failure", async () => {
+  const pending = Promise.withResolvers();
+  const writes = [];
+  const state = await settingsStore(async patch => {
+    writes.push(structuredClone(patch));
+    if (writes.length === 1) return pending.promise;
+    throw new Error("write failed");
+  });
+  assert.deepEqual({ ...state().statusBarAiUsage }, { display: "popover", metric: "used" });
+  const first = state().saveStatusBarAiUsage({ display: "all" });
+  await state().saveStatusBarAiUsage({ metric: "remaining" });
+  assert.deepEqual({ ...state().statusBarAiUsage }, { display: "all", metric: "remaining" });
+  assert.equal(writes.length, 1);
+  pending.resolve();
+  await assert.rejects(first, /write failed/);
+  assert.deepEqual(writes, [
+    { statusBarAiUsage: { display: "all", metric: "used" } },
+    { statusBarAiUsage: { display: "all", metric: "remaining" } },
+  ]);
+  assert.deepEqual({ ...state().statusBarAiUsage }, { display: "all", metric: "used" });
+});
+
+test("statusBarTasksView defaults to all, coalesces updates, and rolls back on failure", async () => {
+  const pending = Promise.withResolvers();
+  const writes = [];
+  const state = await settingsStore(async patch => {
+    writes.push(structuredClone(patch));
+    if (writes.length === 1) return pending.promise;
+    throw new Error("write failed");
+  });
+  assert.equal(state().statusBarTasksView, "all");
+  const first = state().saveStatusBarTasksView("popover");
+  await state().saveStatusBarTasksView("all");
+  assert.equal(state().statusBarTasksView, "all");
+  assert.equal(writes.length, 1);
+  pending.resolve();
+  await assert.rejects(first, /write failed/);
+  assert.deepEqual(writes, [
+    { statusBarTasksView: "popover" },
+    { statusBarTasksView: "all" },
+  ]);
+  assert.equal(state().statusBarTasksView, "popover");
+});
+
+test("TaskStatusItems switches between Show All and Popover layouts", async () => {
+  let tasksView = "all";
+  const runs = {
+    "c:/repo\nRun Dev": { running: true, state: "running", error: null },
+  };
+  const loaded = {
+    "c:/repo": {
+      tasks: [
+        { name: "Run Dev", command: "pnpm dev", color: "#fff", statusBar: true, group: "", dependsOn: [] },
+        { name: "Hidden Task", command: "echo hi", color: "", statusBar: false, group: "", dependsOn: [] },
+        { name: "TS Check", command: "pnpm ts:check", color: "#0f0", statusBar: true, group: "Tests", groupOptions: { name: "Tests", color: "#0f0", groupInTaskbar: true }, dependsOn: [] },
+      ],
+    },
+  };
+  const icon = () => null;
+  const { TaskStatusItems } = await load("../components/StatusBar/TaskStatusItems.tsx", {
+    "react/jsx-runtime": jsx,
+    react: {
+      useId: () => "id",
+      useRef: () => ({ current: null }),
+      useEffect() {},
+      useLayoutEffect() {},
+      useMemo: fn => fn(),
+      useState: value => [value, () => {}],
+    },
+    "lucide-react": { ChevronLeft: icon, ChevronRight: icon, ChevronUp: icon, Play: icon },
+    "../../lib/cn": { cn: (...parts) => parts.filter(Boolean).join(" ") },
+    "../../lib/paths": { projectKey: p => p.toLowerCase() },
+    "../../lib/stores/projects": { useActiveProject: () => ({ path: "c:/repo" }) },
+    "../../lib/stores/settings": { useSettings: select => select({ statusBarTasksView: tasksView }) },
+    "../../lib/stores/tasks": {
+      taskRunKey: (p, n) => `${p.toLowerCase()}\n${n}`,
+      useTasks: Object.assign(select => select({ loaded, runs }), { getState: () => ({ run: async () => {} }) }),
+    },
+    "../../lib/stores/toasts": { toastError() {} },
+    "../../lib/tree": { messageOf: String },
+  });
+
+  const walkIds = (node, out = []) => {
+    if (!node || typeof node !== "object") return out;
+    if (Array.isArray(node)) {
+      for (const item of node) walkIds(item, out);
+      return out;
+    }
+    if (node.props?.id) out.push(node.props.id);
+    if (node.props?.children) walkIds(node.props.children, out);
+    return out;
+  };
+
+  const allIds = walkIds(TaskStatusItems());
+  assert.ok(allIds.includes("status-task-row"));
+  assert.ok(allIds.includes("status-task-run-dev"));
+  assert.ok(!allIds.includes("status-tasks-popover-trigger"));
+  assert.ok(!allIds.includes("status-task-hidden-task"));
+
+  tasksView = "popover";
+  const popoverIds = walkIds(TaskStatusItems());
+  assert.ok(popoverIds.includes("status-tasks-popover-trigger"));
+  assert.ok(popoverIds.includes("status-tasks-popover"));
+  assert.ok(popoverIds.includes("status-popup-task-run-dev"));
+  assert.ok(popoverIds.includes("status-tasks-popover-group-tests"));
+  assert.ok(popoverIds.includes("status-popup-task-ts-check"));
+  assert.ok(!popoverIds.includes("status-popup-task-hidden-task"));
+  assert.ok(!popoverIds.includes("status-task-row"));
 });

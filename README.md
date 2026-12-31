@@ -195,9 +195,13 @@ For a native reconnect check with no pair running, `node scripts/run-dev-pair.mj
 
 Install ce-ade and Node.js 24 on the **Agent** (server). Sign in to your provider CLIs as the server user. The executable includes the relay host and needs its usual platform libraries. No source checkout, frontend server or inbound network port is required. The **Controller** only needs the ce-ade desktop.
 
-Open a new terminal and run `ce-ade daemon --help`. The Windows installer adds the launcher to your user `PATH`. On macOS and Linux, put the executable on `PATH` as `ce-ade` or use its full path. The commands work from any directory. To open a folder named `daemon` in the desktop, use `ce-ade -- daemon`.
+On the Agent computer, open **Connect → Host workspaces on this computer**. Register the displayed public ID with your [relay operator](companion/README.md), choose the shared projects and access limits, and select **Start hosting**. Node.js 24 must be on PATH. The host runs independently of the window. **Start hosting at login** is optional. **Stop hosting** ends hosted tasks and terminals. Disable login startup separately to keep hosting off after a restart.
 
-1. Run `ce-ade daemon id` once. Add this **public** host ID to the [Companion relay](companion/README.md) setting `COMPANION_DESKTOP_IDS`. The controlling desktop needs no relay registration.
+Select a project or workspace and grant only the access each device needs. Scan a new QR code on the phone or paste the invitation in **Projects → Add computer** on another desktop. Pairing grants access in one direction. Client drafts are stored locally as plain text on that device. Keep autonomous work outside MEGA or other synced folders. Standalone file transfer and reviewed imports are separate actions.
+
+To run a foreground host with a separate identity, open a new terminal and run `ce-ade daemon --help`. The Windows installer adds the launcher to your user `PATH`. On macOS and Linux, put the executable on `PATH` as `ce-ade` or use its full path. The commands work from any directory. To open a folder named `daemon` in the desktop, use `ce-ade -- daemon`.
+
+1. Run `ce-ade daemon id` once. Register this **public** ID with your relay operator. Set `CE_ADE_RELAY_ENROLLMENT` to the credential issued for that ID if the relay uses dynamic enrollment. Only the Agent needs relay registration.
 2. Start the host in a terminal or service under the same OS account as your local desktop. Replace the relay origin and project folder with your own.
 
    ```sh
@@ -205,8 +209,8 @@ Open a new terminal and run `ce-ade daemon --help`. The Windows installer adds t
    ```
 
    Use `--project .` to share the current directory, or repeat `--project` for several folders. Remote prompts default to read-only access. Add `--edit` at startup to enable project edits with approval. Only share trusted projects and use providers you trust under that account. Provider tools can have their own permissions.
-3. Once the host reports ready, run `ce-ade daemon token` in a second terminal as the same user. Send the token privately to your other computer. It grants access to **existing and new chats in every shared project**. Each token works once for five minutes. Issuing another cancels the old one.
-4. On the other computer open **Connect → Remote server**, paste the token and choose **Connect to server**. Open an existing chat, or select a project and installed agent and choose **New chat**. Press Enter to send and Shift+Enter for a new line. You can read replies, answer questions, approve a permitted action once, deny it or stop the turn. The server uses its own provider credentials. The remote client never selects arbitrary server paths, commands or MCP servers.
+3. Once the host reports ready, run `ce-ade daemon token --project /srv/project --allow agents --allow approve` in a second terminal as the same user. Share the token privately to allow chat and approvals for this project. Without grants a token only lists workspaces. Each token works once for five minutes. Issuing another cancels the old one.
+4. On the other computer choose **Connect to computer** on the welcome screen or in **Connect**, paste the token and choose **Connect to server**. Open an existing chat, or select a project and installed agent and choose **New chat**. Press Enter to send and Shift+Enter for a new line. You can read replies, answer questions, approve a permitted action once, deny it or stop the turn. The server uses its own provider credentials. Only a device with an explicit shell grant can enter arbitrary terminal commands.
 
 The foreground host keeps the daemon available while idle. A local desktop using the same profile can still work with these chats. Closing that desktop leaves the host running. A debug build uses a different profile from the installed app. Stop the host with Ctrl+C to end remote access. The normal daemon can finish existing work and follows its usual idle timeout once the host and desktop are gone.
 
@@ -214,7 +218,7 @@ The foreground host keeps the daemon available while idle. A local desktop using
 
 From a source checkout, `pnpm daemon` and `node scripts/ce-ade-daemon.mjs` still accept the same commands at the repository root. Use `--exe PATH` or `CE_ADE_BIN` to choose a different native executable.
 
-`node --test scripts/ce-ade-daemon.test.mjs` exercises the native debug executable with private test profiles, a fake provider and a local relay. **Dev Pair UI Tests** also exercises the token form and conversation in a hidden Windows WebView.
+**Workspace Host Tests** exercises private test profiles, a fake provider and a local relay. **Dev Pair UI Tests** covers the native editor, phone handoff and conflict handling in hidden Windows WebViews. For grants, host language tools and shortcuts, see the [daemon guide](frontend/src/components/Docs/docs/daemon.mdx). Follow the [device handoff checks](companion/workspace-checks.md) before relying on unattended access.
 
 ### Desktop sharing and phone pairing
 

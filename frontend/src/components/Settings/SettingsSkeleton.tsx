@@ -206,7 +206,12 @@ function AppearanceSkeleton() {
       >
         <SliderBone id="settings-skeleton-status-bar-text-size" label="Text size" />
         <SliderBone id="settings-skeleton-status-bar-group-gap" label="Group gap" className="mt-4" />
-        <SliderBone id="settings-skeleton-status-bar-task-gap" label="Task gap" className="mt-4" />
+        <div id="settings-skeleton-status-bar-tasks" className="mt-4 border-t border-zinc-800 pt-3">
+          <LineBone id="settings-skeleton-status-bar-tasks-heading" text="Tasks" textClassName="text-[11px]" width="w-14" />
+          <LineBone id="settings-skeleton-status-bar-tasks-view-label" text="Tasks view" className="mt-3 mb-1" textClassName="text-xs" width="w-20" />
+          <SelectSkeleton id="settings-skeleton-status-bar-tasks-view" />
+          <SliderBone id="settings-skeleton-status-bar-task-gap" label="Task gap" className="mt-4" />
+        </div>
       </SkeletonSection>
     </SkeletonPanel>
   );

@@ -84,6 +84,14 @@ pub fn relay(home: &Path) -> Result<(), String> {
     start(detached(&exe, FLAG, home)).map(drop).map_err(|error| error.to_string())
 }
 
+pub(crate) fn workspace_host(home: &Path) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let program = install(home, &exe, &build_id(&exe)?)?;
+    let child = start(detached(&program, "--workspace-host", home)).map_err(|e| e.to_string())?;
+    std::thread::spawn(move || { let mut child = child; let _ = child.wait(); });
+    Ok(())
+}
+
 /// Connects to the profile's daemon, starting one when none runs. The caller compares
 /// `Client::hello` with its own build.
 pub fn ensure(home: &Path, exe: &Path, on_event: impl Fn(Option<Value>) + Clone + Send + 'static) -> Result<Client, String> {

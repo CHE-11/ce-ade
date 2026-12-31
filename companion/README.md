@@ -2,6 +2,30 @@
 
 ## Connect through the relay
 
+On the host desktop, open **Connect → Host workspaces on this computer**, select folders and start hosting. Choose a project or an individual workspace, check the permissions for one device, then create a one-time invitation. Scan the QR code on the phone and confirm the connection. The invitation is carried in a URL fragment. Keep the link private and cancel an unused invitation in Connect. Use a separate invitation for your laptop. **Revoke access** removes one device. Hosting can continue after both desktop windows close.
+
+### Enroll a workspace host
+
+For the encrypted v3 relay, the operator can set `COMPANION_ENROLLMENT_KEY` once to a randomly generated secret of at least 32 characters. Keep this key only on the relay and trusted operator machines. With the same secret in the operator environment, run `node server/enroll.mjs HOST_PUBLIC_ID` from the Companion directory for each host. Send just the resulting credential privately to that host. Paste it in **Enrollment credential** before starting, or set `CE_ADE_RELAY_ENROLLMENT` for the foreground CLI. The Connect and CLI profiles have separate IDs by default.
+
+Each credential is bound to one public host ID. The host also has to prove possession of its device key. Changing the operator secret invalidates existing dynamic credentials on subsequent registrations. Static `COMPANION_DESKTOP_IDS` registrations remain valid independently. Enrollment does not authorize any phone or Controller. Pair those separately on the host.
+
+For a headless host, issue a separate invitation for each device. For example, run `ce-ade daemon token --project PATH --allow agents --allow approve` on the host to let the phone use agent chats and answer approvals in that project. Open Companion on the same relay, choose **Open host workspaces** and paste the token. Select the same workspace and chat on either device to continue. Leave `ce-ade daemon serve` running on the host. Its desktop can be closed.
+
+By default a new token only lists workspaces. Run `ce-ade daemon workspaces` on the host to find IDs. Use `--workspace UUID` in place of `--project PATH` for access to one checkout. An invitation without either selector covers all shared projects. Existing pairings keep their original grants. Use `ce-ade daemon devices` to check access, then revoke and re-pair to narrow a grant.
+
+Choose **Add computer** to pair another host on this relay. Use the computer name and short ID to switch between hosts. **Disconnect** pauses the selected connection. **Forget** removes its shortcut from this browser profile. Use the host to revoke access.
+
+Choose device permissions with repeated `--allow` flags. Use `read` for files and diffs, `write` for direct edits in managed worktrees, and `main` for direct edits in the original folder. Each editing grant includes reading. Give `tasks`, `terminal`, `commit`, `merge`, `publish`, `sync` and `discard` separately. The host must also enable the corresponding features when starting `serve`. Sync supports fetching and fast-forwarding the managed branch from origin. Discard removes a clean idle worktree and keeps the branch.
+
+Use **Needs attention and recent results** to resume a pending request. Enable alerts on a push-enabled relay to open the relevant chat from a phone notification. Use **Ask** or **Plan** for a read-only turn. In an editable workspace, review the response before selecting **Build**. Type `@` and a partial filename to mention a host file.
+
+File readers can inspect symbols on saved documents. The separate `language` grant enables diagnostics and formatting previews. The host must enable file access and `--terminal` and have the language server on PATH. Server tools can run project code as the host account. A device with only `language` has no interactive terminal. Accept a formatting preview into the local draft and save separately.
+
+Reopen **Files** on the same device and browser profile to recover unsaved file edits. Each draft includes the original text and the edit in plain text in local site storage. **Save on host** or **Discard draft** clears it. If another device saved first, compare both versions with the original before choosing what to keep. If recovery is unavailable, keep the editor open until you save.
+
+The host can grant file review with `--files`, direct editing with `--write-files`, or a named task with `--task NAME`. **Runs** shows simple root-level tasks without dependencies or environment overrides. Review the command before running it. Only enable `--terminal` for devices you trust with full shell access as your host user. A shell can access other folders and credentials. Use a dedicated account for isolation. Terminal output is a bounded text view. Disconnecting does not stop a process.
+
 To control server chats from another ce-ade computer with no window on the server, follow [Run a server without a desktop](../README.md#run-a-server-without-a-desktop). Register the CLI host ID in the same relay allowlist. The following instructions cover interactive desktop and phone sharing under **Connect → Desktop sharing & phones**.
 
 Open **Connect**, enter your relay's HTTPS address and select **Connect to relay**. Keep ce-ade running and awake. Closing the panel leaves the connection active. Use **Stop relay connection** to disconnect. Review **Sharing permissions** before approving a phone. Only project chats can be shared.

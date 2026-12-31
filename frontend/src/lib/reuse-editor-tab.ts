@@ -4,7 +4,7 @@ import { useComputers } from "./stores/remote-computers";
 import { ownerKey } from "./remote/protocol";
 import { isSimpleMode } from "./agent-modes";
 import { hasConversation } from "./agent-continue";
-import { chatLabel } from "./agent-summary";
+import { chatLabel, NEW_AGENT_CONVERSATION } from "./agent-summary";
 import { chatProjects, scopeKey } from "./chat-projects";
 import { continueChatOnProvider } from "./continue-agent-chat";
 import { sameProject } from "./paths";
@@ -66,7 +66,7 @@ export function switchAgentProvider(project: string, source: { agent: string; se
   const tab = agentTabFor(useEditor.getState().tabs, agent, session);
   const saved = agents.active.agent === agent && agents.sessions.find(item => item.name === session);
   const closeSource = tab && !tab.pinned && emptyChat(project, agent, session) &&
-    chatLabel(saved || { name: session }) === "New Chat";
+    chatLabel(saved || { name: session }) === NEW_AGENT_CONVERSATION;
   if (hasConversation(agents.states[from])) {
     window.dispatchEvent(new Event(AGENT_FLUSH_DRAFT_EVENT));
     const continued = continueChatOnProvider(project, source, nextAgent, { groupId, workMode: simple ? "simple" : undefined });

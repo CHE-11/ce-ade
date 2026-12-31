@@ -162,6 +162,16 @@ pub fn status(project: &str, relative: &str, row: Checkout) -> Result<Vec<Checko
 
 static MANAGEMENT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Only remove the reviewed managed checkout. Keep its branch and commits.
+pub(crate) fn discard_managed(project: &str, path: &Path, branch: &str, head: &str) -> Result<(), String> {
+    let repo = repository(project, ".")?;
+    let entry = list(project, ".")?.into_iter().find(|row| {
+        row.branch == branch && row.head == head && !row.main && managed(&repo, Path::new(&row.path))
+            && Path::new(&row.path).canonicalize().is_ok_and(|p| p == path)
+    }).ok_or("This worktree changed. Refresh the workspace.")?;
+    change(project, ".", entry, "remove", "")
+}
+
 pub fn change(project: &str, relative: &str, row: Checkout, action: &str, reason: &str) -> Result<(),String> {
     let _guard = MANAGEMENT.lock().map_err(|_| "Worktree operation unavailable")?;
     let repo = repository(project,relative)?;

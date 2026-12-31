@@ -63,7 +63,7 @@ export function ChatModeTabs({ state, titles, sessions, savedModels, activate, c
     selected.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [state.active, tools.active, tools.tail, tabStyle]);
   const tabs = orderedTabs(state.tabs.map(({ key, id, options, arenaLabel }) => {
-    const title = id ? titles[id] || "Conversation" : titles["draft-" + key] || "New chat";
+    const title = id ? titles[id] || "Conversation" : titles["draft-" + key] || "New API Chat";
     return {
       id: key, kind: "chat" as const, model: options?.model ?? (id ? savedModels?.[id] : undefined),
       title: arenaLabel ? arenaLabel + " · " + title : title,

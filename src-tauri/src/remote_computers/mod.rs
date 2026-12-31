@@ -1,6 +1,6 @@
 //! Local capabilities for the desktop exchange. Only the main window owns the relay.
 //! The sender's identifiers are never used as filenames, source handles or daemon turn IDs.
-mod files;
+pub(crate) mod files;
 pub mod changes;
 pub(crate) mod workspace;
 use base64::{Engine, engine::general_purpose::STANDARD};

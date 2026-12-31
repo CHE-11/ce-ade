@@ -1,6 +1,7 @@
-import { ChartColumn, Columns3, Inbox, LayoutDashboard, type LucideIcon } from "lucide-react";
+import { Bot, ChartColumn, Columns3, Inbox, LayoutDashboard, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "../../lib/cn";
+import { Button } from "../Button";
 import { Segmented } from "./DashboardParts";
 import { writeDashboardView, type DashboardBoardGroup, type DashboardLayout, type DashboardView } from "./dashboard-view";
 
@@ -22,12 +23,27 @@ type Props = {
   waiting: number;
   actions: ReactNode;
   onReview: () => void;
+  onShowAgent: () => void;
 };
 
-export function DashboardToolbar({ id, settings: { view, boardGroup }, waiting, actions, onReview }: Props) {
+export function DashboardToolbar({ id, settings: { view, boardGroup }, waiting, actions, onReview, onShowAgent }: Props) {
   const onView = (view: DashboardLayout) => writeDashboardView({ view });
   return (
-    <div id={id} className="grid shrink-0 grid-cols-1 items-center gap-x-3 gap-y-1 border-b border-zinc-800 px-3 py-1.5 @2xl:grid-cols-[1fr_auto_1fr] @2xl:px-5">
+    <div id={id} className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-zinc-800 px-3 py-1.5 @2xl:grid @2xl:grid-cols-[1fr_auto_1fr] @2xl:px-5">
+      <div id={id + "-leading"} className="flex items-center justify-self-start">
+        <Button
+          id={id + "-back-agent"}
+          size="sm"
+          variant="secondary"
+          title="Back to Agent"
+          aria-label="Back to Agent"
+          onClick={onShowAgent}
+          className="whitespace-nowrap focus-visible:outline-1 focus-visible:outline-sky-500"
+        >
+          <Bot id={id + "-back-agent-icon"} size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span id={id + "-back-agent-label"}>Back to Agent</span>
+        </Button>
+      </div>
       <div
         id={id + "-views"}
         role="tablist"
@@ -88,7 +104,7 @@ export function DashboardToolbar({ id, settings: { view, boardGroup }, waiting, 
         {actions}
       </div>
       {view === "board" ? (
-        <div id={id + "-group-row"} className="col-span-full flex flex-wrap items-center gap-2 py-0.5">
+        <div id={id + "-group-row"} className="col-span-full flex w-full flex-wrap items-center gap-2 py-0.5">
           <span id={id + "-groups-label"} className="text-xs text-zinc-400">Group by</span>
           <Segmented id={id + "-groups"} label="Board columns" value={boardGroup} options={GROUPS}
             onChange={(boardGroup) => writeDashboardView({ boardGroup })} />

@@ -32,6 +32,8 @@ mod cli;
 mod computer;
 mod computer_mcp;
 mod daemon;
+pub mod daemon_cli;
+mod workspace_host;
 mod dev_feedback;
 mod dev_pair;
 mod editor;
@@ -86,6 +88,7 @@ pub use computer_mcp::serve as serve_computer_mcp;
 
 /// Runs this process as the daemon or one of its MCP helpers. False for a normal start.
 pub fn headless() -> bool {
+    if workspace_host::headless() { return true; }
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--daemon-stdio") {
         if let Err(error) = agents::sharing::serve() {
             eprintln!("{error}");
@@ -3175,6 +3178,7 @@ pub fn run() {
             plugins::memory::plugin_memory,
             plugins::retention::plugin_retention,
             plugins::compression::plugin_compress,
+            workspace_host::workspace_host,
             skills_list,
             skill_body,
             skill_move,

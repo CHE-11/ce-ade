@@ -14,7 +14,6 @@ import { ProjectsFilesPanel, resolveProjectsExplorerTarget } from "../Panels/Pro
 import { ProjectsPanel } from "../Panels/ProjectsPanel/ProjectsPanel";
 import { SearchPanel } from "../Panels/SearchPanel/SearchPanel";
 import { SkillsAndPlugingsPanel } from "../Panels/SkillsAndPlugingsPanel/SkillsAndPlugingsPanel";
-import { SourceControlPanel } from "../Panels/SourceControlPanel/SourceControlPanel";
 import { IssuesPanel } from "../Panels/IssuesPanel/IssuesPanel";
 import { PullRequestsPanel } from "../Panels/PullRequestsPanel/PullRequestsPanel";
 import { TasksPanel } from "../Panels/TasksPanel/TasksPanel";
@@ -119,9 +118,6 @@ export function ViewTab({ id, tabId, sidekickView, tool, project, projectName, w
     case "pullRequests":
     case "issues":
       body = allProjects ? <NeedsProject id={`${id}-empty`} label={TOOL_LABELS[tool]} /> : active && (tool === "issues" ? <IssuesPanel workspace={workspace} ui={ui} instance={id} /> : <PullRequestsPanel workspace={workspace} ui={ui} instance={id} />);
-      break;
-    case "scm":
-      body = allProjects ? <NeedsProject id={`${id}-empty`} label={TOOL_LABELS.scm} /> : <SourceControlPanel workspace={workspace} visible={active} instance={id} />;
       break;
     case "tasks":
       body = root && !allProjects ? <TasksPanel project={root} /> : <NeedsProject id={`${id}-empty`} label={TOOL_LABELS.tasks} />;

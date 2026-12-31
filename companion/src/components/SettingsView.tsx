@@ -1,8 +1,13 @@
-import { useTheme } from "../hooks/useTheme";
 import { useEffect, useState } from "react";
+import { useTheme } from "../hooks/useTheme";
 import { notificationPermission } from "../lib/notifications";
-
 import { pushSettings, setPush } from "../lib/push";
+import { releaseDate, version } from "../release.json";
+
+const released = new Date(releaseDate).toLocaleDateString("en-US", {
+  dateStyle: "medium",
+  timeZone: "UTC",
+});
 
 function NotificationSettings({ owner }: { owner: string }) {
   const [settings, update] = useState(() => pushSettings(owner));
@@ -64,6 +69,15 @@ export function SettingsView({ me }: { me: string }) {
       <header>
         <h1>Settings</h1>
       </header>
+      <details open>
+        <summary>App</summary>
+        <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 text-sm">
+          <dt className="text-[var(--muted)]">Version</dt>
+          <dd className="text-right">{version}</dd>
+          <dt className="text-[var(--muted)]">Release date</dt>
+          <dd className="text-right"><time dateTime={releaseDate}>{released}</time></dd>
+        </dl>
+      </details>
       {me.length === 64 && <NotificationSettings key={me} owner={me} />}
       <details open>
         <summary>Appearance</summary>

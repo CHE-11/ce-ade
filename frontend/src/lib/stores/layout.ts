@@ -3,15 +3,15 @@ import { create } from "zustand";
 import { flushWorkspaceState, readState, writeState } from "../workspace-state";
 
 export type ToolId = EditorToolId | "chat" | typeof BOTTOM_DEFAULT[number];
-export type EditorToolId = "codeGraph" | "projects" | "explorer" | "search" | "scm" | "pullRequests" | "issues" | "tasks" | "skills" | "history" | "sidekick" | "logs" | "usage" | "models" | "runaway" | "endpointer" | "connect";
+export type EditorToolId = "codeGraph" | "projects" | "explorer" | "search" | "pullRequests" | "issues" | "tasks" | "skills" | "history" | "sidekick" | "logs" | "usage" | "models" | "runaway" | "endpointer" | "connect";
 export type LogsTab = "completion" | "focus" | "worktree" | "daemon" | "daemonTest" | "sessions" | "usage" | "processes";
 export type SideId = "left" | "right";
 /** Where an activity-rail icon sits on its side. */
-export type RailBand = "top" | "bottom";
+export type RailBand = "top" | "center" | "bottom";
 /** Rail buttons that open something outside the side panels. */
-export type RailLauncher = "modes";
+export type RailLauncher = "modes" | "scm" | "dashboard" | "shortcuts" | "help" | "settings";
 export type RailItem = ToolId | "bottom-panel" | RailLauncher;
-export const RAIL_ACTIONS = ["shortcuts", "help", "settings"] as const;
+export const RAIL_ACTIONS = [] as const;
 export type RailAction = typeof RAIL_ACTIONS[number];
 export type RailEntry = RailItem | RailAction;
 type RailPreferences = { hidden: RailEntry[]; actions: RailAction[] };
@@ -32,10 +32,12 @@ export type SideState = {
   open: boolean;
   width: number;
   active: ToolId | null;
-  /** Every tool on this side. The first `topCount` icons sit at the top of the rail; the rest sit at the bottom. */
+  /** Every tool on this side. The first `topCount` icons sit at the top, the next `centerCount` sit vertically centered, and the rest sit at the bottom. */
   order: ToolId[];
   /** Icons before this index are at the top of the rail. Older layouts omit it and keep every icon at the top. */
   topCount: number;
+  /** Icons after `topCount` and before `topCount + centerCount` sit in the vertical center of the rail. */
+  centerCount: number;
 };
 
 export type LayoutState = {
@@ -50,6 +52,11 @@ export type LayoutState = {
   bottomInRail: boolean;
   bottomDock: RailDock;
   modesDock: RailDock;
+  scmDock: RailDock;
+  dashboardDock: RailDock;
+  shortcutsDock: RailDock;
+  helpDock: RailDock;
+  settingsDock: RailDock;
   /** Header stays visible; the body is hidden and the panel shrinks to the tab bar. */
   bottomCollapsed: boolean;
   bottomHeight: number;
@@ -63,7 +70,7 @@ export type LayoutState = {
 const KEY = "layout";
 /** Activity-rail captions. Stored beside the shared layout. */
 const RAIL_LABELS_KEY = "railLabels";
-const LEFT_TOP: ToolId[] = ["projects", "explorer", "search", "codeGraph", "scm", "pullRequests", "issues", "tasks", "endpointer"];
+const LEFT_TOP: ToolId[] = ["projects", "explorer", "search", "codeGraph", "pullRequests", "issues", "tasks", "endpointer"];
 const LEFT_BOTTOM: ToolId[] = ["connect"];
 const LEFT_DEFAULT = [...LEFT_TOP, ...LEFT_BOTTOM];
 const RIGHT_TOP: ToolId[] = ["skills", "chat", "history", "sidekick", "usage", "models", "runaway"];
@@ -81,7 +88,6 @@ export const TOOL_LABELS: Record<ToolId, string> = {
   explorer: "Explorer",
   codeGraph: "Code Graph",
   search: "Search",
-  scm: "Source Control",
   pullRequests: "Pull Request",
   issues: "Issues",
   tasks: "Tasks",
@@ -105,8 +111,8 @@ export const LAYOUT_LIMITS = {
 
 const DEFAULTS: LayoutState = {
   logsTab: "completion",
-  left: { open: true, width: LAYOUT_LIMITS.side.initial, active: "explorer", order: [...LEFT_DEFAULT], topCount: LEFT_TOP.length },
-  right: { open: false, width: LAYOUT_LIMITS.right.initial, active: "skills", order: [...RIGHT_DEFAULT], topCount: RIGHT_TOP.length },
+  left: { open: true, width: LAYOUT_LIMITS.side.initial, active: "explorer", order: [...LEFT_DEFAULT], topCount: LEFT_TOP.length, centerCount: 0 },
+  right: { open: false, width: LAYOUT_LIMITS.right.initial, active: "skills", order: [...RIGHT_DEFAULT], topCount: RIGHT_TOP.length, centerCount: 0 },
   projectsExplorerProjectId: null,
   projectsExplorerWidth: LAYOUT_LIMITS.side.initial,
   projectsExplorerSync: false,
@@ -114,6 +120,11 @@ const DEFAULTS: LayoutState = {
   bottomInRail: false,
   bottomDock: { side: "right", band: "bottom", index: 0 },
   modesDock: { side: "right", band: "top", index: RIGHT_TOP.length },
+  scmDock: { side: "left", band: "top", index: 4 },
+  dashboardDock: { side: "left", band: "center", index: 0 },
+  shortcutsDock: { side: "left", band: "bottom", index: LEFT_BOTTOM.length },
+  helpDock: { side: "left", band: "bottom", index: LEFT_BOTTOM.length + 1 },
+  settingsDock: { side: "left", band: "bottom", index: LEFT_BOTTOM.length + 2 },
   bottomCollapsed: false,
   bottomHeight: LAYOUT_LIMITS.bottom.initial,
   bottomTab: "terminal",
@@ -139,7 +150,7 @@ export function isEditorTool(value: unknown): value is EditorToolId {
 }
 
 export function isRailLauncher(value: unknown): value is RailLauncher {
-  return value === "modes";
+  return value === "modes" || value === "scm" || value === "dashboard" || value === "shortcuts" || value === "help" || value === "settings";
 }
 
 export function isToolId(value: unknown): value is ToolId {
@@ -148,15 +159,18 @@ export function isToolId(value: unknown): value is ToolId {
 
 function readOrder(raw: RawSide | undefined, fallback: ToolId[]) {
   const value = Array.isArray(raw?.order) ? raw.order : fallback;
-  const boundary = clampTopCount(raw?.topCount, value.length);
+  const topBoundary = clampTopCount(raw?.topCount, value.length);
+  const centerBoundary = topBoundary + clampCenterCount(raw?.centerCount, value.length - topBoundary);
   let topCount = 0;
+  let centerCount = 0;
   const order: ToolId[] = [];
   for (const [index, item] of value.entries()) {
     if (!isTool(item) || order.includes(item)) continue;
     order.push(item);
-    if (index < boundary) topCount++;
+    if (index < topBoundary) topCount++;
+    else if (index < centerBoundary) centerCount++;
   }
-  return { order, topCount };
+  return { order, topCount, centerCount };
 }
 
 /** Keeps `topCount` inside the order. A missing or bad value means every icon is at the top. */
@@ -165,12 +179,18 @@ function clampTopCount(value: unknown, length: number) {
   return Math.max(0, Math.min(length, Math.round(value)));
 }
 
+/** Keeps `centerCount` inside the remaining icons after `topCount`. A missing or bad value means 0 centered icons. */
+function clampCenterCount(value: unknown, remaining: number) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(remaining, Math.round(value)));
+}
+
 function sameTools(left: ToolId[], right: ToolId[]) {
   return left.length === right.length && left.every((item, index) => item === right[index]);
 }
 
 /** Each tool lives on one side. Missing tools join their default rail band. */
-function assignTools(leftOrder: ToolId[], rightOrder: ToolId[], leftTop: number, rightTop: number) {
+function assignTools(leftOrder: ToolId[], rightOrder: ToolId[], leftTop: number, rightTop: number, leftCenter = 0, rightCenter = 0) {
   const seen = new Set<ToolId>();
   const left: ToolId[] = [];
   const right: ToolId[] = [];
@@ -195,11 +215,15 @@ function assignTools(leftOrder: ToolId[], rightOrder: ToolId[], leftTop: number,
   }
   const lt = clampTopCount(leftTop, left.length);
   const rt = clampTopCount(rightTop, right.length);
+  const lc = clampCenterCount(leftCenter, left.length - lt);
+  const rc = clampCenterCount(rightCenter, right.length - rt);
   return {
     left: [...left.slice(0, lt), ...extrasLeft, ...left.slice(lt)],
     right: [...right.slice(0, rt), ...extrasRight, ...right.slice(rt)],
     leftTop: lt + extrasLeft.length,
     rightTop: rt + extrasRight.length,
+    leftCenter: lc,
+    rightCenter: rc,
   };
 }
 
@@ -208,16 +232,18 @@ function activeOf(order: ToolId[], active: unknown): ToolId | null {
   return isTool(active) && order.includes(active) ? active : order[0];
 }
 
-type RawSide = { open?: unknown; width?: unknown; active?: unknown; order?: unknown; topCount?: unknown; withExplorer?: unknown };
+type RawSide = { open?: unknown; width?: unknown; active?: unknown; order?: unknown; topCount?: unknown; centerCount?: unknown; withExplorer?: unknown };
 
 /** Older layouts stored `withExplorer` when Projects and Explorer shared a side. That flag is ignored; a side keeps one active tool. */
-function sideFrom(raw: RawSide | undefined, fallback: SideState, limits: { min: number; max: number; initial: number }, order: ToolId[], topCount: number): SideState {
+function sideFrom(raw: RawSide | undefined, fallback: SideState, limits: { min: number; max: number; initial: number }, order: ToolId[], topCount: number, centerCount: number): SideState {
+  const clampedTop = clampTopCount(topCount, order.length);
   return {
     open: order.length > 0 && (typeof raw?.open === "boolean" ? raw.open : fallback.open),
     width: clamp(raw?.width, limits),
     active: activeOf(order, raw?.active ?? fallback.active),
     order,
-    topCount: clampTopCount(topCount, order.length),
+    topCount: clampedTop,
+    centerCount: clampCenterCount(centerCount, order.length - clampedTop),
   };
 }
 
@@ -246,6 +272,10 @@ type RawLayout = {
   bottomInRail?: unknown;
   bottomDock?: Partial<RailDock>;
   modesDock?: Partial<RailDock>;
+  scmDock?: Partial<RailDock>;
+  shortcutsDock?: Partial<RailDock>;
+  helpDock?: Partial<RailDock>;
+  settingsDock?: Partial<RailDock>;
   dashboardDock?: Partial<RailDock>;
   bottomCollapsed?: unknown;
   bottomHeight?: unknown;
@@ -300,7 +330,7 @@ function migratePlugins(raw: RawLayout) {
     const boundary = clampTopCount(slot.topCount, slot.order.length);
     const band: RailBand = pos < boundary ? "top" : "bottom";
     const items: unknown[] = band === "top" ? slot.order.slice(0, boundary) : slot.order.slice(boundary);
-    const docks = (["modesDock", "dashboardDock", ...(raw.bottomInRail === true ? ["bottomDock" as const] : [])] as const)
+    const docks = (["modesDock", "scmDock", "shortcutsDock", "helpDock", "settingsDock", "dashboardDock", ...(raw.bottomInRail === true ? ["bottomDock" as const] : [])] as const)
       .flatMap(name => {
         const dock = raw[name];
         return dock && dock.side === side && dock.band === band && typeof dock.index === "number" ? [{ name, dock, index: dock.index }] : [];
@@ -315,17 +345,20 @@ function migratePlugins(raw: RawLayout) {
   if (raw.bottomTab === "plugins" && holds(raw.bottomTools, "skills")) raw.bottomTab = "skills";
 }
 
-function legacyModesDock(raw: RawLayout): RailDock | null {
+function legacyLauncherDock(raw: RawLayout, id: RailLauncher, existingDocks: RailDock[] = []): RailDock | null {
   for (const side of ["left", "right"] as const) {
     const order = raw[side]?.order;
     if (!Array.isArray(order)) continue;
-    const pos = order.indexOf("modes");
+    const pos = order.indexOf(id);
     if (pos < 0) continue;
     const boundary = clampTopCount(raw[side]?.topCount, order.length);
     const band: RailBand = pos < boundary ? "top" : "bottom";
-    const before = band === "top"
+    let before = band === "top"
       ? order.slice(0, pos).filter(isTool).length
       : order.slice(boundary, pos).filter(isTool).length;
+    for (const dock of existingDocks) {
+      if (dock.side === side && dock.band === band && dock.index <= before) before++;
+    }
     return { side, band, index: before };
   }
   return null;
@@ -335,7 +368,7 @@ function readDock(raw: Partial<RailDock> | undefined, fallback: RailDock): RailD
   if (!raw || typeof raw !== "object") return { ...fallback };
   return {
     side: raw.side === "left" ? "left" : raw.side === "right" ? "right" : fallback.side,
-    band: raw.band === "top" ? "top" : raw.band === "bottom" ? "bottom" : fallback.band,
+    band: raw.band === "top" ? "top" : raw.band === "center" ? "center" : raw.band === "bottom" ? "bottom" : fallback.band,
     index: typeof raw.index === "number" && Number.isFinite(raw.index) ? Math.max(0, Math.trunc(raw.index)) : fallback.index,
   };
 }
@@ -344,7 +377,7 @@ function readDock(raw: Partial<RailDock> | undefined, fallback: RailDock): RailD
 export function savedLayout(): LayoutState {
   const raw: RawLayout = migrateSidekick(readState<RawLayout | null>(KEY, null) ?? {});
   migratePlugins(raw);
-  const migratedModesDock = raw.modesDock ? null : legacyModesDock(raw);
+  const migratedModesDock = raw.modesDock ? null : legacyLauncherDock(raw, "modes");
   if (raw.left === undefined && raw.right === undefined) {
     raw.left = { open: raw.sideOpen, width: raw.sideWidth, active: isTool(raw.sideView) ? raw.sideView : DEFAULTS.left.active };
     raw.right = { open: raw.agentOpen, width: raw.agentWidth };
@@ -356,31 +389,66 @@ export function savedLayout(): LayoutState {
   if (raw.bottomTab === "acpx" || raw.bottomTab === "paseo") raw.bottomTab = "logs";
   const leftOrder = readOrder(raw.left, LEFT_TOP);
   const rightOrder = readOrder(raw.right, RIGHT_TOP);
-  const orders = assignTools(leftOrder.order, rightOrder.order, leftOrder.topCount, rightOrder.topCount);
+  const orders = assignTools(leftOrder.order, rightOrder.order, leftOrder.topCount, rightOrder.topCount, leftOrder.centerCount, rightOrder.centerCount);
   // Older layouts only saved extra bottom tabs. Restore built-ins unless explicitly moved.
   const saved = Array.isArray(raw.bottomTools) ? raw.bottomTools.filter(isTool) : [];
   const missing = BOTTOM_DEFAULT.filter(id => !orders.left.includes(id) && !orders.right.includes(id) && !saved.includes(id));
   const bottomTools = [...new Set([...missing, ...saved])];
   for (const side of ["left", "right"] as const) {
-    const boundary = side === "left" ? "leftTop" : "rightTop";
+    const topKey = side === "left" ? "leftTop" : "rightTop";
+    const centerKey = side === "left" ? "leftCenter" : "rightCenter";
     const remaining = (id: ToolId) => !bottomTools.includes(id);
-    orders[boundary] = orders[side].slice(0, orders[boundary]).filter(remaining).length;
+    const topEnd = orders[topKey];
+    const centerEnd = topEnd + orders[centerKey];
+    orders[topKey] = orders[side].slice(0, topEnd).filter(remaining).length;
+    orders[centerKey] = orders[side].slice(topEnd, centerEnd).filter(remaining).length;
     orders[side] = orders[side].filter(remaining);
   }
   const bottomInRail = raw.bottomInRail === true;
-  // Older layouts count the Dashboard launcher in the visual index of later icons.
-  const dashboard = raw.dashboardDock;
-  const withoutDashboard = (dock: RailDock) =>
-    dashboard?.side === dock.side && dashboard.band === dock.band && typeof dashboard.index === "number" &&
-    dashboard.index >= 0 && dashboard.index < dock.index ? { ...dock, index: dock.index - 1 } : dock;
+  const dashboardDock = readDock(raw.dashboardDock, DEFAULTS.dashboardDock);
+  const withDashboard = (dock: RailDock) =>
+    !raw.dashboardDock && dock.side === DEFAULTS.dashboardDock.side && dock.band === DEFAULTS.dashboardDock.band
+      ? { ...dock, index: dock.index + 1 }
+      : dock;
   const savedBottomDock = readDock(raw.bottomDock, DEFAULTS.bottomDock);
-  const bottomDock = bottomInRail ? withoutDashboard(savedBottomDock) : savedBottomDock;
-  const modesDock = raw.modesDock ? withoutDashboard(readDock(raw.modesDock, DEFAULTS.modesDock)) : (migratedModesDock ?? { ...DEFAULTS.modesDock });
+  const bottomDock = bottomInRail ? withDashboard(savedBottomDock) : savedBottomDock;
+  const modesDock = raw.modesDock ? withDashboard(readDock(raw.modesDock, DEFAULTS.modesDock)) : (migratedModesDock ?? { ...DEFAULTS.modesDock });
+  const existingForScm = [...(bottomInRail ? [bottomDock] : []), ...(raw.modesDock ? [modesDock] : []), ...(raw.dashboardDock ? [dashboardDock] : [])];
+  const scmDock = raw.scmDock ? withDashboard(readDock(raw.scmDock, DEFAULTS.scmDock)) : (legacyLauncherDock(raw, "scm", existingForScm) ?? { ...DEFAULTS.scmDock });
+  const rawPrefs = readState<Partial<RailPreferences>>("railPreferences", {});
+  const legacyActions: unknown[] = Array.isArray(rawPrefs?.actions) ? rawPrefs.actions : [];
+  const legacyActionOrder = (["shortcuts", "help", "settings"] as const)
+    .slice()
+    .sort((a, b) => {
+      const ai = legacyActions.indexOf(a);
+      const bi = legacyActions.indexOf(b);
+      if (ai >= 0 && bi >= 0) return ai - bi;
+      return 0;
+    });
+  const leftBottomBase = orders.left.length - orders.leftTop - orders.leftCenter
+    + Number(modesDock.side === "left" && modesDock.band === "bottom")
+    + Number(scmDock.side === "left" && scmDock.band === "bottom")
+    + Number(dashboardDock.side === "left" && dashboardDock.band === "bottom")
+    + Number(bottomInRail && bottomDock.side === "left" && bottomDock.band === "bottom");
+  const shortcutsDock = raw.shortcutsDock
+    ? withDashboard(readDock(raw.shortcutsDock, DEFAULTS.shortcutsDock))
+    : { side: "left" as const, band: "bottom" as const, index: leftBottomBase + legacyActionOrder.indexOf("shortcuts") };
+  const helpDock = raw.helpDock
+    ? withDashboard(readDock(raw.helpDock, DEFAULTS.helpDock))
+    : { side: "left" as const, band: "bottom" as const, index: leftBottomBase + legacyActionOrder.indexOf("help") };
+  const settingsFallbackIndex = raw.shortcutsDock || raw.helpDock
+    ? leftBottomBase
+      + Number(shortcutsDock.side === "left" && shortcutsDock.band === "bottom")
+      + Number(helpDock.side === "left" && helpDock.band === "bottom")
+    : leftBottomBase + legacyActionOrder.indexOf("settings");
+  const settingsDock = raw.settingsDock
+    ? withDashboard(readDock(raw.settingsDock, DEFAULTS.settingsDock))
+    : { side: "left" as const, band: "bottom" as const, index: settingsFallbackIndex };
   return {
     sidekickView: raw.sidekickView,
     logsTab,
-    left: sideFrom(raw.left, DEFAULTS.left, LAYOUT_LIMITS.side, orders.left, orders.leftTop),
-    right: sideFrom(raw.right, DEFAULTS.right, LAYOUT_LIMITS.right, orders.right, orders.rightTop),
+    left: sideFrom(raw.left, DEFAULTS.left, LAYOUT_LIMITS.side, orders.left, orders.leftTop, orders.leftCenter),
+    right: sideFrom(raw.right, DEFAULTS.right, LAYOUT_LIMITS.right, orders.right, orders.rightTop, orders.rightCenter),
     projectsExplorerProjectId: typeof raw.projectsExplorerProjectId === "string" && raw.projectsExplorerProjectId.trim() ? raw.projectsExplorerProjectId : null,
     projectsExplorerWidth: clamp(raw.projectsExplorerWidth, LAYOUT_LIMITS.side),
     projectsExplorerSync: typeof raw.projectsExplorerSync === "boolean" ? raw.projectsExplorerSync : DEFAULTS.projectsExplorerSync,
@@ -388,6 +456,11 @@ export function savedLayout(): LayoutState {
     bottomInRail,
     bottomDock,
     modesDock,
+    scmDock,
+    dashboardDock,
+    shortcutsDock,
+    helpDock,
+    settingsDock,
     bottomCollapsed: typeof raw.bottomCollapsed === "boolean" ? raw.bottomCollapsed : DEFAULTS.bottomCollapsed,
     bottomHeight: clamp(raw.bottomHeight, LAYOUT_LIMITS.bottom),
     bottomTools,
@@ -448,6 +521,11 @@ function save(state: LayoutState) {
     bottomInRail: state.bottomInRail,
     bottomDock: state.bottomDock,
     modesDock: state.modesDock,
+    scmDock: state.scmDock,
+    dashboardDock: state.dashboardDock,
+    shortcutsDock: state.shortcutsDock,
+    helpDock: state.helpDock,
+    settingsDock: state.settingsDock,
     bottomCollapsed: state.bottomCollapsed,
     bottomHeight: state.bottomHeight,
     bottomTab: state.bottomTab,
@@ -456,21 +534,41 @@ function save(state: LayoutState) {
   });
 }
 
-function railBands(order: ToolId[], topCount: number) {
-  const count = clampTopCount(topCount, order.length);
-  return { top: order.slice(0, count), bottom: order.slice(count) };
+function railBands(order: ToolId[], topCount: number, centerCount = 0) {
+  const top = clampTopCount(topCount, order.length);
+  const center = clampCenterCount(centerCount, order.length - top);
+  return {
+    top: order.slice(0, top),
+    center: order.slice(top, top + center),
+    bottom: order.slice(top + center),
+  };
 }
 
 export function railBandItems(
-  state: Pick<LayoutState, "left" | "right" | "bottomInRail" | "bottomDock" | "modesDock">,
+  state: Pick<LayoutState, "left" | "right" | "bottomInRail" | "bottomDock" | "modesDock" | "scmDock" | "dashboardDock" | "shortcutsDock" | "helpDock" | "settingsDock">,
   side: SideId,
   band: RailBand,
 ): RailItem[] {
-  const bands = railBands(state[side].order, state[side].topCount);
+  const bands = railBands(state[side].order, state[side].topCount, state[side].centerCount);
   const items: RailItem[] = [...bands[band]];
   const docked: { item: "bottom-panel" | RailLauncher; index: number }[] = [];
   if (state.modesDock.side === side && state.modesDock.band === band) {
     docked.push({ item: "modes", index: state.modesDock.index });
+  }
+  if (state.scmDock.side === side && state.scmDock.band === band) {
+    docked.push({ item: "scm", index: state.scmDock.index });
+  }
+  if (state.dashboardDock.side === side && state.dashboardDock.band === band) {
+    docked.push({ item: "dashboard", index: state.dashboardDock.index });
+  }
+  if (state.shortcutsDock.side === side && state.shortcutsDock.band === band) {
+    docked.push({ item: "shortcuts", index: state.shortcutsDock.index });
+  }
+  if (state.helpDock.side === side && state.helpDock.band === band) {
+    docked.push({ item: "help", index: state.helpDock.index });
+  }
+  if (state.settingsDock.side === side && state.settingsDock.band === band) {
+    docked.push({ item: "settings", index: state.settingsDock.index });
   }
   if (state.bottomInRail && state.bottomDock.side === side && state.bottomDock.band === band) {
     docked.push({ item: "bottom-panel", index: state.bottomDock.index });
@@ -488,7 +586,7 @@ function sameDock(left: RailDock, right: RailDock) {
 
 function findDocked(bands: Record<SideId, Record<RailBand, RailItem[]>>, item: "bottom-panel" | RailLauncher): RailDock | null {
   for (const side of ["left", "right"] as const) {
-    for (const band of ["top", "bottom"] as const) {
+    for (const band of ["top", "center", "bottom"] as const) {
       const index = bands[side][band].indexOf(item);
       if (index >= 0) return { side, band, index };
     }
@@ -610,7 +708,8 @@ export const useLayout = create<LayoutStore>((set, get) => {
       const slot = state[from];
       const index = slot.order.indexOf(tool);
       const order = slot.order.filter(id => id !== tool);
-      const band: RailBand = index < slot.topCount ? "top" : "bottom";
+      const centerCount = clampCenterCount(slot.centerCount, slot.order.length - slot.topCount);
+      const band: RailBand = index < slot.topCount ? "top" : index < slot.topCount + centerCount ? "center" : "bottom";
       const visual = railBandItems(state, from, band);
       const visualPos = visual.indexOf(tool);
       const adjustDock = (dock: RailDock) =>
@@ -618,10 +717,15 @@ export const useLayout = create<LayoutStore>((set, get) => {
           ? { ...dock, index: dock.index - 1 }
           : dock;
       update({
-        [from]: { ...slot, order, topCount: slot.topCount - Number(band === "top"),
+        [from]: { ...slot, order, topCount: slot.topCount - Number(band === "top"), centerCount: centerCount - Number(band === "center"),
           active: slot.active === tool ? order[0] ?? null : slot.active, open: slot.open && order.length > 0 },
         bottomDock: adjustDock(state.bottomDock),
         modesDock: adjustDock(state.modesDock),
+        scmDock: adjustDock(state.scmDock),
+        dashboardDock: adjustDock(state.dashboardDock),
+        shortcutsDock: adjustDock(state.shortcutsDock),
+        helpDock: adjustDock(state.helpDock),
+        settingsDock: adjustDock(state.settingsDock),
         bottomTools: place(state.bottomTools, tool, bottomIndex ?? state.bottomTools.length),
         bottomTab: tool, bottomInRail: false,
         bottomOpen: true, bottomCollapsed: false, zen: false,
@@ -633,17 +737,19 @@ export const useLayout = create<LayoutStore>((set, get) => {
       const bands: Record<SideId, Record<RailBand, RailItem[]>> = {
         left: {
           top: railBandItems(state, "left", "top"),
+          center: railBandItems(state, "left", "center"),
           bottom: railBandItems(state, "left", "bottom"),
         },
         right: {
           top: railBandItems(state, "right", "top"),
+          center: railBandItems(state, "right", "center"),
           bottom: railBandItems(state, "right", "bottom"),
         },
       };
       let fromSide: SideId | null = null;
       let fromBand: RailBand | null = null;
       for (const s of ["left", "right"] as const) {
-        for (const b of ["top", "bottom"] as const) {
+        for (const b of ["top", "center", "bottom"] as const) {
           if (bands[s][b].includes(tool)) {
             fromSide = s;
             fromBand = b;
@@ -663,10 +769,20 @@ export const useLayout = create<LayoutStore>((set, get) => {
       }
       const bottomDock = findDocked(bands, "bottom-panel") ?? state.bottomDock;
       const modesDock = findDocked(bands, "modes") ?? state.modesDock;
+      const scmDock = findDocked(bands, "scm") ?? state.scmDock;
+      const dashboardDock = findDocked(bands, "dashboard") ?? state.dashboardDock;
+      const shortcutsDock = findDocked(bands, "shortcuts") ?? state.shortcutsDock;
+      const helpDock = findDocked(bands, "help") ?? state.helpDock;
+      const settingsDock = findDocked(bands, "settings") ?? state.settingsDock;
       if (tool === "bottom-panel") {
         update({
           bottomDock,
           modesDock,
+          scmDock,
+          dashboardDock,
+          shortcutsDock,
+          helpDock,
+          settingsDock,
           bottomInRail: true,
           bottomOpen: true,
           bottomCollapsed: false,
@@ -676,15 +792,24 @@ export const useLayout = create<LayoutStore>((set, get) => {
         return;
       }
       if (isRailLauncher(tool)) {
-        if (sameDock(modesDock, state.modesDock) && sameDock(bottomDock, state.bottomDock)) return;
-        update({ modesDock, bottomDock });
+        if (
+          sameDock(modesDock, state.modesDock)
+          && sameDock(scmDock, state.scmDock)
+          && sameDock(dashboardDock, state.dashboardDock)
+          && sameDock(shortcutsDock, state.shortcutsDock)
+          && sameDock(helpDock, state.helpDock)
+          && sameDock(settingsDock, state.settingsDock)
+          && sameDock(bottomDock, state.bottomDock)
+        ) return;
+        update({ modesDock, scmDock, dashboardDock, shortcutsDock, helpDock, settingsDock, bottomDock });
         void flushWorkspaceState();
         return;
       }
       const sideOrder = (s: SideId) => {
         const top = bands[s].top.filter(isTool);
+        const center = bands[s].center.filter(isTool);
         const bottom = bands[s].bottom.filter(isTool);
-        return { order: [...top, ...bottom], topCount: top.length };
+        return { order: [...top, ...center, ...bottom], topCount: top.length, centerCount: center.length };
       };
       const nextDest = sideOrder(side);
       if (!fromSide) {
@@ -693,6 +818,11 @@ export const useLayout = create<LayoutStore>((set, get) => {
           [side]: { ...state[side], ...nextDest, active: tool, open: true },
           bottomDock,
           modesDock,
+          scmDock,
+          dashboardDock,
+          shortcutsDock,
+          helpDock,
+          settingsDock,
           bottomTools,
           bottomTab: activeOf(bottomTools, state.bottomTab),
           bottomOpen: state.bottomOpen && bottomTools.length > 0,
@@ -705,10 +835,16 @@ export const useLayout = create<LayoutStore>((set, get) => {
         if (
           sameDock(bottomDock, state.bottomDock)
           && sameDock(modesDock, state.modesDock)
+          && sameDock(scmDock, state.scmDock)
+          && sameDock(dashboardDock, state.dashboardDock)
+          && sameDock(shortcutsDock, state.shortcutsDock)
+          && sameDock(helpDock, state.helpDock)
+          && sameDock(settingsDock, state.settingsDock)
           && sameTools(nextDest.order, state[side].order)
           && nextDest.topCount === state[side].topCount
+          && nextDest.centerCount === state[side].centerCount
         ) return;
-        update({ bottomDock, modesDock, [side]: { ...state[side], ...nextDest } });
+        update({ bottomDock, modesDock, scmDock, dashboardDock, shortcutsDock, helpDock, settingsDock, [side]: { ...state[side], ...nextDest } });
         void flushWorkspaceState();
         return;
       }
@@ -718,6 +854,11 @@ export const useLayout = create<LayoutStore>((set, get) => {
         zen: false,
         bottomDock,
         modesDock,
+        scmDock,
+        dashboardDock,
+        shortcutsDock,
+        helpDock,
+        settingsDock,
         [fromSide]: {
           ...state[fromSide],
           ...nextSource,

@@ -21,24 +21,48 @@ test("Skills drag reaches a rail child outside the nav and a panel on the opposi
     "activity-rail-right": element(968,1000),
     "side-panel-container-right": element(700,968),
   };
-  const layout = {railPreferences:{hidden:[],actions:['shortcuts','help','settings']},left:{},right:{},moveTool:(...args)=>moves.push(args)};
+  const layout = {
+    railPreferences:{hidden:[],actions:[]},
+    left:{},
+    right:{},
+    dashboardDock:{side:"left",band:"center",index:0},
+    shortcutsDock:{side:"left",band:"bottom",index:0},
+    helpDock:{side:"left",band:"bottom",index:1},
+    settingsDock:{side:"left",band:"bottom",index:2},
+    moveTool:(...args)=>moves.push(args),
+  };
   const jsx = (type,props)=>({type,props});
   const bindings = {
     jsx, jsxs:jsx,
     useRef:current=>({current}), useState:value=>[menu ?? value,next=>{menu=next}], useEffect:()=>{},
     useLayout:Object.assign(select=>select ? select(layout) : layout,{getState:()=>layout}),
     isToolId: tool => tool === "skills",
+    isRailLauncher: tool => tool === "modes" || tool === "scm" || tool === "dashboard" || tool === "shortcuts" || tool === "help" || tool === "settings",
     railBandItems(state, side, band) {
-      const {order, topCount} = state[side];
-      const items = band === "top" ? order.slice(0, topCount) : order.slice(topCount);
+      const {order, topCount, centerCount = 0} = state[side];
+      const items = band === "top"
+        ? order.slice(0, topCount)
+        : band === "center"
+          ? order.slice(topCount, topCount + centerCount)
+          : order.slice(topCount + centerCount);
+      const docked = [];
+      if (state.dashboardDock?.side === side && state.dashboardDock.band === band) docked.push({item:"dashboard",index:state.dashboardDock.index});
+      if (state.shortcutsDock?.side === side && state.shortcutsDock.band === band) docked.push({item:"shortcuts",index:state.shortcutsDock.index});
+      if (state.helpDock?.side === side && state.helpDock.band === band) docked.push({item:"help",index:state.helpDock.index});
+      if (state.settingsDock?.side === side && state.settingsDock.band === band) docked.push({item:"settings",index:state.settingsDock.index});
       if (state.bottomInRail && state.bottomDock.side === side && state.bottomDock.band === band) {
-        items.splice(state.bottomDock.index, 0, "bottom-panel");
+        docked.push({item:"bottom-panel",index:state.bottomDock.index});
       }
+      docked.sort((a,b) => a.index - b.index);
+      for (const entry of docked) items.splice(Math.max(0, Math.min(entry.index, items.length)), 0, entry.item);
       return items;
     },
     useRailDrag:()=>drag, getRailDrag:()=>drag, setRailDrag:value=>{drag=value},
     editorDropAt:()=>null, dropRailTool:()=>assert.fail("unexpected editor drop"),
     isEditorTool: tool => tool === "skills", TOOL_ICONS:{}, TOOL_LABELS:{}, toolIsShowing:()=>false,
+    useWaitingCount: () => 2,
+    shortcutBinding: id => id === "show-dashboard" ? "Ctrl+D" : undefined,
+    keybindingLabel: binding => binding,
   };
   layout.right={order:["skills"],topCount:1};
   const exports = {};
@@ -60,16 +84,30 @@ test("Skills drag reaches a rail child outside the nav and a panel on the opposi
   assert.equal(moveBottom.label, "Move to bottom panel");
   moveBottom.onClick();
   assert.equal(moves.pop(), "skills");
-  const utilities = ["rail-bottom-panel", "rail-shortcuts", "rail-help", "rail-settings", "rail-labels"];
+  const utilities = ["rail-bottom-panel", "rail-labels"];
   function utilityIds(side) {
     const rail = exports.ActivityRail({side, changedFiles: 0, onOpenDocs() {}, onOpenSettings() {}});
     return Array.from(rail.props.children.flat(), child => child?.props?.id).filter(id => utilities.includes(id));
   }
   assert.deepEqual(utilityIds("left"), utilities.slice(1));
-  layout.railPreferences = {hidden:["help","skills"],actions:["settings","help","shortcuts"]};
-  assert.deepEqual(utilityIds("left"), ["rail-settings","rail-shortcuts","rail-labels"]);
+  let openedDashboard = 0;
+  const leftWithDashboard = exports.ActivityRail({side:"left", changedFiles:0, onOpenDashboard() { openedDashboard++; }, onOpenDocs() {}, onOpenSettings() {}});
+  const dashboardButton = find(leftWithDashboard, "rail-dashboard");
+  assert.ok(dashboardButton);
+  assert.match(dashboardButton.title, /Dashboard.*2 requests waiting.*Ctrl\+D/);
+  assert.equal(find(leftWithDashboard, "rail-dashboard-badge").count, 2);
+  dashboardButton.onClick();
+  assert.equal(openedDashboard, 1);
+  assert.ok(find(exports.ActivityRail({side:"left", changedFiles:0, onOpenDocs() {}, onOpenSettings() {}}), "rail-shortcuts"));
+  assert.ok(find(exports.ActivityRail({side:"left", changedFiles:0, onOpenDocs() {}, onOpenSettings() {}}), "rail-help"));
+  assert.ok(find(exports.ActivityRail({side:"left", changedFiles:0, onOpenDocs() {}, onOpenSettings() {}}), "rail-settings"));
+  layout.railPreferences = {hidden:["help","skills"],actions:[]};
+  assert.deepEqual(utilityIds("left"), ["rail-labels"]);
+  assert.equal(find(exports.ActivityRail({side:"left",changedFiles:0,onOpenDocs() {},onOpenSettings() {}}), "rail-help"), undefined);
+  assert.ok(find(exports.ActivityRail({side:"left",changedFiles:0,onOpenDocs() {},onOpenSettings() {}}), "rail-shortcuts"));
+  assert.ok(find(exports.ActivityRail({side:"left",changedFiles:0,onOpenDocs() {},onOpenSettings() {}}), "rail-settings"));
   assert.equal(find(exports.ActivityRail({side:"right",changedFiles:0})), undefined);
-  layout.railPreferences = {hidden:[],actions:["shortcuts","help","settings"]};
+  layout.railPreferences = {hidden:[],actions:[]};
   layout.bottomInRail = true;
   layout.bottomDock = {side:"right", band:"bottom", index:0};
   assert.deepEqual(utilityIds("left"), utilities.slice(1));
@@ -82,19 +120,30 @@ test("Skills drag reaches a rail child outside the nav and a panel on the opposi
   layout.toggleRailEntry = id => moves.push(id);
   find(options, "rail-option-skills").onClick();
   assert.equal(moves.pop(), "skills");
-  layout.moveRailAction = (...args) => moves.push(args);
-  find(options, "rail-option-settings").onKeyDown({altKey:true,key:"ArrowUp",preventDefault(){}});
-  assert.deepEqual(moves.pop(), ["settings",1]);
   hit = {dataset:{railGroup:"1"},querySelectorAll:()=>[]};
   find(options, "rail-grip-skills").onPointerUp({currentTarget:{hasPointerCapture:()=>true}});
-  assert.deepEqual(moves.pop(), ["skills","left",0,"bottom"]);
+  assert.deepEqual(moves.pop(), ["skills","left",0,"center"]);
+  hit = {dataset:{railGroup:"3"},querySelectorAll:()=>[]};
   find(options, "rail-grip-settings").onPointerUp({currentTarget:{hasPointerCapture:()=>true}});
-  assert.equal(moves.length, 0);
+  assert.deepEqual(moves.pop(), ["settings","right",0,"top"]);
   menu = null;
+  nodes["activity-rail-right-spacer"] = element(968,1000);
+  for (const [id, tool] of [["rail-dashboard", "dashboard"], ["rail-help", "help"], ["rail-shortcuts", "shortcuts"], ["rail-settings", "settings"]]) {
+    const launcher = find(exports.ActivityRail({side:"left", changedFiles:0, onOpenDashboard() {}, onOpenDocs() {}, onOpenSettings() {}}), id);
+    hit = {id:"activity-rail-right"};
+    launcher.onPointerDown({button:0,clientX:16,clientY:80});
+    events.get("pointermove")({clientX:980,clientY:20});
+    assert.equal(drag.bottomIndex, null);
+    assert.equal(drag.editor, null);
+    events.get("pointerup")({clientX:980,clientY:20});
+    assert.deepEqual(moves.pop(), [tool,"right",0,"top"]);
+    assert.equal(events.size,0);
+  }
+  delete nodes["activity-rail-right-spacer"];
   const panel = find(exports.ActivityRail({side:"right",changedFiles:0}), "rail-bottom-panel");
   nodes["activity-rail-spacer"] = element(0,33);
   hit = {id:"activity-rail"};
-  for (const [y, band] of [[20,"top"],[80,"bottom"]]) {
+  for (const [y, band] of [[20,"top"],[50,"center"],[80,"bottom"]]) {
     panel.onPointerDown({button:0,clientX:980,clientY:80});
     events.get("pointermove")({clientX:16,clientY:y});
     events.get("pointerup")({clientX:16,clientY:y});

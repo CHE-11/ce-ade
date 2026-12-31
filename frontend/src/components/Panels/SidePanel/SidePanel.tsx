@@ -15,7 +15,6 @@ import { ExplorerPanel } from "../ExplorerPanel/ExplorerPanel";
 import { MultiRootExplorerPanel } from "../MultiRootExplorerPanel/MultiRootExplorerPanel";
 import { ProjectsPanel } from "../ProjectsPanel/ProjectsPanel";
 import { SearchPanel } from "../SearchPanel/SearchPanel";
-import { SourceControlPanel } from "../SourceControlPanel/SourceControlPanel";
 import { IssuesPanel } from "../IssuesPanel/IssuesPanel";
 import { PullRequestsPanel } from "../PullRequestsPanel/PullRequestsPanel";
 import { SkillsAndPlugingsPanel } from "../SkillsAndPlugingsPanel/SkillsAndPlugingsPanel";
@@ -113,11 +112,6 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
         allProjects ? <ProjectRequired feature={view === "issues" ? "Issues" : "Pull Request"} /> :
           (view === "issues" ? <IssuesPanel workspace={workspace} ui={ui} instance={side} /> : <PullRequestsPanel workspace={workspace} ui={ui} instance={side} />)
       )}
-      {project && order.includes("scm") ? (
-        <div id="side-view-scm" className={cn("min-h-0 flex-1 flex-col", view === "scm" ? "flex" : "hidden")}>
-          {allProjects ? <ProjectRequired feature="Source Control" /> : <SourceControlPanel workspace={workspace} visible={sideVisible && view === "scm"} />}
-        </div>
-      ) : null}
       {project && order.includes("tasks") ? (
         <div id={side === "left" ? "side-view-tasks" : "side-view-tasks-right"} className={cn("min-h-0 flex-1 flex-col", view === "tasks" ? "flex" : "hidden")}>
           {allProjects ? <ProjectRequired feature="Tasks" /> : <TasksPanel project={project} visible={sideVisible && view === "tasks"} />}

@@ -95,7 +95,7 @@ fn pty_size(rows: u16, cols: u16) -> PtySize {
     }
 }
 
-fn default_shell() -> String {
+pub(crate) fn default_shell() -> String {
     #[cfg(windows)]
     {
         pwsh_program()
@@ -750,7 +750,7 @@ fn posix_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-fn shell_command(
+pub(crate) fn shell_command(
     cwd: &Path,
     shell: &str,
     prefix: &[String],

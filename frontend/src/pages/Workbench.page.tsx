@@ -933,7 +933,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     { id: "show-projects", label: "Show Projects", group: "View", run: () => useLayout.getState().toggleTool("projects") },
     { id: "show-explorer", label: "Show Explorer", group: "View", keybinding: "Mod+Shift+E", global: true, run: () => useLayout.getState().toggleTool("explorer") },
     { id: "show-search", label: "Show Search", group: "View", run: () => useLayout.getState().showTool("search") },
-    { id: "show-scm", label: "Show Source Control", group: "View", keybinding: "Mod+Shift+G", global: true, run: () => useLayout.getState().toggleTool("scm") },
+    { id: "show-scm", label: "Show Source Control", group: "View", keybinding: "Mod+Shift+G", global: true, run: () => useEditor.getState().openChanges({ mode: "git", repo: workspace.activePath ?? undefined }) },
     { id: "show-tasks", label: "Show Tasks", group: "View", disabled: !hasProject, run: () => useLayout.getState().toggleTool("tasks") },
     { id: "show-plugins", label: "Show Plugins", group: "View", keywords: "extensions skills mcp install local folder", run: () => { usePlugins.getState().setPanelView("plugins"); useLayout.getState().showTool("skills"); } },
     { id: "show-skills", label: "Show Skills", group: "View", keywords: "agent instructions knowledge context", run: () => {
@@ -1181,7 +1181,6 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
       <TopBar
         onNewWindow={openWindow.run}
         mode={mode}
-        onModeChange={showWorkspace}
         active={active ?? (multiProject && projectPath ? { id: group?.id ?? "all-projects", name: projectName, path: projectPath, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 } : null)}
         onQuickOpen={() => openQuick("")}
         onDeepSearch={() => openQuick("", "deep-search")}
@@ -1204,7 +1203,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
 
       <div id="workbench" className="flex min-h-0 flex-1">
         {!zen ? (
-          <ActivityRail side="left" changedFiles={ui.changedFiles} onOpenSettings={() => ui.openSettings("app")} onOpenDocs={() => ui.openDocs("home")} />
+          <ActivityRail side="left" changedFiles={ui.changedFiles} onOpenDashboard={() => showWorkspace("dashboard")} onOpenSettings={() => ui.openSettings("app")} onOpenDocs={() => ui.openDocs("home")} />
         ) : null}
 
         {showLeft ? (
@@ -1445,7 +1444,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
           </>
         ) : null}
         {!zen ? (
-          <ActivityRail side="right" changedFiles={ui.changedFiles} />
+          <ActivityRail side="right" changedFiles={ui.changedFiles} onOpenDashboard={() => showWorkspace("dashboard")} onOpenSettings={() => ui.openSettings("app")} onOpenDocs={() => ui.openDocs("home")} />
         ) : null}
       </div>
 

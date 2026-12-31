@@ -1,7 +1,7 @@
 {
   "name": "ce-ade",
   "private": true,
-  "version": "1.0.157",
+  "version": "1.0.158",
   "scripts": {
     "dev": "pnpm --dir frontend dev",
     "daemon": "node scripts/ce-ade-daemon.mjs",

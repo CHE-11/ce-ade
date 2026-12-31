@@ -1,5 +1,6 @@
 import { sessionSummary } from "../lib/agent/session-summary";
-import { AppWindow, ArrowLeftRight, Check, GripVertical, CircleHelp, Keyboard, PanelBottom, Settings, Workflow, type LucideIcon } from "lucide-react";
+import { useWaitingCount } from "../lib/agent/waiting-requests";
+import { AppWindow, ArrowLeftRight, Check, GitBranch, GripVertical, CircleHelp, Keyboard, LayoutDashboard, PanelBottom, Settings, Workflow, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { cn } from "../lib/cn";
 import { keybindingLabel } from "../lib/commands";
@@ -20,6 +21,7 @@ import { TOOL_ICONS } from "./tool-icons";
 type Props = {
   side: SideId;
   changedFiles: number;
+  onOpenDashboard?: () => void;
   onOpenSettings?: () => void;
   onOpenDocs?: () => void;
 };
@@ -29,7 +31,6 @@ const BINDING_IDS: Partial<Record<ToolId, string>> = {
   explorer: "show-explorer",
   search: "search-files",
   codeGraph: "show-code-graph",
-  scm: "show-scm",
   pullRequests: "show-pull-requests",
   issues: "show-issues",
   skills: "show-skills",
@@ -105,7 +106,7 @@ export function WorkspaceRail({ id, side, label, top = [], bottom = [] }: {
   );
 }
 
-const RAIL_UTILITY = new Set(["rail-settings", "rail-help", "rail-shortcuts", "rail-labels"]);
+const RAIL_UTILITY = new Set(["rail-labels"]);
 
 const RAIL_ID: Record<SideId, string> = {
   left: "activity-rail",
@@ -113,13 +114,18 @@ const RAIL_ID: Record<SideId, string> = {
 };
 
 const BAND_ID: Record<SideId, Record<RailBand, string>> = {
-  left: { top: "activity-rail-top", bottom: "activity-rail-bottom" },
-  right: { top: "activity-rail-right-top", bottom: "activity-rail-right-bottom" },
+  left: { top: "activity-rail-top", center: "activity-rail-center", bottom: "activity-rail-bottom" },
+  right: { top: "activity-rail-right-top", center: "activity-rail-right-center", bottom: "activity-rail-right-bottom" },
 };
 
 const SPACER_ID: Record<SideId, string> = {
   left: "activity-rail-spacer",
   right: "activity-rail-right-spacer",
+};
+
+const SPACER_BOTTOM_ID: Record<SideId, string> = {
+  left: "activity-rail-spacer-bottom",
+  right: "activity-rail-right-spacer-bottom",
 };
 
 const PANEL_ID: Record<SideId, string> = {
@@ -141,16 +147,44 @@ function indexAt(buttons: HTMLButtonElement[], y: number) {
   return buttons.length;
 }
 
-/** Above the gap, or in its upper half, is the top band. The lower half, the bottom icons, and the utility buttons are the bottom band. */
+/** Above the top gap is the top band, between the gaps is the vertically centered band, and below the bottom gap is the bottom band. When center is empty, the gap splits into top / center / bottom thirds. */
 function hoverOnSide(side: SideId, y: number): RailHover {
-  const spacer = document.getElementById(SPACER_ID[side])?.getBoundingClientRect();
+  const topSpacer = document.getElementById(SPACER_ID[side])?.getBoundingClientRect();
+  const bottomSpacer = document.getElementById(SPACER_BOTTOM_ID[side])?.getBoundingClientRect();
   const top = bandButtons(side, "top");
+  const center = bandButtons(side, "center");
   const bottom = bandButtons(side, "bottom");
-  if (spacer && y >= spacer.top && y <= spacer.bottom) {
-    const band: RailBand = y < spacer.top + spacer.height / 2 ? "top" : "bottom";
-    return { side, band, index: band === "top" ? top.length : 0 };
+  if (topSpacer && bottomSpacer && center.length === 0) {
+    const gapTop = topSpacer.top;
+    const gapBottom = bottomSpacer.bottom;
+    const gapHeight = gapBottom - gapTop;
+    if (y >= gapTop && y <= gapBottom) {
+      if (y < gapTop + gapHeight / 3) return { side, band: "top", index: top.length };
+      if (y <= gapTop + (gapHeight * 2) / 3) return { side, band: "center", index: 0 };
+      return { side, band: "bottom", index: 0 };
+    }
+    if (y < gapTop) return { side, band: "top", index: indexAt(top, y) };
+    return { side, band: "bottom", index: indexAt(bottom, y) };
   }
-  if (!spacer || y < spacer.top) return { side, band: "top", index: indexAt(top, y) };
+  if (topSpacer && bottomSpacer) {
+    if (y < topSpacer.top) return { side, band: "top", index: indexAt(top, y) };
+    if (y <= topSpacer.bottom) {
+      const band: RailBand = y < topSpacer.top + topSpacer.height / 2 ? "top" : "center";
+      return { side, band, index: band === "top" ? top.length : 0 };
+    }
+    if (y < bottomSpacer.top) return { side, band: "center", index: indexAt(center, y) };
+    if (y <= bottomSpacer.bottom) {
+      const band: RailBand = y < bottomSpacer.top + bottomSpacer.height / 2 ? "center" : "bottom";
+      return { side, band, index: band === "center" ? center.length : 0 };
+    }
+    return { side, band: "bottom", index: indexAt(bottom, y) };
+  }
+  if (topSpacer && y >= topSpacer.top && y <= topSpacer.bottom) {
+    if (y < topSpacer.top + topSpacer.height / 3) return { side, band: "top", index: top.length };
+    if (y <= topSpacer.top + (topSpacer.height * 2) / 3) return { side, band: "center", index: 0 };
+    return { side, band: "bottom", index: 0 };
+  }
+  if (!topSpacer || y < topSpacer.top) return { side, band: "top", index: indexAt(top, y) };
   return { side, band: "bottom", index: indexAt(bottom, y) };
 }
 
@@ -265,13 +299,14 @@ export function usePanelDrag(source: "rail" | "bottom", onMoved?: (tool: RailIte
   return { onPointerDown, suppressClick };
 }
 
-export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }: Props) {
+export function ActivityRail({ side, changedFiles, onOpenDashboard, onOpenSettings, onOpenDocs }: Props) {
   const keybindings = useSettings((state) => state.keybindings);
   const projectPath = useActiveProject()?.path ?? null;
   const runningTasks = useRunningTaskCount(projectPath);
   const taskCount = useTaskCount(projectPath);
   const sentSkills = useSentSkillCount();
   const runningChats = useAgents(state => sessionSummary(state.states).runningCount);
+  const waiting = useWaitingCount();
   const slot = useLayout(state => state[side]);
   const active = useLayout((state) => state[side].active);
   const open = useLayout((state) => state[side].open);
@@ -282,20 +317,29 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
   const settingsBinding = shortcutBinding("settings", keybindings);
   const shortcutsBinding = shortcutBinding("settings-shortcuts", keybindings);
   const modesBinding = shortcutBinding("show-modes", keybindings);
-  const { hidden, actions } = useLayout(state => state.railPreferences);
+  const scmBinding = shortcutBinding("show-scm", keybindings);
+  const dashboardBinding = shortcutBinding("show-dashboard", keybindings);
+  const { hidden } = useLayout(state => state.railPreferences);
   const bottomInRail = useLayout(state => state.bottomInRail);
   const bottomDock = useLayout(state => state.bottomDock);
   const modesDock = useLayout(state => state.modesDock);
+  const scmDock = useLayout(state => state.scmDock);
+  const dashboardDock = useLayout(state => state.dashboardDock);
+  const shortcutsDock = useLayout(state => state.shortcutsDock);
+  const helpDock = useLayout(state => state.helpDock);
+  const settingsDock = useLayout(state => state.settingsDock);
   const bottomShowing = useLayout(state => state.bottomOpen && !state.zen);
   const bottomBinding = shortcutBinding("toggle-bottom", keybindings);
   const hover = drag?.hover?.side === side ? drag.hover : null;
-  const railSnapshot = { left: side === "left" ? slot : useLayout.getState().left, right: side === "right" ? slot : useLayout.getState().right, bottomInRail, bottomDock, modesDock };
-  const visibleTop = railBandItems(railSnapshot, side, "top").filter(id => !hidden.includes(id));
-  const visibleBottom = railBandItems(railSnapshot, side, "bottom").filter(id => !hidden.includes(id));
+  const railSnapshot = { left: side === "left" ? slot : useLayout.getState().left, right: side === "right" ? slot : useLayout.getState().right, bottomInRail, bottomDock, modesDock, scmDock, dashboardDock, shortcutsDock, helpDock, settingsDock };
+  const isVisible = (id: RailItem) => !hidden.includes(id) && (id !== "dashboard" || Boolean(onOpenDashboard)) && (id !== "help" || Boolean(onOpenDocs)) && (id !== "settings" || Boolean(onOpenSettings));
+  const visibleTop = railBandItems(railSnapshot, side, "top").filter(isVisible);
+  const visibleCenter = railBandItems(railSnapshot, side, "center").filter(isVisible);
+  const visibleBottom = railBandItems(railSnapshot, side, "bottom").filter(isVisible);
 
   const renderTool = (tool: RailItem, index: number, band: RailBand, bandCount: number) => {
     const showBefore = hover?.band === band && hover.index === index;
-    const showAfter = band === "bottom" && index === bandCount - 1 && hover?.band === "bottom" && hover.index === bandCount;
+    const showAfter = (band === "bottom" || band === "center") && index === bandCount - 1 && hover?.band === band && hover.index === bandCount;
     if (tool === "bottom-panel") return (
         <button
           id="rail-bottom-panel"
@@ -314,19 +358,54 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
           {labels ? <RailCaption id="rail-bottom-panel-caption" text="Bottom panel" /> : null}
         </button>
     );
-    if (tool === "modes") {
+    if (tool === "dashboard") {
+      if (!onOpenDashboard) return null;
       const label = entryLabels[tool];
+      const description = waiting ? `${label} · ${waiting} ${waiting === 1 ? "request" : "requests"} waiting` : label;
+      return (
+        <button
+          id="rail-dashboard"
+          key={tool}
+          type="button"
+          aria-label={description}
+          title={dashboardBinding ? `${description} (${keybindingLabel(dashboardBinding)})` : description}
+          onPointerDown={(event) => onPointerDown(event, tool)}
+          onClick={() => {
+            if (suppressClick.current) return;
+            onOpenDashboard();
+          }}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            setMenu({ tool, band, x: event.clientX, y: event.clientY });
+          }}
+          className={cn(railButtonClass(labels), drag?.tool === tool && "opacity-40")}
+        >
+          {showBefore ? <DropLine id={`rail-drop-${side}-${band}-${tool}`} edge="top" /> : null}
+          {showAfter ? <DropLine id={`rail-drop-${side}-bottom-end`} edge="bottom" /> : null}
+          <span id="rail-dashboard-glyph" className="relative flex size-5 shrink-0 items-center justify-center">
+            <LayoutDashboard id="rail-dashboard-icon" size={20} strokeWidth={1.5} />
+            {waiting > 0 ? <RailCount id="rail-dashboard-badge" count={waiting} tone="bg-amber-600" labeled={labels} /> : null}
+          </span>
+          {labels ? <RailCaption id="rail-dashboard-caption" text={label} /> : null}
+        </button>
+      );
+    }
+    if (tool === "modes" || tool === "scm") {
+      const label = entryLabels[tool];
+      const binding = tool === "modes" ? modesBinding : scmBinding;
+      const badge = tool === "scm" ? changedFiles : 0;
       return (
         <button
           id={`rail-${tool}`}
           key={tool}
           type="button"
-          aria-label={label}
-          title={modesBinding ? `${label} (${keybindingLabel(modesBinding)})` : label}
+          aria-label={badge > 0 ? `${label}, ${badge}` : label}
+          title={binding ? `${label} (${keybindingLabel(binding)})` : label}
           onPointerDown={(event) => onPointerDown(event, tool)}
           onClick={() => {
             if (suppressClick.current) return;
-            useEditor.getState().openModes();
+            if (tool === "modes") useEditor.getState().openModes();
+            else useEditor.getState().openChanges({ mode: "git" });
           }}
           onContextMenu={(event) => {
             event.preventDefault();
@@ -337,9 +416,103 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
           {showBefore ? <DropLine id={`rail-drop-${side}-${band}-${tool}`} edge="top" /> : null}
           {showAfter ? <DropLine id={`rail-drop-${side}-bottom-end`} edge="bottom" /> : null}
           <span id={`rail-${tool}-glyph`} className="relative flex size-5 shrink-0 items-center justify-center">
-            <Workflow id={`rail-${tool}-icon`} size={20} strokeWidth={1.5} />
+            {tool === "modes" ? (
+              <Workflow id={`rail-${tool}-icon`} size={20} strokeWidth={1.5} />
+            ) : (
+              <GitBranch id={`rail-${tool}-icon`} size={20} strokeWidth={1.5} />
+            )}
+            {badge > 0 ? <RailCount id="rail-scm-badge" count={badge} tone="bg-sky-600" labeled={labels} /> : null}
           </span>
           {labels ? <RailCaption id={`rail-${tool}-caption`} text={label} /> : null}
+        </button>
+      );
+    }
+    if (tool === "shortcuts") {
+      const label = entryLabels[tool];
+      return (
+        <button
+          id="rail-shortcuts"
+          key={tool}
+          type="button"
+          aria-label="Keyboard shortcuts"
+          title={shortcutsBinding ? `Keyboard shortcuts (${keybindingLabel(shortcutsBinding)})` : "Keyboard shortcuts"}
+          onPointerDown={(event) => onPointerDown(event, tool)}
+          onClick={() => {
+            if (suppressClick.current) return;
+            useEditor.getState().openShortcuts();
+          }}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            setMenu({ tool, band, x: event.clientX, y: event.clientY });
+          }}
+          className={cn(railButtonClass(labels), drag?.tool === tool && "opacity-40")}
+        >
+          {showBefore ? <DropLine id={`rail-drop-${side}-${band}-${tool}`} edge="top" /> : null}
+          {showAfter ? <DropLine id={`rail-drop-${side}-bottom-end`} edge="bottom" /> : null}
+          <span id="rail-shortcuts-glyph" className="relative flex size-5 shrink-0 items-center justify-center">
+            <Keyboard id="rail-shortcuts-icon" size={20} strokeWidth={1.5} />
+          </span>
+          {labels ? <RailCaption id="rail-shortcuts-caption" text={label} /> : null}
+        </button>
+      );
+    }
+    if (tool === "help") {
+      if (!onOpenDocs) return null;
+      const label = entryLabels[tool];
+      return (
+        <button
+          id="rail-help"
+          key={tool}
+          type="button"
+          aria-label="Documentation"
+          title="Documentation"
+          onPointerDown={(event) => onPointerDown(event, tool)}
+          onClick={() => {
+            if (suppressClick.current) return;
+            onOpenDocs();
+          }}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            setMenu({ tool, band, x: event.clientX, y: event.clientY });
+          }}
+          className={cn(railButtonClass(labels), drag?.tool === tool && "opacity-40")}
+        >
+          {showBefore ? <DropLine id={`rail-drop-${side}-${band}-${tool}`} edge="top" /> : null}
+          {showAfter ? <DropLine id={`rail-drop-${side}-bottom-end`} edge="bottom" /> : null}
+          <span id="rail-help-glyph" className="relative flex size-5 shrink-0 items-center justify-center">
+            <CircleHelp id="rail-help-icon" size={20} strokeWidth={1.5} />
+          </span>
+          {labels ? <RailCaption id="rail-help-caption" text={label} /> : null}
+        </button>
+      );
+    }
+    if (tool === "settings") {
+      if (!onOpenSettings) return null;
+      const label = entryLabels[tool];
+      return (
+        <button
+          id="rail-settings"
+          key={tool}
+          type="button"
+          aria-label="Settings"
+          title={settingsBinding ? `Settings (${keybindingLabel(settingsBinding)})` : "Settings"}
+          onPointerDown={(event) => onPointerDown(event, tool)}
+          onClick={() => {
+            if (suppressClick.current) return;
+            onOpenSettings();
+          }}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            setMenu({ tool, band, x: event.clientX, y: event.clientY });
+          }}
+          className={cn(railButtonClass(labels), drag?.tool === tool && "opacity-40")}
+        >
+          {showBefore ? <DropLine id={`rail-drop-${side}-${band}-${tool}`} edge="top" /> : null}
+          {showAfter ? <DropLine id={`rail-drop-${side}-bottom-end`} edge="bottom" /> : null}
+          <span id="rail-settings-glyph" className="relative flex size-5 shrink-0 items-center justify-center">
+            <Settings id="rail-settings-icon" size={20} strokeWidth={1.5} />
+          </span>
+          {labels ? <RailCaption id="rail-settings-caption" text={label} /> : null}
         </button>
       );
     }
@@ -384,7 +557,6 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
           ) : (
             <Icon id={`rail-${tool}-icon`} size={20} strokeWidth={1.5} />
           )}
-          {tool === "scm" && changedFiles > 0 ? <RailCount id="rail-scm-badge" count={changedFiles} tone="bg-sky-600" labeled={labels} /> : null}
           {tool === "skills" && sentSkills > 0 ? <RailCount id="rail-skills-badge" count={sentSkills} tone="bg-violet-600" labeled={labels} /> : null}
           {tool === "history" && runningChats > 0 ? <RailCount id="rail-history-badge" count={runningChats} tone="bg-violet-600" labeled={labels} /> : null}
           {tasksBadge > 0 ? <RailCount id="rail-tasks-badge" count={tasksBadge} tone={runningTasks > 0 ? "bg-lime-600" : "bg-sky-600"} labeled={labels} /> : null}
@@ -394,46 +566,6 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
     );
   };
 
-  const utilities = {
-    shortcuts: (
-      <button
-        id="rail-shortcuts" key="shortcuts"
-        type="button"
-        aria-label="Keyboard shortcuts"
-        title={shortcutsBinding ? `Keyboard shortcuts (${keybindingLabel(shortcutsBinding)})` : "Keyboard shortcuts"}
-        onClick={() => useEditor.getState().openShortcuts()}
-        className={railButtonClass(labels)}
-      >
-        <span id="rail-shortcuts-glyph" className="relative flex size-5 shrink-0 items-center justify-center">
-          <Keyboard id="rail-shortcuts-icon" size={20} strokeWidth={1.5} />
-        </span>
-        {labels ? <RailCaption id="rail-shortcuts-caption" text="Shortcuts" /> : null}
-      </button>
-    ),
-    help: onOpenDocs && (
-      <button id="rail-help" key="help" type="button" aria-label="Documentation" title="Documentation" onClick={onOpenDocs} className={railButtonClass(labels)}>
-        <span id="rail-help-glyph" className="relative flex size-5 shrink-0 items-center justify-center">
-          <CircleHelp id="rail-help-icon" size={20} strokeWidth={1.5} />
-        </span>
-        {labels ? <RailCaption id="rail-help-caption" text="Docs" /> : null}
-      </button>
-    ),
-    settings: onOpenSettings && (
-      <button
-        id="rail-settings" key="settings"
-        type="button"
-        aria-label="Settings"
-        title={settingsBinding ? `Settings (${keybindingLabel(settingsBinding)})` : "Settings"}
-        onClick={onOpenSettings}
-        className={railButtonClass(labels)}
-      >
-        <span id="rail-settings-glyph" className="relative flex size-5 shrink-0 items-center justify-center">
-          <Settings id="rail-settings-icon" size={20} strokeWidth={1.5} />
-        </span>
-        {labels ? <RailCaption id="rail-settings-caption" text="Settings" /> : null}
-      </button>
-    ),
-  };
   const selected = menu?.tool;
   return (
     <nav
@@ -452,12 +584,28 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
       </div>
       <div id={SPACER_ID[side]} className="relative w-full flex-1">
         {hover?.band === "top" && hover.index === visibleTop.length ? (
-          <span id={`rail-drop-zone-${side}-top`} className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-sky-500/10">
+          <span id={`rail-drop-zone-${side}-top`} className={cn("pointer-events-none absolute inset-x-0 top-0 bg-sky-500/10", visibleCenter.length === 0 ? "h-2/3" : "h-1/2")}>
             <DropLine id={`rail-drop-${side}-top-end`} edge="top" />
           </span>
         ) : null}
+        {hover?.band === "center" && hover.index === 0 ? (
+          <span id={`rail-drop-zone-${side}-center-top`} className={cn("pointer-events-none absolute inset-x-0 bottom-0 bg-sky-500/10", visibleCenter.length === 0 ? "h-1/3" : "h-1/2")}>
+            {visibleCenter.length === 0 ? <DropLine id={`rail-drop-${side}-center-empty`} edge="bottom" /> : null}
+          </span>
+        ) : null}
+      </div>
+      <div id={BAND_ID[side].center} className="contents">
+        {visibleCenter.map((tool, index) => renderTool(tool, index, "center", visibleCenter.length))}
+      </div>
+      <div id={SPACER_BOTTOM_ID[side]} className="relative w-full flex-1">
+        {visibleCenter.length === 0 && hover?.band === "center" && hover.index === 0 ? (
+          <span id={`rail-drop-zone-${side}-center-bottom`} className="pointer-events-none absolute inset-x-0 top-0 h-1/3 bg-sky-500/10" />
+        ) : null}
+        {visibleCenter.length > 0 && hover?.band === "center" && hover.index === visibleCenter.length ? (
+          <span id={`rail-drop-zone-${side}-center-end`} className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-sky-500/10" />
+        ) : null}
         {hover?.band === "bottom" && hover.index === 0 ? (
-          <span id={`rail-drop-zone-${side}-bottom`} className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-sky-500/10">
+          <span id={`rail-drop-zone-${side}-bottom`} className={cn("pointer-events-none absolute inset-x-0 bottom-0 bg-sky-500/10", visibleCenter.length === 0 ? "h-2/3" : "h-1/2")}>
             {visibleBottom.length === 0 ? <DropLine id={`rail-drop-${side}-bottom-start`} edge="bottom" /> : null}
           </span>
         ) : null}
@@ -466,7 +614,6 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
         {visibleBottom.map((tool, index) => renderTool(tool, index, "bottom", visibleBottom.length))}
       </div>
 
-      {side === "left" && actions.map(id => hidden.includes(id) ? null : utilities[id])}
       {side === "left" && <RailLabelsSwitch id="rail-labels" labels={labels} />}
       {menu ? (
         <ContextMenu id={`rail-menu-${selected ?? side}`} label="Customize activity rails" x={menu.x} y={menu.y}
@@ -520,21 +667,20 @@ export function ActivityRail({ side, changedFiles, onOpenSettings, onOpenDocs }:
 }
 
 const entryLabels: Record<RailEntry, string> = {
-  ...TOOL_LABELS, "bottom-panel": "Bottom panel", modes: "Modes", shortcuts: "Shortcuts", help: "Docs", settings: "Settings",
+  ...TOOL_LABELS, "bottom-panel": "Bottom panel", modes: "Modes", scm: "Source Control", dashboard: "Dashboard", shortcuts: "Shortcuts", help: "Docs", settings: "Settings",
 };
 
 type RailGroup = { title: string; items: RailEntry[]; side?: SideId; band?: RailBand };
 
 function RailOptions() {
   const state = useLayout();
-  const { hidden, actions } = state.railPreferences;
+  const { hidden } = state.railPreferences;
   const groups: RailGroup[] = [];
   for (const side of ["left", "right"] as const) {
-    for (const band of ["top", "bottom"] as const) {
+    for (const band of ["top", "center", "bottom"] as const) {
       groups.push({ title: (side === "left" ? "Left" : "Right") + " / " + band, side, band, items: railBandItems(state, side, band) });
     }
   }
-  groups.push({ title: "Left / actions", items: actions });
   const [drop, setDrop] = useState<{ group: number; index: number } | null>(null);
 
   function move(id: RailEntry, group: RailGroup, index: number) {

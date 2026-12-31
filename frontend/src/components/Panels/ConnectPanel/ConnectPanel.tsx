@@ -19,7 +19,8 @@ import { PairDevice } from "./PairDevice";
 import { RelaySettings } from "./RelaySettings";
 import { devPair } from "@/lib/dev-pair-runtime";
 import { DevPairPanel } from "./DevPairPanel";
-import { DaemonPanel } from "./DaemonPanel";
+import { RemoteWorkspaceButton } from "./RemoteWorkbench";
+import { WorkspaceHosting } from "./WorkspaceHosting";
 
 export function ConnectPanel({editor = false}: {editor?: boolean}) {
   const id = "connect-host-" + useId();
@@ -304,7 +305,8 @@ export function ConnectRuntime() {
     {connection && <Hosted key={session} relay={connection} observe={observe} bridge={bridge} sources={connectSources()}
       sharing={SharingControls} render={view => sharing ? createPortal(view, sharing) : null} />}
     {createPortal(<div id="connect-content" className="mx-auto max-w-2xl px-3 pb-4 text-[12px] leading-[18px] text-zinc-200 [overflow-wrap:anywhere] [&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-sky-500 [&_summary:focus-visible]:outline-sky-500 [&_button:active]:brightness-90 [&_button]:motion-reduce:transition-none">
-    <div hidden={!!computer}><DaemonPanel name={label.trim() || "My desktop"}/></div>
+    {!computer && <RemoteWorkspaceButton id="connect-open-workspace" className="my-3 h-8 w-full gap-2" name={label.trim() || "My desktop"}/>}
+    {!computer && <WorkspaceHosting origin={relayUrl} name={label}/>}
     {pair && <DevPairPanel pair={pair} />}
     <details id="connect-desktop-sharing" open={!!pair || !!computer || !!relay || hasComputers || !!phones.length || undefined}
       className={pair ? "" : "border-t border-zinc-800"}>

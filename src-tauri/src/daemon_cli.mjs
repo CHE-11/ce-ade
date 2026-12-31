@@ -12,7 +12,7 @@ input.once("close", () => {
 });
 const [line] = await once(input, "line");
 process.stdin.unref();
-const sources = JSON.parse(line);
+const { sources, management } = JSON.parse(line);
 if (Number(process.versions.node.split(".")[0]) < 24) {
   console.error("ce-ade daemon requires Node.js 24 or newer on PATH.");
   process.exit(1);
@@ -35,6 +35,17 @@ const hooks = registerHooks({
     return { shortCircuit: true, format, source: files.get(url) };
   },
 });
-const { runCli } = await import(new URL("scripts/ce-ade-daemon.mjs", base));
+const { runCli, manageHost } = await import(new URL("scripts/ce-ade-daemon.mjs", base));
 hooks.deregister();
-await runCli(process.argv.slice(2), exe);
+if (!management) await runCli(process.argv.slice(2), exe);
+else {
+  // The only stdout frame on this private pipe is the typed admin result.
+  console.log = () => {};
+  try {
+    const result = await manageHost(management.directory, exe, management.command);
+    process.stdout.write(JSON.stringify(result ?? null));
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}

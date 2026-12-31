@@ -176,7 +176,7 @@ type EditorStore = {
   setTerminal: (tabId: string, patch: { shell?: string; exited?: boolean; exitCode?: number | null; used?: boolean }) => void;
   /** Focuses the session's tab, or opens one. A session has at most one tab. */
   openPlan: (agent: string, session: string) => string;
-  openApiChat: (key: string, title: string, canClose?: ChatEditorTab["canClose"], replaceKey?: string) => string;
+  openApiChat: (key: string, title: string, canClose?: ChatEditorTab["canClose"], replaceKey?: string, group?: string) => string;
   openAgent: (agent: string, session: string, options?: OpenOptions) => string;
   /** Points an agent tab at another session, or focuses the tab that already shows it. */
   retargetAgent: (tabId: string, agent: string, session: string) => void;
@@ -1030,7 +1030,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       set({ tabs: { ...tabs, [id]: { ...tab, sidekickView } } });
       schedulePersist();
     },
-    openApiChat: (key, title, canClose, replaceKey) => {
+    openApiChat: (key, title, canClose, replaceKey, targetGroup) => {
       const state = get();
       const chats = Object.values(state.tabs).filter(tab => tab.kind === "apiChat");
       const existing = chats.find(tab => tab.key === key);
@@ -1040,7 +1040,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       }
       const previous = replaceKey && chats.find(tab => tab.key === replaceKey);
       const group = previous && groupOf(previous.id);
-      if (!previous || !group) return open({ kind: "apiChat", key, title, canClose });
+      if (!previous || !group) return open({ kind: "apiChat", key, title, canClose }, targetGroup ? { group: targetGroup } : undefined);
 
       // A fresh session gets its own identity while keeping the tab's slot and pin.
       const next = { ...previous, key, title, canClose };

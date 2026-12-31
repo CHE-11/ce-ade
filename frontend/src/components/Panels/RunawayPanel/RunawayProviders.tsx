@@ -7,6 +7,8 @@ import { useSettings } from "../../../lib/stores/settings";
 import { usageStore } from "../../../lib/provider-usage-store";
 import { supported } from "../../../lib/provider-usage";
 import { invalidProvider, move, quotaLeft } from "../../../lib/runaway-config";
+import { Combobox } from "../../Combobox";
+import { AgentMark } from "../../Settings/AgentCombobox";
 import { ModelCombobox } from "../../Settings/ModelCombobox";
 import { useAgentComposerModels } from "../../Agent/useAgentComposerModels";
 
@@ -64,6 +66,7 @@ function Combinations({p,id,update}:{p:RunawayProvider;id:string;update(p:Runawa
 export function RunawayProviders({rows,id,change}:{rows:RunawayProvider[];id:string;change(rows:RunawayProvider[]):void}) {
   const {enabledAgents,agentOrder,customAgents} = useSettings(s=>s.agents);
   const names = selectableAgents([...BUILTIN_AGENTS,...customAgents.map(c=>c.name)],enabledAgents,agentOrder);
+  const remaining = names.filter(agent => !rows.some(row => row.agent === agent));
   const readings = useSyncExternalStore(usageStore.subscribe,usageStore.snapshot);
   const membership = JSON.stringify(names.filter(n=>supported.has(n)));
   useEffect(()=>usageStore.watch(JSON.parse(membership)),[membership]);
@@ -78,10 +81,27 @@ export function RunawayProviders({rows,id,change}:{rows:RunawayProvider[];id:str
   }
   return <section className="space-y-2">
     <div className="flex flex-wrap items-center justify-between gap-1"><h3 className="font-medium">Providers</h3>
-      <select aria-label="Add provider" value="" onChange={e=>change([...rows,{agent:e.target.value,star:0,combos:[empty()]}])}>
-        <option disabled value="">+ Add provider</option>
-        {names.filter(n=>!rows.some(p=>p.agent===n)).map(n=><option key={n} value={n} disabled={!supported.has(n)||quotaLeft(readings.get(n)?.data)===null || readings.get(n)?.stale}>{builtinAgentLabel(n)} · {quota(n)}</option>)}
-      </select>
+      <Combobox
+        id={`${id}-add-provider`}
+        aria-label="Add provider"
+        className="w-40"
+        value=""
+        placeholder={remaining.length ? "+ Add provider" : "No more providers"}
+        disabled={!remaining.length}
+        searchable
+        iconFor={agent => <AgentMark id={`${id}-provider-icon-${encodeURIComponent(agent)}`} agent={agent} />}
+        onValueChange={agent => change([...rows, { agent, star: 0, combos: [empty()] }])}
+      >
+        {remaining.map(agent => {
+          const reading = readings.get(agent);
+          const disabled = !supported.has(agent) || quotaLeft(reading?.data) === null || reading?.stale;
+          return (
+            <option id={`${id}-provider-option-${encodeURIComponent(agent)}`} key={agent} value={agent} disabled={disabled}>
+              {builtinAgentLabel(agent)} · {quota(agent)}
+            </option>
+          );
+        })}
+      </Combobox>
     </div>
     <p className="text-zinc-400">Providers run in order. Star one combination per provider to plan and review work.</p>
     {rows.map((p,i)=><div key={p.agent} className="space-y-1 border-t border-zinc-800 pt-2" onDragOver={e=>e.preventDefault()} onDrop={e=>{

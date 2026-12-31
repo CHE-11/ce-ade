@@ -25,7 +25,7 @@ test("the merged Skills & Plugins tool replaces saved Plugins placements, moves 
     const before = useLayout.getState();
     assert.equal(sideOf(before, "skills"), "right");
     assert.equal(sideOf(before, "plugins"), null);
-    assert.deepEqual(railBandItems(before, "right", "top").slice(0, 2), ["skills", "modes"]);
+    assert.deepEqual(railBandItems(before, "right", "top").slice(0, 3), ["dashboard", "skills", "modes"]);
     assert.ok(![...before.left.order, ...before.right.order].includes("aichat"));
     assert.equal(before.right.active, "skills");
     assert.deepEqual(before.right.order.slice(before.right.topCount), ["history", "logs"]);

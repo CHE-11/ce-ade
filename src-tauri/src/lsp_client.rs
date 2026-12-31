@@ -59,7 +59,7 @@ type Reply = Result<Value, (i64, String)>;
 pub struct Protocol {
     pub id: u64,
     project: String,
-    app: AppHandle,
+    app: Option<AppHandle>,
     stdin: Arc<Mutex<ChildStdin>>,
     next_id: AtomicU64,
     pending: Mutex<HashMap<u64, Sender<Reply>>>,
@@ -82,7 +82,7 @@ impl Protocol {
     pub fn new(
         id: u64,
         project: String,
-        app: AppHandle,
+        app: Option<AppHandle>,
         stdin: Arc<Mutex<ChildStdin>>,
         label: String,
         initialization_options: Option<Value>,
@@ -197,10 +197,14 @@ impl Protocol {
                 self.reply(id, Value::Null);
             }
             "workspace/applyEdit" => {
+                let Some(app) = &self.app else {
+                    self.reply(id, json!({"applied":false,"failureReason":"Remote edits require review."}));
+                    return;
+                };
                 let request_id = id_key(id);
                 Self::lock(&self.apply_edits).insert(request_id.clone(), id.clone());
                 let edit = params.get("edit").cloned().unwrap_or(Value::Null);
-                let _ = self.app.emit(
+                let _ = app.emit(
                     "lsp-apply-edit",
                     LspApplyEditEvent {
                         id: self.id,
@@ -210,8 +214,8 @@ impl Protocol {
                 );
             }
             "window/showMessageRequest" => {
-                if let Some(text) = params.get("message").and_then(Value::as_str) {
-                    let _ = self.app.emit(
+                if let Some(app) = &self.app && let Some(text) = params.get("message").and_then(Value::as_str) {
+                    let _ = app.emit(
                         "lsp-log",
                         LspLogEvent {
                             id: self.id,
@@ -234,8 +238,8 @@ impl Protocol {
                 self.queue_diagnostics(uri, diagnostics);
             }
             "window/logMessage" | "window/showMessage" => {
-                if let Some(text) = params.get("message").and_then(Value::as_str) {
-                    let _ = self.app.emit(
+                if let Some(app) = &self.app && let Some(text) = params.get("message").and_then(Value::as_str) {
+                    let _ = app.emit(
                         "lsp-log",
                         LspLogEvent {
                             id: self.id,
@@ -277,21 +281,24 @@ impl Protocol {
         }
         let latest = progress.values().last().cloned();
         drop(progress);
-        let _ = self.app.emit("lsp-progress", LspProgressEvent { id: self.id, text: latest });
+        if let Some(app) = &self.app {
+            let _ = app.emit("lsp-progress", LspProgressEvent { id: self.id, text: latest });
+        }
     }
 
     fn queue_diagnostics(&self, uri: String, diagnostics: Value) {
         if uri.is_empty() {
             return;
         }
+        if self.app.is_none() && !Self::lock(&self.documents).contains(&uri) { return; }
         Self::lock(&self.diagnostics).insert(uri.clone(), diagnostics);
+        let Some(app) = self.app.clone() else { return };
         let mut scheduled = Self::lock(&self.diag_scheduled);
         if !scheduled.insert(uri.clone()) {
             return;
         }
         drop(scheduled);
         let id = self.id;
-        let app = self.app.clone();
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(DIAGNOSTIC_COALESCE_MS));
             crate::lsp::emit_coalesced_diagnostics(id, &uri, app);
@@ -304,7 +311,8 @@ impl Protocol {
     }
 
     pub fn emit_diagnostics(&self, uri: &str, diagnostics: Value) {
-        let _ = self.app.emit(
+        let Some(app) = &self.app else { return };
+        let _ = app.emit(
             "lsp-diagnostics",
             LspDiagnosticsEvent {
                 id: self.id,

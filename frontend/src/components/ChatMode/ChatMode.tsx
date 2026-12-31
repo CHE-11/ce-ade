@@ -138,6 +138,8 @@ export function ChatWorkspace({ explorerChat, onShowChat, visible: agentVisible,
   }, [busy, state.tabs]);
   const sessions = useRef(new Map<string, Session>());
   const writes = useRef(Promise.resolve());
+  const pendingNewChat = useRef<{ group?: string } | null>(null);
+  const markPendingRef = useRef<((key: string | undefined) => void) | null>(null);
   const active = state.tabs.find(t => t.key === focused);
   const current = focused ? sessions.current.get(focused) : undefined;
   const visibleProjects = JSON.stringify([...new Set(state.tabs.filter(t => shown.includes(t.key)).map(t => t.project))]);
@@ -151,6 +153,7 @@ export function ChatWorkspace({ explorerChat, onShowChat, visible: agentVisible,
     const ids = Object.values(editor.tabs).filter(tab => tab.kind === "apiChat" && tab.key !== LOCAL_CHAT).map(tab => tab.id);
     if (ids.length) editor.closeTabs(ids);
     sessions.current.clear();
+    pendingNewChat.current = null;
     setLoadedFolder(undefined);
     set(restoreTabs([]));
     setBusy(new Set());
@@ -165,10 +168,21 @@ export function ChatWorkspace({ explorerChat, onShowChat, visible: agentVisible,
   useEffect(() => {
     if (!started || !folder) return;
     let stale = false;
-    void chatModeRequest(folder, { kind: "open" }).then(({ projects, state }) => {
+    void chatModeRequest(folder, { kind: "open" }).then(({ projects, state: saved }) => {
       if (stale) return;
       setProjects(projects);
-      set(restoreTabs([UNFILED, ...projects.map(p => p.id)], startupState(secondaryWindow(), state)));
+      const restored = restoreTabs([UNFILED, ...projects.map(p => p.id)], startupState(secondaryWindow(), saved));
+      const pending = pendingNewChat.current;
+      pendingNewChat.current = null;
+      if (pending) {
+        const next = openBlankChat(restored, UNFILED, sessions.current);
+        set(next);
+        setLoadedFolder(folder);
+        markPendingRef.current?.(next.active);
+        activate(next.active, undefined, pending.group);
+        return;
+      }
+      set(restored);
       setLoadedFolder(folder);
     }).catch(e => { if (!stale) fail(e); });
     return () => { stale = true; };
@@ -296,9 +310,9 @@ export function ChatWorkspace({ explorerChat, onShowChat, visible: agentVisible,
     }
     return true;
   }
-  function activate(key: string, replaceKey?: string) {
+  function activate(key: string, replaceKey?: string, group?: string) {
     closeAgentFile();
-    useEditor.getState().openApiChat(key, "New chat", () => canCloseChat(key), replaceKey);
+    useEditor.getState().openApiChat(key, "New API Chat", () => canCloseChat(key), replaceKey, group);
   }
   const previous = useRef(open);
   useLayoutEffect(() => {
@@ -337,15 +351,21 @@ export function ChatWorkspace({ explorerChat, onShowChat, visible: agentVisible,
       const doc = documents.tabs.find(t => t.id === item.key);
       if (!tab && !doc) continue;
       const title = doc?.title || tab?.arenaLabel || titles.get(tab?.id ?? "draft-" + item.key) ||
-        sessions.current.get(item.key)?.useAiChat.getState().conversation?.title || "New chat";
+        sessions.current.get(item.key)?.useAiChat.getState().conversation?.title || "New API Chat";
       if (item.title !== title) updates[item.id] = { ...item, title };
     }
     if (Object.keys(updates).length) useEditor.setState({ tabs: { ...editor.tabs, ...updates } });
   }, [state.tabs, history, open, documents.docs]);
 
   const openChats = state.tabs.filter(tab => open.includes(tab.key));
-  const { newChat, replaceChat, focusOnReady } = useNewChat(
-    visible && loaded && !!focused && focused !== LOCAL_CHAT && !action, state.active, replaceKey => {
+  const { newChat, replaceChat, markPending, focusOnReady } = useNewChat(
+    visible && loaded && !!focused && focused !== LOCAL_CHAT && !action, state.active, (replaceKey, group) => {
+      if (!folder) return;
+      if (!loaded) {
+        pendingNewChat.current = { group };
+        start(true);
+        return;
+      }
       if (replaceKey && !canCloseChat(replaceKey)) return;
       setQuery("");
       showSidebar("chats");
@@ -354,9 +374,10 @@ export function ChatWorkspace({ explorerChat, onShowChat, visible: agentVisible,
         ? selectChat(state, UNFILED, undefined, true)
         : openBlankChat(state, UNFILED, sessions.current);
       set(next);
-      activate(next.active, replaceKey);
+      activate(next.active, replaceKey, group);
       return next.active;
     });
+  markPendingRef.current = markPending;
 
   function select(chats: ChatRow[]) {
     setQuery("");

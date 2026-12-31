@@ -218,6 +218,43 @@ fn read_tab_style<'de, D: serde::Deserializer<'de>>(d: D) -> Result<TabStyle, D:
     Ok(style)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StatusBarAiUsage {
+    pub display: String,
+    pub metric: String,
+}
+
+impl Default for StatusBarAiUsage {
+    fn default() -> Self {
+        Self {
+            display: "popover".into(),
+            metric: "used".into(),
+        }
+    }
+}
+
+impl StatusBarAiUsage {
+    fn normalized(self) -> Self {
+        Self {
+            display: if self.display == "all" { "all" } else { "popover" }.into(),
+            metric: if self.metric == "remaining" { "remaining" } else { "used" }.into(),
+        }
+    }
+}
+
+fn read_status_bar_ai_usage<'de, D: serde::Deserializer<'de>>(d: D) -> Result<StatusBarAiUsage, D::Error> {
+    let value = JsonValue::deserialize(d)?;
+    let mut cfg = StatusBarAiUsage::default();
+    if value["display"].as_str() == Some("all") {
+        cfg.display = "all".into();
+    }
+    if value["metric"].as_str() == Some("remaining") {
+        cfg.metric = "remaining".into();
+    }
+    Ok(cfg)
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -295,7 +332,10 @@ pub struct AppSettings {
     pub status_bar_group_gap: u32,
     /// Space between task items on the status bar, in pixels.
     pub status_bar_task_gap: u32,
+    /// How project tasks appear on the status bar: `all` or `popover`.
+    pub status_bar_tasks_view: String,
     pub hidden_status_bar_items: Vec<String>,
+    pub status_bar_ai_usage: StatusBarAiUsage,
     /// Text size of agent chat messages, in pixels.
     pub chat_text_size: u32,
     /// Agent chat line height as a percent of the font size. 160 is the relaxed spacing.
@@ -1083,7 +1123,9 @@ pub struct AppSettingsPatch {
     pub icon_only_tabs: Option<bool>,
     pub show_icon_names_on_hover: Option<bool>,
     pub tab_style: Option<TabStyle>,
+    pub status_bar_tasks_view: Option<String>,
     pub hidden_status_bar_items: Option<Vec<String>>,
+    pub status_bar_ai_usage: Option<StatusBarAiUsage>,
     pub backup_time_zone: Option<String>,
     pub default_projects_folder: Option<String>,
     pub keep_awake: Option<crate::daemon::keep_awake::Settings>,
@@ -1117,7 +1159,9 @@ impl Default for AppSettingsPatch {
             icon_only_tabs: None,
             show_icon_names_on_hover: None,
             tab_style: None,
+            status_bar_tasks_view: None,
             hidden_status_bar_items: None,
+            status_bar_ai_usage: None,
             backup_time_zone: None,
             default_projects_folder: None,
             keep_awake: None,
@@ -1191,8 +1235,12 @@ struct PortableFile {
     status_bar_group_gap: u32,
     #[serde(deserialize_with = "read_status_bar_task_gap")]
     status_bar_task_gap: u32,
+    #[serde(deserialize_with = "read_status_bar_tasks_view")]
+    status_bar_tasks_view: String,
     #[serde(deserialize_with = "read_hidden_status_bar_items")]
     hidden_status_bar_items: Vec<String>,
+    #[serde(deserialize_with = "read_status_bar_ai_usage")]
+    status_bar_ai_usage: StatusBarAiUsage,
     chat_text_size: u32,
     chat_line_height: u32,
     chat_message_gap: u32,
@@ -1256,7 +1304,9 @@ impl Default for PortableFile {
             status_bar_text_size: DEFAULT_STATUS_BAR_TEXT_SIZE,
             status_bar_group_gap: 0,
             status_bar_task_gap: 0,
+            status_bar_tasks_view: "all".into(),
             hidden_status_bar_items: Vec::new(),
+            status_bar_ai_usage: StatusBarAiUsage::default(),
             chat_text_size: DEFAULT_CHAT_TEXT_SIZE,
             chat_line_height: DEFAULT_CHAT_LINE_HEIGHT,
             chat_message_gap: DEFAULT_CHAT_MESSAGE_GAP,
@@ -1611,8 +1661,14 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
         if let Some(style) = patch.tab_style {
             file.tab_style = style;
         }
+        if let Some(view) = patch.status_bar_tasks_view {
+            file.status_bar_tasks_view = normalize_status_bar_tasks_view(&view);
+        }
         if let Some(items) = patch.hidden_status_bar_items {
             file.hidden_status_bar_items = items;
+        }
+        if let Some(ai_usage) = patch.status_bar_ai_usage {
+            file.status_bar_ai_usage = ai_usage.normalized();
         }
         if let Some(zone) = patch.backup_time_zone {
             jiff::tz::TimeZone::get(&zone).map_err(|_| "Choose a valid backup time zone.")?;
@@ -1928,7 +1984,9 @@ fn view_of(loaded: &Loaded) -> AppSettings {
         status_bar_text_size: file.status_bar_text_size,
         status_bar_group_gap: file.status_bar_group_gap,
         status_bar_task_gap: file.status_bar_task_gap,
+        status_bar_tasks_view: file.status_bar_tasks_view.clone(),
         hidden_status_bar_items: file.hidden_status_bar_items.clone(),
+        status_bar_ai_usage: file.status_bar_ai_usage.clone(),
         chat_text_size: file.chat_text_size,
         chat_line_height: file.chat_line_height,
         chat_message_gap: file.chat_message_gap,
@@ -2539,6 +2597,7 @@ impl PortableFile {
         );
         self.status_bar_group_gap = self.status_bar_group_gap.min(MAX_STATUS_BAR_GAP);
         self.status_bar_task_gap = self.status_bar_task_gap.min(MAX_STATUS_BAR_GAP);
+        self.status_bar_tasks_view = normalize_status_bar_tasks_view(&self.status_bar_tasks_view);
         self.chat_text_size = clamp_explorer(
             self.chat_text_size,
             MIN_CHAT_TEXT_SIZE,
@@ -2593,6 +2652,15 @@ fn read_hidden_status_bar_items<'de, D: serde::Deserializer<'de>>(d: D) -> Resul
 fn read_status_bar_task_gap<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(value.as_u64().unwrap_or_default().min(u64::from(MAX_STATUS_BAR_GAP)) as u32)
+}
+
+fn normalize_status_bar_tasks_view(value: &str) -> String {
+    if value == "popover" { "popover" } else { "all" }.into()
+}
+
+fn read_status_bar_tasks_view<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_str().map(normalize_status_bar_tasks_view).unwrap_or_else(|| "all".into()))
 }
 
 fn read_project_bottom_padding<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
@@ -3993,6 +4061,7 @@ mod tests {
         assert_eq!(loaded.status_bar_text_size, 11);
         assert_eq!(loaded.status_bar_group_gap, 0);
         assert_eq!(loaded.status_bar_task_gap, 0);
+        assert_eq!(loaded.status_bar_tasks_view, "all");
         assert!(loaded.hidden_status_bar_items.is_empty());
         assert_eq!(loaded.chat_text_size, 12);
         assert_eq!(loaded.chat_line_height, 160);
@@ -4031,6 +4100,7 @@ mod tests {
         next.status_bar_text_size = 99;
         next.status_bar_group_gap = 99;
         next.status_bar_task_gap = 8;
+        next.status_bar_tasks_view = "popover".into();
         next.hidden_status_bar_items = vec!["zoom".into(), "cursor".into()];
         next.chat_text_size = 99;
         next.chat_line_height = 50;
@@ -4068,6 +4138,7 @@ mod tests {
         assert_eq!(saved.status_bar_text_size, 18);
         assert_eq!(saved.status_bar_group_gap, 24);
         assert_eq!(saved.status_bar_task_gap, 8);
+        assert_eq!(saved.status_bar_tasks_view, "popover");
         assert_eq!(saved.hidden_status_bar_items, ["zoom", "cursor"]);
         assert_eq!(saved.chat_text_size, 20);
         assert_eq!(saved.chat_line_height, 120);
@@ -4083,9 +4154,11 @@ mod tests {
         let mut invalid = saved;
         invalid.theme = "nope".into();
         invalid.color_mode = "sepia".into();
+        invalid.status_bar_tasks_view = "compact".into();
         let normalized = invalid.normalize();
         assert_eq!(normalized.theme, "zinc");
         assert_eq!(normalized.color_mode, "dark");
+        assert_eq!(normalized.status_bar_tasks_view, "all");
 
         let _ = std::fs::remove_dir_all(&directory);
     }
@@ -4746,6 +4819,36 @@ mod tests {
         assert_eq!(mixed.tab_style, super::TabStyle {
             padding: 6, ..Default::default()
         });
+    }
+
+    #[test]
+    fn status_bar_ai_usage_defaults_migrates_and_round_trips() {
+        let legacy: super::PortableFile = serde_json::from_str(r#"{"fontZoom":110}"#).unwrap();
+        assert_eq!(legacy.status_bar_ai_usage, super::StatusBarAiUsage::default());
+        assert_eq!(legacy.status_bar_ai_usage.display, "popover");
+        assert_eq!(legacy.status_bar_ai_usage.metric, "used");
+
+        let invalid: super::PortableFile = serde_json::from_str(
+            r#"{"statusBarAiUsage":{"display":"bogus","metric":123}}"#,
+        ).unwrap();
+        assert_eq!(invalid.status_bar_ai_usage, super::StatusBarAiUsage::default());
+
+        let mut valid: super::PortableFile = serde_json::from_str(
+            r#"{"statusBarAiUsage":{"display":"all","metric":"remaining"}}"#,
+        ).unwrap();
+        assert_eq!(valid.status_bar_ai_usage.display, "all");
+        assert_eq!(valid.status_bar_ai_usage.metric, "remaining");
+
+        let patch: super::AppSettingsPatch = serde_json::from_str(
+            r#"{"statusBarAiUsage":{"display":"all","metric":"unknown"}}"#,
+        ).unwrap();
+        valid.status_bar_ai_usage = patch.status_bar_ai_usage.unwrap().normalized();
+        assert_eq!(valid.status_bar_ai_usage.display, "all");
+        assert_eq!(valid.status_bar_ai_usage.metric, "used");
+
+        let saved = serde_json::to_string(&valid).unwrap();
+        let reloaded: super::PortableFile = serde_json::from_str(&saved).unwrap();
+        assert_eq!(reloaded.status_bar_ai_usage, valid.status_bar_ai_usage);
     }
 
     #[test]

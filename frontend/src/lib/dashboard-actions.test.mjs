@@ -65,37 +65,51 @@ async function loadTopBar() {
       writeState: (_, value) => { saved = value; },
     },
   });
-  const layout = { left: { open: false }, right: { open: false }, bottomOpen: false, railLabels: false };
+  const layout = { left: { open: false, order: [] }, right: { open: false, order: [] }, bottomOpen: false, railLabels: false };
+  const cn = { cn: (...classes) => classes.filter(Boolean).join(" ") };
+  const Button = await load("../components/Button.tsx", { "../lib/cn": cn });
   const { TopBar } = await load("../components/TopBar.tsx", {
-    "./DashboardTab/dashboard-view": dashboard,
-    "../lib/cn": { cn: (...classes) => classes.filter(Boolean).join(" ") },
-    "../lib/agent/waiting-requests": { useWaitingCount: () => 2 },
+    "../lib/cn": cn,
     "../lib/stores/settings": { useSettings: () => ({}) },
     "../lib/stores/layout": { useLayout: select => select(layout) },
-    "../lib/shortcuts": { shortcutLabel: id => ({ "show-dashboard": "Ctrl+D", "quick-open": "Ctrl+P", "command-palette": "Ctrl+Shift+P" })[id] },
+    "../lib/shortcuts": { shortcutLabel: id => ({ "quick-open": "Ctrl+P", "command-palette": "Ctrl+Shift+P" })[id] },
     "lucide-react": icons,
   });
-  return { TopBar, layout, dashboard };
+  const { DashboardToolbar } = await load("../components/DashboardTab/DashboardToolbar.tsx", {
+    "../../lib/cn": cn,
+    "../Button": Button,
+    "./DashboardParts": { Segmented: () => null },
+    "./dashboard-view": dashboard,
+    "lucide-react": icons,
+  });
+  return { TopBar, DashboardToolbar, layout, dashboard };
 }
 
-test("Dashboard restores the saved tab on entry and returns to Overview when clicked again", async () => {
-  const { TopBar, dashboard } = await loadTopBar();
+test("Dashboard restores the saved tab on entry and returns to Agent via the toolbar button", async () => {
+  const { DashboardToolbar, dashboard } = await loadTopBar();
   let mode = "agent";
-  const click = () => find(TopBar({ mode, onModeChange: next => { mode = next; } }), "top-bar-mode-dashboard").onClick();
   dashboard.writeDashboardView({ view: "board", boardGroup: "project" });
-  click();
-  assert.equal(mode, "dashboard");
+  mode = "dashboard";
   assert.equal(dashboard.readDashboardView().view, "board");
-  click();
-  assert.equal(dashboard.readDashboardView().view, "dashboard");
+  const toolbar = DashboardToolbar({
+    id: "dashboard-toolbar",
+    settings: dashboard.readDashboardView(),
+    waiting: 2,
+    actions: null,
+    onReview() {},
+    onShowAgent: () => { mode = "agent"; },
+  });
+  const back = find(toolbar, "dashboard-toolbar-back-agent");
+  assert.ok(back);
+  assert.ok(find(toolbar, "dashboard-toolbar-back-agent-icon"));
+  assert.equal(find(toolbar, "dashboard-toolbar-back-agent-label").children, "Back to Agent");
+  back.onClick();
+  assert.equal(mode, "agent");
+  assert.equal(dashboard.readDashboardView().view, "board");
   assert.equal(dashboard.readDashboardView().boardGroup, "project");
-  dashboard.writeDashboardView({ view: "insights", period: 30 });
-  click();
-  assert.equal(dashboard.readDashboardView().view, "dashboard");
-  assert.equal(dashboard.readDashboardView().period, 30);
 });
 
-test("Chat launches enter Agent and only Dashboard and Agent appear in the mode switcher", async () => {
+test("Chat launches enter Agent and TopBar omits the workspace mode selector", async () => {
   const hooks = renderHooks();
   const { initialMode, useWorkspaceMode } = await load("./window-state.ts", {
     react: { ...hooks, useRef: hooks.useRef.bind(hooks) },
@@ -105,13 +119,16 @@ test("Chat launches enter Agent and only Dashboard and Agent appear in the mode 
   let state = render();
   assert.equal(state.mode, "agent");
   for (const mode of ["dashboard", "agent"]) {
-    const bar = TopBar({ mode: state.mode, onModeChange: state.showWorkspace });
-    find(bar, "top-bar-mode-" + mode).onClick();
+    state.showWorkspace(mode);
     state = render();
     assert.equal(state.mode, mode);
     assert.equal(state.modeRef.current, mode);
+    const bar = TopBar({ mode: state.mode });
+    assert.equal(find(bar, "top-bar-mode"), undefined);
+    assert.equal(find(bar, "top-bar-mode-dashboard"), undefined);
+    assert.equal(find(bar, "top-bar-mode-agent"), undefined);
+    assert.equal(find(bar, "top-bar-mode-chat"), undefined);
   }
-  assert.equal(find(TopBar({ mode: state.mode }), "top-bar-mode-chat"), undefined);
 });
 
 test("Chat retains standalone file history and blocks exit on an unsaved draft", async () => {
@@ -175,36 +192,16 @@ test("Chat questions follow open tabs from running to unread and disappear after
   assert.equal(view(), null);
 });
 
-test("the Dashboard segment selects a workspace and carries the waiting count and shortcut", async () => {
-  let mode = "agent";
-  const { TopBar, layout } = await loadTopBar();
-  const render = () => TopBar({ mode, onModeChange: next => { mode = next; } });
-  for (const railLabels of [false, true]) {
-    layout.railLabels = railLabels;
-    const bar = render();
-    assert.equal(find(bar, "top-bar-mode-knowledge"), undefined);
-    assert.equal(find(bar, "top-bar-mode-dumb"), undefined);
-    assert.equal(find(bar, "top-bar-mode-chat"), undefined);
-    for (const label of ["Dashboard", "Agent"]) {
-      const id = `top-bar-mode-${label.toLowerCase()}`;
-      assert.ok(find(bar, id + "-icon"));
-      assert.ok(find(bar, id)["aria-label"]);
-      const caption = find(bar, id + "-label");
-      assert.equal(caption?.children, label);
-      assert.doesNotMatch(caption.className ?? "", /\bhidden\b/);
-    }
-  }
-  const button = find(render(), "top-bar-mode-dashboard");
-  assert.equal(button["aria-pressed"], false);
-  assert.match(button.title, /Dashboard.*2 requests waiting.*Ctrl\+D/);
-  assert.equal(find(render(), "top-bar-dashboard-badge").children, 2);
-  button.onClick();
-  assert.equal(mode, "dashboard");
-  assert.equal(find(render(), "top-bar-mode-dashboard")["aria-pressed"], true);
-  assert.equal(find(render(), "top-bar-mode-agent")["aria-pressed"], false);
-  assert.equal(find(render(), "top-bar-quick-open"), undefined);
-  find(render(), "top-bar-mode-agent").onClick();
-  assert.ok(find(render(), "top-bar-quick-open"));
+test("TopBar shows search and panel toggles only in Agent mode", async () => {
+  const { TopBar } = await loadTopBar();
+  const agentBar = TopBar({ mode: "agent" });
+  assert.equal(find(agentBar, "top-bar-mode"), undefined);
+  assert.ok(find(agentBar, "top-bar-quick-open"));
+  assert.ok(find(agentBar, "top-bar-actions"));
+  const dashboardBar = TopBar({ mode: "dashboard" });
+  assert.equal(find(dashboardBar, "top-bar-mode"), undefined);
+  assert.equal(find(dashboardBar, "top-bar-quick-open"), undefined);
+  assert.equal(find(dashboardBar, "top-bar-actions"), undefined);
 });
 
 test("the Dashboard reveals Agent only after a project or chat opens successfully", async () => {

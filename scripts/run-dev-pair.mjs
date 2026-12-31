@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkouts } from "./dev-pair-checkouts.mjs";
+import { pairRuntime } from "./dev-pair-runtime.mjs";
 import { options, roles, startPairServer } from "./dev-pair-server.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -30,7 +31,8 @@ async function usingDev() {
     await response.body?.cancel();
     return response.ok;
   } catch (error) {
-    if (error.code === "ENOENT" || error.cause?.code === "ECONNREFUSED") return false;
+    if (error.code === "ENOENT" || ["ECONNREFUSED", "ECONNRESET"].includes(error.cause?.code)
+        || error.name === "TimeoutError" || error instanceof SyntaxError) return false;
     throw error;
   }
 }
@@ -147,16 +149,25 @@ async function start() {
   await mkdir(folder, { recursive: true });
   const fixtures = process.env.CE_ADE_PAIR_ROOT || join(folder, "workspaces");
   Object.assign(projects, await checkouts(resolve(fixtures)));
-  if (await usingDev()) {
+  vite = await pairRuntime({
+    connected: async () => {
+      if (stopping) return true;
+      return usingDev();
+    },
+    create: async () => {
+      const require = createRequire(join(frontend, "package.json"));
+      const { createServer } = await import(pathToFileURL(require.resolve("vite")).href);
+      return createServer({ root: frontend, configFile: join(frontend, "vite.config.ts") });
+    },
+    onWait: () => console.log("Waiting for the existing native debug app to finish rebuilding…"),
+  });
+  if (stopping) { await vite?.close(); return; }
+  if (!vite) {
     console.log("Sharing Vite and native rebuilds with the existing debug run.");
     watchFile(binary, { interval: 750 }, (next, prev) => {
       if (next.size && next.mtimeMs !== prev.mtimeMs) schedule(false);
     });
   } else {
-    const require = createRequire(join(frontend, "package.json"));
-    const { createServer } = await import(pathToFileURL(require.resolve("vite")).href);
-    vite = await createServer({ root: frontend, configFile: join(frontend, "vite.config.ts") });
-    await vite.listen();
     await build();
     watchers.push(watch(join(native, "src"), { recursive: true }, (_, name) => {
       if (name?.endsWith(".rs")) schedule(true);

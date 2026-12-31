@@ -1,5 +1,23 @@
 export type DevPairLaunch = { role: "controller" | "agent"; key: string };
 
+export type WorkspaceHostSettings = {
+  name: string; origin: string; projects: string[]; edit: boolean; files: "none" | "read" | "write";
+  execution: { tasks: string[]; terminal: boolean };
+  git: { commit: boolean; merge: boolean; publish: boolean; sync?: boolean; discard?: boolean };
+};
+export type WorkspaceHostRequest =
+  | { action: "status" | "stop" | "cancelInvitation" }
+  | { action: "start"; settings: WorkspaceHostSettings; enrollment?: string }
+  | { action: "revoke"; device: string }
+  | { action: "login"; enabled: boolean }
+  | { action: "invite"; projects: string[]; workspaces: string[]; allow: string[] };
+export type WorkspaceHostStatus = {
+  id: string; running: boolean; ready: boolean; status: string; error?: string; login: boolean;
+  settings?: WorkspaceHostSettings; enrolled: boolean; token?: string; invitationPending?: boolean;
+  workspaces: { id: string; name: string; project: string }[];
+  devices: { id: string; name: string; online: boolean; authorized: boolean; access: string }[];
+};
+
 export type RunawayCombo = { model: string; thinking: string };
 export type RunawayProvider = { agent: string; star: number; combos: RunawayCombo[] };
 export type RunawayTarget = { path: string; projectId?: string };
@@ -1577,12 +1595,21 @@ export interface TabStyle {
 export type DecisionProvider = "jev" | "gemini-decisions";
 export type DecisionKeyRequest = { action: "status" | "remove" } | { action: "save"; key: string };
 
+export type StatusBarTasksView = "all" | "popover";
+
+export interface StatusBarAiUsageSettings {
+  display: "popover" | "all";
+  metric: "used" | "remaining";
+}
+
 export interface AppSettingsPatch {
   theme?: AppSettings["theme"];
   colorMode?: AppSettings["colorMode"];
   projectsBottomPadding?: number;
   tabStyle?: TabStyle;
+  statusBarTasksView?: StatusBarTasksView;
   hiddenStatusBarItems?: string[];
+  statusBarAiUsage?: StatusBarAiUsageSettings;
   defaultProjectsFolder?: string;
   keepAwake?: KeepAwakeSettings;
 }
@@ -1807,7 +1834,10 @@ export interface AppSettings {
   statusBarGroupGap: number;
   /** Space between task items on the status bar, in pixels. */
   statusBarTaskGap: number;
+  /** How project tasks appear on the status bar: `all` or `popover`. */
+  statusBarTasksView: StatusBarTasksView;
   hiddenStatusBarItems: string[];
+  statusBarAiUsage: StatusBarAiUsageSettings;
   /** Text size of agent chat messages, in pixels. */
   chatTextSize: number;
   /** Agent chat line height as a percent of the font size. 160 is the relaxed spacing. */

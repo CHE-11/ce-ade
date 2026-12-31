@@ -195,7 +195,7 @@ fn read_frame(reader: &mut impl BufRead) -> Option<Vec<u8>> {
     Some(body)
 }
 
-fn spawn_readers(app: AppHandle, id: u64, alive: Arc<AtomicBool>, protocol: Arc<Protocol>, child: &mut Child) {
+fn spawn_readers(app: Option<AppHandle>, id: u64, alive: Arc<AtomicBool>, protocol: Arc<Protocol>, child: &mut Child) {
     if let Some(stdout) = child.stdout.take() {
         let app = app.clone();
         let alive = alive.clone();
@@ -215,7 +215,7 @@ fn spawn_readers(app: AppHandle, id: u64, alive: Arc<AtomicBool>, protocol: Arc<
                     let code = removed
                         .and_then(|mut session| session.child.wait().ok())
                         .and_then(|status| status.code());
-                    let _ = app.emit("lsp-exit", LspExit { id, code });
+                    if let Some(app) = app { let _ = app.emit("lsp-exit", LspExit { id, code }); }
                 }
             })
             .ok();
@@ -230,7 +230,7 @@ fn spawn_readers(app: AppHandle, id: u64, alive: Arc<AtomicBool>, protocol: Arc<
                     if !alive.load(Ordering::SeqCst) {
                         return;
                     }
-                    let _ = app.emit("lsp-log", LspLog { id, line });
+                    if let Some(app) = &app { let _ = app.emit("lsp-log", LspLog { id, line }); }
                 }
             })
             .ok();
@@ -259,6 +259,14 @@ fn member_tsserver(root: &Path) -> Option<PathBuf> {
 /// Starts the server for `project`, or returns the one already running.
 pub fn start(
     app: AppHandle,
+    project: &str,
+    server: &LanguageServerConfig,
+) -> Result<LspSession, String> {
+    start_session(Some(app), project, server)
+}
+
+pub(crate) fn start_session(
+    app: Option<AppHandle>,
     project: &str,
     server: &LanguageServerConfig,
 ) -> Result<LspSession, String> {
@@ -295,7 +303,7 @@ pub fn start(
         .current_dir(root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(if app.is_some() { Stdio::piped() } else { Stdio::null() });
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

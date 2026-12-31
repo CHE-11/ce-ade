@@ -13,7 +13,7 @@ const setupPath = join(nsisDir, setupName);
 const signaturePath = join(nsisDir, `${setupName}.sig`);
 const manifestPath = join(nsisDir, "latest.json");
 const notesPath = join(nsisDir, "release-notes.md");
-const versionFiles = ["package.json", "src-tauri/tauri.conf.json", "src-tauri/Cargo.toml"];
+const versionFiles = ["package.json", "src-tauri/tauri.conf.json", "src-tauri/Cargo.toml", "companion/src/release.json"];
 
 if (!existsSync(setupPath) || !existsSync(signaturePath)) {
   console.error(`Expected installer and signature at ${setupPath}`);

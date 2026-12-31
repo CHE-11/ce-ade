@@ -1,6 +1,7 @@
 import ws from "next/dist/compiled/ws/index.js";
 import {createHash,createPublicKey,randomUUID,verify} from "node:crypto";
 import {validFrame,maxFrame} from "../src/lib/protocol.ts";
+import {enrolled} from "./enroll.mjs";
 
 // Only registered desktops can submit encrypted Web Push records. Never follow
 // redirects or let a subscription turn the relay into a general HTTP proxy.
@@ -19,7 +20,7 @@ export async function forwardPush({endpoint,authorization,body}) {
   return response.status;
 }
 
-export function pairing(owners) {
+export function pairing(owners, enrollmentKey) {
   const hub=new ws.WebSocketServer({noServer:true,maxPayload:maxFrame,perMessageDeflate:false});
   const desktops=new Map(), invitations=new Map(), attempts=new Map();
   const send=(s,f)=>{
@@ -73,9 +74,20 @@ export function pairing(owners) {
           if(f.type==="register"){
             const der=Buffer.from(f.publicKey,"base64");
             const id=createHash("sha256").update(der).digest("hex");
-            if(!owners.includes(id)||!verify("sha256",Buffer.from("ce-ade-v3:"+s.sid+":"+s.key),
+            if(!owners.includes(id)){
+              const source="host:"+ip;
+              let rate=attempts.get(source);
+              if(!rate||rate.until<Date.now()){
+                if(attempts.size>=2048)return s.close(1008);
+                attempts.set(source,rate={until:Date.now()+60000,left:12});
+              }
+              if(--rate.left<0)return s.close(1008);
+              if(!enrolled(id,f.enrollment,enrollmentKey))return s.close(4401);
+            }
+            if(!verify("sha256",Buffer.from("ce-ade-v3:"+s.sid+":"+s.key),
               {key:createPublicKey({key:der,format:"der",type:"spki"}),dsaEncoding:"ieee-p1363"},Buffer.from(f.signature,"base64")))return s.close(4401);
             if(desktops.has(id))return s.close(4409);
+            if(!owners.includes(id))attempts.get("host:"+ip).left++;
             desktops.set(id,s);s.owner=id;s.phones=new Map();
             return send(s,{type:"registered"});
           }

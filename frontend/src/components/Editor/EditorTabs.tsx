@@ -485,8 +485,8 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
   }, [group.tabs]);
   const tabs = useEditor(useShallow(pickTabs));
   const activeTab = group.active ? tabs[group.active] : undefined;
-  const apiChat = activeTab?.kind === "apiChat" && activeTab.key !== LOCAL_CHAT
-    ? use(ChatWorkspaceContext) : null;
+  const chatWorkspace = use(ChatWorkspaceContext);
+  const apiChat = activeTab?.kind === "apiChat" && activeTab.key !== LOCAL_CHAT ? chatWorkspace : null;
   const chatTitle = useChatLabels(project, tabs);
   const groupCount = useEditor((state) => state.groups.length);
   const unpinned = (ids: string[]) => ids.filter((id) => !tabs[id]?.pinned);
@@ -749,11 +749,15 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
             icon={<MessageSquarePlus id={`editor-tab-new-icon-${group.id}`} size={14} strokeWidth={1.75} />}
             buttonClassName={cn(tabTool, "flex items-center gap-1 text-xs")}
             chevronClassName={cn(tabTool, "p-0.5")}
-            onOpen={apiChat ? apiChat.newChat : () => addChat(group)}
+            onOpen={apiChat ? () => apiChat.newChat(group.id) : () => addChat(group)}
             menuActions={[
-              ...apiChat ? [{ id: `editor-tab-api-chat-${group.id}`, icon: <MessageSquarePlus />, label: "New API chat", run: apiChat.newChat }] : [],
               ...project ? [
               { id: `editor-tab-chat-${group.id}`, icon: <MessageSquarePlus />, label: "New agent chat", run: () => addChat(group) },
+              ] : [],
+              ...chatWorkspace ? [
+              { id: `editor-tab-api-chat-${group.id}`, icon: <MessageSquarePlus />, label: "New API chat", run: () => chatWorkspace.newChat(group.id) },
+              ] : [],
+              ...project ? [
               { id: `editor-tab-browser-${group.id}`, icon: <Globe />, label: "Browser", run: () => {
                 if (!reuseEditorTab(group.id, { kind: "browser" })) useEditor.getState().openBrowser("", { group: group.id });
               } },

@@ -10,12 +10,67 @@ import { test } from "node:test";
 import { checkouts } from "./dev-pair-checkouts.mjs";
 import { localOrigin, options, startPairServer } from "./dev-pair-server.mjs";
 import { maxFrame } from "../companion/src/lib/protocol.ts";
+import { operations } from "./ce-ade-daemon.mjs";
+import { pairRuntime } from "./dev-pair-runtime.mjs";
 
 const frontend = createRequire(new URL("../frontend/package.json", import.meta.url));
 const companion = createRequire(new URL("../companion/package.json", import.meta.url));
 const WS = companion("next/dist/compiled/ws/index.js");
 const ts = frontend("typescript");
 const origin = "http://localhost:1421";
+
+test("pair startup waits for the native owner across rebuilds and refuses an unrelated listener", async () => {
+  let attempts = 0, closed = 0, created = 0;
+  const conflict = {
+    connected: async () => ++attempts === 3,
+    create: async () => {
+      created++;
+      return {
+        listen: async () => { throw Error("Port 1421 is already in use"); },
+        close: async () => { closed++; },
+      };
+    },
+    wait: async () => {}, attempts: 3,
+  };
+  assert.equal(await pairRuntime({ ...conflict, connected: async () => true }), undefined);
+  assert.equal(created, 0);
+  assert.equal(await pairRuntime(conflict), undefined);
+  assert.equal(closed, 1);
+  await assert.rejects(pairRuntime({ ...conflict, connected: async () => false }), /native debug app/);
+  assert.equal(closed, 2);
+  const own = { listen: async () => {}, close: async () => assert.fail("live owned server closed") };
+  assert.equal(await pairRuntime({ connected: async () => false, create: async () => own }), own);
+});
+
+test("interrupted host operations do not replay or touch a Controller checkout", async () => {
+  const root = await mkdtemp(join(tmpdir(), "ce-ade-operation-"));
+  const { agent, controller } = await checkouts(root);
+  const original = await readFile(join(controller.project, "README.md"));
+  const receipt = operations(root);
+  const id = crypto.randomUUID();
+  let count = 0;
+  const save = async () => {
+    count++;
+    await writeFile(join(agent.project, "host-only.txt"), "changed");
+    return { revision: "v2" };
+  };
+  const args = ["grant", "phone", id, { op: "save" }, save];
+  const pending = receipt(...args);
+  assert.equal(receipt.status("grant", "phone", id), "pending");
+  assert.equal(operations(root).status("grant", "phone", id), "interrupted");
+  assert.equal(receipt.status("grant", "laptop", id), "missing");
+  assert.equal(receipt.status("different", "phone", id), "missing");
+  await assert.rejects(operations(root)(...args), /Outcome unknown/);
+  const result = await pending;
+  assert.equal(operations(root).status("grant", "phone", id), "completed");
+  const denied = crypto.randomUUID();
+  await assert.rejects(receipt("grant", "phone", denied, {}, async () => { throw Error("denied"); }), /denied/);
+  assert.equal(operations(root).status("grant", "phone", denied), "rejected");
+  assert.deepEqual(await operations(root)(...args), result);
+  assert.equal(count, 1);
+  assert.deepEqual(await readFile(join(controller.project, "README.md")), original);
+  await assert.rejects(readFile(join(controller.project, "host-only.txt")), { code: "ENOENT" });
+});
 
 async function load(file, dependencies, WebSocket = WS) {
   const source = await readFile(new URL(file, import.meta.url), "utf8");

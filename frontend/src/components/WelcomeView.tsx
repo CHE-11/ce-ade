@@ -12,6 +12,7 @@ import { AppLogo } from "./AppLogo";
 import { Button } from "./Button";
 import { chooseFile } from "../lib/standalone";
 import { FileIcon } from "./Editor/FileIcon";
+import { RemoteWorkspaceButton } from "./Panels/ConnectPanel/RemoteWorkbench";
 
 const SHORTCUTS: [string, string][] = [
   ["Go to file", "quick-open"],
@@ -74,7 +75,7 @@ export function WelcomeView({ project, onOpenProject, onAddProject, onCloneProje
             <FileInput id="welcome-open-file-icon" size={16} />
             Open file…
           </Button>
-          <Button
+          {!project ? <RemoteWorkspaceButton id="welcome-connect" className="h-11 gap-2"/> : <Button
             id="welcome-new-agent"
             variant={newAgentDisabled ? "secondary" : "primary"}
             disabled={newAgentDisabled}
@@ -89,7 +90,7 @@ export function WelcomeView({ project, onOpenProject, onAddProject, onCloneProje
                 {newAgentShortcut}
               </kbd>
             ) : null}
-          </Button>
+          </Button>}
         </div>
 
         <div id="welcome-columns" className="grid grid-cols-1 gap-6 border-t border-zinc-700/60 pt-5 @min-[440px]:grid-cols-2">

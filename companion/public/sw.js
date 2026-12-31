@@ -1,5 +1,6 @@
 const messages = new Map([
   ["done", "Chat finished."],
+  ["failed", "A chat failed. Open the workspace for details."],
   ["cancelled", "Chat stopped."],
   ["approval", "A chat needs your approval."],
   ["question", "A chat needs your answer."],

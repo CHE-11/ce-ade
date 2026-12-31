@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import sqlServers from "../../../../types/sql-servers.json";
-import type { AgentSettings, AiChatSettings, AppSettings, ChatSettings, CodeRunnerSettings, EditorSettings, LanguageServerConfig, LinkTarget } from "../../../../types/git";
+import type { AgentSettings, AiChatSettings, AppSettings, ChatSettings, CodeRunnerSettings, EditorSettings, LanguageServerConfig, LinkTarget, StatusBarAiUsageSettings, StatusBarTasksView } from "../../../../types/git";
 import { DEFAULT_AGENT_ALERTS, normalizeAgentAlerts } from "../agent-alerts";
 import { DEFAULT_ALWAYS_ASK, normalizeAlwaysAsk, normalizePermissionMode } from "../agent-security";
 import { setModeCatalogReader } from "../agent-modes";
@@ -168,6 +168,10 @@ type SettingsStore = {
   iconOnlyTabs: boolean;
   showIconNamesOnHover: boolean;
   toggleStatusBarItem: (id: string) => Promise<void>;
+  statusBarTasksView: StatusBarTasksView;
+  saveStatusBarTasksView: (view: StatusBarTasksView) => Promise<void>;
+  statusBarAiUsage: StatusBarAiUsageSettings;
+  saveStatusBarAiUsage: (patch: Partial<StatusBarAiUsageSettings>) => Promise<void>;
   tabStyle: AppSettings["tabStyle"];
   saveTabStyle: (patch: Partial<AppSettings["tabStyle"]>) => Promise<void>;
   linkTarget: LinkTarget;
@@ -223,8 +227,24 @@ export async function currentAgentPermissions() {
 }
 
 export const DEFAULT_TAB_STYLE = { width: 0, showTitle: true, textSize: 12, padding: 12, verticalPadding: 0 };
+export const DEFAULT_STATUS_BAR_TASKS_VIEW: StatusBarTasksView = "all";
+export const DEFAULT_STATUS_BAR_AI_USAGE: StatusBarAiUsageSettings = { display: "popover", metric: "used" };
+
+function normalizeStatusBarTasksView(value: unknown): StatusBarTasksView {
+  return value === "popover" ? "popover" : "all";
+}
+
+function normalizeStatusBarAiUsage(value: Partial<StatusBarAiUsageSettings> | null | undefined): StatusBarAiUsageSettings {
+  return {
+    display: value?.display === "all" ? "all" : "popover",
+    metric: value?.metric === "remaining" ? "remaining" : "used",
+  };
+}
+
 let savingTabs = false;
 let savingStatusBar = false;
+let savingStatusBarTasksView = false;
+let savingStatusBarAiUsage = false;
 
 export const useSettings = create<SettingsStore>((set, get) => ({
   settings: null,
@@ -236,6 +256,8 @@ export const useSettings = create<SettingsStore>((set, get) => ({
   singleProjectOpen: false,
   iconOnlyTabs: false,
   showIconNamesOnHover: false,
+  statusBarTasksView: DEFAULT_STATUS_BAR_TASKS_VIEW,
+  statusBarAiUsage: DEFAULT_STATUS_BAR_AI_USAGE,
   tabStyle: DEFAULT_TAB_STYLE,
   linkTarget: "internal",
   chat: DEFAULT_CHAT_SETTINGS,
@@ -282,6 +304,8 @@ export const useSettings = create<SettingsStore>((set, get) => ({
       singleProjectOpen: settings.singleProjectOpen === true,
       iconOnlyTabs: settings.iconOnlyTabs === true,
       showIconNamesOnHover: settings.showIconNamesOnHover === true,
+      statusBarTasksView: savingStatusBarTasksView ? get().statusBarTasksView : normalizeStatusBarTasksView(settings.statusBarTasksView),
+      statusBarAiUsage: savingStatusBarAiUsage ? get().statusBarAiUsage : normalizeStatusBarAiUsage(settings.statusBarAiUsage),
       tabStyle: savingTabs ? get().tabStyle : settings.tabStyle ?? DEFAULT_TAB_STYLE,
       linkTarget: normalizeLinkTarget(settings.linkTarget),
       chat: {
@@ -342,6 +366,46 @@ export const useSettings = create<SettingsStore>((set, get) => ({
       throw error;
     } finally {
       savingStatusBar = false;
+    }
+  },
+  saveStatusBarTasksView: async (view) => {
+    let saved = get().statusBarTasksView;
+    const next = normalizeStatusBarTasksView(view);
+    set({ statusBarTasksView: next });
+    if (savingStatusBarTasksView) return;
+    savingStatusBarTasksView = true;
+    try {
+      while (saved !== get().statusBarTasksView) {
+        const statusBarTasksView = get().statusBarTasksView;
+        await patchAppSettings({ statusBarTasksView });
+        saved = statusBarTasksView;
+      }
+      set(state => ({ settings: state.settings && { ...state.settings, statusBarTasksView: saved } }));
+    } catch (error) {
+      set({ statusBarTasksView: saved });
+      throw error;
+    } finally {
+      savingStatusBarTasksView = false;
+    }
+  },
+  saveStatusBarAiUsage: async (patch) => {
+    let saved = get().statusBarAiUsage;
+    const next = normalizeStatusBarAiUsage({ ...saved, ...patch });
+    set({ statusBarAiUsage: next });
+    if (savingStatusBarAiUsage) return;
+    savingStatusBarAiUsage = true;
+    try {
+      while (saved !== get().statusBarAiUsage) {
+        const statusBarAiUsage = get().statusBarAiUsage;
+        await patchAppSettings({ statusBarAiUsage });
+        saved = statusBarAiUsage;
+      }
+      set(state => ({ settings: state.settings && { ...state.settings, statusBarAiUsage: saved } }));
+    } catch (error) {
+      set({ statusBarAiUsage: saved });
+      throw error;
+    } finally {
+      savingStatusBarAiUsage = false;
     }
   },
   saveTabStyle: async (patch) => {

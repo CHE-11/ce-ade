@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { MAX_GROUPS, useEditor } from "./stores/editor";
-import type { RailBand, RailItem, SideId, EditorToolId } from "./stores/layout";
+import { isToolId, type RailBand, type RailItem, type SideId, type EditorToolId } from "./stores/layout";
 import type { TabDropZone } from "./tab-drag";
 
 export type RailHover = { side: SideId; band: RailBand; index: number };
@@ -61,7 +61,7 @@ export function useRailDrag() {
 }
 
 export function useRailToolDragging() {
-  return useSyncExternalStore(subscribe, () => drag !== null && drag.tool !== "bottom-panel");
+  return useSyncExternalStore(subscribe, () => drag !== null && isToolId(drag.tool));
 }
 
 export function useRailBottomDropIndex() {

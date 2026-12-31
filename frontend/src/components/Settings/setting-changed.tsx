@@ -3,7 +3,7 @@ import { tagRenameEnabled } from "../../lib/monaco/tag-pairs";
 import { DEFAULT_COLOR_MODE, DEFAULT_THEME, type ColorMode, type ThemeId } from "../../lib/appearance";
 import { DEFAULT_CHAT_METRICS, type ChatMetrics } from "../../lib/chat-metrics";
 import { DEFAULT_AGENT_ALERTS, normalizeAgentAlerts } from "../../lib/agent-alerts";
-import { DEFAULT_AI_CHAT_SETTINGS, DEFAULT_CHAT_SETTINGS, DEFAULT_EDITOR_SETTINGS } from "../../lib/stores/settings";
+import { DEFAULT_AI_CHAT_SETTINGS, DEFAULT_CHAT_SETTINGS, DEFAULT_EDITOR_SETTINGS, DEFAULT_STATUS_BAR_TASKS_VIEW } from "../../lib/stores/settings";
 import { DEFAULT_PROJECTS_METRICS, type ProjectsMetrics } from "../../lib/projects-metrics";
 import { DEFAULT_EXPLORER_METRICS, type ExplorerMetrics } from "../../lib/explorer-metrics";
 import { DEFAULT_SEARCH_METRICS, type SearchMetrics } from "../../lib/search-metrics";
@@ -12,7 +12,7 @@ import { DEFAULT_STATUS_BAR_METRICS, type StatusBarMetrics } from "../../lib/sta
 import { DEFAULT_TERMINAL_METRICS, type TerminalMetrics } from "../../lib/terminal-metrics";
 import { DEFAULT_BASE_FONT, DEFAULT_ZOOM } from "../../lib/zoom";
 import { folderColorMode, type TreeStyle } from "../../lib/tree-style";
-import type { AgentAlertRule, AgentAlerts, AiChatAlertRule, AiChatAlerts, AiChatSettings, ChatSettings, CommitVerbosity, EditorSettings } from "../../../../types/git";
+import type { AgentAlertRule, AgentAlerts, AiChatAlertRule, AiChatAlerts, AiChatSettings, ChatSettings, CommitVerbosity, EditorSettings, StatusBarTasksView } from "../../../../types/git";
 
 const ChangedSettingsContext = createContext<ReadonlySet<string>>(new Set());
 
@@ -46,6 +46,7 @@ type ChangedInput = {
   skills: SkillsMetrics;
   terminal: TerminalMetrics;
   statusBar: StatusBarMetrics;
+  statusBarTasksView?: StatusBarTasksView;
   chat: ChatMetrics;
   chatSettings: ChatSettings;
   editor: EditorSettings;
@@ -111,8 +112,9 @@ export function changedSettingIds(input: ChangedInput) {
 
   mark("status-bar-text-size-block", input.statusBar.textSize !== DEFAULT_STATUS_BAR_METRICS.textSize);
   mark("status-bar-group-gap-block", input.statusBar.groupGap !== DEFAULT_STATUS_BAR_METRICS.groupGap);
+  mark("status-bar-tasks-view-field", input.statusBarTasksView !== undefined && input.statusBarTasksView !== DEFAULT_STATUS_BAR_TASKS_VIEW);
   mark("status-bar-task-gap-block", input.statusBar.taskGap !== DEFAULT_STATUS_BAR_METRICS.taskGap);
-  section("appearance-settings-status-bar", "status-bar-text-size-block", "status-bar-group-gap-block", "status-bar-task-gap-block");
+  section("appearance-settings-status-bar", "status-bar-text-size-block", "status-bar-group-gap-block", "status-bar-tasks-view-field", "status-bar-task-gap-block");
 
   const editor = input.editor;
   const defaults = DEFAULT_EDITOR_SETTINGS;

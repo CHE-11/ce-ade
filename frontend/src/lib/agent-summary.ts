@@ -43,6 +43,7 @@ function clip(text: string) {
 }
 
 const generatedChatName = /^(?:chat-)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+export const NEW_AGENT_CONVERSATION = "New Agent Conversation";
 
 /** A saved title stays fixed as the latest request changes. */
 export function chatLabel(session: { title?: string | null; requestSummary?: string | null; name?: string | null }) {
@@ -51,5 +52,5 @@ export function chatLabel(session: { title?: string | null; requestSummary?: str
   if (title) return title;
   if (summary && !summary.startsWith("<!-- ce-ade-")) return summary;
   const name = session.name?.trim() || "Chat";
-  return generatedChatName.test(name) ? "New Chat" : name;
+  return generatedChatName.test(name) ? NEW_AGENT_CONVERSATION : name;
 }

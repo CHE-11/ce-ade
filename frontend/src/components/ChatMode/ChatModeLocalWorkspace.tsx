@@ -59,7 +59,7 @@ export function ChatModeLocalWorkspace({ focused, explorerChat, onShowChat, visi
       const { useAiChat } = sessions.get(key)!;
       const update = () => {
         const { conversation } = useAiChat.getState();
-        setTitles(old => ({ ...old, ["draft-" + key]: conversation?.title ?? "New chat" }));
+        setTitles(old => ({ ...old, ["draft-" + key]: conversation?.title ?? "New API Chat" }));
       };
       update();
       return useAiChat.subscribe((next, previous) => {

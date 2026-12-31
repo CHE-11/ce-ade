@@ -1,5 +1,5 @@
-import { useRef, useState, type ReactNode } from "react";
-import { archiveGesture } from "../lib/archive-swipe";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { beginArchivePress } from "../lib/archive-swipe";
 import {
   ArrowDownWideNarrow,
   ChevronRight,
@@ -189,9 +189,23 @@ function ChatRow({ entry, open, now, archive }: {
   entry: Entry; open: () => void; now: number; archive?: () => void;
 }) {
   const { chat: c, desktop: d } = entry;
-  const start = useRef<{ pointerId: number; clientX: number; clientY: number } | null>(null);
-  const dragged = useRef(false);
+  const press = useRef<ReturnType<typeof beginArchivePress> | null>(null);
+  const suppressClick = useRef(false);
+  const currentArchive = useRef(archive);
   const [ready, setReady] = useState(false);
+  const canArchive = !!archive;
+  useLayoutEffect(() => {
+    currentArchive.current = archive;
+  }, [archive]);
+  useLayoutEffect(() => () => {
+    if (press.current) cancelPress(press.current);
+  }, [canArchive, c.segment]);
+  function cancelPress(event: { pointerId: number }) {
+    if (press.current?.pointerId !== event.pointerId) return;
+    press.current.cancel();
+    press.current = null;
+    setReady(false);
+  }
   const kinds = [...new Set(c.actions.map((a) => a.kind))];
   const context = [
     c.actions[0]?.title,
@@ -204,37 +218,48 @@ function ChatRow({ entry, open, now, archive }: {
     .join(" · ");
   return (
     <button className="chatRow result" title={c.title + " · " + context}
-      style={archive ? { touchAction: "pan-y pinch-zoom", userSelect: "none" } : undefined}
+      style={archive ? {
+        touchAction: "pan-y pinch-zoom",
+        userSelect: "none",
+        WebkitTouchCallout: "none",
+      } : undefined}
+      onContextMenu={(event) => {
+        const native = event.nativeEvent;
+        if (press.current || (archive && "pointerType" in native && native.pointerType === "touch")) {
+          event.preventDefault();
+        }
+      }}
       data-on={ready && !!archive}
       onPointerDown={(event) => {
         if (!event.isPrimary || event.button !== 0) return;
-        dragged.current = false;
+        suppressClick.current = false;
         if (!archive) return;
         const { pointerId, clientX, clientY } = event;
         event.currentTarget.setPointerCapture(pointerId);
-        start.current = { pointerId, clientX, clientY };
+        press.current?.cancel();
+        press.current = beginArchivePress({ pointerId, clientX, clientY }, () => {
+          press.current = null;
+          suppressClick.current = true;
+          currentArchive.current?.();
+        });
       }}
       onPointerMove={(event) => {
-        if (start.current?.pointerId !== event.pointerId) return;
-        const gesture = archiveGesture(start.current, event);
-        if (gesture !== "tap") dragged.current = true;
+        if (press.current?.pointerId !== event.pointerId) return;
+        const gesture = press.current.move(event);
+        if (gesture !== "tap") suppressClick.current = true;
         setReady(gesture === "archive");
       }}
-      onLostPointerCapture={(event) => {
-        if (start.current?.pointerId !== event.pointerId) return;
-        start.current = null;
-        setReady(false);
-      }}
+      onPointerCancel={cancelPress}
+      onLostPointerCapture={cancelPress}
       onPointerUp={(event) => {
-        if (start.current?.pointerId !== event.pointerId) return;
-        const gesture = archiveGesture(start.current, event);
-        start.current = null;
-        setReady(false);
-        if (gesture !== "tap") dragged.current = true;
+        if (press.current?.pointerId !== event.pointerId) return;
+        const gesture = press.current.move(event);
+        cancelPress(event);
+        if (gesture !== "tap") suppressClick.current = true;
         if (gesture === "archive") archive?.();
       }}
       onClick={(event) => {
-        if (!event.detail || !dragged.current) open();
+        if (!event.detail || !suppressClick.current) open();
       }}
     >
       {kinds.map((kind) => (

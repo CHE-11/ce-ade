@@ -1,4 +1,7 @@
 import { createPortal } from "react-dom";
+import { RemoteWorkbench } from "../ConnectPanel/RemoteWorkbench";
+import { ChatWorkspaceContext } from "../ChatPanel/ChatPanel";
+import { HostOptions, useWorkspaceHosts } from "../../../../../companion/src/components/WorkspaceHosts";
 import { SavedChatRow, useSyncedChat } from "../../Agent/SavedChatRow";
 import { AgentApprovalIcon } from "../../Agent/AgentApprovalIcon";
 import { AgentQuestionIcon } from "../../Agent/AgentQuestionIcon";
@@ -229,8 +232,34 @@ function tabOpenIcon(tab: Tab) {
 // Hidden workspaces must not run a second Focus summary for the same chats.
 export const ProjectFocusVisible = createContext(true);
 
-export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explorerHost, focusOnly = false, onFocusOpen, onAddProject }: Props) {
+export const ProjectsPanel = memo(function ProjectsPanel(props: Props) {
+  const [remote, selectRemote] = useState(false);
+  const selection = useWorkspaceHosts(false);
+  if (props.focusOnly) return <LocalProjects {...props}/>;
+  return <>
+    <select id="projects-host" hidden={props.visible === false} aria-label="Workspace host" value="local"
+      className="mx-2 my-1 h-7 min-w-0 shrink-0 rounded border border-zinc-800 bg-zinc-900 px-1 text-xs text-zinc-200 focus-visible:outline-sky-500"
+      onFocus={selection.refresh}
+      onChange={event => {
+        const next = event.target.value !== "local";
+        if (next) {
+          selection.select(event.target.value);
+        }
+        selectRemote(next);
+      }}>
+      <option id="projects-local" value="local">This computer</option>
+      <HostOptions selection={selection} prefix="projects-remote-"/>
+    </select>
+    <div id="projects-local-tree" className={cn("flex min-h-0 flex-1 flex-col", remote && "hidden")}>
+      <LocalProjects {...props} visible={props.visible !== false && !remote}/>
+    </div>
+    {remote && createPortal(<RemoteWorkbench selection={selection} close={() => selectRemote(false)}/>, document.body)}
+  </>;
+});
+
+const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost, focusOnly = false, onFocusOpen, onAddProject }: Props) {
   useProjectScopeRevision();
+  const chatWorkspace = useContext(ChatWorkspaceContext);
   const view = useProjectsTreeView();
   const currentChat = useEditor(state => {
     const tab = activeTabOf(state);
@@ -1075,6 +1104,18 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                   startAgent(project);
                 }}
               />
+              {chatWorkspace && (
+                <ContextMenuItem
+                  id={domId("project-menu-new-api-chat", project.id)}
+                  icon={<MessageSquarePlus />}
+                  label="New API chat"
+                  title="Start a new API chat"
+                  onClick={() => {
+                    close();
+                    chatWorkspace.newChat();
+                  }}
+                />
+              )}
               {scopeActions(ids, project)}
               <ContextMenuItem
                 id={domId("project-menu-close-tabs", project.id)}
@@ -1657,6 +1698,18 @@ export const ProjectsPanel = memo(function ProjectsPanel({ visible = true, explo
                 addGroup();
               }}
             />
+            {chatWorkspace && (
+              <ContextMenuItem
+                id="projects-panel-menu-new-api-chat"
+                icon={<MessageSquarePlus />}
+                label="New API chat"
+                title="Start a new API chat"
+                onClick={() => {
+                  close();
+                  chatWorkspace.newChat();
+                }}
+              />
+            )}
             {singleOpen ? null : (
               <ContextMenuItem
                 id="projects-panel-menu-expand"

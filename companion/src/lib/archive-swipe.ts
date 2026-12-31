@@ -6,3 +6,19 @@ export function archiveGesture(start: Point, end: Point) {
   if (Math.max(x, y) < 10) return "tap";
   return x >= 64 && x >= 2 * y ? "archive" : "drag";
 }
+
+export function beginArchivePress(start: Point & { pointerId: number }, onHold: () => void) {
+  const timer = setTimeout(onHold, 500);
+  function cancel() {
+    clearTimeout(timer);
+  }
+  return {
+    pointerId: start.pointerId,
+    cancel,
+    move(point: Point) {
+      const gesture = archiveGesture(start, point);
+      if (gesture !== "tap") cancel();
+      return gesture;
+    },
+  };
+}

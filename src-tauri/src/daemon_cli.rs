@@ -15,7 +15,35 @@ pub fn run() -> io::Result<i32> {
         unsafe { AttachConsole(u32::MAX) };
     }
 
-    let mut node = Command::new("node")
+    Ok(execute(None)?.status.code().unwrap_or(1))
+}
+
+pub(crate) fn manage(directory: &std::path::Path, command: serde_json::Value) -> Result<serde_json::Value, String> {
+    let output = execute(Some(serde_json::json!({"directory": directory, "command": command})))
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().chars().take(800).collect());
+    }
+    serde_json::from_slice(&output.stdout).map_err(|_| "Invalid workspace host reply.".to_string())
+}
+
+fn execute(management: Option<serde_json::Value>) -> io::Result<std::process::Output> {
+    let mut command = Command::new("node");
+    if let Some(request) = &management {
+        command.current_dir(env::current_exe()?.parent().unwrap())
+            .env_remove("NODE_OPTIONS").env_remove("NODE_PATH")
+            .env_remove("CE_ADE_RELAY_ENROLLMENT")
+            .stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        }
+        if request["command"]["action"] == "run" {
+            command.arg("--no-warnings");
+        }
+    }
+    let mut node = command
         .args(["--input-type=module", "--eval", include_str!("daemon_cli.mjs"), "--"])
         .arg(env::current_exe()?)
         .args(env::args_os().skip(2))
@@ -38,11 +66,11 @@ pub fn run() -> io::Result<i32> {
     });
     // Take ownership so wait() doesn't close the pipe while the host is running.
     let mut input = node.stdin.take().unwrap();
-    let sent = writeln!(input, "{}", sources);
+    let sent = writeln!(input, "{}", serde_json::json!({ "sources": sources, "management": management }));
     if sent.is_err() {
         drop(input);
     }
-    let status = node.wait()?;
+    let result = node.wait_with_output()?;
     sent?;
-    Ok(status.code().unwrap_or(1))
+    Ok(result)
 }

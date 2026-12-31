@@ -1,5 +1,9 @@
 import type { AppSettingsPatch, ConversationKey, DecisionKeyRequest, DecisionProvider, WriterAction } from "../../../types/git";
 
+export function workspaceHost(request: import("../../../types/git").WorkspaceHostRequest) {
+  return invoke<import("../../../types/git").WorkspaceHostStatus>("workspace_host", { request });
+}
+
 export function devPairLaunch() {
   return invoke<import("../../../types/git").DevPairLaunch | null>("dev_pair_launch");
 }

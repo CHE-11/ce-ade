@@ -156,6 +156,7 @@ export function Dashboard({ onAddProject, onShowAgent }: { onAddProject: () => v
         settings={settings}
         waiting={data.reviews.length}
         onReview={() => review()}
+        onShowAgent={showAgent}
         actions={
           <>
             {data.loading ? <Loader2 id="dashboard-refreshing" size={13} aria-label="Refreshing chats" className="shrink-0 text-zinc-400 motion-safe:animate-spin" /> : null}

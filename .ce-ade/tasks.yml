@@ -71,6 +71,12 @@
     group: Tests
     showInStatusBar: false
 
+  "Workspace Host Tests":
+    command: "node --test scripts/ce-ade-daemon.test.mjs"
+    detail: "Check the debug executable, offline hosting, phone handoff, isolated Git worktrees and host permissions in disposable profiles."
+    group: Tests
+    showInStatusBar: false
+
   "Dev Pair UI Tests":
     command: "node frontend/tests/dev-pair.mjs"
     detail: "Exercise two hidden Windows WebViews, the Connect controls and a Git round trip in disposable profiles."

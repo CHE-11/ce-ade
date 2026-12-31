@@ -1,5 +1,9 @@
 @import "tailwindcss";
 @import "./themes.css";
+@source "../../companion/src/components/DaemonPanel.tsx";
+@source "../../companion/src/components/WorkspaceFiles.tsx";
+@source "../../companion/src/components/HostRuns.tsx";
+@source "../../companion/src/components/HostReview.tsx";
 
 /* Custom disclosure rows already supply their own layout and icons. */
 details > summary:not(.list-none, .flex) {

@@ -63,8 +63,10 @@ import { MIN_ZOOM, MAX_ZOOM, ZOOM_STEP, MIN_BASE_FONT, MAX_BASE_FONT } from "@/l
 import { FileCode2, FolderOpen, RotateCcw } from "lucide-react";
 import { memo, type ReactNode } from "react";
 import { Button } from "../Button";
+import { Combobox } from "../Combobox";
 import { NumberInput } from "../NumberInput";
 import { ChangedMark, useChangedClass } from "./setting-changed";
+import type { StatusBarTasksView } from "../../../../types/git";
 
 type AppearanceSettingsProps = {
   busy: boolean;
@@ -87,6 +89,7 @@ type AppearanceSettingsProps = {
   skills: SkillsMetrics;
   terminal: TerminalMetrics;
   statusBar: StatusBarMetrics;
+  statusBarTasksView: StatusBarTasksView;
   chat: ChatMetrics;
   error: string | null;
   onZoomChange: (zoom: number) => void;
@@ -101,6 +104,7 @@ type AppearanceSettingsProps = {
   onSkillsChange: (patch: Partial<SkillsMetrics>) => void;
   onTerminalChange: (patch: Partial<TerminalMetrics>) => void;
   onStatusBarChange: (patch: Partial<StatusBarMetrics>) => void;
+  onStatusBarTasksViewChange: (view: StatusBarTasksView) => void;
   onChatChange: (patch: Partial<ChatMetrics>) => void;
   onApplyDensity: (preset: "compact" | "default" | "comfortable") => void;
   onResetDefaults: () => void;
@@ -130,6 +134,7 @@ export const AppearanceSettings = memo(function AppearanceSettings({
   skills,
   terminal,
   statusBar,
+  statusBarTasksView,
   chat,
   error,
   onZoomChange,
@@ -144,6 +149,7 @@ export const AppearanceSettings = memo(function AppearanceSettings({
   onSkillsChange,
   onTerminalChange,
   onStatusBarChange,
+  onStatusBarTasksViewChange,
   onChatChange,
   onApplyDensity,
   onResetDefaults,
@@ -835,17 +841,59 @@ export const AppearanceSettings = memo(function AppearanceSettings({
             className="mt-4"
             onChange={(groupGap) => onStatusBarChange({ groupGap })}
           />
-          <MetricSlider
-            id="status-bar-task-gap"
-            label="Task gap"
-            value={statusBar.taskGap}
-            min={MIN_STATUS_BAR_GAP}
-            max={MAX_STATUS_BAR_GAP}
-            unit="px"
-            disabled={busy}
-            className="mt-4"
-            onChange={(taskGap) => onStatusBarChange({ taskGap })}
-          />
+          <div id="appearance-settings-status-bar-tasks" className="mt-4 border-t border-zinc-800 pt-3">
+            <h4
+              id="appearance-settings-status-bar-tasks-heading"
+              className="flex items-center text-[11px] font-semibold tracking-wide text-zinc-400 uppercase"
+            >
+              Tasks
+            </h4>
+            <p id="appearance-settings-status-bar-tasks-hint" className="mt-1 text-xs leading-5 text-zinc-500">
+              Choose how project tasks appear on the status bar and adjust the spacing between task items.
+            </p>
+            <div id="status-bar-tasks-view-field" className={cn("mt-3", useChangedClass("status-bar-tasks-view-field"))}>
+              <label
+                id="status-bar-tasks-view-label"
+                htmlFor="status-bar-tasks-view"
+                className="mb-1 flex items-center text-xs font-medium text-zinc-400"
+              >
+                <ChangedMark id="status-bar-tasks-view-field" />
+                Tasks view
+              </label>
+              <Combobox
+                id="status-bar-tasks-view"
+                size="default"
+                value={statusBarTasksView}
+                disabled={busy}
+                aria-labelledby="status-bar-tasks-view-label"
+                onValueChange={(value) => onStatusBarTasksViewChange(value === "popover" ? "popover" : "all")}
+                className="h-8 w-full max-w-xs"
+              >
+                <option id="status-bar-tasks-view-all" value="all">
+                  Show All
+                </option>
+                <option id="status-bar-tasks-view-popover" value="popover">
+                  Popover
+                </option>
+              </Combobox>
+              <p id="status-bar-tasks-view-hint" className="mt-1 text-xs text-zinc-500">
+                {statusBarTasksView === "popover"
+                  ? "Show a Tasks button on the status bar with a popover listing all tasks."
+                  : "Show task buttons directly across the status bar."}
+              </p>
+            </div>
+            <MetricSlider
+              id="status-bar-task-gap"
+              label="Task gap"
+              value={statusBar.taskGap}
+              min={MIN_STATUS_BAR_GAP}
+              max={MAX_STATUS_BAR_GAP}
+              unit="px"
+              disabled={busy}
+              className="mt-4"
+              onChange={(taskGap) => onStatusBarChange({ taskGap })}
+            />
+          </div>
         </SettingsSection>
       </form>
       {error ? (

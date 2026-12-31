@@ -1,6 +1,6 @@
 import { MessageSquare, Orbit } from "lucide-react";
 import { CircleAlert, Logs, PanelRightOpen, CircleDot, GitPullRequest, Route, QrCode } from "lucide-react";
-import { Boxes, Gauge, SquareTerminal, Files, Folders, GitBranch, History, Library, ListTodo, Search, type LucideIcon } from "lucide-react";
+import { Boxes, Gauge, SquareTerminal, Files, Folders, History, Library, ListTodo, Search, type LucideIcon } from "lucide-react";
 import type { ToolId } from "../lib/stores/layout";
 
 export const TOOL_ICONS: Record<ToolId, LucideIcon> = {
@@ -11,7 +11,6 @@ export const TOOL_ICONS: Record<ToolId, LucideIcon> = {
   explorer: Files,
   search: Search,
   codeGraph: GraphIcon,
-  scm: GitBranch,
   pullRequests: GitPullRequest,
   issues: CircleDot,
   tasks: ListTodo,

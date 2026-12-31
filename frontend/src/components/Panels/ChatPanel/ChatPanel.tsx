@@ -17,7 +17,7 @@ export const ChatWorkspaceContext = createContext<{
   showFiles: boolean;
   toggleFiles: () => void;
   settings: () => void;
-  newChat: () => void;
+  newChat: (group?: string) => void;
   local: boolean;
   renderTab: (key: string) => ReactNode;
 } | null>(null);

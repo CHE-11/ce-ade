@@ -194,6 +194,26 @@ fn an_approval_waits_for_the_window_and_runs_once() {
 }
 
 #[test]
+fn two_observers_can_only_answer_a_replayed_request_once() {
+    let (_dir, home) = home();
+    let laptop = open(&home);
+    laptop.follow(0);
+    laptop.prompt(&home, "shared", "t1", "ask verify\nsay done").unwrap();
+    let request = laptop.until(|e| e["event"] == "permission").pop().unwrap();
+    let phone = open(&home);
+    phone.follow(0);
+    let replay = phone.until(|e| e["event"] == "permission").pop().unwrap();
+    assert_eq!(request["data"]["id"], replay["data"]["id"]);
+    let answer = json!({"op":"permission","turn":"t1","request":request["data"]["id"],"choice":"once"});
+    let second = answer.clone();
+    let other = std::thread::spawn(move || phone.call(second));
+    let first = laptop.call(answer);
+    assert_ne!(first.is_ok(), other.join().unwrap().is_ok());
+    laptop.finish("shared");
+    assert_eq!(std::fs::read_to_string(home.join("ran.txt")).unwrap(), "verify\n");
+}
+
+#[test]
 fn killing_the_daemon_ends_its_agents_and_resends_nothing() {
     let (_dir, home) = home();
     let window = open(&home);

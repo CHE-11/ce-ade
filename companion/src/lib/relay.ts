@@ -64,6 +64,7 @@ type Config={development?:TestTransport;origin:string;self:Identity;name:string;
   // An invitation to a pinned daemon is exchanged only inside the encrypted hello.
   daemonToken?:string;
   acceptDaemon?:(computer:Computer,token:string)=>boolean;
+  enrollment?:string;
   sender?:Promise<Sender>;
   pushError?:()=>void;
   onPushKey?:(owner:string,key:string,save:(subscription:Subscription|null)=>Promise<void>)=>void;
@@ -173,7 +174,7 @@ export function relayClient(config:Config){
       sid=f.sid;
       if(desktop){
         const signature=encode(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},self.sign,utf.encode("ce-ade-v3:"+sid+":"+self.key)));
-        if(ws===socket)send({type:"register",key:self.key,publicKey:self.publicKey,signature});
+        if(ws===socket)send({type:"register",key:self.key,publicKey:self.publicKey,signature,enrollment:config.enrollment});
       }else send({type:"join",key:self.key,code:config.code,owner:config.computer?.owner});
       return;
     }
@@ -401,6 +402,11 @@ export function relayClient(config:Config){
       }
       stop();
       state.status="Relay stopped";
+    },
+    async workspacePush(sub:Subscription,event:string,chat:string,allowed:()=>boolean){
+      if(!config.sender || !config.acceptDaemon || !state.ready || !allowed())return;
+      const packet=await pushRequest(await config.sender,sub,event,origin,crypto.randomUUID(),chat);
+      if(state.ready && allowed())send({type:"push",...packet});
     },
     async push(event:string,allowed:()=>boolean,chat?:string,badge?:number){
       if(!config.sender || !state.ready)return;

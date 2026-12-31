@@ -82,24 +82,33 @@ test("saved layouts skip Spaces and select a remaining panel", () => {
   writeState("layout", null);
 });
 
-test("removing the Dashboard launcher preserves other dock positions across reloads", () => {
+test("Dashboard defaults to top left center, preserves existing center docks once, and moves without opening a side panel", () => {
   assert.equal(isToolId("dashboard"), false);
+  assert.equal(isEditorTool("dashboard"), false);
   writeState("layout", null);
-  assert.equal(railBandItems(savedLayout(), "left", "top").includes("dashboard"), false);
-  for (const index of [undefined, 0, 2, 4]) {
-    writeState("layout", {
-      left: { order: ["explorer", "projects"], topCount: 2, active: "explorer", open: true },
-      dashboardDock: index === undefined ? undefined : { side: "left", band: "top", index },
-      modesDock: { side: "left", band: "top", index: index === 0 ? 2 : 1 },
-      bottomInRail: true,
-      bottomDock: { side: "left", band: "top", index: index < 4 ? 4 : 3 },
-    });
-    const migrated = savedLayout();
-    const top = railBandItems(migrated, "left", "top");
-    assert.deepEqual(top.slice(0, 4), ["explorer", "modes", "projects", "bottom-panel"]);
-    writeState("layout", migrated);
-    assert.deepEqual(railBandItems(savedLayout(), "left", "top"), top);
-  }
+  const fresh = savedLayout();
+  assert.deepEqual(fresh.dashboardDock, { side: "left", band: "center", index: 0 });
+  assert.deepEqual(railBandItems(fresh, "left", "center"), ["dashboard"]);
+  assert.equal(railBandItems(fresh, "left", "top").includes("dashboard"), false);
+
+  writeState("layout", {
+    left: { order: ["explorer", "projects"], topCount: 1, centerCount: 1, active: "explorer", open: true },
+    settingsDock: { side: "left", band: "center", index: 0 },
+  });
+  const migrated = savedLayout();
+  const center = railBandItems(migrated, "left", "center");
+  assert.deepEqual(center, ["dashboard", "settings", "projects"]);
+  writeState("layout", migrated);
+  assert.deepEqual(railBandItems(savedLayout(), "left", "center"), center);
+
+  useLayout.setState({ ...fresh, left: { ...fresh.left, open: false }, right: { ...fresh.right, open: false } });
+  useLayout.getState().moveTool("dashboard", "right", 0, "top");
+  const moved = useLayout.getState();
+  assert.equal(moved.left.open, false);
+  assert.equal(moved.right.open, false);
+  assert.equal(railBandItems(moved, "right", "top")[0], "dashboard");
+  assert.equal(railBandItems(moved, "left", "center").includes("dashboard"), false);
+  assert.deepEqual(savedLayout().dashboardDock, { side: "right", band: "top", index: 0 });
 });
 
 test("the fixed Labels switch keeps its value and ignores legacy placement and hiding", () => {
@@ -108,7 +117,104 @@ test("the fixed Labels switch keeps its value and ignores legacy placement and h
   useLayout.getState().hydrate();
   assert.equal(useLayout.getState().railLabels, true);
   assert.deepEqual(useLayout.getState().railPreferences, {
-    actions: ["help", "settings", "shortcuts"],
+    actions: [],
     hidden: ["help"],
   });
+});
+
+test("Shortcuts, Docs, and Settings default to the left bottom rail, respect legacy order, and move independently", () => {
+  writeState("layout", null);
+  writeState("railPreferences", {});
+  const fresh = savedLayout();
+  assert.equal(isToolId("shortcuts"), false);
+  assert.equal(isToolId("help"), false);
+  assert.equal(isToolId("settings"), false);
+  assert.equal(isEditorTool("shortcuts"), false);
+  assert.equal(isEditorTool("help"), false);
+  assert.equal(isEditorTool("settings"), false);
+  assert.deepEqual(railBandItems(fresh, "left", "bottom"), ["connect", "shortcuts", "help", "settings"]);
+
+  writeState("railPreferences", { actions: ["help", "settings", "shortcuts"], hidden: [] });
+  const migrated = savedLayout();
+  assert.deepEqual(railBandItems(migrated, "left", "bottom"), ["connect", "help", "settings", "shortcuts"]);
+
+  useLayout.setState({ ...fresh, left: { ...fresh.left, open: false }, right: { ...fresh.right, open: false } });
+  useLayout.getState().moveTool("help", "right", 0, "top");
+  useLayout.getState().moveTool("shortcuts", "left", 0, "top");
+  useLayout.getState().moveTool("settings", "right", 0, "bottom");
+  const moved = useLayout.getState();
+  assert.deepEqual(moved.helpDock, { side: "right", band: "top", index: 0 });
+  assert.deepEqual(moved.shortcutsDock, { side: "left", band: "top", index: 0 });
+  assert.deepEqual(moved.settingsDock, { side: "right", band: "bottom", index: 0 });
+  assert.equal(railBandItems(moved, "right", "top")[0], "help");
+  assert.equal(railBandItems(moved, "left", "top")[0], "shortcuts");
+  assert.equal(railBandItems(moved, "right", "bottom")[0], "settings");
+  assert.deepEqual(railBandItems(moved, "left", "bottom"), ["connect"]);
+  assert.equal(moved.left.open, false);
+  assert.equal(moved.right.open, false);
+  assert.deepEqual(savedLayout().helpDock, moved.helpDock);
+  assert.deepEqual(savedLayout().shortcutsDock, moved.shortcutsDock);
+  assert.deepEqual(savedLayout().settingsDock, moved.settingsDock);
+});
+
+test("Source Control is a rail launcher that migrates legacy side order and moves without opening a side panel", () => {
+  assert.equal(isToolId("scm"), false);
+  assert.equal(isEditorTool("scm"), false);
+  writeState("layout", null);
+  const fresh = savedLayout();
+  assert.equal(fresh.left.order.includes("scm"), false);
+  assert.equal(fresh.right.order.includes("scm"), false);
+  assert.deepEqual(fresh.scmDock, { side: "left", band: "top", index: 4 });
+  assert.equal(railBandItems(fresh, "left", "top")[4], "scm");
+
+  writeState("layout", {
+    left: { order: ["projects", "scm", "explorer"], topCount: 3, active: "scm", open: true },
+    right: { order: ["skills"], topCount: 1, active: "skills", open: false },
+  });
+  const migrated = savedLayout();
+  assert.equal(migrated.left.order.includes("scm"), false);
+  assert.equal(migrated.left.active, "projects");
+  assert.deepEqual(migrated.scmDock, { side: "left", band: "top", index: 1 });
+  assert.deepEqual(railBandItems(migrated, "left", "top").slice(0, 3), ["projects", "scm", "explorer"]);
+
+  useLayout.setState({ ...fresh, left: { ...fresh.left, open: false }, right: { ...fresh.right, open: false } });
+  useLayout.getState().moveTool("scm", "right", 0, "bottom");
+  const moved = useLayout.getState();
+  assert.deepEqual(moved.scmDock, { side: "right", band: "bottom", index: 0 });
+  assert.equal(moved.left.open, false);
+  assert.equal(moved.right.open, false);
+  assert.equal(railBandItems(moved, "right", "bottom")[0], "scm");
+});
+
+test("tools and launchers can be placed in the vertically centered rail band and survive reload", () => {
+  writeState("layout", null);
+  writeState("railPreferences", {});
+  const fresh = savedLayout();
+  assert.deepEqual(railBandItems(fresh, "left", "center"), ["dashboard"]);
+  assert.deepEqual(railBandItems(fresh, "right", "center"), []);
+  assert.equal(fresh.left.centerCount, 0);
+  assert.equal(fresh.right.centerCount, 0);
+
+  useLayout.setState({ ...fresh, left: { ...fresh.left, open: false }, right: { ...fresh.right, open: false } });
+  useLayout.getState().moveTool("search", "left", 1, "center");
+  useLayout.getState().moveTool("settings", "left", 2, "center");
+  useLayout.getState().moveTool("help", "right", 0, "center");
+  const moved = useLayout.getState();
+  assert.equal(moved.left.centerCount, 1);
+  assert.deepEqual(railBandItems(moved, "left", "center"), ["dashboard", "search", "settings"]);
+  assert.deepEqual(railBandItems(moved, "right", "center"), ["help"]);
+  assert.equal(railBandItems(moved, "left", "top").includes("search"), false);
+  assert.equal(railBandItems(moved, "left", "bottom").includes("settings"), false);
+
+  const reloaded = savedLayout();
+  assert.equal(reloaded.left.centerCount, 1);
+  assert.deepEqual(railBandItems(reloaded, "left", "center"), ["dashboard", "search", "settings"]);
+  assert.deepEqual(railBandItems(reloaded, "right", "center"), ["help"]);
+
+  useLayout.getState().moveToBottom("search");
+  const afterBottom = useLayout.getState();
+  assert.equal(afterBottom.left.centerCount, 0);
+  assert.deepEqual(railBandItems(afterBottom, "left", "center"), ["dashboard", "settings"]);
+  assert.deepEqual(afterBottom.dashboardDock, { side: "left", band: "center", index: 0 });
+  assert.deepEqual(afterBottom.settingsDock, { side: "left", band: "center", index: 1 });
 });

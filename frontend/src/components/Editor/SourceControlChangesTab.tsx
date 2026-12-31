@@ -48,7 +48,7 @@ function useGit(project:string, roots:string, token:string, active:boolean) {
 
 import {WorkspaceDocument,WorkspacePicker} from "../Agent/LinkedWorkspace";
 
-export function ChangesEditorTab(props:{project:string;tab:ChangesTab;workspace:Workspace;gitToken:string}){
+export function SourceControlChangesTab(props:{project:string;tab:ChangesTab;workspace:Workspace;gitToken:string}){
   if(props.tab.mode==="workspace")return <WorkspaceDocument key={props.tab.slot} tab={props.tab}/>;
   return <LocalChangesEditor {...props}/>;
 }

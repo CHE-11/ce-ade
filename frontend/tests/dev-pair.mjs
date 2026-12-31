@@ -16,7 +16,7 @@ if (process.platform !== "win32") throw Error("Dev Pair UI Tests requires Window
 const local = path => fileURLToPath(new URL(path, import.meta.url));
 const bundle = await build({
   root: local("../"), configFile: false, logLevel: "error",
-  plugins: [tailwind()], resolve: { alias: { "@": local("../src") } },
+  plugins: [tailwind()], resolve: { dedupe: ["react", "react-dom"], alias: { "@": local("../src") } },
   define: { "process.env.NODE_ENV": '"production"' },
   build: {
     write: false,
@@ -28,6 +28,11 @@ const code = output.find(item => item.type === "chunk").code;
 const css = output.find(item => item.fileName.endsWith(".css")).source;
 const exe = windowsHarness();
 run(exe, ["remote_computers::workspace::tests::"]);
+run(exe, ["workspace_host::tests::"]);
+run(exe, ["agents::sharing::"]);
+run(exe, ["lsp_client::tests::"]);
+run(exe, ["lsp::tests::"]);
+run(exe, ["git::worktrees::"]);
 const root = await mkdtemp(join(cwd, "target", "dev-pair-ui-"));
 const folders = await checkouts(root);
 const agentFile = join(folders.agent.project, "README.md");

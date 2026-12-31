@@ -123,7 +123,7 @@ import { ChatAppearance } from "./ChatAppearance";
 import { useEditor } from "@/lib/stores/editor";
 import { withPreferences } from "@/lib/settings-sync";
 import { useProjects } from "@/lib/stores/projects";
-import { DEFAULT_CHAT_SETTINGS, DEFAULT_EDITOR_SETTINGS, DEFAULT_TAB_STYLE, useSettings } from "@/lib/stores/settings";
+import { DEFAULT_CHAT_SETTINGS, DEFAULT_EDITOR_SETTINGS, DEFAULT_STATUS_BAR_TASKS_VIEW, DEFAULT_TAB_STYLE, useSettings } from "@/lib/stores/settings";
 import {
   DEFAULT_TERMINAL_METRICS,
   TerminalMetrics,
@@ -156,6 +156,7 @@ import {
   type EditorSettings as EditorData,
   type GitSettings as GitData,
   type LinkTarget,
+  type StatusBarTasksView,
 } from "../../../../types/git";
 import { publishToolbarLabels, readToolbarLabels } from "../../lib/toolbar-labels";
 
@@ -572,6 +573,7 @@ function SettingsContent({
   const [mcpError, setMcpError] = useState<string | null>(null);
   const iconOnlyTabs = useSettings((state) => state.iconOnlyTabs);
   const tabStyle = useSettings(state => state.tabStyle);
+  const statusBarTasksView = useSettings((state) => state.statusBarTasksView);
 
   const baselineRef = useRef<SettingsSnapshot | null>(null);
   const editorBaselineRef = useRef(editorBaseline);
@@ -1221,9 +1223,17 @@ function SettingsContent({
     });
   }, []);
 
+  const chooseStatusBarTasksView = useCallback((view: StatusBarTasksView) => {
+    setAppearanceError(null);
+    void useSettings.getState().saveStatusBarTasksView(view).then(() => send({ kind: "saved" })).catch(error => {
+      if (mountedRef.current) setAppearanceError(messageOf(error));
+    });
+  }, [send]);
+
   const resetAppearanceDefaults = useCallback(() => {
     chooseTabStyle(DEFAULT_TAB_STYLE);
     chooseIconOnlyTabs(false);
+    chooseStatusBarTasksView(DEFAULT_STATUS_BAR_TASKS_VIEW);
     setTheme(DEFAULT_THEME);
     setColorMode(DEFAULT_COLOR_MODE);
     applyAppearance(DEFAULT_THEME, DEFAULT_COLOR_MODE);
@@ -1233,7 +1243,7 @@ function SettingsContent({
     setTreeStyle(nextTreeStyle);
     publishTreeStyle(nextTreeStyle);
     applyDensityPreset("default");
-  }, [applyDensityPreset, chooseIconOnlyTabs, chooseTabStyle]);
+  }, [applyDensityPreset, chooseIconOnlyTabs, chooseStatusBarTasksView, chooseTabStyle]);
 
   const chooseBrowserZoom = async (key: "browserZoom" | "devtoolsZoom", next: number) => {
     if (savingBrowserZoom || next === (key === "browserZoom" ? browserZoom : devtoolsZoom)) return;
@@ -1982,6 +1992,7 @@ function SettingsContent({
         skills,
         terminal,
         statusBar,
+        statusBarTasksView,
         chat,
         chatSettings,
         editor: editorDraft,
@@ -2006,6 +2017,7 @@ function SettingsContent({
       skills,
       terminal,
       statusBar,
+      statusBarTasksView,
       chat,
       chatSettings,
       editorDraft,
@@ -2503,6 +2515,7 @@ function SettingsContent({
                       skills={skills}
                       terminal={terminal}
                       statusBar={statusBar}
+                      statusBarTasksView={statusBarTasksView}
                       chat={chat}
                       error={appearanceError}
                       onZoomChange={(value) => {
@@ -2525,6 +2538,7 @@ function SettingsContent({
                       onSkillsChange={chooseSkills}
                       onTerminalChange={chooseTerminal}
                       onStatusBarChange={chooseStatusBar}
+                      onStatusBarTasksViewChange={chooseStatusBarTasksView}
                       onChatChange={chooseChat}
                       onApplyDensity={applyDensityPreset}
                       onResetDefaults={resetAppearanceDefaults}

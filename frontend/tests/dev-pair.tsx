@@ -3,6 +3,10 @@ import { relayClient } from "../../companion/src/lib/relay";
 import type { DevPairLaunch, WorkspacePreview } from "../../types/git";
 import { DevPairPanel } from "@/components/Panels/ConnectPanel/DevPairPanel";
 import { DaemonPanel } from "@/components/Panels/ConnectPanel/DaemonPanel";
+import { RemoteWorkspaceButton } from "@/components/Panels/ConnectPanel/RemoteWorkbench";
+import { WorkspaceHosting } from "@/components/Panels/ConnectPanel/WorkspaceHosting";
+import { DaemonPanel as PhonePanel } from "../../companion/src/components/DaemonPanel";
+import { monaco } from "@/lib/monaco/setup";
 import { applyAppearance } from "@/lib/appearance";
 import { startPair } from "@/lib/dev-pair";
 import { connectComputers, exchange } from "@/lib/stores/remote-computers";
@@ -69,17 +73,80 @@ function checkLog() {
 
 async function daemonChat(Socket: typeof WebSocket, port: number, key: string) {
   const url = "ws://127.0.0.1:" + port;
-  const token = await new Promise<string>((resolve, reject) => {
-    const socket = new Socket(url + "/invite", "pair-" + key);
+  const invite = (route: string) => new Promise<string>((resolve, reject) => {
+    const socket = new Socket(url + route, "pair-" + key);
     socket.onmessage = event => { resolve(event.data); socket.close(); };
     socket.onclose = () => reject(Error("Could not get the test invitation."));
   });
+  const token = await invite("/invite");
   const host = document.body.appendChild(document.createElement("div"));
   host.className = "bg-zinc-950 p-3 text-xs text-zinc-100 [overflow-wrap:anywhere]";
   const root = createRoot(host);
-  root.render(<DaemonPanel name="Test controller" development={{
-    loopback: () => new Socket(url), offline: () => false, listen: () => () => {}, beforeSend: async () => "send",
+  const development = {
+    loopback: () => new Socket(url), offline: () => false, listen: () => () => {}, beforeSend: async () => "send" as const,
+  };
+  const laptop = <DaemonPanel name="Test controller" development={development}/>;
+  root.render(<RemoteWorkspaceButton id="fixture-open-host"/>);
+  await until("welcome access without a checkout", () => document.getElementById("fixture-open-host"));
+  const launch = document.getElementById("fixture-open-host")!;
+  check(!document.getElementById("daemon-panel"), "A hidden workspace client was already mounted");
+  launch.focus();
+  launch.click();
+  await until("host invitation dialog", () => document.querySelector("#projects-host-view[open] #daemon-token"));
+  const back = new KeyboardEvent("keydown", { altKey: true, key: "ArrowLeft", bubbles: true, cancelable: true });
+  document.getElementById("remote-host-picker")!.dispatchEvent(back);
+  await until("local focus restored on return", () => document.activeElement === launch && !document.getElementById("daemon-panel"));
+  const owner = (id: string) => document.getElementById("host-" + id);
+  let running = false;
+  let pending = false;
+  let access = "";
+  const project = "D:\\projects\\" + "Long name ".repeat(12);
+  root.render(<WorkspaceHosting name="Host" origin="https://relay.example" request={async request => {
+    if (request.action === "start") running = true;
+    if (request.action === "stop") running = false;
+    if (request.action === "invite") {
+      pending = true;
+      access = JSON.stringify(request);
+    }
+    if (request.action === "cancelInvitation") pending = false;
+    return {
+      id: "a".repeat(64), login: false, enrolled: true, invitationPending: pending,
+      running, ready: running, status: running ? "Connected" : "Stopped",
+      devices: [], workspaces: [{ id: "main-1", name: "Main", project }],
+      settings: { name: "Host", origin: "https://relay.example", projects: [project], edit: false,
+        files: "read", git: { commit: false, merge: false, publish: false }, execution: { tasks: [], terminal: false } },
+      // Phone QR links must use HTTPS even though this isolated relay uses loopback.
+      token: pending ? "ce-ade-v1." + btoa(JSON.stringify([
+        "https://relay.example", "a".repeat(64), "B" + "A".repeat(86) + "=", "x".repeat(43),
+      ])).replace(/=+$/, "") : undefined,
+    };
   }}/>);
+  await until("host controls", () => owner("controls-title"));
+  owner("controls-title")!.click();
+  await until("host settings", () => owner("start"));
+  layout();
+  owner("start")!.click();
+  await until("owner scopes", () => owner("scope"));
+  const scope = owner("scope") as HTMLSelectElement;
+  scope.value = "main-1";
+  scope.dispatchEvent(new Event("change", { bubbles: true }));
+  await until("owner grants", () => owner("issue"));
+  check(!owner("right-write") && !owner("right-terminal"), "Owner limits must restrict grants");
+  owner("right-read")!.click();
+  await until("read selected", () => owner("right-read")?.matches(":checked"));
+  owner("issue")!.click();
+  await until("one-time invitation", () => owner("qr-data"));
+  check(access === JSON.stringify({ action: "invite", projects: [], workspaces: ["main-1"], allow: ["read"] }),
+    "Pairing silently expanded device access");
+  layout();
+  owner("cancel-invite")!.click();
+  await until("invitation withdrawn", () => !owner("token") && owner("issue"));
+  owner("stop")!.click();
+  await until("explicit stop", () => owner("confirm-action"));
+  check(running, "Host stopped before confirmation");
+  owner("confirm-action")!.click();
+  await until("host stopped", () => !running && owner("start"));
+  root.render(laptop);
   const get = (id: string) => document.getElementById("daemon-" + id);
   function layout() {
     for (const mode of ["light", "dark"] as const) {
@@ -88,6 +155,7 @@ async function daemonChat(Socket: typeof WebSocket, port: number, key: string) {
         host.style.width = width + "px";
         const bounds = host.getBoundingClientRect();
         for (const el of host.querySelectorAll<HTMLElement>("button,select,textarea,input")) {
+          if (el.closest("[hidden]")) continue;
           const rect = el.getBoundingClientRect();
           check(rect.width && rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1, mode + " clipped " + el.id);
         }
@@ -118,16 +186,60 @@ async function daemonChat(Socket: typeof WebSocket, port: number, key: string) {
   await until("server agent", () => get("new"));
   check(!localStorage.getItem("daemon.remote.v1")?.includes(token), "Saved the invitation");
   layout();
+  press("files-tab");
+  const fileButton = () => Array.from(host.querySelectorAll("button")).find(el => el.textContent === "host-only.txt");
+  await until("host file listing", fileButton);
+  fileButton()!.click();
+  const remoteModel = () => monaco.editor.getModels().find(m => m.uri.scheme === "ce-ade-remote");
+  await until("host-only file", () => remoteModel()?.getValue() === "From the host");
+  remoteModel()!.setValue("Edited remotely");
+  const save = () => host.querySelector<HTMLButtonElement>('[id$="-save"]:enabled');
+  await until("remote save enabled", save);
+  save()!.click();
+  await until("host saved", () => host.textContent?.includes("host-only.txt · Saved"));
+  remoteModel()!.setValue("Laptop draft");
+  await until("laptop has a local edit", save);
+  press("chats-tab");
+  await until("chat controls", () => get("new")?.matches(":enabled"));
   press("new");
   await until("new chat", () => get("transcript")?.textContent?.includes("Send a message"));
   const input = get("message") as HTMLTextAreaElement;
   check(document.activeElement === input, "Composer should have focus");
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "Look at @host-only");
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await until("mentions match only the agent project", () => get("mention-0")?.textContent === "host-only.txt");
+  input.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter" }));
+  await until("quoted host mention", () => input.value === 'Look at @"host-only.txt" ');
+  check(!get("stop"), "Selecting a filename sent a prompt");
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "say Connected\nask edit ran.txt\nquestion Continue?\nsay Finished");
   input.dispatchEvent(new Event("input", { bubbles: true }));
   await until("ready to send", () => get("send")?.matches(":enabled"));
   input.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter" }));
   await until("approval", () => get("decision-0-once"));
   layout();
+  press("disconnect");
+  await until("laptop disconnected", () => get("reconnect"));
+  const picker = get("host") as HTMLSelectElement;
+  const pairedHost = picker.value;
+  check(/^[a-f0-9]{64}$/.test(pairedHost), "Host selector lost the paired identity");
+  picker.value = "add";
+  picker.dispatchEvent(new Event("change", { bubbles: true }));
+  await until("add a second computer", () => get("token"));
+  picker.value = pairedHost;
+  picker.dispatchEvent(new Event("change", { bubbles: true }));
+  await until("selected original host without pairing again", () => get("reconnect") && !get("token"));
+  root.render(<PhonePanel name="Test phone" development={development}/>);
+  await until("separate phone identity", () => get("token"));
+  (get("token") as HTMLInputElement).value = await invite("/phone");
+  press("connect");
+  const chatRow = () => host.querySelector<HTMLButtonElement>("[id^=daemon-open-]");
+  await until("phone has the laptop chat", chatRow);
+  document.getElementById("workspace-inbox-title")!.click();
+  const waiting = () => host.querySelector<HTMLButtonElement>("#workspace-inbox-hosts button");
+  await until("approval in phone inbox", () => waiting()?.textContent?.includes("Needs a response"));
+  waiting()!.click();
+  await until("phone recovered the approval", () => get("decision-0-once"));
+  check(get("mode-ask") && get("mode-plan") && get("mode-build"), "Host did not offer agent modes");
   press("decision-0-once");
   await until("question", () => get("decision-0-submit")?.matches(":enabled"));
   (host.querySelector("input[type=radio]") as HTMLInputElement).click();
@@ -135,12 +247,53 @@ async function daemonChat(Socket: typeof WebSocket, port: number, key: string) {
   await until("finished reply", () => get("transcript")?.textContent?.includes("Yes") && !get("stop"));
   press("back");
   await until("saved chat", () => host.querySelector("[id^=daemon-open-]"));
+  press("files-tab");
+  await until("phone listing without laptop drafts", fileButton);
+  fileButton()!.click();
+  const phoneFile = () => host.querySelector<HTMLTextAreaElement>('textarea[id$="-editor-0"]');
+  await until("phone sees the saved version", () => phoneFile()?.value === "Edited remotely");
+  host.querySelector<HTMLButtonElement>('button[id$="-remove"]:enabled')!.click();
+  await until("phone delete confirmation", () => host.querySelector('button[id$="-confirm"]:enabled'));
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(phoneFile(), "Saved from phone");
+  phoneFile()!.dispatchEvent(new Event("input", { bubbles: true }));
+  await until("phone save enabled", save);
+  check(host.querySelector('button[id$="-confirm"]:disabled') && host.querySelector('[id$="-stale"]'),
+    "A pending deletion can drop a newer edit");
+  host.querySelector<HTMLButtonElement>('form[id$="-modify"] button[id$="-cancel"]')!.click();
+  save()!.click();
+  await until("phone saved", () => host.textContent?.includes("host-only.txt · Saved"));
   press("disconnect");
-  await until("reconnect control", () => get("reconnect"));
+  await until("phone disconnected", () => get("reconnect"));
+  root.render(laptop);
+  await until("reconnect control", () => get("reconnect") && !get("token"));
+  await new Promise(resolve => requestAnimationFrame(resolve));
   press("reconnect");
   await until("restored chat list", () => host.querySelector("[id^=daemon-open-]"));
+  press("files-tab");
+  await until("recovered laptop draft", () => remoteModel()?.getValue() === "Laptop draft");
+  await until("compared with phone save", () => host.querySelector('[id$="-remote"]')?.textContent?.includes("Saved from phone"));
+  check(!save() && host.querySelector('[id$="-base"]')?.textContent?.includes("Edited remotely"), "Stale draft can overwrite phone");
+  host.querySelector<HTMLButtonElement>('[id$="-resolve-1"]')!.click();
+  await until("accepted host copy", () => remoteModel()?.getValue() === "Saved from phone");
+  await until("draft cleared", () => !Object.keys(localStorage).some(key => key.startsWith("ce-ade.draft.v1.")));
+  press("chats-tab");
+  await until("restored laptop chat", chatRow);
   (host.querySelector("[id^=daemon-open-]") as HTMLElement).click();
   await until("restored answer", () => get("transcript")?.textContent?.includes("Yes"));
+  host.style.width = "1080px";
+  root.render(<DaemonPanel name="Test controller" development={development} wide/>);
+  await until("files beside the recovered chat", () => get("transcript") && get("files-tab") && remoteModel());
+  for (const mode of ["light", "dark"] as const) {
+    applyAppearance("zinc", mode);
+    const chat = get("transcript")!.getBoundingClientRect();
+    const editor = host.querySelector('[id$="-editor-0"]')!.getBoundingClientRect();
+    check(editor.width > 300 && chat.left >= editor.right && host.scrollWidth <= host.clientWidth + 1,
+      mode + " split workspace panes overlap");
+  }
+  get("message")!.dispatchEvent(new KeyboardEvent("keydown", { key:"p", ctrlKey:true, bubbles:true, cancelable:true }));
+  await until("keyboard host file search", () => document.activeElement?.id.endsWith("-query"));
+  check(get("transcript")?.textContent?.includes("Yes"), "Quick open lost the active chat");
+  check(get("model-0")?.textContent === "fixture", "Host model choices were not available on reconnect");
   root.unmount();
   host.remove();
 }

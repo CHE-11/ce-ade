@@ -3,6 +3,9 @@ import Image from "next/image";
 import {Activity,useEffect,useEffectEvent,useRef,useState} from "react";
 import { useConfirm } from "../components/ConfirmDialog";
 import { PairScanner } from "../components/PairScanner";
+import { DaemonPanel } from "../components/DaemonPanel";
+import { hostToken } from "../lib/host-invite";
+import { workspaceHosts } from "../lib/workspace-hosts";
 import { invitation } from "../lib/invitation";
 import {Hosted} from "../components/Hosted";
 import {CompanionShell} from "../components/CompanionShell";
@@ -78,6 +81,9 @@ function session(options:{computer?:Computer;code:string;name:string},update:(fe
 export default function Page(){
   const { active: mobile, installed } = useInstalledMobileApp();
   const [legacy,showLegacy]=useState(false);
+  const [workspace,showWorkspace]=useState(false);
+  const [hostInvite, setHostInvite] = useState("");
+  const [hostNotice, setHostNotice] = useState<{ owner: string; chat: string }>();
   const [saved,setSaved]=useState<Computer[]>([]);
   const confirm=useConfirm();
   function requestForget(id:string){
@@ -191,6 +197,14 @@ export default function Page(){
     function openNotice(owner: string, chat: unknown) {
       notices++;
       deferUpdateUntil.current = Math.max(deferUpdateUntil.current, Date.now() + 60_000);
+      if (typeof chat === "string" && chat.startsWith("chat-") && chat.length <= 128
+        && workspaceHosts(true).load(localStorage).hosts.some(host => host.computer.owner === owner)) {
+        select("");
+        setHostInvite("");
+        setHostNotice({ owner, chat });
+        showWorkspace(true);
+        return;
+      }
       const pc = computers().find(x => x.owner === owner);
       if (!pc) {
         setOpenChat(undefined);
@@ -202,6 +216,15 @@ export default function Page(){
     }
     queueMicrotask(async () => {
       if (!active) return;
+      if (location.hash.startsWith("#host=")) {
+        const hash = location.hash;
+        history.replaceState(null, "", "/");
+        try { setHostInvite(hostToken(location.origin, hash)); }
+        catch { setHostInvite("invalid"); }
+        setSaved(computers());
+        showWorkspace(true);
+        return;
+      }
       const invite = invitation(location.href, location.origin);
       if (invite) {
         history.replaceState(null, "", "/");
@@ -284,7 +307,10 @@ export default function Page(){
             choose:id=>connect({computer:saved.find(pc=>pc.owner===id)!,name,code:""}),
           }}/>
       </Activity>)}
-    {legacy?<><button onClick={()=>showLegacy(false)}>My computers</button><Hosted mobile={CompanionShell}/></> :
+    {workspace && !current ? <main id="companion-workspaces">
+      <button id="back-to-computers" className="secondary" onClick={()=>{setHostInvite("");setHostNotice(undefined);showWorkspace(false);}}>My computers</button>
+      <DaemonPanel name={name.trim() || "My phone"} initialToken={hostInvite} notice={hostNotice}/>
+    </main> : legacy?<><button onClick={()=>showLegacy(false)}>My computers</button><Hosted mobile={CompanionShell}/></> :
       link && current!=="pair"?null :
       <section className="welcome computers">
         <header className="grid justify-items-center gap-2 text-center mb-0">
@@ -297,6 +323,7 @@ export default function Page(){
             <button aria-haspopup="dialog" onClick={()=>requestForget(pc.owner)}>Forget</button>
           </div>)}
           <label>Phone name <input maxLength={40} value={name} onChange={e=>setName(e.target.value)}/></label>
+          <button id="open-workspaces" className="secondary" onClick={()=>showWorkspace(true)}>Open host workspaces</button>
           {code.length===36 ? (
             <div><p>QR invitation received</p><button className="scan" onClick={()=>setCode("")}>Clear</button></div>
           ):(

@@ -28,6 +28,7 @@ import { GraphUsage } from "../Panels/CodeGraphPanel/GraphUsage";
 import { useQuery as useGraphQuery } from "../Panels/CodeGraphPanel/useCodeGraph";
 import type { CodeGraphStatus } from "../../../../types/git";
 import { TaskStatusItems } from "./TaskStatusItems";
+import { AIUsageStatusItem } from "./AIUsageStatusItem";
 import { CompletionModelSelector } from "../Settings/CompletionModelSelector";
 import { NumberInput } from "../NumberInput";
 import { ContextMenu, ContextMenuItem } from "../ContextMenu";
@@ -404,6 +405,7 @@ function IndexStatusItem({ index }: { index: IndexStatus | null }) {
 }
 
 const sharedItems = [
+  ["aiUsage", "AI usage"],
   ["keepAwake", "Keep awake"],
   ["completion", "Inline AI completion"],
   ["zoom", "Font zoom"],
@@ -579,6 +581,7 @@ function StatusControls({ updates, onOpenEditorSettings }: StatusControlsProps) 
 
   return (
     <>
+      {visible("aiUsage") && <AIUsageStatusItem />}
       {visible("keepAwake") && <KeepAwakeItem />}
       {visible("completion") && <InlineCompletionItem onOpenEditorSettings={onOpenEditorSettings} />}
       {visible("zoom") && <Group id="status-group-zoom">
