@@ -687,7 +687,9 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
     const unavailable = selection && d && (selection.segment !== chat?.segment ||
       (switching && (!canSwitch || !owner?.agents.includes(providerId))) ||
       (inference && !availableChoice(d.data, providerId, inference)));
-    const disabled = blocked
+    const busyChat = chat?.status === "running" || !!chat?.queue?.length;
+    const queueing = busyChat && !!d?.data.canQueue && !switching;
+    const disabled = offline ? "Desktop offline. Reconnect to send." : blocked
       ? "Waiting for delivery"
       : unavailable
         ? "This choice is no longer available. Choose a model or reset to desktop settings."
@@ -698,9 +700,11 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
           : fresh && !activeAgent
             ? "No available agent"
             : fresh && locationError ? locationError
-            : chat?.status === "running"
+            : busyChat && !queueing
               ? "Waiting for the current response"
-              : "";
+              : queueing && (chat?.queue?.length ?? 0) >= 20
+                ? "Queue full. Wait for a message to finish or cancel one."
+                : "";
     const otherDraft = !blocked && !submitted && !!remote.trim() && remote !== draft && (!draft || base !== remote);
     const source = base.trim() ? { draft: base } : {};
     const request = (text: string): Request =>
@@ -709,7 +713,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
             ...(repo ? { worktree: { repo: repo.id, branch } } : checkout ? { worktree: { id: checkout.id } } : {}) }
         : switching
           ? { kind:"switchProvider", id:chat!.id, segment:chat!.segment!, agent:providerId, text, inference, ...source }
-          : { kind: "send", id: chat!.id, segment:chat!.segment, text, ...(inference && {inference}), ...source };
+          : { kind: "send", id: chat!.id, segment:chat!.segment, text, ...(queueing && {queue:true}), ...(inference && {inference}), ...source };
     return (
       <div className="conversation" hidden={!views[n]}>
         <header>
@@ -770,7 +774,6 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
         ) : (
           <>
             {historyError && modern && <p role="alert">{historyError}</p>}
-            {offline && <p>Desktop offline. Reconnect to send.</p>}
             {fresh && !created && (
               <div className="chatSetup">
                 <div className="setupField">
@@ -881,6 +884,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
                   write((old) => ({ ...old, [key]: { text: v, base: !v ? remote : !shown ? "" : base } }));
                 }}
                 disabled={disabled}
+                queueing={queueing}
                 send={() => void submit(key, d, request(draft))}
               />
             )}

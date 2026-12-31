@@ -309,11 +309,34 @@ test("real daemon with a fake provider, two clients, encrypted relay and no desk
   const saved = (await b.call("read", { chat })).history;
   assert.deepEqual(saved.filter(m => m.user).map(m => m.text),
     ["say Hello\nquestion Continue?\nsay Done", "ask edit ran.txt", "ask edit ran.txt"]);
+  const hold = crypto.randomUUID();
+  await b.call("send", { chat, turn: hold, text: "question Ready?" });
+  const question = await until(async () => (await b.call("live", { chat, turn: hold, offset: 0 }))?.requests[0]);
+  const queued = ["First", "Remove", "Last"].map(text => ({
+    chat, text: "say " + text, turn: crypto.randomUUID(), queue: true, mode: "ask", model: "fixture",
+  }));
+  await assert.rejects(b.call("send", { ...queued[0], model: "--flag" }), /model available/);
+  for (const item of queued) await observer.call("send", item);
+  await assert.rejects(b.call("send", queued[0]), /already/);
+  const pending = await b.call("read", { chat });
+  assert.equal(pending.turn, hold);
+  assert.deepEqual(pending.queue.map(q => q.text), queued.map(q => q.text));
+  await b.call("cancel", { chat, turn: queued[1].turn, queued: true });
+  observer.stop();
+  await b.call("question", { chat, turn: hold, request: question.id, answers: ["Yes"] });
+  await until(async () => {
+    const page = await b.call("read", { chat });
+    return !page.turn && !page.queue.length && page.history.at(-1)?.text.includes("Last");
+  });
+  assert.deepEqual((await b.call("read", { chat })).history.filter(m => m.user).slice(-2).map(m => m.text),
+    ["say First", "say Last"]);
   const running = crypto.randomUUID();
   await b.call("send", { chat, turn: running, text: "stream 2000" });
   await until(async () => (await b.call("live", { chat, turn: running, offset: 0 }))?.text);
+  await b.call("send", { ...queued[0], turn: crypto.randomUUID(), text: "say Should not run" });
   await b.call("cancel", { chat, turn: running });
   await until(async () => (await b.call("read", { chat })).outcome?.status === "cancelled");
+  assert.deepEqual((await b.call("read", { chat })).queue, []);
   const [device] = await control(directory, "devices");
   assert.equal(device.name, "Alice");
   assert.match(await cli(root, "devices", "--state", directory), new RegExp(device.id));

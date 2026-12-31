@@ -48,7 +48,7 @@ export default defineConfig(({ command }) => ({
   },
   plugins: [react(), tailwindcss(), sharedWorkspaces, cacheMaintenance],
   resolve: {
-    dedupe: ["react", "react-dom"],
+    dedupe: ["react", "react-dom", "lucide-react"],
     alias: {
       "@": path.resolve(rootDir, "src"),
     },

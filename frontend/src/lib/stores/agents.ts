@@ -366,7 +366,7 @@ type AgentStore = {
   remotePrompt: (project: string, agent: string, name: string, recordId: string, text: string, items: TranscriptItem[], plan?: ChatPlan, build?: boolean,
     inference?: { model: string; thinking: string | null },
     continuation?: { agent: string; name: string; context: string },
-    attachments?: ComposerAttachments) => boolean;
+    attachments?: ComposerAttachments, enqueue?: boolean) => boolean;
   prepareSession: (agent: string, name: string) => Promise<void>;
   loadOlder: (agent: string, name: string) => Promise<void>;
   /** Allocates a chat immediately. The agent session is created in the background. */
@@ -2286,11 +2286,12 @@ const agentStore = () => create<AgentStore>((set, get) => {
 
     },
     projectSessions: sessionsFor,
-    remotePrompt: (project, agent, name, recordId, text, items, plan, build, inference, continuation, attachments) => {
+    remotePrompt: (project, agent, name, recordId, text, items, plan, build, inference, continuation, attachments, enqueue) => {
       const key = sessionKey(agent, name);
       const owner = projectKey(project);
       const previous = sessionsFor(project)?.[key];
-      if (previous?.running || previous?.queue.length || previous?.synced ||
+      const busy = previous?.running || previous?.queue.length;
+      if ((busy && (!enqueue || build || continuation || previous.queue.length >= 20)) || previous?.synced ||
           (previous?.recordId && previous.recordId !== recordId) || name.startsWith("synced-")) return false;
       const options = savedChatOptions(project, agent, name);
       const chat = previous ?? emptySession(project, agent, name, savedWorkMode(project, agent, name),
@@ -2318,6 +2319,12 @@ const agentStore = () => create<AgentStore>((set, get) => {
         buildPlan: build, workMode: build ? action.workMode ?? configured.workMode : configured.workMode,
         swarm: preferences(JSON.stringify([project, agent, name])),
       };
+      // Preserve the live transcript and running turn, including for background projects.
+      if (busy && previous) {
+        const queue = previous.queue.length ? resolveQueue(agent, [...previous.queue, turn]) : [turn];
+        patchOwnedSession(project, key, () => ({ queue }));
+        return true;
+      }
       const ready = { ...configured, recordId, historyLoaded: true, queue: [turn], plan: plan ?? chat.plan,
         items: previous?.historyLoaded ? previous.items : items };
       if (get().project && sameProject(get().project!, project)) {

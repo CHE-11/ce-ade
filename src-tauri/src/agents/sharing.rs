@@ -55,7 +55,7 @@ enum Request {
     Search { workspace: Uuid, query: String, content: bool },
     Read { chat: String, before: Option<usize> },
     Live { chat: String, turn: String, offset: usize },
-    Send { chat: String, text: String, turn: Uuid, mode: Option<String>, model: Option<String> },
+    Send { chat: String, text: String, turn: Uuid, mode: Option<String>, model: Option<String>, queue: Option<bool>, workspace: Option<Uuid> },
     Cancel { chat: String, turn: String },
     Permission { chat: String, turn: String, request: String, choice: String },
     Question { chat: String, turn: String, request: String, answers: Vec<Option<String>> },
@@ -255,7 +255,7 @@ impl Share {
             "projects":visible.iter().map(|(_, s)| crate::files::display_path(&s.path)).collect::<Vec<_>>()}))
     }
 
-    fn send(&self, client: &Client, chat: Chat, text: String, turn: Uuid, mode: Option<String>, model: Option<String>) -> Result<Value, String> {
+    fn send(&self, client: &Client, chat: Chat, text: String, turn: Uuid, mode: Option<String>, model: Option<String>, queue: Option<&State>) -> Result<Value, String> {
         if !self.providers.contains(&chat.provider) { return Err("Install this provider on the server first.".into()); }
         if model.as_ref().is_some_and(|id| !self.models.get(&chat.provider).is_some_and(|ids| ids.contains(id))) {
             return Err("Choose a model available on this host.".into());
@@ -272,6 +272,16 @@ impl Share {
             "build" => return Err("Build requires a host workspace with agent edits enabled.".into()),
             _ => return Err("Unknown host agent mode.".into()),
         };
+        // Validate a follow-up with the same permissions and options as a normal send.
+        // The host prepares fresh context only when the preceding turn has finished.
+        if let Some(state) = queue {
+            let state = state.lock().map_err(|_| DENIED)?;
+            let active = state.active.get(&chat.id).filter(|a| a.project == chat.project)
+                .ok_or("The chat is idle. Send the message again.")?;
+            if active.turn == turn.to_string() { return Err("This message was already sent.".into()); }
+            let audience = self.spaces.lock().map_err(|_| DENIED)?[chat.project].identity.clone();
+            return Ok(json!({"audience":audience, "turn":turn}));
+        }
         let summary = clip_summary(&text);
         let mut req = PromptRequest {
             project, agent: chat.provider, session: chat.name, record_id: Some(chat.id.clone()),
@@ -402,6 +412,7 @@ impl Share {
                 }
                 history.reverse();
                 Ok(json!({"history":history, "before":start, "turn":active.map(|a| &a.turn),
+                    "workspace":self.spaces.lock().map_err(|_| DENIED)?[row.project].identity.id,
                     "outcome":state.outcomes.get(&chat)}))
             }
             Live { chat, turn, offset } => {
@@ -419,7 +430,13 @@ impl Share {
                 Ok(json!({"turn":turn, "prompt":if offset == 0 { a.prompt.as_str() } else { "" }, "requests":requests, "tool":a.tool,
                     "text":text, "offset":offset+text.len(), "more":offset+text.len()<a.text.len()}))
             }
-            Send { chat, text, turn, mode, model } => self.send(client, owned(&chat)?, text, turn, mode, model),
+            Send { chat, text, turn, mode, model, queue, workspace } => {
+                let row = owned(&chat)?;
+                if let Some(id) = workspace && self.spaces.lock().map_err(|_| DENIED)?[row.project].identity.id != id {
+                    return Err(DENIED.into());
+                }
+                self.send(client, row, text, turn, mode, model, queue.unwrap_or(false).then_some(state))
+            }
             Cancel { chat, turn } => {
                 current(&chat, &turn, None)?;
                 client.call(json!({"op":"cancel", "turn":turn}), WAIT)
@@ -584,7 +601,7 @@ pub(crate) fn serve() -> Result<(), String> {
     })?;
     client.call(json!({"op":"host"}), WAIT).map_err(|_| "Stop the old daemon or update it in Settings, then retry.")?;
     client.call(json!({"op":"subscribe"}), WAIT)?;
-    output(json!({"ready":true, "protocol":1, "deviceAccess":true, "projects":share.roots, "edit":share.edit, "files":share.files,
+    output(json!({"ready":true, "protocol":1, "deviceAccess":true, "queue":true, "projects":share.roots, "edit":share.edit, "files":share.files,
         "execution":share.processes.grant, "git":share.git, "home":remote::home()}));
     // Keep slow reads off the mutation and approval path. Bound concurrent
     // work and reject excess load instead of queuing requests after revocation.

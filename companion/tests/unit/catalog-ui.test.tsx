@@ -1,13 +1,24 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { it, expect } from "vitest";
 import { CatalogList, DesktopField, useListing } from "../../src/components/CatalogList";
-import { Timeline } from "../../src/components/ConversationView";
+import { ChatComposer, Timeline } from "../../src/components/ConversationView";
 import { AttentionActions } from "../../src/components/AttentionActions";
 import { ApprovalAskDialog } from "../../src/components/ApprovalAskDialog";
 import { ConfirmProvider } from "../../src/components/ConfirmDialog";
 import { blank, projectList, type Desktop } from "../../src/lib/list-filters";
 import { demo } from "../../src/lib/demo";
 import { initialCatalog } from "../../src/app/demo/DemoShell";
+
+it("offers an accessible queue action while working and keeps delivery guards", () => {
+  const render = (queueing: boolean, disabled = "", draft = "Next") => renderToStaticMarkup(
+    <ChatComposer queueing={queueing} disabled={disabled} draft={draft} write={() => {}} send={() => {}} />,
+  );
+  expect(render(false)).toContain('aria-label="Send message"');
+  expect(render(true)).toContain('aria-label="Queue message"');
+  expect(render(true)).not.toContain("disabled");
+  expect(render(true, "Waiting for delivery")).toContain('disabled=""');
+  expect(render(true, "", "  ")).toContain('disabled=""');
+});
 
 const data = initialCatalog(demo());
 const desktop = { device: "office", thread: "demo", data } as Desktop;

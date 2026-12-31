@@ -490,10 +490,13 @@ function Conversation({ session, chat, title, back, drafts, approve, modes, buil
             readHistory = false;
             const page = await client.call("read", { chat });
             if (!current) return;
-            setHistory(page);
-            turn = page.turn;
-            offset = 0;
-            setLive(undefined);
+            // Queue updates leave the current response and earlier pages intact.
+            setHistory(old => old?.turn && old.turn === page.turn ? { ...old, queue: page.queue } : page);
+            if (!turn || turn !== page.turn) {
+              turn = page.turn;
+              offset = 0;
+              setLive(old => old?.turn === turn ? old : undefined);
+            }
           }
           if (!turn) continue;
           const part = await client.call("live", { chat, turn, offset });
@@ -528,18 +531,24 @@ function Conversation({ session, chat, title, back, drafts, approve, modes, buil
     finally { setBusy(false); }
   }
   const running = history?.turn;
+  const queue = history?.queue;
+  const queueing = !!running && !!queue;
+  const full = (queue?.length ?? 0) >= 20;
+  const canSubmit = online && !busy && !!history && !!draft.trim() &&
+    (queueing ? !full : !running && !queue?.length);
   function submit() {
-    if (!draft.trim() || !history || running) return;
+    if (!canSubmit) return;
     setMention(undefined);
     void perform(async () => {
       await client.call("send", { chat, text: draft, turn: crypto.randomUUID(), ...(modes && { mode }),
+        ...(queueing && { queue: true }),
         ...(model && models?.includes(model) && { model }) });
       if (mode === "build") setMode("agent");
       if (drafts.get(chat) === draft) {
         drafts.delete(chat);
         setDraft("");
       }
-      pinned.current = true;
+      if (!queueing) pinned.current = true;
       refresh(n => n + 1);
       input.current?.focus();
     });
@@ -578,7 +587,9 @@ function Conversation({ session, chat, title, back, drafts, approve, modes, buil
     </div>
     {running ? <div className="flex items-center justify-between gap-2">
       <span role="status" className="truncate text-zinc-400">{live?.requests.length ? "Waiting for you" : live?.tool || "Working…"}</span>
-      <Button id="daemon-stop" size="xs" disabled={!online || busy} onClick={() => perform(() => client.call("cancel", { chat, turn: running }))}>Stop</Button>
+      <Button id="daemon-stop" size="xs" disabled={!online || busy} onClick={() => perform(() => client.call("cancel", { chat, turn: running }))}>
+        {queue?.length ? "Stop and clear queue" : "Stop"}
+      </Button>
     </div> : history?.outcome && history.outcome.status !== "done" && <p role="status" className="text-zinc-400">
       {history.outcome.message || (history.outcome.status === "cancelled" ? "Stopped" : "Turn ended · " + history.outcome.status)}
     </p>}
@@ -612,13 +623,31 @@ function Conversation({ session, chat, title, back, drafts, approve, modes, buil
         <Button id={id + "-submit"} size="sm" type="submit" disabled={busy || !online}>Send answers</Button>
       </form>;
     })}
+    {!!queue?.length && <details id="daemon-queue" open={queue[0].failed}>
+      <summary className="cursor-pointer py-2 font-medium">
+        {queue.length} queued {queue.length === 1 ? "message" : "messages"}{full && " · Queue full"}
+      </summary>
+      <ol className="max-h-40 overflow-y-auto">
+        {queue.map(({ turn, text, failed }) => <li key={turn} className="flex items-center gap-2 py-1">
+          <div className="min-w-0 flex-1 whitespace-pre-wrap break-words">
+            {failed && <p role="alert">Delivery uncertain. Check the chat, then remove this message to continue.</p>}
+            {text}
+          </div>
+          <Button id={"daemon-remove-" + turn} size="sm" aria-label={"Remove queued message: " + text}
+            disabled={busy || !online} onClick={() => perform(async () => {
+              await client.call("cancel", { chat, turn, queued: true });
+              refresh(n => n + 1);
+            })}>Remove</Button>
+        </li>)}
+      </ol>
+    </details>}
     {!!models?.length && <select id="daemon-model" className={field} aria-label="Model on host"
-      disabled={!!running || busy} value={models.includes(model) ? model : ""} onChange={e => setModel(e.target.value)}>
+      disabled={(!queueing && !!running) || busy} value={models.includes(model) ? model : ""} onChange={e => setModel(e.target.value)}>
       <option id="daemon-model-default" value="">Host default model</option>
       {models.map((name, i) => <option id={"daemon-model-" + i} key={i} value={name}>{name}</option>)}
     </select>}
     {modes && <select id="daemon-mode" className={field} aria-label="Host agent mode" value={mode}
-      disabled={!!running || busy} onChange={e => {
+      disabled={(!queueing && !!running) || busy} onChange={e => {
         const next = e.target.value as HostMode;
         setMode(next);
         input.current?.focus();
@@ -663,8 +692,8 @@ function Conversation({ session, chat, title, back, drafts, approve, modes, buil
     </div>}
     <div className="flex items-center justify-between gap-2">
       <span id="daemon-key-hint" className="text-zinc-400">{workspace && "@file on host  "}{!mobile && "Shift+Enter for a new line"}</span>
-      <Button id="daemon-send" size="sm" variant="primary" disabled={!online || busy || !history || !!running || !draft.trim()} onClick={submit}>
-        {mode === "build" ? "Build on host" : "Send"}
+      <Button id="daemon-send" size="sm" variant="primary" disabled={!canSubmit} onClick={submit}>
+        {queueing ? "Queue" : mode === "build" ? "Build on host" : "Send"}
       </Button>
     </div>
   </div>;

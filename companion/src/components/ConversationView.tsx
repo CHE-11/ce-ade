@@ -1,6 +1,6 @@
 import { useState, useLayoutEffect, useRef } from "react";
 import { ChatMarkdown } from "./ChatMarkdown";
-import { ArrowUp, ArrowDown, Copy } from "lucide-react";
+import { ArrowUp, ArrowDown, Copy, ListPlus } from "lucide-react";
 import { AttentionActions } from "./AttentionActions";
 import { focusComposerOnTap } from "../hooks/useMobileViewport";
 import type { ApprovalAsk, Chat, Request } from "../lib/catalog";
@@ -154,12 +154,14 @@ export function ChatComposer({
   draft,
   write,
   send,
+  queueing = false,
   disabled,
 }: {
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
   draft: string;
   write: (v: string) => void;
   send: () => void;
+  queueing?: boolean;
   disabled: string;
 }) {
   const local = useRef<HTMLTextAreaElement>(null);
@@ -200,7 +202,7 @@ export function ChatComposer({
           ref={input}
           rows={1}
           maxLength={32000}
-          placeholder="Message…"
+          placeholder={queueing ? "Queue a follow-up…" : "Message…"}
           aria-label="Message"
           onPointerUp={focusComposerOnTap}
           value={draft}
@@ -219,11 +221,12 @@ export function ChatComposer({
         />
         <button
           type="submit"
-          aria-label="Send message"
+          aria-label={queueing ? "Queue message" : "Send message"}
+          title={queueing ? "Queue after the current response" : "Send message"}
           className="primary"
           disabled={!!disabled || !draft.trim()}
         >
-          <ArrowUp size={20} />
+          {queueing ? <ListPlus size={20} /> : <ArrowUp size={20} />}
         </button>
       </form>
     </div>

@@ -17,6 +17,7 @@ const CompanionShell = dynamic(
 export function initialCatalog(snapshot: Snapshot): Catalog {
   return {
     version: 2,
+    canQueue: true,
     seen: 1,
     access: { create: true, send: true, decide: true, stop: true, archive: true },
     canCreateProject: true,
@@ -153,6 +154,10 @@ export function simulate(previous: Catalog, request: Request, id: string, update
     if (request.kind !== "create" && request.draft && request.draft === chat.draft) {
       chat.draft = "";
       delete chat.draftAttachments;
+    }
+    if (request.kind === "send" && request.queue && chat.status === "running") {
+      (chat.queue ??= []).push({ id, text: request.text, provider: null });
+      return catalog;
     }
     if (request.inference) chat.inference = {...request.inference};
     messages.push({ role: "You", text: request.text },

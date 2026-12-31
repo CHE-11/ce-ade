@@ -90,4 +90,6 @@ Open the same HTTPS address on your phone with its own token and the shared key.
 
 Text left unsent in a desktop chat appears in the phone's message input when you open that chat. Sharing must allow sending. Sending it from the phone also sends the desktop attachments and clears the desktop input, unless the draft changed on the desktop in the meantime. Phone edits stay on the phone until sent. Drafts over 32,000 characters are not synced.
 
+While an agent is working, use **Queue** in a host workspace or the **Queue message** button in a shared desktop chat. You can queue up to 20 follow-ups per chat. Open the queued messages list to remove a follow-up. In a host workspace, **Stop and clear queue** also discards pending follow-ups. The desktop or workspace host runs accepted messages in order, even if you close Companion. Queues are kept in memory and do not survive a host restart. Update the desktop or host if the queue action is missing.
+
 Clients reconnect automatically and request fresh state. Offline messages are never queued. Submitted means the desktop accepted an action. Check the transcript for results. If delivery is uncertain, inspect desktop history before manually sending again. No request is replayed automatically.

@@ -41,6 +41,7 @@ export type History = {
   history: { user: boolean; text: string }[];
   before: number;
   turn: string | null;
+  queue?: { turn: string; text: string; failed?: boolean }[];
   outcome?: { status: string; message: string } | null;
 };
 type Decision = { id: string; kind: "permission"; canAllow: boolean; title: string; preview: string }
@@ -78,8 +79,8 @@ type Actions = {
   create: [{ project: number; provider: string; workspace?: string }, { chat: string }];
   read: [{ chat: string; before?: number }, History];
   live: [{ chat: string; turn: string; offset: number }, Live | null];
-  send: [{ chat: string; text: string; turn: string; mode?: HostMode; model?: string }, { turn: string }];
-  cancel: [{ chat: string; turn: string }, { stopped: boolean }];
+  send: [{ chat: string; text: string; turn: string; mode?: HostMode; model?: string; queue?: boolean }, { turn: string; queued?: boolean }];
+  cancel: [{ chat: string; turn: string; queued?: boolean }, { stopped: boolean }];
   permission: [{ chat: string; turn: string; request: string; choice: "once" | "deny" }, unknown];
   question: [{ chat: string; turn: string; request: string; answers: (string | null)[] }, unknown];
 };

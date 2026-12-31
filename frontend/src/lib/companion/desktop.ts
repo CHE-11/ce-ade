@@ -227,7 +227,7 @@ function claimDraft(t: Target, base: unknown, text: string) {
     },
   };
 }
-async function send(t: Target, text: string, active: () => boolean, build = false, inference?: Inference, base?: string) {
+async function send(t: Target, text: string, active: () => boolean, build = false, inference?: Inference, base?: string, enqueue = false) {
   if (!validText(text) || !available(t) || !active()) return false;
   const items = await history(t, 100);
   const records = await agentSessions(t.path, t.agent);
@@ -248,7 +248,7 @@ async function send(t: Target, text: string, active: () => boolean, build = fals
   if (!available(t) || !validInference(t.agent, inference)) return false;
   const draft = claimDraft(t, base, text);
   const started = state().remotePrompt(t.path, t.agent, t.name, t.record, text, items, t.plan, build, inference,
-    undefined, draft?.attachments);
+    undefined, draft?.attachments, enqueue);
   if (started) draft?.clear();
   return started;
 }
@@ -430,6 +430,7 @@ export function desktopBridge(mode: "live" | "notification" = "live"): Bridge {
     );
     const catalog: Catalog = {
       version: 2,
+      canQueue: access.send,
       ...(canCreateProject ? { canCreateProject: true } : {}),
       projects: [],
       chats: [],
@@ -694,7 +695,7 @@ export function desktopBridge(mode: "live" | "notification" = "live"): Bridge {
         if (!current || (cmd.segment ?? cmd.id) !== current.segment) return false;
         const valid = () => active() && available(target) && (chain(cmd.id).at(-1) ?? cmd.id) === current.segment;
         if (!valid()) return false;
-          if (cmd.kind === "send") return await send(target, cmd.text, valid, false, cmd.inference, cmd.draft);
+          if (cmd.kind === "send") return await send(target, cmd.text, valid, false, cmd.inference, cmd.draft, cmd.queue === true);
           const agent = cmd.agent;
           if (!validText(cmd.text) || !enabled.includes(agent) || agent === target.agent ||
               !validInference(agent,cmd.inference) || current.status === "running" || current.actions.length) return false;

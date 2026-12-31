@@ -83,6 +83,8 @@ test("remote composer choices reach the queued turn of the inactive project", as
   const saved = [];
   const mocks = {
     sessionKey:()=> "chat", projectKey:p=>p, sessionsFor:p=>sessions.get(p),
+    patchOwnedSession:(p,key,patch)=>Object.assign(sessions.get(p)[key],patch()),
+    resolveQueue:(_,queue)=>queue,
     savedChatOptions:()=>({}), planBuildAction:()=>({}), preferences:()=>({}),
     isThinkingLevel:level=>level==="high", newId:()=> "turn",
     queueOptions:({model,thinking,fast})=>({model,thinking,fast}),
@@ -97,6 +99,14 @@ test("remote composer choices reach the queued turn of the inactive project", as
   assert.deepEqual([turn.model,turn.thinking,turn.fast],["two","high",null]);
   assert.equal(sessions.get("active").chat.queue.length,0);
   assert.equal(send("high"),false);
+  const follow = (record, text) => prompt("other","Agent","chat",record,text,[],undefined,false,undefined,undefined,undefined,true);
+  const running = sessions.get("other").chat.running;
+  assert.equal(follow("stale","wrong"),false);
+  assert.equal(follow("record","next"),true);
+  assert.equal(follow("record","last"),true);
+  assert.equal(sessions.get("other").chat.running,running);
+  assert.deepEqual(sessions.get("other").chat.queue.map(q=>q.text),["hello","next","last"]);
+  assert.equal(sessions.get("active").chat.queue.length,0);
   assert.deepEqual(saved,[["other","chat","two","high"]]);
 });
 test("push alerts respect selected projects even for background turns", async () => {
@@ -644,6 +654,18 @@ test("Ask AI reviews a pending approval without deciding it", async () => {
   assert.equal(catalog.reviews?.receipt, "Verdict: Safe");
   assert.equal(catalog.chats.find((c) => c.id === chat.id)?.actions[0]?.kind, "approval");
   assert.equal(await run({ kind: "askApproval", id: chat.id, action: chat.actions[0].id }, { ...access, decide: false }), false);
+});
+test("mobile queue submission uses the shared record and still requires send access", async () => {
+  const { state, run, catalog, calls, chat } = await setup();
+  state.projectSessions = () => ({ "": { recordId: "rectwo", running: { turnId: "live" }, queue: [] } });
+  const request = { kind: "send", id: chat.id, segment: chat.segment, queue: true, text: "Follow up" };
+  assert.equal(catalog.canQueue, true);
+  assert.equal(await run(request, { ...access, send: false }), false);
+  assert.equal(await run({ ...request, segment: "stale" }), false);
+  assert.equal(calls.length, 0);
+  assert.equal(await run(request), true);
+  assert.deepEqual(calls[0].slice(0, 5), ["two", "Agent", "chat", "rectwo", "Follow up"]);
+  assert.equal(calls[0].at(-1), true);
 });
 test("catalog publishes queued messages from the live session", async () => {
   const { state, run, catalog } = await setup();

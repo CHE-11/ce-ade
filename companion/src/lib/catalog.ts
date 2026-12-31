@@ -71,6 +71,7 @@ export type Catalog = {
   providers?: Provider[];
   thinkingLevels?: { id: string; label: string }[];
   canCreateProject?: boolean;
+  canQueue?: boolean;
   access: Access;
   projects: Project[];
   chats: Chat[];
@@ -88,7 +89,7 @@ export type Request =
   | { kind: "archive"; id: string; segment: string }
   | { kind: "read"; id: string; limit: number }
   // `draft` is the desktop draft the text came from. The desktop clears it only if it is unchanged.
-  | { kind: "send"; id: string; text: string; inference?: Inference; segment?: string; draft?: string }
+  | { kind: "send"; id: string; text: string; queue?: boolean; inference?: Inference; segment?: string; draft?: string }
   | { kind: "switchProvider"; id: string; segment: string; agent: string; text: string; inference?: Inference; draft?: string }
   | { kind: "create"; project: string; agent: string; text: string; worktree?: WorktreeChoice; inference?: Inference }
   | {

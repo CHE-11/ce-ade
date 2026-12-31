@@ -52,6 +52,18 @@ test("demo Ask AI stores a review without clearing the approval", () => {
   expect(asked.chats.find(c => c.id === approval.id)?.actions).toHaveLength(1);
 });
 
+test("phone follow-ups append to the running chat without interrupting it", () => {
+  const original = initialCatalog(demo());
+  const running = original.chats.find(c => c.id === "2")!;
+  expect(original.canQueue).toBe(true);
+  const next = simulate(original, { kind: "send", id: running.id, queue: true, text: "Follow up" }, "q3", 3);
+  const chat = next.chats.find(c => c.id === running.id)!;
+  expect(chat.status).toBe("running");
+  expect(chat.stopTurn).toBe(running.stopTurn);
+  expect(chat.messages).toEqual(running.messages);
+  expect(chat.queue).toEqual([...running.queue!, { id: "q3", text: "Follow up", provider: null }]);
+});
+
 test("demo queue cancel and send now change only that queued item", () => {
   const original = initialCatalog(demo());
   const running = original.chats.find(c => c.id === "2")!;

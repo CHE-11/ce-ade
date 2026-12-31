@@ -416,7 +416,84 @@ export async function serve(options, development) {
   const connected = link => links.has(link) && !!bindings.get(link) && bindings.get(link) === trust.device(link.key);
   const send = (link, packet) => link.send(packet, () => connected(link))
     .catch(() => link.close());
+  // Keep follow-ups on this host across phone disconnects. Serialize admission
+  // and completion per chat so even a very fast turn cannot skip the next item.
+  const queues = new Map();
+  const mutations = new Map();
+  async function inOrder(chat, action) {
+    const result = (mutations.get(chat) ?? Promise.resolve()).then(action);
+    const tail = result.catch(() => {});
+    mutations.set(chat, tail);
+    try { return await result; }
+    finally { if (mutations.get(chat) === tail) mutations.delete(chat); }
+  }
+  function notifyQueue(chat, audience) {
+    if (!queues.get(chat)?.length) queues.delete(chat);
+    changed({ changed: chat, audience, history: true, list: false });
+  }
+  async function advance(chat, audience, cancelled) {
+    const queue = queues.get(chat);
+    if (!queue?.length || queue[0].audience.id !== audience?.id) return;
+    if (cancelled) queue.length = 0;
+    while (!stopped && queue.length) {
+      const item = queue[0];
+      if (item.failed) return;
+      if (trust.device(item.peer.key) !== item.peer) {
+        queue.shift();
+        continue;
+      }
+      try {
+        await bridge.request({ ...item.request, queue: false, workspace: audience.id },
+          digest(item.peer.key), item.peer.policy);
+        queue.shift();
+      } catch {
+        // Never retry an uncertain dispatch or let later work jump ahead.
+        item.failed = true;
+      }
+      break;
+    }
+    notifyQueue(chat, audience);
+  }
+  async function chatRequest(request, peer) {
+    const { chat, op } = request;
+    const call = body => bridge.request(body, digest(peer.key), peer.policy);
+    if (op === "read") {
+      const page = await call(request);
+      page.queue = (queues.get(chat) ?? []).filter(q => q.audience.id === page.workspace)
+        .map(({ request, failed }) => ({ turn: request.turn, text: request.text.slice(0, 4000), failed }));
+      return page;
+    }
+    return inOrder(chat, async () => {
+      if (stopped || trust.device(peer.key) !== peer) throw Error("Device access revoked.");
+      const queue = queues.get(chat) ?? [];
+      if (op === "cancel") {
+        const page = await call({ op: "read", chat, before: 0 });
+        const index = queue.findIndex(q => q.request.turn === request.turn && q.audience.id === page.workspace);
+        if (index < 0) throw Error("This message is no longer queued.");
+        const [removed] = queue.splice(index, 1);
+        notifyQueue(chat, removed.audience);
+        if (removed.failed && !page.turn) await advance(chat, removed.audience, false);
+        return { stopped: true };
+      }
+      if (request.queue !== true) {
+        if (queue.length) throw Error("Check the queued messages before sending.");
+        return call(request);
+      }
+      const { audience, turn } = await call(request);
+      if (queue.length >= 20 || (!queue.length && queues.size >= 64)) throw Error("Queue full. Wait for a message to finish.");
+      if (queue.some(q => q.request.turn === turn)) throw Error("This message is already queued.");
+      if (queue.length && queue[0].audience.id !== audience.id) throw Error("The workspace changed.");
+      queue.push({ request: { ...request, turn }, peer, audience });
+      queues.set(chat, queue);
+      notifyQueue(chat, audience);
+      return { turn, queued: true };
+    });
+  }
   function changed(frame) {
+    if (["done", "failed", "cancelled"].includes(frame.notice)) {
+      const cancelled = frame.notice === "cancelled";
+      void inOrder(frame.changed, () => advance(frame.changed, frame.audience, cancelled));
+    }
     if (frame.notice && relay && trust) {
       for (const peer of trust.subscribers(frame)) {
         const sub = peer.subscription;
@@ -497,6 +574,10 @@ export async function serve(options, development) {
         const mutation = envelope?.op === "mutation";
         const request = mutation ? envelope.request : envelope;
         const execute = async () => {
+          if (scope.queue && (request?.op === "read" || request?.op === "send" ||
+              (request?.op === "cancel" && request.queued === true))) {
+            return chatRequest(request, bindings.get(link));
+          }
           const value = await bridge.request(request, digest(link.key), policy);
           if (scope.deviceAccess) return value;
           if (request?.op === "create") changed({ changed: value.chat, list: true, history: true });
