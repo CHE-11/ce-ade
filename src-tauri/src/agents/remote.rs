@@ -155,7 +155,7 @@ fn client(start: bool) -> Result<Arc<Client>, String> {
         && launch::build_version(&client.hello().build) == launch::build_version(&build)
     {
         // Refused while a turn runs. The old daemon then stays until the next idle connection.
-        if client.call(json!({"op": "shutdown"}), CALL_WAIT).is_ok() {
+        if client.call(json!({"op": "shutdown", "automatic": true}), CALL_WAIT).is_ok() {
             let end = Instant::now() + Duration::from_secs(25);
             while client.alive() && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(50));
@@ -336,8 +336,9 @@ fn take_close_keep() -> Option<bool> {
 pub(crate) fn shutdown(keep: bool) {
     let keep = take_close_keep().unwrap_or(keep);
     CLOSING.store(true, Ordering::SeqCst);
-    if !keep && let Err(error) = stop() {
-        eprintln!("{error}");
+    if !keep && let Some(client) = control_client() {
+        // A user-started remote host outlives the desktop, including its running turns.
+        let _ = client.stop_on_close(CALL_WAIT);
     }
     with_link(|link| link.client.take());
 }
@@ -773,7 +774,7 @@ fn split_prompt(request: &PromptRequest) -> Result<(String, Vec<Value>), String>
     Ok((text.join("\n\n"), images))
 }
 
-fn spec(app: Option<&AppHandle>, request: &PromptRequest, chat: &str, servers: Vec<Value>) -> Result<Spec, String> {
+pub(super) fn spec(app: Option<&AppHandle>, request: &PromptRequest, chat: &str, servers: Vec<Value>) -> Result<Spec, String> {
     let (text, images) = split_prompt(request)?;
     let access = access_name(request);
     let mut kept = request.clone();

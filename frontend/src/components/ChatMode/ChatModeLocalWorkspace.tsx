@@ -20,9 +20,9 @@ import { usePublishChatQuestions } from "./useChatQuestions";
 import { ChatModeToolTabs, useChatToolTabs } from "./ChatModeToolTabs";
 import { LocalFileEditor } from "./LocalFileEditor";
 
-type Props = { onShowChat?: () => void; explorerChat?: import("@/lib/explorer-selection").ExplorerChat; visible: boolean; root?: string; fileScope?: string; path?: string };
+type Props = { focused: boolean; onShowChat?: () => void; explorerChat?: import("@/lib/explorer-selection").ExplorerChat; visible: boolean; root?: string; fileScope?: string; path?: string };
 
-export function ChatModeLocalWorkspace({ explorerChat, onShowChat, visible, root: initialRoot, fileScope, path }: Props) {
+export function ChatModeLocalWorkspace({ focused, explorerChat, onShowChat, visible, root: initialRoot, fileScope, path }: Props) {
   const initialProject = initialRoot ?? (fileScope ? "standalone:" + fileScope : explorerChat!.root);
   const treeStyle = useChatTreeStyle();
   const tools = useChatToolTabs();
@@ -84,7 +84,7 @@ export function ChatModeLocalWorkspace({ explorerChat, onShowChat, visible, root
   const activate = (active: string) => { tools.select(null); setState(current => ({ ...current, active })); };
   usePublishChatQuestions("local", state.tabs, sessions, onShowChat, activate);
   const handled = useRef<typeof explorerChat>(undefined);
-  const { newChat: create, focusOnReady } = useNewChat(visible, state.active, () => {
+  const { newChat: create, focusOnReady } = useNewChat(visible && focused, state.active, () => {
     const request = handled.current !== explorerChat ? explorerChat : undefined;
     const next = openBlankChat(state, request?.root ?? project, sessions);
     if (!sessions.has(next.active)) sessions.set(next.active, createChatSession(undefined, true));

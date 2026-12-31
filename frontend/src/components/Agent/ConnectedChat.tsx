@@ -1,3 +1,5 @@
+import {WorkspaceMenu} from "./LinkedWorkspace";
+import {workspaces} from "@/lib/stores/remote-computers";
 import {AgentPlan} from "./AgentPlan";
 import {activeConnectedJob} from "@/lib/agent-activity";
 import {useRemoteText} from "./useRemoteText";
@@ -51,7 +53,7 @@ export function transcriptItems(history: Item[]): TranscriptItem[] {
   return items;
 }
 
-type Review = { config?:RemoteTurnConfiguration; paths:string[]; prompt:string; resolve:(ok:boolean)=>void; task?:ComputerTask; repo:string };
+type Review = { linked?:string; config?:RemoteTurnConfiguration; paths:string[]; prompt:string; resolve:(ok:boolean)=>void; task?:ComputerTask; repo:string };
 const modes = {chat:"Chat",code:"Code",check:"Code and check",commit:"Code, review and commit",publish:"Complete workflow"};
 type Mode = keyof typeof modes;
 export function ConnectedChat({providerPicker,peer,owner,session,scope,project,repos:available,visible,focusNonce,composer,disabled,onDirty}:{
@@ -67,11 +69,15 @@ export function ConnectedChat({providerPicker,peer,owner,session,scope,project,r
   const d = exchange.device(peer), caps = exchange.capabilities.get(peer), ready = exchange.readiness.get(peer);
   const jobs = exchange.history.filter(i=>i.peer === peer && i.owner === owner);
   const active = activeConnectedJob(jobs);
-  const [selection,setRepo] = useState(jobs.find(i=>i.repo && (i.repo===project || repos.includes(i.repo)))?.repo);
+  const [selection,setRepo] = useState(()=>workspaces.rows.find(r=>r.peer===peer&&r.ready&&r.owners.includes(owner)&&
+    (r.repo===project||repos.includes(r.repo)))?.repo??jobs.find(i=>i.repo && (i.repo===project || repos.includes(i.repo)))?.repo);
   const selected = selection && (selection===project || repos.includes(selection)) ? selection : undefined;
   const access = useComputerAccess(caps?.sync ? selected ?? project : null, selected ? [] : repos);
   const repo = selected ?? access?.repo ?? project;
-  const restriction = access?.reason;
+  const feedback=useComputers(()=>workspaces.selected(peer,repo,owner)?.feedback);
+  const linkedId=useComputers(()=>workspaces.selected(peer,repo,owner)?.id);
+  const linked=linkedId?workspaces.selected(peer,repo,owner):undefined;
+  const restriction = linked?undefined:access?.reason;
   const [includeProject,setIncludeProject] = useState(false);
   const profileKey = "computer-workflow:" + JSON.stringify([peer, project, repo]);
   type Profile = { mode:Mode; branch:string };
@@ -137,7 +143,7 @@ export function ConnectedChat({providerPicker,peer,owner,session,scope,project,r
   const send = async (draft:ComposerTransfer, action:ComputerMode|"chat"=mode, retry?:Item) => {
     if (!d || submitting.current || disabled) return false;
     if (issue) {setError(issue);return false;}
-    if(action!=="chat" && (!access || restriction)){setError(restriction||"Checking Git…");return false;}
+    if(action!=="chat" && !linked && (!access || restriction)){setError(restriction||"Checking Git…");return false;}
     if (action!=="chat" && !caps?.sync) {setError("Enable Git synchronization on the Agent or choose Chat.");return false;}
     if (action!=="chat" && caps && ["code","check","commit","publish"].includes(action)) {
       const reason = !caps.edit ? "Allow workspace editing and check the Agent’s local access mode."
@@ -154,7 +160,7 @@ export function ConnectedChat({providerPicker,peer,owner,session,scope,project,r
     try {
       if (jobs.some(j=>j.state==="unknown")) throw Error("Waiting for a receipt. Reconnect before sending again.");
       const {paths,inline,skipped} = remoteAttachmentContext(project,draft.context,draft.media);
-      const wholeProject = includeProject && !["clone","pull","status","fresh"].includes(action);
+      const wholeProject = !linked && includeProject && !["clone","pull","status","fresh"].includes(action);
       const shortcut = execution && action === "chat" ? /^\s*\/(ask|plan)(?=\s|$)/i.exec(draft.text) : null;
       const shortcutMode = shortcut?.[1].toLowerCase();
       const config = execution ? changeSelection(execution.config, {
@@ -171,7 +177,9 @@ export function ConnectedChat({providerPicker,peer,owner,session,scope,project,r
       const message = [text,...inline].join("\n\n").trim() || "Review the attached files.";
       const prompt = action === "chat" && config?.workMode === "plan" && plan ? planDirective(message,"plan",plan) : message;
       if (prompt.length > 30000) throw Error("Shorten the message to 30,000 characters or attach a file.");
-      const task:ComputerTask|undefined = action==="chat" ? undefined : { mode:action,base:await computerRepository.inspect(repo,branch || undefined) };
+      if(linked&&["status","clone","pull","fresh"].includes(action))throw Error("Use the workspace status or detach before changing its base.");
+      if(retry&&retry.linked!==linked?.id)throw Error("Reopen the original workspace to retry this request.");
+      const task:ComputerTask|undefined = action==="chat" ? undefined : { mode:action,base:linked?.base??await computerRepository.inspect(repo,branch || undefined) };
       if (task && retry?.task && retry.accepted && ["check","commit","publish"].includes(action)) {
         if (retry.repo!==repo || task.base.head!==retry.task.base.head) throw Error("The repository or base changed. Start a new task.");
         task.retry=retry.id;
@@ -180,12 +188,12 @@ export function ConnectedChat({providerPicker,peer,owner,session,scope,project,r
       const trusted = directText(d.rules,ready,false) && (!paths.length || (ready?.files==="allow" && d.rules.sendFiles==="allow" &&
         !draft.context.some(c=>c.folder) && !paths.some(path=>path===project)));
       if (!trusted || task && action!=="status") {
-        return await new Promise<boolean>(resolve=>setReview({paths,prompt,task,repo,resolve,config}));
+        return await new Promise<boolean>(resolve=>setReview({paths,prompt,task,repo,resolve,config,linked:linked?.id}));
       }
       const selection = paths.length ? await computerFiles.prepare(project,paths) : undefined;
       token = selection?.token;
       if (!mounted.current || rev!==d.revision || ready!==exchange.readiness.get(peer)) throw Error("Connection changed. Retry sending.");
-      const accepted = exchange.submit(d,owner,prompt,selection,true,undefined,task,repo,undefined,config);
+      const accepted = exchange.submit(d,owner,prompt,selection,true,undefined,task,repo,undefined,config,linked?.id);
       token=undefined;
       return await accepted;
     } catch(e) { setError(String(e)); return false; }
@@ -220,6 +228,24 @@ export function ConnectedChat({providerPicker,peer,owner,session,scope,project,r
       <span id={id+"-state"}>{decision && !offline ? "Waiting for you" : issue || active?.stages?.at(-1) || active?.state || (ready?"Legacy · Agent defaults":"Connecting…")}</span>
       {d && offline && <button id={id+"-reconnect"} onClick={()=>{try{reconnect(d);setError("");}catch(e){setError(String(e));}}} className="text-sky-400">Reconnect</button>}
     </div>}
+    {linked&&(!d?.workspaceView||linked.inbox!==d.inbox)&&<div className="px-3 py-1 text-xs text-amber-400">
+      Workspace access changed. Restore the original inbox and access or <button className="underline"
+        disabled={!!active||pending} onClick={()=>workspaces.select(peer,repo,owner)}>detach this chat</button>.
+    </div>}
+    {d?.workspaceView&&<WorkspaceMenu key={peer+repo} device={d} repo={repo} id={id+"-linked-workspace"} owner={owner} disabled={!!active||pending||disabled} visible={visible}/>}
+    {linked&&!!feedback?.length&&<details className="max-h-36 overflow-auto px-3 py-1 text-xs">
+      <summary className="cursor-pointer">Review feedback · {feedback.length}</summary>
+      {feedback.map(n=><div key={n.path} className="break-words py-1"><strong>{n.path}</strong> · {n.text}
+        <button className="ml-2 text-zinc-400" onClick={()=>workspaces.comment(linked,n.path,"")}>Remove</button>
+      </div>)}
+      <button id={id+"-request-changes"} disabled={!!active||disabled||pending||offline} className="py-1 text-sky-400" onClick={async()=>{
+        const text="Please address this review feedback in the linked workspace. Leave the result for review.\n"+
+          feedback.map(n=>n.path+"\n"+n.text).join("\n\n");
+        if(await send({text,context:[],media:[]},"chat")){
+          for(const note of feedback)if(linked.feedback?.includes(note))workspaces.comment(linked,note.path,"");
+        }
+      }}>Send feedback to Agent</button>
+    </details>}
     <LiveTranscript jobs={jobs} session={remote} project={project} scope={scope} visible={visible} onOpenDiff={()=>{}}
       onRetry={(text,_,context,media)=>void send({text,context,media})}/>
 
@@ -281,9 +307,9 @@ export function ConnectedChat({providerPicker,peer,owner,session,scope,project,r
       <span id={id+"-queued-name-"+i.id} className="min-w-0 flex-1 truncate">Queued · {i.prompt}</span>
       <button id={id+"-cancel-"+i.id} type="button" className="shrink-0 hover:text-zinc-100" aria-label={"Cancel queued message: "+i.prompt.slice(0,60)} disabled={disabled||offline} onClick={()=>exchange.cancel(i)}>Cancel</button>
     </div>),
-      controls:<details id={id+"-workspace"} className="w-full"><summary id={id+"-summary-toggle"} className="cursor-pointer py-1 hover:text-zinc-200">Workspace · {mode!=="chat"?modes[mode]:includeProject?"Project copy":"Chat only"}</summary><div id={id+"-choices"} className="flex flex-wrap items-center gap-2 pb-2">
+      controls:<details id={id+"-workspace"} className="w-full"><summary id={id+"-summary-toggle"} className="cursor-pointer py-1 hover:text-zinc-200">Workspace · {mode!=="chat"?modes[mode]:linked?"Linked chat":includeProject?"Project copy":"Chat only"}</summary><div id={id+"-choices"} className="flex flex-wrap items-center gap-2 pb-2">
         {execution && <button id={id+"-defaults"} type="button" className="hover:text-zinc-100" onClick={()=>{execution.saveDefault();setError("");}}>Save as computer defaults</button>}
-        {d && permits(d,"sendFiles") && <label id={id+"-project-label"} className="flex items-center gap-1" title="Review the filtered project before sending">
+        {!linked && d && permits(d,"sendFiles") && <label id={id+"-project-label"} className="flex items-center gap-1" title="Review the filtered project before sending">
           <input id={id+"-include-project"} type="checkbox" disabled={pending} checked={includeProject}
             onChange={e=>setIncludeProject(e.target.checked)}/>Project copy
         </label>}
@@ -291,7 +317,8 @@ export function ConnectedChat({providerPicker,peer,owner,session,scope,project,r
         {caps?.sync && <select id={id+"-repo"} aria-label="Repository" title={repo} className="max-w-40 bg-zinc-900" value={repo} disabled={pending || !!active} onChange={e=>{setRepo(e.target.value);setIncludeProject(false);setError("");}}>
             {[...new Set([project,...repos])].map((r,n)=><option id={id+"-repo-"+n} key={r} value={r} title={r}>{r===project ? r.split(/[\\/]/).pop() : r.slice(project.length).replace(/^[\\/]/,"")}</option>)}
           </select>}
-        {caps?.sync && !restriction && access ? <>
+        {caps?.sync && !restriction && (access||linked) ? <>
+          {!linked&&<>
           <select id={id+"-base"} aria-label="Base branch" title="Choose a published local branch. Switch to it before approving a merge." className="max-w-36 bg-zinc-900"
             value={branch} disabled={pending || !!active} onChange={e=>choose({branch:e.target.value})}>
             <option id={id+"-base-current"} value="">Current branch</option>
@@ -303,6 +330,7 @@ export function ConnectedChat({providerPicker,peer,owner,session,scope,project,r
             <option id={id+"-sync-title"} value="">Sync…</option>
             {Object.entries({status:"Check sync",clone:"Clone on Agent",pull:"Pull latest",fresh:"Fresh clone"}).map(([k,v])=><option id={id+"-"+k} key={k} value={k}>{v}</option>)}
           </select>
+          </>}
           <select id={id+"-mode"} aria-label="Auto workflow" value={mode} className="max-w-40 bg-zinc-900" disabled={pending} onChange={e=>choose({mode:e.target.value as Mode})}>
             {Object.entries(modes).map(([k,v],n)=><option id={id+"-"+k} key={k} value={k} disabled={n>0&&!caps.edit||n>1&&!caps.check||n>2&&!caps.commit||n>3&&!caps.push}>{v}</option>)}
           </select>

@@ -462,7 +462,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
               </div>
             ) : null}
             {item.text ? (
-              <AgentMarkdown id={`${id}-text`} source={item.text} project={project} user />
+              <AgentMarkdown id={`${id}-text`} source={item.text} project={project} user copyCodeBlocks renderMermaid />
             ) : null}
             <MessageIncludes id={id + "-rules"} kind="rule" names={item.rules} />
             <MessageIncludes id={id + "-skills"} kind="skill" names={item.skills} />
@@ -483,7 +483,14 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
           } : undefined} />;
         return (
           <div id={id} key={item.id} data-chat-reply={item.id} className="flex flex-col items-start gap-1.5">
-            <AgentMarkdown id={`${id}-body`} source={planReply(item.text, item.turnId === runningTurn) || (item.turnId === runningTurn ? "Updating plan…" : "Plan update")} project={project} streaming={item.turnId === runningTurn} />
+            <AgentMarkdown
+              id={`${id}-body`}
+              source={planReply(item.text, item.turnId === runningTurn) || (item.turnId === runningTurn ? "Updating plan…" : "Plan update")}
+              project={project}
+              streaming={item.turnId === runningTurn}
+              copyCodeBlocks
+              renderMermaid
+            />
           </div>
         );
       }

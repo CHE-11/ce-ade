@@ -145,6 +145,14 @@ impl AppHost {
 }
 
 impl Host for AppHost {
+    fn prepare_update(&self, spec: &Spec, update: &mut Value) {
+        if matches!(update["sessionUpdate"].as_str(), Some("tool_call" | "tool_call_update")) {
+            let folder = (!spec.temporary && valid_record_id(&spec.chat) && chats::Owner::of(&spec.chat).is_some())
+                .then(|| self.chats.join(format!("{}.images", spec.chat)));
+            tool_images::prepare(update, folder.as_deref(), spec.unattended);
+        }
+    }
+
     fn prepare(&self, spec: &mut Spec) {
         // The daemon runs from a copy. Tools started from the window's own file would block its next update.
         if let Ok(own) = std::env::current_exe() {
@@ -191,7 +199,13 @@ impl Host for AppHost {
         if !valid_record_id(&spec.chat) || chats::Owner::of(&spec.chat) != Some(chats::Owner::Daemon) {
             return Err("Invalid chat record.".into());
         }
-        let turn = chats::Turn::begin(self.chats.join(format!("{}.json", spec.chat)), &spec.text, &spec.turn)?;
+        // Replaying a transcript to the provider must not duplicate it in the saved chat.
+        let prompt = if spec.rules["resumingTranscript"] == true {
+            spec.rules["request"]["prompt"].as_str().ok_or("Missing conversation prompt.")?
+        } else {
+            &spec.text
+        };
+        let turn = chats::Turn::begin(self.chats.join(format!("{}.json", spec.chat)), prompt, &spec.turn)?;
         let handle = turn.link().handle.clone();
         Ok((Box::new(Saved(turn)), handle))
     }

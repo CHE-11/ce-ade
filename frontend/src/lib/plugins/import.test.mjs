@@ -33,7 +33,7 @@ const mocks = {
 };
 
 function load(name) {
-  const source = readFileSync(new URL("../../components/Panels/SkillsPanel/" + name + ".tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../../components/Panels/SkillsAndPlugingsPanel/" + name + ".tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   });

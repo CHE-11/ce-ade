@@ -13,12 +13,12 @@ const modes = [
   { value: "read", label: "Read", icon: BookOpen },
   { value: "live", label: "Live Preview", icon: FilePenLine },
 ] as const;
-type Mode = typeof modes[number]["value"];
+export type MarkdownMode = typeof modes[number]["value"];
 
 type ToolbarProps = {
   groupId: string;
-  mode: Mode;
-  onMode: (mode: Mode) => void;
+  mode: MarkdownMode;
+  onMode: (mode: MarkdownMode) => void;
   tocOpen: boolean;
   onToggleToc: () => void;
 };

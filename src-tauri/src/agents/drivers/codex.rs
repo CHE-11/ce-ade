@@ -358,14 +358,19 @@ impl<W: Wire> Codex<W> {
                 let owner = item["server"].as_str().or(item["namespace"].as_str());
                 let tool = item["tool"].as_str().unwrap_or("Tool");
                 let name = owner.map_or_else(|| tool.to_owned(), |owner| format!("{owner}.{tool}"));
-                let output = item["error"]["message"].as_str().map(str::to_owned)
-                    .unwrap_or_else(|| plain(if item["result"].is_null() { &item["contentItems"] } else { &item["result"] }));
+                let output = tool_content(if item["error"]["message"].is_string() {
+                    &item["error"]["message"]
+                } else if item["result"].is_null() {
+                    &item["contentItems"]
+                } else {
+                    &item["result"]
+                });
                 let call = if self.guarded && owner == Some(crate::project_reader::NAME) {
                     reader_call(tool, &item["arguments"], &self.opened.cwd)
                 } else {
                     json!({"kind": "other", "title": name, "rawInput": with(&item["arguments"], json!({"name": name}))})
                 };
-                with(&call, json!({"content": content(Vec::new(), &output)}))
+                with(&call, json!({"content": output}))
             }
             "webSearch" => json!({"kind": "fetch", "title": format!("Search {}", item["query"].as_str().unwrap_or("the web")), "rawInput": {"query": item["query"]}}),
             "imageView" => json!({"kind": "read", "title": format!("Read {}", item["path"].as_str().unwrap_or("image")), "rawInput": {"path": item["path"]}}),
@@ -687,6 +692,22 @@ mod tests {
         assert!(Codex::connect(Script::new([json!({}), ignored]), &spec("read"), None).is_err(), "Codex ignored the profile");
         let other = Script::new([json!({}), thread(json!({"type": "readOnly"}))]);
         assert!(Codex::connect(other, &spec("read"), Some(&json!({"threadId": "two"}))).is_err());
+    }
+
+    #[test]
+    fn tool_images_reach_the_chat_with_the_call_id_and_caption() {
+        let (mut codex, script) = open("edit", json!({"type":"workspaceWrite","networkAccess":false}));
+        script.push([
+            note("item/completed", json!({"item":{"type":"mcpToolCall","id":"shot","server":"ce-ade","tool":"screenshot",
+                "result":{"content":[{"type":"image","data":"AQID","mimeType":"image/png"},{"type":"text","text":"caption"}]}}})),
+            note("turn/completed", json!({"turn":{"id":"t","status":"completed"}})),
+        ]);
+        let events = drain(&mut codex, &script);
+        let Event::Update(update) = &events[0] else { panic!("missing tool update") };
+        assert_eq!(update["toolCallId"], "shot");
+        assert_eq!(update["title"], "ce-ade.screenshot");
+        assert_eq!(update["content"][0]["content"]["data"], "AQID");
+        assert_eq!(update["content"][1]["content"]["text"], "caption");
     }
 
     #[test]

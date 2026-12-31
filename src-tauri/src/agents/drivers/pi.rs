@@ -300,7 +300,7 @@ impl<W: Wire> Pi<W> {
                 let mut update = json!({"sessionUpdate": "tool_call_update", "toolCallId": message["toolCallId"], "status": if failed { "failed" } else { "completed" }});
                 // An edit already shows its diff.
                 if (failed || !matches!(message["toolName"].as_str(), Some("edit" | "write")))
-                    && let Some(content) = content(Vec::new(), &plain(&message["result"]))
+                    && let Some(content) = tool_content(&message["result"])
                 {
                     update["content"] = content;
                 }

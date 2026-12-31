@@ -3,7 +3,7 @@ import { useKeybindings } from "@/lib/commands";
 import { shortcutBinding } from "@/lib/shortcuts";
 import { useSettings } from "@/lib/stores/settings";
 
-export function useNewChat(enabled: boolean, active: string, create: () => string) {
+export function useNewChat(enabled: boolean, active: string, create: (replaceKey?: string) => string | undefined) {
   const binding = useSettings(s => shortcutBinding("agent-new-chat", s.keybindings));
   const [pending, setPending] = useState<string>();
   const newChat = () => setPending(create());
@@ -16,5 +16,9 @@ export function useNewChat(enabled: boolean, active: string, create: () => strin
     if (!enabled || active !== pending) setPending(undefined);
   }, [enabled, active, pending]);
 
-  return { newChat, focusOnReady: enabled && active === pending ? () => setPending(undefined) : undefined };
+  return {
+    newChat,
+    replaceChat: (key: string) => setPending(create(key)),
+    focusOnReady: enabled && active === pending ? () => setPending(undefined) : undefined,
+  };
 }

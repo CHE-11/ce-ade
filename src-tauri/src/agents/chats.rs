@@ -245,6 +245,9 @@ fn tool(agent: &mut Value, update: &Value) {
     if input.as_object().is_some_and(|input| !input.is_empty()) {
         entry["input"] = input;
     }
+    if update["images"].is_array() {
+        entry["images"] = update["images"].clone();
+    }
     let output: Vec<&str> = blocks.iter().filter_map(|b| b.pointer("/content/text").and_then(Value::as_str)).collect();
     if matches!(update["status"].as_str(), Some("completed" | "failed")) {
         agent["tool_results"][id] = json!({"is_error": update["status"] == "failed", "output": {"formatted_output": output.join("\n")}});
@@ -286,6 +289,27 @@ mod tests {
     }
     fn temp() -> Temp {
         Temp(Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(format!("chat-records-{}", uuid::Uuid::new_v4())))
+    }
+
+    #[test]
+    fn tool_images_survive_reopening_without_embedding_bytes_in_history() {
+        let dir = temp();
+        let chat = create(Owner::Daemon, &dir.0, "/repo", "codex", "main").unwrap();
+        let path = dir.0.join(format!("{}.json", chat.record_id));
+        let mut turn = Turn::begin(path.clone(), "Screenshot", "turn-shot").unwrap();
+        let mut update = json!({"sessionUpdate":"tool_call_update","toolCallId":"a","title":"server.screenshot",
+            "status":"completed", "content":[{"type":"content","content":{"type":"image","mimeType":"image/png","data":"AQID"}}]});
+        tool_images::prepare(&mut update, Some(&path.with_extension("images")), false);
+        let image = url::Url::parse(update["images"][0].as_str().unwrap()).unwrap().to_file_path().unwrap();
+        assert_eq!(fs::read(&image).unwrap(), [1, 2, 3]);
+        turn.observe(&update);
+        turn.observe(&json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"}));
+        turn.finish(None).unwrap();
+        let record = read_session_file(&path).unwrap();
+        assert!(!record.to_string().contains("AQID"));
+        assert_eq!(transcript_from_record(&record, "/repo", 10)["entries"][1]["images"], update["images"]);
+        remove_session_files(&path).unwrap();
+        assert!(!image.exists());
     }
 
     #[test]

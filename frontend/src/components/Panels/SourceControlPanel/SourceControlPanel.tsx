@@ -9,7 +9,11 @@ import { baseName, messageOf, pathEquals } from "../../../lib/tree";
 import type { Workspace } from "../../../lib/use-git-ui";
 import { Button } from "../../Button";
 
-export function SourceControlPanel({ workspace, visible, instance = "scm" }: {
+import {WorkspaceSwitch} from "../../Agent/LinkedWorkspace";
+export function SourceControlPanel(props:{workspace:Workspace;visible:boolean;instance?:string}){
+  return <WorkspaceSwitch repo={props.workspace.activePath} visible={props.visible}><LocalSourceControl {...props}/></WorkspaceSwitch>;
+}
+function LocalSourceControl({ workspace, visible, instance = "scm" }: {
   workspace: Workspace;
   visible: boolean;
   instance?: string;

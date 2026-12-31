@@ -12,6 +12,7 @@ import { createStore } from "zustand/vanilla";
 async function load(path, modules = {}, globals = {}) {
   const source = await readFile(new URL(path, import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, {
+    fileName: path,
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   });
   const exports = {};
@@ -57,8 +58,16 @@ function key(key, more = {}) {
 }
 
 async function loadTopBar() {
+  let saved = {};
+  const dashboard = await load("../components/DashboardTab/dashboard-view.ts", {
+    "../../lib/workspace-state": {
+      readState: () => saved,
+      writeState: (_, value) => { saved = value; },
+    },
+  });
   const layout = { left: { open: false }, right: { open: false }, bottomOpen: false, railLabels: false };
   const { TopBar } = await load("../components/TopBar.tsx", {
+    "./DashboardTab/dashboard-view": dashboard,
     "../lib/cn": { cn: (...classes) => classes.filter(Boolean).join(" ") },
     "../lib/agent/waiting-requests": { useWaitingCount: () => 2 },
     "../lib/stores/settings": { useSettings: () => ({}) },
@@ -66,26 +75,43 @@ async function loadTopBar() {
     "../lib/shortcuts": { shortcutLabel: id => ({ "show-dashboard": "Ctrl+D", "quick-open": "Ctrl+P", "command-palette": "Ctrl+Shift+P" })[id] },
     "lucide-react": icons,
   });
-  return { TopBar, layout };
+  return { TopBar, layout, dashboard };
 }
 
-test("all three top bar controls switch the current workbench and keep its editors mounted", async () => {
+test("Dashboard restores the saved tab on entry and returns to Overview when clicked again", async () => {
+  const { TopBar, dashboard } = await loadTopBar();
+  let mode = "agent";
+  const click = () => find(TopBar({ mode, onModeChange: next => { mode = next; } }), "top-bar-mode-dashboard").onClick();
+  dashboard.writeDashboardView({ view: "board", boardGroup: "project" });
+  click();
+  assert.equal(mode, "dashboard");
+  assert.equal(dashboard.readDashboardView().view, "board");
+  click();
+  assert.equal(dashboard.readDashboardView().view, "dashboard");
+  assert.equal(dashboard.readDashboardView().boardGroup, "project");
+  dashboard.writeDashboardView({ view: "insights", period: 30 });
+  click();
+  assert.equal(dashboard.readDashboardView().view, "dashboard");
+  assert.equal(dashboard.readDashboardView().period, 30);
+});
+
+test("Chat launches enter Agent and only Dashboard and Agent appear in the mode switcher", async () => {
   const hooks = renderHooks();
   const { initialMode, useWorkspaceMode } = await load("./window-state.ts", {
     react: { ...hooks, useRef: hooks.useRef.bind(hooks) },
   });
   const { TopBar } = await loadTopBar();
-  const render = () => hooks.render(useWorkspaceMode, initialMode("workspace-dumb-7"));
+  const render = () => hooks.render(useWorkspaceMode, initialMode("workspace-chat-7"));
   let state = render();
   assert.equal(state.mode, "agent");
-  for (const mode of ["chat", "dashboard", "agent"]) {
+  for (const mode of ["dashboard", "agent"]) {
     const bar = TopBar({ mode: state.mode, onModeChange: state.showWorkspace });
     find(bar, "top-bar-mode-" + mode).onClick();
     state = render();
     assert.equal(state.mode, mode);
     assert.equal(state.modeRef.current, mode);
   }
-  assert.ok(state.started.has("chat"));
+  assert.equal(find(TopBar({ mode: state.mode }), "top-bar-mode-chat"), undefined);
 });
 
 test("Chat retains standalone file history and blocks exit on an unsaved draft", async () => {
@@ -158,7 +184,8 @@ test("the Dashboard segment selects a workspace and carries the waiting count an
     const bar = render();
     assert.equal(find(bar, "top-bar-mode-knowledge"), undefined);
     assert.equal(find(bar, "top-bar-mode-dumb"), undefined);
-    for (const label of ["Dashboard", "Agent", "Chat"]) {
+    assert.equal(find(bar, "top-bar-mode-chat"), undefined);
+    for (const label of ["Dashboard", "Agent"]) {
       const id = `top-bar-mode-${label.toLowerCase()}`;
       assert.ok(find(bar, id + "-icon"));
       assert.ok(find(bar, id)["aria-label"]);
@@ -426,27 +453,35 @@ test("the Dashboard renders a command and an answer form together even without a
 
 test("Insights renders saved local turns, partial coverage and an empty project without polling accounts", async () => {
   const now = Date.now();
-  const turns = [1, 2].map((n) => ({ turnId: "turn-" + n, startedAt: now - n, durationMs: 7000, status: "done",
+  const turns = [1, 2].map((n) => ({ turnId: "turn-" + n, startedAt: now, durationMs: 7000, status: "done",
     toolCalls: { read: 1 }, model: "Build model", usage: n === 1 ? { total: 20 } : {} }));
+  const chats = { chat: { agent: "codex", session: "one", turns } };
   const modules = {
     react: React, "lucide-react": icons, "../../lib/cn": { cn: (...args) => args.filter(Boolean).join(" ") },
     "../../lib/chat-stats": await load("./chat-stats.ts"),
-    "../../lib/agent-models": { BUILTIN_AGENTS: ["codex"] },
+    "../../lib/agent-models": { BUILTIN_AGENTS: ["codex", "claude"] },
     "../../lib/paths": { projectOwner: () => "saved-id" },
-    "../../lib/workspace-state": { stateEntries: () => [["chat-stats:saved-id", { chat: { agent: "codex", session: "one", turns } }]] },
+    "../../lib/workspace-state": { stateEntries: () => [["chat-stats:saved-id", chats]] },
+    "./dashboard-view": await load("../components/DashboardTab/dashboard-view.ts"),
     "../Agent/AgentBrandIcon": { hasAgentBrand: () => false },
     "./clock": { useClock: () => now }, "./insights": await load("../components/DashboardTab/insights.ts"),
   };
   for (const name of ["DashboardCharts", "DashboardParts", "DashboardInsights"]) {
     modules["./" + name] = await load("../components/DashboardTab/" + name + ".tsx", modules);
   }
-  const data = { places: [{ id: "app", name: "App", path: "repo" }], labelOf: () => "Codex" };
+  const data = { places: [{ id: "app", name: "App", path: "repo" }], labelOf: (agent) => agent === "codex" ? "Codex" : "Claude" };
   const render = (projectId, measure) => renderToStaticMarkup(React.createElement(modules["./DashboardInsights"].DashboardInsights, {
     id: "insights", data, settings: { measure, period: 7, showLimits: false }, projectId,
   }));
   const html = render("app", "tokens");
   for (const text of ["Reported for 1 of 2 turns", "Tokens by provider", "Build model", "Turn starts by local time", "Codex"]) assert.ok(html.includes(text), text);
-  assert.match(render("app", "cost"), /No provider reported cost/);
+  assert.doesNotMatch(html, /id="insights-cost"/);
+  chats.second = { agent: "claude", session: "two", turns: [turns[1]] };
+  const grouped = render("app", "turns");
+  assert.match(grouped, /id="insights-chart-day-6-codex"[^>]*height:100%/);
+  assert.match(grouped, /id="insights-chart-day-6-claude"[^>]*height:50%/);
+  delete chats.chat;
+  assert.match(render("app", "tokens"), /No provider reported tokens/);
   assert.match(render("other", "turns"), /No finished turns/);
 });
 

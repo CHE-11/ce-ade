@@ -7,12 +7,18 @@ export const DASHBOARD_VIEW_KEY = "projects-tab-view";
 export type DashboardLayout = "dashboard" | "board" | "insights";
 export type DashboardBoardGroup = "status" | "project" | "provider";
 
+export const DASHBOARD_METRICS = [
+  { id: "turns", label: "Turns" },
+  { id: "time", label: "Agent time" },
+  { id: "tokens", label: "Tokens" },
+] as const satisfies readonly { id: Measure; label: string }[];
+
 export type DashboardView = {
   view: DashboardLayout;
   boardGroup: DashboardBoardGroup;
   /** Days and unit shown in Insights. */
   period: Period;
-  measure: Measure;
+  measure: (typeof DASHBOARD_METRICS)[number]["id"];
   /** Provider limits start each provider's CLI to read them, so they load only while shown. */
   showLimits: boolean;
   layoutVersion?: number;
@@ -22,7 +28,7 @@ const LAYOUT_VERSION = 2;
 const LAYOUTS: readonly unknown[] = ["dashboard", "board", "insights"] satisfies DashboardLayout[];
 const GROUPS: readonly unknown[] = ["status", "project", "provider"] satisfies DashboardBoardGroup[];
 const PERIODS: readonly unknown[] = [7, 30, 90] satisfies Period[];
-const MEASURES: readonly unknown[] = ["turns", "time", "tokens", "cost"] satisfies Measure[];
+const MEASURES = DASHBOARD_METRICS.map(({ id }) => id);
 
 const DEFAULT_DASHBOARD_VIEW: DashboardView = {
   view: "dashboard",

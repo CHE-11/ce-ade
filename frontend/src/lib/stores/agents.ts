@@ -207,6 +207,7 @@ export type ToolItem = {
   /** Edit targets retained when a tool update replaces its input. */
   editPaths?: string[];
   content: AcpToolContent[];
+  images?: string[];
   rawInput: unknown;
   rawOutput: unknown;
 };
@@ -623,6 +624,7 @@ function applyUpdate(items: TranscriptItem[], turnId: string, event: AgentEvent,
         : previous?.content ?? [],
       rawInput: tool.rawInput ?? previous?.rawInput,
       rawOutput: tool.rawOutput ?? previous?.rawOutput,
+      images: tool.images ?? previous?.images,
       metadata: tool._meta ? { ...previous?.metadata, ...tool._meta } : previous?.metadata,
     };
     mergeToolEdits(previous ?? null, next);
@@ -715,6 +717,7 @@ export function historyItems(raw: unknown): TranscriptItem[] {
         locations: [],
         content: output ? [{ type: "content", content: { type: "text", text: output } }] : [],
         rawInput: record.input ?? undefined,
+        images: Array.isArray(record.images) ? record.images.filter((src): src is string => typeof src === "string" && src.startsWith("file:")) : undefined,
         rawOutput: undefined,
       });
       continue;
@@ -1947,7 +1950,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
     }
   };
 
-  const noteClosed = (project: string, agent: string, names: string[]) => {
+  const noteClosed = (project: string, agent: string, names: string[], reason: "archive" | "delete") => {
     if (names.length === 0) return;
     const activity = { ...get().activity };
     let dropped = false;
@@ -1959,7 +1962,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       }
     }
     if (dropped) set({ activity });
-    useChatStats.getState().dropChats(project, agent, names);
+    useChatStats.getState().onChatsClosed(project, agent, names, reason);
     const owner = projectKey(project);
     projectSnapshots.delete(owner);
     const background = backgroundRunning.get(owner);
@@ -2412,7 +2415,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       if (state?.recordId && state.recordId !== recordId) throw new Error("Chat changed. Refresh history and try again.");
       await deleteAgentSession(target);
       (await import("../turn-changes")).forgetTurns(project, agent, name);
-      noteClosed(project, agent, [name]);
+      noteClosed(project, agent, [name], "delete");
     },
     closeSession: async (agent, name) => {
       const project = get().project;
@@ -2445,7 +2448,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
           error ??= messageOf(caught);
         }
       }
-      noteClosed(project, agent, closed);
+      noteClosed(project, agent, closed, "archive");
       return { closed, error };
     },
     deleteDraftChats: async (project, agent, names, records) => {
@@ -2461,7 +2464,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
             record = listed.find(item => item.name === name)?.recordId || null;
           }
           if (record) await get().deleteSession({ project, agent, name, recordId: record });
-          else noteClosed(project, agent, [name]);
+          else noteClosed(project, agent, [name], "delete");
           saveChatProjects(scopeKey(project, agent, name), []);
           writeState(composerDraftKey(project, agent, name), "");
           deleted.push(name);
@@ -2478,7 +2481,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         // Nobody asked for this cleanup. A chat that cannot be deleted stays for the next one.
         if (await discardEmptyAgentSession(project, agent, row.name, row.recordId).catch(() => false)) gone.push(row.name);
       }
-      if (gone.length) noteClosed(project, agent, gone);
+      if (gone.length) noteClosed(project, agent, gone, "delete");
       return gone;
     },
     renameChat: async (project, agent, name, recordId, title) => {

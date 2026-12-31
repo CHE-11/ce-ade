@@ -2,6 +2,7 @@
 //! The sender's identifiers are never used as filenames, source handles or daemon turn IDs.
 mod files;
 pub mod changes;
+pub(crate) mod workspace;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use files::*;
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,7 @@ use serde_json::{Value, json};
 pub struct Session {
     config: Option<Configuration>,
     id: Uuid,
+    linked: Option<Uuid>,
     model: Option<String>,
     #[serde(default)]
     workflow: Option<workflow::Request>,
@@ -568,14 +570,18 @@ pub async fn computer_run(
             if crate::agent_cli::usage_program(&provider).is_none() {return Err("Unavailable provider.".into());}
         }
         let home = match &session {
-            Some(s) => child(input.dir.parent().ok_or("Invalid inbox")?, &format!("session-{}", s.id))?,
+            Some(s) => child(input.dir.parent().ok_or("Invalid inbox")?, &format!("session-{}", s.linked.unwrap_or(s.id)))?,
             None => input.dir.clone(),
         };
         let _lease = Lease::acquire(&home)?;
         let workspace = home.join("Workspace");
         let task = session.as_ref().and_then(|s| s.workflow.as_ref());
+        let linked = session.as_ref().is_some_and(|s| s.linked.is_some());
+        if linked {
+            workspace::validate_link(&home, project.as_deref().ok_or("Approve a project first.")?)?;
+        }
         let base = if let Some(task) = task {
-            let repo = task.prepare(&home, &reply, &op)?;
+            let repo = if linked { task.linked(&home)? } else { task.prepare(&home, &reply, &op)? };
             if task.sync_only() {
                 return Ok(JobResult { workspace: home, changed: vec![], deleted:vec![], conflicts: vec![], report: Some(repo.1) });
             }
@@ -611,7 +617,7 @@ pub async fn computer_run(
                 if old.file.hash == file.hash { paths.push(old.file.path.clone()); continue; }
                 conflicts.push(file.path.clone());
                 dest.path = format!("Incoming/{}/{}", &file.hash[..12], file.path);
-            } else if task.is_some() {
+            } else if task.is_some() || linked {
                 dest.path = format!("Incoming/{}/{}", &file.hash[..12], file.path);
             }
             if workspace.join(&dest.path).exists() {

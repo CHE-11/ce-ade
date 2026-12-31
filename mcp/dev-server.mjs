@@ -8,9 +8,15 @@ import { fileURLToPath } from "node:url";
 const NOT_RUNNING =
   'Check task_status for both "Run Dev Hidden" and "Run Dev". Reuse either active run. If neither is active, start "Run Dev Hidden". Wait via task_status and task_log until the dev profile finishes, then retry app_status.';
 const NOT_PUBLISHED = "The window has not published a snapshot yet. Wait a moment and call app_status again.";
-const portFile = join(dirname(fileURLToPath(import.meta.url)), "..", "src-tauri", "target", "ce-ade-dev.json");
+const target = join(dirname(fileURLToPath(import.meta.url)), "..", "src-tauri", "target");
+const profiles = new Map([
+  ["dev", { file: "ce-ade-dev.json", port: 1422 }],
+  ["controller", { file: "ce-ade-dev-controller.json", port: 1424 }],
+  ["agent", { file: "ce-ade-dev-agent.json", port: 1423 }],
+]);
 
 const INSTRUCTIONS = `Read-only dev feedback for the ce-ade debug window ("ce-ade (dev)").
+Use profile "controller" or "agent" to inspect Run Dev Pair. Omit profile for ordinary development.
 Use app_status, workspace, ui_tree, and console to verify app changes. Inspect screenshot alongside ui_tree for visual changes on Windows.
 If app_status reports running: false, use the tasks MCP. ${NOT_RUNNING}`;
 
@@ -58,9 +64,19 @@ const tools = [
   },
 ];
 
+for (const tool of tools) {
+  tool.inputSchema.properties.profile = {
+    type: "string", enum: [...profiles.keys()], default: "dev",
+    description: "Select the ordinary dev window or a Run Dev Pair desktop.",
+  };
+}
+
 async function runTool(name, args) {
+  const profile = args?.profile ?? "dev";
+  if (!profiles.has(profile)) return fail("Unknown debug profile.");
+  const load = path => loadFeedback(profile, path);
   if (name === "screenshot") {
-    const loaded = await loadFeedback("screenshot");
+    const loaded = await load("screenshot");
     if (!loaded.ok) return fail(loaded.message);
     const { data } = loaded.body;
     if (typeof data !== "string" || !data.startsWith("iVBORw0KGgo")) {
@@ -69,14 +85,14 @@ async function runTool(name, args) {
     return { content: [{ type: "image", mimeType: "image/png", data }] };
   }
   if (name === "app_status") {
-    const loaded = await loadFeedback();
+    const loaded = await load();
     if (!loaded.ok) {
       return ok({ running: false, ready: false, message: loaded.message });
     }
-    return ok(statusOf(loaded));
+    return ok({ profile, ...statusOf(loaded) });
   }
   if (name === "workspace") {
-    const loaded = await loadFeedback();
+    const loaded = await load();
     if (!loaded.ok) {
       return fail(loaded.message);
     }
@@ -86,7 +102,7 @@ async function runTool(name, args) {
     return ok(loaded.body.workspace);
   }
   if (name === "ui_tree") {
-    const loaded = await loadFeedback();
+    const loaded = await load();
     if (!loaded.ok) {
       return fail(loaded.message);
     }
@@ -96,7 +112,7 @@ async function runTool(name, args) {
     return ok({ count: nodes.length, nodes });
   }
   if (name === "console") {
-    const loaded = await loadFeedback();
+    const loaded = await load();
     if (!loaded.ok) {
       return fail(loaded.message);
     }
@@ -105,14 +121,16 @@ async function runTool(name, args) {
   return fail(`Unknown tool ${name}.`);
 }
 
-async function loadFeedback(path = "feedback") {
-  const endpoint = await readEndpoint();
+async function loadFeedback(profile, path = "feedback") {
+  const endpoint = await readEndpoint(profiles.get(profile));
+  const missing = profile === "dev" ? NOT_RUNNING : "Check Run Dev Pair and the " + profile + " window.";
   if (!endpoint) {
-    return { ok: false, message: NOT_RUNNING };
+    return { ok: false, message: missing };
   }
   try {
     const response = await fetch(`http://127.0.0.1:${endpoint.port}/${path}`, {
       headers: { Authorization: `Bearer ${endpoint.token}` },
+      redirect: "error",
       signal: AbortSignal.timeout(path === "screenshot" ? 15000 : 2000),
     });
     if (response.status === 401) {
@@ -132,14 +150,14 @@ async function loadFeedback(path = "feedback") {
     return { ok: true, body, pid: endpoint.pid };
   } catch (error) {
     if (error.name === "TimeoutError") return { ok: false, message: `Timed out requesting ${path}.` };
-    return { ok: false, message: NOT_RUNNING };
+    return { ok: false, message: missing };
   }
 }
 
-async function readEndpoint() {
+async function readEndpoint({ file, port }) {
   let raw;
   try {
-    raw = await readFile(portFile, "utf8");
+    raw = await readFile(join(target, file), "utf8");
   } catch {
     return null;
   }
@@ -152,7 +170,7 @@ async function readEndpoint() {
   if (!parsed || typeof parsed.port !== "number" || !Number.isInteger(parsed.port) || typeof parsed.token !== "string") {
     return null;
   }
-  if (parsed.port < 1 || parsed.port > 65535 || parsed.token.length === 0) {
+  if (parsed.port !== port || parsed.token.length === 0) {
     return null;
   }
   return {

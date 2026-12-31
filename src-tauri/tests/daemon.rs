@@ -336,6 +336,27 @@ fn an_unused_daemon_leaves_and_a_busy_one_does_not() {
 }
 
 #[test]
+fn remote_host_keeps_chats_running_across_desktop_close() {
+    let (_dir, home) = home();
+    let host = open(&home);
+    host.call(json!({"op": "host"})).unwrap();
+    host.follow(0);
+    let desktop = open(&home);
+    assert_eq!(host.client.hello().epoch, desktop.client.hello().epoch);
+    desktop.prompt(&home, "shared", "t1", "ask build").unwrap();
+    host.until(|event| event["event"] == "permission");
+    assert!(desktop.client.stop_on_close(WAIT).unwrap_err().contains("remote computers"));
+    drop(desktop);
+    host.call(json!({"op": "cancel", "turn": "t1"})).unwrap();
+    host.finish("shared");
+    host.prompt(&home, "shared", "t2", "say still running").unwrap();
+    assert_eq!(said(&host.finish("shared"), "shared"), "still running");
+    let pid = host.client.hello().pid;
+    drop(host);
+    assert!(gone(pid), "the last host connection should release the daemon");
+}
+
+#[test]
 fn build_versions_ignore_executable_metadata_and_keep_prerelease_tags() {
     assert_eq!(launch::build_version("1.2.3-abc-123"), "1.2.3");
     assert_eq!(launch::build_version("1.2.3-beta-1-abc-123"), "1.2.3-beta-1");

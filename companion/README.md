@@ -2,6 +2,8 @@
 
 ## Connect through the relay
 
+To control server chats from another ce-ade computer with no window on the server, follow [Run a server without a desktop](../README.md#run-a-server-without-a-desktop). Register the CLI host ID in the same relay allowlist. The following instructions cover interactive desktop and phone sharing under **Connect → Desktop sharing & phones**.
+
 Open **Connect**, enter your relay's HTTPS address and select **Connect to relay**. Keep ce-ade running and awake. Closing the panel leaves the connection active. Use **Stop relay connection** to disconnect. Review **Sharing permissions** before approving a phone. Only project chats can be shared.
 
 ### Deploy the relay on DigitalOcean

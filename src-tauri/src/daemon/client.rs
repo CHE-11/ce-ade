@@ -83,7 +83,15 @@ impl Client {
         if expected_epoch.is_some_and(|epoch| epoch.is_empty() || epoch != self.hello.epoch) {
             return Err("The daemon changed. Check its status before updating.".into());
         }
-        self.call(json!({"op": "shutdown", "force": true}), wait)?;
+        self.stop_and_wait(false, wait)
+    }
+
+    pub fn stop_on_close(&self, wait: Duration) -> Result<(), String> {
+        self.stop_and_wait(true, wait)
+    }
+
+    fn stop_and_wait(&self, automatic: bool, wait: Duration) -> Result<(), String> {
+        self.call(json!({"op": "shutdown", "force": true, "automatic": automatic}), wait)?;
         let end = Instant::now() + Duration::from_secs(25);
         while self.alive() {
             if Instant::now() >= end {

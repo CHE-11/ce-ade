@@ -1,5 +1,6 @@
-import { Archive, UnfoldHorizontal, ArrowLeftToLine, ArrowRightToLine, Check, FileCheck, FileX, MessageSquareX, CircleAlert, CircleCheck, CircleDashed, CircleHelp, CircleSlash, CircleX, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Keyboard, Layers, Loader2, MessageSquarePlus, Monitor, Pin, PinOff, Settings, Sparkles, SquareTerminal, Type, X, XCircle } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
+import { Archive, UnfoldHorizontal, ArrowLeftToLine, ArrowRightToLine, Check, FileCheck, FileX, MessageSquare, MessageSquareX, CircleAlert, CircleCheck, CircleDashed, CircleHelp, CircleSlash, CircleX, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Keyboard, Layers, Loader2, MessageSquarePlus, Monitor, Pin, PinOff, Settings, Sparkles, SquareTerminal, Type, X, XCircle } from "lucide-react";
+import { ChatWorkspaceContext, LOCAL_CHAT } from "../Panels/ChatPanel/ChatPanel";
+import { memo, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { TOOL_ICONS } from "../tool-icons";
 import { CLOSE_ARCHIVE_TAB_EVENT, closeAndArchiveTabs, closeTabsGuarded, diffDocumentPath, requestNewFile } from "../../lib/editor-actions";
@@ -67,6 +68,8 @@ function TabIcon({ tab, status }: { tab: Tab; status?: ReturnType<typeof chatSta
       return <CircleHelp id={id} size={13} strokeWidth={1.75} className="shrink-0 text-sky-300" />;
     case "shortcuts":
       return <Keyboard id={id} size={13} strokeWidth={1.75} className="shrink-0 text-zinc-300" />;
+    case "apiChat":
+      return <MessageSquare id={id} size={13} className="shrink-0 text-sky-300" />;
     case "agent":
       if (status) {
         const Icon = status.kind === "running" ? Loader2 : status.kind === "attention" ? CircleAlert : status.kind === "failure" ? CircleX : status.kind === "cancelled" ? CircleSlash : status.kind === "done" ? CircleCheck : CircleDashed;
@@ -481,6 +484,9 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
     };
   }, [group.tabs]);
   const tabs = useEditor(useShallow(pickTabs));
+  const activeTab = group.active ? tabs[group.active] : undefined;
+  const apiChat = activeTab?.kind === "apiChat" && activeTab.key !== LOCAL_CHAT
+    ? use(ChatWorkspaceContext) : null;
   const chatTitle = useChatLabels(project, tabs);
   const groupCount = useEditor((state) => state.groups.length);
   const unpinned = (ids: string[]) => ids.filter((id) => !tabs[id]?.pinned);
@@ -707,7 +713,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
             <EditorTabItem
               key={tabId}
               tabStyle={tabStyle}
-              iconOnly={!tabStyle.showTitle || (iconOnlyTabs && (tab.kind === "agent" || tab.kind === "terminal" || tab.kind === "browser" || tab.kind === "settings"))}
+              iconOnly={!tabStyle.showTitle || (iconOnlyTabs && (tab.kind === "apiChat" || tab.kind === "agent" || tab.kind === "terminal" || tab.kind === "browser" || tab.kind === "settings"))}
               revealNamesOnHover={showIconNamesOnHover}
               title={tab.kind === "agent" ? chatTitle(tab) : tabTitle(tab)}
               hasApproval={tab.kind === "agent" && approvals.includes(activityKey(project, tab.agent, tab.session))}
@@ -737,16 +743,17 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
         <div id={`editor-tab-new-plate-${group.id}`} className="pointer-events-auto flex min-w-0 flex-1 items-center justify-end gap-0.5 bg-zinc-950 pr-1">
           <TerminalShellControl
             id={`editor-tab-new-${group.id}`}
-            label="New chat"
+            label={apiChat ? "New API chat" : "New agent chat"}
             menuLabel="New tab"
-            disabled={!project}
+            disabled={!project && !apiChat}
             icon={<MessageSquarePlus id={`editor-tab-new-icon-${group.id}`} size={14} strokeWidth={1.75} />}
             buttonClassName={cn(tabTool, "flex items-center gap-1 text-xs")}
             chevronClassName={cn(tabTool, "p-0.5")}
-            onOpen={() => addChat(group)}
+            onOpen={apiChat ? apiChat.newChat : () => addChat(group)}
             menuActions={[
+              ...apiChat ? [{ id: `editor-tab-api-chat-${group.id}`, icon: <MessageSquarePlus />, label: "New API chat", run: apiChat.newChat }] : [],
               ...project ? [
-              { id: `editor-tab-chat-${group.id}`, icon: <MessageSquarePlus />, label: "New chat", run: () => addChat(group) },
+              { id: `editor-tab-chat-${group.id}`, icon: <MessageSquarePlus />, label: "New agent chat", run: () => addChat(group) },
               { id: `editor-tab-browser-${group.id}`, icon: <Globe />, label: "Browser", run: () => {
                 if (!reuseEditorTab(group.id, { kind: "browser" })) useEditor.getState().openBrowser("", { group: group.id });
               } },

@@ -147,7 +147,11 @@ function writeExplorerCache(key: string, value: Record<string, DirEntry[]>) {
   }
 }
 
-export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName, roots, workspace, chatFiles, reveal, visible = true, onOpenTerminal, onOpenFile, onClose, instance, inactiveProject = false, syncActive = false, onToggleSync }: Props) {
+import {WorkspaceSwitch} from "../../Agent/LinkedWorkspace";
+export const ExplorerPanel = memo(function ExplorerPanel(props:Props){
+  return <WorkspaceSwitch repo={props.workspace.activePath??props.project} explorer visible={props.visible!==false} disabled={!!props.chatFiles||!!props.inactiveProject}><LocalExplorer {...props}/></WorkspaceSwitch>;
+});
+const LocalExplorer = memo(function LocalExplorer({ project, projectName, roots, workspace, chatFiles, reveal, visible = true, onOpenTerminal, onOpenFile, onClose, instance, inactiveProject = false, syncActive = false, onToggleSync }: Props) {
   const sid = (id: string) => (instance ? `${instance}-${id}` : id);
   const isMultiRoot = Boolean(roots);
   const rootMap = useMemo(() => new Map((roots ?? []).map((item) => [item.id, item])), [roots]);

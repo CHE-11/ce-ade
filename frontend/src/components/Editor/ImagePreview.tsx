@@ -75,7 +75,12 @@ function zoomAround(frame: Frame, clientX: number, clientY: number, nextScale: n
 
 const zoomButton = "flex size-5 items-center justify-center rounded hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40";
 
-export function ImagePreview({ project, path, mtimeMs }: { project: string; path: string; mtimeMs: number }) {
+type ImagePreviewProps = { path: string } & (
+  | { project: string; mtimeMs: number; loaded?: never; id?: never }
+  | { project?: never; mtimeMs?: never; loaded: { source: string; size: number }; id: string }
+);
+
+export function ImagePreview({ project, path, mtimeMs, loaded, id = "image-preview" }: ImagePreviewProps) {
   const canvasRef = useRef<HTMLDivElement>(null);
   const naturalRef = useRef<Size | null>(null);
   const viewportRef = useRef<Size>({ w: 0, h: 0 });
@@ -187,6 +192,11 @@ export function ImagePreview({ project, path, mtimeMs }: { project: string; path
     setNatural(null);
     naturalRef.current = null;
     commit(FIT_VIEW);
+    if (loaded) {
+      setSource(loaded.source);
+      setSize(loaded.size);
+      return;
+    }
     void readBinaryFile(project, path)
       .then((file) => {
         if (cancelled) return;
@@ -199,7 +209,7 @@ export function ImagePreview({ project, path, mtimeMs }: { project: string; path
     return () => {
       cancelled = true;
     };
-  }, [project, path, mtimeMs]);
+  }, [project, path, mtimeMs, loaded]);
 
   const fitted = natural ? fitScale(viewport.w, viewport.h, natural.w, natural.h) : 1;
   const scale = view.mode === "fit" ? fitted : view.scale;
@@ -305,9 +315,9 @@ export function ImagePreview({ project, path, mtimeMs }: { project: string; path
   };
 
   return (
-    <div id="image-preview" className="flex min-h-0 flex-1 flex-col">
+    <div id={id} className="flex min-h-0 flex-1 flex-col">
       <div
-        id="image-preview-canvas"
+        id={id + "-canvas"}
         ref={canvasRef}
         tabIndex={ready ? 0 : -1}
         aria-label={ready && natural ? `${fileName(path)}, ${formatZoom(scale)}. Scroll to zoom, drag to pan.` : undefined}
@@ -319,28 +329,28 @@ export function ImagePreview({ project, path, mtimeMs }: { project: string; path
         onKeyDown={onKeyDown}
         onDragStart={(event) => event.preventDefault()}
         className={cn(
-          "checkerboard relative min-h-0 min-w-0 flex-1 touch-none overflow-hidden outline-none select-none",
+          "checkerboard relative min-h-0 min-w-0 flex-1 touch-none overflow-hidden outline-none select-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-inset",
           ready && !dragging && "cursor-grab",
           dragging && "cursor-grabbing",
         )}
       >
         {error ? (
-          <p id="image-preview-error" className="absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-red-300">
+          <p id={id + "-error"} className="absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-red-300">
             {error}
           </p>
         ) : !natural ? (
-          <p id="image-preview-loading" className="absolute inset-0 flex items-center justify-center text-sm text-zinc-500">
+          <p id={id + "-loading"} className="absolute inset-0 flex items-center justify-center text-sm text-zinc-500">
             Loading image…
           </p>
         ) : null}
         {source && !error ? (
           <div
-            id="image-preview-stage"
+            id={id + "-stage"}
             className={cn("pointer-events-none absolute top-1/2 left-1/2 origin-center", !ready && "invisible")}
             style={natural ? { width: natural.w, height: natural.h, transform: `translate(calc(-50% + ${x}px), calc(-50% + ${y}px)) scale(${scale})` } : undefined}
           >
             <img
-              id="image-preview-image"
+              id={id + "-image"}
               src={source}
               alt={fileName(path)}
               draggable={false}
@@ -352,41 +362,41 @@ export function ImagePreview({ project, path, mtimeMs }: { project: string; path
           </div>
         ) : null}
       </div>
-      <div id="image-preview-footer" className="flex h-7 shrink-0 items-center gap-3 border-t border-zinc-800 px-3 text-[11px] text-zinc-500">
-        <span id="image-preview-name" className="min-w-0 truncate">
+      <div id={id + "-footer"} className="flex h-7 shrink-0 items-center gap-3 border-t border-zinc-800 px-3 text-[11px] text-zinc-400">
+        <span id={id + "-name"} className="min-w-0 truncate">
           {fileName(path)}
         </span>
         {natural ? (
-          <span id="image-preview-dimensions" className="shrink-0">
+          <span id={id + "-dimensions"} className="shrink-0">
             {natural.w} × {natural.h}
           </span>
         ) : null}
         {size ? (
-          <span id="image-preview-size" className="shrink-0">
+          <span id={id + "-size"} className="shrink-0">
             {formatSize(size)}
           </span>
         ) : null}
         {natural ? (
-          <div id="image-preview-zoom" className="ml-auto flex shrink-0 items-center">
-            <button id="image-preview-zoom-out" type="button" title="Zoom out" aria-label="Zoom out" disabled={atMin} onClick={() => zoomBy(1 / ZOOM_FACTOR)} className={zoomButton}>
-              <Minus id="image-preview-zoom-out-icon" size={12} />
+          <div id={id + "-zoom"} className="ml-auto flex shrink-0 items-center">
+            <button id={id + "-zoom-out"} type="button" title="Zoom out" aria-label="Zoom out" disabled={atMin} onClick={() => zoomBy(1 / ZOOM_FACTOR)} className={zoomButton}>
+              <Minus id={id + "-zoom-out-icon"} size={12} />
             </button>
             <button
-              id="image-preview-zoom-level"
+              id={id + "-zoom-level"}
               type="button"
-              title="Actual size"
+              title="Actual size (0)" aria-label={`Actual size, currently ${formatZoom(scale)}`}
               onClick={showActual}
               className="h-5 min-w-12 rounded px-1 tabular-nums hover:bg-zinc-800 hover:text-zinc-100"
             >
               {formatZoom(scale)}
             </button>
-            <button id="image-preview-zoom-in" type="button" title="Zoom in" aria-label="Zoom in" disabled={atMax} onClick={() => zoomBy(ZOOM_FACTOR)} className={zoomButton}>
-              <Plus id="image-preview-zoom-in-icon" size={12} />
+            <button id={id + "-zoom-in"} type="button" title="Zoom in" aria-label="Zoom in" disabled={atMax} onClick={() => zoomBy(ZOOM_FACTOR)} className={zoomButton}>
+              <Plus id={id + "-zoom-in-icon"} size={12} />
             </button>
             <button
-              id="image-preview-fit"
+              id={id + "-fit"}
               type="button"
-              title="Fit to window"
+              title="Fit to window (F)"
               aria-pressed={view.mode === "fit"}
               onClick={showFit}
               className={cn("h-5 rounded px-1.5 hover:bg-zinc-800 hover:text-zinc-100", view.mode === "fit" && "bg-zinc-800 text-zinc-100")}

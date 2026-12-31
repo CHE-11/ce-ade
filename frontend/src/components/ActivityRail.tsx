@@ -33,6 +33,7 @@ const BINDING_IDS: Partial<Record<ToolId, string>> = {
   pullRequests: "show-pull-requests",
   issues: "show-issues",
   skills: "show-skills",
+  chat: "show-chat",
   history: "show-history",
   sidekick: "show-sidekick",
   logs: "show-logs",

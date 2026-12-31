@@ -1,3 +1,5 @@
+export type DevPairLaunch = { role: "controller" | "agent"; key: string };
+
 export type RunawayCombo = { model: string; thinking: string };
 export type RunawayProvider = { agent: string; star: number; combos: RunawayCombo[] };
 export type RunawayTarget = { path: string; projectId?: string };
@@ -1660,7 +1662,33 @@ export interface RemoteTurnConfiguration {
 }
 export type RemoteDecision = {id:string;prompt?:string;questions?:import("./agents").AgentQuestionItem[]};
 export interface ComputerEvent { decision?:RemoteDecision; withdraw?:string; overflow?:boolean; delta?: string; token?: string; text?: string; stage?: string; turn?: string; model?: string; edit?: boolean }
+export type WorkspacePackage = {
+  remote: string; branch: string; base: string; head: string; index: string; work: string;
+  size: number; hash: string; files: number; commits: number; excluded: number;
+};
+export type WorkspaceContext = { project: string; inbox: string; peer: string; slot: string; agent: boolean; limit: number; count: number };
+export type WorkspaceMethod = "apply" | "ff" | "merge" | "squash" | "pick";
+export type WorkspaceAction =
+  | { op:"info" } | { op:"status"; since?:string }
+  | { op:"list"; path:string; offset:number } | { op:"preview"; path:string; view:string }
+  | { op:"export"; transfer:string; base:string } | { op:"read"; transfer:string; offset:number }
+  | { op:"begin"; transfer:string; package:WorkspacePackage } | { op:"write"; transfer:string; offset:number; data:string }
+  | { op:"import"; transfer:string }
+  | { op:"review"; transfer:string; method:WorkspaceMethod; commit?:string; paths?:string[] }
+  | { op:"inspect"; transfer:string; token:string; path:string }
+  | { op:"resolve"; transfer:string; token:string; path:string; text:string|null }
+  | { op:"hunks"; transfer:string; token:string; path:string; selected:number[] }
+  | { op:"verify"; transfer:string; token:string; check:string }
+  | { op:"apply"; transfer:string; token:string };
+export type WorkspaceInfo = {remote:string; head:string; branch:string; history:string[]; format:string; origin?:string; ahead?:string; behind?:string};
+export type WorkspaceChange = {path:string; code:string; old?:string|null; stamp:string};
+export type WorkspaceStatus = Omit<WorkspaceInfo,"history"> & {revision:string; changes:WorkspaceChange[]; excluded:number; base?:string; committed?:string[]};
+export type WorkspacePage = {more:boolean; entries:{path:string; directory:boolean; size:number}[]};
+export type WorkspacePreview = {text:string|null; conflict?:boolean; base?:string|null; controller?:string|null; agent?:string|null};
+export type WorkspaceReview = {token:string; branch:string; target:string; head:string; tree?:string; method:WorkspaceMethod; paths:string[]; conflicts:string[]; folder:string};
+export type WorkspaceImport = {head:string; branch:string; paths:string[]; commits?:string[]; dirty?:boolean};
 export interface ComputerSession {
+  linked?: string;
   config?: RemoteTurnConfiguration;
   id: string;
   model?: string;
@@ -1672,6 +1700,7 @@ export interface ComputerResult { deleted?:string[]; report?: ComputerReport; wo
 
 /** Keep the exchange protocol usable without loading the desktop Tauri client types. */
 export interface ExchangeNative {
+  workspace?(context:WorkspaceContext,action:WorkspaceAction):Promise<unknown>;
   prepare(project:string|null, selections:string[]):Promise<ComputerSelection>;
   decide?(workspace:string,turn:string,request:string,choice:"once"|"deny"|"answer",answers?:Array<string|null>):Promise<void>;
   models?(provider:string):Promise<SessionModelCatalog>;

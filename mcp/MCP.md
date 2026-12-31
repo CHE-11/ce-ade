@@ -30,6 +30,8 @@ The repository already includes [ce-ade configuration](../.ce-ade/mcp.json), [Cu
 
 ## Available tools
 
+Each tool accepts an optional `profile`. Omit it for the ordinary debug window, or use `controller` and `agent` with **Run Dev Pair**. For example, call `ui_tree` with `{"profile":"controller","idPrefix":"dev-pair"}` and then repeat with `agent`. Each profile has its own token file and port. The Controller uses `ce-ade-dev-controller.json` on 1424 and the Agent uses `ce-ade-dev-agent.json` on 1423. A missing profile never falls back to a different desktop. Restart an older agent session to load the new tool schema.
+
 - `app_status`: reports whether the debug app is reachable, its PID, title, readiness, and snapshot age.
 - `workspace`: returns workspace roots, selection, active repository, dialogs, changed file names, and recent activity.
 - `ui_tree`: returns visible elements with IDs, including their tag, role, text, and disabled state. Optionally pass `idPrefix` to filter IDs.
@@ -40,7 +42,7 @@ The repository already includes [ce-ade configuration](../.ce-ade/mcp.json), [Cu
 
 The debug window publishes a snapshot to the Tauri app as the workspace or UI changes. The app serves the latest snapshot on a loopback-only HTTP bridge. It listens on port 1422 and writes the port, process ID, and a generated bearer token to `src-tauri/target/ce-ade-dev.json`. The Node MCP server reads that file and requests `http://127.0.0.1:<port>/feedback` with the token when a tool is called, then returns the relevant part of the snapshot over stdio.
 
-That `/feedback` address is an internal JSON endpoint, **not an MCP URL**. The port can change between runs and access requires the token; configure the stdio command above instead. The bridge redacts values under certain secret-named keys, but workspace names, paths, visible text, and console messages can still be included in snapshots. Keep the token file private and use the server only with trusted local clients.
+That `/feedback` address is an internal JSON endpoint, **not an MCP URL**. Access requires the matching token. Configure the stdio command above. The bridge redacts values under certain secret-named keys, but workspace names, paths, visible text, and console messages can still be included in snapshots. Keep the token file private and use the server only with trusted local clients.
 
 ## Troubleshooting
 

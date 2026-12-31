@@ -24,7 +24,7 @@ export const SETTINGS_GROUPS: readonly { id: SettingsGroupId; label: string }[] 
   { id: "general", label: "General" },
   { id: "workspace", label: "Workspace & Code" },
   { id: "ai", label: "AI & Agents" },
-  { id: "chat-mode", label: "Chat Mode" },
+  { id: "chat-mode", label: "Chat" },
 ];
 
 /** A row search can show or hide without hiding the whole section. */
@@ -216,8 +216,8 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
   {
     id: "chat-mode",
     group: "chat-mode",
-    label: "Chat Mode",
-    description: "Customize file editors and the sidebar in Chat Mode.",
+    label: "Chat",
+    description: "Customize chat file editors and the Chat panel.",
     sections: [
       { id: "chat-appearance-settings", label: "Editor", keywords: "chat files agent code editor autosave format on save" },
       { id: "chat-appearance-sync", label: "Sync to Agent Editor" },

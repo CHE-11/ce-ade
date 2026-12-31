@@ -17,6 +17,9 @@ import { DeviceList } from "./DeviceList";
 import { useNotificationTest } from "./NotificationTest";
 import { PairDevice } from "./PairDevice";
 import { RelaySettings } from "./RelaySettings";
+import { devPair } from "@/lib/dev-pair-runtime";
+import { DevPairPanel } from "./DevPairPanel";
+import { DaemonPanel } from "./DaemonPanel";
 
 export function ConnectPanel({editor = false}: {editor?: boolean}) {
   const id = "connect-host-" + useId();
@@ -107,6 +110,7 @@ export function ConnectRuntime() {
     }
   }, [computer, root]);
   const main = getCurrentWindow().label === "main";
+  const pair = main ? devPair : undefined;
   useEffect(()=>{
     if(!main || !exchange)return;
     exchange.onAlert=(item,decision)=>{
@@ -142,13 +146,13 @@ export function ConnectRuntime() {
   const [, redraw] = useState(0);
   useEffect(() => {
     if (!main) return;
-    const savedOrigin = localStorage.getItem("relay.origin") ?? "";
+    const savedOrigin = pair?.origin || localStorage.getItem("relay.origin") || "";
     setAlerts(localStorage.getItem("relay.alerts") !== "off");
     setMuted(alertOptions.map(([event]) => event).filter(event =>
       localStorage.getItem("relay.alerts." + event) === "off"));
     setRelayUrl(savedOrigin);
     setSettings(!savedOrigin);
-    setLabel(localStorage.getItem("relay.name") ?? "My desktop");
+    setLabel(pair?.label ?? localStorage.getItem("relay.name") ?? "My desktop");
     try {
       // A linked grant depended on a separate device record. Require fresh approval.
       const saved: (Phone & { link?: string })[] = JSON.parse(localStorage.getItem("relay.devices") ?? "[]");
@@ -158,7 +162,7 @@ export function ConnectRuntime() {
       if (approved.length !== saved.length) setNotice("Pair previously linked phones again to use the relay.");
     } catch { setError("Could not read relay devices."); }
     let active = true;
-    void identity("desktop").then(
+    void (pair ? Promise.resolve(pair.self) : identity("desktop")).then(
       keys => { if (active) setIdentity(keys); },
       () => { if (active) setError("Relay identity storage unavailable."); },
     );
@@ -178,15 +182,16 @@ export function ConnectRuntime() {
     if (!self || (relay && !retry)) return;
     try {
       const origin = relayUrl.trim().replace(/\/$/, "");
-      if ((phones.length || exchange.devices.length) && origin !== localStorage.getItem("relay.origin"))
+      if (pair?.local && origin !== pair.origin) throw Error("Use Run Dev Pair Hosted for an external relay.");
+      if (!pair?.local && (phones.length || exchange.devices.length) && origin !== localStorage.getItem("relay.origin"))
         throw Error("Revoke relay devices before changing relay server.");
       const name = label.trim() || "My desktop";
       const pushError = () => setNotice("Could not deliver an alert. Check notification settings on the paired device.");
       const sender = identity("web-push").then(keys => ({ sign: keys.sign, publicKey: keys.pushKey }));
       void sender.catch(pushError);
-      const transport = relayClient({ origin, self, phones: [...phones], name, sender, pushError, computers: exchange,
+      const transport = relayClient({ origin, self, development: pair?.transport, phones: [...phones], name, sender, pushError, computers: exchange,
         update: () => redraw(n => n + 1), save: savePhones });
-      localStorage.setItem("relay.origin", origin);
+      if (!pair?.local) localStorage.setItem("relay.origin", origin);
       localStorage.setItem("relay.name", name);
       setLabel(name);
       setRelayUrl(origin);
@@ -253,9 +258,11 @@ export function ConnectRuntime() {
   useEffect(() => {
     // Retrying the incoming listener must leave existing outbound chats connected.
     if (!main || !self || !relayStarted) return;
-    try { return connectComputers(relayUrl, self, label); }
+    try { return connectComputers(relayUrl, self, label, pair?.transport); }
     catch { setError("Computer pairings could not be loaded. Check desktop storage."); }
   }, [main, self, relayStarted, relayUrl, label]);
+  useEffect(() => pair?.attach(relay), [pair, relay]);
+  useEffect(() => { pair?.status(); }, [pair, ready, state?.match, state?.offer, state?.computerInvite]);
   const pending = state?.computerInvite ? undefined : state?.match;
   const offer = state?.computerInvite ? undefined : state?.offer;
   const [waiting, setWaiting] = useState(false);
@@ -297,6 +304,11 @@ export function ConnectRuntime() {
     {connection && <Hosted key={session} relay={connection} observe={observe} bridge={bridge} sources={connectSources()}
       sharing={SharingControls} render={view => sharing ? createPortal(view, sharing) : null} />}
     {createPortal(<div id="connect-content" className="mx-auto max-w-2xl px-3 pb-4 text-[12px] leading-[18px] text-zinc-200 [overflow-wrap:anywhere] [&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-sky-500 [&_summary:focus-visible]:outline-sky-500 [&_button:active]:brightness-90 [&_button]:motion-reduce:transition-none">
+    <div hidden={!!computer}><DaemonPanel name={label.trim() || "My desktop"}/></div>
+    {pair && <DevPairPanel pair={pair} />}
+    <details id="connect-desktop-sharing" open={!!pair || !!computer || !!relay || hasComputers || !!phones.length || undefined}
+      className={pair ? "" : "border-t border-zinc-800"}>
+    <summary className="cursor-pointer py-3 font-medium hover:text-zinc-100" hidden={!!pair || !!computer}>Desktop sharing &amp; phones</summary>
     <section id="connect-controls" hidden={!!computer}>
       <header id="connect-header" className="flex items-center gap-1 py-3">
         <h2 id="connect-title" className="sr-only">Connect</h2>
@@ -426,6 +438,7 @@ export function ConnectRuntime() {
       if (listPosition.current) listPosition.current.review = !!review;
       setComputerId("");
     }}/>}
+    </details>
     </div>, root)}
   </>;
 }

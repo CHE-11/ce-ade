@@ -26,7 +26,7 @@ const QUESTION_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const MAX_CONNECTIONS: usize = 16;
 const MAX_BODY: usize = 256 * 1024;
 pub(crate) const MAX_QUESTIONS: usize = 6;
-const MAX_OPTIONS: usize = 8;
+pub(crate) const MAX_OPTIONS: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

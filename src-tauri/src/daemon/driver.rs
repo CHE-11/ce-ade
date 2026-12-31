@@ -115,6 +115,8 @@ pub trait Record: Send {
 pub trait Host: Send + Sync + 'static {
     /// Changes a turn before anything else sees it. The result must be the same for every turn.
     fn prepare(&self, _spec: &mut Spec) {}
+    /// Replace large tool payloads before both recording and publishing the update.
+    fn prepare_update(&self, _spec: &Spec, _update: &mut Value) {}
     /// Opens a conversation, continuing `handle` when there is one.
     fn open(&self, spec: &Spec, handle: Option<&Value>) -> Result<Box<dyn Driver>, String>;
     /// Saves the user's message before the provider sees it. Returns the saved handle.

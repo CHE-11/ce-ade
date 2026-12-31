@@ -428,6 +428,7 @@ fn search_root<'a>(path: &'a str, cwd: &'a str) -> &'a str {
 
 /// The same update with readable paths and without output that is too long to show.
 fn tidy(mut update: Value) -> Value {
+    use super::super::tool_images::is_image;
     let fix = |value: &mut Value| if let Some(path) = value.as_str().map(|path| local_path(path).to_owned()) { *value = json!(path) };
     for location in update["locations"].as_array_mut().into_iter().flatten() {
         fix(&mut location["path"]);
@@ -440,8 +441,24 @@ fn tidy(mut update: Value) -> Value {
         }
     }
     if let Some(fields) = update.as_object_mut() {
-        // The chat reads `content`. This can repeat a whole file.
-        fields.remove("rawOutput");
+        // Some providers put MCP images only in rawOutput. Avoid repeating an
+        // image already supplied as ACP content or forwarding the entire raw file.
+        if let Some(raw) = fields.remove("rawOutput")
+            && matches!(fields.get("sessionUpdate").and_then(Value::as_str), Some("tool_call" | "tool_call_update"))
+            && let Some(blocks) = raw["content"].as_array().or_else(|| raw.as_array())
+            && blocks.iter().any(is_image)
+        {
+            let content = fields.entry("content").or_insert_with(|| json!([]));
+            if content.is_null() {
+                *content = json!([]);
+            }
+            if let Some(content) = content.as_array_mut()
+                && !content.iter().any(|block| is_image(&block["content"]))
+            {
+                content.extend(blocks.iter().filter(|block| is_image(block))
+                    .map(|block| json!({"type":"content","content":block})));
+            }
+        }
     }
     update
 }
@@ -824,6 +841,17 @@ mod tests {
     use super::*;
 
     const CWD: &str = if cfg!(windows) { "C:\\repo" } else { "/repo" };
+
+    #[test]
+    fn tool_images_in_raw_output_are_used_only_when_missing() {
+        let image = json!({"type":"image","data":"AQID","mimeType":"image/png"});
+        let mut update = json!({"sessionUpdate":"tool_call_update","rawOutput":{"content":[image]}});
+        let result = tidy(update.clone());
+        assert_eq!(result["content"][0]["content"], image);
+        assert!(result.get("rawOutput").is_none());
+        update["content"] = result["content"].clone();
+        assert_eq!(tidy(update), result);
+    }
 
     fn opened() -> [Value; 2] {
         [json!({"agentCapabilities": {"loadSession": true, "sessionCapabilities": {"resume": {}}, "mcpCapabilities": {"http": true}, "promptCapabilities": {"image": true}}}),

@@ -13,7 +13,7 @@ use tauri_plugin_store::StoreExt;
 const POINTER_STORE: &str = "settings.json";
 const POINTER_KEY: &str = "settingsFolder";
 const SETTINGS_FILE_NAME: &str = "ce-ade.json";
-pub(crate) const PROFILE: &str = if cfg!(debug_assertions) { "ce-ade-dev" } else { "ce-ade" };
+pub(crate) use crate::dev_pair::profile;
 const STATE_FOLDER_NAME: &str = "state";
 const DEV_STATE_FOLDER_NAME: &str = "state-dev";
 const WORKSPACE_STATE_FILE: &str = "workspace-state.json";
@@ -1946,7 +1946,7 @@ pub(crate) fn legacy_folder() -> PathBuf {
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    home.join(format!(".{PROFILE}"))
+    home.join(format!(".{}", profile()))
 }
 
 pub fn default_settings_folder() -> PathBuf { app_data_root() }
@@ -1955,7 +1955,7 @@ pub(crate) fn app_data_root() -> PathBuf {
     #[cfg(windows)]
     {
         let base = if cfg!(test) { None } else { std::env::var_os("LOCALAPPDATA").map(PathBuf::from) };
-        base.unwrap_or_else(|| legacy_folder().parent().unwrap().join("AppData/Local")).join(PROFILE)
+        base.unwrap_or_else(|| legacy_folder().parent().unwrap().join("AppData/Local")).join(profile())
     }
     #[cfg(not(windows))]
     legacy_folder()
@@ -2041,7 +2041,12 @@ pub fn read_workspace_state() -> Result<JsonValue, String> {
 /// Fails when one exists but cannot be read, so nobody takes that for "no tabs".
 pub(crate) fn saved_workspaces() -> Result<Vec<JsonValue>, String> {
     let mut found = Vec::new();
-    for path in workspace_state_paths(&app_data_root()) {
+    let paths = if crate::dev_pair::role().is_some() {
+        vec![workspace_state_path()]
+    } else {
+        workspace_state_paths(&app_data_root()).to_vec()
+    };
+    for path in paths {
         match fs::read(&path) {
             Ok(bytes) => found.push(serde_json::from_slice(&bytes).map_err(|e| format!("Could not read {}: {e}", path.display()))?),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

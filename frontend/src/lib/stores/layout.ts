@@ -2,7 +2,7 @@ import { migrateSidekick, type SidekickView } from "../sidekick-navigation";
 import { create } from "zustand";
 import { flushWorkspaceState, readState, writeState } from "../workspace-state";
 
-export type ToolId = EditorToolId | typeof BOTTOM_DEFAULT[number];
+export type ToolId = EditorToolId | "chat" | typeof BOTTOM_DEFAULT[number];
 export type EditorToolId = "codeGraph" | "projects" | "explorer" | "search" | "scm" | "pullRequests" | "issues" | "tasks" | "skills" | "history" | "sidekick" | "logs" | "usage" | "models" | "runaway" | "endpointer" | "connect";
 export type LogsTab = "completion" | "focus" | "worktree" | "daemon" | "daemonTest" | "sessions" | "usage" | "processes";
 export type SideId = "left" | "right";
@@ -66,7 +66,7 @@ const RAIL_LABELS_KEY = "railLabels";
 const LEFT_TOP: ToolId[] = ["projects", "explorer", "search", "codeGraph", "scm", "pullRequests", "issues", "tasks", "endpointer"];
 const LEFT_BOTTOM: ToolId[] = ["connect"];
 const LEFT_DEFAULT = [...LEFT_TOP, ...LEFT_BOTTOM];
-const RIGHT_TOP: ToolId[] = ["skills", "history", "sidekick", "usage", "models", "runaway"];
+const RIGHT_TOP: ToolId[] = ["skills", "chat", "history", "sidekick", "usage", "models", "runaway"];
 const RIGHT_BOTTOM: ToolId[] = ["logs"];
 const RIGHT_DEFAULT = [...RIGHT_TOP, ...RIGHT_BOTTOM];
 const BOTTOM_DEFAULT = ["terminal", "errors"] as const;
@@ -86,6 +86,7 @@ export const TOOL_LABELS: Record<ToolId, string> = {
   issues: "Issues",
   tasks: "Tasks",
   skills: "Skills & Plugins",
+  chat: "Chat",
   history: "Agent History",
   connect: "Connect",
   sidekick: "Sidekick",
@@ -134,7 +135,7 @@ function isTool(value: unknown): value is ToolId {
 }
 
 export function isEditorTool(value: unknown): value is EditorToolId {
-  return isTool(value) && RAIL_DEFAULT.includes(value);
+  return isTool(value) && value !== "chat" && RAIL_DEFAULT.includes(value);
 }
 
 export function isRailLauncher(value: unknown): value is RailLauncher {

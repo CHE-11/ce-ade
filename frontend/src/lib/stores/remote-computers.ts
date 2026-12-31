@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { relayClient, type Identity } from "../../../../companion/src/lib/relay";
+import { Workspaces } from "../remote/workspaces";
+import { relayClient, type Identity, type TestTransport } from "../../../../companion/src/lib/relay";
 import { computerFiles } from "../git-client";
 import { remoteAttachmentContext } from "../agent-context";
 import type { ComposerTransfer } from "../composer-transfer";
@@ -24,6 +25,8 @@ function changed() {
   useComputers.setState(s => ({ version: s.version + 1, hasDevices: !!exchange.devices.length }));
 }
 export const exchange = new Exchange(computerFiles, localStorage, changed, message => showToast(message));
+export const workspaces = new Workspaces(exchange,localStorage,computerFiles.workspace);
+exchange.workspaces=workspaces;
 export const emptyDraft: Draft = { text: "", paths: [], includeProject: false };
 export function setRemoteDraft(key: string, draft: Draft) {
   useComputers.setState(s => ({ drafts: { ...s.drafts, [key]: draft } }));
@@ -78,10 +81,10 @@ export function selectComputer(owner: string, id: string, project: string, draft
 type Dial = { relay: ReturnType<typeof relayClient>; stop: () => void };
 const clients = new Map<string,Dial>();
 export let joining: Dial | undefined;
-let config: { origin: string; self: Identity; name: string } | undefined;
-export function connectComputers(origin: string, self: Identity, name: string) {
+let config: { origin: string; self: Identity; name: string; development?: TestTransport } | undefined;
+export function connectComputers(origin: string, self: Identity, name: string, development?: TestTransport) {
   exchange.load("computer.v1." + origin + "." + self.id);
-  config = { origin, self, name };
+  config = { origin, self, name, development };
   for (const d of exchange.devices) if (d.owner && !d.paused) reconnect(d);
   return stopComputers;
 }

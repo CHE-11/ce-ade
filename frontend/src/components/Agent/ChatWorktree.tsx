@@ -150,19 +150,19 @@ export const ChatWorktree = memo(function ChatWorktree({ draft, getDraft, id, pr
   if (!eligible) {
     const reason = "Worktrees need a Git repository. Open the main repository folder as your project.";
     return <div id={id} title={reason} tabIndex={0} aria-label={reason}
-      className="ml-auto min-w-0 max-w-[45%] cursor-not-allowed rounded focus-visible:outline-sky-500">
+      className="min-w-0 max-w-full justify-self-end cursor-not-allowed rounded focus-visible:outline-sky-500">
       <button id={id + "-toggle"} type="button" disabled aria-label={"Git worktree. " + reason}
-        className="pointer-events-none flex h-6 max-w-full items-center gap-1 px-1 text-xs text-zinc-400">
+        className="pointer-events-none flex h-6 max-w-full items-center gap-1 px-1 text-zinc-400">
         <Folder size={14} className="shrink-0"/>
         <span id={id + "-name"} className="truncate">{label}</span>
-        <ChevronDown size={12} className="shrink-0"/>
+        <ChevronDown size={14} className="shrink-0"/>
       </button>
     </div>;
   }
   const matches = rows.filter(row => !row.main && !sameProject(row.path, project) &&
     (row.branch + " " + row.path).toLowerCase().includes(query.trim().toLowerCase()));
   return (
-    <div id={id} className="ml-auto min-w-0 max-w-[45%]">
+    <div id={id} className="min-w-0 max-w-full justify-self-end">
       <button id={id + "-toggle"} ref={trigger} type="button" popoverTarget={id + "-panel"}
         title={hint} aria-label={hint} aria-haspopup="dialog" aria-expanded={open} disabled={locked || !!busy && !open}
         className="flex h-6 max-w-full items-center gap-1 rounded px-1 text-zinc-200 hover:bg-zinc-800 focus-visible:outline-sky-500 disabled:opacity-50"
@@ -179,8 +179,8 @@ export const ChatWorktree = memo(function ChatWorktree({ draft, getDraft, id, pr
         {intent ? <Sparkles id={id + "-ai-icon"} size={14} className="shrink-0 text-sky-400" />
           : selected ? <TreePine id={id + "-icon"} size={14} className="shrink-0 text-sky-400" />
           : <Folder id={id + "-icon"} size={14} className="shrink-0" />}
-        <span id={id + "-name"} aria-live="polite" className="truncate text-xs">{label}</span>
-        <ChevronDown id={id + "-arrow"} size={12} className="shrink-0" />
+        <span id={id + "-name"} aria-live="polite" className="truncate">{label}</span>
+        <ChevronDown id={id + "-arrow"} size={14} className="shrink-0" />
       </button>
       <div id={id + "-panel"} ref={panel} popover="auto" role="dialog" aria-label="Git worktree"
         className="fixed inset-auto m-0 w-[340px] max-w-[96vw] overflow-auto rounded-lg border border-zinc-700 bg-zinc-900 text-xs text-zinc-200 shadow-xl"

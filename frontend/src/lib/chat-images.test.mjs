@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
 
-registerHooks({ resolve: (specifier, context, next) => next(/^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context) });
+registerHooks({ resolve: (specifier, context, next) => next(/^\.\/[\w-]+$/.test(specifier) ? specifier + ".ts" : specifier, context) });
+const { groupTranscript } = await import("./agent-transcript-rows.ts");
 const { chatImageFile, chatImageSources, runImages } = await import("./chat-images.ts");
 
 const SHOT = "file:///C:/Users/Me%20(work)/chat-attachments/ab12.png";
@@ -38,6 +39,20 @@ test("a message lists its images and leaves other text alone", () => {
   const escaped = SHOT.replaceAll(")", "\\)");
   assert.deepEqual(chatImageSources(`\n\n![Image](${escaped})\n\nDone.\n\n![a \\] b](file:///C:/two.png)\n\n`), [SHOT, "file:///C:/two.png"]);
   assert.deepEqual(chatImageSources("See `![Image](file:///C:/a.png)` and ![web](https://example.com/a.png)"), []);
+});
+
+test("tools with images remain visible between folded activities", () => {
+  const tool = { kind: "tool", turnId: "turn", title: "Read", status: "completed", id: "read" };
+  const shot = { ...tool, id: "shot", images: ["file:///shot.png"] };
+  assert.deepEqual(groupTranscript([tool, shot, { ...tool, id: "edit" }]).map(row => row.kind),
+    ["activity", "item", "activity"]);
+});
+
+test("tool images stay visible in a folded run without duplicates or images from other turns", () => {
+  const tool = (...images) => ({ kind: "tool", images });
+  const shown = "file:///C:/shown.png";
+  assert.deepEqual(runImages([tool("old"), tool(SHOT, shown), tool(SHOT),
+    { kind: "message", text: `![Image](${shown})` }, tool("new")], 1, 4, 3), [SHOT]);
 });
 
 test("a finished run lists each image its final reply does not show", () => {

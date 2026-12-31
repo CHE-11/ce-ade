@@ -42,7 +42,7 @@ pub struct Published {
 fn digest(input: &str) -> String {
     format!("{:x}", Sha256::digest(input.as_bytes()))
 }
-fn identity(url: &str) -> Outcome<String> {
+pub(super) fn identity(url: &str) -> Outcome<String> {
     let url = url.trim().trim_end_matches('/').trim_end_matches(".git");
     let repo = if let Some(https) = url.strip_prefix("https://") {
         if https.contains('@') {
@@ -119,16 +119,16 @@ fn already_published(repo: &Path, name: &str, sha: &str) -> Outcome<bool> {
     Ok(false)
 }
 
-fn head(repo: &Path) -> Outcome<String> {
+pub(super) fn head(repo: &Path) -> Outcome<String> {
     read(repo, &["rev-parse", "HEAD"])
 }
-fn branch(repo: &Path) -> Outcome<String> {
+pub(super) fn branch(repo: &Path) -> Outcome<String> {
     read(repo, &["symbolic-ref", "--short", "HEAD"])
 }
-fn origin(repo: &Path) -> Outcome<String> {
+pub(super) fn origin(repo: &Path) -> Outcome<String> {
     read(repo, &["remote", "get-url", "origin"])
 }
-fn clean(repo: &Path) -> Outcome<()> {
+pub(super) fn clean(repo: &Path) -> Outcome<()> {
     if !read(repo, &["status", "--porcelain", "--untracked-files=all"])?.is_empty() {
         return Err("Local changes detected. Keep this checkout and choose Fresh clone.".into());
     }
@@ -181,7 +181,7 @@ fn inspect_base(repo: &Path, requested: Option<&str>) -> Outcome<Base> {
     Ok(base)
 }
 
-fn eligible(project: &str) -> Outcome<Vec<(String, ProjectTask)>> {
+pub(super) fn eligible(project: &str) -> Outcome<Vec<(String, ProjectTask)>> {
     let repo = folder(Path::new(project))?;
     Ok(crate::project_ade::all_tasks(project)?
         .into_iter()
@@ -281,7 +281,7 @@ fn validate_checks(approved: &[&String], available: &[String]) -> Outcome<()> {
     Ok(())
 }
 
-fn valid_sha(sha: &str) -> bool {
+pub(super) fn valid_sha(sha: &str) -> bool {
     matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit())
 }
 impl Request {
@@ -320,6 +320,23 @@ impl Request {
             return Err("Verify the approved origin and branch in Connect.".into());
         }
         Ok(url)
+    }
+
+    pub(super) fn linked(&self, home: &Path) -> Outcome<(PathBuf, Value)> {
+        if !matches!(self.mode.as_str(), "code" | "check" | "commit" | "publish") {
+            return Err("Choose a new workspace to change the base.".into());
+        }
+        let task = home.join("Task");
+        let receipt = workspace::validate_link(home, Path::new(&self.project))?;
+        if receipt["head"] != self.base.head || receipt["remote"] != self.base.remote
+            || receipt["branch"] != self.base.branch || branch(&task)? != task_name(home)? {
+            return Err("Linked task ownership changed.".into());
+        }
+        git(&task, &["merge-base","--is-ancestor",&self.base.head,"HEAD"])?;
+        if self.mode == "publish" && self.approved_origin()? != origin(&task)? {
+            return Err("Check the approved origin and branch.".into());
+        }
+        Ok((task, Value::Null))
     }
 
     pub(super) fn prepare(
@@ -461,20 +478,23 @@ impl Request {
         Ok(None)
     }
 
-    fn run_check(&self, app: &tauri::AppHandle, home: &Path, op: &Operation, mut task: ProjectTask) -> Outcome<Option<String>> {
-        task.cwd = home
-            .join("Workspace")
+    fn run_check(&self, app: &tauri::AppHandle, home: &Path, op: &Operation, task: ProjectTask) -> Outcome<Option<String>> {
+        run_project_check(app,&self.project,&home.join("Workspace"),&task_name(home)?,op,task)
+    }
+}
+pub(super) fn run_project_check(app:&tauri::AppHandle,project:&str,dir:&Path,label:&str,op:&Operation,mut task: ProjectTask)->Outcome<Option<String>>{
+        task.cwd = dir
             .to_str()
             .ok_or("Invalid workspace")?
             .to_owned();
-        task.name = format!("{} · {}", task.name, task_name(home)?);
+        task.name = format!("{} · {}", task.name, label);
         task.presentation.focus = false;
         task.presentation.group.clear();
         let name = task.name.clone();
-        let id = crate::tasks::swarm_check(app, &self.project, task)?;
+        let id = crate::tasks::swarm_check(app, project, task)?;
         let start = Instant::now();
         loop {
-            let run = crate::tasks::snapshots(&self.project)
+            let run = crate::tasks::snapshots(project)
                 .into_iter()
                 .find(|r| r.run_id == id && r.name == name)
                 .ok_or("Check closed or replaced.")?;
@@ -483,16 +503,15 @@ impl Request {
                     return Err("Check interrupted.".into());
                 }
                 if run.exit_code == Some(0) {return Ok(None);}
-                let hint = check_hint(&crate::tasks::log_lines(&self.project,&name));
+                let hint = check_hint(&crate::tasks::log_lines(project,&name));
                 return Ok(Some(format!("Exit {}. {hint}", run.exit_code.unwrap())));
             }
             if op.check().is_err() || start.elapsed() > Duration::from_secs(900) {
-                crate::tasks::stop_swarm_check(&self.project, &name, id)?;
+                crate::tasks::stop_swarm_check(project, &name, id)?;
                 return Err("Check cancelled or timed out.".into());
             }
             std::thread::sleep(Duration::from_millis(200));
         }
-    }
 }
 fn snapshot(root: &Path) -> Outcome<Vec<Entry>> {
     Ok(manifest(&collect(Some(root), &[root.to_owned()])?)
@@ -507,7 +526,10 @@ fn stage(home: &Path, base: &str) -> Outcome<String> {
     let task = home.join("Task");
     let root = home.join("Workspace");
     let work = format!("--work-tree={}", root.display());
-    let mut paths: Vec<String> = snapshot(&home.join("Base"))?
+    let initial = if home.join("linked.json").is_file() {
+        workspace::tracked(home, base)?
+    } else { snapshot(&home.join("Base"))? };
+    let mut paths: Vec<String> = initial
         .into_iter()
         .chain(snapshot(&root)?)
         .map(|e| e.path)
@@ -521,6 +543,9 @@ fn stage(home: &Path, base: &str) -> Outcome<String> {
             return Err("Protected path in task history.".into());
         }
         paths.push(path.to_owned());
+    }
+    if home.join("linked.json").is_file() {
+        workspace::filter_stage(home, &mut paths)?;
     }
     paths.sort();
     paths.dedup();
@@ -1014,7 +1039,7 @@ mod tests {
     }
 }
 
-fn task_name(home: &Path) -> Outcome<String> {
+pub(super) fn task_name(home: &Path) -> Outcome<String> {
     let id = home
         .file_name()
         .and_then(|s| s.to_str())

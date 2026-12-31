@@ -48,7 +48,7 @@ fn apply(entry: &Entry, request: KeyRequest) -> Result<bool, String> {
 }
 
 pub(crate) fn jev_key() -> Result<String, &'static str> {
-    Entry::new(crate::app_settings::PROFILE, Provider::Jev.account())
+    Entry::new(crate::app_settings::profile(), Provider::Jev.account())
         .and_then(|entry| entry.get_password())
         .map_err(|error| match error {
             Error::NoEntry => "Add a Jev key in Settings → Decision Models.",
@@ -63,7 +63,7 @@ pub async fn decision_model_key(provider: Provider, request: KeyRequest) -> Resu
         return Err("Credential storage is unavailable on this platform.".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let entry = Entry::new(crate::app_settings::PROFILE, provider.account())
+        let entry = Entry::new(crate::app_settings::profile(), provider.account())
             .map_err(|_| "Could not open the credential manager.")?;
         apply(&entry, request)
     })

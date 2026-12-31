@@ -55,7 +55,7 @@ fn detached(program: &Path, flag: &str, home: &Path) -> Command {
     let mut command = Command::new(program);
     command.arg(flag).arg(HOME_FLAG).arg(home).current_dir(home).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     // Set for the window's own test runs. It means nothing to the daemon.
-    command.env_remove("CE_ADE_DEV_HIDDEN");
+    command.env_remove("CE_ADE_DEV_HIDDEN").env_remove("CE_ADE_PAIR_PIPE");
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

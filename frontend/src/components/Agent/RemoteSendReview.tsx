@@ -23,11 +23,11 @@ export function FileList({ files, selected, toggle }: {
 
 type Props = {
   config?:import("../../../../types/git").RemoteTurnConfiguration;
-  returnFor?:string; task?: import("../../../../types/git").ComputerTask; repo?: string;
+  linked?:string; returnFor?:string; task?: import("../../../../types/git").ComputerTask; repo?: string;
   device: Device; paths: string[]; owner?: string; prompt?: string; project?: string;
   cancel?: () => void; close: () => void; sent?: (accepted: Promise<boolean>) => void;
 };
-export function RemoteSendReview({ config, device: d, paths, project, task, repo, prompt = "", owner = "", returnFor, close, cancel, sent }: Props) {
+export function RemoteSendReview({ linked, config, device: d, paths, project, task, repo, prompt = "", owner = "", returnFor, close, cancel, sent }: Props) {
   const id = useId();
   const [selection, setSelection] = useState<ComputerSelection>();
   const [selected, select] = useState(new Set<number>());
@@ -63,7 +63,7 @@ export function RemoteSendReview({ config, device: d, paths, project, task, repo
   function send() {
     if (blocked || preparing || transferred.current) return;
     try {
-      const accepted = exchange.submit(d, owner, prompt, selection, responses, selected, task, repo, returnFor,config);
+      const accepted = exchange.submit(d, owner, prompt, selection, responses, selected, task, repo, returnFor,config,linked);
       transferred.current = true;
       sent?.(accepted);
       close();
@@ -76,7 +76,8 @@ export function RemoteSendReview({ config, device: d, paths, project, task, repo
     {prompt && <p className="max-h-28 overflow-auto whitespace-pre-wrap break-words">{prompt}</p>}
     {preparing && !error && !blocked && <p role="status">Checking files…</p>}
     {task && repo && <p id={id+"-repository"} className="break-all text-zinc-400">Controller repository · {repo}</p>}
-    {task && <p id={id+"-task"}>Run {task.mode} on {task.base.branch} at {task.base.head.slice(0,8)}{task.base.dirty ? " · Uncommitted files are excluded" : ""}{task.mode === "publish" ? " · Check, review, commit and push a task branch for approval" : ""}</p>}
+    {task && <p id={id+"-task"}>Run {task.mode} on {task.base.branch} at {task.base.head.slice(0,8)}{task.base.dirty ? " · Send local work first or synchronize this branch" : ""}{task.mode === "publish" ? " · Check, review, commit and push a task branch for approval" : ""}</p>}
+    {linked && <p>Use linked workspace {linked.slice(0,8)}. Local edits made after the handoff stay on this computer.</p>}
     {selection && <>
       <p>{files.length} of {selection.files.length} files · {bytes(sizeOf(files))}</p>
       <FileList files={selection.files} selected={selected} toggle={index => {

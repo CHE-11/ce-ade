@@ -1,4 +1,4 @@
-import type { ChatCost, ChatStats, TurnStats } from "../../../../types/agents";
+import type { ChatStats, TurnStats } from "../../../../types/agents";
 
 export type Measure = "turns" | "time" | "tokens" | "cost";
 export const PERIODS = [7, 30, 90] as const;
@@ -205,8 +205,4 @@ export function changeLabel(current: number, previous: number | undefined) {
   if (!previous) return "";
   const change = Math.round(((current - previous) / previous) * 100);
   return change === 0 ? "No change" : `${change > 0 ? "+" : "−"}${Math.abs(change).toLocaleString()}%`;
-}
-
-export function costValue(value: number, currency: string): ChatCost {
-  return { amount: value, currency };
 }

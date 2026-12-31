@@ -393,7 +393,7 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena }
   };
 
   const attachDiskPath = (path: string, folder: boolean) => {
-    if (chatFolder) return note("Attach files from the Chat Mode sidebar.");
+    if (chatFolder) return note("Attach files from the Chat panel.");
     const trimmed = path.trim();
     if (!trimmed) return;
     let stored = trimmed;
@@ -421,7 +421,7 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena }
       const root = resources.filesRoot;
       const relative = root && relativeTo(root, detail.path);
       if (!relative || !detail.project || !sameProject(root, detail.project)) {
-        return note("Attach files from the Chat Mode sidebar.");
+        return note("Attach files from the Chat panel.");
       }
       addAttachment({ path: "files/" + relative.replaceAll("\\", "/"), folder: false, selection: null });
       return;

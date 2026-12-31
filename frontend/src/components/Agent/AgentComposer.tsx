@@ -607,12 +607,12 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
         <AgentQueue id={sid("agent-queue")} queue={queue} target={target} project={project} multiProject={multiProject} dropTarget={dropTarget} />
       ) : null}
       {project && session && (
-        <div id={sid("agent-projects")} className="flex flex-wrap items-center gap-1 px-2 pb-2 empty:hidden">
+        <div id={sid("agent-projects")} className="grid grid-cols-[1fr_clamp(6rem,100%_-_22rem,50%)_1fr] items-center gap-1 px-2 pb-2 text-xs">
+          {computerPicker}
           {!remote && !multiProject && (
             <ChatProjects getDraft={getDraft} readOnly={security || workMode === "plan" || workMode === "ask"} id={sid("agent-projects")} project={project}
               agent={session.agent} session={session.name} recordId={session.recordId} running={running} />
           )}
-          {computerPicker}
         </div>
       )}
       <div id={sid("agent-composer-box")} className={cn("relative rounded-lg border border-zinc-700 focus-within:border-zinc-500", dropTarget === rootId && "border-sky-500 bg-sky-500/5")}>

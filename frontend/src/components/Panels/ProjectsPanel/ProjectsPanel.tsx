@@ -187,6 +187,7 @@ function tabLocations(projectPath: string, tab: Tab) {
     case "settings":
     case "docs":
     case "shortcuts":
+    case "apiChat":
     case "agent":
     case "plan":
     case "view":

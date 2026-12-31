@@ -51,8 +51,9 @@ export function runImages(items: readonly TranscriptItem[], start: number, end: 
   const found = new Set<string>();
   for (let index = start; index < end; index += 1) {
     const item = items[index];
-    if (index === summaryIndex || item.kind !== "message") continue;
-    for (const src of chatImageSources(item.text)) if (!shown.has(src)) found.add(src);
+    if (index === summaryIndex) continue;
+    const sources = item.kind === "message" ? chatImageSources(item.text) : item.kind === "tool" ? item.images : undefined;
+    for (const src of sources ?? []) if (!shown.has(src)) found.add(src);
   }
   return [...found];
 }

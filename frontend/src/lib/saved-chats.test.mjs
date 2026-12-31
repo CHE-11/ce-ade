@@ -75,17 +75,20 @@ test("archiving unloaded chats publishes the correct records for History and bul
   const actions = store.slice(store.indexOf("    closeSession: async"), store.indexOf("    deleteDraftChats: async"));
   const code = ts.transpileModule("({" + actions + "})", { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
   const saved = [];
+  const closed = [];
   const state = { project: "A", active: { agent: "other" }, sessions: [] };
   const noop = () => {};
   Object.assign(state, vm.runInNewContext(code.outputText, {
     get: () => state, pendingSession: new Map(), activityKey: noop, sessionsFor: noop, sessionKey: noop,
     agentSessions: async project => [{ name: "chat", recordId: project + "-record" }],
-    closeAgentSession: noop, saveChatProjects: noop, scopeKey: noop, noteClosed: noop,
+    closeAgentSession: noop, saveChatProjects: noop, scopeKey: noop,
+    noteClosed: (project, agent, names, reason) => closed.push([project, agent, ...names, reason]),
     transcriptDestination: noop, saveTranscript: (_, project, agent, record) => saved.push([project, agent, record]),
   }));
   await state.closeSession("codex", "chat");
   await state.closeChats("B", "codex", ["chat"]);
   assert.deepEqual(saved, [["A", "codex", "A-record"], ["B", "codex", "B-record"]]);
+  assert.deepEqual(closed, [["A", "codex", "chat", "archive"], ["B", "codex", "chat", "archive"]]);
 });
 
 test("an archive received while a project is expanded leaves only the History row", async () => {

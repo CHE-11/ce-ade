@@ -15,7 +15,8 @@ import { applySearchMetrics, readSearchMetrics } from "./lib/search-metrics";
 import { applyStatusBarMetrics, readStatusBarMetrics } from "./lib/status-bar-metrics";
 import { applyTerminalMetrics, readTerminalMetrics } from "./lib/terminal-metrics";
 import { applyZoom, readBaseFont, readZoom } from "./lib/zoom";
-import { takeCliOpen } from "./lib/git-client";
+import { devPairLaunch, takeCliOpen } from "./lib/git-client";
+import { installDevPair } from "./lib/dev-pair-runtime";
 import { DaemonCloseHost } from "./components/Dialogs/DaemonCloseDialog";
 import "./index.css";
 
@@ -87,11 +88,15 @@ async function startWindow() {
     app.render(<BrowserWindow />);
     return;
   }
-  const launches = await takeCliOpen();
   const [{ WorkbenchPage }, { installBrowserWindows }] = await Promise.all([
     import("./pages/Workbench.page"),
     import("./components/Editor/BrowserWindow"),
   ]);
+  if (import.meta.env.DEV && label === "main") {
+    const launch = await devPairLaunch();
+    if (launch) installDevPair(await (await import("./lib/dev-pair")).startPair(launch));
+  }
+  const launches = await takeCliOpen();
   installAgentAlertAudio();
   installBrowserWindows();
   const workbench = <WorkbenchPage launches={launches} />;
@@ -107,8 +112,11 @@ async function startWindow() {
 }
 
 void startWindow().catch(error => {
+  // After a failed module import there is no mounted React tree for HMR to refresh.
+  if (import.meta.env.DEV) import.meta.hot?.on("vite:beforeUpdate", () => window.location.reload());
   app.render(<>
     <p id="startup-error">{String(error)}</p>
+    {import.meta.env.DEV && <button id="startup-retry" onClick={() => window.location.reload()}>Reload window</button>}
     {(settings || modes || deferredWorkspace) && <RevealWindow />}
   </>);
 });

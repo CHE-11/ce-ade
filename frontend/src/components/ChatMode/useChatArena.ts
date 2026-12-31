@@ -19,6 +19,7 @@ export function useChatArena(
   sessions: Map<string, Session>,
   selectTool: (id: string | null) => void,
   openDraft?: (name: string) => string | undefined,
+  openTab?: (key: string) => void,
 ) {
   // A pending send lives only in memory. Restoring tabs must never replay a request.
   const pending = useRef<string[]>([]);
@@ -52,6 +53,7 @@ export function useChatArena(
     });
     pending.current = tabs.map(tab => tab.key);
     selectTool(null);
+    if (openTab) for (const tab of [...tabs].reverse()) openTab(tab.key);
     set(current => ({ ...current, tabs: [...current.tabs, ...tabs], active: tabs[0].key }));
   };
 }

@@ -328,6 +328,8 @@ export type AcpUpdate =
       locations?: AcpToolLocation[];
       rawInput?: unknown;
       rawOutput?: unknown;
+      /** Local file URLs, or inline image data for private chats. */
+      images?: string[];
       _meta?: Record<string, unknown>;
     }
   | { sessionUpdate: "plan"; entries: AcpPlanEntry[] }

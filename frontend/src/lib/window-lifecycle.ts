@@ -41,7 +41,7 @@ export function installWindowClose(busy: () => boolean, confirmFiles: () => Prom
         report("Finish or cancel active conversations before closing this window.");
         return;
       }
-      if (check.detail.dirty && !await confirm("Discard unsaved drafts or Chat Mode documents and close this window?")) return;
+      if (check.detail.dirty && !await confirm("Discard unsaved drafts or chat documents and close this window?")) return;
       if (!await confirmFiles()) return;
       const choice = daemonTurns > 0 ? await askDaemonClose(daemonTurns) : null;
       if (choice === "cancel") return;

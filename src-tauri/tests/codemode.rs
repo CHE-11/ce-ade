@@ -25,7 +25,7 @@ mod index {
     pub fn graph_inventory(_: &Path,_:Option<&BTreeSet<String>>)->Option<Vec<String>> {unreachable!()}
 }
 mod app_settings {
-    pub const PROFILE: &str = "ce-ade-codemode-test";
+    pub fn profile() -> &'static str { "ce-ade-codemode-test" }
     pub struct Settings {pub agents:Agents}
     pub struct Agents {pub code_graph:bool}
     pub fn app_settings(_: &tauri::AppHandle)->Result<Settings,()>{unreachable!()}

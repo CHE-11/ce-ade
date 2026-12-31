@@ -47,7 +47,7 @@ export function ExecutionComputerPicker({ id, project, agent, session, recordId,
   return <Combobox
     id={id}
     aria-label="Execution computer"
-    className="ml-auto h-6 max-w-[min(100%,12rem)] gap-1 rounded border-0 bg-transparent px-1 font-normal text-zinc-200"
+    className="h-6 max-w-[min(100%,12rem)] justify-self-start only:col-span-full gap-1 rounded border-0 bg-transparent px-1 font-normal text-zinc-200"
     disabled={localOnly}
     title={localOnly ? "Pair an Agent in Connect to run on another computer" : undefined}
     value={value}
@@ -63,7 +63,7 @@ export function ExecutionComputerPicker({ id, project, agent, session, recordId,
     <option id={id+"-local"} value="">This computer (local)</option>
     <optgroup id={id+"-agents"} label="Paired Agents">
       {value && !agents.some(d => d.id === value) && <option id={id+"-unavailable"} value={value} disabled>Agent unavailable</option>}
-      {agents.map(d => <option id={id+"-"+d.id} key={d.id} value={d.id}>
+      {agents.map(d => <option id={id+"-"+d.id} key={d.id} value={d.id} disabled={!exchange.links.has(d.id)}>
         {d.name}{!exchange.links.has(d.id) ? " · Offline" : !permits(d, "sendPrompt") ? " · Chats off" : chatBlock(exchange.readiness.get(d.id)) ? " · Setup needed" : ""}
       </option>)}
     </optgroup>

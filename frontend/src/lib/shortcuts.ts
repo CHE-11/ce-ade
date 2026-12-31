@@ -58,6 +58,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   { id: "search-files", label: "Search in files", group: "Edit", binding: "Mod+Shift+F" },
   { id: "replace-files", label: "Replace in files", group: "Edit", binding: "Mod+Shift+H" },
 
+  { id: "agent-workspaces", label: "Review Agent workspace", group: "Git", binding: "Mod+Alt+W" },
   { id: "command-palette", label: "Show all commands", group: "View", binding: "Mod+Shift+P" },
   { id: "split-editor", label: "Split editor right", group: "View", binding: "Mod+Backslash" },
   { id: "open-browser", label: "Open browser", group: "View", binding: "Mod+Shift+B" },
@@ -73,6 +74,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   { id: "show-tasks", label: "Show Tasks", group: "View", binding: "" },
   { id: "show-skills", label: "Show Skills", group: "View", binding: "" },
   { id: "show-plugins", label: "Show Plugins", group: "View", binding: "" },
+  { id: "show-chat", label: "Show Chat", group: "View", binding: "" },
   { id: "show-history", label: "Show Agent History", group: "View", binding: "" },
   { id: "show-logs", label: "Show Logs", group: "View", binding: "" },
   { id: "show-usage", label: "Show resource usage in Logs", group: "View", binding: "" },

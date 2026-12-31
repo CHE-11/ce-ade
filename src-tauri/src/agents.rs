@@ -1985,6 +1985,9 @@ pub fn delete_session(app: &AppHandle, project: &str, agent: &str, name: &str, r
 }
 
 fn remove_session_files(path: &Path) -> Result<(), String> {
+    if path.file_stem().and_then(|s| s.to_str()).and_then(chats::Owner::of).is_some() {
+        tool_images::remove(&path.with_extension("images"))?;
+    }
     for ext in ["ce-ade-summary", "ce-ade-title", "ce-ade-closed", "ce-ade-requests"] {
         if let Err(error) = fs::remove_file(path.with_extension(ext))
             && error.kind() != std::io::ErrorKind::NotFound {
@@ -2871,6 +2874,9 @@ fn append_saved_part(
     });
     if input.is_object() || input.is_array() {
         entry["input"] = input;
+    }
+    if tool["images"].is_array() {
+        entry["images"] = tool["images"].clone();
     }
     if !output.is_empty() {
         entry["output"] = Value::String(output);
@@ -4261,11 +4267,13 @@ mod chat_ids;
 pub(crate) mod chats;
 mod checkout;
 mod drivers;
+mod tool_images;
 pub(crate) mod host;
 pub(crate) use drivers::grok::{HOOK_FLAG as GROK_HOOK_FLAG, hook as grok_hook};
 #[cfg(debug_assertions)]
 pub(crate) const PROVIDERS: &[&str] = host::AGENTS;
 pub(crate) mod remote;
+pub(crate) mod sharing;
 pub(crate) mod compat;
 mod policy;
 

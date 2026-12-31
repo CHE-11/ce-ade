@@ -153,7 +153,7 @@ impl DevFeedback {
 pub fn port_file_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("target")
-        .join("ce-ade-dev.json")
+        .join(format!("{}.json", crate::dev_pair::profile()))
 }
 
 /// Removes the port file when this process wrote it.
@@ -212,9 +212,10 @@ pub async fn dev_feedback_push(
 #[cfg(debug_assertions)]
 fn bind_and_serve(feedback: Arc<DevFeedback>) -> Result<(), String> {
     let token = random_token();
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, FEEDBACK_PORT))
-        .map_err(|error| format!("Could not bind dev feedback port {FEEDBACK_PORT}: {error}"))?;
-    write_port_file(&port_file_path(), FEEDBACK_PORT, &token, std::process::id())?;
+    let port = crate::dev_pair::role().map_or(FEEDBACK_PORT, |r| r.feedback_port());
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        .map_err(|error| format!("Could not bind dev feedback port {port}: {error}"))?;
+    write_port_file(&port_file_path(), port, &token, std::process::id())?;
     BOUND.store(true, Ordering::SeqCst);
     std::thread::Builder::new()
         .name("ce-ade-dev-feedback".into())
@@ -720,7 +721,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ce-ade-dev-feedback-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("ce-ade-dev.json");
+        let path = dir.join(format!("{}.json", crate::dev_pair::profile()));
         write_port_file(&path, FEEDBACK_PORT, "abc", 42).unwrap();
         let stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(stored["port"], FEEDBACK_PORT);

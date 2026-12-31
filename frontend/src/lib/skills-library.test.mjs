@@ -5,8 +5,15 @@ import test from "node:test";
 const hooks = registerHooks({
   resolve: (name, context, next) => next(name.startsWith("./") && !name.endsWith(".ts") ? `${name}.ts` : name, context),
 });
-const { migrateSkillTab, movedSkillsPath } = await import("./skills-library.ts");
+const { libraryProjectRoot, migrateSkillTab, movedSkillsPath } = await import("./skills-library.ts");
 hooks.deregister();
+
+test("opening the library as a project includes plugins without exposing legacy app settings", () => {
+  const windows = String.raw`C:\Vaults\ce-ade\skills-and-plugins`;
+  assert.equal(libraryProjectRoot(windows + "\\skills"), windows);
+  assert.equal(libraryProjectRoot("/config/skills-and-plugins/skills"), "/config/skills-and-plugins");
+  assert.equal(libraryProjectRoot("/config/skills"), "/config/skills");
+});
 
 test("paths saved under the older skills folder follow the library", () => {
   const settings = String.raw`C:\Vaults\ce-ade`;

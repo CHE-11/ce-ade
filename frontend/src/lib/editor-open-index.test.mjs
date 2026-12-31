@@ -66,6 +66,51 @@ async function editorStore(workspace, project = "fixture", members = [], termina
   });
 }
 
+test("API chats reuse their tab across splits and stay outside project and agent history", async () => {
+  const state = await editorStore(null, null);
+  const key = "chat-one";
+  state().openApiChat(key, "First");
+  state().setProject("/repo");
+  const chat = () => Object.values(state().tabs).find(tab => tab.kind === "apiChat");
+  assert.equal(chat().title, "First");
+  state().openFile("main.ts");
+  const other = state().splitRight();
+  const id = chat().id;
+  assert.equal(state().openApiChat(key, "First"), id);
+  assert.notEqual(state().activeGroup, other);
+  assert.equal(Object.values(state().tabs).filter(t => t.kind === "apiChat").length, 1);
+  assert.ok(state.listed("/repo").every(tab => tab.kind !== "apiChat"));
+  state().setProject("/other");
+  assert.equal(chat().key, key);
+  state().closeTabs([chat().id]);
+  state().setProject("/repo");
+  assert.equal(chat(), undefined);
+});
+
+test("New Chat replaces a pinned API chat in place while a new tab leaves it open", async () => {
+  const state = await editorStore();
+  const first = state().openApiChat("one", "First");
+  state().pinTab(first, true);
+  const second = state().openApiChat("two", "Second");
+  const group = state().activeGroup;
+  const file = state().openFile("main.ts");
+  state().splitRight();
+  state().activate(first, group);
+  const canClose = () => false;
+  const fresh = state().openApiChat("fresh", "New chat", canClose, "one");
+  assert.equal(state().activeGroup, group);
+  const current = state().groups.find(item => item.id === group);
+  assert.equal(current.active, fresh);
+  assert.deepEqual([...current.tabs], [fresh, second, file]);
+  assert.equal(state().tabs[first], undefined);
+  assert.equal(state().tabs[fresh].pinned, true);
+  assert.equal(state().tabs[fresh].canClose, canClose);
+  const extra = state().openApiChat("extra", "New chat");
+  assert.equal(state().tabs[fresh].key, "fresh");
+  assert.equal(state().tabs[extra].key, "extra");
+  assert.equal(state().tabs[second].key, "two");
+});
+
 async function terminalWorkspace() {
   const sessions = await load("terminal-session");
   const paths = await load("paths", { "./tree": await load("tree") });

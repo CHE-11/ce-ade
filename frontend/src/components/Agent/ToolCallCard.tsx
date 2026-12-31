@@ -31,6 +31,7 @@ import { useEditor } from "../../lib/stores/editor";
 import { useTurns } from "../../lib/turn-changes";
 import { fileKey } from "../../lib/changes-model";
 import { FileChangeCard } from "./FileChangeCard";
+import { ChatImage } from "./ChatImage";
 import { TaskProgressCard } from "./TaskProgressCard";
 import { questionSummaryFrom } from "../../lib/agent-questions";
 import { taskProgressFrom } from "../../lib/agent-task-progress";
@@ -139,6 +140,13 @@ export const ToolCallCard = memo(function ToolCallCard({ item: source, initially
       </button>
       {current?.error && <p role="alert" className="px-2 pb-2 text-amber-400">{current.error} Select the tool to retry.</p>}
       {project && task ? <TaskProgressCard id={`${id}-task`} project={project} initial={task} /> : null}
+      {item.images?.length ? (
+        <div id={`${id}-images`} role="group" aria-label={`Images from ${label}`} className="flex flex-wrap gap-2 px-2 pb-2">
+          {item.images.map((src, index) => (
+            <ChatImage key={index} src={src} project={project} small alt={`${label} · Image ${index + 1}`} />
+          ))}
+        </div>
+      ) : null}
       {questionSummary ? (
         <div id={`${id}-questions`} className="flex flex-col gap-1.5 border-t border-zinc-800/70 px-2.5 py-2 text-xs">
           {questionSummary.status === "waiting" ? (

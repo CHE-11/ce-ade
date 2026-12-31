@@ -67,7 +67,7 @@ export function startupWarning(item: TranscriptItem) {
 /** Thoughts and ordinary tools fold together. Questions and startup warnings stay visible. */
 export function collapsibleActivity(item: TranscriptItem): item is TranscriptActivityItem {
   if (item.kind === "thought") return true;
-  if (item.kind !== "tool" || startupWarning(item) || isAskQuestionTool(item)) return false;
+  if (item.kind !== "tool" || item.images?.length || startupWarning(item) || isAskQuestionTool(item)) return false;
   return true;
 }
 

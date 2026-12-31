@@ -4,7 +4,7 @@ use std::{path::Path, process::Command};
 
 #[cfg(windows)]
 fn entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(crate::app_settings::PROFILE, "github-sync-token")
+    keyring::Entry::new(crate::app_settings::profile(), "github-sync-token")
         .map_err(|_| "Cannot open the GitHub sync credential.".to_owned())
 }
 

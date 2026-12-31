@@ -554,3 +554,125 @@ test("strict packets reject invalid stages, nested commands and unexpected field
   assert.ok(!protocol.packet({...offer,conversation:"../bad"}));
   assert.ok(!protocol.packet({...offer,conversation:id(),task:{mode:"run",command:"x"}}));
 });
+
+const {Workspaces}=await load("./workspaces.ts",{"./protocol":protocol});
+function workspacePair(){
+  const c=fixture(),a=fixture(),calls=[];
+  const base="a".repeat(40),remote="b".repeat(64);
+  const info={head:base,branch:"main",remote,format:"sha1",history:[base]};
+  const pkg={head:base,branch:"main",remote,base,work:base,index:base,hash:remote,size:1,files:1,commits:0,excluded:0};
+  for (const [side,other] of [[c,a],[a,c]]){
+    const d=side.exchange.devices[0];
+    Object.assign(d,{owner:side===c?"agent":"",project:side===c?null:"approved",sync:true,workspaceView:true,workspaceFiles:true,
+      workspaceHandoff:true,edit:true,rules:{...d.rules,sendFiles:"allow",receiveFiles:"allow",...(side===c?{sendPrompt:"allow",receiveResponse:"allow"}:{})}});
+    side.link.send=async p=>{side.packets.push(p);other.exchange.receive(other.link,JSON.parse(JSON.stringify(p)));};
+    side.workspaces=side.exchange.workspaces=new Workspaces(side.exchange,side.exchange.storage,async(ctx,act)=>{
+      calls.push({ctx,act});
+      switch(act.op){
+        case "info":return info;
+        case "export":return pkg;
+        case "read":return {data:"YQ=="};
+        case "begin":return {offset:0};
+        case "write":return {offset:1};
+        case "import":return {head:base,branch:"task",paths:["a"]};
+        case "preview":return {text:"Agent"};
+        case "status":return {...info,revision:remote,changes:[{code:" M",path:"a"}],excluded:0};
+        default:throw Error("unexpected workspace request");
+      }
+    });
+    side.workspaces.load("test");
+  }
+  a.workspaces.announce(a.exchange.devices[0],a.link);
+  return {c,a,calls,base,remote};
+}
+test("paired handoff keeps one workspace across chats, refreshes, and imports without applying",async()=>{
+  const {c,a,calls}=workspacePair(),d=c.exchange.devices[0];
+  await wait(100);
+  const row=await c.workspaces.prepare(d,"controller-root");
+  await c.workspaces.resume(row,"chat-a");
+  c.workspaces.select(d.id,row.repo,"chat-b",row.id);
+  assert.equal(c.workspaces.selected(d.id,row.repo,"chat-a"),row);
+  assert.equal(c.workspaces.selected(d.id,row.repo,"chat-b"),row);
+  assert.equal(c.workspaces.selected(d.id,"other-root","chat-a"),undefined);
+  assert.notEqual(row.slot,a.workspaces.rows[0].slot);
+  assert.equal(a.workspaces.rows[0].repo,"approved");
+  assert.equal((await c.workspaces.read(row,{op:"preview",view:"file",path:"a"})).text,"Agent");
+  await c.workspaces.bring(row);
+  assert.deepEqual(row.incoming.result.paths,["a"]);
+  assert.equal(calls.some(c=>c.act.op==="apply"),false);
+  assert.equal(JSON.stringify(c.packets).includes("controller-root"),false);
+  assert.equal(JSON.stringify(a.packets).includes("approved"),false);
+  c.exchange.closed(c.link);
+  assert.ok(row.stale);
+  const restored=new Workspaces(c.exchange,c.exchange.storage,()=>{throw Error("unexpected replay")});
+  restored.load("test");
+  assert.equal(restored.selected(d.id,row.repo,"chat-b").incoming.id,row.incoming.id);
+  assert.equal(restored.rows[0].stale,true);
+});
+test("workspace commands never allow a peer to apply a review or read with revoked grants",async()=>{
+  const {c,a,calls}=workspacePair(),d=a.exchange.devices[0];
+  await wait(100);
+  const row=await c.workspaces.prepare(c.exchange.devices[0],"root");
+  await c.workspaces.resume(row,"chat");
+  const packet=action=>({kind:"workspace",version:1,id:id(),body:{type:"query",revision:d.revision,workspace:row.id,action}});
+  const before=calls.length;
+  a.exchange.receive(a.link,packet({op:"apply",token:id(),transfer:id()}));
+  a.exchange.update(d,{workspaceFiles:false});
+  a.exchange.receive(a.link,packet({op:"preview",view:"file",path:"a"}));
+  await wait(120);
+  assert.equal(calls.length,before);
+  assert.equal(c.workspaces.available(c.exchange.devices[0]).files,false);
+  a.exchange.update(d,{workspaceView:false});
+  assert.equal(a.workspaces.attached(d,row.id),undefined);
+  assert.equal(protocol.packet({kind:"offer",workspace:row.id,id:id(),prompt:"x",files:[],responses:true}),false);
+});
+
+test("an interrupted handoff resumes from the receiver offset after the Controller restarts",async()=>{
+  const {c,a,calls}=workspacePair();
+  await wait(100);
+  const d=c.exchange.devices[0],row=await c.workspaces.prepare(d,"root");
+  const original=a.link.send;
+  let drop=true;
+  a.link.send=async frame=>{
+    if(drop&&frame.body?.value?.offset===1){
+      drop=false;
+      c.exchange.closed(c.link);
+      return;
+    }
+    return original(frame);
+  };
+  await assert.rejects(c.workspaces.resume(row,"chat"),/Connection changed/);
+  const saved=row.transfer.id;
+  c.workspaces.load("test");
+  const restart=c.workspaces.rows[0];
+  assert.equal(restart.transfer.id,saved);
+  const handler=a.workspaces.native;
+  a.workspaces.native=async(ctx,action)=>action.op==="begin"?{offset:1}:handler(ctx,action);
+  c.exchange.open(c.link);
+  a.workspaces.announce(a.exchange.devices[0],a.link);
+  await wait(120);
+  await c.workspaces.resume(restart,"chat");
+  assert.equal(restart.ready,true);
+  assert.equal(calls.filter(c=>c.act.op==="write").length,1);
+  assert.equal(calls.filter(c=>c.act.op==="import").length,1);
+});
+test("different provider conversations share a linked folder without sharing daemon sessions",async()=>{
+  const {c,a}=workspacePair();
+  await wait(100);
+  const row=await c.workspaces.prepare(c.exchange.devices[0],"root");
+  await c.workspaces.resume(row,"chat");
+  const d=a.exchange.devices[0];
+  for(const provider of ["codex","claude"]){
+    if(provider!==d.provider)a.exchange.update(d,{provider});
+    const offer={kind:"offer",id:id(),workspace:row.id,prompt:"look",conversation:id(),files:[],responses:true};
+    assert.equal(protocol.packet(offer),true);
+    a.exchange.receive(a.link,offer);
+    await wait(130);
+    a.exchange.receive(a.link,{kind:"finish",id:offer.id});
+    await wait(220);
+  }
+  assert.equal(a.calls.length,2);
+  assert.equal(a.calls[0].linked,a.workspaces.rows[0].slot);
+  assert.equal(a.calls[1].linked,a.calls[0].linked);
+  assert.notEqual(a.calls[1].id,a.calls[0].id);
+});

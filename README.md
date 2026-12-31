@@ -171,9 +171,50 @@ Open this repo in the installed app and run **Run Dev**. The agent there gets th
 
 
 
+## Test two computers on one desktop
+
+Use **Run Dev Pair** in Tasks. Both native windows open **Connect**. A fresh local pair compares both codes automatically. The Controller and Agent use separate settings, WebView storage, identities, daemons and Git checkouts. The ordinary debug app keeps its own profile and can stay open. The launcher shares its Vite server and native rebuilds when it is already running. Otherwise the launcher starts Vite and builds once for both windows. Rust changes restart the pair, so save edits first.
+
+- **Run Dev Pair Manual** uses the same local relay. In the Agent window invite a Controller from **Computers**. Enter its code in the Controller window, compare the second code and approve on the Agent. Saved devices reconnect in both local modes. To test first pairing again, revoke the device on each side first.
+- **Run Dev Pair Hosted** uses the normal HTTPS relay settings and manual pairing. Enter the same dedicated HTTPS origin on both sides or set `CE_ADE_PAIR_ORIGIN` before launch. Register the Agent desktop ID with the relay operator. Local pairing does not enroll a desktop with a hosted service.
+- Run only one pair task at a time. The test coordinator listens on loopback port 1425. The ordinary app and hosted mode retain the HTTPS requirement. The development pair uses Node 24 and the installed Companion dependencies.
+
+In **Connection testing**, choose **Enable test folders** on each computer to allow file transfers and Git handoffs for the generated test projects. Chat, provider permissions, applying a review and publishing remain separate choices. Try changing a file on the Controller, sending a workspace, interrupting the next block and resuming after reconnection. For a real agent turn use a fresh conversation. Provider CLIs can still use the same OS sign-ins, quotas and external configuration as the installed app.
+
+The two repositories have a shared first commit and no remote. They persist under `src-tauri/target/dev-pair/workspaces` between runs. Treat them as disposable. Set `CE_ADE_PAIR_ROOT` to a fresh directory to start another fixture. Recheck any saved folder grants after changing locations. The Agent also uses a separate inbox for incoming workspaces.
+
+Latency, bandwidth and loss simulate outgoing computer messages before encryption. The log retains only recent message kinds and direction. Press Escape inside the log to close it and restore focus to its heading. **Interrupt transfer** cuts the connection on the next file or Git block. **Restart** replaces only the selected test process and can discard unsaved edits. These controls leave the ordinary debug app alone.
+
+**Dev Pair Tests** runs isolated Git and relay scenarios without opening windows. **Dev Pair UI Tests** on Windows can run alongside an open pair. It starts two hidden WebView2 clients under `src-tauri/target` with separate profiles, disposable repositories and a private loopback relay. It checks the panel in light and dark modes at two widths, uses synthetic pointer and keyboard events, and times a Git handoff, remote preview, reconnect and return. The timings describe that local run.
+
+For a native reconnect check with no pair running, `node scripts/run-dev-pair.mjs --scenario` starts the two windows, waits for a link, disconnects the Agent, checks recovery on both sides and exits. Use two physical machines for real network, OS permission and performance checks.
+
 ## Remote computers
 
-Keep ce-ade open on both computers. In **Connect**, configure the same HTTPS Companion relay on each desktop and register both desktop IDs with the relay operator. Phone pairings and sharing settings are independent.
+### Run a server without a desktop
+
+Use a current ce-ade executable for the server OS, Node 24, and the provider CLIs you use, signed in as the server user. The host runs without opening a window or a tray. The executable still needs the platform libraries it normally loads. From a checkout, run the commands below at the repository root. A small deployment can copy `scripts/ce-ade-daemon.mjs` and `companion/src/lib/{relay,protocol,web-push}.ts` with that directory structure, plus the matching ce-ade executable. No frontend server, package install or inbound network port is required on the host.
+
+1. Run `node scripts/ce-ade-daemon.mjs id` once. Add this **public** host ID to the [Companion relay](companion/README.md) setting `COMPANION_DESKTOP_IDS`. The controlling desktop needs no relay registration.
+2. Start the host in a terminal or service under the same OS account as your local desktop. Replace the example values with the relay origin, the native executable and an existing project folder.
+
+   ```sh
+   node scripts/ce-ade-daemon.mjs serve --relay https://relay.example.org --exe /opt/ce-ade/ce-ade --project /srv/project
+   ```
+
+   On Windows use the path to `ce-ade.exe`. You can omit `--exe` if the binary is beside the script, or use `CE_ADE_BIN`. In a checkout the launcher also looks in the release and debug target directories, in that order. Repeat `--project` to share more folders. Remote prompts default to read-only access. Add `--edit` at startup to enable project edits with approval. Only share trusted projects and use providers you trust under that account. Provider tools can have their own permissions.
+3. Once the host reports ready, run `node scripts/ce-ade-daemon.mjs token` in a second terminal as the same user. Send the token privately to your other computer. It grants access to **existing and new chats in every shared project**. Each token works once for five minutes. Issuing another cancels the old one.
+4. On the other computer open **Connect → Remote server**, paste the token and choose **Connect to server**. Open an existing chat, or select a project and installed agent and choose **New chat**. Press Enter to send and Shift+Enter for a new line. You can read replies, answer questions, approve a permitted action once, deny it or stop the turn. The server uses its own provider credentials. The remote client never selects arbitrary server paths, commands or MCP servers.
+
+The foreground host keeps the daemon available while idle. A local desktop using the same profile can still work with these chats. Closing that desktop leaves the host running. A debug build uses a different profile from the installed app. Stop the host with Ctrl+C to end remote access. The normal daemon can finish existing work and follows its usual idle timeout once the host and desktop are gone.
+
+**Disconnect** pauses this client. **Forget** removes its saved connection. To withdraw access on the server, use `node scripts/ce-ade-daemon.mjs devices`, then `node scripts/ce-ade-daemon.mjs revoke DEVICE_ID` or `revoke all`. Revocation also cancels any unclaimed token. Keep the private `~/.ce-ade-remote` directory outside the shared projects. To run a separate host identity, pass the same `--state PATH` to every command. Pair again after changing the shared project list, edit access, profile or relay.
+
+`node --test scripts/ce-ade-daemon.test.mjs` exercises the native debug executable with private test profiles, a fake provider and a local relay. **Dev Pair UI Tests** also exercises the token form and conversation in a hidden Windows WebView.
+
+### Desktop sharing and phone pairing
+
+For file transfers, linked workspaces and phone pairing, keep ce-ade open on both computers. In **Connect → Desktop sharing & phones**, configure the same HTTPS Companion relay on each desktop and register both desktop IDs with the relay operator. Phone pairings and sharing settings are independent.
 
 1. On one computer choose **Computers → Pair computer**. On the other enter the nine-digit code and choose **Connect to computer**. Compare the second code on both screens before approving. Invitations expire after five minutes.
 2. Expand the paired computer on **each** desktop. All six permissions start at **Deny**. A preset replaces the local permission choices. Choose an inbox outside project folders on each receiving computer. For incoming prompts also select a provider and optionally approve a project.
@@ -186,6 +227,19 @@ Keep ce-ade open on both computers. In **Connect**, configure the same HTTPS Com
 **Privacy and recovery.** Agent text can include anything the agent can read. Receipt-only mode limits return content in ce-ade and cannot isolate provider network traffic. Review sensitive content before granting access. Remote drafts and live replies are held in memory. Recent inbox metadata and up to 4,096 submission receipts are stored on this installation. Received files and job folders remain on disk.
 
 **Disconnect** pauses the link. Reconnect from the computer that entered the code after both computers allow the connection again. Accepted work can continue. Interrupted transfers require a fresh review. If a submission is uncertain, reconnect to check the receipt and verify with the host before sending again. **Revoke and forget** ends local authorization, aborts incomplete transfers and requests cancellation of jobs hosted for that computer. Check the host activity for the outcome. Revocation cannot recall delivered files or undo edits. Forget stale records on both sides before pairing again.
+
+### Linked Agent workspaces
+
+Keep a project on the Agent and review it from the Controller without publishing a branch. The two computers need compatible ce-ade versions and a common Git commit. For a repository without an origin, start with two copies of the same Git history. For a folder without Git, use **Send folder** and review the returned files separately.
+
+1. Open **Connect → Computers → Access** on each desktop. Enable workspace status, file previews and handoffs as needed. For two-way handoffs set both file permissions to **Allow**. Choose a private inbox outside project folders on each desktop.
+2. On the Agent, approve the matching local project under **Workspace**. Select repository access, leave the origin override blank and enable Git workspaces. Chat, editing, checks, commits and task branch pushes have independent controls. Only approve code execution for a trusted project.
+3. Select the repository in Source Control and choose **Manage workspaces** or run **Review Agent workspace** with Ctrl+Alt+W (Command+Option+W on macOS). A paired chat also has a workspace selector. Choose **Send local work**, check the destination, unpublished commits, edits and exclusions, then **Send to Agent**. Each send creates a separate copy. A new chat can open that copy using its branch and short workspace ID.
+4. Switch Explorer or Source Control between **This computer** and the Agent. Open **Review** for read-only files and staged, unstaged or committed changes. Origin reflects the last fetch. Save review notes and send them explicitly from a linked chat.
+5. Choose **Bring Agent work back** to import a snapshot privately. Choose **Apply as edits** to keep local staging or choose a commit operation for clean branches. Select **Prepare review** and resolve conflicts there. To narrow an edits review, check the files and prepare it again. For a text file with multiple hunks, select the hunks you want and review the new result. **Verify integration** offers eligible local checks. Review the command before running incoming code.
+6. **Approve and apply** changes the Controller checkout. A changed target requires a new comparison. Publishing is a separate action. Disconnects keep the last view marked stale. Reopen a paused handoff to resume from its recorded offset. If an outcome is uncertain, inspect the checkout before retrying.
+
+Handoffs search the most recent 256 commits for a shared base. They require matching object formats and an eligible working copy of at most 2,000 files and 512 MiB. Per-device limits can be lower. Protected paths in new history block the transfer even if a later commit deleted them. Transfer submodules and Git LFS data separately. Review saved files for secrets before sending. Workspaces, Git objects, review copies and receipts remain on the computers.
 
 ## Mobile Chat
 

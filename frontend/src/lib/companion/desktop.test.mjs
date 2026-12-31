@@ -27,6 +27,8 @@ test("execution computer and draft receipts stay with the original chat and pres
   const mocks = {
     zustand: await import("zustand"),
     "../remote/exchange": { Exchange: class {} },
+    "../remote/workspaces": { Workspaces: class {} },
+    "../git-client": { computerFiles: {} },
     "../agent-context": await import("../agent-context.ts"),
   };
   new Function("require", "exports", "localStorage", js)(key => mocks[key] ?? {}, store, {});
@@ -1066,8 +1068,16 @@ test("execution picker permits any project without waiting on Git and excludes s
   }
   const local = render("folder");
   assert.equal(controls.get("picker-local").children,"This computer (local)");
-  assert.match(local.className, /\bml-auto\b/);
+  assert.match(local.className, /\bjustify-self-start\b/);
+  const {links} = mocks["@/lib/stores/remote-computers"].exchange;
+  links.delete("agent");
+  render("folder");
+  assert.equal(controls.get("picker-agent").disabled,true);
   assert.equal(render("folder", [], "agent").value,"agent");
+  assert.equal(controls.get("picker-local").disabled,undefined);
+  links.set("agent",{});
+  render("folder");
+  assert.equal(controls.get("picker-agent").disabled,false);
   devices.pop();
   assert.equal(render("folder").disabled,true);
   assert.equal(render("folder", [], "agent").disabled,false);

@@ -28,54 +28,56 @@ export const ChatProjects = memo(function ChatProjects({ draft, getDraft, id, pr
   const action = "flex size-5 shrink-0 items-center justify-center rounded hover:bg-zinc-700 focus-visible:outline-sky-500 disabled:opacity-50";
   return (
     <>
-      {rows.length > 0 && (
-        <div id={id + "-primary"} className={chip} title={project} aria-label={"Primary project " + project} tabIndex={0}>
-          <FolderOpen id={id + "-primary-icon"} size={13} className="mx-1.5 shrink-0" />
-          <span id={id + "-name"} className="max-w-36 truncate">{primary?.name || project}</span>
-          <span id={id + "-primary-label"} className="mx-1.5 text-[11px] text-zinc-400">Primary / {mode === "full-access" ? "Full access" : mode === "policy" ? "Policy" : locked ? "Read" : "Edit"}</span>
-        </div>
-      )}
-      {rows.map((row, i) => {
-        const p = projects.find(p => p.localPath && p.id === row.id && sameProject(p.path, row.path));
-        const label = p?.name || "Unavailable";
-        const prefix = id + "-" + i;
-        const edit = locked ? mode === "full-access" : row.access === "edit";
-        const hint = label + (locked ? edit ? " - Full Access overrides toggles" : " - Read Only" : edit ? " · Edit — switch to Read" : " · Read — switch to Edit") +
-          (running ? " next turn" : "") + "\n" + row.path;
-        return (
-          <div id={prefix} key={row.id} className={chip} title={hint}>
-            <button id={prefix + "-access"} type="button" disabled={!p || locked} title={hint} aria-label={hint}
-              className={action} onClick={() => saveChatProjects(key, rows.map(item =>
-                item === row ? { ...item, access: edit ? "read" : "edit" } : item))}>
-              {edit ? <Bot id={prefix + "-agent"} size={14} className="text-purple-400" />
-                : <BookOpen id={prefix + "-book"} size={14} className="text-green-400" />}
-            </button>
-            <span id={prefix + "-label"} className="mx-0.5 max-w-36 truncate">{label}</span>
-            <button id={prefix + "-remove"} type="button" title={"Remove " + label} aria-label={"Remove " + label + " " + row.path}
-              className={action} onClick={() => {
-                saveChatProjects(key, rows.filter(item => item !== row));
-                trigger.current?.focus();
-              }}>
-              <X id={prefix + "-x"} size={12} />
-            </button>
+      <div id={id + "-controls"} className="flex min-w-0 flex-wrap items-center justify-center gap-1">
+        {rows.length > 0 && (
+          <div id={id + "-primary"} className={chip} title={project} aria-label={"Primary project " + project} tabIndex={0}>
+            <FolderOpen id={id + "-primary-icon"} size={13} className="mx-1.5 shrink-0" />
+            <span id={id + "-name"} className="max-w-36 truncate">{primary?.name || project}</span>
+            <span id={id + "-primary-label"} className="mx-1.5 text-[11px] text-zinc-400">Primary / {mode === "full-access" ? "Full access" : mode === "policy" ? "Policy" : locked ? "Read" : "Edit"}</span>
           </div>
-        );
-      })}
-      <button id={id + "-toggle"} ref={trigger} type="button" popoverTarget={id + "-panel"}
-        aria-label="Add project" title="Add project"
-        onClick={() => {
-          const rect = trigger.current!.getBoundingClientRect();
-          const style = panel.current!.style;
-          style.left = Math.max(4, Math.min(rect.left, innerWidth - 344)) + "px";
-          const above = rect.top >= innerHeight - rect.bottom;
-          style.bottom = above ? innerHeight - rect.top + 4 + "px" : "auto";
-          style.top = above ? "auto" : rect.bottom + 4 + "px";
-          style.maxHeight = Math.max(rect.top, innerHeight - rect.bottom) - 8 + "px";
-          setQuery("");
-        }}
-        className="flex h-6 items-center gap-1 rounded px-1 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-sky-500">
-        <FolderPlus id={id + "-icon"} size={14} />Add project
-      </button>
+        )}
+        {rows.map((row, i) => {
+          const p = projects.find(p => p.localPath && p.id === row.id && sameProject(p.path, row.path));
+          const label = p?.name || "Unavailable";
+          const prefix = id + "-" + i;
+          const edit = locked ? mode === "full-access" : row.access === "edit";
+          const hint = label + (locked ? edit ? " - Full Access overrides toggles" : " - Read Only" : edit ? " · Edit — switch to Read" : " · Read — switch to Edit") +
+            (running ? " next turn" : "") + "\n" + row.path;
+          return (
+            <div id={prefix} key={row.id} className={chip} title={hint}>
+              <button id={prefix + "-access"} type="button" disabled={!p || locked} title={hint} aria-label={hint}
+                className={action} onClick={() => saveChatProjects(key, rows.map(item =>
+                  item === row ? { ...item, access: edit ? "read" : "edit" } : item))}>
+                {edit ? <Bot id={prefix + "-agent"} size={14} className="text-purple-400" />
+                  : <BookOpen id={prefix + "-book"} size={14} className="text-green-400" />}
+              </button>
+              <span id={prefix + "-label"} className="mx-0.5 max-w-36 truncate">{label}</span>
+              <button id={prefix + "-remove"} type="button" title={"Remove " + label} aria-label={"Remove " + label + " " + row.path}
+                className={action} onClick={() => {
+                  saveChatProjects(key, rows.filter(item => item !== row));
+                  trigger.current?.focus();
+                }}>
+                <X id={prefix + "-x"} size={12} />
+              </button>
+            </div>
+          );
+        })}
+        <button id={id + "-toggle"} ref={trigger} type="button" popoverTarget={id + "-panel"}
+          aria-label="Add project" title="Add project"
+          onClick={() => {
+            const rect = trigger.current!.getBoundingClientRect();
+            const style = panel.current!.style;
+            style.left = Math.max(4, Math.min(rect.left, innerWidth - 344)) + "px";
+            const above = rect.top >= innerHeight - rect.bottom;
+            style.bottom = above ? innerHeight - rect.top + 4 + "px" : "auto";
+            style.top = above ? "auto" : rect.bottom + 4 + "px";
+            style.maxHeight = Math.max(rect.top, innerHeight - rect.bottom) - 8 + "px";
+            setQuery("");
+          }}
+          className="flex h-6 items-center gap-1 rounded px-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-sky-500">
+          <FolderPlus id={id + "-icon"} size={14} className="shrink-0" />Add project
+        </button>
+      </div>
       {primary && (
         <ChatWorktree draft={draft} getDraft={getDraft} key={key + recordId} id={id + "-worktree"} project={project} agent={agent}
           session={session} recordId={recordId} running={running} />

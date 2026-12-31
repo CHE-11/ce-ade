@@ -12,7 +12,7 @@ import { diffDocumentPath } from "../../lib/editor-actions";
 import { isExcalidrawPath, isPdfPath } from "../../lib/paths";
 import { documentModel, loadDocument } from "../../lib/monaco/documents";
 import { MarkdownPreview, type MarkdownView } from "./MarkdownPreview";
-import { MarkdownToc, MarkdownToolbar } from "./MarkdownToolbar";
+import { MarkdownToc, MarkdownToolbar, type MarkdownMode } from "./MarkdownToolbar";
 import {
   isExternalFile,
   useEditor,
@@ -37,6 +37,7 @@ import { useSettings } from "@/lib/stores/settings";
 import { CodeEditor } from "./CodeEditor";
 import { DiffEditorTab } from "./DiffEditorTab";
 import { BinaryNotice, DiskChangedBar, DocumentLoading } from "./DocumentNotices";
+import { ChatEditorTab } from "../Panels/ChatPanel/ChatPanel";
 import { EditorTabs } from "./EditorTabs";
 import { GraphTabView, PullRequestsTabView, StashTabView } from "./GitTabs";
 import { ImagePreview } from "./ImagePreview";
@@ -64,6 +65,8 @@ type Shared = {
 type GroupProps = Shared & {
   group: Group;
   focused: boolean;
+  markdownMode: MarkdownMode;
+  onMarkdownMode: (mode: MarkdownMode) => void;
   sideBySide: boolean;
   onToggleSideBySide: () => void;
 };
@@ -140,6 +143,8 @@ const EditorGroup = memo(function EditorGroup({
   searchSeed,
   onOpenTerminal,
   onAddProject,
+  markdownMode,
+  onMarkdownMode,
   sideBySide,
   onToggleSideBySide,
 }: GroupProps) {
@@ -176,13 +181,26 @@ const EditorGroup = memo(function EditorGroup({
   const activeFileReady = activeFile !== null && activeFileStatus === "ready";
   const activeFilePath = activeFile?.path ?? null;
   const [sourceKey, setSourceKey] = useState<string | null>(null);
-  const [view, setView] = useState<MarkdownView | null>(null);
+  const [navigation, setNavigation] = useState<MarkdownView | null>(null);
   const [tocKey, setTocKey] = useState<string | null>(null);
   const readingPosition = useRef({ path: "", line: 1 });
+  const fileKey = activeFile ? `${project}\0${activeFile.id}\0${activeFile.path}` : null;
   const markdownKey = activeFileReady && (doc?.language === "markdown" || /\.(md|markdown|mdx|mdc|mdown|mkd)$/i.test(activeFile.path))
-    ? `${project}\0${activeFile.id}\0${activeFile.path}`
+    ? fileKey
     : null;
-  const previewing = markdownKey !== null && view?.key === markdownKey;
+  // Live edits depend on a stable view identity. Only heading navigation is file-specific.
+  const view = useMemo<MarkdownView | null>(() => {
+    if (!markdownKey || markdownMode === "edit") return null;
+    const live = markdownMode === "live";
+    return navigation?.key === markdownKey && navigation.live === live ? navigation : { key: markdownKey, live };
+  }, [markdownKey, markdownMode, navigation]);
+  const previewing = view !== null;
+  useEffect(() => {
+    // A linked file can still be loading when its heading is requested.
+    if (navigation && (navigation.key !== fileKey || markdownMode !== (navigation.live ? "live" : "read"))) {
+      setNavigation(null);
+    }
+  }, [navigation, fileKey, markdownMode]);
   const tocOpen = markdownKey !== null && tocKey === markdownKey;
   const markdownModel = markdownKey && activeFile && (tocOpen || previewing) ? documentModel(project, activeFile.path) : null;
   const closeToc = useCallback(() => setTocKey(null), []);
@@ -191,9 +209,9 @@ const EditorGroup = memo(function EditorGroup({
   }, [tocKey, markdownKey, closeToc]);
   const jumpToHeading = useCallback((line: number) => {
     if (!markdownKey || !activeFilePath) return;
-    if (previewing) setView({ key: markdownKey, live: !!view?.live, heading: line });
+    if (view) setNavigation({ ...view, heading: line });
     else useEditor.getState().openFile(activeFilePath, { group: group.id, line });
-  }, [markdownKey, activeFilePath, previewing, view?.live, group.id]);
+  }, [markdownKey, activeFilePath, view, group.id]);
 
   useEffect(() => {
     if (!project || !activeFilePath || activeFileStatus) return;
@@ -218,6 +236,8 @@ const EditorGroup = memo(function EditorGroup({
         Open a file from the explorer or press Ctrl+P.
       </div>
     );
+  } else if (tab.kind === "apiChat") {
+    body = <ChatEditorTab key={tab.key} chatKey={tab.key} />;
   } else if (tab.kind === "changes") {
     body = <ChangesEditorTab key={project + tab.id} tab={tab} project={project} workspace={workspace} gitToken={gitToken} />;
   } else if (tab.kind === "diff") {
@@ -348,8 +368,8 @@ const EditorGroup = memo(function EditorGroup({
                 {markdownKey ? (
                   <MarkdownToolbar
                     groupId={group.id}
-                    mode={previewing ? (view?.live ? "live" : "read") : "edit"}
-                    onMode={mode => setView(mode === "edit" ? null : { key: markdownKey, live: mode === "live" })}
+                    mode={markdownMode}
+                    onMode={onMarkdownMode}
                     tocOpen={tocOpen}
                     onToggleToc={tocOpen ? closeToc : () => setTocKey(markdownKey)}
                   />
@@ -399,9 +419,9 @@ const EditorGroup = memo(function EditorGroup({
         {tocOpen && activeFile && markdownModel ? (
           <MarkdownToc key={`toc-${markdownKey}`} groupId={group.id} model={markdownModel} onClose={closeToc} onJump={jumpToHeading} />
         ) : null}
-        {previewing && activeFile && view ? (
+        {activeFile && view ? (
           <MarkdownPreview key={markdownKey} groupId={group.id} project={project} path={activeFile.path} workspace={workspace}
-            model={markdownModel} view={view} setView={setView} readingPosition={readingPosition} />
+            model={markdownModel} view={view} setView={setNavigation} readingPosition={readingPosition} />
         ) : null}
         {activeFileReady ? (
           <div id={domId("editor-code-host", group.id)} className={previewing ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
@@ -523,6 +543,14 @@ export const EditorArea = memo(function EditorArea({ welcome, ...props }: AreaPr
   const groups = useEditor((state) => state.groups);
   const tree = useEditor((state) => state.tree);
   const activeGroup = useEditor((state) => state.activeGroup);
+  const [markdownMode, setMarkdownMode] = useState<MarkdownMode>(() => {
+    const saved = readState<unknown>("markdownMode", "edit");
+    return saved === "read" || saved === "live" ? saved : "edit";
+  });
+  const onMarkdownMode = useCallback((mode: MarkdownMode) => {
+    setMarkdownMode(mode);
+    writeState("markdownMode", mode);
+  }, []);
   const [sideBySide, setSideBySide] = useState(() => readState("diffSideBySide", true));
   const empty = groups.every((group) => group.tabs.length === 0);
 
@@ -535,6 +563,8 @@ export const EditorArea = memo(function EditorArea({ welcome, ...props }: AreaPr
 
   const branchProps = {
     ...props,
+    markdownMode,
+    onMarkdownMode,
     sideBySide,
     onToggleSideBySide: toggleSideBySide,
   };

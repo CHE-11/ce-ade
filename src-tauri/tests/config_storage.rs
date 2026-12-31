@@ -1,6 +1,10 @@
 #[path = "../src/local_config.rs"]
 mod local_config;
 
+mod app_settings {
+    pub fn profile() -> &'static str { "ce-ade-config-test" }
+}
+
 fn test_home() -> std::path::PathBuf {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {

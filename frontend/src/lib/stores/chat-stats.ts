@@ -73,7 +73,7 @@ type ChatStatsStore = {
   syncTools: (turnId: string, items: TranscriptItem[]) => void;
   finishTurn: (result: TurnResult, durationMs: number, items: TranscriptItem[] | null) => void;
   resetChat: (agent: string, session: string) => void;
-  dropChats: (project: string, agent: string, names: string[]) => void;
+  onChatsClosed: (project: string, agent: string, names: string[], reason: "archive" | "delete") => void;
 };
 
 export const useChatStats = create<ChatStatsStore>((set, get) => {
@@ -227,10 +227,26 @@ export const useChatStats = create<ChatStatsStore>((set, get) => {
       set({ chats });
       persist(project, chats);
     },
-    dropChats: (project, agent, names) => {
+    onChatsClosed: (project, agent, names, reason) => {
       if (names.length === 0) return;
+      const interrupted = new Set<string>();
       for (const [id, draft] of drafts) {
-        if (sameProject(draft.project, project) && draft.agent === agent && names.includes(draft.session)) drafts.delete(id);
+        if (!sameProject(draft.project, project) || draft.agent !== agent || !names.includes(draft.session)) continue;
+        drafts.delete(id);
+        interrupted.add(draft.key);
+      }
+      // History reopens the same session. Keep its finished turns in place for Insights.
+      if (reason === "archive") {
+        if (interrupted.size && isOpen(project)) {
+          const saved = savedChats(project);
+          const chats = { ...get().chats };
+          for (const key of interrupted) {
+            if (saved[key]) chats[key] = saved[key];
+            else delete chats[key];
+          }
+          set({ chats });
+        }
+        return;
       }
       const chats = { ...chatsFor(project) };
       for (const name of names) delete chats[sessionKey(agent, name)];

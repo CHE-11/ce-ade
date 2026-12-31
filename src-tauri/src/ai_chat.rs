@@ -23,7 +23,6 @@ use tauri::{AppHandle, Emitter};
 
 use crate::app_settings::{self, AiChatSettings};
 
-const KEYRING_SERVICE: &str = crate::app_settings::PROFILE;
 pub(crate) const FOLDER_NAME: &str = "ai";
 const MAX_MESSAGES: usize = 200;
 const MAX_FILE_CHARS: usize = 80_000;
@@ -287,7 +286,7 @@ pub fn save_key(provider: &str, key: &str) -> Result<(), String> {
         return Err("Enter an API key.".into());
     }
     with_credential_lock(|| {
-        keyring::Entry::new(KEYRING_SERVICE, &key_user(provider))
+        keyring::Entry::new(crate::app_settings::profile(), &key_user(provider))
             .map_err(|error| credential_error("open", &error))?
             .set_password(key)
             .map_err(|error| credential_error("save", &error))
@@ -297,7 +296,7 @@ pub fn save_key(provider: &str, key: &str) -> Result<(), String> {
 pub fn clear_key(provider: &str) -> Result<(), String> {
     let provider = normalize_provider(provider)?;
     with_credential_lock(|| {
-        match keyring::Entry::new(KEYRING_SERVICE, &key_user(provider))
+        match keyring::Entry::new(crate::app_settings::profile(), &key_user(provider))
             .map_err(|error| credential_error("open", &error))?
             .delete_credential()
         {
@@ -1633,7 +1632,7 @@ fn require_key(provider: &str) -> Result<String, String> {
 fn read_key(provider: &str) -> Result<Option<String>, String> {
     let provider = normalize_provider(provider)?;
     with_credential_lock(|| {
-        match keyring::Entry::new(KEYRING_SERVICE, &key_user(provider))
+        match keyring::Entry::new(crate::app_settings::profile(), &key_user(provider))
             .map_err(|error| credential_error("open", &error))?
             .get_password()
         {

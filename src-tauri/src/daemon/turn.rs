@@ -83,7 +83,8 @@ impl<'a> Turn<'a> {
         self.log.publish(&self.spec.chat, &self.spec.turn, kind, data);
     }
 
-    fn update(&mut self, update: Value) {
+    fn update(&mut self, mut update: Value) {
+        self.host.prepare_update(&self.spec, &mut update);
         if let Some(record) = &mut self.record {
             record.observe(&update);
         }

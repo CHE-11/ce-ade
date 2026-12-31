@@ -40,9 +40,9 @@ The bottom panel holds terminals. A task from the Tasks panel opens its own term
 
 ## AI Chat
 
-Switch to Chat Mode to ask questions. The chat sends the conversation to a gateway over HTTP and streams the reply. Attach a file with `@`, or press `Ctrl+L` to add the current selection. The chat can read what you attach. It does not change files, run commands, or use a coding agent.
+Open **Chat** on the right rail in **Agent**, then select a conversation or choose **New chat** to open an editor tab. Search history, reopen drafts, or switch to **Chat files** to attach a file. You can also type `@` in the composer. In Ask mode the model answers questions. In Agent mode it can propose edits to attached text files for you to review.
 
-The default gateway is Vercel AI Gateway. OpenRouter, Cloudflare AI Gateway, Requesty, and LiteLLM can be chosen in **Settings → AI Chat**. Keys stay in the operating system's credential manager. Conversation history follows App Config.
+Both modes stream replies through Vercel AI Gateway. Set up your key in **Settings → AI Chat**. Keys stay in the operating system's credential manager. Conversation history follows App Config. For local coding agent sessions, open **Agent History**.
 
 ## Agents
 
@@ -117,7 +117,7 @@ In **Settings → App**, choose **Browse** and select a private folder. An empty
 | `skills-and-plugins/plugins/` | Installed packages and portable plugin preferences |
 | `ai/agents/` | Saved agent transcripts |
 | `ai/receipts/` | Device acknowledgments for synced agent transcript revisions |
-| `ai/chats/` | Chat Mode projects, files, conversations and local workspace chats |
+| `ai/chats/` | Chat projects, files, conversations and local workspace chats |
 
 On Windows the default is `%LOCALAPPDATA%\ce-ade\config`. Workspace state, temporary plans and local profiles use sibling folders `state`, `temp` and `local`. Live agent chats stay in `state/chats/`. Debug builds use a separate `%LOCALAPPDATA%\ce-ade-dev` folder with their own `config` and `state-dev` folders, including `state-dev/chats/`. Credentials and plugin execution approvals stay on each machine. Synced copies of saved transcripts go in `ai/agents/`.
 

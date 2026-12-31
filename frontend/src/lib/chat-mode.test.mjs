@@ -689,8 +689,8 @@ test("Chat Mode Files keeps nested documents separate and protects unsaved tabs"
       useEffect(run) { run(); },
     },
     "@/lib/git-client": { chatModeRequest: async (folder, op) => {
+      if (op.kind === "sharedDirectory") return folder + "/ai/chats/files";
       assert.equal(folder, "config");
-      if (op.kind === "sharedDirectory") return "config/ai/chats/files";
       assert.equal(op.kind, "readFile");
       reads.push(op.name);
       return "original";
@@ -699,9 +699,9 @@ test("Chat Mode Files keeps nested documents separate and protects unsaved tabs"
     "@/lib/stores/chat-mode": { UNFILED },
     "@tauri-apps/plugin-dialog": { confirm: async () => discard },
   }, { window: { addEventListener() {} } }, ".tsx");
-  const render = () => {
+  const render = (folder = "config") => {
     cursor = 0;
-    return useChatFiles("config", true, tools, assert.fail);
+    return useChatFiles(folder, true, tools, assert.fail);
   };
   render();
   await Promise.resolve();
@@ -764,6 +764,14 @@ test("Chat Mode Files keeps nested documents separate and protects unsaved tabs"
   assert.equal(tools.active, null);
   assert.equal(render().tabs.length, 1);
   assert.equal(render().docs[0].name, "two-more/a.txt");
+  render().docs[0].text = "private draft";
+  const other = render("other");
+  assert.equal(other.root, undefined);
+  assert.equal(other.docs.length, 0);
+  assert.equal(other.openDraft("two-more/a.txt"), undefined);
+  await Promise.resolve();
+  assert.equal(render("other").root, "other/ai/chats/files");
+  assert.equal(render().openDraft("two-more/a.txt"), "private draft");
 });
 
 test("New agent chat requests focus once for the created tab and cancels on a switch", async () => {
@@ -774,7 +782,7 @@ test("New agent chat requests focus once for the created tab and cancels on a sw
     "@/lib/shortcuts": { shortcutBinding: (id, bindings) => bindings[id] },
     "@/lib/stores/settings": { useSettings: read => read({ keybindings: { "agent-new-chat": "Mod+N" } }) },
   });
-  const render = (key, enabled = true) => useNewChat(enabled, key, () => "created");
+  const render = (key, enabled = true) => useNewChat(enabled, key, replaceKey => replaceKey ? "replacement-" + replaceKey : "created");
   render("old", false);
   assert.equal(command, false);
   assert.equal(render("old").focusOnReady, undefined);
@@ -783,30 +791,32 @@ test("New agent chat requests focus once for the created tab and cancels on a sw
   command.run();
   render("created").focusOnReady();
   assert.equal(render("created").focusOnReady, undefined);
+  render("old").replaceChat("old");
+  render("replacement-old").focusOnReady();
+  assert.equal(render("replacement-old").focusOnReady, undefined);
   render("old").newChat();
   render("created");
   render("other");
   assert.equal(render("created").focusOnReady, undefined);
 });
 
-test("Chat Mode shows its status bar in managed and local layouts outside Zen mode", async () => {
-  const element = (type, props) => ({ type, props });
-  const statusBar = () => null;
-  const { ChatMode } = await loadHelper("../components/ChatMode/ChatMode", {
-    react: { useState: initial => [initial, () => {}], useEffect: () => {} },
-    "../StatusBar/WorkbenchStatusBar": { ChatModeStatusBar: statusBar },
-    "./ChatModeLocalWorkspace": {},
+test("ChatPanel shows history by default and hands conversation keys to the editor", async () => {
+  const element = (type, props) => ({ type, ...props });
+  const chat = {
+    history: "searchable history", files: "chat files", showFiles: false,
+    toggleFiles() { chat.showFiles = !chat.showFiles; },
+    renderTab: key => "conversation " + key,
+  };
+  const { ChatPanel, ChatEditorTab } = await loadHelper("../components/Panels/ChatPanel/ChatPanel", {
+    react: { createContext: () => ({}), useContext: () => chat },
+    "lucide-react": {},
     "react/jsx-runtime": { jsx: element, jsxs: element },
   }, {}, ".tsx");
-  const updates = {};
-  const onOpenEditorSettings = () => {};
-  const props = { visible: true, showStatusBar: true, updates, onOpenEditorSettings };
-  const footer = layout => ChatMode({ ...props, ...layout }).props.children.find(node => node?.type === statusBar);
-
-  assert.equal(footer({ folder: "settings" }).props.updates, updates);
-  assert.equal(footer({ localRoot: "workspace" }).props.onOpenEditorSettings, onOpenEditorSettings);
-  assert.equal(footer({ folder: "settings", visible: false }), undefined);
-  assert.equal(footer({ localRoot: "workspace", showStatusBar: false }), undefined);
+  const panel = ChatPanel();
+  assert.equal(panel.children[1], chat.history);
+  panel.children[0].children.find(node => node?.id === "chat-toggle-files").onClick();
+  assert.equal(ChatPanel().children[1], chat.files);
+  assert.equal(ChatEditorTab({ chatKey: "one" }), "conversation one");
 });
 
 test("one searchable chat list includes formerly collapsed chats and has no project actions", async () => {
@@ -848,6 +858,7 @@ test("one searchable chat list includes formerly collapsed chats and has no proj
     [UNFILED]: [{ id: "two", project: UNFILED, title: "Two", updatedAt: 2 }],
   });
   let created = false;
+  let createdInTab = false;
   let toolSelected, toolClosed;
   const tools = {
     tabs: [{ id: "shell", kind: "terminal", title: "PowerShell" }, { id: "web", kind: "browser", title: "", url: "https://example.org" }],
@@ -868,13 +879,28 @@ test("one searchable chat list includes formerly collapsed chats and has no proj
     visit(ChatModeSidebar({
       tools, files: [{ id: "doc", kind: "file", title: "notes.md", dirty: true }], search: () => {},
       visible: true, act: next => { action = next; }, select: chat => { selected = chat; },
-      history, query, state, newChat: () => { created = true; },
+      history, query, state, newChat: () => { created = true; }, newChatInTab: () => { createdInTab = true; },
       active: state.tabs.find(tab => tab.key === state.active), attach: id => { attached = id; },
       close: key => { state = closeChat(state, key); },
     }));
     return nodes;
   }
+  const withChats = state;
+  state = { ...state, tabs: [] };
+  const empty = sidebar();
+  assert.equal(empty.get("chat-new-tab").disabled, true);
+  assert.ok(!empty.get("chat-new").disabled);
+  empty.get("chat-new").onClick();
+  assert.equal(created, true);
+  created = false;
+  state = withChats;
   const view = sidebar();
+  assert.deepEqual(Array.from(view.get("chat-new-actions").children, button => button.children.at(-1)),
+    ["New Chat", "Chat in New Tab"]);
+  assert.equal(view.get("chat-new-tab").disabled, false);
+  view.get("chat-new-tab").onClick();
+  assert.equal(createdInTab, true);
+  assert.equal(created, false);
   assert.deepEqual([...view.keys()].filter(id => id.startsWith("history-row-")), ["history-row-two", "history-row-one"]);
   assert.equal(view.has("chat-project-add"), false);
   assert.equal(view.has("chat-projects-heading"), false);
@@ -994,7 +1020,7 @@ test("chat code blocks copy their text with indentation and blank lines intact",
     "rehype-sanitize": { defaultSchema: { protocols: {} } },
     "lucide-react": {},
     react: {
-      memo: fn => fn, useMemo: fn => fn(), useId: () => "block", useEffect() {},
+      memo: fn => fn, useMemo: fn => fn(), useId: () => "block", useEffect() {}, lazy: () => null,
       useRef: () => ({ current: { textContent: code + "\n" } }),
       useState: initial => [initial, value => { status = value; }],
     },
@@ -1010,6 +1036,34 @@ test("chat code blocks copy their text with indentation and blank lines intact",
   await nodes.get("chat-code-block-copy").onClick();
   assert.equal(copied, code);
   assert.equal(status, "Copied");
+});
+
+test("agent Markdown previews completed Mermaid fences and keeps their copyable source", async () => {
+  const react = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const diagrams = [];
+  const { AgentMarkdown } = await loadHelper("../components/Agent/AgentMarkdown", {
+    react: { ...react, lazy: () => ({ source }) => { diagrams.push(source); return null; } },
+    "react/jsx-runtime": await import("react/jsx-runtime"),
+    "react-markdown": { __esModule: true, ...await import("react-markdown") },
+    "rehype-sanitize": { __esModule: true, ...await import("rehype-sanitize") },
+    "remark-gfm": { __esModule: true, ...await import("remark-gfm") },
+    "../../lib/agent/markdown-cache": await import("./agent/markdown-cache.ts"),
+    "../../lib/cn": { cn: (...classes) => classes.filter(Boolean).join(" ") },
+    "lucide-react": { Copy: () => null },
+  }, {}, ".tsx");
+  const diagram = "graph TD\n  A --> B";
+  const source = ["`mermaid`", "```ts", "const x = 1;", "```", "```Mermaid", diagram, "```"].join("\n");
+  const render = props => renderToStaticMarkup(react.createElement(AgentMarkdown, {
+    id: "message", project: null, source, copyCodeBlocks: true, renderMermaid: true, ...props,
+  }));
+  assert.doesNotMatch(render({ streaming: true }), /hidden=""/);
+  render({ renderMermaid: false });
+  assert.deepEqual(diagrams, []);
+  const html = render({});
+  assert.deepEqual(diagrams, [diagram]);
+  assert.equal(html.match(/title="Copy code"/g).length, 2);
+  assert.match(html, /<pre[^>]*hidden=""[^>]*><code class="language-Mermaid">graph TD/);
 });
 
 test("transcript menus distinguish blank space, messages and selected text", async () => {

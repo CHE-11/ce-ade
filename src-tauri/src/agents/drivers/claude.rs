@@ -282,7 +282,7 @@ impl<W: Wire> Claude<W> {
                     let failed = block["is_error"] == true;
                     let mut update = json!({"sessionUpdate": "tool_call_update", "toolCallId": block["tool_use_id"], "status": if failed { "failed" } else { "completed" }});
                     // An edit already shows its diff. Its result only repeats the file.
-                    if let Some(content) = content(Vec::new(), &plain(&block["content"])).filter(|_| failed || message["tool_use_result"]["structuredPatch"].is_null()) {
+                    if let Some(content) = tool_content(&block["content"]).filter(|_| failed || message["tool_use_result"]["structuredPatch"].is_null()) {
                         update["content"] = content;
                     }
                     self.events.push_back(Event::Update(update));

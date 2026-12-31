@@ -13,7 +13,7 @@ import { MultiRootExplorerPanel } from "../Panels/MultiRootExplorerPanel/MultiRo
 import { ProjectsFilesPanel, resolveProjectsExplorerTarget } from "../Panels/ProjectsFilesPanel/ProjectsFilesPanel";
 import { ProjectsPanel } from "../Panels/ProjectsPanel/ProjectsPanel";
 import { SearchPanel } from "../Panels/SearchPanel/SearchPanel";
-import { SkillsPanel } from "../Panels/SkillsPanel/SkillsPanel";
+import { SkillsAndPlugingsPanel } from "../Panels/SkillsAndPlugingsPanel/SkillsAndPlugingsPanel";
 import { SourceControlPanel } from "../Panels/SourceControlPanel/SourceControlPanel";
 import { IssuesPanel } from "../Panels/IssuesPanel/IssuesPanel";
 import { PullRequestsPanel } from "../Panels/PullRequestsPanel/PullRequestsPanel";
@@ -127,7 +127,7 @@ export function ViewTab({ id, tabId, sidekickView, tool, project, projectName, w
       body = root && !allProjects ? <TasksPanel project={root} /> : <NeedsProject id={`${id}-empty`} label={TOOL_LABELS.tasks} />;
       break;
     case "skills":
-      body = <SkillsPanel project={allProjects ? null : root} instance={id} />;
+      body = <SkillsAndPlugingsPanel project={allProjects ? null : root} instance={id} />;
       break;
     case "history":
       body = <AgentHistoryPanel project={root} active={active} />;

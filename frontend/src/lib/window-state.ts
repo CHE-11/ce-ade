@@ -7,17 +7,15 @@ export function initialMode(label: string) {
   return "agent";
 }
 
-// Mount each editor on first use and keep its drafts alive across mode switches.
+// Legacy chat launches now enter Agent with its Chat panel open.
 export function useWorkspaceMode(initial: WindowMode) {
-  const [mode, setMode] = useState(initial);
+  const [mode, setMode] = useState(initial === "chat" ? "agent" as const : initial);
   const modeRef = useRef(mode);
-  const [started, setStarted] = useState(() => new Set([initial]));
-  const showWorkspace = useCallback((next: WindowMode) => {
+  const showWorkspace = useCallback((next: Exclude<WindowMode, "chat">) => {
     modeRef.current = next;
-    setStarted(previous => previous.has(next) ? previous : new Set(previous).add(next));
     setMode(next);
   }, []);
-  return { mode, modeRef, showWorkspace, started };
+  return { mode, modeRef, showWorkspace };
 }
 
 export function startupState<T>(secondary: boolean, saved: T) {

@@ -134,7 +134,9 @@ impl Driver for Fake {
         if spec.text == "panic" {
             panic!("fake driver panic");
         }
-        self.process.send(&json!({"prompt": spec.text}))
+        // Only the current user input is a script. Rules and old transcripts are data.
+        let script = spec.rules["request"]["prompt"].as_str().unwrap_or(&spec.text);
+        self.process.send(&json!({"prompt": script}))
     }
 
     fn next(&mut self, wait: Duration) -> Result<Option<Event>, String> {
@@ -148,7 +150,12 @@ impl Driver for Fake {
             }
         } else if let Some(id) = id("ask") {
             let command = message["command"].take();
-            Event::Permission { id, call: json!({"kind": "execute", "title": command, "rawInput": {"command": command}}), preview: String::new() }
+            let call = if command == "edit ran.txt" {
+                json!({"kind":"edit", "title":command, "rawInput":{"path":"ran.txt"}})
+            } else {
+                json!({"kind":"execute", "title":command, "rawInput":{"command":command}})
+            };
+            Event::Permission { id, call, preview: String::new() }
         } else {
             Event::Done(Outcome { stop_reason: id("done").unwrap_or_default(), ..Default::default() })
         }))

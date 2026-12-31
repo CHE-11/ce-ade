@@ -51,11 +51,11 @@ type ColumnsProps = {
   className?: string;
 };
 
-/** Daily columns stacked by series. Arrow keys read the same values the pointer shows. */
-export function StackedColumns({ id, label, days, series, ticks, format, className }: ColumnsProps) {
+/** Daily columns grouped in legend order. Arrow keys read the same values the pointer shows. */
+export function GroupedColumns({ id, label, days, series, ticks, format, className }: ColumnsProps) {
   const [active, setActive] = useState<number | null>(null);
   const top = ticks.at(-1) || 1;
-  const totals = days.map((_, index) => series.reduce((sum, row) => sum + row.values[index], 0));
+  const activeRows = active === null ? [] : series.filter((row) => row.values[active] > 0);
   const every = Math.ceil(days.length / 7);
   const move = (event: KeyboardEvent) => {
     const current = active ?? days.length - 1;
@@ -94,15 +94,15 @@ export function StackedColumns({ id, label, days, series, ticks, format, classNa
               id={`${id}-day-${index}`}
               key={day}
               onPointerEnter={() => setActive(index)}
-              className={cn("flex h-full min-w-0 flex-1 items-end justify-center rounded-t-sm px-px", active === index && "bg-zinc-100/5")}
+              className={cn("flex h-full min-w-0 flex-1 justify-center rounded-t-sm", active === index && "bg-zinc-100/5")}
             >
-              <span id={`${id}-day-${index}-stack`} className="flex w-full max-w-6 flex-col-reverse gap-0.5" style={{ height: `${(totals[index] / top) * 100}%` }}>
+              <span id={`${id}-day-${index}-group`} className="flex w-4/5 items-end justify-center gap-[min(3px,4%)]">
                 {series.map((row) => row.values[index] > 0 ? (
                   <span
                     id={`${id}-day-${index}-${row.id}`}
                     key={row.id}
-                    className="block min-h-px basis-0 last:rounded-t-[4px]"
-                    style={{ background: row.color, flexGrow: (row.values[index] / totals[index]) * 100 }}
+                    className="min-h-px max-w-6 flex-1 rounded-t-[4px]"
+                    style={{ background: row.color, height: `${(row.values[index] / top) * 100}%` }}
                   />
                 ) : null)}
               </span>
@@ -113,14 +113,14 @@ export function StackedColumns({ id, label, days, series, ticks, format, classNa
           <Tooltip id={`${id}-tooltip`} index={active} count={days.length}>
             <p id={`${id}-tooltip-day`} className="font-medium text-zinc-100">{fullDay.format(days[active])}</p>
             <dl id={`${id}-tooltip-values`} className="mt-1 space-y-0.5">
-              {series.filter((row) => row.values[active] > 0).reverse().map((row) => (
+              {activeRows.map((row) => (
                 <div id={`${id}-tooltip-${row.id}`} key={row.id} className="flex items-center gap-2">
                   <Swatch id={`${id}-tooltip-${row.id}-swatch`} color={row.color} />
                   <dt id={`${id}-tooltip-${row.id}-name`} className="flex-1 pr-4 text-zinc-400">{row.label}</dt>
                   <dd id={`${id}-tooltip-${row.id}-value`} className="tabular-nums">{format(row.values[active])}</dd>
                 </div>
               ))}
-              {totals[active] === 0 ? <p id={`${id}-tooltip-none`} className="text-zinc-400">Nothing recorded</p> : null}
+              {!activeRows.length ? <p id={`${id}-tooltip-none`} className="text-zinc-400">Nothing recorded</p> : null}
             </dl>
           </Tooltip>
         ) : null}

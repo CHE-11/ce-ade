@@ -1,3 +1,4 @@
+import { devPair } from "./dev-pair-runtime";
 import { themeCounters } from "./monaco/theme-metrics";
 import { invoke } from "./performance/ipc";
 import { emit, listen } from "@tauri-apps/api/event";
@@ -26,6 +27,7 @@ export type DevDialogs = Record<string, string | boolean | null>;
 
 /** Editor, layout, index, and agent state for the `workspace` dev tool. */
 export type DevWorkbench = {
+  pair?: { role: string; local: boolean; state: Record<string, string>; phase: string };
   project: { name: string; path: string } | null;
   layout: {
     left: { open: boolean; active: string | null; tools: string[]; topCount: number };
@@ -268,6 +270,18 @@ export function useDevFeedback(input: DevWorkspaceInput) {
   }, [digest]);
   useEffect(() => {
     if (!import.meta.env.DEV) return;
+    if (!devPair) return;
+    let state = devPair.snapshot().state;
+    return devPair.subscribe(() => {
+      const next = devPair?.snapshot().state;
+      if (next && next !== state) {
+        state = next;
+        devBridge().schedule();
+      }
+    });
+  }, []);
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
     return useEditor.subscribe((state, previous) => {
       if (
         state.groups === previous.groups &&
@@ -291,7 +305,11 @@ function readDevWorkbench(): DevWorkbench {
   const agents = useAgents.getState();
   const session = agents.states[sessionKey(agents.active.agent, agents.active.name)];
   const index = useProjectIndex.getState().status;
+  const snapshot = devPair?.snapshot();
   return {
+    pair: devPair && snapshot ? {
+      role: devPair.role, local: devPair.local, state: snapshot.state, phase: snapshot.phase,
+    } : undefined,
     project: active ? { name: active.name, path: active.path } : null,
     layout: {
       left: { open: layout.left.open, active: layout.left.active, tools: layout.left.order, topCount: layout.left.topCount },

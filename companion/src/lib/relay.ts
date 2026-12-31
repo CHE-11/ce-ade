@@ -52,8 +52,18 @@ export type ComputerChannel={
 type Peer={computer?:boolean;link?:ComputerLink;outbound:Promise<void>;sid:string;key:string;nonce:string;secret:CryptoKey;counter:number;sent:number;active:boolean;code:string;owner:string};
 export type NotificationResult="accepted"|"blocked"|"unsupported"|"failed";
 type TestResult=NotificationResult|"no reply";
-type Config={origin:string;self:Identity;name:string;computer?:Computer;code?:string;phones?:Phone[];
+// Supplied only by the native debug pair. A normal client always uses WSS.
+export type TestTransport = {
+  loopback?: () => WebSocket;
+  offline: () => boolean;
+  listen: (dial: () => void) => () => void;
+  beforeSend: (value:unknown) => Promise<"send"|"drop"|"interrupt">;
+};
+type Config={development?:TestTransport;origin:string;self:Identity;name:string;computer?:Computer;code?:string;phones?:Phone[];
   computers?:ComputerChannel;
+  // An invitation to a pinned daemon is exchanged only inside the encrypted hello.
+  daemonToken?:string;
+  acceptDaemon?:(computer:Computer,token:string)=>boolean;
   sender?:Promise<Sender>;
   pushError?:()=>void;
   onPushKey?:(owner:string,key:string,save:(subscription:Subscription|null)=>Promise<void>)=>void;
@@ -62,7 +72,9 @@ type Config={origin:string;self:Identity;name:string;computer?:Computer;code?:st
   update:()=>void;remember?:(computer:Computer)=>void;save?:(phones:Phone[])=>void};
 export function relayClient(config:Config){
   const {origin,self,phones}=config;
-  if(!/^https:\/\//.test(origin)||new URL(origin).origin!==origin)throw Error("Use a dedicated HTTPS origin.");
+  const dev=config.development;
+  const local=origin==="http://127.0.0.1:1425" && dev?.loopback;
+  if(!local&&(!/^https:\/\//.test(origin)||new URL(origin).origin!==origin))throw Error("Use a dedicated HTTPS origin.");
   const desktop=!!phones;
   let socket:WebSocket|undefined,retry:ReturnType<typeof setTimeout>,watch:ReturnType<typeof setTimeout>;
   let sid="",attempt=0,stopped=false,offer:Offer|undefined,pending:Peer|undefined;
@@ -106,6 +118,15 @@ export function relayClient(config:Config){
   async function encrypt(p:Peer,type:string,data:unknown,valid?:()=>boolean){
     if(valid&&!valid())throw Error("Connection or permission changed.");
     if(peers.get(p.sid)!==p)return;
+    if(dev&&p.computer&&p.active){
+      const action=await dev.beforeSend((data as {value?:unknown})?.value);
+      if(action==="drop")return;
+      if(peers.get(p.sid)!==p||valid&&!valid())throw Error("Connection or permission changed.");
+      if(action==="interrupt"){
+        socket?.close(4000);
+        throw Error("Test transfer interrupted.");
+      }
+    }
     const header={type,from:sid,to:p.sid};
     const iv=crypto.getRandomValues(new Uint8Array(12));
     const bytes=await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:utf.encode(JSON.stringify(header))},
@@ -177,7 +198,7 @@ export function relayClient(config:Config){
         if(f.code){
           if(!offer||Date.now()>=offer.expires||![offer.code,offer.token].includes(f.code))return deny(p);
           state.offer=undefined;
-        }else if(!phones?.some(x=>x.key===p.key)&&!config.computers?.known(p.key))return deny(p);
+        }else if(!config.acceptDaemon&&!phones?.some(x=>x.key===p.key)&&!config.computers?.known(p.key))return deny(p);
         await seal(p,"proof",null);
       }
       return;
@@ -191,7 +212,7 @@ export function relayClient(config:Config){
     if(!Number.isSafeInteger(n)||n<=p.counter||typeof nonce!=="string")return;
     if(!desktop&&!p.counter&&f.type==="proof"&&nonce.length===36){
       p.counter=n;p.nonce=nonce+p.nonce;
-      await seal(p,"hello",config.computers?{computer:1,name:config.name}:config.name);
+      await seal(p,"hello",config.computers?{computer:1,name:config.name,token:config.computer?config.daemonToken:undefined}:config.name);
       if(config.code){
         const match=(await hash(utf.encode(p.nonce))).slice(0,8);
         if(socket===ws){state.match=match;update();}
@@ -204,7 +225,12 @@ export function relayClient(config:Config){
       p.computer=data?.computer===1&&typeof data.name==="string";
       if(p.computer){
         if(!config.computers||known||p.key===self.key)return deny(p);
-        if(!p.code)return config.computers.known(p.key)?allow(p):deny(p);
+        if(!p.code){
+          if(config.acceptDaemon&&typeof data.token==="string"){
+            return config.acceptDaemon({key:p.key,owner:"",name:data.name.slice(0,40)},data.token)?allow(p):deny(p);
+          }
+          return config.computers.known(p.key)?allow(p):deny(p);
+        }
       }else{
         if(typeof data!=="string"||config.computers?.known(p.key))return deny(p);
         if(!p.code&&known){known.lastSeen=Date.now();config.save?.(phones!);return allow(p);}
@@ -224,6 +250,7 @@ export function relayClient(config:Config){
       if(p.computer&&(data?.computer!==1||typeof data.name!=="string"||p.key===self.key))return ws.close(4403);
       config.computer={owner:p.owner,key:p.key,name:String(p.computer?data.name:data).slice(0,40)};
       if(config.code&&p.computer)config.computers!.paired(config.computer);
+      config.daemonToken=undefined;
       config.remember?.(config.computer);config.code="";
       state.ready=true;state.match="";state.status="Connected";attempt=0;
       activate(p);if(!p.computer)deliver(JSON.stringify({type:"ready",device:p.owner}));return;
@@ -290,7 +317,10 @@ export function relayClient(config:Config){
     reset();
     if(stopped)return;
     state.hostingRejected=false;
-    const ws=socket=new WebSocket(origin.replace(/^https/,"wss")+"/api/v3/relay");
+    if(dev?.offline()){
+      state.status="Offline for testing";update();return;
+    }
+    const ws=socket=local?local():new WebSocket(origin.replace(/^https/,"wss")+"/api/v3/relay");
     let queue=Promise.resolve(),depth=0;
     const arm=()=>{clearTimeout(watch);watch=setTimeout(()=>ws.close(),35000);};
     arm();
@@ -325,13 +355,17 @@ export function relayClient(config:Config){
   // A consumed invitation cannot be replayed on visibility change. Leave
   // its existing socket alive while the desktop operator compares the code.
   const resume=()=>{if(!document.hidden&&!stopped&&!desktop&&!config.code){dial();update();}};
+  let unlisten:(()=>void)|undefined;
   function stop(){
+    unlisten?.();unlisten=undefined;
     stopped=true;
     reset();
     clearInterval(timer);
     if(!desktop)document.removeEventListener("visibilitychange",resume);
   }
   function start(){
+    unlisten?.();
+    unlisten=dev?.listen(dial);
     stopped=false;dial();
     if(!desktop)document.addEventListener("visibilitychange",resume);
     timer=desktop?setInterval(()=>{

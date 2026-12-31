@@ -1,6 +1,6 @@
 import { remarkCompleted } from "../../lib/agent/markdown-cache";
 import { Copy } from "lucide-react";
-import { memo, useEffect, useId, useMemo, useRef, useState, type ComponentPropsWithoutRef } from "react";
+import { lazy, memo, Suspense, useEffect, useId, useMemo, useRef, useState, type ComponentPropsWithoutRef } from "react";
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from "react-markdown";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
@@ -29,10 +29,25 @@ function openReference(text: string, project: string | null) {
   return true;
 }
 
-function CopyableCodeBlock({ node: _node, children, className, ...props }: ComponentPropsWithoutRef<"pre"> & ExtraProps) {
+const MermaidDiagram = lazy(() => import("../Editor/MermaidDiagram").then(module => ({ default: module.MermaidDiagram })));
+const codeButton = "inline-flex h-6 select-none items-center gap-1.5 rounded px-2 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-sky-400";
+
+type CodeBlockProps = ComponentPropsWithoutRef<"pre"> & ExtraProps;
+
+function TranscriptCodeBlock(props: CodeBlockProps) {
+  const code = props.node?.children[0];
+  const text = code?.type === "element" && code.tagName === "code" && /(?:^|\s)language-mermaid(?:\s|$)/i.test(String(code.properties.className))
+    ? code.children[0] : null;
+  const diagram = text?.type === "text" && text.value.trim() ? text.value.replace(/\n$/, "") : undefined;
+  return <CopyableCodeBlock {...props} diagram={diagram} />;
+}
+
+function CopyableCodeBlock({ node: _node, children, className, diagram, ...props }: CodeBlockProps & { diagram?: string }) {
   const id = `chat-code-${useId()}`;
   const code = useRef<HTMLPreElement>(null);
   const [status, setStatus] = useState("");
+  const [showSource, setShowSource] = useState(false);
+  const preview = diagram && !showSource;
 
   useEffect(() => {
     if (!status) return;
@@ -53,21 +68,32 @@ function CopyableCodeBlock({ node: _node, children, className, ...props }: Compo
 
   return (
     <div id={id} className="my-1.5 min-w-0 overflow-hidden rounded-md border border-zinc-800 bg-zinc-950">
-      <div id={`${id}-toolbar`} className="flex justify-end border-b border-zinc-800 bg-zinc-900 px-1 py-0.5">
+      <div id={`${id}-toolbar`} className="flex justify-end gap-1 border-b border-zinc-800 bg-zinc-900 px-1 py-0.5">
+        {diagram && (
+          <button id={`${id}-toggle`} type="button" className={codeButton} onClick={() => setShowSource(value => !value)}
+            title={preview ? "Show Mermaid source" : "Show Mermaid diagram"}>
+            {preview ? "Source" : "Diagram"}
+          </button>
+        )}
         <button id={`${id}-copy`} type="button" title="Copy code" aria-label={status || "Copy code"} aria-live="polite" onClick={copy}
-          className="inline-flex h-6 select-none items-center gap-1.5 rounded px-2 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-sky-400">
+          className={codeButton}>
           <Copy id={`${id}-copy-icon`} size={12} aria-hidden="true" />
           {status || "Copy"}
         </button>
       </div>
-      <pre id={`${id}-text`} {...props} ref={code} className={cn("m-0! rounded-none! border-0!", className)}>{children}</pre>
+      {preview && (
+        <Suspense fallback={<div id={`${id}-loading`} className="p-3 text-xs text-zinc-400">Loading diagram…</div>}>
+          <MermaidDiagram source={diagram} />
+        </Suspense>
+      )}
+      <pre id={`${id}-text`} {...props} hidden={!!preview} ref={code} className={cn("m-0! rounded-none! border-0!", className)}>{children}</pre>
     </div>
   );
 }
 
-function buildComponents(id: string, project: string | null, copyCodeBlocks: boolean): Components {
+function buildComponents(id: string, project: string | null, copyCodeBlocks: boolean, renderMermaid: boolean): Components {
   return {
-    ...(copyCodeBlocks ? { pre: CopyableCodeBlock } : {}),
+    ...(copyCodeBlocks ? { pre: renderMermaid ? TranscriptCodeBlock : CopyableCodeBlock } : {}),
     img: ({ node: _node, src, ...props }) => typeof src === "string" && (/^file:/i.test(src) || chatImageFile(src, project))
       ? <ChatImage src={src} alt={props.alt} project={project} />
       : <img {...props} src={src} loading="lazy" decoding="async" />,
@@ -153,10 +179,10 @@ function rehypeChatMentions() {
   };
 }
 
-type Props = { id: string; source: string; project: string | null; user?: boolean; streaming?: boolean; copyCodeBlocks?: boolean };
+type Props = { id: string; source: string; project: string | null; user?: boolean; streaming?: boolean; copyCodeBlocks?: boolean; renderMermaid?: boolean };
 
-export const AgentMarkdown = memo(function AgentMarkdown({ id, source, project, user = false, streaming = false, copyCodeBlocks = false }: Props) {
-  const components = useMemo(() => buildComponents(id, project, copyCodeBlocks), [id, project, copyCodeBlocks]);
+export const AgentMarkdown = memo(function AgentMarkdown({ id, source, project, user = false, streaming = false, copyCodeBlocks = false, renderMermaid = false }: Props) {
+  const components = useMemo(() => buildComponents(id, project, copyCodeBlocks, renderMermaid && !streaming), [id, project, copyCodeBlocks, renderMermaid, streaming]);
   return (
     <div
       id={id}

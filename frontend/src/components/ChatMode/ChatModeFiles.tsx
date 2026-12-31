@@ -8,15 +8,17 @@ import { UNFILED } from "@/lib/stores/chat-mode";
 import type { Workspace } from "@/lib/use-git-ui";
 import { ExplorerPanel } from "../Panels/ExplorerPanel/ExplorerPanel";
 import type { ChatDocument } from "./ChatModeEditor";
-import type { useChatToolTabs } from "./ChatModeToolTabs";
 
-type Tools = ReturnType<typeof useChatToolTabs>;
+type Tools = { active: string | null; select: (key: string) => void; close: (key: string) => void };
 
 export function useChatFiles(folder: string, visible: boolean, tools: Tools, error: (message: string) => void) {
-  const [root, setRoot] = useState<string>();
-  const [docs, setDocs] = useState<ChatDocument[]>([]);
-  const openDocs = useRef(docs);
-  openDocs.current = docs;
+  const [directory, setDirectory] = useState<{ folder: string; path: string }>();
+  const root = directory?.folder === folder ? directory.path : undefined;
+  // Keep unsaved buffers if App Config changes, but never attach them to a different chat folder.
+  const [buffers, setDocs] = useState<(ChatDocument & { folder: string })[]>([]);
+  const docs = buffers.filter(doc => doc.folder === folder);
+  const openDocs = useRef(buffers);
+  openDocs.current = buffers;
   useEffect(() => () => {
     for (const doc of openDocs.current) {
       doc.cancelAutoSave?.();
@@ -32,7 +34,7 @@ export function useChatFiles(folder: string, visible: boolean, tools: Tools, err
     if (!visible || root) return;
     let stale = false;
     void chatModeRequest(folder, { kind: "sharedDirectory" }).then(
-      path => { if (!stale) setRoot(path); },
+      path => { if (!stale) setDirectory({ folder, path }); },
       reason => { if (!stale) error(String(reason)); },
     );
     return () => { stale = true; };
@@ -40,18 +42,18 @@ export function useChatFiles(folder: string, visible: boolean, tools: Tools, err
 
   useEffect(() => {
     return () => { request.current++; };
-  }, [visible, tools.active]);
+  }, [folder, visible, tools.active]);
 
   useEffect(() => {
     const check = (event: Event) => {
-      if (docs.some(doc => doc.saving)) event.preventDefault();
-      if (docs.some(doc => doc.text !== doc.original)) {
+      if (buffers.some(doc => doc.saving)) event.preventDefault();
+      if (buffers.some(doc => doc.text !== doc.original)) {
         (event as CustomEvent<{ dirty: boolean }>).detail.dirty = true;
       }
     };
     window.addEventListener("check-window-close", check);
     return () => window.removeEventListener("check-window-close", check);
-  }, [docs]);
+  }, [buffers]);
 
   async function open(name: string) {
     if (!root) return;
@@ -69,7 +71,7 @@ export function useChatFiles(folder: string, visible: boolean, tools: Tools, err
       // A tab stays in its pane through a rename, even if its old name is opened again.
       const key = "file-" + encodeURIComponent(name);
       const id = openDocs.current.some(doc => doc.id === key) ? key + ":" + ticket : key;
-      const doc = { id, directory: root, name, project: UNFILED, text, original: text, image: image ? content : undefined };
+      const doc = { id, folder, directory: root, name, project: UNFILED, text, original: text, image: image ? content : undefined };
       setDocs(current => [...current, doc]);
       tools.select(id);
     } catch (caught) {
@@ -101,7 +103,7 @@ export function useChatFiles(folder: string, visible: boolean, tools: Tools, err
 
   function checkClosed(path: string) {
     const key = projectKey(path);
-    const open = openDocs.current.find(doc => projectKey(doc.name) === key || projectKey(doc.name).startsWith(key + "/"));
+    const open = openDocs.current.find(doc => doc.folder === folder && (projectKey(doc.name) === key || projectKey(doc.name).startsWith(key + "/")));
     if (open) throw new Error(`Close ${open.name} before changing this path.`);
   }
 
@@ -146,7 +148,7 @@ export function useChatFiles(folder: string, visible: boolean, tools: Tools, err
 
   // Sessions outlive the render in which a file was opened.
   function openDraft(name: string) {
-    const doc = openDocs.current.find(item => item.name === name);
+    const doc = openDocs.current.find(item => item.folder === folder && item.name === name);
     return doc && doc.text !== doc.original ? doc.text : undefined;
   }
 
@@ -156,11 +158,10 @@ export function useChatFiles(folder: string, visible: boolean, tools: Tools, err
   return { root, active, docs, open, close, changed, tabs, checkClosed, move, remove, openDraft };
 }
 
-export function ChatModeFiles({ files, workspace, visible, width, attach, terminal, error }: {
+export function ChatModeFiles({ files, workspace, visible, attach, terminal, error }: {
   files: ReturnType<typeof useChatFiles>;
   workspace: Workspace;
   visible: boolean;
-  width: number;
   attach: (path: string, folder: boolean) => void;
   terminal: (cwd: string) => void;
   error: (message: string) => void;
@@ -176,7 +177,7 @@ export function ChatModeFiles({ files, workspace, visible, width, attach, termin
     return () => { current = false; watch.release(); };
   }, [root, visible, error]);
 
-  return <aside id="chat-mode-files" aria-label="Files" style={{ width }} className="flex min-w-0 shrink-0 flex-col overflow-hidden bg-chrome">
+  return <aside id="chat-mode-files" aria-label="Files" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-chrome">
     {files.root && <ExplorerPanel instance="chat-files" project={files.root} projectName="Files"
       workspace={{ ...workspace, diff: null, reportError: error }} visible={visible} reveal={null}
       chatFiles={{ active: files.active?.name, attach, checkClosed: files.checkClosed, move: files.move, remove: files.remove }}

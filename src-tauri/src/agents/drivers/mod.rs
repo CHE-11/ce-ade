@@ -206,6 +206,24 @@ pub(super) fn plain(value: &Value) -> String {
     }
 }
 
+/// Keep image blocks out of the clipped text, including text that follows a screenshot.
+pub(super) fn tool_content(result: &Value) -> Option<Value> {
+    let blocks = result["content"].as_array().or_else(|| result.as_array());
+    let Some(blocks) = blocks.filter(|blocks| blocks.iter().any(super::tool_images::is_image)) else {
+        return content(Vec::new(), &plain(result));
+    };
+    let mut images = Vec::new();
+    let mut text = Vec::new();
+    for block in blocks {
+        if super::tool_images::is_image(block) {
+            images.push(json!({"type": "content", "content": block}));
+        } else {
+            text.push(plain(block.get("text").unwrap_or(block)));
+        }
+    }
+    content(images, &text.join("\n"))
+}
+
 /// Tool content for the chat: the diffs, then the output.
 pub(super) fn content(diffs: Vec<Value>, output: &str) -> Option<Value> {
     let mut blocks = diffs;

@@ -48,6 +48,7 @@ struct Idle {
 #[derive(Default)]
 struct Chats {
     active: HashMap<String, Active>,
+    remote_hosts: usize,
     idle: HashMap<String, Idle>,
     /// What each chat's own tools present to prove where they belong.
     tokens: HashMap<String, String>,
@@ -117,7 +118,7 @@ pub fn serve(home: PathBuf, build: String, host: Arc<dyn Host>, limits: Limits) 
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
     });
-    let tray = super::tray::attach();
+    let tray = if std::env::var_os("CE_ADE_HEADLESS").is_some() { None } else { super::tray::attach() };
     let mut sleep = super::keep_awake::Inhibitor::default();
     let mut ticked = Instant::now();
     while !daemon.quit.load(Ordering::SeqCst) {
@@ -232,6 +233,7 @@ impl Daemon {
         });
         let mut reader = BufReader::new(input);
         let mut greeted = false;
+        let mut hosting = false;
         while let Ok(Some(message)) = read_frame(&mut reader, CONTROL_FRAME) {
             let id = message["id"].clone();
             let op = message["op"].as_str().unwrap_or_default().to_owned();
@@ -243,6 +245,21 @@ impl Daemon {
             // A window from another version may look and replace this daemon, but not use it.
             if !greeted && !matches!(op.as_str(), "status" | "shutdown") {
                 outbox.send(json!({"id": id, "error": "This version of ce-ade cannot use the running daemon."}).to_string().into());
+                continue;
+            }
+            // The local CLI keeps this connection open even while the relay reconnects.
+            if op == "host" {
+                let mut chats = self.chats();
+                let reply = if chats.closing {
+                    json!({"id": id, "error": "The daemon is stopping."})
+                } else {
+                    if !hosting {
+                        chats.remote_hosts += 1;
+                        hosting = true;
+                    }
+                    json!({"id": id, "result": {}})
+                };
+                outbox.send(reply.to_string().into());
                 continue;
             }
             if op == "subscribe" {
@@ -258,6 +275,9 @@ impl Daemon {
             } else {
                 self.reply(&outbox, id, &op, message);
             }
+        }
+        if hosting {
+            self.chats().remote_hosts -= 1;
         }
         self.log.unsubscribe(&outbox);
         self.windows().retain(|(known, _)| !known.same(&outbox));
@@ -322,6 +342,9 @@ impl Daemon {
             }
             "shutdown" => {
                 let mut chats = self.chats();
+                if chats.remote_hosts > 0 && message["automatic"] == true {
+                    return Err("The daemon is serving remote computers.".into());
+                }
                 if !chats.active.is_empty() && message["force"] != true {
                     return Err(format!("{} agents are still working.", chats.active.len()));
                 }

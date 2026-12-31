@@ -1,4 +1,4 @@
-import { AppWindow, Bot, Command, FolderSearch, LayoutDashboard, MessageSquare, PanelBottom, PanelLeft, PanelRight, Search } from "lucide-react";
+import { AppWindow, Bot, Command, FolderSearch, LayoutDashboard, PanelBottom, PanelLeft, PanelRight, Search } from "lucide-react";
 import { WindowControls } from "./WindowControls";
 import type { Project } from "../../../types/git";
 import { cn } from "../lib/cn";
@@ -7,13 +7,13 @@ import { shortcutLabel } from "../lib/shortcuts";
 import { useSettings } from "../lib/stores/settings";
 import { useLayout } from "../lib/stores/layout";
 import { AppLogo } from "./AppLogo";
+import { writeDashboardView } from "./DashboardTab/dashboard-view";
 import { DevModeChip } from "./DevModeChip";
 // import { AppMenuBar } from "./AppMenuBar";
 
 const modes = [
   { id: "dashboard", label: "Dashboard", Icon: LayoutDashboard },
   { id: "agent", label: "Agent", Icon: Bot },
-  { id: "chat", label: "Chat", Icon: MessageSquare },
 ] as const;
 
 export type WorkspaceMode = (typeof modes)[number]["id"];
@@ -64,7 +64,10 @@ export function TopBar({ onNewWindow, mode, onModeChange, active, onQuickOpen, o
                 title={id === "dashboard" && mode === "agent" && dashboardShortcut ? `${description} (${dashboardShortcut})` : description}
                 aria-label={description}
                 aria-pressed={selected}
-                onClick={() => onModeChange(id)}
+                onClick={() => {
+                  if (selected && id === "dashboard") writeDashboardView({ view: "dashboard" });
+                  else onModeChange(id);
+                }}
                 className={cn(
                   "relative flex h-full items-center justify-center gap-1.5 px-2.5 text-xs whitespace-nowrap focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-sky-500",
                   index > 0 && "before:absolute before:top-1.5 before:bottom-1.5 before:left-0 before:w-px",

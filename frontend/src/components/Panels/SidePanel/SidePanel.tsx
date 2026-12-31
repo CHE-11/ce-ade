@@ -1,6 +1,7 @@
 import { ErrorsPanel } from "../ErrorsPanel/ErrorsPanel";
 import { LogsPanel } from "../LogsPanel/LogsPanel";
 import { TerminalPanel } from "../TerminalPanel/TerminalPanel";
+import { ChatPanel } from "../ChatPanel/ChatPanel";
 import { SidekickPanel } from "../SidekickPanel/SidekickPanel";
 import { EndpointerPanel } from "../EndpointerPanel/EndpointerPanel";
 import { memo, useCallback, useMemo, useState } from "react";
@@ -17,7 +18,7 @@ import { SearchPanel } from "../SearchPanel/SearchPanel";
 import { SourceControlPanel } from "../SourceControlPanel/SourceControlPanel";
 import { IssuesPanel } from "../IssuesPanel/IssuesPanel";
 import { PullRequestsPanel } from "../PullRequestsPanel/PullRequestsPanel";
-import { SkillsPanel } from "../SkillsPanel/SkillsPanel";
+import { SkillsAndPlugingsPanel } from "../SkillsAndPlugingsPanel/SkillsAndPlugingsPanel";
 import { TasksPanel } from "../TasksPanel/TasksPanel";
 import { AIUsagePanel } from "../AIUsagePanel/AIUsagePanel";
 import { RunawayPanel } from "../RunawayPanel/RunawayPanel";
@@ -65,6 +66,7 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
       )}
       {sideVisible && view === "logs" && <LogsPanel project={project} />}
       {sideVisible && view === "errors" && <ErrorsPanel project={project} />}
+      {sideVisible && view === "chat" && <ChatPanel />}
       {sideVisible && view === "connect" && <ConnectPanel />}
       {order.includes("endpointer") && (
         <div id={`side-view-endpointer-${side}`} className={cn("min-h-0 min-w-0 flex-1 flex-col", view === "endpointer" ? "flex" : "hidden")}>
@@ -123,7 +125,7 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
       ) : null}
       {order.includes("skills") ? (
         <div id={side === "left" ? "side-view-skills" : "side-view-skills-right"} className={cn("min-h-0 flex-1 flex-col", view === "skills" ? "flex" : "hidden")}>
-          <SkillsPanel project={allProjects ? null : project} />
+          <SkillsAndPlugingsPanel project={allProjects ? null : project} />
         </div>
       ) : null}
       {order.includes("history") ? (

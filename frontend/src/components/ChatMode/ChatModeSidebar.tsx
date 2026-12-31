@@ -1,6 +1,6 @@
 import { useChatTreeStyle } from "@/lib/chat-appearance";
 import { useSettings } from "@/lib/stores/settings";
-import { ListCollapse, PanelsTopLeft, X, MessageSquarePlus, Pencil, Trash2, MessageSquare } from "lucide-react";
+import { ListCollapse, PanelsTopLeft, SquarePlus, X, MessageSquarePlus, Pencil, Trash2, MessageSquare } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { ContextMenu, ContextMenuItem } from "../ContextMenu";
 import type { ChatRow } from "@/lib/stores/chat-mode";
@@ -24,15 +24,16 @@ type Props = WorkspaceTabs & {
   select: (chat: ChatRow) => void;
   attach?: (id: string) => void;
   newChat: () => void;
+  newChatInTab: () => void;
 };
 
 type MenuAction = { label: string; icon: ReactNode; run: () => void; danger?: boolean };
 type SidebarMenu = { x: number; y: number; label: string; actions: MenuAction[] };
 
-const row = "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-zinc-800";
+const chatAction = "flex grow items-center justify-center gap-1 rounded-md px-2 py-1.5 font-medium enabled:hover:bg-zinc-800 enabled:hover:text-white focus-visible:outline-sky-500 disabled:cursor-not-allowed disabled:text-zinc-500";
 const tool = "rounded px-1 py-px text-zinc-500 hover:bg-zinc-700 hover:text-white";
 
-export function ChatModeSidebar({ visible, history, query = "", search, matches, active, state, close, act, openMany, select, newChat, attach, files, tools }: Props) {
+export function ChatModeSidebar({ visible, history, query = "", search, matches, active, state, close, act, openMany, select, newChat, newChatInTab, attach, files, tools }: Props) {
   const press = useRef<{ x: number; y: number; target: string; moved: boolean } | null>(null);
   const [drag, setDrag] = useState<{ x: number; y: number; valid: boolean }>();
   const overChat = (x: number, y: number) => !!document.elementFromPoint(x, y)?.closest("#chat-column");
@@ -193,7 +194,7 @@ export function ChatModeSidebar({ visible, history, query = "", search, matches,
         </button>
         {(["rename", "delete"] as const).map(kind => {
           const Icon = kind === "rename" ? Pencil : Trash2;
-          return <button id={`history-${kind}-${chat.id}`} key={kind} aria-label={`${kind} ${chat.title}`} className={cn(tool, "opacity-0 group-hover:opacity-100 focus:opacity-100")} onClick={() => act({ kind, id: chat.id, name: chat.title })}><Icon id={`history-icon-${kind}-${chat.id}`} size="0.92em" /></button>;
+          return <button id={`history-${kind}-${chat.id}`} key={kind} aria-label={`${kind} ${chat.title}`} className={cn(tool, "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100")} onClick={() => act({ kind, id: chat.id, name: chat.title })}><Icon id={`history-icon-${kind}-${chat.id}`} size="0.92em" /></button>;
         })}
         {closeTab && (
           <button id={`history-close-${chat.id}`} aria-label={`Close tab for ${chat.title}`} title="Close tab"
@@ -204,11 +205,11 @@ export function ChatModeSidebar({ visible, history, query = "", search, matches,
       </div>;
   }
 
-  return <aside id="chat-sidebar" style={{ width: state.sidebar }}
+  return <aside id="chat-sidebar"
     onContextMenu={event => showMenu(event, "Chat sidebar", [
       { label: "New chat", icon: <MessageSquarePlus />, run: newChat },
     ])}
-    className="flex max-w-[42vw] shrink-0 flex-col gap-1 overflow-hidden border-r border-zinc-800 bg-chrome py-2 [&>button]:mx-2 [&>button]:w-auto [&>input]:mx-2 text-xs text-zinc-300">
+    className="flex min-h-0 min-w-0 flex-1 flex-col gap-1 overflow-hidden bg-chrome py-2 text-xs text-zinc-300">
     {drag && <div id="chat-context-drag" style={{ left: drag.x + 12, top: drag.y + 12 }}
       className={cn("pointer-events-none fixed z-50 rounded px-3 py-2 text-white shadow-lg", drag.valid ? "bg-sky-700" : "bg-zinc-700")}>
       {drag.valid ? "Release to attach chat" : "Drag into chat to attach"}
@@ -219,7 +220,17 @@ export function ChatModeSidebar({ visible, history, query = "", search, matches,
         key={action.label} label={action.label} icon={action.icon} danger={action.danger}
         onClick={() => { setMenu(null); action.run(); }} />)}
     </ContextMenu>}
-    <button id="chat-new" className={cn(row, "bg-zinc-800/70 font-medium text-white")} onClick={() => newChat()}><MessageSquarePlus id="chat-new-icon" size={16} />New chat</button>
+    <div id="chat-new-actions" className="@container mx-2 flex shrink-0 flex-wrap gap-1">
+      <button id="chat-new" type="button" className={cn(chatAction, "bg-zinc-800/70 text-white")} onClick={newChat}>
+        <MessageSquarePlus id="chat-new-icon" size={15} className="hidden @[224px]:block" />
+        New Chat
+      </button>
+      <button id="chat-new-tab" type="button" className={chatAction} disabled={!state.tabs.length}
+        title={state.tabs.length ? "Chat in New Tab" : "Open a chat first"} onClick={newChatInTab}>
+        <SquarePlus id="chat-new-tab-icon" size={15} className="hidden @[224px]:block" />
+        Chat in New Tab
+      </button>
+    </div>
     <div id="chat-search-tools" className="mx-2 my-1 flex gap-1">
       <input id="chat-search" type="search" placeholder={openOnly ? "Search tabs" : "Search chats"} aria-label={openOnly ? "Search tabs" : "Search chats"}
       value={query} onChange={event => search(event.target.value)}

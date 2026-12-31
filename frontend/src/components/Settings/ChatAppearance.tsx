@@ -42,7 +42,7 @@ export function ChatAppearance({ prefix, onOpenEditor }: { prefix: string; onOpe
         Sync to Agent Editor
       </label>
       <p id={prefix + "-hint"} className="text-xs text-zinc-400">
-        Follow the main editor and project tree. Turn off sync to customize Chat Mode across folders on this device.
+        Follow the main editor and project tree. Turn off sync to customize Chat across folders on this device.
       </p>
     </section>
     <fieldset id={prefix + "-editor"} disabled={sync} className={section}>

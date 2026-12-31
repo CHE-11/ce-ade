@@ -146,6 +146,21 @@ test("named and icon-only tabs keep provider before status", async () => {
   assert.equal(file.style.paddingLeft, 6);
   assert.equal(file.style.paddingBlock, 8);
   assert.equal(nodes.get("editor-tabs-g").style.height, "calc(2.25rem + 16px)");
+
+  // API tabs can create another API conversation without an open project.
+  let created = 0;
+  imports.use = () => ({ newChat: () => created++ });
+  tabs.apiChat = { kind: "apiChat", id: "apiChat", key: "one", title: "Example" };
+  group.tabs.push("apiChat");
+  group.active = "apiChat";
+  nodes.clear();
+  exports.EditorTabs({ group, project: "" });
+  const create = nodes.get("editor-tab-new-g");
+  assert.equal(create.disabled, false);
+  assert.equal(create.label, "New API chat");
+  create.onOpen();
+  assert.equal(created, 1);
+  assert.equal(nodes.get("editor-tab-icon-apiChat").type, "MessageSquare");
 });
 
 test("chat titles survive provider switches in both directions while lists reload", async () => {
@@ -188,20 +203,12 @@ test("chat titles survive provider switches in both directions while lists reloa
 });
 
 // Exercise EditorGroup's JSX decisions without creating native WebViews or Monaco.
-test("each pane emits only its selected chat, utility or ready code host", async () => {
+async function editorComponents(state, jsx, overrides = {}) {
   const source = await readFile(new URL("../../components/Editor/EditorArea.tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source + "\nexport { EditorGroup };", {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   });
-  const tabs = Object.fromEntries(Array.from({length: 30}, (_, i) => [i, {kind:"agent", id:String(i), session:String(i)}]));
-  for (const kind of ["file", "docs", "settings", "shortcuts", "view"]) tabs[kind] = {kind, id:kind, path:"sample"};
-  const state = { tabs, docs: { sample: { status: "ready" } } };
   const exports = {};
-  const hosts = [];
-  function jsx(type, props) {
-    if (["AgentChat","CodeEditor","DocsPanel","SettingsWindow","ShortcutsPanel","ViewTab"].includes(type)) hosts.push(type);
-    return props;
-  }
   const imports = {
     lazy: (await import("react")).lazy,
     isExcalidrawPath: () => false,
@@ -212,12 +219,73 @@ test("each pane emits only its selected chat, utility or ready code host", async
     useDocumentSlice: (path, select) => select(path === null ? undefined : state.docs[path]),
     useSettings: select => select({}),
     useEditor: select => select(state), cn: () => "", domId: id => id, jsx, jsxs: jsx,
+    ...overrides,
   };
   vm.runInNewContext(outputText, { exports, require: () => new Proxy(imports, {
     get: (target, key) => target[key] ?? key,
   }) });
+  return exports;
+}
+
+test("Markdown mode follows the workspace across tabs and project remounts until changed", async () => {
+  const paths = ["README.md", "guide.mdx", "code.ts"];
+  const group = { id: "g", tabs: paths };
+  const state = {
+    groups: [group], tree: { kind: "group", id: group.id }, activeGroup: group.id,
+    tabs: Object.fromEntries(paths.map(path => [path, { kind: "file", id: path, path }])),
+    docs: Object.fromEntries(paths.map(path => [path, { status: "ready" }])),
+  };
+  const saved = new Map();
+  const hooks = [];
+  let cursor, nodes;
+  function jsx(type, props) {
+    if (type.name === "EditorBranch" || type.name === "EditorGroup") return type(props);
+    nodes.set(type, props);
+    return props;
+  }
+  const { EditorArea } = await editorComponents(state, jsx, {
+    documentModel: () => ({}),
+    readState: (key, fallback) => saved.get(key) ?? fallback,
+    writeState: (key, value) => saved.set(key, value),
+    useState(initial) {
+      const i = cursor++;
+      if (!(i in hooks)) hooks[i] = typeof initial === "function" ? initial() : initial;
+      return [hooks[i], value => { hooks[i] = value; }];
+    },
+  });
+  function render(project, path, mode) {
+    group.active = path;
+    cursor = 0;
+    nodes = new Map();
+    EditorArea({ project, workspace: {} });
+    const toolbar = nodes.get("MarkdownToolbar");
+    assert.equal(toolbar?.mode, mode);
+    assert.equal(nodes.get("CodeEditor").visible, !mode || mode === "edit");
+    assert.equal(nodes.get("MarkdownPreview")?.view.live, !mode || mode === "edit" ? undefined : mode === "live");
+    return toolbar;
+  }
+
+  render("a", "README.md", "edit").onMode("read");
+  render("a", "code.ts");
+  render("a", "guide.mdx", "read").onMode("live");
+  hooks.length = 0;
+  render("b", "README.md", "live").onMode("edit");
+  hooks.length = 0;
+  render("a", "guide.mdx", "edit");
+});
+
+test("each pane emits only its selected chat, utility or ready code host", async () => {
+  const tabs = Object.fromEntries(Array.from({length: 30}, (_, i) => [i, {kind:"agent", id:String(i), session:String(i)}]));
+  for (const kind of ["file", "docs", "settings", "shortcuts", "view"]) tabs[kind] = {kind, id:kind, path:"sample"};
+  const state = { tabs, docs: { sample: { status: "ready" } } };
+  const hosts = [];
+  function jsx(type, props) {
+    if (["AgentChat","CodeEditor","DocsPanel","SettingsWindow","ShortcutsPanel","ViewTab"].includes(type)) hosts.push(type);
+    return props;
+  }
+  const { EditorGroup } = await editorComponents(state, jsx);
   function pane(active) {
-    exports.EditorGroup({group: {id: active, active, tabs: Object.keys(tabs)}, workspace: {}});
+    EditorGroup({group: {id: active, active, tabs: Object.keys(tabs)}, workspace: {}});
   }
   pane("0");
   pane("file");

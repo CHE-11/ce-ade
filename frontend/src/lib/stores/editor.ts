@@ -20,7 +20,7 @@ import { planFileName } from "../agent-plan";
 /** Pinned tabs sit first in their group and survive Close Others, Close All, and Ctrl+W. */
 type TabBase = { id: string; pinned?: boolean };
 export type FileTab = TabBase & { kind: "file"; path: string; preview: boolean };
-export type ChangesTab = TabBase & { kind: "changes"; mode: "git" | "turn"; repo?: string; turn?: string; target?: string; nonce: number };
+export type ChangesTab = TabBase & { kind: "changes"; mode: "git" | "turn" | "workspace"; slot?:string; repo?: string; turn?: string; target?: string; nonce: number };
 export type DiffTab = TabBase & {
   kind: "diff";
   /** Repository folder. `path` is relative to it. */
@@ -57,6 +57,8 @@ export type ModesRequest = { modeId?: string; nonce: number };
 export type DocsEditorTab = TabBase & { kind: "docs"; section: DocsSection };
 export type ShortcutsEditorTab = TabBase & { kind: "shortcuts" };
 export type PlanEditorTab = TabBase & { kind: "plan"; agent: string; session: string };
+/** Window-scoped API chats persist their drafts in the chat store, outside project layouts. */
+export type ChatEditorTab = TabBase & { kind: "apiChat"; key: string; title: string; canClose?: () => boolean | void | Promise<boolean | void> };
 export type AgentEditorTab = TabBase & { kind: "agent"; agent: string; session: string };
 export type BrowserEditorTab = TabBase & { kind: "browser"; key: string; url: string; title: string; zoom?: number };
 /** An interactive shell. `program` is the menu id or executable to start. `shell` is empty until the process starts. */
@@ -88,6 +90,7 @@ export type Tab =
   | DocsEditorTab
   | ShortcutsEditorTab
   | AgentEditorTab
+  | ChatEditorTab
   | BrowserEditorTab
   | TerminalEditorTab
   | ViewEditorTab
@@ -142,7 +145,7 @@ type EditorStore = {
   cursor: CursorInfo | null;
   setProject: (project: string | null, initialDocs?: Record<string, DocState>) => void;
   openFile: (path: string, options?: OpenOptions) => string;
-  openChanges: (input: Pick<ChangesTab, "mode" | "repo" | "turn" | "target">, group?: string) => string;
+  openChanges: (input: Pick<ChangesTab, "mode" | "slot" | "repo" | "turn" | "target">, group?: string) => string;
   openDiff: (repo: string, file: { path: string; previousPath?: string | null; status: string }, options?: OpenOptions) => string;
   openGraph: (repo: string) => string;
   openPrs: (repo: string, focus: number | null) => string;
@@ -173,6 +176,7 @@ type EditorStore = {
   setTerminal: (tabId: string, patch: { shell?: string; exited?: boolean; exitCode?: number | null; used?: boolean }) => void;
   /** Focuses the session's tab, or opens one. A session has at most one tab. */
   openPlan: (agent: string, session: string) => string;
+  openApiChat: (key: string, title: string, canClose?: ChatEditorTab["canClose"], replaceKey?: string) => string;
   openAgent: (agent: string, session: string, options?: OpenOptions) => string;
   /** Points an agent tab at another session, or focuses the tab that already shows it. */
   retargetAgent: (tabId: string, agent: string, session: string) => void;
@@ -211,7 +215,7 @@ export function tabIdentity(tab: TabDraft | Tab) {
   switch (tab.kind) {
     case "file":
       return `file:${tab.path}`;
-    case "changes": return "changes";
+    case "changes": return tab.mode==="workspace" ? JSON.stringify(["workspace",tab.repo,tab.slot]) : "changes";
     case "diff":
       return `diff:${projectKey(tab.repo)}:${tab.path}`;
     case "graph":
@@ -228,6 +232,8 @@ export function tabIdentity(tab: TabDraft | Tab) {
       return "shortcuts";
     case "plan":
       return `plan:${tab.agent}:${tab.session}`;
+    case "apiChat":
+      return `apiChat:${tab.key}`;
     case "agent":
       return `agent:${tab.agent}:${tab.session}`;
     case "browser":
@@ -249,7 +255,7 @@ export function tabTitle(tab: Tab) {
   switch (tab.kind) {
     case "file":
       return fileName(tab.path);
-    case "changes": return "Changes";
+    case "changes": return tab.mode==="workspace" ? "Agent changes" : "Changes";
     case "diff":
       return `${fileName(tab.path)} (changes)`;
     case "graph":
@@ -264,6 +270,8 @@ export function tabTitle(tab: Tab) {
       return "Documentation";
     case "shortcuts":
       return "Keyboard Shortcuts";
+    case "apiChat":
+      return tab.title;
     case "agent":
       return `${tab.agent} · ${tab.session}`;
     case "plan":
@@ -303,7 +311,7 @@ export function listedTabs(projectPath: string) {
   for (const group of source.groups) {
     for (const id of group.tabs) {
       const tab = source.tabs[id];
-      if (!tab || tab.kind === "agent" || tab.kind === "plan" || tab.kind === "settings" || tab.kind === "docs" || tab.kind === "shortcuts" || tab.kind === "view" || tab.kind === "skill") continue;
+      if (!tab || tab.kind === "apiChat" || tab.kind === "agent" || tab.kind === "plan" || tab.kind === "settings" || tab.kind === "docs" || tab.kind === "shortcuts" || tab.kind === "view" || tab.kind === "skill") continue;
       tabs.push(tab);
     }
   }
@@ -544,7 +552,7 @@ function isSavedTab(value: unknown): value is TabDraft {
     case "file":
       return typeof tab.path === "string";
     case "changes":
-      return (tab.mode === "git" || tab.mode === "turn") && typeof tab.nonce === "number" &&
+      return (tab.mode === "git" || tab.mode === "turn" || (tab.mode==="workspace" && typeof tab.slot==="string")) && typeof tab.nonce === "number" &&
         [tab.turn, tab.repo, tab.target].every(v => v == null || typeof v === "string");
     case "diff":
       return typeof tab.repo === "string" && typeof tab.path === "string";
@@ -673,7 +681,7 @@ export function isExternalFile(project: string | null, path: string) {
 function projectLayout(project: string, state: ReturnType<typeof restoreUncached>) {
   const closing = new Set<string>();
   for (const tab of Object.values(state.tabs)) {
-    if (tab.kind === "file" && isExternalFile(project, tab.path)) closing.add(tab.id);
+    if (tab.kind === "apiChat" || (tab.kind === "file" && isExternalFile(project, tab.path))) closing.add(tab.id);
   }
   const recent = state.recent.filter(path => !isExternalFile(project, path));
   if (!closing.size) return recent.length === state.recent.length ? state : { ...state, recent };
@@ -915,10 +923,11 @@ export const useEditor = create<EditorStore>((set, get) => {
       if (project === current.project) return;
       if (current.project) persist(current);
       // Files, agents, browser, and editor panes are saved with the project that had them open.
-      const carried: Tab[] = current.project ? [] : unboundAgents(current.tabs);
+      const carried: Tab[] = Object.values(current.tabs).filter(tab => tab.kind === "apiChat");
+      if (!current.project) carried.push(...unboundAgents(current.tabs));
       const activeKey = (() => {
         const active = activeTabOf(current);
-        if (!current.project && active?.kind === "agent") return tabIdentity(active);
+        if (!current.project && (active?.kind === "agent" || active?.kind === "apiChat")) return tabIdentity(active);
         return null;
       })();
       if (!project) {
@@ -1020,6 +1029,32 @@ export const useEditor = create<EditorStore>((set, get) => {
       if (tab?.kind !== "view" || tab.tool !== "sidekick") return;
       set({ tabs: { ...tabs, [id]: { ...tab, sidekickView } } });
       schedulePersist();
+    },
+    openApiChat: (key, title, canClose, replaceKey) => {
+      const state = get();
+      const chats = Object.values(state.tabs).filter(tab => tab.kind === "apiChat");
+      const existing = chats.find(tab => tab.key === key);
+      if (existing) {
+        focusExisting(existing.id);
+        return existing.id;
+      }
+      const previous = replaceKey && chats.find(tab => tab.key === replaceKey);
+      const group = previous && groupOf(previous.id);
+      if (!previous || !group) return open({ kind: "apiChat", key, title, canClose });
+
+      // A fresh session gets its own identity while keeping the tab's slot and pin.
+      const next = { ...previous, key, title, canClose };
+      const id = `${tabIdentity(next)}@${group.id}`;
+      const tabs = { ...state.tabs, [id]: { ...next, id } };
+      delete tabs[previous.id];
+      commit({
+        tabs,
+        groups: state.groups.map(item => item === group
+          ? { ...item, active: id, tabs: item.tabs.map(old => old === previous.id ? id : old) }
+          : item),
+        activeGroup: group.id,
+      });
+      return id;
     },
     openView: (tool, options) => {
       const state = get();
@@ -1233,7 +1268,8 @@ export const useEditor = create<EditorStore>((set, get) => {
       const activeTab = current.active ? state.tabs[current.active] : null;
       if (
         activeTab &&
-        (activeTab.kind === "agent" ||
+        (activeTab.kind === "apiChat" ||
+          activeTab.kind === "agent" ||
           activeTab.kind === "plan" ||
           activeTab.kind === "settings" ||
           activeTab.kind === "docs" ||

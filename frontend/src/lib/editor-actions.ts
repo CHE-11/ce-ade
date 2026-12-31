@@ -151,6 +151,10 @@ function documentPathOf(tab: Tab | undefined, root: string) {
 
 /** Close tabs only. Agent sessions stay in Projects until explicitly closed. */
 export async function closeTabsGuarded(tabIds: string[]) {
+  for (const id of tabIds) {
+    const tab = useEditor.getState().tabs[id];
+    if (tab?.kind === "apiChat" && tab.canClose && await tab.canClose() === false) return false;
+  }
   const state = useEditor.getState();
   const root = state.project;
   if (!root) {

@@ -33,6 +33,7 @@ mod computer;
 mod computer_mcp;
 mod daemon;
 mod dev_feedback;
+mod dev_pair;
 mod editor;
 mod files;
 mod fs_edit;
@@ -85,6 +86,13 @@ pub use computer_mcp::serve as serve_computer_mcp;
 
 /// Runs this process as the daemon or one of its MCP helpers. False for a normal start.
 pub fn headless() -> bool {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--daemon-stdio") {
+        if let Err(error) = agents::sharing::serve() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return true;
+    }
     if code_mode_headless() {
         return true;
     }
@@ -2768,10 +2776,25 @@ fn chamfer(distance: &mut [u16], width: usize, height: usize) {
 fn separate_dev_instance(context: &mut tauri::Context<tauri::Wry>) {
     let config = context.config_mut();
     config.identifier.push_str(".dev");
-    #[cfg(windows)]
+    let role = dev_pair::role();
+    if let Some(role) = role {
+        config.identifier.push('.');
+        config.identifier.push_str(role.name());
+    }
     for window in &mut config.app.windows {
-        window.data_directory = Some(std::path::PathBuf::from("webview-dev"));
-        window.title = format!("{} (dev)", window.title);
+        #[cfg(windows)]
+        {
+            let suffix = role.map(|r| format!("-{}", r.name())).unwrap_or_default();
+            window.data_directory = Some(format!("webview-dev{suffix}").into());
+        }
+        if let Some(role) = role {
+            window.title = format!("{} (dev {role:?})", window.title);
+            window.visible = true;
+            window.min_width = Some(480.);
+            window.min_height = Some(400.);
+        } else if cfg!(windows) {
+            window.title = format!("{} (dev)", window.title);
+        }
     }
 }
 
@@ -2823,7 +2846,7 @@ pub fn run() {
     }
 
     let main_mode = cli::accept_current("main");
-    let mut builder = tauri::Builder::default();
+    let mut builder = tauri::Builder::default().manage(dev_pair::PairLaunch::read());
     // Registered first so a second launch exits before the other plugins start.
     // Its folder arguments are delivered to this window.
     builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
@@ -2890,6 +2913,12 @@ pub fn run() {
             let _ = app_settings::app_settings(app.handle());
             if let Some(window) = app.get_webview_window("main") {
                 windows::configure(&window)?;
+                #[cfg(debug_assertions)]
+                if let Some(role) = dev_pair::role() {
+                    if let Err(error) = role.position(&window) {
+                        eprintln!("Could not arrange the {role:?} window: {error}");
+                    }
+                }
             }
             #[cfg(debug_assertions)]
             {
@@ -3208,6 +3237,7 @@ pub fn run() {
             remote_computers::computer_decide,
             remote_computers::changes::computer_change,
             remote_computers::computer_resume,
+            remote_computers::workspace::computer_workspace,
             remote_computers::workflow::computer_base,
             remote_computers::workflow::computer_checks,
             remote_computers::workflow::computer_review,
@@ -3241,6 +3271,7 @@ pub fn run() {
             agent_set_mode,
             agent_status,
             dev_feedback_probe,
+            dev_pair::dev_pair_launch,
             dev_feedback::pick_dev_component,
             computer::pick_window_element,
             dev_feedback_push,

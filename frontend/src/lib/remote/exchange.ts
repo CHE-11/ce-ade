@@ -8,6 +8,7 @@ import { actions, chunkBytes, denied, githubOwner, githubRepository, packet, per
 export type Device = Computer & {
   id: string; revision: number; rules: Rules; lastSeen: number; paused: boolean;
   muted?:boolean; managed?:boolean; inbox: string; project: string | null; provider: "" | "codex" | "claude"; edit: boolean;
+  workspaceView?:boolean; workspaceFiles?:boolean; workspaceHandoff?:boolean;
   limit: number; count: number;
   model?:string; activity?: boolean; sync?: boolean; check?: string; additionalChecks?: string[]; reviewer?: string; commit?: boolean; push?: boolean; remoteUrl?: string; githubOwners?: string[];
 };
@@ -28,7 +29,7 @@ function allowsRepository(d: Device, path?: string) {
 
 type Receipt = { peer: string; id: string; revision: number; responses: boolean };
 export type Item = Receipt & {
-  at?: number; returnFor?:string; conversation?: string; workspaceId?: string; task?: ComputerTask; repo?: string;
+  linked?:string; at?: number; returnFor?:string; conversation?: string; workspaceId?: string; task?: ComputerTask; repo?: string;
   changes?:{files:ExchangeFile[];deleted:string[]}; applied?:string[];
   planDraft?: string | null;
   confirmedConfig?: RemoteTurnConfiguration;
@@ -71,6 +72,10 @@ function safeProblem(error="") {
 }
 
 export class Exchange {
+  workspaces?:import("./workspaces").Workspaces;
+  workspaceFrame(d:Device,link:ComputerLink,id:string,body:unknown){
+    return this.send(d,link,{kind:"workspace",version:1,id,body});
+  }
   devices: Device[] = [];
   onAlert?: (item:Item,decision?:RemoteDecision)=>void;
   private alert(i:Item,decision?:RemoteDecision) {
@@ -287,6 +292,7 @@ export class Exchange {
         if(packet(value) && value.kind==="catalog")this.cached.set(d.id,value);
       }catch{/* invalid cache is replaced on handshake */}
     }
+    this.workspaces?.load(scope);
     this.receipts = data.receipts ?? [];
     this.history = data.inbox ?? [];
     try {
@@ -371,6 +377,7 @@ export class Exchange {
   };
   private async announce(d: Device, link: ComputerLink) {
     if (d.owner) return;
+    this.workspaces?.announce(d,link);
     const revision = d.revision;
     const advertise = async (caps: Capabilities) => {
       if (caps.sync && d.githubOwners) {
@@ -448,6 +455,7 @@ export class Exchange {
     for (const [id, active] of this.links) {
       if (active !== link) continue;
       this.links.delete(id);
+      this.workspaces?.closed(id);
       for (const i of this.history) {
         if (i.peer===id && !i.incoming && i.state==="stopping") i.state="unknown";
       }
@@ -479,6 +487,7 @@ export class Exchange {
       }
     }
     Object.assign(d, next);
+    if(invalidate)this.workspaces?.closed(d.id,revoke);
     if (revoke) {
       this.cached.delete(d.id);
       this.storage.removeItem?.(this.namespace+".catalog."+d.id);
@@ -495,6 +504,7 @@ export class Exchange {
     catch (e) {
       // If storage is full, old grants must not be restored after a restart.
       d.rules = { ...denied };
+      d.workspaceView=d.workspaceFiles=d.workspaceHandoff=false;
       // Fail closed for the changed peer while retaining unrelated pairings.
       try {
         const saved = JSON.parse(this.storage.getItem(this.namespace) ?? "{}");
@@ -503,7 +513,10 @@ export class Exchange {
       } catch { this.storage.removeItem(this.namespace); }
       throw e;
     } finally {
-      if (link && invalidate && this.links.get(d.id) === link) this.announce(d, link);
+      if (link && invalidate && this.links.get(d.id) === link) {
+        if(d.owner)this.workspaces?.announce(d,link);
+        else this.announce(d, link);
+      }
       this.changed();
     }
   }
@@ -527,7 +540,7 @@ export class Exchange {
   }
   private start(d: Device, link: ComputerLink, offer: Offer, incoming: boolean, owner: string): Active {
     const item: Item = { peer: d.id, name: d.name, revision: d.revision, id: offer.id, incoming, owner,
-      at:Date.now(), returnFor:offer.returnFor, conversation:offer.conversation, task:offer.task,
+      at:Date.now(), linked:offer.workspace, returnFor:offer.returnFor, conversation:offer.conversation, task:offer.task,
       config:offer.config, prompt: offer.prompt, files: offer.files, responses: offer.responses, text: "", state: "waiting", seq: 0, progress: 0 };
     const op: Active = { link, item, step: 0, busy: false };
     this.active.set(key(d.id, offer.id), op);
@@ -600,7 +613,7 @@ export class Exchange {
   }
 
   // The composer can submit trusted text directly. Files and ask rules go through review.
-  submit(d: Device, owner: string, prompt: string, selection: ComputerSelection | undefined, responses: boolean, selected?: ReadonlySet<number>, task?: ComputerTask, repo?: string, returnFor?: string, config?:RemoteTurnConfiguration) {
+  submit(d: Device, owner: string, prompt: string, selection: ComputerSelection | undefined, responses: boolean, selected?: ReadonlySet<number>, task?: ComputerTask, repo?: string, returnFor?: string, config?:RemoteTurnConfiguration, workspace?:string) {
     const link = this.links.get(d.id);
     if (!link || this.device(d.id) !== d) throw Error("Reconnect this computer first.");
     const indices = selection?.files.flatMap((_, index) => !selected || selected.has(index) ? [index] : []);
@@ -611,7 +624,12 @@ export class Exchange {
     if (returnFor) offer.returnFor = returnFor;
     if (task && (!owner || !offer.responses || !this.capabilities.has(d.id))) throw Error("Workflow requires an updated Agent and replies.");
     if (owner && prompt && this.capabilities.has(d.id)) {
-      const scope = JSON.stringify([d.id,owner,task?.base.remote,task?.base.branch]);
+      if(workspace){
+        const linked=this.workspaces?.attached(d,workspace);
+        if(!linked||linked.repo!==repo||!linked.owners.includes(owner))throw Error("Choose an available workspace before sending.");
+        offer.workspace=workspace;
+      }
+      const scope = JSON.stringify(workspace?[d.id,owner,workspace]:[d.id,owner,task?.base.remote,task?.base.branch]);
       if (task?.mode === "fresh") delete this.conversations[scope];
       offer.conversation = this.conversations[scope] ??= crypto.randomUUID();
       if (task) {
@@ -625,6 +643,7 @@ export class Exchange {
         }
       }
     }
+    if(workspace&&!offer.workspace)throw Error("Reconnect the Agent before sending to this workspace.");
     const catalog=this.catalogs.get(d.id);
     if(prompt && (config || catalog)) {
       if(!config || !offer.responses || !catalog) throw Error("Select a remote provider and enable replies.");
@@ -655,6 +674,7 @@ export class Exchange {
   receive = (link: ComputerLink, value: unknown) => {
     const d = this.devices.find(row => this.links.get(row.id) === link);
     if (!d || !packet(value)) return;
+    if(value.kind==="workspace"){this.workspaces?.receive(d,link,value);return;}
     if(value.kind==="catalog"){
       if(d.owner){
         this.catalogs.set(d.id,value);
@@ -731,6 +751,12 @@ export class Exchange {
         void this.send(d,link,{kind:"denied",id:value.id}).catch(()=>{});
         return;
       }
+      const linked=value.workspace&&this.workspaces?.attached(d,value.workspace);
+      if(value.workspace&&(!linked||d.owner||value.task&&(
+        !["code","check","commit","publish"].includes(value.task.mode)||linked.base.head!==value.task.base.head||
+        linked.base.remote!==value.task.base.remote||linked.base.branch!==value.task.base.branch))){
+        void this.send(d,link,{kind:"denied",id:value.id}).catch(()=>{});return;
+      }
       const forbidden = mode && (invalidRetry || !allowsRepository(d, value.task?.base.github) || !value.responses || !permits(d,"sendResponse") ||
         (["code","check","commit","publish"].includes(mode) && !d.edit) ||
         (["check","commit","publish"].includes(mode) && !(d.check && d.project)) ||
@@ -743,7 +769,7 @@ export class Exchange {
       }
       const incoming = this.start(d, link, value, true, "");
       if (value.conversation) {
-        const scope = JSON.stringify([d.id,d.revision,value.config?.provider??d.provider,value.conversation,value.task?.base.remote,value.task?.base.branch]);
+        const scope = JSON.stringify([d.id,d.revision,value.config?.provider??d.provider,value.conversation,value.workspace??value.task?.base.remote,value.workspace?undefined:value.task?.base.branch]);
         incoming.item.workspaceId = this.conversations[scope] ??= crypto.randomUUID();
         // An owner grant may target a different repository from the local checks project.
         incoming.item.repo = value.task && d.githubOwners ? undefined : d.project ?? undefined;
@@ -1018,11 +1044,13 @@ export class Exchange {
         ? "Previous conversation on another provider (context only):\n"+this.history.filter(row=>row.peer===i.peer && row.incoming &&
           row.revision===i.revision && row.conversation===i.conversation && row.state==="done" && !row.task)
           .slice(0,12).reverse().map(row=>"User: "+row.prompt+"\nAssistant: "+row.text).join("\n").slice(-12000)+"\nNew request:\n" : "";
-      const session = i.workspaceId ? { id:i.workspaceId, config:i.config, model:i.config?.model??d.model, workflow:i.task ? {
+      const linked=i.linked?this.workspaces?.attached(d,i.linked):undefined;
+      if(i.linked&&!linked)throw Error("Workspace access changed.");
+      const session = i.workspaceId ? { id:i.workspaceId, ...(linked?{linked:linked.slot}:{}), config:i.config, model:i.config?.model??d.model, workflow:i.task ? {
         ...i.task, project:d.project ?? "", check:d.check, additionalChecks:d.additionalChecks, reviewer:d.reviewer, remoteUrl:d.remoteUrl,
         githubOwners:d.githubOwners,
       } : undefined } : undefined;
-      const result = await this.native.run(op.token,i.config ? null : d.project,i.config?.provider??d.provider,i.config ? i.config.permissionMode==="edit-project-ask" : d.edit,continuation+i.prompt,event => {
+      const result = await this.native.run(op.token,i.config && !linked ? null : d.project,i.config?.provider??d.provider,i.config ? i.config.permissionMode==="edit-project-ask" : d.edit,continuation+i.prompt,event => {
         if (d.revision !== i.revision || i.state !== "running") return;
         this.event(i,event);
         if (event.text !== undefined) i.text = event.text;
@@ -1036,7 +1064,7 @@ export class Exchange {
       if (this.active.get(key(i.peer,i.id)) !== op) return;
       i.result = result;
       i.report = i.result.report;
-      if(i.config && !i.task && d.rules.sendFiles==="allow" && i.config.permissionMode==="edit-project-ask"){
+      if(!i.linked && i.config && !i.task && d.rules.sendFiles==="allow" && i.config.permissionMode==="edit-project-ask"){
         const files=i.result.changed.filter(f=>!f.path.startsWith("Incoming/"));
         const deleted=(i.result.deleted??[]).filter(path=>i.files.some(f=>f.path===path));
         if(files.length || deleted.length)i.changes={files,deleted};
@@ -1050,6 +1078,7 @@ export class Exchange {
       if (!d.managed && i.state==="failed") this.notify("Job from "+d.name+" failed. Review in Connect.");
     }
     i.pending=[];
+    if(i.linked)this.workspaces?.changed(i.peer,i.linked);
     if (i.responses) this.publish(stream);
     this.flush();
     this.release(op);

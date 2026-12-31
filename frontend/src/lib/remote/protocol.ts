@@ -24,7 +24,7 @@ export const roleActions: Record<ReturnType<typeof localRole>, readonly Action[]
 };
 
 export type Offer = {
-  kind: "offer"; config?:RemoteTurnConfiguration; returnFor?: string; conversation?: string; task?: ComputerTask; id: string; files: ExchangeFile[]; prompt: string; responses: boolean;
+  kind: "offer"; workspace?:string; config?:RemoteTurnConfiguration; returnFor?: string; conversation?: string; task?: ComputerTask; id: string; files: ExchangeFile[]; prompt: string; responses: boolean;
 };
 type Control = "finish" | "cancel" | "denied" | "resume" | "missing";
 // Only the effective capabilities cross the link. No paths, keys or project names.
@@ -56,7 +56,8 @@ export function githubRepository(value: unknown): value is string {
 
 export type Capabilities = { kind: "capabilities"; version: 2; github?: true; provider: string; edit: boolean; activity: boolean; sync: boolean; check: boolean; commit: boolean; push: boolean };
 export type Progress = { changes?:{files:ExchangeFile[];deleted:string[]}; kind: "progress"; problem?:string; id: string; seq: number; text: string; stages: string[]; model?: string; edit?: boolean; report?: ComputerReport; status: "queued" | "running" | "done" | "failed" | "cancelled" };
-export type Packet = {kind:"fetchChanges";id:string} | {kind:"decisions";id:string;pending:RemoteDecision[]}
+export type WorkspaceFrame = {kind:"workspace"; version:1; id:string; body:unknown};
+export type Packet = WorkspaceFrame | {kind:"fetchChanges";id:string} | {kind:"decisions";id:string;pending:RemoteDecision[]}
   | {kind:"decide";id:string;request:string;choice:"once"|"deny"|"answer";answers:(string|null)[]|null}
   | CatalogPacket | Delta | Offer | AgentReadiness | Capabilities | Progress
   | { kind: "reuseFiles" }
@@ -106,6 +107,7 @@ export function packet(value: unknown): value is Packet {
   if (typeof p.id !== "string" || !uuid.test(p.id)) return false;
   const keys = Object.keys(p).length;
   switch (p.kind) {
+    case "workspace":return keys===4 && p.version===1 && !!p.body && typeof p.body==="object";
     case "replay": return keys===3 && integer(p.after);
     case "fetchChanges":return keys===2;
     case "decide":
@@ -139,6 +141,7 @@ export function packet(value: unknown): value is Packet {
           [p.report.review,p.report.check].every(t => t == null || typeof t === "string" && t.length < 8192) &&
           (p.report.ready == null || typeof p.report.ready === "boolean")));
     case "offer":
+      if (p.workspace!==undefined && (!p.conversation||!p.responses||typeof p.workspace!=="string"||!uuid.test(p.workspace)))return false;
       if (p.returnFor !== undefined && (typeof p.returnFor!=="string" || !uuid.test(p.returnFor) || p.prompt || p.conversation || !p.files?.length)) return false;
       if (p.conversation !== undefined && (!uuid.test(p.conversation) || !p.prompt)) return false;
       if (p.task !== undefined) {
@@ -152,7 +155,7 @@ export function packet(value: unknown): value is Packet {
           || !/^[0-9a-f]{40,64}$/.test(b.head)) return false;
       }
       if(p.config!==undefined && (!validConfig(p.config)||!p.responses||!p.conversation)) return false;
-      return keys === 5 + Number(!!p.config) + Number(!!p.returnFor) + Number(!!p.conversation) + Number(!!p.task) && Array.isArray(p.files) && p.files.length <= maxFiles && p.files.every(validFile) &&
+      return keys === 5 + Number(!!p.workspace) + Number(!!p.config) + Number(!!p.returnFor) + Number(!!p.conversation) + Number(!!p.task) && Array.isArray(p.files) && p.files.length <= maxFiles && p.files.every(validFile) &&
         sizeOf(p.files) <= maxMiB * 1048576 && typeof p.prompt === "string" && p.prompt.length <= 30000 &&
         (p.prompt ? !!p.prompt.trim() : p.files.length > 0) && typeof p.responses === "boolean";
     case "chunk": return keys === 5 && integer(p.index) && integer(p.offset) &&

@@ -586,7 +586,7 @@ function TranscriptPreference({ disabled, folder }: { disabled: boolean; folder:
         <span id="agent-transcript-copy">
           Sync chats through App Config
           <span id="agent-transcript-description" className="block text-xs text-zinc-500">
-            Includes Agent Chat, sidebar AI Chat and Chat Mode. Open synced agent chats directly in Projects or Agent History. Your first reply sends the visible conversation to the local agent. When off, new messages stay on this computer.
+            Includes agent chats and API chats. Open synced agent chats directly in Projects or Agent History. Your first reply sends the visible conversation to the local agent. When off, new messages stay on this computer.
             Turning this off leaves previously synced copies in place.
           </span>
           {error && <span id="agent-transcript-error" role="alert" className="text-red-300">{error}</span>}

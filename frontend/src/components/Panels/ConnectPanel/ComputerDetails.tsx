@@ -64,7 +64,7 @@ export function ComputerDetails({ device: d, ready, back }: Props) {
   const peer = controller ? "Agent" : "Controller";
   const actions = roleActions[role];
   const receivesJobs = permits(d, "receivePrompt");
-  const workspace = receivesJobs || permits(d, "receiveFiles");
+  const workspace = receivesJobs || permits(d, "receiveFiles") || !!d.workspaceView;
   const missing = !d.inbox ? "Choose an inbox" : receivesJobs && !d.managed && !d.provider ? "Choose a provider" : "";
   const [page, setPage] = useState<Page>(workspace && missing ? "Workspace" : "Access");
   const pages: Page[] = workspace ? ["Access", "Workspace", "Connection"] : ["Access", "Connection"];
@@ -136,7 +136,7 @@ export function ComputerDetails({ device: d, ready, back }: Props) {
       <strong id="computer-trust-title">Controller access</strong>
       <p id="computer-trust-info" className="text-zinc-400">Allow {d.name} to start chats and receive replies using enabled providers in your isolated workspace. File and Git limits still apply.</p>
       <Button id="computer-trust-action" size="sm" disabled={!d.inbox && !d.managed} onClick={()=>update(d.managed?
-        {managed:false,rules:{...denied}}:{managed:true,rules:{...d.rules,receivePrompt:"allow",sendResponse:"allow"},activity:true})}>
+        {managed:false,rules:{...denied},workspaceView:false,workspaceFiles:false,workspaceHandoff:false}:{managed:true,rules:{...d.rules,receivePrompt:"allow",sendResponse:"allow"},activity:true})}>
         {d.managed?"Turn off Controller access":d.inbox?"Allow Controller access":"Choose an inbox first"}
       </Button>
       {!d.inbox && <Button id="computer-trust-folder" size="sm" onClick={()=>void chooseFolder("inbox")}>Choose workspace inbox</Button>}
@@ -156,7 +156,7 @@ export function ComputerDetails({ device: d, ready, back }: Props) {
       <div id="computer-preset-row" className={row}>
         <label id="computer-preset-label" htmlFor="computer-preset" className="font-medium">Access preset</label>
         <Combobox id="computer-preset" aria-labelledby="computer-preset-label" value={preset ?? "Custom"}
-          className={picker} onValueChange={key => update({ rules: { ...denied, ...presets[key] } })}>
+          className={picker} onValueChange={key => update({ rules: { ...denied, ...presets[key] }, workspaceView:false, workspaceFiles:false, workspaceHandoff:false })}>
           <option id="computer-custom" disabled>Custom</option>
           {Object.keys(presets).map((key, index) => <option id={"computer-preset-" + index} key={key}>{key}</option>)}
         </Combobox>
@@ -173,6 +173,17 @@ export function ComputerDetails({ device: d, ready, back }: Props) {
             <option id={"computer-" + a + "-allow"} value="allow">Allow</option>
           </Combobox>
         </div>)}
+      </fieldset>
+      <fieldset className="grid gap-2 border-t border-zinc-800 pt-2">
+        <legend className="font-medium">Linked workspaces</legend>
+        {([["workspaceView","Share workspace status and changed paths"],["workspaceFiles","Browse files and read diffs"],["workspaceHandoff","Transfer edits and Git commits"]] as const).map(([key,label])=>
+          <label key={key} className="flex items-start gap-2">
+            <input id={"computer-"+key} type="checkbox" checked={!!d[key]} disabled={key!=="workspaceView"&&!d.workspaceView}
+              onChange={e=>update(key==="workspaceView"&&!e.target.checked?{workspaceView:false,workspaceFiles:false,workspaceHandoff:false}:{[key]:e.target.checked})}/>
+            {label}
+          </label>)}
+        {d.workspaceView&&<p className="text-zinc-400">Choose an inbox outside your repositories. Set file sending and receiving to Allow for the directions you use.
+          {!controller&&" Approve one local project and enable Git access using its own origin. Handoffs create isolated copies and may include unpublished history."}</p>}
       </fieldset>
       {permits(d, "sendResponse") && <p id="computer-reply-hint" className="leading-5 text-zinc-300">
         Replies can include file contents even when file sharing is off.
@@ -215,7 +226,7 @@ export function ComputerDetails({ device: d, ready, back }: Props) {
             }}/>
         </label>)}
       </details>
-      {receivesJobs && <>
+      {(receivesJobs || (!controller && d.workspaceView)) && <>
         {!d.managed && <><div id="computer-provider-row" className={cn(row, "border-t border-zinc-800 pt-3")}>
           <label id="computer-provider-label" htmlFor="computer-provider" className="font-medium">Provider</label>
           <Combobox id="computer-provider" value={d.provider} aria-labelledby="computer-provider-label" className={picker}
@@ -282,7 +293,7 @@ export function ComputerDetails({ device: d, ready, back }: Props) {
         <label id="computer-sync-label" className="flex gap-2">
           <input id="computer-sync" type="checkbox" disabled={changed || !approval || !d.inbox || !(d.project || d.remoteUrl || d.githubOwners?.length)}
             checked={!!d.sync} onChange={e=>update({sync:e.target.checked})}/>
-          Allow clones and clean pulls inside this inbox
+          Allow Git workspaces, clones and clean pulls inside this inbox
         </label>
         {!changed && d.sync && d.edit && <>
           <p id="computer-approval-hint" className="text-amber-400">Checks run workspace code on this computer. Only approve trusted repositories and Controllers.</p>

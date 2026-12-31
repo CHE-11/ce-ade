@@ -93,7 +93,12 @@ pub fn split(value: &mut Value) -> Value {
 }
 
 fn entry(id: &str, i: usize) -> Result<keyring::Entry, String> {
-    keyring::Entry::new("ce-ade", &format!("mcp-{id}-{i}"))
+    // Preserve the existing MCP credential service for ordinary development.
+    let service = match crate::app_settings::profile() {
+        "ce-ade-dev" => "ce-ade",
+        profile => profile,
+    };
+    keyring::Entry::new(service, &format!("mcp-{id}-{i}"))
         .map_err(|_| "Cannot access MCP credential store".into())
 }
 

@@ -1,6 +1,6 @@
 import { ArrowUpRight, ChartNoAxesColumn, ChevronDown, Gauge } from "lucide-react";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { formatCost, formatDuration, formatTokens, readChatStats } from "../../lib/chat-stats";
+import { formatDuration, formatTokens, readChatStats } from "../../lib/chat-stats";
 import { cn } from "../../lib/cn";
 import { projectOwner } from "../../lib/paths";
 import { supported } from "../../lib/provider-usage";
@@ -11,11 +11,13 @@ import { useChatProviders } from "../Agent/useChatProviders";
 import { useLocalTurns } from "../Panels/AIUsagePanel/LocalUsageView";
 import { ProviderUsageRow } from "../Panels/AIUsagePanel/ProviderUsageRow";
 import { useClock } from "./clock";
-import { writeDashboardView, type DashboardView } from "./dashboard-view";
-import { ChartLegend, HourHeatmap, MiniColumns, providerColor, providerOrder, RankedBars, StackedColumns } from "./DashboardCharts";
+import { DASHBOARD_METRICS, writeDashboardView, type DashboardView } from "./dashboard-view";
+import { ChartLegend, GroupedColumns, HourHeatmap, MiniColumns, providerColor, providerOrder, RankedBars } from "./DashboardCharts";
 import { ProviderIcon, Section, Segmented, TextButton } from "./DashboardParts";
-import { axisTicks, buildInsights, changeLabel, costValue, PERIODS, statChats, type Measure, type Period, type Totals } from "./insights";
+import { axisTicks, buildInsights, changeLabel, PERIODS, statChats, type Period, type Totals } from "./insights";
 import type { Dashboard } from "./useDashboard";
+
+type Measure = DashboardView["measure"];
 
 function useStats(places: Dashboard["places"], projectId: string | null, period: Period, measure: Measure) {
   const [version, setVersion] = useState(0);
@@ -35,19 +37,15 @@ function useStats(places: Dashboard["places"], projectId: string | null, period:
 }
 
 const number = (value: number) => value.toLocaleString();
-const metrics = [
-  { id: "turns", label: "Turns" }, { id: "time", label: "Agent time" },
-  { id: "tokens", label: "Tokens" }, { id: "cost", label: "Cost" },
-] as const;
 
 function measureOf(totals: Totals, measure: Measure) {
   if (measure === "time") return totals.durationMs;
-  if (measure === "tokens" && !totals.tokenTurns || measure === "cost" && !totals.costTurns) return null;
+  if (measure === "tokens" && !totals.tokenTurns) return null;
   return totals[measure];
 }
 
 function coverage(totals: Totals, measure: Measure) {
-  return measure === "cost" ? totals.costTurns : measure === "tokens" ? totals.tokenTurns : totals.turns;
+  return measure === "tokens" ? totals.tokenTurns : totals.turns;
 }
 
 function Outcomes({ id, totals }: { id: string; totals: Totals }) {
@@ -122,14 +120,14 @@ function ProviderLimits({ id }: { id: string }) {
 export function DashboardInsights({ id, data, projectId, settings }: Props & { settings: DashboardView }) {
   const { period, measure, showLimits } = settings;
   const stats = useStats(data.places, projectId, period, measure);
-  const { totals, previous, days, currency } = stats;
+  const { totals, previous, days } = stats;
   const series = stats.series.map(({ agent, values }) => ({
     id: encodeURIComponent(agent), label: data.labelOf(agent), color: providerColor(agent), values, order: providerOrder(agent),
   })).sort((a, b) => a.order - b.order);
-  const format = (value: number, unit: Measure = measure) => unit === "time" ? formatDuration(value) : unit === "cost"
-    ? formatCost(costValue(value, currency)) : unit === "tokens" ? formatTokens(value) : number(value);
-  const highest = Math.max(...days.map((_, index) => series.reduce((sum, row) => sum + row.values[index], 0)));
-  const label = metrics.find((metric) => metric.id === measure)!.label;
+  const format = (value: number, unit: Measure = measure) => unit === "time" ? formatDuration(value)
+    : unit === "tokens" ? formatTokens(value) : number(value);
+  const highest = Math.max(0, ...series.map(({ values }) => Math.max(...values)));
+  const label = DASHBOARD_METRICS.find((metric) => metric.id === measure)!.label;
   const view = (key: string) => id + "-" + key;
   return (
     <div id={id} className="space-y-6">
@@ -141,8 +139,8 @@ export function DashboardInsights({ id, data, projectId, settings }: Props & { s
       </header>
       {totals.turns ? (
         <>
-          <div id={view("metrics")} role="group" aria-label="Chart metric" className="grid grid-cols-2 gap-2 @2xl:grid-cols-4">
-            {metrics.map(({ id: key, label }) => {
+          <div id={view("metrics")} role="group" aria-label="Chart metric" className="grid grid-cols-1 gap-2 @md:grid-cols-3">
+            {DASHBOARD_METRICS.map(({ id: key, label }) => {
               const value = measureOf(totals, key);
               const reports = coverage(totals, key);
               const change = previous && value !== null && reports === totals.turns && coverage(previous, key) === previous.turns
@@ -150,7 +148,7 @@ export function DashboardInsights({ id, data, projectId, settings }: Props & { s
               return (
                 <button id={view(key)} key={key} type="button" aria-pressed={measure === key} onClick={() => writeDashboardView({ measure: key })}
                   className="min-w-0 rounded-lg border border-zinc-800 px-3 py-2.5 text-left hover:bg-zinc-900 focus-visible:outline-1 focus-visible:outline-sky-500 aria-pressed:border-sky-500/60 aria-pressed:bg-sky-500/5">
-                  <span id={view(key + "-label")} className="block text-xs text-zinc-400">{label}{key === "cost" && reports ? " · " + currency : ""}</span>
+                  <span id={view(key + "-label")} className="block text-xs text-zinc-400">{label}</span>
                   <span id={view(key + "-value")} className="mt-0.5 block text-lg font-medium text-zinc-100 tabular-nums [overflow-wrap:anywhere]">{value === null ? "—" : format(value, key)}</span>
                   <span id={view(key + "-detail")} className="block text-[11px] text-zinc-400">
                     {value === null ? "Not reported" : reports !== totals.turns ? `Reported for ${reports} of ${totals.turns} turns`
@@ -163,7 +161,7 @@ export function DashboardInsights({ id, data, projectId, settings }: Props & { s
           <Section id={view("daily")} title={label + " by provider"}>
             {series.length ? (
               <>
-                <StackedColumns key={period} id={view("chart")} label={label} days={days} series={series} ticks={axisTicks(highest, measure)} format={format} className="mt-5 mr-5" />
+                <GroupedColumns key={period} id={view("chart")} label={label} days={days} series={series} ticks={axisTicks(highest, measure)} format={format} className="mt-5 mr-5" />
                 <ChartLegend id={view("legend")} series={series} format={format} />
               </>
             ) : <p id={view("missing")} className="py-4 text-xs text-zinc-400">No provider reported {label.toLowerCase()} in this period. Select a different metric above.</p>}
@@ -197,7 +195,7 @@ export function DashboardInsights({ id, data, projectId, settings }: Props & { s
           <ChartNoAxesColumn id={view("empty-icon")} size={16} /> No finished turns in this period. Try a longer period or another project.
         </p>
       )}
-      <p id={view("note")} className="text-xs text-zinc-400">Based on up to 200 saved turns per chat. Times can overlap. Token and cost totals include reported values only{totals.costTurns ? `, with costs in ${currency}` : ""}.</p>
+      <p id={view("note")} className="text-xs text-zinc-400">Based on up to 200 saved turns per chat. Times can overlap. Token totals include reported values only.</p>
       <div id={view("accounts")} className="border-t border-zinc-800 pt-3">
         <button id={view("limits-toggle")} type="button" aria-expanded={showLimits}
           title="Read account usage using the enabled provider CLIs"

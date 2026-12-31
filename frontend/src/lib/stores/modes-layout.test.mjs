@@ -46,6 +46,18 @@ test("legacy saved layouts migrate modes from side order to modesDock without st
   assert.deepEqual(railBandItems(migrated, "left", "top").slice(0, 3), ["projects", "modes", "explorer"]);
 });
 
+test("Chat joins the right rail once and opens separately from Agent History", () => {
+  writeState("layout", { right: { order: ["history", "skills"], active: "history", open: true } });
+  const initial = savedLayout();
+  assert.equal(initial.right.order.filter(id => id === "chat").length, 1);
+  assert.ok(railBandItems(initial, "right", "top").includes("chat"));
+  assert.equal(initial.right.active, "history");
+  useLayout.setState(initial);
+  useLayout.getState().toggleTool("chat");
+  assert.equal(useLayout.getState().right.active, "chat");
+  assert.equal(useLayout.getState().right.open, true);
+});
+
 test("moving modes across rails updates modesDock without opening a side panel", () => {
   writeState("layout", null);
   useLayout.setState({ ...savedLayout(), left: { ...savedLayout().left, open: false }, right: { ...savedLayout().right, open: false } });

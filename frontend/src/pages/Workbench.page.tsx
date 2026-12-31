@@ -1,8 +1,10 @@
+import { devPair } from "@/lib/dev-pair-runtime";
 import { ConnectRuntime } from "../components/Panels/ConnectPanel/ConnectPanel";
 import { initialMode, useWorkspaceMode } from "../lib/window-state";
 import { LocalFileEditor } from "../components/ChatMode/LocalFileEditor";
 import type { ExplorerChat } from "@/lib/explorer-selection";
-import { ChatMode } from "../components/ChatMode/ChatMode";
+import { ChatWorkspace } from "../components/ChatMode/ChatMode";
+import { LOCAL_CHAT, openLocalChat } from "../components/Panels/ChatPanel/ChatPanel";
 import { CommandViewer } from "../components/Agent/CommandViewer";
 import { taskConfigChanged } from "../lib/runtime/task-config";
 import { listen } from "@tauri-apps/api/event";
@@ -160,7 +162,7 @@ function useBootstrap() {
         }
         const { projects, activeId } = useProjects.getState();
         const active = projects.find(project => project.id === activeId);
-        const sample = import.meta.env.DEV && !secondaryWindow() && import.meta.env.DEV_SAMPLE_PROJECT;
+        const sample = import.meta.env.DEV && !secondaryWindow() && (devPair?.project ?? import.meta.env.DEV_SAMPLE_PROJECT);
         if (sample) {
           await useProjects.getState().add(sample).catch(error => {
             if (!cancelled) setError(messageOf(error));
@@ -233,7 +235,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   const editorProject = useEditor((state) => state.project);
   const idleGroup = useEditor((state) => (projectPath ? "" : state.activeGroup));
   const agentProject = useAgents((state) => state.project);
-  const utilityOpen = useEditor((state) => !projectPath && Object.values(state.tabs).some((tab) => tab.kind === "view"));
+  const utilityOpen = useEditor((state) => !projectPath && Object.values(state.tabs).some((tab) => tab.kind === "view" || tab.kind === "apiChat"));
   const agentCommand = useAgents(
     useShallow((state) => {
       const session = state.states[sessionKey(state.active.agent, state.active.name)];
@@ -242,12 +244,17 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   );
   const online = useOnline();
   const terminalCount = useTerminals((state) => state.terminals.length);
-  const { mode, modeRef, showWorkspace, started } = useWorkspaceMode(
-    launches[0]?.mode ?? initialMode(getCurrentWindow().label),
-  );
+  const launchMode = launches[0]?.mode ?? initialMode(getCurrentWindow().label);
+  const { mode, modeRef, showWorkspace } = useWorkspaceMode(launchMode);
+  useEffect(() => {
+    if (boot.ready && launchMode === "chat") useLayout.getState().showTool("chat");
+  }, [boot.ready, launchMode]);
   const agentMode = mode === "agent";
   const dashboardMode = mode === "dashboard";
-  const chatMode = mode === "chat";
+  const chatKey = useEditor(state => {
+    const tab = activeTabOf(state);
+    return tab?.kind === "apiChat" ? tab.key : undefined;
+  });
   useEffect(() => {
     void setWindowMode(mode).catch(() => {});
   }, [mode]);
@@ -262,7 +269,8 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   useEffect(() => {
     const open = (event: Event) => {
       setExplorerChat((event as CustomEvent<ExplorerChat>).detail);
-      showWorkspace("chat");
+      showWorkspace("agent");
+      openLocalChat();
     };
     window.addEventListener("ce-ade-open-explorer-chat", open);
     return () => window.removeEventListener("ce-ade-open-explorer-chat", open);
@@ -311,7 +319,8 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
       localFileScopeRef.current = standalone;
       setLocalFileScope(standalone);
     }
-    showWorkspace("chat");
+    showWorkspace("agent");
+    openLocalChat();
   }, [standalone, fileOpenNonce, showWorkspace]);
   useEffect(() => {
     let disposed = false;
@@ -377,12 +386,12 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   useEffect(() => setBottomHeight(bottomHeightStored), [bottomHeightStored]);
 
   useEffect(() => {
-    const local = chatMode ? localRoot ?? localFileScope : undefined;
+    const local = chatKey === LOCAL_CHAT ? localRoot ?? localFileScope : undefined;
     let name = local ? fileName(local) || local : projectName;
     if (dashboardMode) name = "Dashboard";
     const base = name ? `ce-ade - ${name}` : "ce-ade";
-    document.title = import.meta.env.DEV ? `${base} (DEV MODE)` : base;
-  }, [dashboardMode, chatMode, localRoot, localFileScope, projectName]);
+    document.title = import.meta.env.DEV ? `${base} (${devPair?.label ?? "DEV MODE"})` : base;
+  }, [dashboardMode, chatKey, localRoot, localFileScope, projectName]);
 
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
@@ -403,13 +412,14 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
         if (!restored) {
           restored = true;
           const previousFile = restoreFiles();
-          if (!requests.length && previousFile && (modeRef.current === "agent" || modeRef.current === "chat")) await openFiles([previousFile]);
+          if (!requests.length && previousFile && modeRef.current === "agent") await openFiles([previousFile]);
         }
         for (const { folders, files, errors, forwarded, mode } of requests) {
           if (cancel) return;
           if (errors.length) workspaceRef.current.reportError(errors.join(" "));
           if (mode && !folders.length && !files.length) {
-            showWorkspace(mode);
+            showWorkspace(mode === "chat" ? "agent" : mode);
+            if (mode === "chat") useLayout.getState().showTool("chat");
             continue;
           }
           if (folders.length && mode !== "chat") {
@@ -424,14 +434,15 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
           const targets = (mode === "chat" ? folders : []).map(root => ({ folders: [root], files: [] as string[] }));
           if (files.length) targets.push({ folders: [], files });
           for (const [index, target] of targets.entries()) {
-            if (index > 0 || (forwarded && (modeRef.current !== "chat" || localRootRef.current || localFileScopeRef.current))) {
+            if (index > 0 || (forwarded && (modeRef.current !== "agent" || localRootRef.current || localFileScopeRef.current))) {
               await newWindow("chat", { ...target, mode: "chat", errors: [], forwarded: false });
               continue;
             }
             leaveFile();
             localRootRef.current = target.folders[0];
             setLocalRoot(localRootRef.current);
-            showWorkspace("chat");
+            showWorkspace("agent");
+            if (localRootRef.current) openLocalChat();
             if (target.files.length) {
               await openFiles(target.files);
               localFileScopeRef.current = useFiles.getState().active || undefined;
@@ -932,6 +943,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
       plugins.setPanelView("all");
       layout.showTool("skills");
     } },
+    { id: "show-chat", label: "Show Chat", group: "View", keywords: "api gateway chat history conversations", run: () => useLayout.getState().toggleTool("chat") },
     { id: "show-history", label: "Show Agent History", group: "View", keywords: "chats sessions conversations", run: () => useLayout.getState().toggleTool("history") },
     { id: "show-commands", label: "Show Commands", group: "View", keywords: "running agent shell terminal output", run: () => { const layout = useLayout.getState(); layout.update({ sidekickView: "Commands" }); layout.showTool("sidekick"); } },
     { id: "show-code-graph", label: "Show Code Graph", group: "View", keywords: "symbols dependencies references callers", run: () => useLayout.getState().showTool("codeGraph") },
@@ -967,6 +979,9 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     } },
 
     { id: "refresh", label: "Refresh repositories", group: "Git", keywords: "scan reload fetch", disabled: busy || !hasSingleProject, run: () => void workspace.refresh() },
+    { id: "agent-workspaces", label: "Review Agent workspace", group: "Git", keybinding: "Mod+Alt+W", keywords: "workspace handoff computer incoming remote changes", disabled: !hasActive, run: () => {
+      if (workspace.activePath) useEditor.getState().openChanges({ mode:"workspace", repo:workspace.activePath, slot:"choose" });
+    } },
     { id: "pull-active", label: "Pull", group: "Git", disabled: busy || !hasActive || !online, run: () => workspace.requestPullActive() },
     { id: "push-active", label: "Push", group: "Git", disabled: busy || !hasActive || !online, run: () => workspace.requestPushActive() },
     { id: "pull-all", label: "Pull all repositories", group: "Git", disabled: busy || !hasRepos || !online, run: () => workspace.requestPullAll() },
@@ -1011,7 +1026,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
       setAgentFocus((nonce) => nonce + 1);
     } },
     { id: "agent-add-selection", label: "Add selection to agent", group: "Agent", keybinding: "Mod+L", disabled: !hasTabs, run: () => runEditorAction("ce-ade.addSelectionToAgent") },
-    { id: "agent-new-chat", label: "New agent chat", group: "Agent", keybinding: "Mod+N", global: true, disabled: !hasProject, run: () => {
+    { id: "agent-new-chat", label: "New agent chat", group: "Agent", keybinding: "Mod+N", global: true, disabled: !hasProject || !!chatKey, run: () => {
       openNewAgentChat(useAgents.getState().active.agent);
     } },
     { id: "agent-cancel", label: "Stop the agent", group: "Agent", disabled: !agentCommand.running, run: () => void useAgents.getState().cancel() },
@@ -1116,7 +1131,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     },
   });
 
-  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "codeGraph" || tool === "projects" || tool === "search" || tool === "skills" || tool === "history" || tool === "sidekick" || tool === "logs" || tool === "usage" || tool === "models" || tool === "runaway" || tool === "connect";
+  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "codeGraph" || tool === "projects" || tool === "search" || tool === "skills" || tool === "chat" || tool === "history" || tool === "sidekick" || tool === "logs" || tool === "usage" || tool === "models" || tool === "runaway" || tool === "connect";
   const showLeft = leftPane.open && !zen && leftPane.count > 0 && (hasProject || showsWithoutProject(leftPane.active));
   const showRight = rightPane.open && rightPane.count > 0 && !zen && (hasProject || showsWithoutProject(rightPane.active));
   const hasProjectsExplorerTarget = useMemo(
@@ -1174,10 +1189,10 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
         onCommands={() => openQuick(">")}
       />
       {dashboardMode && <Dashboard onAddProject={handleAddProject} onShowAgent={() => showWorkspace("agent")} />}
-      {started.has("chat") && <ChatMode key={settingsFolder} folder={settingsFolder} visible={chatMode} workspace={workspace}
-        onShowChat={dashboardMode ? () => showWorkspace("chat") : undefined}
+      <ChatWorkspace folder={settingsFolder} visible={agentMode} workspace={workspace}
+        onShowChat={dashboardMode ? () => showWorkspace("agent") : undefined}
         explorerChat={explorerChat} localRoot={localRoot} localFileScope={localFileScope} localPath={standalone || undefined}
-        showStatusBar={!zen} updates={updates} onOpenEditorSettings={() => ui.openSettings("editor")} />}
+        settings={() => { closeAgentFile(); ui.openSettings("aichat"); }}>
       <ProjectFocusVisible value={!dashboardMode}>
       <div id="agent-workspace" inert={!agentMode} className={agentMode ? "contents" : "hidden"}>
       {!workspace.gitReady ? (
@@ -1438,6 +1453,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
 
       </div>
       </ProjectFocusVisible>
+      </ChatWorkspace>
       <div id="workbench-dialogs" inert={!agentMode && !dashboardMode} className={agentMode || dashboardMode ? "contents" : "hidden"}>
       <EditorPrompts />
       <ActionConfirmDialog

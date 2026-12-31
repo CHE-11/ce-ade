@@ -7,6 +7,7 @@ import { SkillMarketDialog } from "./SkillMarketDialog";
 import { ActionConfirmDialog } from "../../Dialogs/ActionConfirmDialog";
 import { cn } from "../../../lib/cn";
 import { panelSkills, skillDropTarget, skillGroupChecked, skillTree, type SkillNode } from "../../../lib/skill-tree";
+import { libraryProjectRoot } from "../../../lib/skills-library";
 import { revealInExplorer } from "../../../lib/git-client";
 import { disposeDocument, renameDocument } from "../../../lib/monaco/documents";
 import { openSavedProject } from "../../../lib/open-project";
@@ -59,7 +60,7 @@ function nameError(value: string) {
   return null;
 }
 
-export const SkillsPanel = memo(function SkillsPanel({ project, instance }: { project: string | null; instance?: string }) {
+export const SkillsAndPlugingsPanel = memo(function SkillsAndPlugingsPanel({ project, instance }: { project: string | null; instance?: string }) {
   const sid = useCallback((id: string) => (instance ? `${instance}-${id}` : id), [instance]);
   const ready = useSkills((state) => state.ready);
   const roots = useSkills((state) => state.roots);
@@ -196,14 +197,14 @@ export const SkillsPanel = memo(function SkillsPanel({ project, instance }: { pr
     await refresh();
   };
 
-  const openSkillsProject = async () => {
+  const openLibraryProject = async () => {
     if (!roots || openingProject) return;
     setOpeningProject(true);
     try {
-      const skillsProject = await useProjects.getState().ensure(roots.shared);
-      if (!(await openSavedProject(skillsProject.id))) return;
+      const libraryProject = await useProjects.getState().ensure(libraryProjectRoot(roots.shared));
+      if (!(await openSavedProject(libraryProject.id))) return;
       const layout = useLayout.getState();
-      layout.update({ projectsExplorerProjectId: skillsProject.id });
+      layout.update({ projectsExplorerProjectId: libraryProject.id });
       layout.showTool("projects");
       setNotice(null);
     } catch (caught) {
@@ -654,10 +655,10 @@ export const SkillsPanel = memo(function SkillsPanel({ project, instance }: { pr
           <button
             id={sid("skills-library-open-as-project")}
             type="button"
-            title="Open the shared skills folder as one project"
-            aria-label="Open skills as a Project"
+            title="Open skills and plugins as one project"
+            aria-label="Open skills and plugins as one project"
             disabled={!roots || openingProject}
-            onClick={() => void openSkillsProject()}
+            onClick={() => void openLibraryProject()}
             className={cn(actionClass, "size-6 disabled:opacity-40")}
           >
             <FolderOpen id={sid("skills-library-open-as-project-icon")} size={14} />

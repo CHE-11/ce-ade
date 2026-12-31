@@ -129,7 +129,7 @@ pub fn validate(files: &[Entry], limit: u64, count: usize) -> Result<u64, String
     Ok(size)
 }
 
-fn plain(path: &Path) -> Result<fs::Metadata, String> {
+pub(super) fn plain(path: &Path) -> Result<fs::Metadata, String> {
     let m = path.symlink_metadata().map_err(|e| e.to_string())?;
     #[cfg(windows)]
     if std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 != 0 {

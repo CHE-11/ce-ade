@@ -1,5 +1,9 @@
 import type { AppSettingsPatch, ConversationKey, DecisionKeyRequest, DecisionProvider, WriterAction } from "../../../types/git";
 
+export function devPairLaunch() {
+  return invoke<import("../../../types/git").DevPairLaunch | null>("dev_pair_launch");
+}
+
 export function runaway(action: import("../../../types/git").RunawayCommand, id?: string, config?: import("../../../types/git").RunawayConfig) {
   return invoke<import("../../../types/git").RunawayRun | null>("runaway", { action, id, config });
 }
@@ -63,6 +67,8 @@ export const computerRepository = {
     invoke<ComputerDiff>("computer_review", { project, base, report, merge, fileIndex, page }),
 };
 export const computerFiles = {
+  workspace: (context: import("../../../types/git").WorkspaceContext, action: import("../../../types/git").WorkspaceAction) =>
+    invoke<unknown>("computer_workspace", {context,action}),
   change:(project:string,source:string|undefined,before:ExchangeFile|undefined,after:ExchangeFile|undefined,apply=false)=>
     invoke<import("../../../types/git").ComputerChange|null>("computer_change",{project,source,before,after,apply}),
   decide: (workspace:string,turn:string,request:string,choice:string,answers?:Array<string|null>) =>
