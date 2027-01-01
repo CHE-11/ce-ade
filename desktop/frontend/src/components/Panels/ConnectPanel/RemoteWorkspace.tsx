@@ -5,13 +5,14 @@ import { useLayout } from "@/lib/stores/layout";
 import { useKeybindings } from "@/lib/commands";
 import { shortcutBinding, shortcutLabel } from "@/lib/shortcuts";
 import { useSettings } from "@/lib/stores/settings";
-import type { SessionState, TranscriptItem } from "@/lib/stores/agents";
+import type { SessionState } from "@/lib/stores/agents";
+import { remoteTranscript } from "@/lib/connect/remote-transcript";
 import type { AgentPreset, ThinkingMode } from "../../../../../types/git";
 import { AgentChat, HostProviderPicker } from "../../Agent/AgentChat";
 import { isComposerSubmit } from "../../Agent/AgentComposer";
 import type { ComposerInputHandle } from "../../Agent/ComposerInput";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { Files, Folder, FolderTree, GitBranch, Loader2, MessageSquarePlus, Paperclip, RefreshCw, SquareTerminal, TextSearch, X } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Files, Folder, FolderTree, GitBranch, MessageSquarePlus, Paperclip, RefreshCw, SquareTerminal, TextSearch, TreePine } from "lucide-react";
 import type { ConnectDevice } from "../../../../../types/git";
 import { useAgentRuns, useFollowAgentRuns } from "@/lib/connect/runs";
 import { useFollowAgentFiles } from "@/lib/connect/agent-files";
@@ -162,6 +163,8 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
   const [selected, setSelected] = useState(selections.get(host)?.chat ?? "");
   const [workspace, setWorkspace] = useState(selections.get(host)?.workspace ?? "");
   const [view, setView] = useState<"chats" | "files" | "changes">("chats");
+  const [explorerProject, setExplorerProject] = useState<string>();
+  const closeProjectsExplorer = useCallback(() => setExplorerProject(undefined), []);
   const [visited, setVisited] = useState<string[]>([]);
   const archiving = useHostProjects(state => state.archiving.has(JSON.stringify([host, selected])));
   const listed = catalog?.chats.find(row => row.id === selected);
@@ -277,6 +280,8 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
   const split = wide && !!selected && tool !== "chats";
   const fileView = (tool === "files" || tool === "changes") && files;
   const activeId = space?.id;
+  const mainWorkspace = catalog?.workspaces?.[space?.main ?? -1]?.id;
+  const projectsExplorerOpen = files && explorer && !!explorerProject && explorerProject === mainWorkspace;
   useEffect(() => {
     if (activeId && fileView) setVisited(old => old.includes(activeId) ? old : [...old, activeId]);
   }, [activeId, fileView]);
@@ -328,7 +333,7 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
   }
   function activate(id: string, showFiles = false) {
     if (creating) return;
-    const sameProject = id === catalog?.workspaces?.[space?.main ?? -1]?.id;
+    const sameProject = id === mainWorkspace;
     if (!sameProject) {
       setWorkspace(id);
       const last = [...openTabs].reverse().find(tab => catalog?.workspaces?.some(item =>
@@ -337,8 +342,12 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
       if (last) setProvider(last.provider);
       setOffset(0);
     }
-    if (showFiles && explorer) showExplorer();
-    setView(showFiles && !explorer && !(fileView && sameProject) ? "files" : "chats");
+    if (showFiles && explorer) {
+      setExplorerProject(current => current === id && sameProject ? undefined : id);
+      if (!sameProject) setView("chats");
+      return;
+    }
+    setView(showFiles && !(fileView && sameProject) ? "files" : "chats");
   }
 
   const canCreate = !!agent && online && !creating;
@@ -349,6 +358,7 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
   useFollowAgentFiles({
     host, session, workspace: files && explorer ? space?.id : undefined, git: !!space?.git, computer: name, title: place,
     writable: space?.writable ?? false, active: opened?.path || undefined,
+    closeProjectsExplorer: projectsExplorerOpen ? closeProjectsExplorer : undefined,
     reason: catalog?.access === "chat" ? "This device's access only allows reading" : "Changing the project folder needs Full control",
     unavailable: !catalog ? undefined : !files ? "This device's access does not include files. Change it on " + name + "."
       : !explorer ? "Update ce-ade on " + name + " to browse its files here." : undefined,
@@ -393,7 +403,7 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
   useLayoutEffect(() => {
     const source: HostProjects = {
       host, catalog, selected, tabs: tabs.map(tab => tab.id), workspace: space?.id,
-      files, canActivate: online && !creating, canCreate, browsing: fileView, loading, offset, page: setOffset, refresh, activate, open,
+      files, canActivate: online && !creating, canCreate, browsing: explorer ? projectsExplorerOpen : fileView, loading, offset, page: setOffset, refresh, activate, open,
       start: (id, provider) => void create(provider, undefined, id),
       archive: creating ? undefined : hostArchive(host, session, catalog), closeArchived: close,
     };
@@ -408,7 +418,7 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
     } else if (first && catalog.chats[0]) {
       open(catalog.chats[0]);
     }
-  }, [host, catalog, selected, tabs, space, files, fileView, loading, offset, creating, agent, online, client, pending]);
+  }, [host, catalog, selected, tabs, space, files, fileView, projectsExplorerOpen, loading, offset, creating, agent, online, client, pending]);
   useLayoutEffect(() => () => useHostProjects.setState({ source: undefined }), []);
 
   const access = !agent ? "Install an agent CLI on that computer to start a chat."
@@ -478,13 +488,13 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
           review={space?.id === id && space.managed && !!catalog?.git && Object.values(catalog.git).some(Boolean)}
           visible={space?.id === id && fileView} changes={tool === "changes"}/>
       </div>)}
-      {selected && catalog && <div id="daemon-selected" inert={archiving} className={cn("min-h-0 min-w-0 flex-1 flex-col overflow-auto",
+      {selected && catalog && <div id="daemon-selected" inert={archiving} className={cn("min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
         !split && tool !== "chats" ? "hidden" : "flex", split && "col-start-2 row-start-1 border-l border-zinc-800")}>
       <ChatSession key={selected} host={host} computer={name} attach={attach} providers={providers} unavailable={unavailable} session={session} chat={selected} drafts={drafts} workspace={files ? active?.id : undefined}
       catalog={catalog} agent={current?.provider ?? agent} creating={creating}
       switchProvider={(next, chosen) => create(next, selected, space?.id, chosen)} ready={!!current && !!active}
       modes={!!catalog?.modes} build={!!(catalog?.edit && active && (active.managed || (!active.git && active.writable)))}
-      directory={active?.managed ? active.name : "Project directory"} branch={active?.branch ?? undefined} access={access}
+      directory={active?.managed ? active.name : "Project directory"} managed={!!active?.managed} branch={active?.branch ?? undefined} access={access}
       path={catalog.projects[project]} showFiles={files && active ? () => explorer ? showExplorer() : browse(fileView ? "chats" : "files") : undefined}/></div>}
       {!selected && tool === "chats" && catalog && <div id="daemon-start-hint" className="m-auto flex max-w-full flex-col items-center gap-2 p-4 text-center text-xs text-zinc-400">
         {space && directories.length > 1 && <Combobox id="daemon-project" value={space.id} aria-label="Project directory" className="max-w-full"
@@ -503,10 +513,10 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
   </>;
 }
 
-function ChatSession({ host, computer, attach, providers, unavailable, branch, session, chat, directory, access, path, showFiles, drafts, modes, build, workspace, catalog, agent, switchProvider, ready, creating }: {
+function ChatSession({ host, computer, attach, providers, unavailable, branch, session, chat, directory, managed, access, path, showFiles, drafts, modes, build, workspace, catalog, agent, switchProvider, ready, creating }: {
   computer: string; attach: RefObject<((path: string) => void) | undefined>; branch?: string;
   providers: string[]; unavailable: (provider: string) => string | undefined;
-  directory: string; access: string; path?: string; showFiles?: () => void;
+  directory: string; managed: boolean; access: string; path?: string; showFiles?: () => void;
   host: string; agent: string; catalog: Catalog; ready: boolean; creating: boolean;
   switchProvider: (next: string, chosen?: Settings) => void;
   workspace?: string;
@@ -647,7 +657,8 @@ function ChatSession({ host, computer, attach, providers, unavailable, branch, s
           if (!current) return;
           if (!part) { dirty = readHistory = true; continue; }
           const append = offset > 0;
-          setLive(old => append && old?.turn === part.turn ? { ...part, prompt: old.prompt, text: old.text + part.text } : part);
+          setLive(old => append && old?.turn === part.turn ? { ...part, prompt: old.prompt, ruleCount: old.ruleCount,
+            skillCount: old.skillCount, text: old.text + part.text } : part);
           offset = part.offset;
           dirty ||= part.more;
         }
@@ -712,22 +723,9 @@ function ChatSession({ host, computer, attach, providers, unavailable, branch, s
     });
   }
 
-  const items = useMemo(() => {
-    const result: TranscriptItem[] = [];
-    function append(user: boolean, text: string, id: string) {
-      const base = { id, turnId: id, text };
-      result.push(user ? { ...base, kind: "user", context: [], media: [], at: 0 } : { ...base, kind: "message" });
-    }
-    history?.history.forEach((row, i) => append(row.user, row.text, "history-" + (history.before + i)));
-    if (live && live.turn === running) {
-      append(true, live.prompt, live.turn + "-prompt");
-      if (live.text) append(false, live.text, live.turn);
-    }
-    return result;
-  }, [history, live, running]);
+  const items = useMemo(() => remoteTranscript(history, live), [history, live]);
   const startedAt = useMemo(() => Date.now(), [running]);
-  // Only public text goes into the transcript. There is no Controller project
-  // or local provider session associated with these messages.
+  // There is no Controller project or local provider session associated with these messages.
   const remote: SessionState = {
     key, agent, name: chat, recordId: chat, items, historyLoaded: !!history, readingHistory: !history, readingOlder: busy,
     running: running ? { turnId: running, startedAt, prompt: live?.prompt ?? "", context: [], cancelling: false, workMode: mode } : null,
@@ -763,16 +761,13 @@ function ChatSession({ host, computer, attach, providers, unavailable, branch, s
     composer={{
       sid,
       projects: <div id={sid("agent-projects")} className="flex min-w-0 items-center justify-end gap-2 px-2 pb-2 text-xs">
-        <span id="daemon-access" title={access} className="min-w-0 flex-1 truncate text-[11px] text-zinc-400">{access}</span>
-        <button id="daemon-chat-directory" type="button" title={[path, branch && "Branch " + branch, access].filter(Boolean).join("\n")}
+        {!managed && <span id="daemon-access" title={access} className="min-w-0 flex-1 truncate text-[11px] text-zinc-400">{access}</span>}
+        <button id="daemon-chat-directory" type="button" title={[showFiles && "Show files", path, branch && "Branch " + branch, access].filter(Boolean).join("\n")}
           disabled={!showFiles} onClick={showFiles}
-          className="flex min-w-0 max-w-[55%] items-center gap-1 rounded px-1 text-zinc-200 enabled:hover:bg-zinc-800 focus-visible:ring-1 focus-visible:ring-sky-400">
-          <Folder id="daemon-directory-icon" size={14} className="shrink-0"/>
+          className="flex h-6 min-w-0 max-w-[55%] items-center gap-1 rounded px-1 text-zinc-200 enabled:hover:bg-zinc-800 focus-visible:outline-sky-500">
+          {managed ? <TreePine id="daemon-directory-icon" size={14} className="shrink-0 text-sky-400"/>
+            : <Folder id="daemon-directory-icon" size={14} className="shrink-0"/>}
           <span id="daemon-directory-label" className="truncate">{directory}</span>
-          {branch && branch !== directory && <>
-            <GitBranch id="daemon-branch-icon" size={12} className="shrink-0 text-zinc-400"/>
-            <span id="daemon-branch-label" className="truncate text-zinc-400">{branch}</span>
-          </>}
         </button>
       </div>,
       row: {
@@ -818,25 +813,22 @@ function ChatSession({ host, computer, attach, providers, unavailable, branch, s
           }
         },
       },
-      suggestions: <>
-        {!!pictures?.length && <ul id="daemon-pictures" aria-label="Attached images" className="flex flex-wrap gap-1.5 px-2 pb-1.5">
-          {pictures.map(picture => <li id={"daemon-picture-" + picture.id} key={picture.id} title={picture.error ?? picture.name}
-            className={cn("flex h-7 max-w-44 items-center gap-1.5 rounded border pr-0.5 pl-1 text-[11px]", picture.error ? "border-red-400/60 text-red-400" : "border-zinc-700 text-zinc-300")}>
-            <img id={"daemon-picture-preview-" + picture.id} src={picture.preview} alt="" className="size-5 shrink-0 rounded-sm object-cover"/>
-            <span id={"daemon-picture-name-" + picture.id} className="min-w-0 truncate">{picture.error ? "Upload failed" : picture.name}</span>
-            {!picture.upload && !picture.error && <Loader2 id={"daemon-picture-wait-" + picture.id} size={12} role="img" aria-label="Uploading" className="shrink-0 motion-safe:animate-spin"/>}
-            <button id={"daemon-picture-remove-" + picture.id} type="button" aria-label={"Remove " + picture.name} title="Remove"
-              onClick={() => removePicture(key, client, picture)}
-              className="flex size-5 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:ring-1 focus-visible:ring-sky-400">
-              <X id={"daemon-picture-remove-icon-" + picture.id} size={11}/>
-            </button>
-          </li>)}
-        </ul>}
-        {mention && choices.length > 0 && <div id="daemon-mentions" role="listbox" aria-label="Files" className="grid min-w-0 gap-1">
+      attachments: pictures?.length ? {
+        project: null,
+        media: pictures.map(({ id, name, preview, upload, error }) => ({
+          id, name, kind: "image", previewUrl: preview, uploading: !upload && !error, error,
+        })),
+        onRemoveMedia: id => {
+          const picture = pictures.find(item => item.id === id);
+          if (picture) removePicture(key, client, picture);
+          focus();
+        },
+      } : undefined,
+      suggestions: mention && choices.length > 0 && <div id="daemon-mentions" role="listbox" aria-label="Files" className="grid min-w-0 gap-1">
           {choices.map((path, i) => <button id={"daemon-mention-" + i} type="button" role="option"
             key={path} aria-selected={choice === i} title={path} onClick={() => insert(path)}
             className="truncate rounded px-2 py-1 text-left hover:bg-zinc-800 aria-selected:bg-zinc-700 focus-visible:outline-sky-500">{path}</button>)}
-        </div>}</>,
+        </div>,
       selectors: {
         agent, model, catalog: quotes, modelsLoading: !!probe?.loading,
         modelTitle: "Models on the selected computer · " + agent + (defaultModel ? " · Default " + defaultModel : ""),

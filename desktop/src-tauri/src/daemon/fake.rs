@@ -43,6 +43,12 @@ pub fn provider() {
             let (name, rest) = step.split_once(' ').unwrap_or((step, ""));
             match name {
                 "say" => text(rest.to_owned()),
+                // Records an action boundary without running a tool or reading a file.
+                "activity" => {
+                    let id = format!("activity-{turns}-{number}");
+                    say(json!({"update":{"sessionUpdate":"agent_thought_chunk", "content":{"text":"Fixture-only thought"}}}));
+                    say(json!({"update":{"sessionUpdate":"tool_call", "toolCallId":id, "title":"Read fixture-private.txt", "kind":"read", "status":"completed"}}));
+                }
                 "turns" => text(format!("turn {turns}")),
                 "pid" => text(format!("pid {}", std::process::id())),
                 // Checks for a stop between two chunks, as a real provider does.
@@ -163,6 +169,8 @@ impl Driver for Fake {
                 json!({"kind":"execute", "title":command, "rawInput":{"command":command}})
             };
             Event::Permission { id, call, preview: String::new() }
+        } else if let Some(update) = message.get("update") {
+            Event::Update(update.clone())
         } else {
             Event::Done(Outcome { stop_reason: id("done").unwrap_or_default(), ..Default::default() })
         }))

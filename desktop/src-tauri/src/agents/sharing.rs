@@ -195,6 +195,79 @@ fn clipped(text: &str, limit: usize) -> String {
     format!("{}…", &text[..text.floor_char_boundary(limit)])
 }
 
+/// Keep the companion's text rows, but give desktop Controllers the public
+/// boundaries of a saved turn. Never send thoughts, tool payloads or rule bodies.
+fn shared_history_row(message: &Value, index: usize, rich: bool) -> Option<Value> {
+    if let Some(user) = message.get("User").or_else(|| message.get("user")) {
+        let (text, rules, skills) = display_user_message(&joined_text(user.get("content")));
+        if text.is_empty() { return None; }
+        let mut row = json!({"user": true, "text": clipped(&text, 64_000)});
+        if rich {
+            row["index"] = json!(index);
+            row["ruleCount"] = json!(rules.len());
+            row["skillCount"] = json!(skills.map(|names| names.len()));
+        }
+        return Some(row);
+    }
+    let agent = message.get("Agent").or_else(|| message.get("agent"))?;
+    let text = joined_text(agent.get("content"));
+    if !rich {
+        return (!text.is_empty()).then(|| json!({"user": false, "text": clipped(&text, 64_000)}));
+    }
+    let content = agent["content"].as_array()?;
+    let mut parts = Vec::new();
+    let mut remaining = 64_000usize;
+    // Take the tail first so a long run keeps its final reply within the page budget.
+    for part in content.iter().rev().take(160) {
+        if let Some(value) = part.get("Text").or_else(|| part.get("text")) {
+            let text = part_text(value);
+            if text.trim().is_empty() { continue; }
+            if remaining == 0 { break; }
+            let text = clipped(&text, remaining);
+            remaining = remaining.saturating_sub(text.len());
+            parts.push(json!({"kind": "message", "text": text}));
+        } else if let Some(tool) = part.get("ToolUse").or_else(|| part.get("tool_use")) {
+            let name = tool["name"].as_str().unwrap_or_default();
+            let result = tool["id"].as_str().and_then(|id| agent["tool_results"].get(id));
+            let failed = result.is_some_and(|r| r["is_error"] == true || r["isError"] == true);
+            let status = if failed { "failed" } else if result.is_some() { "completed" } else { "interrupted" };
+            parts.push(json!({"kind": "tool", "toolKind": tool_kind(name, &tool["input"]), "status": status}));
+        } else if part.get("Thinking").or_else(|| part.get("thinking")).is_some() {
+            parts.push(json!({"kind": "thought"}));
+        }
+    }
+    parts.reverse();
+    if parts.is_empty() { return None; }
+    let mut row = json!({"user": false, "text": clipped(&text, 64_000), "index": index});
+    if parts.len() != 1 || parts[0]["text"] != row["text"] {
+        row["parts"] = json!(parts);
+    }
+    Some(row)
+}
+
+#[test]
+fn shared_history_keeps_public_boundaries_without_private_details() {
+    let agent = json!({"Agent": {"content": [
+        {"Text": "Checking the workspace."},
+        {"Thinking": {"text": "private thought"}},
+        {"ToolUse": {"id": "action", "name": "Read private path", "input": {"path": "private"}}},
+        {"Text": "All done."}
+    ], "tool_results": {"action": {"is_error": false, "output": "private output"}}}});
+    let rich = shared_history_row(&agent, 7, true).unwrap();
+    assert_eq!(rich, json!({"user": false, "text": "Checking the workspace.\nAll done.", "index": 7, "parts": [
+        {"kind": "message", "text": "Checking the workspace."},
+        {"kind": "thought"},
+        {"kind": "tool", "toolKind": "read", "status": "completed"},
+        {"kind": "message", "text": "All done."}
+    ]}));
+    assert_eq!(shared_history_row(&agent, 7, false).unwrap(), json!({"user": false, "text": rich["text"]}));
+
+    let prompt = "Follow these project rules from .ce-ade on every turn.\n\n--- rules/private.mdc ---\nprivate rule\n\n<!-- /ce-ade-rules -->\n\nFix this";
+    let user = json!({"User": {"content": [{"Text": prompt}]}});
+    assert_eq!(shared_history_row(&user, 6, true).unwrap(), json!({"user": true, "text": "Fix this", "index": 6, "ruleCount": 1, "skillCount": null}));
+    assert_eq!(shared_history_row(&user, 6, false).unwrap(), json!({"user": true, "text": "Fix this"}));
+}
+
 fn fake() -> bool {
     cfg!(debug_assertions) && std::env::var_os("CE_ADE_REMOTE_TEST").is_some()
 }
@@ -594,16 +667,20 @@ impl Share {
                 let mut start = limit;
                 let mut history = Vec::new();
                 let mut bytes = 0;
+                let rich = access >= Access::Chat;
                 while start > 0 && history.len() < 80 && bytes < 90_000 {
                     start -= 1;
-                    let m = &messages[start];
-                    let user = m.get("User").is_some();
-                    let mut text = joined_text(m[if user { "User" } else { "Agent" }].get("content"));
-                    if user { text = display_user_text(&record_cwd(&record), &text); }
-                    if text.is_empty() { continue; }
-                    let text = clipped(&text, 64_000);
-                    bytes += text.len();
-                    history.push(json!({"user":user, "text":text}));
+                    if let Some(entry) = shared_history_row(&messages[start], start, rich) {
+                        bytes += if rich { entry.to_string().len() } else { entry["text"].as_str().unwrap_or_default().len() };
+                        history.push(entry);
+                    }
+                }
+                // Keep the oldest reply with its prompt even when the page fills between them.
+                if rich && start > 0 && history.last().is_some_and(|row| row["user"] == false)
+                    && let Some(prompt) = shared_history_row(&messages[start - 1], start - 1, true).filter(|row| row["user"] == true)
+                {
+                    history.push(prompt);
+                    start -= 1;
                 }
                 history.reverse();
                 Ok(json!({"history":history, "before":start, "turn":active.map(|a| &a.turn),
@@ -617,8 +694,13 @@ impl Share {
                     else { return Ok(Value::Null) };
                 let text = a.text.get(offset..).ok_or(STALE)?;
                 let text = &text[..text.floor_char_boundary(48_000)];
-                Ok(json!({"turn":turn, "prompt":if offset == 0 { a.prompt.as_str() } else { "" }, "requests":answerable(&a.requests, access), "tool":a.tool,
-                    "text":text, "offset":offset+text.len(), "more":offset+text.len()<a.text.len()}))
+                let mut reply = json!({"turn":turn, "prompt":if offset == 0 { a.prompt.as_str() } else { "" }, "requests":answerable(&a.requests, access), "tool":a.tool,
+                    "text":text, "offset":offset+text.len(), "more":offset+text.len()<a.text.len()});
+                if access >= Access::Chat && offset == 0 {
+                    reply["ruleCount"] = json!(a.rule_count);
+                    reply["skillCount"] = json!(a.skill_count);
+                }
+                Ok(reply)
             }
             Send { chat, text, turn, mode, model, thinking, queue, workspace, images, fast } => {
                 let row = owned(&chat)?;
@@ -690,6 +772,8 @@ struct Active {
     window: bool,
     turn: String,
     prompt: String,
+    rule_count: usize,
+    skill_count: Option<usize>,
     text: String,
     requests: Vec<Value>,
     tool: String,
@@ -725,11 +809,12 @@ fn observe(share: &Share, state: &State, frame: Value) -> Option<Value> {
         if !belongs(request["project"].as_str()?) || share.chat(chat, None)?.project != project {
             return None;
         }
+        let (prompt, rules, skills) = display_user_message(request["prompt"].as_str().unwrap_or_default());
         state.active.insert(chat.to_owned(), Active {
             read_only: matches!(request["workMode"].as_str(), Some("plan" | "ask")),
             window: data["rules"]["window"] == true,
             project, turn: turn.to_owned(),
-            prompt: clipped(&display_user_text(data["cwd"].as_str()?, request["prompt"].as_str().unwrap_or_default()), 64_000),
+            prompt: clipped(&prompt, 64_000), rule_count: rules.len(), skill_count: skills.map(|names| names.len()),
             ..Default::default()
         });
     } else {

@@ -11,19 +11,23 @@ import { PdfPreview } from "../Editor/PdfPreview";
 
 const action = "shrink-0 rounded p-1 text-zinc-400 hover:bg-zinc-700 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-500";
 
+export type PreviewMedia = Pick<AgentMedia, "name" | "kind" | "previewUrl"> & Partial<Pick<AgentMedia, "path" | "mime">>;
+
 export function AttachmentPreviewButton({ id, project, item }: {
   id: string;
   project: string | null;
-  item: AgentContext | AgentMedia;
+  item: AgentContext | PreviewMedia;
 }) {
   const [open, setOpen] = useState(false);
-  const media = "kind" in item ? item : mediaInfo(item.path);
-  const name = "name" in item ? item.name : fileName(item.path);
-  const basename = fileName(item.path);
-  const absolute = isAbsolutePath(item.path);
-  const root = absolute ? item.path.slice(0, -basename.length) : project;
-  const path = absolute ? basename : item.path;
-  if (!root || (!media?.kind && !isPdfPath(path))) return null;
+  const original = item.path ?? "";
+  const media = "kind" in item ? item : mediaInfo(original);
+  const previewUrl = "previewUrl" in item ? item.previewUrl : null;
+  const basename = fileName(original);
+  const name = "name" in item ? item.name : basename;
+  const absolute = isAbsolutePath(original);
+  const root = absolute ? original.slice(0, -basename.length) : project;
+  const path = absolute ? basename : original;
+  if (!previewUrl && (!root || !path || (!media?.kind && !isPdfPath(path)))) return null;
 
   return (
     <>
@@ -34,9 +38,8 @@ export function AttachmentPreviewButton({ id, project, item }: {
       {open && createPortal(
         <PreviewDialog id={id + "-dialog"} name={name} onClose={() => setOpen(false)}>
           {media ? (
-            <MediaPreview id={id} project={root} path={path} kind={media.kind} mime={media.mime}
-              previewUrl={"previewUrl" in item ? item.previewUrl : null} />
-          ) : (
+            <MediaPreview id={id} name={name} project={root} path={path} kind={media.kind} mime={media.mime} previewUrl={previewUrl} />
+          ) : root && (
             <PdfPreview id={id + "-pdf"} project={root} path={path} mtimeMs={0}
               onOpenExternal={() => void openChange(root, path, "default")} />
           )}
@@ -79,19 +82,20 @@ export function PreviewDialog({ id, name, onClose, children }: {
   );
 }
 
-function MediaPreview({ id, project, path, kind, mime, previewUrl }: {
+function MediaPreview({ id, name, project, path, kind, mime, previewUrl }: {
   id: string;
-  project: string;
+  name: string;
+  project: string | null;
   path: string;
   kind: AgentMedia["kind"];
-  mime: string;
+  mime?: string;
   previewUrl: string | null;
 }) {
   const [source, setSource] = useState(previewUrl);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (previewUrl) return;
+    if (previewUrl || !project || !path || !mime) return;
     let current = true;
     void readBinaryFile(project, path).then(file => {
       if (current) setSource(`data:${mime};base64,${file.base64}`);
@@ -118,7 +122,7 @@ function MediaPreview({ id, project, path, kind, mime, previewUrl }: {
       ) : kind === "video" ? (
         <video id={id + "-video"} controls src={source} onError={failed} className="size-full object-contain" />
       ) : (
-        <img id={id + "-image"} src={source} alt={fileName(path)} onError={failed} className="max-h-full max-w-full object-contain" />
+        <img id={id + "-image"} src={source} alt={name} onError={failed} className="max-h-full max-w-full object-contain" />
       )}
     </div>
   );

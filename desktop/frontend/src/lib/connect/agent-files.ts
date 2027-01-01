@@ -42,7 +42,12 @@ export type ExplorerHost = {
   removed: (path: string) => void;
 };
 
-export const useAgentFiles = create<{ current?: ExplorerHost; unavailable?: string }>(() => ({}));
+export const useAgentFiles = create<{
+  host?: string;
+  current?: ExplorerHost;
+  unavailable?: string;
+  closeProjectsExplorer?: () => void;
+}>(() => ({}));
 
 /** An Agent answers only a few requests at once, and a large tree opens many folders. */
 export function limited(limit: number) {
@@ -105,15 +110,20 @@ const showsExplorer = (layout: LayoutState) => !layout.zen && (layout.left.open 
   layout.right.open && layout.right.active === "explorer" ||
   layout.bottomOpen && !layout.bottomCollapsed && layout.bottomTab === "explorer");
 
-type Input = Omit<ExplorerHost, "files" | "changes" | "online"> & { host: string; session: Session; workspace?: string; git: boolean; unavailable?: string };
+type Input = Omit<ExplorerHost, "files" | "changes" | "online"> & {
+  host: string; session: Session; workspace?: string; git: boolean; unavailable?: string;
+  closeProjectsExplorer?: () => void;
+};
 
-/** Publishes the selected worktree for the Explorer in the side panel. */
+/** Publishes the selected worktree for the Explorer and the Projects companion pane. */
 export function useFollowAgentFiles(input: Input) {
-  const { host, session, workspace, git, computer, title, writable, reason, active, unavailable } = input;
+  const { host, session, workspace, git, computer, title, writable, reason, active, unavailable, closeProjectsExplorer } = input;
   const { client, listeners, online } = session;
   const files = useMemo(() => workspace ? hostFiles(host, client, listeners, workspace) : undefined, [host, client, listeners, workspace]);
   const [changes, setChanges] = useState<{ key?: string; rows: ExplorerHost["changes"] }>({ rows: [] });
-  const showing = useLayout(showsExplorer);
+  const showing = useLayout(layout => showsExplorer(layout) || !!closeProjectsExplorer && !layout.zen && (
+    layout.left.open && layout.left.active === "projects" || layout.right.open && layout.right.active === "projects"
+  ));
   const actions = useRef(input);
   actions.current = input;
 
@@ -142,7 +152,7 @@ export function useFollowAgentFiles(input: Input) {
   const canAttach = !!input.attach;
   useLayoutEffect(() => {
     useAgentFiles.setState({
-      unavailable,
+      host, unavailable, closeProjectsExplorer: files ? closeProjectsExplorer : undefined,
       current: files && {
         files, computer, title, online, writable, reason, active,
         changes: changes.key === files.key ? changes.rows : [],
@@ -153,6 +163,8 @@ export function useFollowAgentFiles(input: Input) {
         removed: path => actions.current.removed(path),
       },
     });
-  }, [files, computer, title, online, writable, reason, active, changes, canAttach, unavailable]);
-  useLayoutEffect(() => () => useAgentFiles.setState({ current: undefined, unavailable: undefined }), []);
+  }, [host, files, computer, title, online, writable, reason, active, changes, canAttach, unavailable, closeProjectsExplorer]);
+  useLayoutEffect(() => () => {
+    if (useAgentFiles.getState().host === host) useAgentFiles.setState({}, true);
+  }, [host]);
 }

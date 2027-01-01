@@ -77,7 +77,7 @@ import { disposeDocument } from "../../../lib/monaco/documents";
 import { type MoveOpenFiles, dirName, fileName, filePath, isAbsolutePath, joinPath, projectKey, relativeTo, removedPaths, sameProject } from "../../../lib/paths";
 import { useAgents } from "../../../lib/stores/agents";
 import { activeTabOf, useEditor } from "../../../lib/stores/editor";
-import { domId, messageOf, missingFolderError } from "../../../lib/tree";
+import { domId as treeDomId, messageOf, missingFolderError } from "../../../lib/tree";
 import type { Workspace } from "../../../lib/use-git-ui";
 import { cancelPathDrag, startPathDrag, usePathDragHover, usePathDragPoint } from "../../../lib/path-drag";
 import { dragHas, isPathDrag, readPathDrag } from "../../../lib/workbench-drag";
@@ -162,6 +162,8 @@ function writeExplorerCache(key: string, value: Record<string, DirEntry[]>) {
 
 export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName, roots, workspace, chatFiles, host, reveal, visible = true, onOpenTerminal, onOpenFile, onClose, instance, inactiveProject = false, syncActive = false, onToggleSync }: Props) {
   const sid = (id: string) => (instance ? `${instance}-${id}` : id);
+  // The Agent may have both Explorers open; keep their tree IDs distinct.
+  const domId = (id: string, path: string) => treeDomId(host ? sid(id) : id, path);
   const isMultiRoot = Boolean(roots);
   const rootMap = useMemo(() => new Map((roots ?? []).map((item) => [item.id, item])), [roots]);
   const resolveLocation = useCallback(

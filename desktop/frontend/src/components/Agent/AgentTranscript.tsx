@@ -34,10 +34,11 @@ import { AgentMarkdown } from "./AgentMarkdown";
 import { ChatImage } from "./ChatImage";
 import { ToolCallCard } from "./ToolCallCard";
 
-function MessageIncludes({ id, kind, names }: { id: string; kind: "rule" | "skill"; names?: string[] }) {
-  if (!names) return null;
-  if (!names.length) {
-    return <span id={id} className="ml-auto block w-fit text-[11px] text-zinc-400">No {kind}s included</span>;
+function MessageIncludes({ id, kind, names, count = names?.length }: { id: string; kind: "rule" | "skill"; names?: string[]; count?: number }) {
+  if (count === undefined) return null;
+  const label = count === 0 ? `No ${kind}s included` : `${count} ${kind}${count === 1 ? "" : "s"} included`;
+  if (!names?.length) {
+    return <span id={id} className="ml-auto block w-fit px-1 py-0.5 text-[11px] text-zinc-400">{label}</span>;
   }
   return (
     <details id={id} className="group/includes ml-auto w-fit max-w-full text-xs text-zinc-400">
@@ -46,7 +47,7 @@ function MessageIncludes({ id, kind, names }: { id: string; kind: "rule" | "skil
         className="ml-auto flex w-fit cursor-pointer list-none items-center gap-1 rounded px-1 py-0.5 text-[11px] hover:bg-zinc-800 hover:text-zinc-200 focus-visible:outline-2 focus-visible:outline-sky-400"
       >
         <ChevronRight id={id + "-arrow"} aria-hidden size={12} className="group-open/includes:rotate-90" />
-        {names.length} {kind}{names.length === 1 ? "" : "s"} included
+        {label}
       </summary>
       <ul id={id + "-list"} className="mt-1 max-h-40 overflow-y-auto border-l border-zinc-700 pl-2 text-zinc-300">
         {names.map((name, index) => (
@@ -468,8 +469,8 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
             {item.text ? (
               <AgentMarkdown id={`${id}-text`} source={item.text} project={project} remote={remote} user copyCodeBlocks renderMermaid />
             ) : null}
-            <MessageIncludes id={id + "-rules"} kind="rule" names={item.rules} />
-            <MessageIncludes id={id + "-skills"} kind="skill" names={item.skills} />
+            <MessageIncludes id={id + "-rules"} kind="rule" names={item.rules} count={item.ruleCount} />
+            <MessageIncludes id={id + "-skills"} kind="skill" names={item.skills} count={item.skillCount} />
           </div>
           {!remote && <SwarmRunCard project={project} id={id+"-swarm"} turn={item.swarmId??item.turnId} />}
           {item.cheapId && <CheapRunCard project={project} id={id + "-cheap"} turn={item.cheapId} />}

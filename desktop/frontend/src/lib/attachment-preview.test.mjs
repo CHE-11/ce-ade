@@ -18,7 +18,7 @@ async function load(path, mocks) {
   return exports;
 }
 
-test("composer offers previews only for supported files and keeps removal available", async () => {
+async function attachmentsComponent() {
   const paths = await load("./paths.ts", { "./tree": {} });
   const mocks = {
     "../../lib/paths": paths,
@@ -32,9 +32,13 @@ test("composer offers previews only for supported files and keeps removal availa
     "../Editor/FileIcon": { FileIcon: () => null }, "../Editor/PdfPreview": {},
   };
   mocks["./AttachmentPreviewButton"] = await load("../components/Agent/AttachmentPreviewButton.tsx", mocks);
-  const { AgentComposerAttachments } = await load("../components/Agent/AgentComposerAttachments.tsx", mocks);
+  return (await load("../components/Agent/AgentComposerAttachments.tsx", mocks)).AgentComposerAttachments;
+}
+
+test("composer offers previews only for supported files and keeps removal available", async () => {
+  const AgentComposerAttachments = await attachmentsComponent();
   const html = renderToStaticMarkup(createElement(AgentComposerAttachments, {
-    sid: id => id, project: "C:/repo",
+    sid: id => id, project: "C:/repo", onRemoveContext: () => {}, onRemoveMedia: () => {},
     context: [
       { id: "pdf", path: "docs/guide.PDF" },
       { id: "image", path: "C:/external/logo.svg" },
@@ -50,4 +54,24 @@ test("composer offers previews only for supported files and keeps removal availa
     ["guide.PDF", "logo.svg", "paste.png", "demo.mp4"]);
   assert.equal(html.match(/aria-label="Remove /g).length, 6);
   assert.doesNotMatch(html, /<dialog/);
+});
+
+test("remote pictures show the same thumbnail, preview and remove actions without a local project", async () => {
+  const AgentComposerAttachments = await attachmentsComponent();
+  const html = renderToStaticMarkup(createElement(AgentComposerAttachments, {
+    sid: id => `daemon-${id}`, project: null, onRemoveMedia: () => {},
+    media: [
+      { id: "ready", name: "screenshot.png", kind: "image", previewUrl: "blob:ready" },
+      { id: "waiting", name: "waiting.png", kind: "image", previewUrl: "blob:waiting", uploading: true },
+      { id: "failed", name: "failed.png", kind: "image", previewUrl: "blob:failed", error: "Connection lost" },
+    ],
+  }));
+  assert.match(html, /id="daemon-agent-context"/);
+  assert.match(html, /id="daemon-agent-media-preview-ready" src="blob:ready"/);
+  assert.match(html, /aria-label="Preview screenshot.png"/);
+  assert.match(html, /aria-label="Uploading waiting.png"/);
+  assert.match(html, /aria-label="failed.png: Connection lost"/);
+  assert.match(html, />Upload failed</);
+  assert.equal(html.match(/aria-label="Remove /g).length, 3);
+  assert.doesNotMatch(html, /Outside project|<dialog/);
 });

@@ -226,7 +226,7 @@ export type AgentPermissionRequest = {
 };
 
 export type TranscriptItem =
-  | { kind: "user"; rules?: string[]; skills?: string[]; historyLabels?: string[]; cheapId?: string; swarmId?: string; planId?: string; id: string; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; at: number }
+  | { kind: "user"; rules?: string[]; skills?: string[]; ruleCount?: number; skillCount?: number; historyLabels?: string[]; cheapId?: string; swarmId?: string; planId?: string; id: string; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; at: number }
   | { kind: "message"; id: string; turnId: string; text: string }
   | { kind: "thought"; id: string; turnId: string; text: string }
   | ToolItem

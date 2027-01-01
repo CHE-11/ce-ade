@@ -11,6 +11,7 @@ import { ProjectsTreeSettings } from "@/components/Panels/ProjectsPanel/Projects
 import { readProjectsTreeView, writeProjectsTreeView } from "@/components/Panels/ProjectsPanel/projects-tree-view";
 import { BottomPanel } from "@/components/Panels/BottomPanel/BottomPanel";
 import { SidePanel } from "@/components/Panels/SidePanel/SidePanel";
+import { AgentExplorerPanelView } from "@/components/Panels/ExplorerPanel/AgentExplorerPanelView";
 import { useLayout } from "@/lib/stores/layout";
 import type { GitUi, Workspace } from "@/lib/use-git-ui";
 import { useEditor } from "@/lib/stores/editor";
@@ -224,14 +225,14 @@ async function agent(host: HTMLElement, args: Args) {
   await until("the end of remote access", () => useConnect.getState().view?.status === "off");
 }
 
-async function projectMenu(row: HTMLElement, merged = false) {
+async function projectMenu(row: HTMLElement, merged = false, filesLabel = "Show files") {
   row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: innerWidth - 10, clientY: innerHeight - 10 }));
   const menu = await until("Agent project context menu", () => document.querySelector<HTMLElement>('[role=menu][id^="project-menu-"]'));
   const group = menu.querySelector<HTMLElement>('[role=group][id^="project-menu-host-"]');
   check(group?.getAttribute("aria-label")?.includes("Office workstation"), "Missing Agent computer label");
   check(!!menu.querySelector('[id^="project-menu-remove-"]') === merged, "Local project commands on the wrong computer");
   const actions = [...group!.querySelectorAll<HTMLButtonElement>('[role=menuitem]')];
-  check(actions.map(item => item.textContent).join("|") === "Open project|New agent chat|Show files|Refresh", "Unexpected Agent project actions");
+  check(actions.map(item => item.textContent).join("|") === `Open project|New agent chat|${filesLabel}|Refresh`, "Unexpected Agent project actions");
   const bounds = menu.getBoundingClientRect();
   check(bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight, "Project menu clipped");
   const [open, create, files, refresh] = actions;
@@ -534,7 +535,7 @@ async function controller(host: HTMLElement, args: Args) {
   await until("keyboard mode cycling", () => get("daemon-agent-work-mode-label")?.textContent !== "Plan");
   await press("daemon-agent-work-mode");
   await press("daemon-agent-work-mode-agent");
-  await fill("daemon-agent-input", "say Connected\nask edit ran.txt\nquestion Continue?\nsay Finished");
+  await fill("daemon-agent-input", "say Connected\nask edit ran.txt\nquestion Continue?\nactivity\nsay Finished");
   check(document.activeElement === get("daemon-agent-input"), "The message field should have focus");
   await press("daemon-agent-send");
   await until("the approval", () => usable("daemon-decision-0-once"));
@@ -560,7 +561,20 @@ async function controller(host: HTMLElement, args: Args) {
   dialog.querySelector<HTMLInputElement>("#daemon-decision-0 input[type=radio]")!.click();
   await press("daemon-decision-0-submit");
   const transcript = () => get("daemon-agent-transcript")?.textContent ?? "";
-  await until("the finished reply", () => transcript().includes("Finished") && !get("daemon-agent-stop"));
+  const toggle = await until("the finished run with collapsed actions", () => {
+    const toggle = dialog.querySelector<HTMLButtonElement>('[id^="daemon-agent-run-"][id$="-toggle"]');
+    return toggle && transcript().includes("Run summary") && dialog.querySelector('[data-chat-reply]')?.textContent === "Finished" ? toggle : null;
+  });
+  check(toggle.textContent?.includes("Show actions (3)") && toggle.getAttribute("aria-expanded") === "false",
+    "Earlier public updates should be collapsed under the final reply");
+  layout(dialog, toggle.id, [320, 720, 1080]);
+  toggle.focus();
+  check(document.activeElement === toggle, "Run actions should be keyboard focusable");
+  await press(toggle.id);
+  await until("the earlier public update", () => Array.from(dialog.querySelectorAll('[data-chat-reply]')).some(row => row.textContent?.includes("Connected")));
+  check(!transcript().includes("Fixture-only thought") && !transcript().includes("fixture-private.txt"), "Private action details crossed the connection");
+  await press(toggle.id);
+  check(toggle.getAttribute("aria-expanded") === "false", "The actions should collapse again");
 
   await until("the request count to clear", () => attention() === "0");
   dialog.style.width = "1080px";
@@ -586,20 +600,47 @@ async function controller(host: HTMLElement, args: Args) {
   const transferred = new DataTransfer();
   transferred.items.add(new File([pixel], "pixel.png", { type: "image/png" }));
   get("daemon-agent-input")!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: transferred, bubbles: true, cancelable: true }));
-  const picture = await until("the uploaded image", () => {
-    const row = dialog.querySelector<HTMLElement>("#daemon-pictures li");
-    return row && !row.querySelector('[id^="daemon-picture-wait-"]') ? row : null;
+  const picture = await until("the uploaded image in the shared composer attachment row", () => {
+    const row = dialog.querySelector<HTMLElement>("#daemon-agent-context [data-attachment-id]");
+    return row && !row.querySelector('[id^="daemon-agent-media-uploading-"]') ? row : null;
   });
-  check(picture.textContent?.includes("pixel.png"), "The image failed: " + picture.title);
-  picture.querySelector("button")!.click();
-  await until("the removed image", () => !get("daemon-pictures"));
+  check(picture.textContent?.trim() === "pixel.png" && !!picture.querySelector('img[src^="blob:"]'), "The image failed: " + picture.title);
+  check(get("daemon-agent-context")!.compareDocumentPosition(get("daemon-agent-input")!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    "The attachment must appear above the message field, as it does in local chats");
+  const preview = picture.querySelector<HTMLButtonElement>('[aria-label="Preview pixel.png"]')!;
+  const attachments = get("daemon-agent-context")!;
+  layout(attachments, preview.id, [220, 360]);
+  attachments.style.width = "";
+  await press(preview.id);
+  await until("the decoded remote image preview", () => {
+    const image = get(preview.id + "-image") as HTMLImageElement | null;
+    return image?.naturalWidth && get(preview.id + "-dialog")?.hasAttribute("open");
+  });
+  await press(preview.id + "-dialog-close");
+  await until("the preview dismisses", () => !get(preview.id + "-dialog"));
+  await press(picture.querySelector<HTMLButtonElement>('[aria-label="Remove pixel.png"]')!.id);
+  await until("the attachment is removed and focus returns to the composer", () =>
+    !get("daemon-agent-context") && document.activeElement === get("daemon-agent-input"));
 
-  useLayout.setState(state => ({ left: { ...state.left, open: false } }));
+  useLayout.setState(state => ({ left: { ...state.left, open: true, active: "projects" } }));
   await press((await projectMenu(agentProject())).files.id);
-  await until("Explorer opened from the Agent project menu", () => useLayout.getState().left.open && useLayout.getState().left.active === "explorer");
+  const dock = await until("the remote file pane beside Projects", () => get("fixture-project-files"));
+  check(useLayout.getState().left.active === "projects" && selectedChat(), "Showing remote files replaced Projects or closed the chat");
+  check(dock.getBoundingClientRect().left >= get("fixture-projects")!.getBoundingClientRect().right - 1, "Files are not to the right of Projects");
+  const dockFile = await until("the remote README in the project file pane", () =>
+    [...dock.querySelectorAll<HTMLElement>('[id^="project-files-explorer-row-"]')].find(row => row.textContent?.trim() === "README.md"));
+  layout(dock, "project-files-explorer-close", [220, 360]);
+  await (await projectMenu(agentProject(), false, "Hide files")).dismiss();
+  dockFile.dispatchEvent(new MouseEvent("click", { ctrlKey: true, bubbles: true, cancelable: true }));
+  await until("the remote file selected", () => dockFile.getAttribute("aria-selected") === "true");
+  get("project-files-explorer-tree")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await until("Enter opens a remote editor tab", () => [...editorTabs()].some(tab => tab.textContent?.includes("README.md") && tab.getAttribute("aria-selected") === "true"));
+  await press("project-files-explorer-close");
+  await until("the file pane closes without closing the editor tab", () => !get("fixture-project-files") && [...editorTabs()].some(tab => tab.textContent?.includes("README.md")));
   await press("daemon-explorer-tab");
-  const explorer = get("fixture-explorer")!;
-  const fileRow = (name: string) => Array.from(get("fixture-explorer")?.querySelectorAll<HTMLElement>('[id^="explorer-row-"]') ?? []).find(row => row.textContent?.trim() === name);
+  const explorer = await until("the standalone Explorer toolbar still works", () => get("fixture-explorer"));
+  const fileRow = (name: string) => [...explorer.querySelectorAll<HTMLElement>('[id^="explorer-row-"]')]
+    .find(row => row.querySelector('[id^="explorer-name-"]')?.textContent?.trim() === name);
   const file = await until("the Agent's files in the built-in Explorer", () => fileRow("README.md"));
   check(usable("explorer-upload") && usable("explorer-new-file"), "The Explorer cannot add files in the chat's worktree");
   layout(explorer, "explorer-upload", [220, 360]);
@@ -704,15 +745,21 @@ async function controller(host: HTMLElement, args: Args) {
 function Workbench() {
   const computer = useConnect(state => state.view?.devices.find(device => device.id === state.remote && device.role === "agent"));
   const bottomOpen = useLayout(state => state.bottomOpen);
+  const left = useLayout(state => state.left);
+  const projectsExplorer = useAgentFiles(state => !!computer && state.host === computer.id && !!state.closeProjectsExplorer);
+  const workspace = { reportError: (error: string) => errors.push(error) } as Workspace;
   const paired = useConnect(state => state.view?.devices.some(device => device.role === "agent"));
   return <>
     <ConnectRuntime/>
     <div id="fixture-local" className={computer ? "hidden" : "contents"}><ConnectPanel/></div>
     {paired && <div id="fixture-workbench" className="flex min-h-0 flex-1">
       <aside id="fixture-projects" className="flex w-64 shrink-0 flex-col"><ProjectsPanel sidebar visible onAddProject={() => {}}/></aside>
-      {computer && <aside id="fixture-explorer" className="flex w-60 shrink-0 flex-col">
+      {computer && projectsExplorer && left.open && left.active === "projects" && <aside id="fixture-project-files" className="flex w-60 shrink-0 flex-col">
+        <AgentExplorerPanelView computerId={computer.id} workspace={workspace} projects/>
+      </aside>}
+      {computer && left.open && left.active === "explorer" && <aside id="fixture-explorer" className="flex w-60 shrink-0 flex-col">
         <SidePanel side="left" project="C:/Controller" projectName="Controller" allProjects={false}
-          workspace={{ reportError: (error: string) => errors.push(error) } as Workspace} ui={{} as GitUi}
+          workspace={workspace} ui={{} as GitUi}
           explorerReveal={null} searchSeed={null} onOpenTerminal={() => errors.push("Local terminal")} onAddProject={() => {}}/>
       </aside>}
       <main id="fixture-editor" className="flex min-h-0 flex-col">{computer && <RemoteWorkbench computer={computer}/>}</main>

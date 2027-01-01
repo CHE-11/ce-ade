@@ -1,6 +1,8 @@
 import { devPair } from "@/lib/dev-pair";
 import { selectedAgent, useConnect } from "@/lib/stores/connect";
 import { useAgentRuns } from "@/lib/connect/runs";
+import { useAgentFiles } from "@/lib/connect/agent-files";
+import { AgentExplorerPanelView } from "../components/Panels/ExplorerPanel/AgentExplorerPanelView";
 import { RemoteWorkbench } from "../components/Panels/ConnectPanel/RemoteWorkbench";
 import { ConnectRuntime } from "../components/Panels/ConnectPanel/ConnectRuntime";
 import { initialMode, useWorkspaceMode } from "../lib/window-state";
@@ -254,6 +256,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   }, [boot.ready, launchMode]);
   const agentMode = mode === "agent";
   const remote = useConnect(selectedAgent);
+  const remoteProjectsExplorerOpen = useAgentFiles(state => !!remote && state.host === remote.id && !!state.closeProjectsExplorer);
   const canLaunch = useAgentRuns(state => !!state.current && state.current.host === remote?.id && !state.current.busy);
   useEffect(() => {
     if (remote) showWorkspace("agent");
@@ -1153,8 +1156,20 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     () => resolveProjectsExplorerTarget(projectsExplorerProjectId, projects, groups) !== null,
     [projectsExplorerProjectId, projects, groups],
   );
-  const showLeftProjectsExplorer = !remote && showLeft && leftPane.active === "projects" && hasProjectsExplorerTarget;
-  const showRightProjectsExplorer = !remote && showRight && rightPane.active === "projects" && hasProjectsExplorerTarget;
+  const projectsExplorer = remote
+    ? remoteProjectsExplorerOpen && <AgentExplorerPanelView computerId={remote.id} workspace={workspace} projects />
+    : hasProjectsExplorerTarget && projectsExplorerProjectId && <ProjectsFilesPanel
+        targetId={projectsExplorerProjectId}
+        activeProjectPath={projectPath}
+        activeMultiProject={multiProject}
+        workspace={workspace}
+        visible
+        onOpenTerminal={openTerminal}
+        onClose={() => useLayout.getState().closeProjectsExplorer()}
+        instance="project-files"
+      />;
+  const showLeftProjectsExplorer = !!projectsExplorer && showLeft && leftPane.active === "projects";
+  const showRightProjectsExplorer = !!projectsExplorer && showRight && rightPane.active === "projects";
   const showBottom = bottomOpen && !zen;
   const bottomExpanded = showBottom && !bottomCollapsed;
   const fillCenter = bottomExpanded && maximized;
@@ -1254,19 +1269,10 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
               onReset={() => useLayout.getState().setSideWidth("left", LAYOUT_LIMITS.side.initial)}
               label="Resize primary side bar"
             />
-            {showLeftProjectsExplorer && projectsExplorerProjectId ? (
+            {showLeftProjectsExplorer ? (
               <>
                 <div id="project-files-panel-container" className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden border-r border-zinc-800" style={{ width: projectsExplorerWidth }}>
-                  <ProjectsFilesPanel
-                    targetId={projectsExplorerProjectId}
-                    activeProjectPath={projectPath}
-                    activeMultiProject={multiProject}
-                    workspace={workspace}
-                    visible
-                    onOpenTerminal={openTerminal}
-                    onClose={() => useLayout.getState().closeProjectsExplorer()}
-                    instance="project-files"
-                  />
+                  {projectsExplorer}
                 </div>
                 <Splitter
                   id="project-files-splitter"
@@ -1423,7 +1429,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
                 onAddProject={handleAddProject}
               />
             </div>
-            {showRightProjectsExplorer && projectsExplorerProjectId ? (
+            {showRightProjectsExplorer ? (
               <>
                 <Splitter
                   id="project-files-splitter"
@@ -1444,16 +1450,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
                   label="Resize project files explorer"
                 />
                 <div id="project-files-panel-container" className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden border-l border-zinc-800" style={{ width: projectsExplorerWidth }}>
-                  <ProjectsFilesPanel
-                    targetId={projectsExplorerProjectId}
-                    activeProjectPath={projectPath}
-                    activeMultiProject={multiProject}
-                    workspace={workspace}
-                    visible
-                    onOpenTerminal={openTerminal}
-                    onClose={() => useLayout.getState().closeProjectsExplorer()}
-                    instance="project-files"
-                  />
+                  {projectsExplorer}
                 </div>
               </>
             ) : null}

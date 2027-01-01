@@ -1156,7 +1156,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
         setOpen(expandKey, true);
         action();
       };
-      const hiding = source.browsing && tree.activeId === id && !source.catalog?.explorer;
+      const hiding = source.browsing && tree.activeId === id;
       return (
         <div id={domId("project-menu-host", id)} key={id} role="group" aria-label={name} className="not-first:mt-1 not-first:border-t not-first:border-zinc-700 not-first:pt-1">
           <div id={domId("project-menu-computer", id)} title={name} className="flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-zinc-400">

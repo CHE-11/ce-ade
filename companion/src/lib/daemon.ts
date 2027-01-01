@@ -52,8 +52,18 @@ export type Document = { text: string; revision: string };
 export type Entry = { path: string; directory?: boolean; line?: number; preview?: string; status?: string };
 type FileName = { workspace: string; path: string };
 type Version = FileName & { revision: string };
+type Includes = { ruleCount?: number; skillCount?: number | null };
+export type HistoryPart =
+  | { kind: "message"; text: string }
+  | { kind: "thought" }
+  | { kind: "tool"; toolKind: string; status: string };
+export type HistoryRow = Includes & {
+  user: boolean; text: string;
+  /** Optional on older Agents and for chat-only companion links. */
+  index?: number; parts?: HistoryPart[];
+};
 export type History = {
-  history: { user: boolean; text: string }[];
+  history: HistoryRow[];
   before: number;
   turn: string | null;
   queue?: { turn: string; text: string; failed?: boolean }[];
@@ -63,7 +73,7 @@ export type PermissionChoice = "once" | "deny" | "allowTurn" | "alwaysProject" |
 /** `choices` is missing on an older computer, which only knows once and deny. */
 export type Decision = { id: string; kind: "permission"; canAllow: boolean; choices?: PermissionChoice[]; title: string; preview: string }
   | { id: string; kind: "question"; questions: { question: string; options?: string[]; multiSelect?: boolean }[] };
-export type Live = {
+export type Live = Includes & {
   turn: string; prompt: string; tool: string; text: string; offset: number; more: boolean; requests: Decision[];
 };
 export type Change = { changed: string; list: boolean; history: boolean; files?: boolean; reset?: boolean };
