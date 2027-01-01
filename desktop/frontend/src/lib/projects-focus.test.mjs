@@ -72,6 +72,7 @@ test("Explorer tabs show Focus only when active and outside the Projects split",
 test("Focus logs match SDK exchanges, isolate completion logs and never revive cleared requests", async () => {
   const requests = [];
   const { generateFocus } = await load("./ai-chat-gateway.ts", {
+    "./stores/settings": { useSettings: { getState: () => ({ aiChat: {} }) } },
     "./completion-log": logs,
     "./chat-client": { aiChatGatewayKey: async () => "secret-token" },
     ai: {

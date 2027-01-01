@@ -12,7 +12,7 @@ import { contextMentionToken, mentionFilter, mentionSpans, parseMention, type Pa
 import { planFileName } from "../../lib/agent-plan";
 import { filterSlashCommands, slashCommands, type SlashCommand } from "../../lib/agent-slash";
 import { ImageInputNotice } from "../ModelInputs";
-import { rejectsImages } from "../../lib/agent-models";
+import { isThinkingLevel, rejectsImages } from "../../lib/agent-models";
 import { modeOf, securityProblem, modeProviders } from "../../lib/agent-modes";
 import { useAgentComposerModels } from "./useAgentComposerModels";
 import { nextWorkMode } from "../../lib/agent-work-modes";
@@ -30,6 +30,13 @@ import { readState, writeState } from "../../lib/workspace-state";
 import { AgentComposerAttachments } from "./AgentComposerAttachments";
 import { MentionPopover, SlashPopover, useAgentMentionItems, type MentionItem } from "./AgentComposerSuggestions";
 import { ChatProjects } from "./ChatProjects";
+import { ChatComputer, useRemoteDestination } from "./ChatComputer";
+import { QuotaContext, useQuotas, warnOnSend } from "./ComposerQuotas";
+import { chatProjects, scopeKey, useProjectScopeRevision } from "@/lib/chat-projects";
+import { backgroundProjects } from "../Panels/ProjectsPanel/host-projects";
+import type { RemoteDraft } from "@/lib/connect/host-composer";
+import { selectedAgent, useConnect } from "@/lib/stores/connect";
+import { FastToggle } from "../FastToggle";
 import { AgentComposerToolbar, AgentSelectors, ComposerToolbarRow } from "./AgentComposerToolbar";
 import { componentPrompt, pickComponent } from "../../lib/component-picker";
 import { pickDevComponent, pickWindowElement } from "../../lib/git-client";
@@ -148,6 +155,9 @@ const LocalComposer = memo(function LocalComposer({ onDirty, actions, project, s
         agent: current.agent,
         name: current.name,
         recordId: current.recordId,
+        newChat: current.historyLoaded && !current.readingHistory && !current.items.length && !current.older &&
+          !current.synced && !current.continuedContext && !current.running && !current.queue.length && !current.plan,
+        remoteDraft: current.remoteDraft,
         worktreeIntent: current.worktreeIntent,
         rewindNotice: current.rewind?.notice,
         running: current.running,
@@ -202,7 +212,7 @@ const LocalComposer = memo(function LocalComposer({ onDirty, actions, project, s
       picker.current?.abort();
       picker.current = null;
     };
-  }, [draftId, visible, disabled, session?.recordId]);
+  }, [draftId, visible, disabled, session?.recordId, session?.remoteDraft?.host]);
   const startPick = async (source: PickSource, full = false) => {
     if (!project || !draftId || disabled || !visible || picker.current) return;
     const controller = new AbortController();
@@ -345,11 +355,14 @@ const LocalComposer = memo(function LocalComposer({ onDirty, actions, project, s
   const mode = useMemo(() => modeOf(workMode, modes), [workMode, modes]);
   const enabled = useSettings(state => state.agents.enabledAgents);
   const security = mode.id === "security-test";
-  const configuration = securityProblem(mode, enabled);
   const scopeError = security && (media.length || context.length || session?.worktreeIntent)
     ? "Remove attachments or pending worktree creation to review this checkout." : null;
   const override = !mode.provider || mode.provider.trim().toLowerCase() === agent.trim().toLowerCase() ? mode.model : null;
   const model = override || choices.resolve(session?.model ?? "");
+  const configuration = choices.ignored(model || session?.model || "")
+    ? "Excluded by Model Ignore in AI Agent settings. Choose another model or harness."
+    : securityProblem(mode, enabled);
+  const quotas = useQuotas();
   const noImages = rejectsImages(model, choices.catalog);
   const imageBlocked = noImages && media.some(item => item.kind === "image");
   const skills = useSkills((state) => state.skills);
@@ -391,7 +404,7 @@ const LocalComposer = memo(function LocalComposer({ onDirty, actions, project, s
   const tabTarget = useTabDragComposer();
   const pointerTarget = usePathDragComposer();
   const { pathTarget, onDragOver, onDragLeave, onDrop, onPaste, rememberPaths, pickMedia } = useAgentComposerAttachments({
-    rootId, project, target, visible, multiProject, inputRef,
+    rootId, project, target, visible: visible && !session?.remoteDraft, multiProject, inputRef,
     insertPaths: tokens => insertDroppedMentions(tokens, insertPathMentions),
   });
   const dropTarget = pathTarget ?? tabTarget ?? pointerTarget;
@@ -544,7 +557,8 @@ const LocalComposer = memo(function LocalComposer({ onDirty, actions, project, s
     const store = useAgents.getState();
     if (!session || store.project !== project) return;
     const chat = store.states[session.key];
-    if (!chat || (chat.worktreeIntent && (chat.running || chat.queue.some(item => item.worktree) || !text.trim()))) return;
+    if (!chat || chat.remoteDraft || (chat.worktreeIntent && (chat.running || chat.queue.some(item => item.worktree) || !text.trim()))) return;
+    warnOnSend(quotas, agent, model);
     store.send(security && !text.trim() ? "/security-test" : text, { ...target, fromComposer: true });
     clearDraft();
   };
@@ -553,7 +567,7 @@ const LocalComposer = memo(function LocalComposer({ onDirty, actions, project, s
   const paste = (value: ComposerTransfer) => {
     if (!session || !visible || disabled || !inputRef.current || draftId !== draftIdRef.current) return;
     if (value.text) inputRef.current.insertText(value.text);
-    useAgents.getState().pasteAttachments(session.key, value);
+    if (!session.remoteDraft) useAgents.getState().pasteAttachments(session.key, value);
   };
   useImperativeHandle(actions, () => ({ draft, paste }));
 
@@ -570,6 +584,28 @@ const LocalComposer = memo(function LocalComposer({ onDirty, actions, project, s
     applyComposerEdit(edit);
   };
 
+  useProjectScopeRevision();
+  const extraProjects = project && session && chatProjects(scopeKey(project, agent, session.name)).length;
+  const localOnly = context.length || media.length ? "Remove local attachments before choosing another computer."
+    : session?.worktreeIntent ? "Cancel the pending local worktree before choosing another computer."
+    : extraProjects ? "Remove extra local projects before choosing another computer."
+    : undefined;
+  if (project && session?.remoteDraft) {
+    const remote = session.remoteDraft;
+    return <RemoteDraftComposer sid={sid} project={project} preferred={agent} draft={remote}
+      change={next => {
+        const store = useAgents.getState();
+        if (store.project === project && store.states[session.key]?.remoteDraft === remote) store.setRemoteDraft(session.key, next);
+      }}
+      blocked={session.newChat ? localOnly : "Only new chats can run on another computer. Switch back to This computer."}
+      text={text} inputRef={inputRef} disabled={disabled} setText={setDraftText} flush={flushDraft}
+      onCreated={() => {
+        const store = useAgents.getState();
+        if (draftIdRef.current !== draftId || textRef.current !== text || store.project !== project || store.states[session.key]?.remoteDraft !== remote) return;
+        clearDraft();
+        store.setRemoteDraft(session.key);
+      }}/>;
+  }
   const queue = session?.queue ?? [];
   const sendDisabled = disabled || !!configuration || !!scopeError || imageBlocked || (!security && !text.trim() && (media.length === 0 || !!session?.worktreeIntent)) ||
     (!!session?.worktreeIntent && (running || queue.some(turn => turn.worktree)));
@@ -579,6 +615,7 @@ const LocalComposer = memo(function LocalComposer({ onDirty, actions, project, s
       skillProject={visible && !disabled && workMode !== "simple" ? project ?? "" : undefined}
       onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}
       above={<>
+      {!security && configuration && <p id={sid("agent-model-error")} role="alert" className="px-2 pb-2 text-xs text-amber-300">{configuration}</p>}
       {security && <div className="flex flex-wrap items-center gap-2 px-1 pb-2 text-[11px] text-zinc-400">
         <span>Read only · {scopeError || configuration || modeProviders(mode).join(" · ")}</span>
         <button type="button" className="text-sky-400 hover:underline" onClick={() => useEditor.getState().openModes(mode.id)}>Configure agents</button>
@@ -604,8 +641,19 @@ const LocalComposer = memo(function LocalComposer({ onDirty, actions, project, s
         <AgentQueue id={sid("agent-queue")} queue={queue} target={target} project={project} multiProject={multiProject} dropTarget={dropTarget} />
       ) : null}
       {project && session && (
-        <div id={sid("agent-projects")} className="grid grid-cols-[1fr_clamp(6rem,100%_-_22rem,50%)_1fr] items-center gap-1 px-2 pb-2 text-xs">
-          <span id={sid("agent-projects-spacer")}/>
+        <div id={sid("agent-projects")} className={cn("grid items-center gap-1 px-2 pb-2 text-xs", extraProjects
+          ? "grid-cols-[minmax(0,1fr)_clamp(6rem,100%_-_22rem,50%)_minmax(0,1fr)]"
+          : "grid-cols-[minmax(0,1fr)_2rem_minmax(0,1fr)]")}>
+          <ChatComputer id={sid("agent-computer")} locked={disabled ? "This chat is open in another window" : localOnly}
+            onChange={session.newChat ? host => {
+              if (!host) return;
+              setSlash(null);
+              mentionRef.current = null;
+              setMention(null);
+              useAgents.getState().setRemoteDraft(session.key, {
+                host, mode: workMode === "ask" || workMode === "plan" ? workMode : "agent", model: "", thinking: null,
+              });
+            } : undefined}/>
           {!multiProject && (
             <ChatProjects getDraft={getDraft} readOnly={security || workMode === "plan" || workMode === "ask"} id={sid("agent-projects")} project={project}
               agent={session.agent} session={session.name} recordId={session.recordId} running={running} />
@@ -836,6 +884,57 @@ const LocalComposer = memo(function LocalComposer({ onDirty, actions, project, s
     </ComposerFrame>
   );
 });
+
+function RemoteDraftComposer({ sid, project, preferred, draft, change, text, inputRef, disabled, blocked, setText, flush, onCreated }: {
+  sid: (id: string) => string; project: string; preferred: string; draft: RemoteDraft; change: (next?: RemoteDraft) => void;
+  text: string; inputRef: React.RefObject<ComposerInputHandle | null>; disabled: boolean; blocked?: string;
+  setText: (value: string) => void; flush: () => void; onCreated: () => void;
+}) {
+  const { projects, providerPicker, link, space, agent, issue, installed, quotes, probe, offered, options, canFast, quotas } =
+    useRemoteDestination(sid, project, preferred, draft, change, blocked);
+  const { mode, model, thinking, host } = draft;
+  const chat = useSettings(state => state.chat);
+  const ctrlEnter = chat.sendKey === "ctrl-enter";
+  const focus = () => inputRef.current?.focusAtLastCaret();
+  const sendDisabled = disabled || !!issue || !space || !link.session?.online || !text.trim();
+  function send() {
+    if (sendDisabled || !space || selectedAgent(useConnect.getState())) return;
+    warnOnSend(quotas, agent, model);
+    flush();
+    backgroundProjects(host, link).start(space.id, agent, {
+      text, settings: { mode, model, thinking, fast: canFast && draft.fast }, onCreated,
+    });
+  }
+  return <QuotaContext.Provider value={quotas}><AgentComposer providerPicker={providerPicker} controlled={{
+    sid, projects,
+    row: { running: false, sendDisabled, submitHint: ctrlEnter ? "Ctrl+Enter" : "Enter", send, stop() {} },
+    input: {
+      id: sid("agent-input"), ref: inputRef, value: text, disabled, spellCheck: chat.spellCheck,
+      placeholder: installed ? "Ask " + agent : "Write a message…", onValue: setText, onBlur: flush, onCaret() {}, onPaste: () => false,
+      onKeyDown: event => {
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === "Enter") {
+          event.preventDefault();
+          if (isComposerSubmit(event, ctrlEnter)) send();
+          else inputRef.current?.insertText("\n");
+        } else if (event.key === "Tab" && event.shiftKey && options.length > 1) {
+          event.preventDefault();
+          change({ ...draft, mode: options[(options.findIndex(item => item.id === mode) + 1) % options.length].id as RemoteDraft["mode"] });
+        }
+      },
+    },
+    selectors: {
+      agent, model, catalog: quotes, modelsLoading: !!probe?.loading, modelTitle: "Models on the selected computer",
+      setModel: value => { change({ ...draft, model: value, thinking: null, fast: false }); focus(); },
+      allowThinking: !!thinking || offered.some(isThinkingLevel), offered, thinkingValue: thinking, thinkingOverride: thinking,
+      setThinking: value => { change({ ...draft, thinking: value }); focus(); },
+      workMode: mode, setWorkMode: value => change({ ...draft, mode: value as RemoteDraft["mode"] }), options,
+      closeMenu: focus, disabled: disabled || !installed,
+    },
+    tools: canFast && <FastToggle id={sid("agent-fast")} active={!!draft.fast} disabled={disabled}
+      onChange={fast => { change({ ...draft, fast }); focus(); }}/>,
+  }}/></QuotaContext.Provider>;
+}
 
 export function isComposerSubmit(event: React.KeyboardEvent, ctrlEnter: boolean) {
   return !event.altKey && (ctrlEnter

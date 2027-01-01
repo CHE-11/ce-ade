@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import {
   emptyFilters, gatewayRow, groupModels, modelHq, nextGatewaySort, updateDisabledModels,
 } from "./gateway-models.ts";
-import { chosenAiChatModel, shownAiChatModels } from "./ai-chat-models.ts";
+import { chatTabSelection, chosenAiChatModel, shownAiChatModels } from "./ai-chat-models.ts";
+import { modelIgnore } from "./agent-models.ts";
 
 const rows = [
   { id: "openai/a", name: "Alpha", regions: ["us", "eu"], noTraining: "all", zdr: "some",
@@ -16,6 +17,19 @@ const rows = [
 const hidden = new Set(["openai/b", "other/c"]);
 const ids = (filters, sort = null) => groupModels(rows, hidden, { ...emptyFilters, ...filters }, [], sort)
   .flatMap(([, models]) => models.map(model => model.id));
+
+test("Model Ignore filters Gateway providers and names separately from agent globs and manual visibility", () => {
+  const settings = { models: { vercel: "openai/a" }, modelIgnore: "Alpha\nmistral/*", hiddenModels: { vercel: ["openai/b"] } };
+  const ignored = modelIgnore(settings.modelIgnore, "vercel", rows);
+  assert.deepEqual(shownAiChatModels(rows, settings.hiddenModels.vercel, ignored).map(row => row.id), ["custom/model"]);
+  assert.equal(chatTabSelection(settings, rows, {}, undefined, ignored).model, "custom/model");
+  assert.equal(chatTabSelection(settings, rows, {}, "openai/a", ignored).model, "");
+  assert.equal(chatTabSelection(settings, rows, { model: "mistral/custom" }, undefined, ignored).model, "");
+  assert.equal(chatTabSelection(settings, rows, { model: "other/custom" }, undefined, ignored).model, "other/custom");
+  assert.equal(chosenAiChatModel([], [], "openai/a", modelIgnore("*", "vercel")), "");
+  assert.equal(modelIgnore("pi/*", "vercel", rows)("openai/a"), false);
+  assert.equal(modelIgnore("", "pi", rows)("other/c"), false);
+});
 
 test("Gateway filters combine provider, location, availability, coverage and all capabilities", () => {
   const filters = {

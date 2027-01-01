@@ -4,6 +4,8 @@ import { createPortal } from "react-dom";
 import type { AiChatAttachment } from "../../../../../types/git";
 import { chatModeRequest, listDirectory } from "@/lib/git-client";
 import { fileName, isImagePath } from "@/lib/paths";
+import { fileReferenceLabel } from "@/lib/api-chat-project-files";
+import { useProjects } from "@/lib/stores/projects";
 import { messageOf } from "@/lib/tree";
 import { readBinaryFile, readTextFile } from "@/lib/workbench-client";
 
@@ -39,6 +41,7 @@ export function ChatModeAttachmentDialog({ id, item, project, chatFolder, onClos
   id: string;
   onClose: () => void;
 }) {
+  const label = fileReferenceLabel(item.path, useProjects.getState().projects);
   const dialog = useRef<HTMLDialogElement>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   useLayoutEffect(() => {
@@ -68,8 +71,8 @@ export function ChatModeAttachmentDialog({ id, item, project, chatFolder, onClos
     >
       <div id={`${id}-panel`} className="flex max-h-[80vh] flex-col">
         <div id={`${id}-header`} className="flex items-center justify-between gap-3 border-b border-zinc-800 px-4 py-3">
-          <h2 id={`${id}-title`} className="truncate text-sm font-semibold" title={item.path}>
-            {item.selection != null ? "Selection · " : ""}{item.path}
+          <h2 id={`${id}-title`} className="truncate text-sm font-semibold" title={label}>
+            {item.selection != null ? "Selection · " : ""}{label}
           </h2>
           <button id={`${id}-close`} type="button" aria-label="Close preview" onClick={onClose}
             className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white">

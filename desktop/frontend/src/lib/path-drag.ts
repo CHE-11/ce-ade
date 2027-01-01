@@ -1,3 +1,4 @@
+import type { DragDropEvent } from "@tauri-apps/api/webview";
 import { useSyncExternalStore } from "react";
 import { dirName, filePath } from "./paths";
 import { useEditor } from "./stores/editor";
@@ -18,7 +19,7 @@ export type PathPoint = {
   y: number;
 };
 
-type PathDrag = PathHover & PathPoint & { composerId: string | null; composerKind: "agent" | "aichat" | null };
+type PathDrag = PathHover & PathPoint & { composerId: string | null };
 
 type AgentDragItem = { project: string; path: string; folder: boolean };
 
@@ -149,20 +150,66 @@ function folderInPanel(panel: HTMLElement, el: Element) {
   return row.dataset.explorerFolder === "true" ? path : dirName(path);
 }
 
-function placeAt(x: number, y: number): Pick<PathDrag, "composerId" | "composerKind" | "hoverPanelId" | "explorerFolder"> {
-  const empty = { composerId: null, composerKind: null, hoverPanelId: null, explorerFolder: null };
+type MarkdownDrop = { paths: string[]; x: number; y: number };
+const markdownDrops = new WeakMap<HTMLElement, (drop: MarkdownDrop) => void>();
+let highlighted: HTMLElement | null = null;
+
+/** Only mounted, editable document surfaces intercept the usual open-file drop. */
+export function registerMarkdownDrop(host: HTMLElement, insert: (drop: MarkdownDrop) => void) {
+  markdownDrops.set(host, insert);
+  host.dataset.markdownDrop = "";
+  return () => {
+    if (highlighted === host) highlightMarkdownDrop(null);
+    markdownDrops.delete(host);
+    delete host.dataset.markdownDrop;
+  };
+}
+
+function highlightMarkdownDrop(target: Element | null) {
+  const next = target?.closest<HTMLElement>("[data-markdown-drop]") ?? null;
+  if (highlighted === next) return;
+  if (highlighted) delete highlighted.dataset.markdownHover;
+  highlighted = next;
+  if (next) next.dataset.markdownHover = "";
+}
+
+/** Convert native pixels once. Only unhandled drops should open new editor tabs. */
+export function nativeFileDropTarget(payload: DragDropEvent) {
+  if (payload.type === "leave" || document.querySelector("[aria-modal=true]")) {
+    highlightMarkdownDrop(null);
+    return null;
+  }
+  const x = payload.position.x / window.devicePixelRatio;
+  const y = payload.position.y / window.devicePixelRatio;
+  const target = document.elementFromPoint(x, y);
+  highlightMarkdownDrop(payload.type === "drop" ? null : target);
+  if (payload.type !== "drop" || !target) return null;
+  return dropMarkdownFiles(target, { paths: payload.paths, x, y }) ? null : target;
+}
+
+function dropMarkdownFiles(target: Element, drop: MarkdownDrop) {
+  const host = target.closest<HTMLElement>("[data-markdown-drop]");
+  const insert = host && markdownDrops.get(host);
+  if (!insert) return false;
+  if (drop.paths.length) insert(drop);
+  return true;
+}
+
+function placeAt(x: number, y: number): Pick<PathDrag, "composerId" | "hoverPanelId" | "explorerFolder"> {
+  const empty = { composerId: null, hoverPanelId: null, explorerFolder: null };
   const el = document.elementFromPoint(x, y);
+  highlightMarkdownDrop(el);
   if (!(el instanceof Element) || !gesture) return empty;
   const chat = el.closest<HTMLElement>("[data-ai-chat-composer]")
     ?? el.closest("[data-chat-column]")?.querySelector<HTMLElement>("[data-ai-chat-composer]");
-  if (chat?.id) return { composerId: chat.id, composerKind: "aichat", hoverPanelId: null, explorerFolder: null };
+  if (chat?.id) return { ...empty, composerId: chat.id };
   const composer = el.closest<HTMLElement>("[data-agent-composer]");
-  if (composer?.id) return { composerId: composer.id, composerKind: "agent", hoverPanelId: null, explorerFolder: null };
+  if (composer?.id) return { ...empty, composerId: composer.id };
   const panel = el.closest<HTMLElement>("[data-explorer-panel]");
   if (!gesture.onMove || !panel || panel.dataset.explorerProject !== gesture.explorerKey) return empty;
   const hoverPanelId = panel.dataset.explorerPanel;
   if (!hoverPanelId) return empty;
-  return { composerId: null, composerKind: null, hoverPanelId, explorerFolder: folderInPanel(panel, el) };
+  return { ...empty, hoverPanelId, explorerFolder: folderInPanel(panel, el) };
 }
 
 export function editorDropGroup(target: Element) {
@@ -177,6 +224,7 @@ function endGesture(commit: boolean, release?: PointerEvent) {
   window.removeEventListener("pointercancel", onUp);
   window.removeEventListener("keydown", onKey, true);
   document.body.classList.remove("path-dragging");
+  highlightMarkdownDrop(null);
   const current = gesture;
   const snapshot = drag;
   const moved = current?.moved ?? false;
@@ -192,7 +240,7 @@ function endGesture(commit: boolean, release?: PointerEvent) {
   if (snapshot.composerId) {
     document.getElementById(snapshot.composerId)?.dispatchEvent(
       new CustomEvent("ce-ade-attach-path", {
-        detail: snapshot.composerKind === "agent" && current.agentItems?.length ? current.agentItems : {
+        detail: current.agentItems?.length ? current.agentItems : {
           path: current.path,
           relativePath: current.relativePath,
           folder: current.folder,
@@ -206,12 +254,13 @@ function endGesture(commit: boolean, release?: PointerEvent) {
     current.onMove?.(snapshot.explorerFolder);
     return;
   }
-  const group = target && editorDropGroup(target);
+  if (!target || !release) return;
+  const items = current.agentItems?.length ? current.agentItems : [current];
+  const paths = items.filter(item => !item.folder).map(item => filePath(item.project, item.path));
+  if (dropMarkdownFiles(target, { paths, x: release.clientX, y: release.clientY })) return;
+  const group = editorDropGroup(target);
   if (group && useEditor.getState().project) {
-    const items = current.agentItems?.length ? current.agentItems : [current];
-    for (const item of items) {
-      if (!item.folder) useEditor.getState().openFile(filePath(item.project, item.path), { group });
-    }
+    for (const path of paths) useEditor.getState().openFile(path, { group });
   }
 }
 

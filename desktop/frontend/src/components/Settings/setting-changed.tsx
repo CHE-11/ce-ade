@@ -55,9 +55,10 @@ type ChangedInput = {
   tabStyle?: import("../../../../types/git").TabStyle;
   treeStyle?: TreeStyle;
   commitVerbosity?: CommitVerbosity;
+  agentModelIgnore?: string;
   agentAlerts?: AgentAlerts;
   aiChatAlerts?: AiChatAlerts;
-  aiChat?: Pick<AiChatSettings, "presets" | "provider" | "models" | "hiddenModels" | "cloudflareAccountId" | "requestyRegion" | "litellmBaseUrl">;
+  aiChat?: Pick<AiChatSettings, "presets" | "provider" | "models" | "modelIgnore" | "hiddenModels" | "cloudflareAccountId" | "requestyRegion" | "litellmBaseUrl">;
 };
 
 /** Ids of settings and sections whose value is not the built-in default. */
@@ -217,6 +218,7 @@ export function changedSettingIds(input: ChangedInput) {
     section("git-ai-section", "git-ai-verbosity-field");
   }
 
+  mark("agent-settings-model-ignore", !!input.agentModelIgnore?.trim());
   if (input.agentAlerts) {
     const agentAlerts = normalizeAgentAlerts(input.agentAlerts);
     mark("notifications-agent-background", agentAlerts.whenBackground !== DEFAULT_AGENT_ALERTS.whenBackground);
@@ -228,6 +230,7 @@ export function changedSettingIds(input: ChangedInput) {
   }
   if (input.aiChat) {
     const aiChat = input.aiChat;
+    mark("ai-chat-settings-model-ignore", !!aiChat.modelIgnore?.trim());
     mark("ai-chat-settings-presets", !!aiChat.presets?.length);
     mark("ai-chat-settings-provider", aiChat.provider !== DEFAULT_AI_CHAT_SETTINGS.provider);
     mark("ai-chat-settings-cloudflare-account", aiChat.cloudflareAccountId.trim() !== DEFAULT_AI_CHAT_SETTINGS.cloudflareAccountId);

@@ -75,7 +75,6 @@ export function mapPreviewPoint(
   node: Node,
   offset: number,
   extent: (node: HTMLElement | undefined) => TextSpan,
-  activeEnd = 0,
   edge?: "start" | "end",
 ): MappedPoint | null {
   const resolved = edge ? resolveBoundary(node, offset, edge) : node.nodeType === Node.TEXT_NODE ? { node, offset } : resolveBoundary(node, offset, "start");
@@ -85,8 +84,7 @@ export function mapPreviewPoint(
   if (resolved.node.nodeType !== Node.TEXT_NODE) return { span, pos: edge === "end" || offset ? span.end : span.start };
   const element = resolved.node.parentElement;
   const run = element?.closest<HTMLElement>("[data-md-text]");
-  const prefix = item.closest("[data-offset]") ? activeEnd : 0;
-  const hint = run ? prefix + Number(run.dataset.mdText) : undefined;
+  const hint = run ? span.start + Number(run.dataset.mdText) : undefined;
   const sample = resolved.node.textContent ?? "";
   let pos = textOffset(source, span, sample, resolved.offset, hint);
   if (edge) {
@@ -118,10 +116,9 @@ export function mapPreviewRange(
   source: string,
   range: Range,
   extent: (node: HTMLElement | undefined) => TextSpan,
-  activeEnd = 0,
 ) {
-  let left = mapPreviewPoint(root, source, range.startContainer, range.startOffset, extent, activeEnd, "start");
-  let right = mapPreviewPoint(root, source, range.endContainer, range.endOffset, extent, activeEnd, "end");
+  let left = mapPreviewPoint(root, source, range.startContainer, range.startOffset, extent, "start");
+  let right = mapPreviewPoint(root, source, range.endContainer, range.endOffset, extent, "end");
   const hit = !left || !right || right.pos <= left.pos ? coveredBlocks(root, range) : [];
   if ((!left || !right) && hit.length) {
     if (!left) {

@@ -728,6 +728,17 @@ pub(super) fn spec(app: Option<&AppHandle>, request: &PromptRequest, chat: &str,
     kept.prompt = display_user_text(&request.project, &text);
     kept.attachments = Vec::new();
     if let Some(app) = app {
+        // Mode steps and queued workers can override the composer's selection.
+        let ignore = crate::app_settings::app_settings(app)?.agents.model_ignore;
+        if !ignore.trim().is_empty() {
+            let rules = crate::model_ignore::ModelIgnore::new(&ignore, &request.agent)?;
+            let id = request.model.as_deref().unwrap_or_default().trim();
+            let models = cached_models(&request.agent).unwrap_or_default();
+            let selected = models.iter().find(|row| if id.is_empty() { row.current } else { row.id.eq_ignore_ascii_case(id) });
+            if rules.matches(id, "") || selected.is_some_and(|row| rules.matches(&row.id, &row.name)) {
+                return Err("Excluded by Model Ignore in AI Agent settings. Choose another model or harness.".into());
+            }
+        }
         fill_skill_roots(app, &mut kept);
     }
     let mut rules = json!(Rules { worktree: request.worktree.clone(), memory: Memory::of(app), request: kept });

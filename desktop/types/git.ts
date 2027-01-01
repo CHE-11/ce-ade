@@ -80,6 +80,7 @@ export type ProviderUsage = {
   status: "ok" | "unsupported" | "unauthenticated" | "unavailable" | "failed";
   plan: string | null;
   credits: string | null;
+  paidOverage?: boolean;
   measuredAt: number;
   source: string;
   windows: QuotaWindow[];
@@ -1205,6 +1206,8 @@ export interface AgentSettings {
   models: Record<string, string>;
   /** Agent name to default thinking level. A missing agent uses the adapter default. */
   thinking: Record<string, ThinkingMode>;
+  /** One case-insensitive model or provider glob per line. */
+  modelIgnore: string;
   /** Agent name to model ids left out of the composer model picker. */
   hiddenModels: Record<string, string[]>;
   /** Agent name to model id to default thinking level. Wins over `thinking` for that model. */
@@ -1382,6 +1385,8 @@ export interface AiChatSettings {
   fast: boolean;
   provider: AiChatProvider;
   models: Record<string, string>;
+  /** Gateway model globs, independent of the agent settings. */
+  modelIgnore: string;
   /** Provider ID to model IDs hidden from Gateway pickers across the app. */
   hiddenModels: Record<string, string[]>;
   /** Reasoning effort for the next request. Empty leaves the provider default. */

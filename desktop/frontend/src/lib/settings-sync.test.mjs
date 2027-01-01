@@ -54,13 +54,13 @@ test("Settings refresh reaches an open picker even when older workbench requests
 });
 
 const base = { defaultAgent: "a", models: { a: "one" }, thinking: {}, modelThinking: {}, modelFast: {},
-  presets: [], workModes: [], hiddenModels: {}, enabledAgents: null, agentOrder: [], permissionMode: "ask" };
+  presets: [], workModes: [], modelIgnore: "", hiddenModels: {}, enabledAgents: null, agentOrder: [], permissionMode: "ask" };
 
 test("only the shared fields refresh, preserving draft edits and explicit clears", () => {
   const remote = { defaultAgent: "b", models: { b: "two" }, thinking: { b: "high" },
     modelThinking: { b: { two: "high" } }, modelFast: { b: { two: true } }, hiddenModels: { b: ["old"] },
     presets: [{ name: "Review", provider: "b", model: "two", thinking: "high", mode: "custom" }],
-    workModes: [{ id: "custom", label: "Custom" }],
+    workModes: [{ id: "custom", label: "Custom" }], modelIgnore: "test/*",
     enabledAgents: ["b"], agentOrder: ["b", "a"], permissionMode: "other" };
   const synced = withPreferences(base, remote);
   assert.deepEqual(synced, { ...remote, permissionMode: "ask" });

@@ -357,8 +357,8 @@ function ModelsPanelBody({ instance, visible }: { instance?: string; visible: bo
   const listed = useMemo(() => {
     const known = builtin?.length ? builtin : BUILTIN_AGENTS;
     const custom = agents.customAgents.map((agent) => agent.name.trim().toLowerCase()).filter(Boolean);
-    return selectableAgents(runtimeAgents([...known, ...custom]), agents.enabledAgents, agents.agentOrder);
-  }, [builtin, agents.customAgents, agents.enabledAgents, agents.agentOrder]);
+    return selectableAgents(runtimeAgents([...known, ...custom]), agents.enabledAgents, agents.agentOrder, agents.modelIgnore);
+  }, [builtin, agents.customAgents, agents.enabledAgents, agents.agentOrder, agents.modelIgnore]);
 
   const refresh = useCallback(async (force = false) => {
     setLoading(true);
@@ -417,11 +417,11 @@ function ModelsPanelBody({ instance, visible }: { instance?: string; visible: bo
     const rows: OfferedRow[] = [];
     for (const agent of listed) {
       const hidden = new Set(agents.hiddenModels[agent] ?? []);
-      const data = providerModels(agent, agents.models[agent] ?? "", catalog[agent] ?? [], advertised, catalog);
+      const data = providerModels(agent, agents.models[agent] ?? "", catalog[agent] ?? [], advertised, catalog, agents.modelIgnore);
       for (const model of data.rows) rows.push({ agent, id: model.id, name: model.name, hidden: hidden.has(model.id) });
     }
     return rows;
-  }, [listed, agents.hiddenModels, agents.models, catalog, advertised]);
+  }, [listed, agents.hiddenModels, agents.modelIgnore, agents.models, catalog, advertised]);
   const agentLabels = useMemo(() => {
     const labels = new Map<string, string>();
     for (const item of agents.customAgents) {

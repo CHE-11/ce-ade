@@ -193,10 +193,8 @@ export function agentEnabled(name: string, enabledAgents: readonly string[] | nu
 }
 
 /** Agents the editor menu offers. A missing list means every known agent, in `order` when one is saved. */
-export function selectableAgents(known: readonly string[], enabledAgents: readonly string[] | null | undefined, order?: readonly string[] | null) {
-  const unique = orderAgents(known, order);
-  if (enabledAgents == null) return unique;
-  return unique.filter((name) => agentEnabled(name, enabledAgents));
+export function selectableAgents(known: readonly string[], enabledAgents: readonly string[] | null | undefined, order?: readonly string[] | null, ignore = "") {
+  return orderAgents(known, order).filter(name => agentEnabled(name, enabledAgents) && !modelIgnore(ignore, name)(""));
 }
 
 const ANTIGRAVITY_EFFORT = /^(.*)-(xhigh|high|medium|low|minimal)$/;
@@ -512,14 +510,61 @@ export function sortModels<T extends AiChatModel>(rows: T[], sort: ModelSort) {
   });
 }
 
-export function providerModels(agent: string, defaultModelId: string, catalog: readonly AgentModelQuote[], advertised: readonly SessionModelCatalog[] | null, catalogs: Catalog = {}) {
+// Only * and ? are special. Retry the most recent star rather than backtracking through a user-supplied regex.
+function globMatches(pattern: string, text: string) {
+  let p = 0, i = 0, star = -1, retry = 0;
+  while (i < text.length) {
+    if (pattern[p] === "*") {
+      star = p++;
+      retry = i;
+    } else if (pattern[p] === "?" || pattern[p] === text[i]) {
+      p++;
+      i++;
+    } else if (star >= 0) {
+      p = star + 1;
+      i = ++retry;
+    } else return false;
+  }
+  while (pattern[p] === "*") p++;
+  return p === pattern.length;
+}
+
+const ignoreNone = () => false;
+
+/** Match provider, qualified or bare ID, and advertised names. Keep custom IDs covered before discovery. */
+export function modelIgnore(text: string | undefined, provider: string, models: readonly Pick<AiChatModel, "id" | "name" | "provider">[] = []): (id: string) => boolean {
+  if (!text?.trim()) return ignoreNone;
+  const patterns = text.toLowerCase().split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const matches = (value: string) => patterns.some(pattern => globMatches(pattern, value));
+  const source = provider.trim().toLowerCase();
+  if (matches(source) || matches(source + "/")) return () => true;
+  const named = new Set<string>();
+  for (const model of models) {
+    const id = model.id.toLowerCase();
+    const upstream = model.provider?.toLowerCase();
+    if ((model.name && matches(model.name.trim().toLowerCase())) ||
+        (upstream && (matches(upstream) || matches(upstream + "/" + id.split("/").at(-1))))) named.add(id);
+  }
+  return value => {
+    const id = value.trim().toLowerCase();
+    if (!id) return false;
+    const slash = id.indexOf("/");
+    return named.has(id) || matches(id) || matches(source + "/" + id) ||
+      (slash >= 0 && (matches(id.slice(0, slash)) || matches(id.slice(id.lastIndexOf("/") + 1))));
+  };
+}
+
+export function providerModels(agent: string, defaultModelId: string, catalog: readonly AgentModelQuote[], advertised: readonly SessionModelCatalog[] | null, catalogs: Catalog = {}, ignore = "") {
   const accessible = advertised && advertisedModelsFor(advertised, agent);
-  const resolvedDefault = canonicalAgentModel(agent, defaultModelId, accessible);
-  const quotes = agent === "codex" && accessible == null ? [] : quotesForAdvertised(catalog, accessible, agent, catalogs);
+  const available = agent === "codex" && accessible == null ? [] : quotesForAdvertised(catalog, accessible, agent, catalogs);
+  const ignored = modelIgnore(ignore, agent, ignore && accessible ? [...available, ...accessible] : available);
+  const saved = canonicalAgentModel(agent, defaultModelId, accessible);
+  const resolvedDefault = ignored(saved) ? "" : saved;
+  const quotes = ignore ? available.filter(row => !ignored(row.id)) : available;
   const rows = agent !== "codex" && resolvedDefault && !quotes.some(model => model.id === resolvedDefault)
     ? [...quotes, ...quotesForAdvertised(catalog, [{ id: resolvedDefault, name: resolvedDefault }], agent, catalogs)]
     : quotes;
-  return { rows, quotes, accessible, defaultModelId: resolvedDefault };
+  return { rows, quotes, accessible, defaultModelId: resolvedDefault, ignored, discovering: !accessible && !available.length };
 }
 
 export function composerModels(provider: ReturnType<typeof providerModels>, hiddenIds: readonly string[] = []) {
@@ -532,8 +577,7 @@ export function composerModels(provider: ReturnType<typeof providerModels>, hidd
   const hidden = new Set(hiddenIds);
   const catalog = provider.rows.filter(model => !hidden.has(model.id));
   // Keep saved choices during discovery. An authoritative provider response can retire them.
-  const discovering = !provider.accessible && provider.quotes.length === 0;
-  const allowed = (id: string) => !hidden.has(id) && (discovering || catalog.some(model => model.id === id));
+  const allowed = (id: string) => !hidden.has(id) && !provider.ignored(id) && (provider.discovering || catalog.some(model => model.id === id));
   const fallback = allowed(provider.defaultModelId) ? provider.defaultModelId : "";
   return { catalog, resolve: (id: string) => {
     const next = currentId(id);
@@ -558,10 +602,10 @@ export function aiChatPresetChoices(
   return { offered, problem };
 }
 
-export function presetChoices(preset: AgentPreset, settings: Pick<AgentSettings, "models" | "hiddenModels">,
+export function presetChoices(preset: AgentPreset, settings: Pick<AgentSettings, "models" | "hiddenModels" | "modelIgnore">,
   catalog: Catalog, advertised: readonly SessionModelCatalog[] | null) {
   const { provider, model, thinking } = preset;
-  const data = providerModels(provider, settings.models[provider] ?? "", catalog[provider] ?? [], advertised, catalog);
+  const data = providerModels(provider, settings.models[provider] ?? "", catalog[provider] ?? [], advertised, catalog, settings.modelIgnore);
   // A retired default can still appear in settings. Only offer live options once discovery finishes.
   const choices = composerModels(data.accessible ? { ...data, rows: data.quotes } : data, settings.hiddenModels[provider]);
   const selected = choices.catalog.find(row => row.id === model);
@@ -569,7 +613,7 @@ export function presetChoices(preset: AgentPreset, settings: Pick<AgentSettings,
     ?? (selected?.reasoning === false ? [] : null);
   const unavailable = choices.resolve(model) !== model;
   const problem = unavailable ? "Choose an available model." : !thinkingAllowed(offered, thinking) ? "Choose a supported thinking level." : null;
-  return { models: choices.catalog, offered, problem };
+  return { models: choices.catalog, offered, problem, ignored: data.ignored };
 }
 
 /** Output price per million tokens, used to color a model. */

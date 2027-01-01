@@ -87,6 +87,7 @@ type ModelComboboxProps = {
   loading: boolean;
   disabled: boolean;
   onChange: (model: string) => void;
+  statusFor?: (id: string) => { disabled: boolean; note: string; detail: string } | undefined;
   /** Toolbar chip. The menu is the same searchable list. */
   compact?: boolean;
   title?: string;
@@ -95,6 +96,8 @@ type ModelComboboxProps = {
   /** When false, a typed id that is not in `models` cannot be chosen. */
   allowCustom?: boolean;
   excludedIds?: readonly string[];
+  /** Also exclude custom IDs and previously saved choices that match Model Ignore. */
+  ignored?: (id: string) => boolean;
   allowEmpty?: boolean;
   /** Label for the empty choice. */
   emptyLabel?: string;
@@ -106,7 +109,7 @@ type ModelComboboxProps = {
 
 type Anchor = { left: number; width: number; maxHeight: number } & ({ top: number } | { bottom: number });
 
-export function ModelCombobox({ id, value, models, loading, disabled, onChange, compact = false, title, className, allowCustom = true, excludedIds, allowEmpty = true, emptyLabel, dense = false, onDefaultMenu }: ModelComboboxProps) {
+export function ModelCombobox({ id, value, models, loading, disabled, onChange, statusFor, compact = false, title, className, allowCustom = true, excludedIds, ignored, allowEmpty = true, emptyLabel, dense = false, onDefaultMenu }: ModelComboboxProps) {
   const listId = useId();
   const [box, setBox] = useState<Anchor | null>(null);
   const open = box !== null;
@@ -121,21 +124,26 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
   const matches = useMemo(() => !needle && !filtered ? models : filterPickerModels(models, needle, filters), [models, needle, filters, filtered]);
   const typed = query.trim();
   // Custom IDs and the default have no guaranteed capabilities.
-  const showCustom = !filtered && allowCustom && typed.length > 0
+  const showCustom = !filtered && allowCustom && typed.length > 0 && !ignored?.(typed)
     && !excludedIds?.some(id => id.toLowerCase() === needle)
     && !models.some((model) => model.id.toLowerCase() === needle);
   const showEmpty = allowEmpty && !filtered;
-  const options = matches.map((model) => model.id);
-  if (showEmpty) options.unshift("");
+  const statuses = useMemo(() => open && statusFor
+    ? new Map(["", ...models.map(model => model.id)].map(id => [id, statusFor(id)])) : undefined, [open, statusFor, models]);
+  const defaultStatus = statuses?.get("");
+  const options = matches.map(model => model.id).filter(id => !statuses?.get(id)?.disabled);
+  const preferred = showCustom && !options[0]?.toLowerCase().includes(needle) ? typed : options[0];
+  if (showEmpty && !defaultStatus?.disabled) options.unshift("");
   if (showCustom) options.push(typed);
-  const preferred = showCustom && !matches[0]?.id.toLowerCase().includes(needle) ? typed : matches[0]?.id;
-  const current = highlight !== null && options.includes(highlight)
+  const candidate = highlight !== null && options.includes(highlight)
     ? highlight
     : needle || filtered ? preferred : selected?.id ?? "";
+  const current = candidate !== undefined && options.includes(candidate) ? candidate : undefined;
   const index = current === undefined ? -1 : options.indexOf(current);
-  const rowIndex = showEmpty ? index - 1 : index;
-  const activeId = index < 0 ? undefined : current === "" ? `${id}-default`
-    : rowIndex >= matches.length ? `${id}-custom` : `${id}-option-${rowIndex}`;
+  // Disabled rows are still rendered, so their DOM indices differ from keyboard indices.
+  const rowIndex = matches.findIndex(model => model.id === current);
+  const activeId = current === undefined ? undefined : current === "" ? `${id}-default`
+    : rowIndex < 0 ? `${id}-custom` : `${id}-option-${rowIndex}`;
   const highlightStyle = "ring-1 ring-inset ring-sky-400";
 
   useLayoutEffect(() => {
@@ -199,6 +207,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
   }, [open, id]);
 
   const choose = (model: string) => {
+    if (statuses?.get(model)?.disabled) return;
     onChange(model);
     setBox(null);
     setQuery("");
@@ -247,7 +256,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
       >
         {compact ? <Cpu id={`${id}-icon`} size={12} className="shrink-0" /> : null}
         <span id={`${id}-value`} className={cn("min-w-0 truncate", compact ? "" : "flex-1 text-zinc-100")}>
-          {selected ? selected.name : value ? value : loading ? "Loading models…" : (emptyLabel ?? (compact ? "Default model" : "Default"))}
+          {selected ? selected.name : value && !ignored?.(value) ? value : loading ? "Loading models…" : (emptyLabel ?? (compact ? "Default model" : "Default"))}
         </span>
         {!compact && selected ? <ModelPrice id={id} model={selected} /> : null}
         {!compact ? <ChevronDown id={`${id}-chevron`} size={13} className="shrink-0 text-zinc-500" /> : null}
@@ -288,7 +297,8 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                     }
                     if (!options.length) return;
                     const step = event.key === "ArrowDown" ? 1 : -1;
-                    setHighlight(options[(index + step + options.length) % options.length]);
+                    const start = index < 0 && step < 0 ? 0 : index;
+                    setHighlight(options[(start + step + options.length) % options.length]);
                   }}
                   className="h-8 w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 text-sm text-zinc-100 outline-none focus:border-sky-500"
                 />
@@ -307,17 +317,21 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                     type="button"
                     role="option"
                     aria-selected={value === ""}
+                    disabled={defaultStatus?.disabled}
+                    title={defaultStatus?.detail}
                     onClick={() => choose("")}
                     onContextMenu={(event) => openDefaultMenu(event, "")}
-                    className={cn("flex w-full items-center px-2.5 py-1.5 text-left text-sm", value === "" ? "bg-zinc-800 text-zinc-50" : "text-zinc-300 hover:bg-zinc-800", current === "" && highlightStyle)}
+                    className={cn("flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-sm disabled:cursor-not-allowed disabled:opacity-60", value === "" ? "bg-zinc-800 text-zinc-50" : "text-zinc-300 hover:bg-zinc-800", current === "" && highlightStyle)}
                   >
                     {emptyLabel ?? "Default"}
+                    {defaultStatus && <span id={`${id}-default-note`} className={cn("truncate text-[11px]", !defaultStatus.disabled && "text-amber-400")}>{defaultStatus.note}</span>}
                   </button>
                 </li>}
                 {matches.map((model, index) => {
                   const priced = Number.isFinite(model.outputPerMillion);
                   const tone = priced ? TONE[priceTone(model.outputPerMillion)] : null;
                   const active = model.id === value;
+                  const status = statuses?.get(model.id);
                   return (
                     <li id={`${id}-option-${index}-row`} key={model.id} role="presentation" className="grid grid-cols-subgrid">
                       <button
@@ -325,10 +339,11 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                         type="button"
                         role="option"
                         aria-selected={active}
-                        title={model.name + " · " + model.id}
+                        disabled={status?.disabled}
+                        title={model.name + " · " + model.id + (status ? "\n" + status.detail : "")}
                         onClick={() => choose(model.id)}
                         onContextMenu={(event) => openDefaultMenu(event, model.id)}
-                        className={cn("col-span-full grid grid-cols-subgrid items-center px-2.5 py-1.5 text-left", active && tone ? tone.row : "hover:bg-zinc-800", active && !tone && "bg-zinc-800", current === model.id && highlightStyle)}
+                        className={cn("col-span-full grid grid-cols-subgrid items-center px-2.5 py-1.5 text-left disabled:cursor-not-allowed disabled:opacity-60", active && tone ? tone.row : "enabled:hover:bg-zinc-800", active && !tone && "bg-zinc-800", current === model.id && highlightStyle)}
                       >
                         <span id={`${id}-option-${index}-dot`} className={cn("size-2 shrink-0 rounded-full", tone?.dot ?? "bg-zinc-500")} aria-hidden="true" />
                         <span id={`${id}-option-${index}-text`} className="min-w-0">
@@ -338,6 +353,7 @@ export function ModelCombobox({ id, value, models, loading, disabled, onChange, 
                           <span id={`${id}-option-${index}-id`} className="block truncate font-mono text-[11px] text-zinc-500">
                             {model.id}
                           </span>
+                          {status && <span id={`${id}-option-${index}-note`} className={cn("block truncate text-[11px] tabular-nums", status.disabled ? "text-zinc-300" : "text-amber-400")}>{status.note}</span>}
                         </span>
                         <ModelIcons id={`${id}-option-${index}`} model={model} />
                         <ModelPrice id={`${id}-option-${index}`} model={model} />

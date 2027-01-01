@@ -5,7 +5,7 @@ import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { cn } from "../../../lib/cn";
-import { markdownSections } from "../../../lib/markdown-sections";
+import { markdownSections, type EditingBlock } from "../../../lib/markdown-sections";
 import { MermaidDiagram } from "../../Editor/MermaidDiagram";
 
 type PullRequestMarkdownProps = {
@@ -14,6 +14,8 @@ type PullRequestMarkdownProps = {
   className?: string;
   onOpenUrl: (url: string) => void;
   editorSection?: Components["section"];
+  editorImage?: Components["img"];
+  editorBlock?: EditingBlock & { slot: Components["slot"] };
 };
 
 const baseComponents: Components = {
@@ -83,13 +85,13 @@ function buildComponents(onOpenUrl: (url: string) => void, editorSection?: Compo
   };
 }
 
-export function PullRequestMarkdown({ id, source, className, onOpenUrl, editorSection }: PullRequestMarkdownProps) {
+export function PullRequestMarkdown({ id, source, className, onOpenUrl, editorSection, editorBlock, editorImage }: PullRequestMarkdownProps) {
   return (
     <div id={id} className={cn("text-sm wrap-break-word text-zinc-200", className)}>
       <Markdown
         remarkPlugins={[remarkGfm]}
-        rehypePlugins={[rehypeRaw, rehypeSanitize, ...(editorSection ? [markdownSections] : [])]}
-        components={buildComponents(onOpenUrl, editorSection)}
+        rehypePlugins={[rehypeRaw, rehypeSanitize, ...(editorSection ? [() => markdownSections(editorBlock)] : [])]}
+        components={{ ...buildComponents(onOpenUrl, editorSection), slot: editorBlock?.slot, img: editorImage ?? baseComponents.img }}
       >
         {source}
       </Markdown>

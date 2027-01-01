@@ -52,7 +52,7 @@ export function readTextFile(project: string, path: string) {
   return invoke<TextFile>("read_text_file", fileLocation(project, path));
 }
 
-function fileLocation(project: string, path: string) {
+export function fileLocation(project: string, path: string) {
   const roots = workspaceProjects(project);
   if (roots) {
     for (const saved of roots) {
@@ -90,6 +90,11 @@ export function writeTextFile(request: {
 }) {
   const location = fileLocation(request.project, request.path);
   return invoke<WriteResult>("write_text_file", { ...request, ...location });
+}
+
+/** The returned path is relative to the Markdown document's owning project. */
+export function markdownDropPath(project: string, document: string, source: string) {
+  return invoke<string>("markdown_drop_path", { project, document, source });
 }
 
 export function readBinaryFile(project: string, path: string) {

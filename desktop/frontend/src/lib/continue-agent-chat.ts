@@ -1,4 +1,4 @@
-import { BUILTIN_AGENTS, defaultThinking } from "./agent-models";
+import { BUILTIN_AGENTS, defaultThinking, modelIgnore } from "./agent-models";
 import { CONTINUE_AFTER_USAGE, conversationContext, hasConversation, isUsageExhausted, nextContinueAgent } from "./agent-continue";
 import { sameProject } from "./paths";
 import { sessionKey, useAgents } from "./stores/agents";
@@ -63,7 +63,8 @@ export function autoContinueFailedTurn(project: string, agent: string, session: 
   if (settings.autoContinue !== true || !isUsageExhausted(message)) return false;
   const state = useAgents.getState().states[sessionKey(agent, session)];
   if (!state || state.workMode !== "agent") return false;
-  const next = nextContinueAgent(agent, knownAgents(), settings.enabledAgents, settings.agentOrder, state.continueTried ?? []);
+  const available = knownAgents().filter(name => !modelIgnore(settings.modelIgnore, name)(""));
+  const next = nextContinueAgent(agent, available, settings.enabledAgents, settings.agentOrder, state.continueTried ?? []);
   if (!next) return false;
   return Boolean(continueChatOnProvider(project, { agent, session }, next, { auto: true }));
 }

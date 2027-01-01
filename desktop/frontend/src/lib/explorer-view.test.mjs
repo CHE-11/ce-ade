@@ -6,7 +6,7 @@ const hooks = registerHooks({
   resolve(name, context, next) {
     if (name === "./workspace-state") {
       return next("data:text/javascript," + encodeURIComponent(`
-        const state = new Map([["explorerView", { changedOnly: true }]]);
+        const state = new Map([["explorerView", { changedOnly: true, hideHiddenFiles: true, hideDotfiles: true }]]);
         export const readState = key => state.get(key);
         export const writeState = (key, value) => state.set(key, value);
       `));
@@ -14,10 +14,16 @@ const hooks = registerHooks({
     return next(["./paths", "./tree"].includes(name) ? name + ".ts" : name, context);
   },
 });
-const { explorerHiddenMatcher, explorerHiddenPaths, explorerSearchRows, explorerView, handleExplorerVisibilityShortcut } = await import("./explorer-view.ts");
+const { explorerHiddenPaths, explorerSearchRows } = await import("./explorer-view.ts");
 const initial = await import("./explorer-view.ts?initial");
 const restored = await import("./explorer-view.ts?restored");
 hooks.deregister();
+
+test("retired hidden-file preferences are ignored on load", () => {
+  assert.equal(Object.hasOwn(initial.explorerView(), "hideHiddenFiles"), false);
+  assert.equal(Object.hasOwn(initial.explorerView(), "hideDotfiles"), false);
+  assert.equal(initial.explorerView().changedOnly, true);
+});
 
 test("auto-reveal defaults on and remembers an opt-out across view changes and reloads", () => {
   assert.equal(initial.explorerView().autoReveal, true);
@@ -29,41 +35,11 @@ test("auto-reveal defaults on and remembers an opt-out across view changes and r
   restored.setExplorerView({ autoReveal: true, flat: false });
 });
 
-test("only attribute-hidden entries get indicators, and hidden parents suppress flat results", () => {
+test("only attribute-hidden entries get indicators", () => {
   const marked = explorerHiddenPaths({
     a: [{ relativePath: "a/.env", hidden: false }, { relativePath: "a/private", hidden: true }],
   }, ["a/.env", "b/secret.txt"]);
   assert.deepEqual([...marked].sort(), ["a/private", "b/secret.txt"]);
-  const paths = ["a/.env", "a/.config/app", "a/private/report", "b/private/report", "b/secret.txt"];
-  assert.deepEqual(paths.filter(explorerHiddenMatcher(marked)), ["a/private/report", "b/secret.txt"]);
-});
-
-test("Ctrl+H toggles hidden attributes once per press without changing other filters", () => {
-  const paths = ["hidden", "hidden/config", ".env", "src/.cache/index.ts", "src/app.ts", "private"];
-  const marked = new Set(["hidden", "src/app.ts"]);
-  const visible = () => {
-    const hidden = explorerHiddenMatcher(explorerView().hideHiddenFiles ? marked : null, path => path === "private");
-    return paths.filter(path => !hidden?.(path));
-  };
-  assert.equal(explorerView().hideHiddenFiles, false);
-  assert.deepEqual(visible(), paths.slice(0, -1));
-  const press = (overrides = {}) => {
-    let prevented = false, stopped = false;
-    handleExplorerVisibilityShortcut({
-      key: "h", ctrlKey: true, ...overrides,
-      preventDefault() { prevented = true; },
-      stopPropagation() { stopped = true; },
-    });
-    return [prevented, stopped];
-  };
-  for (const other of [{ ctrlKey: false }, { shiftKey: true }, { altKey: true }, { metaKey: true }, { key: "c" }]) {
-    assert.deepEqual(press(other), [false, false]);
-  }
-  assert.deepEqual(press(), [true, true]);
-  assert.deepEqual(press({ repeat: true }), [true, true]);
-  assert.deepEqual(visible(), [".env", "src/.cache/index.ts"]);
-  assert.deepEqual(press({ key: "H" }), [true, true]);
-  assert.deepEqual(visible(), paths.slice(0, -1));
 });
 
 const items = ["app", "app/index.ts", "App.ts", "apple.ts", "my-app.ts", "a-p-p.ts"].map(path => ({

@@ -54,7 +54,7 @@ type ModeInspectorProps = {
   providers: readonly string[];
   defaultAgent: string;
   providerLabel: (agent: string) => string;
-  modelsForProvider: (agent: string) => AgentModelQuote[];
+  modelsForProvider: (agent: string) => { models: AgentModelQuote[]; ignored: (id: string) => boolean };
   editable: boolean;
   onPatchMode: (update: Partial<ModeDefinition>) => void;
   onPatchNode: (update: Partial<ModeNode>) => void;
@@ -228,7 +228,7 @@ export const ModeInspector = memo(function ModeInspector({
               <RefreshCw size={12} className={cn(loading && "motion-safe:animate-spin")} />
             </button>
           </div>
-          <ModelCombobox id={sid(role.id + "-model")} models={provider ? modelsForProvider(provider) : []}
+          <ModelCombobox id={sid(role.id + "-model")} {...modelsForProvider(provider)}
             value={role.model ?? ""} loading={modelsLoading || loading} disabled={!provider} dense allowCustom
             emptyLabel="Provider default model" onChange={model => update({ model: model || null, thinking: null })} />
           <Combobox id={sid(role.id + "-thinking")} aria-label={role.title + " reasoning"} value={role.thinking ?? ""}
@@ -431,7 +431,7 @@ export const ModeInspector = memo(function ModeInspector({
               <ModelCombobox
                 id={sid("modes-node-model")}
                 value={node.model ?? ""}
-                models={nodeModels}
+                {...nodeModels}
                 loading={modelsLoading || activeProviderProbing}
                 disabled={false}
                 dense
@@ -837,7 +837,7 @@ export const ModeInspector = memo(function ModeInspector({
             <ModelCombobox
               id={sid("modes-model")}
               value={draft.model ?? ""}
-              models={modeModels}
+              {...modeModels}
               loading={modelsLoading || modeProbing}
               disabled={false}
               dense

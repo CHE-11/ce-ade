@@ -25,6 +25,7 @@ pub(crate) struct Snapshot {
     source: &'static str,
     plan: Option<String>,
     credits: Option<String>,
+    paid_overage: bool,
     measured_at: u64,
     today_tokens: Option<u64>,
     recent_tokens: Option<u64>,
@@ -103,6 +104,11 @@ fn codex(s: &mut Snapshot, v: &Value) {
     }
     for (id, limit) in limits {
         let credits = &limit["credits"];
+        if id == main_id && credits["hasCredits"] != false {
+            s.paid_overage = credits["unlimited"] == true
+                || number(&credits["balance"]).is_some_and(|n| n > 0.)
+                || (credits["hasCredits"] == true && credits["balance"].is_null());
+        }
         if credits["unlimited"] == true {
             s.credits = Some("Unlimited".into());
         } else if let Some(balance) = number(&credits["balance"]) {
@@ -146,6 +152,12 @@ fn copilot(s: &mut Snapshot, v: &Value) {
             .or_else(|| Some(100. * used? / limit.filter(|n| *n > 0.)?));
         if !unlimited && used_percent.is_none() && used.is_none() && limit.is_none() {
             continue;
+        }
+        if !id.to_ascii_lowercase().contains("completion")
+            && (row["overagePermitted"] == true || row["overage_permitted"] == true)
+            && used_percent.is_some_and(|n| n >= 100.)
+        {
+            s.paid_overage = true;
         }
         let date = row
             .get("resetDate")
@@ -245,11 +257,16 @@ fn claude_usage(s: &mut Snapshot, v: &Value) {
         }
     }
     let extra = &limits["extra_usage"];
-    if extra["is_enabled"] == true
-        && let Some(used) = number(&extra["utilization"])
-    {
-        s.windows
-            .push(quota("extra".into(), "Extra usage".into(), used, &Value::Null));
+    if extra["is_enabled"] == true {
+        let cap = number(&extra["monthly_limit"]);
+        let percent = number(&extra["utilization"]).or_else(|| {
+            Some(100. * number(&extra["used_credits"])? / cap.filter(|n| *n > 0.)?)
+        });
+        s.paid_overage = cap != Some(0.) && percent.is_none_or(|n| n < 100.);
+        if let Some(used) = percent {
+            s.windows
+                .push(quota("extra".into(), "Extra usage".into(), used, &Value::Null));
+        }
     }
 }
 
@@ -300,10 +317,14 @@ fn grok(s: &mut Snapshot, v: &Value) {
             .push(quota("plan".into(), label.into(), used, &v["resetsAt"]));
     }
     let extra = &v["payAsYouGo"];
+    let enabled = extra["enabled"] != false
+        && !matches!(extra["mode"].as_str(), Some("off" | "disabled" | "none"));
+    s.paid_overage = enabled && extra["mode"] == "unlimited";
     if let (Some(used), Some(limit)) = (
         number(&extra["usedCents"]),
         number(&extra["limitCents"]).filter(|n| *n > 0.),
     ) {
+        s.paid_overage = enabled && used < limit;
         s.windows.push(Window {
             id: "pay-as-you-go".into(),
             label: "Pay-as-you-go".into(),
@@ -378,6 +399,7 @@ fn empty() -> Snapshot {
         source: "CLI",
         plan: None,
         credits: None,
+        paid_overage: false,
         measured_at: milliseconds(SystemTime::now()),
         today_tokens: None,
         recent_tokens: None,
@@ -419,6 +441,25 @@ pub(crate) fn probe(provider: &str) -> Snapshot {
         }
     }
     s
+}
+
+// A paired composer only needs the blocking windows, never a plan, balance or activity.
+impl Snapshot {
+    pub(crate) fn picker_quota(&self) -> Value {
+        let exhausted: Vec<_> = self.windows.iter().filter(|row| {
+            !row.unlimited && !matches!(row.id.as_str(), "extra" | "pay-as-you-go")
+                && row.used_percent.map_or_else(
+                    || matches!((row.used, row.limit), (Some(n), Some(cap)) if cap > 0. && n >= cap),
+                    |n| n >= 100.,
+                )
+        }).map(|row| serde_json::json!({
+            "id": row.id, "label": row.label, "resetsAt": row.resets_at, "resetDate": row.reset_date,
+        })).collect();
+        serde_json::json!({
+            "measuredAt": self.measured_at, "exhausted": exhausted,
+            "paidOverage": !exhausted.is_empty() && self.paid_overage,
+        })
+    }
 }
 
 #[tauri::command]

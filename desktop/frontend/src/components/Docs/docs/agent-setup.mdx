@@ -23,6 +23,10 @@ Choose **Show AI Usage** from the command palette or select the gauge on the rig
 
 Choose **Used** or **Remaining** to change the meters. Colors reflect consumption. Hover over a reset countdown for the local date and time. Refresh one card or the whole list with the circular arrows. While visible, the panel checks account data every five minutes and after agent turns. Failed refreshes can leave a previous reading on screen with its timestamp.
 
+The chat composer checks limits on the computer that runs the chat. An exhausted provider or model stays visible but disabled in the picker. Hover for the affected limits and reset times. A model-specific limit leaves other models available. Missing or stale readings don't disable choices.
+
+If the account reports paid capacity after a limit is reached, the choice stays enabled and shows **Using Paid Overage**. This does not turn on billing. If a selected provider or model runs out, ce-ade keeps your selection and warns when you send. It still submits the message, which the provider may reject or charge for.
+
 | Provider | Account data |
 | --- | --- |
 | Codex | Usage windows and credit balance reported by the signed-in Codex app server. API key sessions do not expose subscription limits. |

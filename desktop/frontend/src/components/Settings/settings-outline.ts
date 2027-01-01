@@ -374,6 +374,11 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
         controls: [{ id: "agent-preset-add", label: "Add preset" }],
       },
       {
+        id: "agent-settings-model-ignore",
+        label: "Model Ignore",
+        keywords: "hide exclude filter models providers harnesses glob patterns wildcards",
+      },
+      {
         id: "agent-settings-run",
         label: "Run",
         keywords: "chat composer messages",
@@ -450,6 +455,11 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
           { id: "ai-chat-settings-provider-requesty", label: "Requesty", keywords: "requesty eu region api key token" },
           { id: "ai-chat-settings-provider-litellm", label: "LiteLLM", keywords: "litellm proxy base url api key token" },
         ],
+      },
+      {
+        id: "ai-chat-settings-model-ignore",
+        label: "Model Ignore",
+        keywords: "hide exclude filter models providers gateway glob patterns wildcards",
       },
       {
         id: "ai-chat-settings-presets",

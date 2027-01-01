@@ -16,6 +16,10 @@ fn codex_limits() {
     assert_eq!(s.windows[1].resets_at, Some(1800000000000));
     assert_eq!(s.windows[1].label, "Weekly limit");
     assert_eq!(s.credits.as_deref(), Some("12.5"));
+    assert_eq!(s.picker_quota(), json!({
+        "measuredAt":s.measured_at, "paidOverage":true,
+        "exhausted":[{"id":"codex-secondary", "label":"Weekly limit", "resetsAt":1800000000000u64, "resetDate":null}]
+    }));
 }
 
 #[test]
@@ -104,6 +108,14 @@ fn grok_plan_and_pay_as_you_go() {
     assert_eq!(s.windows[0].used_percent, Some(46.5));
     assert_eq!(s.windows[1].used, Some(100.08));
     assert_eq!(s.windows[1].limit, Some(100.));
+    assert!(!s.paid_overage);
+    report["usedPercent"] = json!(100);
+    for (mode, paid) in [("limited", true), ("disabled", false)] {
+        report["payAsYouGo"] = json!({"mode":mode,"usedCents":0,"limitCents":500});
+        let mut s = empty();
+        grok(&mut s, &report);
+        assert_eq!(s.picker_quota()["paidOverage"], paid);
+    }
     report["payAsYouGo"] = Value::Null;
     let mut s = empty();
     grok(&mut s, &report);
@@ -120,6 +132,20 @@ fn copilot_limits_and_unknown_providers() {
     assert!(s.windows.iter().any(|w| w.unlimited));
     assert!(s.windows.iter().any(|w| w.used_percent == Some(25.)));
     assert_eq!(probe("custom").status, Status::Unsupported);
+}
+
+#[test]
+fn picker_only_counts_available_overage() {
+    for (used, enabled) in [(99, true), (100, false)] {
+        let mut s = empty();
+        claude_usage(&mut s, &json!({"rate_limits_available":true,"rate_limits":{
+            "seven_day_opus":{"utilization":100}, "extra_usage":{"is_enabled":true,"utilization":used}
+        }}));
+        let reply = s.picker_quota();
+        assert_eq!(reply["paidOverage"], enabled);
+        assert_eq!(reply["exhausted"].as_array().unwrap().len(), 1);
+        assert_eq!(reply["exhausted"][0]["id"], "seven_day_opus");
+    }
 }
 
 #[test]

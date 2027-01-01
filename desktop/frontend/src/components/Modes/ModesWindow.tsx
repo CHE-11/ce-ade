@@ -326,8 +326,8 @@ const ModesEditor = memo(function ModesEditor({ requestedMode, onDirtyChange, on
   const providers = useMemo(() => {
     const known = runtimeBuiltins?.length ? runtimeBuiltins : BUILTIN_AGENTS;
     const custom = agents.customAgents.map((item) => item.name.trim().toLowerCase()).filter(Boolean);
-    return selectableAgents(runtimeAgents([...known, ...custom]), agents.enabledAgents, agents.agentOrder);
-  }, [runtimeBuiltins, agents.customAgents, agents.enabledAgents, agents.agentOrder]);
+    return selectableAgents(runtimeAgents([...known, ...custom]), agents.enabledAgents, agents.agentOrder, agents.modelIgnore);
+  }, [runtimeBuiltins, agents.customAgents, agents.enabledAgents, agents.agentOrder, agents.modelIgnore]);
 
   const customLabels = useMemo(() => {
     const map = new Map<string, string>();
@@ -351,18 +351,17 @@ const ModesEditor = memo(function ModesEditor({ requestedMode, onDirtyChange, on
   const modelsForProvider = useCallback(
     (agent: string) => {
       const key = agent.trim();
-      if (!key) return [];
-      const data = providerModels(key, agents.models[key] ?? "", modelCatalog[key] ?? [], advertised, modelCatalog);
-      return composerModels(data, agents.hiddenModels[key]).catalog;
+      const data = providerModels(key, agents.models[key] ?? "", modelCatalog[key] ?? [], advertised, modelCatalog, agents.modelIgnore);
+      return { models: composerModels(data, agents.hiddenModels[key]).catalog, ignored: data.ignored };
     },
-    [agents.models, agents.hiddenModels, modelCatalog, advertised],
+    [agents.models, agents.hiddenModels, agents.modelIgnore, modelCatalog, advertised],
   );
 
   const modelName = useCallback(
     (agent: string | null, modelId: string | null) => {
       if (!modelId?.trim()) return null;
       const key = agent?.trim() || defaultAgent;
-      const match = modelsForProvider(key).find((item) => item.id === modelId);
+      const match = modelsForProvider(key).models.find((item) => item.id === modelId);
       return match?.name ?? modelId;
     },
     [defaultAgent, modelsForProvider],
@@ -712,7 +711,7 @@ const ModesEditor = memo(function ModesEditor({ requestedMode, onDirtyChange, on
 
   const addNodeProviderForModels = addingNode?.provider || draft.provider || defaultAgent;
   const addNodeModels = useMemo(
-    () => (addingNode ? modelsForProvider(addNodeProviderForModels) : []),
+    () => (addingNode ? modelsForProvider(addNodeProviderForModels) : { models: [] }),
     [addingNode, addNodeProviderForModels, modelsForProvider],
   );
 
@@ -931,7 +930,7 @@ const ModesEditor = memo(function ModesEditor({ requestedMode, onDirtyChange, on
               <ModelCombobox
                 id={sid("modes-add-node-model")}
                 value={addingNode.model}
-                models={addNodeModels}
+                {...addNodeModels}
                 loading={modelsLoading}
                 disabled={false}
                 dense

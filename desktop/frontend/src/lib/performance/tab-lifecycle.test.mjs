@@ -211,6 +211,7 @@ async function editorComponents(state, jsx, overrides = {}) {
   const exports = {};
   const imports = {
     lazy: (await import("react")).lazy,
+    isMarkdownDocument: (await import("../markdown-links.ts")).isMarkdownDocument,
     isExcalidrawPath: () => false,
     isExternalFile: () => false,
     memo: fn => fn, useEffect() {}, useMemo: fn => fn(), useShallow: fn => fn,

@@ -10,6 +10,34 @@ export function selectionWindow(source: string, anchor: number, focus: number, s
   return { start, end, caret: left - start, selectionEnd: right - start, backward: anchor > focus };
 }
 
+// The rendered block already supplies the marker or frame. Keep its exact
+// spelling in the model while the caret is inside the visible content.
+export function blockMarkers(tag: string, text: string) {
+  let prefix = "", suffix = "";
+  if (/^H[1-6]$/.test(tag)) {
+    prefix = text.match(/^ {0,3}#{1,6}[ \t]+/)?.[0] ?? "";
+    suffix = prefix ? text.slice(prefix.length).match(/[ \t]+#+[ \t]*$/)?.[0] ?? ""
+      : text.match(/\n {0,3}(?:=+|-+)[ \t]*$/)?.[0] ?? "";
+  } else if (tag === "LI") {
+    prefix = text.match(/^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/)?.[0] ?? "";
+  } else if (tag === "BLOCKQUOTE") {
+    prefix = text.match(/^ {0,3}>[ \t]?/)?.[0] ?? "";
+  } else if (tag === "PRE") {
+    const fence = text.match(/^ {0,3}(`{3,}|~{3,})[^\n]*\n/);
+    if (fence) {
+      prefix = fence[0];
+      const close = text.slice(prefix.length).match(/(?:^|\n) {0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (close?.[1].startsWith(fence[1])) {
+        // Adjacent fences share a newline. Expose the raw block rather than
+        // putting new text on the closing fence's line.
+        if (close[0].startsWith("\n")) suffix = close[0];
+        else prefix = "";
+      }
+    }
+  }
+  return { prefix, suffix };
+}
+
 // Extend only when a native textarea selection would stop at a block edge.
 export function extendSelection(source: string, span: TextSpan, focus: number, key: string, mod: boolean) {
   if (mod && key === "Home") return 0;

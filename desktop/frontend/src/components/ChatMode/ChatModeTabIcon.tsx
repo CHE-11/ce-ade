@@ -1,5 +1,6 @@
 import { CircleCheck, CircleSlash, CircleX, Loader2, MessageSquare } from "lucide-react";
 import { chatTabSelection } from "@/lib/ai-chat-models";
+import { modelIgnore } from "@/lib/agent-models";
 import { modelProviderGroup } from "@/lib/model-groups";
 import type { createChatSession } from "@/lib/stores/ai-chat";
 import { useSettings } from "@/lib/stores/settings";
@@ -48,7 +49,7 @@ function LiveTabMark({ id, liveId, session: { useAiChat }, savedModel }: Props &
     return null;
   });
   return <TabMark id={id} liveId={liveId} status={status}
-    model={chatTabSelection(settings, models, options, previous).model} />;
+    model={chatTabSelection(settings, models, options, previous, modelIgnore(settings.modelIgnore, "vercel", models)).model} />;
 }
 
 export function ChatModeTabIcon({ id, liveId, session, savedModel }: Props) {

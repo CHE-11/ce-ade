@@ -10,6 +10,7 @@ import { cn } from "../../lib/cn";
 import { finishInteraction } from "../../lib/interaction-metrics";
 import { diffDocumentPath } from "../../lib/editor-actions";
 import { isExcalidrawPath, isPdfPath } from "../../lib/paths";
+import { isMarkdownDocument } from "../../lib/markdown-links";
 import { documentModel, loadDocument } from "../../lib/monaco/documents";
 import { MarkdownPreview, type MarkdownView } from "./MarkdownPreview";
 import { MarkdownToc, MarkdownToolbar, type MarkdownMode } from "./MarkdownToolbar";
@@ -185,7 +186,7 @@ const EditorGroup = memo(function EditorGroup({
   const [tocKey, setTocKey] = useState<string | null>(null);
   const readingPosition = useRef({ path: "", line: 1 });
   const fileKey = activeFile ? `${project}\0${activeFile.id}\0${activeFile.path}` : null;
-  const markdownKey = activeFileReady && (doc?.language === "markdown" || /\.(md|markdown|mdx|mdc|mdown|mkd)$/i.test(activeFile.path))
+  const markdownKey = activeFileReady && isMarkdownDocument(activeFile.path, doc?.language)
     ? fileKey
     : null;
   // Live edits depend on a stable view identity. Only heading navigation is file-specific.

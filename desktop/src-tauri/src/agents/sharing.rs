@@ -26,6 +26,7 @@ enum Request {
     List { offset: Option<usize> },
     Attention,
     Models { provider: String },
+    PickerQuota { provider: String },
     Create { project: usize, provider: String, workspace: Option<Uuid>, source: Option<String> },
     Entries { workspace: Uuid, path: String },
     OpenFile { workspace: Uuid, path: String },
@@ -76,7 +77,7 @@ impl Request {
             // These run programs that the project chooses.
             Inspect { .. } | Runs { .. } | Launch { .. } | Control { .. } => Access::Full,
             // Uploads stay outside the projects until `Place` or `Send` uses them.
-            Upload { .. } => Access::Chat,
+            Upload { .. } | PickerQuota { .. } => Access::Chat,
             Send { images: Some(_), .. } => Access::Chat,
             Attention | List { .. } | Models { .. } | Create { .. } | Archive { .. } | Read { .. } | Live { .. } | Send { .. } | Cancel { .. } | Permission { .. } | Question { .. } => Access::Phone,
             Entries { .. } | OpenFile { .. } | RefreshFile { .. } | Changes { .. } | Diff { .. } | Review { .. } | Search { .. }
@@ -438,7 +439,7 @@ impl Share {
         let installed = self.installed();
         Ok(json!({"chats":chats, "count":count, "providers":installed.providers, "models":installed.models,
             "efforts":installed.efforts, "defaultModels":installed.defaults, "modelNames":installed.names, "fastModels":installed.fast,
-            "continueChat":true, "refreshModels":true, "archive":true,
+            "continueChat":true, "refreshModels":true, "pickerQuota":access >= Access::Chat, "archive":true,
             "edit":true, "agents":true, "approve":true, "modes":true, "refreshFile":files, "outline":files, "explorer":files, "images":files, "language":full,
             "workspaces":workspaces, "files":if edit { "write" } else if files { "read" } else { "none" },
             "execution":{"terminal":full, "tasks":if full { &["*"][..] } else { &[] }},
@@ -569,6 +570,10 @@ impl Share {
             Runs { workspace } => self.processes.list(self, workspace, device),
             Launch { workspace, task, revision } => self.processes.launch(self, workspace, device, task, revision),
             Control { workspace, run, action } => self.processes.control(self, workspace, device, run, action),
+            PickerQuota { provider } => {
+                if !self.installed().providers.contains(&provider) { return Err("Choose an installed agent.".into()); }
+                Ok(crate::provider_usage::probe(&provider).picker_quota())
+            }
             Models { provider } => {
                 // An explicit lookup should also pick up CLI installs and removals
                 // since the last list, even inside the one-minute cache window.

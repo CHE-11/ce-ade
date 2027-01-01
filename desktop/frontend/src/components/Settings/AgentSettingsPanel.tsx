@@ -216,8 +216,8 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
   const visibleAgents = useMemo(() => runtimeAgents(agents), [agents]);
   const ordered = useMemo(() => orderAgents(visibleAgents, value.agentOrder), [visibleAgents, value.agentOrder]);
   const listed = useMemo(
-    () => selectableAgents(visibleAgents, value.enabledAgents, value.agentOrder),
-    [visibleAgents, value.enabledAgents, value.agentOrder],
+    () => selectableAgents(visibleAgents, value.enabledAgents, value.agentOrder, value.modelIgnore),
+    [visibleAgents, value.enabledAgents, value.agentOrder, value.modelIgnore],
   );
 
   useEffect(() => {
@@ -237,9 +237,6 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
     value.customAgents.find((custom) => custom.name.trim().toLowerCase() === name)?.label.trim() || builtinAgentLabel(name);
 
   const provider = ordered.includes(selectedProvider) ? selectedProvider : (ordered[0] ?? "");
-  const defaultOptions = !defaultAgent || listed.includes(defaultAgent)
-    ? listed
-    : [defaultAgent, ...listed];
 
   const filteredProviders = useMemo(() => {
     const needle = providerQuery.trim().toLowerCase();
@@ -255,10 +252,13 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
   }, [ordered, providerQuery, providerFilter, clis, customSet, value.enabledAgents, value.customAgents]);
 
   const modelsForProvider = (agent: string) =>
-    providerModels(agent, value.models[agent] ?? "", catalog[agent] ?? [], advertised, catalog);
+    providerModels(agent, value.models[agent] ?? "", catalog[agent] ?? [], advertised, catalog, value.modelIgnore);
 
-  const activeData = useMemo(() => modelsForProvider(provider), [provider, advertised, catalog, value.models]);
-  const defaultAgentData = useMemo(() => modelsForProvider(defaultAgent), [defaultAgent, advertised, catalog, value.models]);
+  const activeData = useMemo(() => modelsForProvider(provider), [provider, advertised, catalog, value.models, value.modelIgnore]);
+  const defaultAgentData = useMemo(() => modelsForProvider(defaultAgent), [defaultAgent, advertised, catalog, value.models, value.modelIgnore]);
+  const defaultIgnored = defaultAgentData.ignored("");
+  const defaultOptions = !defaultAgent || listed.includes(defaultAgent) || defaultIgnored ? listed : [defaultAgent, ...listed];
+  const customIgnored = activeData.ignored(customModel);
   const providerHidden = useMemo(() => new Set(value.hiddenModels[provider] ?? []), [value.hiddenModels, provider]);
   const providerThinking = value.thinking?.[provider] ?? "";
   const providerThinkingLabel = THINKING_LEVELS.find((level) => level.id === providerThinking)?.label;
@@ -342,7 +342,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
 
   const addCustomModel = () => {
     const id = customModel.trim();
-    if (!id || !provider) return;
+    if (!id || !provider || customIgnored) return;
     const hidden = value.hiddenModels[provider] ?? [];
     const patch: Partial<AgentSettingsDraft> = {
       models: { ...value.models, [provider]: id },
@@ -624,7 +624,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                 <div id="agent-providers-default-select-wrap" className="mt-1">
                   <AgentCombobox
                     id="agent-providers-default-select"
-                    value={defaultAgent}
+                    value={defaultIgnored ? "" : defaultAgent}
                     agents={defaultOptions}
                     labelFor={labelFor}
                     disabled={busy}
@@ -643,7 +643,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                     value={defaultAgentData.defaultModelId}
                     models={defaultAgentData.rows}
                     loading={modelsLoading}
-                    disabled={busy || !defaultAgent}
+                    disabled={busy || !defaultAgent || defaultIgnored}
                     allowCustom={false}
                     dense
                     emptyLabel="Let the agent decide"
@@ -666,7 +666,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                     id="agent-providers-default-thinking"
                     label={`${labelFor(defaultAgent)} default thinking`}
                     value={value.thinking?.[defaultAgent] ?? ""}
-                    disabled={busy || !defaultAgent}
+                    disabled={busy || !defaultAgent || defaultIgnored}
                     defaultLabel="Agent default"
                     offered={offeredThinking(advertised, defaultAgent, defaultAgentData.defaultModelId)}
                     onChange={(level) => setAgentThinking(defaultAgent, level)}
@@ -1011,7 +1011,7 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                               size="xs"
                               variant="outline"
                               type="button"
-                              disabled={busy || !agentOn(provider)}
+                              disabled={busy || !agentOn(provider) || activeData.ignored("")}
                               onClick={() => onChange({ defaultAgent: provider })}
                             >
                               <Star size={12} />
@@ -1485,7 +1485,8 @@ export const AgentSettingsPanel = memo(function AgentSettingsPanel({
                           id="agent-providers-custom-model-add"
                           size="xs"
                           type="button"
-                          disabled={busy || !customModel.trim()}
+                          disabled={busy || !customModel.trim() || customIgnored}
+                          title={customIgnored ? "Excluded by Model Ignore" : undefined}
                           onClick={addCustomModel}
                         >
                           <Plus size={12} />

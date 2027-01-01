@@ -1,8 +1,10 @@
 # ce-ade
 
-ce-ade is a desktop editor built around coding agents. You add the folders you work in as projects, open one, and get a quiet editor, a fast file index, terminals, Source Control, and an agent panel in the same window. Built-in agents run in ce-ade's own background service, which starts Codex, Claude, Copilot, OpenCode, Pi, Antigravity, and Grok Build through each agent's CLI.
+ce-ade is a heavily opintionated Agentic Development Environment. You add the folders you work in as projects, open one, and get a quiet editor, a fast file index, terminals, Source Control, and an agent panel in the same window. Built-in agents run in ce-ade's own background service, which starts Codex, Claude, Copilot, OpenCode, Pi, Antigravity, and Grok Build through each agent's CLI.
 
 Project Goals:
+- Isolation
+  - Eliminate ai agents from primary workspace
 - Ownership and independence
   - Maintain full control over the UI and user experience.
   - Develop and release features independently of third-party release cycles.

@@ -8,6 +8,8 @@ import { attachmentShownInline } from "@/lib/ai-chat-mentions";
 import { aiChatChip } from "@/lib/ai-chat-transfer";
 import { copyDraft, type ComposerTransfer } from "@/lib/composer-transfer";
 import { fileName } from "@/lib/paths";
+import { fileReferenceLabel } from "@/lib/api-chat-project-files";
+import { useProjects } from "@/lib/stores/projects";
 import { observeResize } from "@/lib/observe-resize";
 import { registerTranscriptFind } from "@/lib/transcript-find";
 import { useChatSession } from "./ChatModeSession";
@@ -52,6 +54,7 @@ const AiChatMessageRow = memo(function AiChatMessageRow({
   const time = formatTime(message.createdAt);
   if (message.role === "assistant" && !message.text.trim() && message.attachments.length === 0) return null;
   const shownAttachments = message.attachments.filter((item) => !attachmentShownInline(message.text, item));
+  const label = (path: string) => fileReferenceLabel(path, useProjects.getState().projects);
   return (
     <article
       id={sid(`ai-chat-message-${message.id}`)}
@@ -81,7 +84,7 @@ const AiChatMessageRow = memo(function AiChatMessageRow({
                 data-attachment-id={message.attachments.indexOf(item)}
                 key={`${item.path}:${item.selection ?? ""}:${index}`}
                 className="inline-flex max-w-full items-center gap-1 rounded-full bg-zinc-900/80 px-2 py-0.5 text-[11px] text-zinc-300"
-                title={item.selection ? `Selection from ${item.path}` : item.path}
+                title={item.selection ? `Selection from ${label(item.path)}` : label(item.path)}
               >
                 <FileIcon id={sid(`ai-chat-message-${message.id}-attachment-${index}-icon`)} path={item.path} folder={item.folder} size={11} />
                 <span id={sid(`ai-chat-message-${message.id}-attachment-${index}-label`)} className="truncate font-mono">
@@ -582,7 +585,7 @@ export function ChatModeTranscript({ sid, project, visible, onCopyConversation }
             <div id={sid("ai-chat-transcript-empty")} className="flex flex-1 flex-col items-center justify-center gap-2 px-6 py-6 text-center">
               <p id={sid("ai-chat-transcript-empty-title")} className="text-sm font-medium text-zinc-300">Ask AI Chat</p>
               <p id={sid("ai-chat-transcript-empty-copy")} className="max-w-sm text-xs leading-5 text-zinc-500">
-                {chatFolder ? "Paste a file or image, type @ to mention a file, or / to use a skill." : "Mention a file with @, filter with @dir: or @skill:, paste or drop files, or add the current selection with Ctrl+L. This chat can read what you attach and cannot change files."}
+                {chatFolder ? "Drop project files, paste a file or image, type @ for Chat files, or / for skills." : "Mention a file with @, filter with @dir: or @skill:, paste or drop files, or add the current selection with Ctrl+L. This chat can read what you attach and cannot change files."}
               </p>
             </div>
           ) : null}

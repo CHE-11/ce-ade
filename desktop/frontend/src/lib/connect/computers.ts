@@ -162,6 +162,7 @@ function follow(id: string) {
 
 export function useComputerLink(id: string, catalog = false) {
   useEffect(() => {
+    if (!id) return;
     const link = links.get(id) ?? follow(id);
     links.set(id, link);
     link.users++;

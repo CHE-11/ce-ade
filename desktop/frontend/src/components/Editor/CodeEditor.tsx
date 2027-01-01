@@ -13,6 +13,7 @@ import { installEndpointer } from "../../lib/Endpointer";
 import { installAutoCloseTag, installMultiTagRename } from "../../lib/monaco/tag-renaming";
 import { jsxCommentEdits } from "../../lib/monaco/jsx-comments";
 import { watchEditorSize } from "../../lib/monaco/layout";
+import { installMarkdownEditorDrop } from "../../lib/markdown-drop";
 import { attachCompletions } from "../../lib/monaco/inline-completion";
 import { documentModel, loadDocument, saveAllOnBlur } from "../../lib/monaco/documents";
 import { BASE_EDITOR_OPTIONS, editorOptions } from "../../lib/monaco/options";
@@ -452,6 +453,13 @@ export function CodeEditor({ project, groupId, tab, ready, focused, visible, rea
       }
     };
   }, [groupId, project, tab?.id, tab?.path, ready]);
+
+  useLayoutEffect(() => {
+    const instance = editorRef.current;
+    if (!instance || !visible || !ready || !tab || tab.path !== modelPath ||
+        instance.getModel() !== documentModel(project, tab.path)) return;
+    return installMarkdownEditorDrop(instance, project, tab.path);
+  }, [groupId, project, tab?.id, tab?.path, modelPath, ready, visible]);
 
   const wasHidden = useRef(false);
   useLayoutEffect(() => {

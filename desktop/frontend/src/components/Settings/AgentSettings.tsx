@@ -2,6 +2,7 @@ import { Combobox } from "@/components/Combobox";
 import { setCodeMode } from "../../lib/git-client";
 import { useSettings } from "../../lib/stores/settings";
 import { CompletionModelSelector } from "./CompletionModelSelector";
+import { ModelIgnore } from "./ModelIgnore";
 import { SettingsSwitch } from "./SettingsSwitch";
 import { Plus } from "lucide-react";
 import { lazy, memo, Suspense, useState, type ReactNode } from "react";
@@ -106,6 +107,7 @@ function CodeModeSelector() {
 export function agentDraftFrom(settings: AgentSettingsData): AgentSettingsDraft {
   return {
     ...settings,
+    modelIgnore: settings.modelIgnore ?? "",
     presets: (settings.presets ?? []).map(preset => ({ ...preset })),
     permissionMode: normalizePermissionMode(settings.permissionMode),
     codeMode: settings.codeMode,
@@ -190,6 +192,7 @@ export function agentSettingsFromDraft(draft: AgentSettingsDraft, builtins: read
     parallelChats: draft.parallelChats ?? "share",
     approvalAskModel: draft.approvalAskModel?.trim() ?? "",
     approvalAskThinking: isThinkingLevel(draft.approvalAskThinking ?? "") ? draft.approvalAskThinking : "",
+    modelIgnore: draft.modelIgnore,
     presets: draft.presets,
     workModes: draft.workModes,
     models, thinking, hiddenModels, modelThinking, modelFast: draft.modelFast, enabledAgents, agentOrder, autoContinue: draft.autoContinue === true, customAgents, mcpServers, alerts: normalizeAgentAlerts(draft.alerts), codeMode: draft.codeMode, chatRuntime: draft.chatRuntime, computerUse: draft.computerUse !== false, permissionAllow: Array.isArray(draft.permissionAllow) ? draft.permissionAllow.filter((rule) => rule && typeof rule.key === "string" && rule.key.trim()) : [] } };
@@ -252,6 +255,9 @@ export const AgentSettings = memo(function AgentSettings({ headerActions, runSet
         onChange={onChange}
         onSubmit={onSubmit}
       />
+
+      <ModelIgnore id="agent-settings-model-ignore" scope="coding agents" value={value.modelIgnore} busy={busy}
+        onChange={modelIgnore => onChange({ modelIgnore })} />
 
       <CodeModeSelector />
 

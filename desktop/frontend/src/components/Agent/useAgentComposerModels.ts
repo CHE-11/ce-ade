@@ -12,6 +12,7 @@ export function useAgentComposerModels(agent: string) {
   const modelsError = useAgentCatalog(state => state.modelsError);
   const defaultId = useSettings(state => state.agents.models[agent] ?? "");
   const hidden = useSettings(state => state.agents.hiddenModels?.[agent]);
+  const ignore = useSettings(state => state.agents.modelIgnore);
 
   useEffect(() => {
     const store = useAgentCatalog.getState();
@@ -23,9 +24,9 @@ export function useAgentComposerModels(agent: string) {
   }, [online, agent, advertised]);
 
   const choices = useMemo(() => {
-    const provider = providerModels(agent, defaultId, catalog[agent] ?? [], advertised, catalog);
-    return { ...composerModels(provider, hidden), accessible: provider.accessible };
-  }, [agent, defaultId, catalog, advertised, hidden]);
+    const provider = providerModels(agent, defaultId, catalog[agent] ?? [], advertised, catalog, ignore);
+    return { ...composerModels(provider, hidden), accessible: provider.accessible, ignored: provider.ignored };
+  }, [agent, defaultId, catalog, advertised, hidden, ignore]);
 
   return { ...choices, modelsLoading, modelsError };
 }

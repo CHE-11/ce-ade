@@ -1311,17 +1311,26 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
             {project.id === ALL_PROJECTS_ID ? null : (
               <>
                 {!bulk && <>
-                  {project.localPath && (
+                  {project.localPath && <>
+                    <ContextMenuItem
+                      id={domId("project-menu-explorer", project.id)}
+                      icon={<Files />}
+                      label={localFiles === project.id ? "Close Explorer" : "Open Explorer"}
+                      onClick={() => {
+                        close();
+                        toggleFiles(project);
+                      }}
+                    />
                     <ContextMenuItem
                       id={domId("project-menu-open-folder", project.id)}
                       icon={<FolderOpen />}
-                      label="Open in File Explorer"
+                      label="Open Native File Explorer"
                       onClick={() => {
                         close();
                         void revealInExplorer(project.path, { openFolder: true }).catch((caught) => notice(messageOf(caught)));
                       }}
                     />
-                  )}
+                  </>}
                   <ContextMenuItem
                     id={domId("project-menu-native-terminal", project.id)}
                     icon={<SquareTerminal />}

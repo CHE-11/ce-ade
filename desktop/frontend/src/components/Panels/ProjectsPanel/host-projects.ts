@@ -1,4 +1,5 @@
 import { useConnect } from "@/lib/stores/connect";
+import type { FirstTurn } from "@/lib/connect/host-composer";
 import { useComputerLink, useComputers, type Computer } from "@/lib/connect/computers";
 import { usePictures } from "@/lib/connect/pictures";
 import { create } from "zustand";
@@ -31,7 +32,7 @@ export type HostProjects = {
   page: (offset: number) => void;
   refresh: () => void;
   activate: (workspace: string, files?: boolean) => void;
-  start: (workspace: string, agent?: string) => void;
+  start: (workspace: string, agent?: string, first?: FirstTurn) => void;
   open: (chat: Chat) => void;
   archive?: (chat: string) => Promise<void>;
   closeArchived?: (chat: string) => void;
@@ -113,7 +114,7 @@ export function backgroundProjects(host: string, computer?: Computer): HostProje
     loading: !!computer?.loading, offset: computer?.offset ?? 0,
     page: offset => computer?.page(offset), refresh: () => computer?.refresh(),
     activate: (id, files) => navigate(source => source.activate(id, files)),
-    start: (id, agent) => navigate(source => source.start(id, agent)),
+    start: (id, agent, first) => navigate(source => source.start(id, agent, first)),
     open: row => navigate(source => source.open(row)),
     archive: hostArchive(host, session, catalog),
   };

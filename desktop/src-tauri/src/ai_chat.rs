@@ -213,6 +213,8 @@ pub struct EditableChatFile {
     pub grant: uuid::Uuid,
     #[serde(skip)]
     disk_hash: [u8; 32],
+    #[serde(skip)]
+    workspace_path: Option<PathBuf>,
 }
 
 // Never persist edit authority in the conversation, or send it to the model.
@@ -224,17 +226,19 @@ struct EditGrant {
     grant: uuid::Uuid,
     disk_hash: [u8; 32],
     snapshot_hash: [u8; 32],
+    workspace_path: Option<PathBuf>,
 }
 
 static REVIEWS: Mutex<Vec<EditGrant>> = Mutex::new(Vec::new());
 
 pub(crate) fn take_edit(root: &Path, project: &str, conversation: &str, path: &str,
-    grant: uuid::Uuid, original: &str) -> Result<[u8; 32], String> {
+    grant: uuid::Uuid, original: &str, workspace_path: Option<&Path>) -> Result<[u8; 32], String> {
     let mut reviews = REVIEWS.lock().unwrap_or_else(|e| e.into_inner());
     let snapshot: [u8; 32] = Sha256::digest(original.as_bytes()).into();
     let index = reviews.iter().position(|item| item.grant == grant && item.root == root &&
         item.project == project && item.conversation == conversation && item.path == path &&
-        item.snapshot_hash == snapshot).ok_or("This file is not authorized by the current Agent turn. Attach it again.")?;
+        item.snapshot_hash == snapshot && item.workspace_path.as_deref() == workspace_path)
+        .ok_or("This file is not authorized by the current Agent turn. Attach it again.")?;
     Ok(reviews.remove(index).disk_hash)
 }
 
@@ -631,14 +635,24 @@ pub async fn send(app: AppHandle, mut request: AiChatSend) -> Result<AiChatPrepa
     if model.is_empty() {
         return Err("Choose a model in AI Chat.".into());
     }
+    if crate::model_ignore::ModelIgnore::new(&settings.model_ignore, &settings.provider)?.matches(&model, "") {
+        return Err("Choose a model not excluded by Model Ignore in AI Chat settings.".into());
+    }
     let scope = request.chat_folder.as_deref();
     let edit_files = request.edit_files && scope.is_some();
+    let workspace_projects = if scope.is_some() && request.attachments.iter()
+        .any(|item| item.path.starts_with(crate::chat_mode::PROJECT_FILE_PREFIX)) {
+        crate::app_settings::app_settings(&app)?.projects
+    } else { Vec::new() };
     let folder = scoped_folder(&app, scope)?;
     let attachment_root = if scope.is_some() {
         let dir = crate::chat_mode::files(&folder, &request.project)?;
         for item in &request.attachments {
             if item.folder || item.absolute {
-                return Err("Attach individual Chat Mode files only.".into());
+                return Err("Attach individual files only.".into());
+            }
+            if item.path.starts_with(crate::chat_mode::PROJECT_FILE_PREFIX) && item.selection.is_none() {
+                continue;
             }
             // A dropped chat is inline text only. Empty selections fall through to file lookup.
             if item.path.starts_with("chat:") && !item.absolute && !item.folder &&
@@ -675,7 +689,7 @@ pub async fn send(app: AppHandle, mut request: AiChatSend) -> Result<AiChatPrepa
         let project = attachment_root;
         let attachments = request.attachments.clone();
         let shared = scope.map(|_| folder.join("files"));
-        move || attachment_context_with_edits(&project, &attachments, edit_files, shared.as_deref())
+        move || attachment_context_with_edits(&project, &attachments, edit_files, shared.as_deref(), &workspace_projects)
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -723,7 +737,7 @@ pub async fn send(app: AppHandle, mut request: AiChatSend) -> Result<AiChatPrepa
     let edits = context.editable_files.iter().map(|file| EditGrant {
         root: folder.clone(), project: conversation.project.clone(), conversation: conversation.id.clone(),
         path: file.path.clone(), grant: file.grant, disk_hash: file.disk_hash,
-        snapshot_hash: Sha256::digest(file.original.as_bytes()).into(),
+        snapshot_hash: Sha256::digest(file.original.as_bytes()).into(), workspace_path: file.workspace_path.clone(),
     }).collect();
     REVIEWS.lock().unwrap_or_else(|e| e.into_inner()).retain(|item|
         item.root != folder || item.conversation != conversation.id);
@@ -1043,10 +1057,11 @@ fn prompt_messages(conversation: &AiChatConversation, context: &AttachContext) -
 
 #[cfg(test)]
 fn attachment_context(project: &str, attachments: &[AiChatAttachment]) -> Result<AttachContext, String> {
-    attachment_context_with_edits(project, attachments, false, None)
+    attachment_context_with_edits(project, attachments, false, None, &[])
 }
 
-fn attachment_context_with_edits(project: &str, attachments: &[AiChatAttachment], edit_files: bool, shared: Option<&Path>) -> Result<AttachContext, String> {
+fn attachment_context_with_edits(project: &str, attachments: &[AiChatAttachment], edit_files: bool, shared: Option<&Path>,
+    workspace_projects: &[crate::app_settings::Project]) -> Result<AttachContext, String> {
     if let Some(path) = project.strip_prefix("standalone:") {
         let [item] = attachments else { return Err("Only the open file can be attached.".into()) };
         if item.folder || item.path != path || !Path::new(path).is_absolute() {
@@ -1086,14 +1101,19 @@ fn attachment_context_with_edits(project: &str, attachments: &[AiChatAttachment]
             parts.push("Further attachments were left out because the context is full.".into());
             break;
         }
-        let (root, relative) = match (shared, attachment.path.strip_prefix("files/")) {
-            (Some(dir), Some(name)) => (dir, name),
+        if shared.is_some() && (attachment.folder || attachment.absolute) {
+            return Err("Attach individual files only.".into());
+        }
+        let workspace = if shared.is_some() && attachment.path.starts_with(crate::chat_mode::PROJECT_FILE_PREFIX) {
+            if attachment.selection.is_some() { return Err("Attach the project file itself to API Chat.".into()); }
+            Some(crate::chat_mode::workspace_file(workspace_projects, &attachment.path)?)
+        } else { None };
+        let (root, relative) = match (&workspace, shared, attachment.path.strip_prefix("files/")) {
+            (Some((dir, name, _)), _, _) => (dir.as_path(), *name),
+            (_, Some(dir), Some(name)) => (dir, name),
             _ => (root, attachment.path.as_str()),
         };
         let open_file = shared.is_some() && attachment.path.starts_with("files/") && attachment.selection.is_some();
-        if shared.is_some() && (attachment.folder || attachment.absolute) {
-            return Err("Attach individual Chat Mode files only.".into());
-        }
         if open_file {
             crate::chat_mode::nested_file(root, relative)?;
             if let Some(reason) = crate::agent_ignore::block_reason(root, relative) { return Err(reason); }
@@ -1106,7 +1126,8 @@ fn attachment_context_with_edits(project: &str, attachments: &[AiChatAttachment]
             if let Some(reason) = crate::agent_ignore::block_reason(root, relative) {
                 return Err(reason);
             }
-            let candidate = crate::chat_mode::nested_file(root, relative)?;
+            let candidate = if let Some((_, _, target)) = &workspace { target.clone() }
+                else { crate::chat_mode::nested_file(root, relative)? };
             let available = (MAX_ATTACH_CHARS - used).min(MAX_FILE_CHARS);
             if let Ok(meta) = candidate.metadata() {
                 if meta.is_file() && meta.len() <= available as u64 {
@@ -1121,7 +1142,8 @@ fn attachment_context_with_edits(project: &str, attachments: &[AiChatAttachment]
                             used = used.saturating_add(piece.len());
                             if !editable_files.iter().any(|file: &EditableChatFile| file.path == *path) {
                                 editable_files.push(EditableChatFile { path: path.clone(), original: original.to_owned(),
-                                    grant: uuid::Uuid::new_v4(), disk_hash: Sha256::digest(disk.as_bytes()).into() });
+                                    grant: uuid::Uuid::new_v4(), disk_hash: Sha256::digest(disk.as_bytes()).into(),
+                                    workspace_path: workspace.as_ref().map(|(_, _, target)| target.clone()) });
                             }
                             parts.push(piece);
                             continue;
@@ -1739,7 +1761,7 @@ mod tests {
         let empty = [AiChatAttachment {
             path: "test.py".into(), folder: false, absolute: false, selection: None,
         }];
-        let context = attachment_context_with_edits(path, &empty, true, None).unwrap();
+        let context = attachment_context_with_edits(path, &empty, true, None, &[]).unwrap();
         assert_eq!(context.editable_files[0].original, "");
         assert!(context.text.contains("test.py (empty, 0 bytes)"));
         let chat = new_conversation(path, "vercel", "test");
@@ -1747,14 +1769,14 @@ mod tests {
         assert!(prompt[0].text.contains("test.py"));
         assert!(!prompt[0].text.contains("read-only"));
         assert!(!prompt[0].text.contains(&context.editable_files[0].grant.to_string()));
-        let read_only = attachment_context_with_edits(path, &empty, false, None).unwrap();
+        let read_only = attachment_context_with_edits(path, &empty, false, None, &[]).unwrap();
         assert_eq!(prompt_messages(&chat, &read_only)[0].text, SYSTEM_PROMPT);
         let attachments = ["notes.txt", "long.txt"].map(|name| AiChatAttachment {
             path: name.into(), folder: false, absolute: false, selection: None,
         });
-        let ask = attachment_context_with_edits(path, &attachments, false, None).unwrap();
+        let ask = attachment_context_with_edits(path, &attachments, false, None, &[]).unwrap();
         assert!(ask.editable_files.is_empty());
-        let agent = attachment_context_with_edits(path, &attachments, true, None).unwrap();
+        let agent = attachment_context_with_edits(path, &attachments, true, None, &[]).unwrap();
         assert_eq!(agent.editable_files.len(), 1);
         assert_eq!(agent.editable_files[0].path, "notes.txt");
         assert_eq!(agent.editable_files[0].original, "exact\r\n");
@@ -1765,23 +1787,73 @@ mod tests {
         let mixed = ["notes.txt", "files/nested/notes.txt"].map(|name| AiChatAttachment {
             path: name.into(), folder: false, absolute: false, selection: None,
         });
-        let context = attachment_context_with_edits(path, &mixed, true, Some(&shared)).unwrap();
+        let context = attachment_context_with_edits(path, &mixed, true, Some(&shared), &[]).unwrap();
         assert_eq!(context.editable_files[0].original, "exact\r\n");
         assert_eq!(context.editable_files[1].path, "files/nested/notes.txt");
         assert_eq!(context.editable_files[1].original, "shared");
         let mut open = mixed[1].clone();
         open.selection = Some("unsaved draft".into());
         let snapshot = std::slice::from_ref(&open);
-        let ask = attachment_context_with_edits(path, snapshot, false, Some(&shared)).unwrap();
+        let ask = attachment_context_with_edits(path, snapshot, false, Some(&shared), &[]).unwrap();
         assert!(ask.editable_files.is_empty());
         assert!(ask.text.contains("unsaved draft"));
-        let agent = attachment_context_with_edits(path, snapshot, true, Some(&shared)).unwrap();
+        let agent = attachment_context_with_edits(path, snapshot, true, Some(&shared), &[]).unwrap();
         assert_eq!(agent.editable_files[0].original, "unsaved draft");
         assert_eq!(agent.editable_files[0].path, open.path);
         open.folder = true;
         open.path = "files/nested".into();
         open.selection = None;
-        assert!(attachment_context_with_edits(path, &[open], true, Some(&shared)).is_err());
+        assert!(attachment_context_with_edits(path, &[open], true, Some(&shared), &[]).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn workspace_references_are_context_in_ask_and_reviewed_originals_in_agent() {
+        let root = std::env::temp_dir().join(format!("ce-ade-project-chat-{}", new_id()));
+        let workspace = root.join("project");
+        let shared = root.join("files");
+        fs::create_dir_all(workspace.join("files")).unwrap();
+        fs::create_dir(&shared).unwrap();
+        let target = workspace.join("files/draft notes.txt");
+        fs::write(&target, "from the project\r\n").unwrap();
+        fs::write(workspace.join(".agentignore"), "private.txt\n").unwrap();
+        fs::write(workspace.join("private.txt"), "private").unwrap();
+        fs::write(shared.join("draft notes.txt"), "from Chat files").unwrap();
+        let projects = [crate::app_settings::Project {
+            id: "work".into(), path: workspace.to_string_lossy().into_owned(), local_path: true, ..Default::default()
+        }];
+        let reference = |path: &str| AiChatAttachment { path: path.into(), folder: false, absolute: false, selection: None };
+        let scope = root.to_str().unwrap();
+        let attached = reference("project:work/files/draft notes.txt");
+        let prepare = |files: &[AiChatAttachment], editable| attachment_context_with_edits(scope, files, editable, Some(&shared), &projects);
+        let ask = prepare(std::slice::from_ref(&attached), false).unwrap();
+        assert!(ask.text.contains("from the project"));
+        assert!(!ask.text.contains("from Chat files"));
+        assert!(ask.editable_files.is_empty());
+        for path in ["project:work/private.txt", "project:work/../files/draft notes.txt", "project:other/files/draft notes.txt", "project:work/files"] {
+            assert!(prepare(&[reference(path)], false).is_err(), "{path}");
+        }
+        let agent = prepare(&[attached, reference("files/draft notes.txt")], true).unwrap();
+        assert_eq!(agent.editable_files.len(), 2);
+        let file = &agent.editable_files[0];
+        assert_eq!(file.original, "from the project\r\n");
+        let canonical = target.canonicalize().unwrap();
+        assert_eq!(file.workspace_path.as_deref(), Some(canonical.as_path()));
+        REVIEWS.lock().unwrap().push(EditGrant {
+            root: root.clone(), project: "chat-scope".into(), conversation: "chat".into(),
+            path: file.path.clone(), grant: file.grant, disk_hash: file.disk_hash,
+            snapshot_hash: Sha256::digest(file.original.as_bytes()).into(), workspace_path: file.workspace_path.clone(),
+        });
+        let consume = |path: &Path| take_edit(&root, "chat-scope", "chat", &file.path, file.grant, &file.original, Some(path));
+        assert!(consume(&shared.join("draft notes.txt")).is_err());
+        assert!(consume(&canonical).is_ok());
+        assert!(consume(&canonical).is_err());
+        fs::write(&target, "changed on disk").unwrap();
+        assert!(crate::fs_edit::apply_reviewed_text(&canonical, &file.original, "replacement").is_err());
+        fs::write(&target, &file.original).unwrap();
+        crate::fs_edit::apply_reviewed_text(&canonical, &file.original, "replacement").unwrap();
+        assert_eq!(fs::read_to_string(target).unwrap(), "replacement");
+        assert_eq!(fs::read_to_string(shared.join("draft notes.txt")).unwrap(), "from Chat files");
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1792,11 +1864,11 @@ mod tests {
         REVIEWS.lock().unwrap().push(EditGrant {
             root: root.into(), project: "project".into(), conversation: "chat".into(),
             path: "files/a".into(), grant, disk_hash: [7; 32],
-            snapshot_hash: Sha256::digest(b"original").into(),
+            snapshot_hash: Sha256::digest(b"original").into(), workspace_path: None,
         });
-        let take = |path, original| take_edit(root, "project", "chat", path, grant, original);
-        assert!(take_edit(root, "other", "chat", "files/a", grant, "original").is_err());
-        assert!(take_edit(root, "project", "other", "files/a", grant, "original").is_err());
+        let take = |path, original| take_edit(root, "project", "chat", path, grant, original, None);
+        assert!(take_edit(root, "other", "chat", "files/a", grant, "original", None).is_err());
+        assert!(take_edit(root, "project", "other", "files/a", grant, "original", None).is_err());
         assert!(take("files/b", "original").is_err());
         assert!(take("files/a", "changed").is_err());
         assert_eq!(take("files/a", "original").unwrap(), [7; 32]);

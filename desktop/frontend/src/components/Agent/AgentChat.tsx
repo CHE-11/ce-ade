@@ -10,6 +10,7 @@ import { useChatRename } from "./useChatRename";
 import { useShallow } from "zustand/react/shallow";
 import { agentSettingsWithDefaultProvider, defaultChoiceMenuLabel } from "../../lib/agent-defaults";
 import { useChatProviders } from "./useChatProviders";
+import { ComposerQuotas, useQuotas } from "./ComposerQuotas";
 import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
 import { cn } from "../../lib/cn";
 import { sessionKey, useSessionSlice, useAgents, type TranscriptItem } from "../../lib/stores/agents";
@@ -144,6 +145,7 @@ function ProviderPicker({ sid, agent, agents, running, labelOf, menu, open, dism
   pick: (agent: string) => void; onDefault?: (event: ReactMouseEvent, agent: string) => void;
   disabled?: boolean; newChatMenu?: boolean; unavailable?: (agent: string) => string | undefined; children?: React.ReactNode;
 }) {
+  const quotas = useQuotas();
   return <>
     <button id={sid("agent-picker")} type="button" aria-haspopup="menu" aria-expanded={!!menu}
       aria-label={(newChatMenu ? "New chat provider, " : "Harness, ") + labelOf(agent)} title={(newChatMenu ? "New chat provider · " : "Harness · ") + labelOf(agent)}
@@ -157,12 +159,15 @@ function ProviderPicker({ sid, agent, agents, running, labelOf, menu, open, dism
       )}
     </button>
     {menu ? (
-      <ContextMenu id={sid("agent-picker-menu")} label="Harnesses" x={menu.x} y={menu.y} retainOnNested onClose={dismiss}>
+      <ContextMenu id={sid("agent-picker-menu")} label="Harnesses" x={menu.x} y={menu.y} retainOnNested onClose={dismiss}
+        className="max-h-[80vh] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto [&_button:disabled]:opacity-60">
         {agents.length === 0 ? (
           <ContextMenuItem id={sid("agent-picker-empty")} icon={<Sparkles />} label="No harnesses enabled" disabled onClick={dismiss} />
         ) : (
-          agents.map((name) => (
-            <ContextMenuItem
+          agents.map(name => {
+            const missing = unavailable?.(name);
+            const limit = quotas.get(name)?.provider;
+            return <ContextMenuItem
               id={domId(sid("agent-picker-item"), name)}
               key={name}
               icon={
@@ -174,15 +179,18 @@ function ProviderPicker({ sid, agent, agents, running, labelOf, menu, open, dism
                   <Sparkles />
                 )
               }
-              disabled={!!unavailable?.(name)}
-              title={unavailable?.(name)}
-              trailing={unavailable?.(name) ? <span id={domId(sid("agent-picker-missing"), name)} className="text-[11px] text-zinc-400">Not installed</span>
-                : hasAgentBrand(name) && name === agent ? <Check id={domId(sid("agent-picker-check"), name)} className="size-3.5 text-zinc-300" /> : null}
+              disabled={!!missing || limit?.disabled}
+              title={missing ?? limit?.detail}
+              trailing={missing ? <span id={domId(sid("agent-picker-missing"), name)} className="text-[11px] text-zinc-400">Not installed</span>
+                : <span className="inline-flex max-w-[55%] items-center gap-1">
+                  {limit && <span id={domId(sid("agent-picker-quota"), name)} className={cn("truncate text-[11px] tabular-nums", !limit.disabled && "text-amber-400")}>{limit.note}</span>}
+                  {hasAgentBrand(name) && name === agent && <Check id={domId(sid("agent-picker-check"), name)} className="size-3.5 text-zinc-300" />}
+                </span>}
               label={labelOf(name)}
               onClick={() => pick(name)}
               onContextMenu={(event) => onDefault?.(event, name)}
-            />
-          ))
+            />;
+          })
         )}
         {children}
       </ContextMenu>
@@ -259,6 +267,7 @@ const LocalAgentChat = memo(function LocalAgentChat({ project, repos, agent, ses
     useShallow((session) => {
       return {
         running: Boolean(session?.running),
+        remoteDraft: !!session?.remoteDraft,
         itemCount: session?.items.length ?? 0,
         hasSession: Boolean(session),
         recordId: session?.recordId,
@@ -624,6 +633,7 @@ const LocalAgentChat = memo(function LocalAgentChat({ project, repos, agent, ses
             Open a project to talk to an agent. Sessions are kept per project folder.
           </p>
         ) : (
+          <ComposerQuotas providers={visible && !header.remoteDraft ? agents : []}>
           <ChatBody
             providerPicker={
               <>
@@ -670,6 +680,7 @@ const LocalAgentChat = memo(function LocalAgentChat({ project, repos, agent, ses
             onOpenDiff={onOpenDiff}
             onRetry={(text, policyOverride, context, media) => useAgents.getState().send(text, { policyOverride, context, media, agent, session: sessionName })}
           />
+          </ComposerQuotas>
         )}
     </ChatPanel>
   );

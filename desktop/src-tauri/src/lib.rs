@@ -9,6 +9,7 @@ mod agent_questions_mcp;
 mod agent_ignore;
 mod ignore_files;
 mod agent_models;
+mod model_ignore;
 mod agent_rules;
 mod agents;
 mod agent_cache;
@@ -1336,6 +1337,11 @@ async fn clipboard_file_paths() -> Result<Vec<PathBuf>, String> {
             result => result.map_err(|e| e.to_string()),
         }
     }).await
+}
+
+#[tauri::command]
+async fn markdown_drop_path(project: String, document: String, source: String) -> Result<String, String> {
+    blocking(move || fs_edit::markdown_drop_path(Path::new(&project), &document, Path::new(&source))).await
 }
 
 #[tauri::command]
@@ -3124,6 +3130,7 @@ pub fn run() {
             move_sources,
             rename_project_path,
             delete_project_path,
+            markdown_drop_path,
             import_paths,
             copy_file_paths,
             clipboard_file_paths,

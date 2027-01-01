@@ -32,9 +32,10 @@ fn available_models(app: &AppHandle, agent: &str) -> Option<Vec<AdvertisedModel>
     let mut catalog = advertised_session_models(&[agent.to_owned()])
         .into_iter().next()
         .or_else(|| probe_agent_models(agent).ok())?;
-    if let Some(hidden) = settings.agents.hidden_models.get(agent) {
-        catalog.models.retain(|model| !hidden.contains(&model.id));
-    }
+    let hidden = settings.agents.hidden_models.get(agent);
+    let ignored = crate::model_ignore::ModelIgnore::new(&settings.agents.model_ignore, agent).ok()?;
+    catalog.models.retain(|model| !hidden.is_some_and(|ids| ids.contains(&model.id))
+        && !ignored.matches(&model.id, &model.name));
     Some(catalog.models)
 }
 

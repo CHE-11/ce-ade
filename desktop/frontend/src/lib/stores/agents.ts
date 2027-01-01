@@ -154,7 +154,7 @@ import {
   setAgentModel,
   isLegacyNoteSession,
 } from "../agent-client";
-import { BUILTIN_AGENTS, agentEnabled, antigravityBaseModel, antigravityEffort, composerModels, providerModels, rejectsImages, defaultThinking, isThinkingLevel, offeredThinking, clampThinking } from "../agent-models";
+import { BUILTIN_AGENTS, agentEnabled, modelIgnore, antigravityBaseModel, antigravityEffort, composerModels, providerModels, rejectsImages, defaultThinking, isThinkingLevel, offeredThinking, clampThinking } from "../agent-models";
 import { pluginContext, pluginMemory } from "../git-client";
 import { compressAttachments, usePlugins } from "./plugins";
 import { pluginEnabled } from "../plugins/configuration";
@@ -243,10 +243,11 @@ type QueueOptions = { model: string; thinking: ThinkingMode | null; fast: boolea
 function queueOptions(chat: Pick<SessionState, "agent" | "model" | "thinking" | "fast" | "workMode">, cheap?: CheapLimits): QueueOptions {
   const settings = useSettings.getState().agents;
   const { catalog, advertised } = useAgentCatalog.getState();
-  const provider = providerModels(chat.agent, settings.models[chat.agent] ?? "", catalog[chat.agent] ?? [], advertised, catalog);
+  const provider = providerModels(chat.agent, settings.models[chat.agent] ?? "", catalog[chat.agent] ?? [], advertised, catalog, settings.modelIgnore);
   const { resolve } = composerModels(provider, settings.hiddenModels?.[chat.agent]);
   const requested = cheap ? cheap.model ?? "" : chat.model.trim();
-  const model = resolve(requested);
+  // Never turn an excluded ID into an implicit request for the provider default.
+  const model = resolve(requested) || (provider.ignored(requested) ? requested : "");
   const remapped = Boolean(model && requested && model !== requested && antigravityBaseModel(requested) === model);
   return {
     model,
@@ -283,6 +284,8 @@ function attachmentOf(media: Omit<AgentMedia, "id">): QueuedMedia {
 }
 
 export type SessionState = {
+  /** A destination for an unsent chat, not a default for the next tab. */
+  remoteDraft?: import("../connect/host-composer").RemoteDraft;
   worktreeIntent?: WorktreeIntent;
   key: string;
   agent: string;
@@ -395,6 +398,7 @@ type AgentStore = {
   send: (text: string, options?: { retryReview?: string; fromComposer?: boolean; cheap?: CheapLimits; resumeSwarm?: string; repairs?: SwarmOptions['repairs']; validationFiles?: string[]; policyOverride?: string | null; context?: AgentContext[]; media?: AgentAttachment[]; agent?: string; session?: string; workMode?: WorkModeId; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } }) => void;
   usePlan: (key: string, id: string, build: boolean) => void;
   editPlan: (key: string, markdown: string | null) => void;
+  setRemoteDraft: (key: string, draft?: SessionState["remoteDraft"]) => void;
   selectAIWorktree: (key: string, intent?: WorktreeIntent) => void;
   setWorkMode: (mode: WorkModeId, target?: { agent: string; session: string }) => void;
   cancel: (target?: { agent: string; session: string }, cooperativeOnly?: boolean, project?: string) => Promise<void>;
@@ -1213,7 +1217,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
     const checkProvider = () => {
       const settings = useSettings.getState().agents;
       const builtin = get().runtime?.builtinAgents;
-      if (!agentEnabled(agent, settings.enabledAgents) ||
+      if (!agentEnabled(agent, settings.enabledAgents) || modelIgnore(settings.modelIgnore, agent)("") ||
           (!(builtin?.length ? builtin : BUILTIN_AGENTS).includes(agent) && !settings.customAgents.some(a => a.name === agent))) {
         throw new Error("The queued provider is no longer enabled.");
       }
@@ -1329,11 +1333,20 @@ const agentStore = () => create<AgentStore>((set, get) => {
       void switchQueuedProvider(project, state, next.provider);
       return;
     }
+    const settings = useSettings.getState().agents;
+    if (settings.modelIgnore?.trim()) {
+      // Rules may have changed since enqueue. Keep the turn editable until it has a valid destination.
+      const { catalog, advertised } = useAgentCatalog.getState();
+      const provider = providerModels(agentName, next.model, catalog[agentName] ?? [], advertised, catalog, settings.modelIgnore);
+      if (provider.ignored(next.model)) {
+        patchOwnedSession(project, key, () => ({ error: "Excluded by Model Ignore. Choose a different model or harness and use Send now to retry." }));
+        return;
+      }
+    }
     if (profiling) {
       beginTurnTrace(next.turnId);
       markTurn(next.turnId, "dequeued");
     }
-    const settings = useSettings.getState().agents;
     const startedAt = Date.now();
     const reviewing = next.workMode === "security-test";
     if (!reviewing && !next.handoff && !remoteProject) {
@@ -1595,10 +1608,13 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const sameModeProvider = !modeDef.provider || modeDef.provider.trim().toLowerCase() === agentName.trim().toLowerCase();
       const model = (sameModeProvider ? modeDef.model : null) || turnModel;
       // A queued turn can change model or provider after it leaves the composer.
-      if (model && keptMedia.some(item => item.kind === "image")) {
+      const ignore = useSettings.getState().agents.modelIgnore;
+      const hasImages = keptMedia.some(item => item.kind === "image");
+      if (ignore || (model && hasImages)) {
         const { catalog, advertised } = useAgentCatalog.getState();
-        const provider = providerModels(agentName, model, catalog[agentName] ?? [], advertised, catalog);
-        if (rejectsImages(model, provider.rows)) throw new Error(`Images not accepted by ${model}. Remove images or switch models.`);
+        const provider = providerModels(agentName, model ?? "", catalog[agentName] ?? [], advertised, catalog, ignore);
+        if (provider.ignored(model ?? "")) throw new Error("Excluded by Model Ignore in AI Agent settings. Choose another model or harness.");
+        if (model && hasImages && rejectsImages(model, provider.rows)) throw new Error(`Images not accepted by ${model}. Remove images or switch models.`);
       }
       dispatched = true;
       let result = await dispatch({
@@ -2569,6 +2585,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       savePlan(project, states[key].agent, states[key].name, markdown === null ? undefined : { ...states[key].plan!, markdown });
       patchSession(key, (state) => ({ plan: state.plan && markdown !== null ? { ...state.plan, markdown } : undefined }));
     },
+    setRemoteDraft: (key, remoteDraft) => patchSession(key, () => ({ remoteDraft })),
     selectAIWorktree: (key, intent) => {
       const chat = get().states[key];
       if (!chat || chat.running || chat.queue.some(item => item.worktree)) return;

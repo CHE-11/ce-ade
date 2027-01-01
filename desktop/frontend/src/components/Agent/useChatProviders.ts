@@ -8,7 +8,8 @@ export function useChatProviders() {
   const enabledAgents = useSettings((state) => state.agents.enabledAgents);
   const agentOrder = useSettings((state) => state.agents.agentOrder);
   const knownAgents = [...new Set([...(runtime?.builtinAgents.length ? runtime.builtinAgents : BUILTIN_AGENTS), ...customAgents.map((item) => item.name)])];
-  const agents = selectableAgents(knownAgents, enabledAgents, agentOrder);
+  const ignore = useSettings(state => state.agents.modelIgnore);
+  const agents = selectableAgents(knownAgents, enabledAgents, agentOrder, ignore);
   const labelOf = (name: string) => customAgents.find((item) => item.name === name)?.label || builtinAgentLabel(name);
   return { agents, labelOf };
 }

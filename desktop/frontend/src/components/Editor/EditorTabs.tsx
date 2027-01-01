@@ -3,7 +3,7 @@ import { ChatWorkspaceContext, LOCAL_CHAT } from "../ChatMode/ChatWorkspaceConte
 import { memo, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { TOOL_ICONS } from "../tool-icons";
-import { CLOSE_ARCHIVE_TAB_EVENT, closeAndArchiveTabs, closeTabsGuarded, diffDocumentPath, requestNewFile } from "../../lib/editor-actions";
+import { CLOSE_ARCHIVE_TAB_EVENT, CLOSE_TAB_EVENT, closeAndArchiveTabs, closeTabsGuarded, diffDocumentPath, requestNewFile } from "../../lib/editor-actions";
 import { archiveMenuTabIds, archiveTabIds, canArchiveTabs } from "../../lib/editor-archive";
 import { openNewAgentChat, reuseEditorTab } from "../../lib/reuse-editor-tab";
 import { PROJECT_DROP_EVENT, projectTabDrop, type ProjectDrop } from "../../lib/agent-context";
@@ -578,8 +578,8 @@ const LocalEditorTabs = memo(function LocalEditorTabs({ group, focused, project,
   const handleSelectTab = useCallback(
     (tabId: string, event: PointerEvent) => {
       if (event.shiftKey) {
-        const anchor = selectionAnchorRef.current ?? group.active ?? tabId;
-        const from = group.tabs.indexOf(anchor);
+        const anchor = selectionAnchorRef.current;
+        const from = group.tabs.indexOf(anchor && group.tabs.includes(anchor) ? anchor : group.active ?? tabId);
         const to = group.tabs.indexOf(tabId);
         if (from >= 0 && to >= 0) {
           const start = Math.min(from, to);
@@ -709,9 +709,15 @@ const LocalEditorTabs = memo(function LocalEditorTabs({ group, focused, project,
 
   useEffect(() => {
     const onCloseRequest = (event: Event) => {
-      const tabId = (event as CustomEvent<string>).detail;
-      const currentGroup = useEditor.getState().groups.find((item) => item.id === group.id);
-      if (currentGroup?.tabs.includes(tabId)) requestCloseRef.current([tabId]);
+      const detail = (event as CustomEvent<{ groupId: string }>).detail;
+      if (detail?.groupId !== group.id) return;
+      const state = useEditor.getState();
+      const currentGroup = state.groups.find((item) => item.id === group.id);
+      if (!currentGroup) return;
+      const selected = currentGroup.tabs.filter((id) => selectedIdsRef.current.includes(id));
+      const targets = (selected.length ? selected : currentGroup.active ? [currentGroup.active] : [])
+        .filter((id) => state.tabs[id] && !state.tabs[id].pinned);
+      if (targets.length) requestCloseRef.current(targets);
     };
     const onCloseArchiveRequest = (event: Event) => {
       const detail = (event as CustomEvent<{ groupId: string }>).detail;
@@ -724,10 +730,10 @@ const LocalEditorTabs = memo(function LocalEditorTabs({ group, focused, project,
         requestCloseAndArchiveRef.current(targets);
       }
     };
-    window.addEventListener("ce-ade:close-tab-request", onCloseRequest);
+    window.addEventListener(CLOSE_TAB_EVENT, onCloseRequest);
     window.addEventListener(CLOSE_ARCHIVE_TAB_EVENT, onCloseArchiveRequest);
     return () => {
-      window.removeEventListener("ce-ade:close-tab-request", onCloseRequest);
+      window.removeEventListener(CLOSE_TAB_EVENT, onCloseRequest);
       window.removeEventListener(CLOSE_ARCHIVE_TAB_EVENT, onCloseArchiveRequest);
     };
   }, [group.id]);

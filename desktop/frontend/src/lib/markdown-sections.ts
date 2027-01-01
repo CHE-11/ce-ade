@@ -36,40 +36,67 @@ export function markdownOutline() {
 
 // Keep each text run's source position so identical words, links and inline
 // formatting can be selected without searching the entire document.
-function markText(node: Element) {
+function markText(node: Element, lineStart: number) {
   if (node.tagName === "code" || node.tagName === "pre") return;
   node.children = node.children.map(child => {
-    if (child.type === "element") markText(child);
+    if (child.type === "element") markText(child, lineStart);
     if (child.type !== "text" || child.position?.start.offset == null) return child;
     return {
       type: "element",
       tagName: "span",
-      properties: { "data-md-text": child.position.start.offset },
+      properties: { "data-md-text": child.position.start.offset - lineStart },
       children: [child],
     };
   });
 }
 
+export type EditingBlock = { first: number; last: number; delta: number };
+
+export function canEditInPlace(tag: string) {
+  return /^(p|h[1-6]|li|blockquote|pre)$/i.test(tag);
+}
+
 // Run after sanitizing. Only document-level headings start sections, never
 // headings inside a quote, a list item or a fenced code block.
-export function markdownSections() {
+export function markdownSections(edit?: EditingBlock) {
   return (tree: Pick<Element, "children">) => {
     const result: Children = [];
     const stack = [{ level: 0, children: result }];
+    const lineOf = (line: number) => edit && line > edit.last ? line + edit.delta : line;
+    let placed = false;
+    function markBlock(node: Element) {
+      if (!node.position) return;
+      const { start, end } = node.position;
+      // Keep the original element, its list marker, margins and section controls.
+      // Only this generated slot can host the live field, never user-supplied HTML.
+      if (edit && !placed && start.line === edit.first && end.line === edit.last && canEditInPlace(node.tagName)) {
+        placed = true;
+        node.children = [{ type: "element", tagName: "slot", properties: { "data-md-editor": true }, children: [] }];
+        return;
+      }
+      node.properties["data-md-start"] = lineOf(start.line);
+      node.properties["data-md-end"] = lineOf(end.line);
+      // Relative offsets stay valid when typing changes the preceding block's length.
+      markText(node, (start.offset ?? 0) - start.column + 1);
+    }
     for (const node of tree.children) {
       if (node.type === "element" && node.position) {
-        const line = node.position.start.line;
-        node.properties["data-md-start"] = line;
-        node.properties["data-md-end"] = node.position.end.line;
-        markText(node);
-        if (/^h[1-6]$/.test(node.tagName)) {
+        const line = lineOf(node.position.start.line);
+        const heading = /^h[1-6]$/.test(node.tagName);
+        const title = heading ? headingText(node) : "";
+        const items = node.tagName === "ol" || node.tagName === "ul"
+          ? node.children.filter((child): child is Element => child.type === "element" && child.tagName === "li" && !!child.position)
+          : [];
+        if (items.length) items.forEach(markBlock);
+        else markBlock(node);
+        if (heading) {
           const level = Number(node.tagName[1]);
           while (stack[stack.length - 1].level >= level) stack.pop();
           const children: Children = [node];
           stack[stack.length - 1].children.push({
             type: "element",
             tagName: "section",
-            properties: { "data-md-section": line, "data-md-title": headingText(node) },
+            properties: { "data-md-section": line, "data-md-title": title },
             children,
           });
           stack.push({ level, children });
@@ -78,8 +105,7 @@ export function markdownSections() {
       }
       stack[stack.length - 1].children.push(node);
     }
-    // Live Preview renders the source before and after the active block
-    // separately. The final section in the first fragment can continue.
+    // A range spanning blocks can split a section across two fragments.
     const last = stack.at(-1);
     if (last?.level) {
       const section = stack[stack.length - 2].children.at(-1);

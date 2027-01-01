@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { extendSelection, selectionWindow, textOffset } from "./markdown-selection.ts";
+import { blockMarkers, extendSelection, selectionWindow, textOffset } from "./markdown-selection.ts";
 
 const doc = "# Title\n\nabc\n\ndef\n\nghi";
 
@@ -21,6 +21,17 @@ test("select all includes trailing blank lines and accepts an empty document", (
     assert.equal(range.caret, 0);
     assert.equal(range.selectionEnd, source.length);
     assert.equal(range.end, source.length);
+  }
+});
+
+test("in-place edits preserve block delimiters without hiding ordinary content", () => {
+  for (const [tag, prefix, body, suffix] of [
+    ["H2", " ##  ", "Title", " ##"], ["H1", "", "Title", "\n===="],
+    ["LI", "12) ", "Step", ""], ["BLOCKQUOTE", "> ", "Note", ""],
+    ["PRE", "~~~~js\n", "code\n~~~", "\n~~~~"], ["PRE", "", "```\n```", ""],
+    ["P", "", "#hashtag", ""], ["H2", "## ", "C#", ""],
+  ]) {
+    assert.deepEqual(blockMarkers(tag, prefix + body + suffix), { prefix, suffix });
   }
 });
 

@@ -8,7 +8,6 @@ export type ExplorerView = {
   changedOnly: boolean;
   agentOnly: boolean;
   flat: boolean;
-  hideHiddenFiles: boolean;
 };
 
 export type ExplorerRow = {
@@ -25,7 +24,7 @@ const listeners = new Set<(view: ExplorerView) => void>();
 
 function readView(): StoredView {
   const saved = readState<unknown>(KEY, null);
-  const { hideDotfiles, ...record } = saved && typeof saved === "object" && !Array.isArray(saved) ? saved as Record<string, unknown> : {};
+  const { hideDotfiles, hideHiddenFiles, ...record } = saved && typeof saved === "object" && !Array.isArray(saved) ? saved as Record<string, unknown> : {};
   return {
     ...record,
     // Older Explorer views always followed the active file.
@@ -33,7 +32,6 @@ function readView(): StoredView {
     changedOnly: record.changedOnly === true,
     agentOnly: record.agentOnly === true,
     flat: record.flat === true,
-    hideHiddenFiles: (record.hideHiddenFiles ?? hideDotfiles) === true,
   };
 }
 
@@ -62,18 +60,6 @@ export function useExplorerView() {
   return view;
 }
 
-export function toggleExplorerHiddenFiles() {
-  setExplorerView({ hideHiddenFiles: !explorerView().hideHiddenFiles });
-}
-
-export function handleExplorerVisibilityShortcut(event: React.KeyboardEvent) {
-  if (event.defaultPrevented || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
-  if (event.key.toLowerCase() !== "h") return;
-  event.preventDefault();
-  event.stopPropagation();
-  if (!event.repeat) toggleExplorerHiddenFiles();
-}
-
 export function explorerHiddenPaths(entries: Record<string, DirEntry[]>, indexed: string[]) {
   const hidden = new Set(indexed);
   // A newly read directory takes precedence over the last index snapshot.
@@ -84,18 +70,6 @@ export function explorerHiddenPaths(entries: Record<string, DirEntry[]>, indexed
     }
   }
   return hidden;
-}
-
-export function explorerHiddenMatcher(hidden: ReadonlySet<string> | null, excluded?: (path: string) => boolean) {
-  if (!hidden?.size) return excluded;
-  return (path: string) => {
-    if (excluded?.(path)) return true;
-    // Flat lists and search results can include descendants of a hidden folder.
-    for (let part = path; part; part = dirName(part)) {
-      if (hidden.has(part)) return true;
-    }
-    return false;
-  };
 }
 
 export function parentFolders(path: string) {

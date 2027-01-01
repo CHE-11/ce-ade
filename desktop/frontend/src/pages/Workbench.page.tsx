@@ -93,7 +93,7 @@ import { useAppUpdate } from "../lib/use-app-update";
 import { useOnline } from "../lib/use-online";
 import { useGitUi } from "../lib/use-git-ui";
 import { useWorkspace } from "../lib/use-workspace";
-import { editorDropGroup } from "../lib/path-drag";
+import { editorDropGroup, nativeFileDropTarget } from "../lib/path-drag";
 import { allProjectsWorkspace, deleteProjectPath, foldersPresent, projectGroupWorkspace, indexProject, statPath } from "../lib/workbench-client";
 import { acquireProjectWatch, indexWatchedRoots } from "../lib/project-watch";
 import { documentChanges } from "../lib/runtime/document-changes";
@@ -336,8 +336,9 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   useEffect(() => {
     let disposed = false;
     const stop = getCurrentWebview().onDragDropEvent(({payload}) => {
-      if (disposed || payload.type !== "drop" || document.querySelector("[aria-modal=true]")) return;
-      const target = document.elementFromPoint(payload.position.x / window.devicePixelRatio, payload.position.y / window.devicePixelRatio);
+      if (disposed) return;
+      const target = nativeFileDropTarget(payload);
+      if (payload.type !== "drop") return;
       if (target?.closest("#local-chat-editor, #welcome-view, #editor-area") && !target.closest("[id*='composer'],[id*='chat-panel'],[id*='projects-tree'],[id*='explorer-panel']")) {
         const { project } = useEditor.getState();
         const group = editorDropGroup(target);

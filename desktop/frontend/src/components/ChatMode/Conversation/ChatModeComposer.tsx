@@ -26,13 +26,15 @@ import {
   type ParsedMention,
 } from "@/lib/agent-mentions";
 import { ImageInputNotice } from "../../ModelInputs";
-import { aiChatPresetChoices, rejectsImages, THINKING_LEVELS } from "@/lib/agent-models";
+import { aiChatPresetChoices, modelIgnore, rejectsImages, THINKING_LEVELS } from "@/lib/agent-models";
 import { filterSlashCommands, skillMentionCommands, slashCommands, type SlashCommand } from "@/lib/agent-slash";
 import { chatHasImages, chatTabSelection, hiddenAiChatModels, shownAiChatModels } from "@/lib/ai-chat-models";
 import { cn } from "@/lib/cn";
 import { backspaceEmptyListMarker, continueListOnEnter, indentListOnTab, toggleListOnLine } from "@/lib/composer-lists";
 import { fileName, isAbsolutePath, joinPath, relativeTo, sameProject } from "@/lib/paths";
 import { usePathDragComposer } from "@/lib/path-drag";
+import { droppedFileReference, fileReferenceLabel, projectFileReference } from "@/lib/api-chat-project-files";
+import { useProjects } from "@/lib/stores/projects";
 import { importChatFiles } from "@/lib/chat-mode-paste";
 import { useChatResources, useChatSession } from "./ChatModeSession";
 import { useEditor } from "@/lib/stores/editor";
@@ -262,11 +264,11 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena, 
     }
   });
   const reattach = previousFiles?.filter(item => !item.absolute && !item.folder && item.selection == null &&
-    !item.path.includes(":") && !attachments.some(attached => attached.path === item.path));
+    (!item.path.includes(":") || projectFileReference(item.path)) && !attachments.some(attached => attached.path === item.path));
+  const attachmentLabel = (path: string) => fileReferenceLabel(path, useProjects.getState().projects);
   const tabOptions = useAiChat(state => state.tabOptions);
   const savedModel = useAiChat(state => state.conversation?.model);
   const arena = tabOptions.arena;
-  const problem = arena ? arenaProblem(arena) : null;
   const mode = CHAT_MODES[arena ? 2 : editFiles ? 1 : 0];
   const ModeIcon = mode.icon;
   const preparing = useAiChat((state) => state.phase === "preparing");
@@ -306,8 +308,11 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena, 
     if (!visible || running) setMenu(current => current?.kind === "mode" || current?.kind === "preset" ? null : current);
   }, [visible, running]);
   const hidden = hiddenAiChatModels(settings, "vercel");
-  const shownModels = shownAiChatModels(models, hidden);
-  const selection = chatTabSelection(settings, models, tabOptions, scoped ? savedModel : undefined);
+  const ignored = useMemo(() => modelIgnore(settings.modelIgnore, "vercel", models), [settings.modelIgnore, models]);
+  const problem = arena && arena.some(choice => ignored(choice.model))
+    ? "Choose a different model for each row excluded by Model Ignore." : arena ? arenaProblem(arena) : null;
+  const shownModels = useMemo(() => shownAiChatModels(models, hidden, ignored), [models, hidden, ignored]);
+  const selection = chatTabSelection(settings, models, tabOptions, scoped ? savedModel : undefined, ignored);
   const { model } = selection;
   const thinking = THINKING_LEVELS.find((level) => level.id === selection.thinking);
   const catalog = useMemo<AgentModelQuote[]>(
@@ -420,13 +425,11 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena, 
 
   const attachIncoming = (detail: AttachDetail) => {
     if (chatFolder) {
-      if (detail.folder) return note("Attach individual files. Folders are not shared with chat.");
-      const root = resources.filesRoot;
-      const relative = root && relativeTo(root, detail.path);
-      if (!relative || !detail.project || !sameProject(root, detail.project)) {
-        return note("Attach files from the Chat panel.");
-      }
-      addAttachment({ path: "files/" + relative.replaceAll("\\", "/"), folder: false, selection: null });
+      if (detail.folder) return note("Drop individual files, not folders.");
+      const path = droppedFileReference(detail, resources.filesRoot, useProjects.getState().projects);
+      if (!path) return note("Drop a file from a local project or from Chat files.");
+      addAttachment({ path, folder: false, selection: null });
+      fieldRef.current?.focus();
       return;
     }
     const folder = Boolean(detail.folder);
@@ -489,27 +492,32 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena, 
   };
 
   const attachPaths = (paths: string[]) => {
-    for (const path of paths) attachDiskPath(path, false);
+    for (const path of paths) attachIncoming({ path });
   };
 
   const attachIncomingRef = useRef(attachIncoming);
   attachIncomingRef.current = attachIncoming;
   const attachPathsRef = useRef(attachPaths);
   attachPathsRef.current = attachPaths;
+  const canDrop = visible && !disabled;
+  const canDropRef = useRef(canDrop);
+  canDropRef.current = canDrop;
 
   useEffect(() => {
     const node = root.current;
-    if (!node) return;
+    if (!node || !canDrop) return;
     const onAttach = (event: Event) => {
-      const detail = (event as CustomEvent<AttachDetail>).detail;
-      if (detail?.path) attachIncomingRef.current(detail);
+      const detail = (event as CustomEvent<AttachDetail | AttachDetail[]>).detail;
+      for (const item of Array.isArray(detail) ? detail : [detail]) {
+        if (item?.path) attachIncomingRef.current(item);
+      }
     };
     node.addEventListener("ce-ade-attach-path", onAttach);
     return () => node.removeEventListener("ce-ade-attach-path", onAttach);
-  }, []);
+  }, [canDrop]);
 
   useEffect(() => {
-    if (!visible || chatFolder) return;
+    if (!canDrop) return;
     let unlisten: (() => void) | null = null;
     let cancel = false;
     const inside = (position: { x: number; y: number }) => {
@@ -523,6 +531,7 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena, 
     };
     void getCurrentWebview()
       .onDragDropEvent((event) => {
+        if (cancel || !canDropRef.current) return;
         const payload = event.payload;
         if (payload.type === "leave") {
           setOver(false);
@@ -547,7 +556,7 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena, 
       cancel = true;
       unlisten?.();
     };
-  }, [visible, project]);
+  }, [canDrop]);
 
   const updateMention = (value: string, caret: number) => {
     let next = parseMention(value.slice(0, caret));
@@ -684,6 +693,7 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena, 
   };
 
   const onDrop = (event: DragEvent<HTMLDivElement>) => {
+    if (!canDrop) return;
     if (isPathDrag(event.dataTransfer.types)) {
       event.preventDefault();
       const dragged = readPathDrag(event.dataTransfer);
@@ -701,8 +711,9 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena, 
       attachPaths(paths);
       return;
     }
+    const version = pasteVersion.current;
     window.setTimeout(() => {
-      if (Date.now() - osDropAt.current < 500) return;
+      if (!canDropRef.current || version !== pasteVersion.current || Date.now() - osDropAt.current < 500) return;
       void attachFiles(files);
     }, 40);
   };
@@ -735,7 +746,8 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena, 
     }
     const restored = aiChatPaste(value);
     if (restored.text) fieldRef.current?.insertText(restored.text);
-    restored.attachments.filter(item => !chatFolder || (!item.absolute && !item.selection && resources.files.includes(item.path))).forEach(addAttachment);
+    restored.attachments.filter(item => !chatFolder || (!item.absolute && !item.folder && item.selection == null &&
+      (resources.files.includes(item.path) || projectFileReference(item.path)))).forEach(addAttachment);
   }
 
   function copyInput(value: ComposerTransfer) {
@@ -928,7 +940,7 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena, 
       }}
       className="relative z-20 border-t border-zinc-800 px-2 py-2"
       onDragOver={(event) => {
-        if (!isPathDrag(event.dataTransfer.types) && !dragHas(event.dataTransfer.types, "Files")) return;
+        if (!canDrop || (!isPathDrag(event.dataTransfer.types) && !dragHas(event.dataTransfer.types, "Files"))) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = "copy";
         setOver(true);
@@ -938,12 +950,12 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena, 
       }}
       onDrop={onDrop}
     >
-      <div id={sid("ai-chat-composer-box")} className={cn("relative rounded-lg border border-zinc-800 bg-zinc-950", (over || pathOver || tabOver) && "border-sky-500 bg-sky-500/5")}>
+      <div id={sid("ai-chat-composer-box")} className={cn("relative rounded-lg border border-zinc-800 bg-zinc-950", canDrop && (over || pathOver || tabOver) && "border-sky-500 bg-sky-500/5")}>
         <ImageInputNotice id={sid("ai-chat-image-notice")} model={noImages} />
         {importing > 0 && <p id={sid("chat-importing")} role="status" className="px-3 pt-2 text-xs text-zinc-400">Adding files…</p>}
         {!!reattach?.length && <div id={sid("ai-chat-reattach")} className="flex flex-wrap gap-1 px-2 pt-2">
           {reattach.map((item, index) => (
-            <button id={sid(`ai-chat-reattach-${index}`)} key={item.path} type="button" title={`Reattach ${item.path}`}
+            <button id={sid(`ai-chat-reattach-${index}`)} key={item.path} type="button" title={`Reattach ${attachmentLabel(item.path)}`}
               className="flex max-w-full items-center gap-1 rounded border border-dashed border-zinc-700 px-1.5 py-0.5 text-[length:var(--chat-text-size)] text-zinc-400 hover:border-sky-500 hover:text-sky-300"
               onClick={() => {
                 addAttachment({ path: item.path, folder: false, selection: null });
@@ -967,7 +979,7 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena, 
                   id={sid(`ai-chat-attachment-${index}-view`)}
                   type="button"
                   aria-haspopup="dialog"
-                  title={item.selection ? `Selection · ${item.path}` : item.path}
+                  title={item.selection ? `Selection · ${attachmentLabel(item.path)}` : attachmentLabel(item.path)}
                   onClick={() => setPreview(item)}
                   className="flex min-w-0 cursor-pointer items-center gap-1 rounded hover:text-sky-300 focus-visible:outline-sky-400"
                 >
@@ -998,7 +1010,7 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena, 
           id={sid("ai-chat-input")}
           disabled={disabled}
           spellCheck={chat.spellCheck}
-          placeholder={arena ? "Ask all selected models…" : chatFolder ? "Ask anything…  @ files · / skills" : project ? "Ask AI Chat… (@ file, @dir:, @skill:, Ctrl+L selection, paste or drop files)" : "Ask AI Chat… (@skill:, paste or drop files)"}
+          placeholder={arena ? "Ask all selected models…" : chatFolder ? "Ask anything…  Drop project files · @ files · / skills" : project ? "Ask AI Chat… (@ file, @dir:, @skill:, Ctrl+L selection, paste or drop files)" : "Ask AI Chat… (@skill:, paste or drop files)"}
           nonce={draftNonce}
           apiRef={fieldRef}
           handlersRef={handlersRef}
@@ -1048,7 +1060,7 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena, 
             </ul>
           </div>
         ) : null}
-        {arena && <ChatModeArena id={sid("ai-chat-arena")} choices={arena} models={catalog} excludedIds={hidden} loading={modelsLoading}
+        {arena && <ChatModeArena id={sid("ai-chat-arena")} choices={arena} models={catalog} excludedIds={hidden} ignored={ignored} loading={modelsLoading}
           problem={problem} onChange={choices => useAiChat.setState({ tabOptions: { ...tabOptions, arena: choices } })} />}
         <div id={sid("ai-chat-composer-actions")} className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">
           {!arena && <button id={sid("ai-chat-preset-picker")} ref={presetButton} type="button" disabled={running}
@@ -1069,6 +1081,8 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena, 
             compact
             allowCustom
             excludedIds={hidden}
+            ignored={ignored}
+            emptyLabel={settings.modelIgnore?.trim() ? "Choose a model" : undefined}
             title="Model"
             onChange={chooseModel}
           />}
@@ -1236,6 +1250,7 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena, 
             return true;
           }}>
           {settings.presets.map((preset, index) => {
+            if (ignored(preset.model)) return null;
             const id = sid("ai-chat-preset-item-" + index);
             const { problem } = aiChatPresetChoices(preset, models, hidden, configured, modelsLoading);
             const level = THINKING_LEVELS.find(item => item.id === preset.thinking)?.label ?? (preset.thinking || "Default");

@@ -64,6 +64,7 @@ export const DEFAULT_AI_CHAT_SETTINGS: AiChatSettings = {
   presets: [],
   provider: "vercel",
   models: {},
+  modelIgnore: "",
   hiddenModels: {},
   fast: false,
   thinking: "",
@@ -112,6 +113,7 @@ export function normalizeAiChatSettings(value: Partial<AiChatSettings> | null | 
       typeof preset?.name === "string" && preset.name.trim() && typeof preset.provider === "string" &&
       typeof preset.model === "string" && preset.model.trim() && typeof preset.thinking === "string") : [],
     models: value?.models && typeof value.models === "object" ? { ...value.models } : {},
+    modelIgnore: typeof value?.modelIgnore === "string" ? value.modelIgnore : "",
     hiddenModels: normalizeHiddenModels(value?.hiddenModels),
     fast: value?.fast === true,
     thinking: value?.thinking && AI_CHAT_THINKING.has(value.thinking) ? value.thinking : "",
@@ -143,6 +145,7 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   approvalAskThinking: "",
   models: {},
   thinking: {},
+  modelIgnore: "",
   hiddenModels: {},
   modelFast: {},
   modelThinking: {},
@@ -251,6 +254,7 @@ type StatusBarList = "hiddenStatusBarItems" | "statusBarItemOrder";
 const savingStatusBar = new Set<StatusBarList>();
 let savingStatusBarTasksView = false;
 let savingStatusBarAiUsage = false;
+let savingAiChat: Promise<void> | undefined;
 
 // Coalesce rapid changes independently so a failed reorder never rolls back a toggle.
 async function saveStatusBarList(key: StatusBarList, items: string[]) {
@@ -315,6 +319,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
         computerUse: settings.agents.computerUse !== false,
         models: settings.agents.models ?? {},
         thinking: settings.agents.thinking ?? {},
+        modelIgnore: typeof settings.agents.modelIgnore === "string" ? settings.agents.modelIgnore : "",
         hiddenModels: settings.agents.hiddenModels ?? {},
         modelFast: settings.agents.modelFast ?? {},
         modelThinking: settings.agents.modelThinking ?? {},
@@ -347,7 +352,7 @@ export const useSettings = create<SettingsStore>((set, get) => ({
         autoLists: settings.chat?.autoLists !== false,
         spellCheck: settings.chat?.spellCheck === true,
       },
-      aiChat: normalizeAiChatSettings(settings.aiChat),
+      aiChat: savingAiChat ? get().aiChat : normalizeAiChatSettings(settings.aiChat),
     });
   },
   saveEditor: async (editor) => {
@@ -521,17 +526,28 @@ export const useSettings = create<SettingsStore>((set, get) => ({
     }
     await get().load();
   },
-  saveAiChat: async (aiChat) => {
-    const previous = get().aiChat;
-    const next = normalizeAiChatSettings(aiChat);
-    set({ aiChat: next });
-    try {
-      await patchAppSettings({ aiChat: next });
-    } catch (caught) {
-      set({ aiChat: previous });
-      throw caught;
-    }
-    await get().load();
+  saveAiChat: (aiChat) => {
+    let saved = get().aiChat;
+    set({ aiChat: normalizeAiChatSettings(aiChat) });
+    // Coalesce typing in Model Ignore. An older save or reload must not replace a newer edit.
+    if (savingAiChat) return savingAiChat;
+    const flush = async () => {
+      try {
+        do {
+          const next = get().aiChat;
+          await patchAppSettings({ aiChat: next });
+          saved = next;
+          if (saved === get().aiChat) await get().load();
+        } while (saved !== get().aiChat);
+      } catch (caught) {
+        set({ aiChat: saved });
+        throw caught;
+      } finally {
+        savingAiChat = undefined;
+      }
+    };
+    savingAiChat = flush();
+    return savingAiChat;
   },
 }));
 

@@ -529,7 +529,7 @@ impl Host {
             return;
         }
         // Reading a large folder or a diff must not hold up an approval.
-        if matches!(packet["request"]["op"].as_str(), Some("models" | "search" | "fileIndex" | "changes" | "diff" | "review" | "inspect")) {
+        if matches!(packet["request"]["op"].as_str(), Some("models" | "pickerQuota" | "search" | "fileIndex" | "changes" | "diff" | "review" | "inspect")) {
             if self.slow.fetch_add(1, Ordering::SeqCst) >= SLOW {
                 self.slow.fetch_sub(1, Ordering::SeqCst);
                 return self.reply(&sid, &device, &packet, None, Err("The host is busy. Try again.".into()));

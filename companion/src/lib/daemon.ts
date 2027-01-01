@@ -20,6 +20,7 @@ export type Catalog = {
   fastModels?: Record<string, string[]>;
   continueChat?: boolean;
   refreshModels?: boolean;
+  pickerQuota?: boolean;
   archive?: boolean;
   refreshFile?: boolean;
   outline?: boolean;
@@ -114,6 +115,10 @@ type Actions = {
   attention: [Record<string, never>, { count: number }];
   list: [{ offset?: number }, Catalog];
   models: [{ provider: string }, { refreshed: boolean }];
+  pickerQuota: [{ provider: string }, {
+    measuredAt: number; paidOverage: boolean;
+    exhausted: { id: string; label: string; resetsAt: number | null; resetDate?: string | null }[];
+  }];
   create: [{ project: number; provider: string; workspace?: string; source?: string }, { chat: string }];
   read: [{ chat: string; before?: number }, History];
   live: [{ chat: string; turn: string; offset: number }, Live | null];

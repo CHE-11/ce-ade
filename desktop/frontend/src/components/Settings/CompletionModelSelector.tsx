@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { modelIgnore } from "@/lib/agent-models";
 import { aiChatStatus } from "@/lib/chat-client";
 import { listGatewayModels } from "@/lib/ai-chat-gateway";
 import { hiddenAiChatModels, shownAiChatModels } from "@/lib/ai-chat-models";
@@ -34,14 +35,16 @@ export function CompletionModelSelector({ id, value, disabled, onChange, dense, 
     void load().catch(() => { if (!disposed) setStatus("error"); });
     return () => { disposed = true; };
   }, []);
+  const ignored = useMemo(() => modelIgnore(settings.modelIgnore, "vercel", models), [settings.modelIgnore, models]);
   const hint = status === "missing" ? "Add a Vercel AI Gateway key in AI Chat settings." :
     status === "error" ? "Unable to load models. Check the gateway connection or enter a model ID." :
+    ignored(value) ? "Excluded by Model Ignore in AI Chat settings. Choose another model." :
     hidden.includes(value) ? "This saved model is disabled in Gateway pickers. Choose another model or enable it in AI Chat settings." :
     dense ? "" : !value ? "Select a model to start receiving suggestions." : "AI Chat and agent model choices are independent.";
 
   return (
     <>
-      <ModelCombobox id={id} value={value} models={shownAiChatModels(models, hidden)} excludedIds={hidden} loading={status === "loading"}
+      <ModelCombobox id={id} value={value} models={shownAiChatModels(models, hidden, ignored)} excludedIds={hidden} ignored={ignored} loading={status === "loading"}
         disabled={disabled || status === "missing"} emptyLabel={emptyLabel ?? "Choose a completion model"} className="w-full"
         dense={dense} onChange={onChange} />
       {hint && <p id={dense ? id + "-hint" : "completion-hint"} className="mt-1 text-xs text-zinc-400">{hint}</p>}

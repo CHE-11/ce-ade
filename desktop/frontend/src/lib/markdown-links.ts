@@ -1,3 +1,7 @@
+export function isMarkdownDocument(path: string, language?: string) {
+  return language === "markdown" || /\.(md|markdown|mdx|mdc|mdown|mkd)$/i.test(path);
+}
+
 export function markdownTarget(current: string, href: string) {
   const hash = href.indexOf("#");
   try {

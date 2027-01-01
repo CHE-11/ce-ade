@@ -1,4 +1,13 @@
 import { createRoot } from "react-dom/client";
+import { AgentComposer } from "@/components/Agent/AgentComposer";
+import { HostProviderPicker } from "@/components/Agent/AgentChat";
+import { AgentSelectors, ComposerToolbarRow } from "@/components/Agent/AgentComposerToolbar";
+import { QuotaContext } from "@/components/Agent/ComposerQuotas";
+import { pickerLimits } from "@/lib/provider-usage";
+import { domId } from "@/lib/tree";
+import { useToasts } from "@/lib/stores/toasts";
+import { useAgents, sessionKey } from "@/lib/stores/agents";
+import { useAgentCatalog } from "@/lib/stores/agent-catalog";
 import { ConnectPanel } from "@/components/Panels/ConnectPanel/ConnectPanel";
 import { RemoteWorkbench } from "@/components/Panels/ConnectPanel/RemoteWorkbench";
 import { ProjectsPanel } from "@/components/Panels/ProjectsPanel/ProjectsPanel";
@@ -242,6 +251,43 @@ async function projectMenu(row: HTMLElement, merged = false, filesLabel = "Show 
   } };
 }
 
+async function checkLocalProjectExplorer(host: HTMLElement, projectPath: string) {
+  const original = useProjects.getState().projects;
+  const local = { id: "fixture-local-project", name: "Controller", path: projectPath, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 };
+  useProjects.setState({ projects: [local] });
+  const pane = host.appendChild(document.createElement("aside"));
+  pane.className = "flex min-h-0 flex-1 flex-col";
+  const root = createRoot(pane);
+  root.render(<ProjectsPanel sidebar visible onAddProject={() => {}}/>);
+  const row = await until("the local project row", () => pane.querySelector<HTMLElement>('[data-project-id="fixture-local-project"]'));
+  const selectExplorer = async (label: string) => {
+    row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: innerWidth - 10, clientY: innerHeight - 10 }));
+    const menu = await until("the local project menu", () => document.querySelector<HTMLElement>('[role=menu][id^="project-menu-"]'));
+    const explorer = menu.querySelector<HTMLButtonElement>('[role=menuitem][id^="project-menu-explorer-"]');
+    const native = menu.querySelector<HTMLButtonElement>('[role=menuitem][id^="project-menu-open-folder-"]');
+    check(explorer?.textContent === label && native?.textContent === "Open Native File Explorer", "Missing or mislabeled Explorer actions");
+    const bounds = menu.getBoundingClientRect();
+    check(bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight, "Local project menu clipped");
+    await press(explorer.id);
+    await until("the local project menu closes", () => !menu.isConnected);
+  };
+  const activeProject = useEditor.getState().project;
+  for (const theme of ["light", "dark"] as const) {
+    applyAppearance("zinc", theme);
+    for (const width of [196, 420]) {
+      pane.style.width = width + "px";
+      await selectExplorer("Open Explorer");
+      check(useLayout.getState().projectsExplorerProjectId === local.id && useEditor.getState().project === activeProject,
+        "Opening Explorer did not target the local project without switching the editor");
+      await selectExplorer("Close Explorer");
+      check(useLayout.getState().projectsExplorerProjectId === null, "Close Explorer did not clear the target");
+    }
+  }
+  root.unmount();
+  pane.remove();
+  useProjects.setState({ projects: original });
+}
+
 async function checkComputerViews(computer: string, chat: string, backgroundChat: string, projectPath: string) {
   const original = useProjects.getState().projects;
   const local = { id: "fixture-local-project", name: "Controller", path: projectPath, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 };
@@ -361,7 +407,133 @@ async function checkComputerViews(computer: string, chat: string, backgroundChat
   useProjects.setState({ projects: original });
 }
 
+// Exercise exhausted and paid rows without asking a real account to run out of usage.
+function fixtureLimits(agent: string, id: string, paidOverage = false) {
+  const measuredAt = Date.now();
+  return pickerLimits(agent, { loading: false, data: {
+    status: "ok", source: "fixture", measuredAt, paidOverage, plan: null, credits: null, todayTokens: null, recentTokens: null,
+    windows: [{ id, label: "Weekly limit", usedPercent: 100, used: null, limit: null, unlimited: false,
+      unit: null, windowMinutes: 10080, resetsAt: measuredAt + 3600000 }],
+  } }, [])!;
+}
+
+async function checkPickerQuota() {
+  const pane = document.body.appendChild(document.createElement("div"));
+  pane.className = "fixed top-0 left-0 z-50 bg-zinc-900";
+  const root = createRoot(pane);
+  const quotas = new Map([["codex", fixtureLimits("codex", "codex-secondary")],
+    ["claude", fixtureLimits("claude", "seven_day_opus")], ["grok-build", fixtureLimits("grok-build", "plan", true)]]);
+  const sid = (name: string) => "quota-" + name;
+  const models = ["claude-opus-4", "claude-sonnet-4"].map(id => ({ id, name: id, inputPerMillion: NaN, outputPerMillion: NaN }));
+  const noop = () => {};
+  let picked = "";
+  root.render(<QuotaContext.Provider value={quotas}><ComposerToolbarRow sid={sid}>
+    <AgentSelectors sid={sid} agent="claude" model={models[0].id} catalog={models} modelsLoading={false} modelTitle="Models"
+      providerPicker={<HostProviderPicker agent="claude" providers={[...quotas.keys()]} disabled={false} onChange={id => { picked = id; }}/>}
+      setModel={id => { picked = id; }} thinkingOverride={null} thinkingValue={null} setThinking={noop} workMode="agent" setWorkMode={noop} closeMenu={noop}/>
+  </ComposerToolbarRow></QuotaContext.Provider>);
+  await until("selected model limit", () => get("quota-agent-quota-note"));
+  layout(pane, "quota-agent-model");
+  await press("daemon-agent-picker");
+  const item = (agent: string) => domId("daemon-agent-picker-item", agent);
+  const paid = await until("paid provider", () => usable(item("grok-build")));
+  check(paid.textContent?.includes("Using Paid Overage") && get(item("codex"))?.matches(":disabled") && usable(item("claude")), "Wrong provider availability");
+  await press(paid.id);
+  await until("paid provider selected", () => picked === "grok-build");
+  await press("quota-agent-model");
+  const search = await until("model search", () => usable("quota-agent-model-search"));
+  const blocked = get("quota-agent-model-option-0")!;
+  check(blocked.matches(":disabled") && blocked.textContent?.includes("Weekly limit"), "Missing disabled model");
+  blocked.click();
+  check(picked === "grok-build", "Selected a disabled model");
+  await fill(search.id, "claude");
+  await until("keyboard skips exhausted model", () => search.getAttribute("aria-activedescendant") === "quota-agent-model-option-1");
+  search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await until("enabled model chosen", () => picked === models[1].id && document.activeElement === get("quota-agent-model"));
+  root.unmount();
+  pane.remove();
+}
+
+async function checkChatComputer(computer: string) {
+  const shared = useComputers.getState()[computer].catalog!.workspaces![0];
+  get("projects-host-view")!.dispatchEvent(new KeyboardEvent("keydown", { altKey: true, key: "ArrowLeft", bubbles: true, cancelable: true }));
+  await until("the Controller editor", () => !get("projects-host-view"));
+  const project = "C:/Controller", agent = "local-only", name = "fixture-new", key = sessionKey(agent, name);
+  const original = useProjects.getState().projects;
+  const agents = useAgents.getState();
+  const catalog = useAgentCatalog.getState();
+  const local = { id: "unrelated", name: "Controller", path: project, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 };
+  useProjects.setState({ projects: [local] });
+  useAgentCatalog.setState({ loadedOnce: true, lastOnline: true });
+  useAgents.setState({ project, states: { [key]: { key, agent, name, recordId: "empty-local-chat", items: [], historyLoaded: true,
+    running: null, model: "", thinking: null, workMode: "agent", changed: {}, error: null, mode: null, fast: null, queue: [],
+    computerUse: false, allowAllApprovals: false } } });
+  const pane = document.body.appendChild(document.createElement("div"));
+  pane.className = "fixed top-0 left-0 z-50 bg-zinc-900";
+  const root = createRoot(pane);
+  const composer = <AgentComposer scope="fixture" project={project} sessionId={key} disabled={false} focusNonce={0}/>;
+  root.render(<QuotaContext.Provider value={new Map([[agent, fixtureLimits("claude", "seven_day")]])}>{composer}</QuotaContext.Provider>);
+  const id = "fixture-agent-computer", input = "fixture-agent-input", projectId = "fixture-agent-shared-project";
+  const trigger = await until("the computer picker", () => usable(id));
+  check(trigger.textContent === "This computer" && trigger.getBoundingClientRect().right <= get("fixture-agent-projects-toggle")!.getBoundingClientRect().left,
+    "New chats must default to This computer, left of Add project");
+  layout(pane, id, [264, 720]);
+  let sent = 0;
+  useAgents.setState({ send: () => { sent++; } });
+  await fill(input, "quota warning");
+  await press("fixture-agent-send");
+  check(sent === 1 && useToasts.getState().toasts.some(t => t.tone === "warning" && t.message.includes("Weekly limit")),
+    "Sending from an exhausted selection should warn but not block");
+  useAgents.setState({ send: agents.send });
+  root.render(<QuotaContext.Provider value={new Map()}>{composer}</QuotaContext.Provider>);
+  await until("cleared quota", () => !get("fixture-agent-quota-note") && !get(input)?.textContent);
+  await fill(input, "say From the composer");
+  const pressKey = (element: HTMLElement, key: string) => element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  trigger.focus();
+  pressKey(trigger, "End");
+  await until("the paired choice", () => trigger.getAttribute("aria-activedescendant") === id + "-" + computer);
+  pressKey(trigger, "Enter");
+  await until("the shared project picker with keyboard focus retained", () => usable(projectId) && document.activeElement === get(id));
+  check(!usable("fixture-agent-send") && !get("projects-host-view"), "A nonmatching project must not be guessed or sent locally");
+  await choose(projectId, shared.id);
+  await until("a sendable remote draft", () => usable("fixture-agent-send"));
+  layout(pane, id, [264, 720]);
+  await choose(id, "local");
+  await until("the restored local draft", () => get(input)?.textContent === "say From the composer" && usable("fixture-agent-projects-toggle"));
+  useProjects.setState({ projects: [{ ...local, name: "AGENT" }] });
+  await choose(id, computer);
+  await until("matching project by unique name", () => get(projectId)?.textContent === "Agent" && usable("fixture-agent-send"));
+  await choose(id, "local");
+  useProjects.setState({ projects: [{ ...local, id: shared.project }] });
+  await choose(id, computer);
+  await until("matching project by ID", () => get(projectId)?.textContent === "Agent" && usable("fixture-agent-send"));
+  check(!get("projects-host-view") && get(input)?.textContent === "say From the composer", "Choosing a computer switched workspaces or lost text");
+  await press("fixture-agent-send");
+  const dialog = await until("the paired workspace on Send", () => get("projects-host-view"));
+  await until("a reply to the first turn", () => dialog.querySelector('[data-chat-reply]')?.textContent === "From the composer");
+  check(dialog.querySelectorAll("[data-chat-user]").length === 1 && !get(input)?.textContent && !useAgents.getState().states[key].items.length,
+    "The first message must move to exactly one remote turn");
+  const destination = get("daemon-agent-computer");
+  check(destination?.textContent?.includes("Office workstation") && !destination.matches('[role="combobox"]') && get(id)?.textContent === "This computer",
+    "An established chat must stay on its computer and the next draft must default to This computer");
+  useAgents.setState(state => ({ states: { [key]: { ...state.states[key], items: [
+    { kind: "user", id: "sent", turnId: "history", text: "Local", at: 0, context: [], media: [] },
+  ] } } }));
+  await until("the original local chat pinned to This computer", () => get(id)?.textContent === "This computer" && !get(id)?.matches('[role="combobox"]'));
+  root.unmount();
+  pane.remove();
+  useAgents.setState(agents);
+  useAgentCatalog.setState(catalog);
+  useProjects.setState({ projects: original });
+  // Leave the editor tests with no open tabs.
+  const close = await until("the composer chat tab", () => dialog.querySelector<HTMLButtonElement>('.editor-tab[aria-selected=true] [id^="editor-tab-close"]'));
+  await press(close.id);
+  await until("the empty remote editor", () => !get("daemon-agent-panel") && usable("daemon-new"));
+  return dialog;
+}
+
 async function controller(host: HTMLElement, args: Args) {
+  await checkPickerQuota();
   const menu = document.createElement("div");
   menu.id = "fixture-settings";
   const settings = createRoot(menu);
@@ -393,6 +565,12 @@ async function controller(host: HTMLElement, args: Args) {
   await press("daemon-new-agent-picker");
   await until("provider choices before creating", () => get("daemon-new-agent-picker-menu")?.textContent?.toLowerCase().includes("fake"));
   await press("daemon-new-agent-picker");
+  const quotaHost = useComputers.getState()[useConnect.getState().remote];
+  check(quotaHost.catalog?.pickerQuota, "Agent did not advertise picker quota support");
+  const quota = await quotaHost.session!.client.call("pickerQuota", { provider: "fake" });
+  check(quota.exhausted.length === 0 && !quota.paidOverage && !("credits" in quota), "Unexpected Agent quota response");
+  dialog = await checkChatComputer(useConnect.getState().remote);
+  dialog.style.width = "720px";
   await press("daemon-new");
   await until("a new chat", () => usable("daemon-agent-picker") && get("daemon-agent-transcript"));
   const tree = get("projects-list")!;
@@ -464,10 +642,12 @@ async function controller(host: HTMLElement, args: Args) {
   check(get(second), "Closing a tab must not archive the chat");
   const agentProject = () => get("projects-list")!.querySelector<HTMLElement>('[data-project-id^="host/"]')!;
   await press((await projectMenu(agentProject())).create.id);
-  const third = await until("another selected Agent chat", () => editorTabs().length === 2 && selectedChat()?.id !== selectedRow.id ? selectedChat() : null);
+  // Wait for the new composer to finish mounting and taking focus before testing keyboard focus in Projects.
+  const third = await until("another selected Agent chat", () => editorTabs().length === 2 && usable("daemon-agent-picker") &&
+    document.activeElement === get("daemon-agent-input") && selectedChat()?.id !== selectedRow.id ? selectedChat() : null);
   const archive = third.querySelector<HTMLButtonElement>('button[aria-label="Archive chat"]');
   check(archive, "The Agent chat is missing its Projects archive action");
-  archive.focus();
+  archive.focus({ focusVisible: true } as FocusOptions);
   const pane = get("fixture-projects")!;
   for (const theme of ["light", "dark"] as const) {
     applyAppearance("zinc", theme);
@@ -475,9 +655,9 @@ async function controller(host: HTMLElement, args: Args) {
       pane.style.width = width + "px";
       await new Promise(requestAnimationFrame);
       const rect = archive.getBoundingClientRect();
-      check(document.activeElement === archive && rect.width > 0 && rect.right <= pane.getBoundingClientRect().right + 1 &&
-        archive.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)),
-        "Focused archive button clipped at " + width + " in " + theme);
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      check(document.activeElement === archive && rect.width > 0 && rect.right <= pane.getBoundingClientRect().right + 1 && archive.contains(hit),
+        `Focused archive button clipped at ${width} in ${theme}: focus=${document.activeElement?.id}, hit=${hit?.id}, right=${rect.right}, top=${rect.top}`);
     }
   }
   pane.style.width = "";
@@ -639,7 +819,8 @@ async function controller(host: HTMLElement, args: Args) {
   await until("the file pane closes without closing the editor tab", () => !get("fixture-project-files") && [...editorTabs()].some(tab => tab.textContent?.includes("README.md")));
   await press("daemon-explorer-tab");
   const explorer = await until("the standalone Explorer toolbar still works", () => get("fixture-explorer"));
-  const fileRow = (name: string) => [...explorer.querySelectorAll<HTMLElement>('[id^="explorer-row-"]')]
+  // Switching computers remounts Explorer. Never click a row from the previous workspace.
+  const fileRow = (name: string) => [...document.querySelectorAll<HTMLElement>('#fixture-explorer [id^="explorer-row-"]')]
     .find(row => row.querySelector('[id^="explorer-name-"]')?.textContent?.trim() === name);
   const file = await until("the Agent's files in the built-in Explorer", () => fileRow("README.md"));
   check(usable("explorer-upload") && usable("explorer-new-file"), "The Explorer cannot add files in the chat's worktree");
@@ -681,7 +862,7 @@ async function controller(host: HTMLElement, args: Args) {
   await until("the terminal panel", () => usable("bottom-tab-terminal"));
   check(!usable("terminal-empty") && !usable("terminal-empty-new") && get("agent-runs-access")?.textContent?.includes("Full control"),
     "The Controller showed local terminal controls with Chats and edits access");
-  share({ worked: true });
+  share({ worked: true, checkout: get("daemon-directory-label")!.textContent });
   await until("the Agent shell action", () => usable("host-run-shell"));
   check(get("agent-runs-target")?.textContent?.includes("Office workstation"), "The target computer is missing");
   await press("bottom-tab-tasks");
@@ -784,6 +965,7 @@ export async function run(args: Args) {
     left: { open: true, width: 240, active: "explorer", order: ["explorer"], topCount: 1, centerCount: 0 },
     // The fixture shows Projects itself.
     right: { open: false, width: 240, active: "projects", order: ["projects"], topCount: 1, centerCount: 0 } });
+  if (args.role === "controller") await checkLocalProjectExplorer(host, args.project);
   createRoot(host).render(<Workbench/>);
   await (args.role === "agent" ? agent : controller)(host, args);
   return { [args.role]: Math.round(performance.now() - start) };

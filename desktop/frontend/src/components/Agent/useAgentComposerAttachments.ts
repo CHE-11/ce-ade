@@ -164,6 +164,7 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
   };
 
   useEffect(() => {
+    if (!visible) return;
     const node = document.getElementById(rootId);
     if (!node) return;
     const attach = (event: Event) => {
@@ -212,7 +213,7 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
       node.removeEventListener("ce-ade-attach-path", attach, true);
       node.removeEventListener(PROJECT_DROP_EVENT, attachProjectItem, true);
     };
-  }, [rootId, project, multiProject, target, inputRef]);
+  }, [rootId, project, multiProject, target, inputRef, visible]);
 
   const onDragOver = (event: DragEvent<HTMLDivElement>) => {
     if (!isPathDrag(event.dataTransfer.types) && !dragHas(event.dataTransfer.types, "Files")) return;

@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startDaemon, startRelay } from "../../../scripts/connect-fixture.mjs";
 import { checkouts } from "../../../scripts/dev-pair-checkouts.mjs";
@@ -89,6 +89,7 @@ async function exercise(role, port) {
 
 try {
   const desktops = {};
+  let worktree;
   for (const role of roles) {
     const daemon = await startDaemon(join(root, role + "-profile"));
     stops.unshift(daemon.stop);
@@ -108,9 +109,12 @@ try {
         if (message.share.drop) relay.drop();
         if (message.share.worked) {
           const entries = execFileSync("git", ["-C", project, "worktree", "list", "--porcelain"], { encoding: "utf8", windowsHide: true });
-          const directory = entries.split("\n").filter(line => line.startsWith("worktree ")).at(-1).slice(9);
-          socket.send(JSON.stringify({ share: { worktree: directory } }));
-          const tasks = join(directory, ".ce-ade");
+          // The composer and editor chats can each have a checkout. Git lists them by path, not creation time.
+          worktree = entries.split("\n").filter(line => line.startsWith("worktree ")).map(line => line.slice(9))
+            .find(path => basename(path) === message.share.checkout);
+          if (!worktree) throw Error("Missing chat checkout: " + message.share.checkout);
+          socket.send(JSON.stringify({ share: { worktree } }));
+          const tasks = join(worktree, ".ce-ade");
           await mkdir(tasks, { recursive: true });
           await writeFile(join(tasks, "tasks.yml"), "Tasks:\n  Agent checkout:\n    command: git rev-parse --show-toplevel\n", "utf8");
         }
@@ -126,8 +130,6 @@ try {
   const failed = results.filter(result => result.status === "rejected");
   if (failed.length) throw AggregateError(failed.map(result => result.reason), failed.map(result => result.reason.message).join(" "));
   if (!original.equals(await readFile(join(project, "README.md")))) throw Error("The Controller changed the Agent's original folder.");
-  const git = (...args) => execFileSync("git", ["-C", project, ...args], { encoding: "utf8", windowsHide: true });
-  const worktree = git("worktree", "list", "--porcelain").split("\n").filter(line => line.startsWith("worktree ")).at(-1).slice(9);
   if (await readFile(join(worktree, "README.md"), "utf8") !== "Edited from the Controller\n") throw Error("The edit is missing in the chat's worktree.");
   const copy = join(transfer.download, "payload");
   if (!payload.equals(await readFile(join(copy, "deep", "data.bin"))) || (await readdir(copy)).sort().join() !== "deep,empty.txt") {

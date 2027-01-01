@@ -1,4 +1,6 @@
 import { gatewayTier, type GatewayMode } from "./fast-mode";
+import { modelIgnore } from "./agent-models";
+import { useSettings } from "./stores/settings";
 import { completionFailure, focusLog, redactLogText, worktreeNameLog } from "./completion-log";
 import { createGateway, generateText, jsonSchema, streamText, tool, type ModelMessage } from "ai";
 import type { AiChatModel, AiChatPrepared } from "../../../types/git";
@@ -105,6 +107,21 @@ async function gatewayClient(apiKey?: string) {
   return createGateway({ apiKey: key.trim(), fetch: gatewayFetch });
 }
 
+// Keep the unfiltered catalog so changing a rule doesn't require another network request.
+let gatewayCatalog: AiChatModel[] | undefined;
+
+async function gatewayModel(id: string) {
+  const rules = useSettings.getState().aiChat.modelIgnore;
+  if (rules?.trim()) {
+    const message = "Choose a model not excluded by Model Ignore in AI Chat settings.";
+    if (modelIgnore(rules, "vercel")(id)) throw new Error(message);
+    const catalog = gatewayCatalog ?? await listGatewayModels();
+    if (modelIgnore(rules, "vercel", catalog)(id)) throw new Error(message);
+  }
+  const gateway = await gatewayClient();
+  return gateway(id);
+}
+
 type GatewayPrompt = Pick<AiChatPrepared, "model" | "thinking" | "fast" | "messages" | "editableFiles">;
 
 /** Status, message and response body only. Request headers and bodies stay out of the log. */
@@ -133,10 +150,10 @@ export async function generateWorktreeNames(model: string, draft: string, signal
     maxOutputTokens,
   });
   try {
-    const gateway = await gatewayClient();
+    const selected = await gatewayModel(model);
     signal.throwIfAborted();
     const result = await generateText({
-      model: gateway(model), instructions, prompt, maxOutputTokens, maxRetries, timeout, abortSignal: signal,
+      model: selected, instructions, prompt, maxOutputTokens, maxRetries, timeout, abortSignal: signal,
     });
     signal.throwIfAborted();
     const branch = result.text.trim().toLowerCase();
@@ -169,10 +186,10 @@ async function generateOverview(
   const cancel = () => focusLog.finish(id, "Cancelled", "skip");
   signal.addEventListener("abort", cancel, { once: true });
   try {
-    const gateway = await gatewayClient();
+    const selected = await gatewayModel(model);
     signal.throwIfAborted();
     const result = await generateText({
-      model: gateway(model),
+      model: selected,
       system: instructions,
       prompt,
       abortSignal: signal,
@@ -207,11 +224,11 @@ export async function generateApprovalReview(
 ) {
   if (!model.trim() || !prompt.trim()) throw new Error("Choose a model and send the approval request.");
   signal.throwIfAborted();
-  const gateway = await gatewayClient();
+  const selected = await gatewayModel(model.trim());
   signal.throwIfAborted();
   const level = thinkingLevel(thinking);
   const result = await generateText({
-    model: gateway(model.trim()),
+    model: selected,
     instructions,
     prompt,
     abortSignal: signal,
@@ -258,11 +275,11 @@ export const focusedInstructions = 'Complete only the unfinished line at the cur
 
 export async function completeCode(model: string, prompt: string, maxOutputTokens: number, signal: AbortSignal, instructions: string) {
   const start = performance.now();
-  const gateway = await gatewayClient();
+  const selected = await gatewayModel(model);
   const ready = performance.now();
   signal.throwIfAborted();
   const response = await generateText({
-    model: gateway(model),
+    model: selected,
     instructions,
     prompt,
     ...(model === "openai/gpt-5.1-codex-mini" ? { reasoning: "low" as const } : {}),
@@ -283,7 +300,7 @@ export async function completeCode(model: string, prompt: string, maxOutputToken
 export async function listGatewayModels(): Promise<AiChatModel[]> {
   // The native /v1/models response includes Fast capabilities absent from SDK /config.
   const catalog = await aiChatModels("vercel").catch(() => null);
-  if (catalog?.length) return catalog;
+  if (catalog?.length) return gatewayCatalog = catalog;
   const gateway = await gatewayClient();
   const available = await gateway.getAvailableModels();
   const models: AiChatModel[] = [];
@@ -301,6 +318,7 @@ export async function listGatewayModels(): Promise<AiChatModel[]> {
     });
   }
   models.sort((left, right) => left.id.localeCompare(right.id));
+  gatewayCatalog = models;
   return models;
 }
 
@@ -428,7 +446,7 @@ async function streamOnce(
   mode: GatewayMode | undefined,
   useTools: boolean,
 ) {
-  const gateway = await gatewayClient();
+  const selected = await gatewayModel(prepared.model);
   const prompt = toMessages(prepared);
   const messages = prompt.messages.filter((message) => message.role !== "system");
   if (messages.length === 0) throw new Error("Write a message first.");
@@ -441,7 +459,7 @@ async function streamOnce(
         JSON.stringify([{ path: paths[0], text: "complete replacement contents" }]) + '\n```');
   }
   const result = streamText({
-    model: gateway(prepared.model),
+    model: selected,
     ...gatewayTier(mode),
     messages,
     instructions: instructions.join("\n"),

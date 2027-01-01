@@ -19,6 +19,7 @@ import { saveAgentDefaults, saveAgentPermission, useSettings } from "../../lib/s
 import { ContextMenu, ContextMenuItem } from "../ContextMenu";
 import { ThinkingLevelIcon, thinkingLevelColor } from "../ThinkingLevelIcon";
 import { ModelCombobox } from "../Settings/ModelCombobox";
+import { useQuotas } from "./ComposerQuotas";
 import type { ComposerInputHandle } from "./ComposerInput";
 import type { useAgentComposerModels } from "./useAgentComposerModels";
 import { WorkModePicker } from "./WorkModePicker";
@@ -323,7 +324,8 @@ export function AgentSelectors({ sid, agent, providerPicker, model, catalog, mod
   const chooseThinking = (value: ThinkingMode | null) => { setMenu(null); setThinking(value); };
   const thinking = thinkingValue ? THINKING_LEVELS.find((level) => level.id === thinkingValue) : undefined;
   const savedThinkingLevel = savedThinkingShown ? THINKING_LEVELS.find((level) => level.id === savedThinkingShown) : undefined;
-
+  const limits = useQuotas().get(agent);
+  const selectedLimit = limits?.model(model);
 
   return <>
     {providerPicker}
@@ -339,10 +341,13 @@ export function AgentSelectors({ sid, agent, providerPicker, model, catalog, mod
         disabled={disabled}
         compact
         allowCustom={false}
-        title={modelTitle}
+        title={selectedLimit?.detail ?? modelTitle}
+        statusFor={limits?.model}
         onChange={setModel}
         onDefaultMenu={openDefaultMenu && ((event, next) => openDefaultMenu?.(event, { kind: "model", model: next, x: event.clientX, y: event.clientY }))}
       />
+    {selectedLimit && <span id={sid("agent-quota-note")} role="status" title={selectedLimit.detail}
+      className="max-w-full truncate px-1 text-[11px] text-amber-400">{selectedLimit.note}</span>}
     <div id={sid("agent-toolbar-mode-thinking")} className="inline-flex shrink-0 items-center gap-0.5">
       <button
         id={sid("agent-thinking")}

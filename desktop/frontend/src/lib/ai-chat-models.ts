@@ -11,30 +11,34 @@ export function hiddenAiChatModels(settings: Pick<AiChatSettings, "hiddenModels"
   return settings.hiddenModels?.[provider] ?? [];
 }
 
-export function shownAiChatModels<T extends { id: string }>(models: readonly T[], hidden: readonly string[] | undefined) {
-  if (!hidden?.length) return [...models];
+type Ignored = (id: string) => boolean;
+
+export function shownAiChatModels<T extends { id: string }>(models: readonly T[], hidden: readonly string[] | undefined, ignored?: Ignored) {
   const hiddenSet = new Set(hidden);
-  return models.filter((item) => !hiddenSet.has(item.id));
+  return models.filter(item => !hiddenSet.has(item.id) && !ignored?.(item.id));
 }
 
 export function chosenAiChatModel(
   models: readonly AiChatModel[],
   hidden: readonly string[] | undefined,
   selected: string,
+  ignored?: Ignored,
 ) {
-  const shown = shownAiChatModels(models, hidden);
+  const shown = shownAiChatModels(models, hidden, ignored);
   if (selected && shown.some((item) => item.id === selected)) return selected;
-  return shown[0]?.id || (hidden?.includes(selected) ? "" : selected);
+  return shown[0]?.id || (hidden?.includes(selected) || ignored?.(selected) ? "" : selected);
 }
 
 // A tab may contain a custom gateway ID that isn't in the catalog. Only the
 // global fallback needs to be resolved against the available models.
 export function chatTabSelection(
-  settings: AiChatSettings, models: readonly AiChatModel[], options: ChatTabOptions = {}, savedModel?: string,
+  settings: AiChatSettings, models: readonly AiChatModel[], options: ChatTabOptions = {}, savedModel: string | undefined, ignored: Ignored,
 ) {
   const selected = options.model ?? savedModel;
   return {
-    model: selected || chosenAiChatModel(models, hiddenAiChatModels(settings, "vercel"), settings.models.vercel || ""),
+    // Never silently reroute an explicitly selected tab (including an Arena entry).
+    model: selected ? (ignored(selected) ? "" : selected)
+      : chosenAiChatModel(models, hiddenAiChatModels(settings, "vercel"), settings.models.vercel || "", ignored),
     thinking: options.thinking ?? settings.thinking ?? "",
     fast: options.fast ?? settings.fast,
   };

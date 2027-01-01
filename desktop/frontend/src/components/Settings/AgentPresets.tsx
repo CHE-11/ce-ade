@@ -105,7 +105,7 @@ export function AgentPresets({ value, providers, labelFor, busy, onChange }: Pro
             </div>
             <div id="agent-preset-provider-field" className="flex flex-col gap-1">
               <label id="agent-preset-provider-label" htmlFor="agent-preset-provider">Harness</label>
-              <AgentCombobox id="agent-preset-provider" label="Harness" value={draft.provider} agents={providers}
+              <AgentCombobox id="agent-preset-provider" label="Harness" value={choices.ignored("") ? "" : draft.provider} agents={providers}
                 labelFor={labelFor} disabled={busy} onChange={provider => {
                   if (provider !== draft.provider) update({ provider, model: "", thinking: null });
                 }} />
@@ -113,7 +113,7 @@ export function AgentPresets({ value, providers, labelFor, busy, onChange }: Pro
             <div id="agent-preset-model-field" className="flex flex-col gap-1">
               <label id="agent-preset-model-label" htmlFor="agent-preset-model">Model</label>
               <ModelCombobox id="agent-preset-model" dense allowCustom={false} allowEmpty={false}
-                value={draft.model} models={choices.models} loading={loading} disabled={busy || !providers.includes(draft.provider)}
+                value={draft.model} models={choices.models} ignored={choices.ignored} loading={loading} disabled={busy || !providers.includes(draft.provider)}
                 emptyLabel="Choose a model" title="Preset model" onChange={model => {
                   if (model !== draft.model) update({ model, thinking: null });
                 }} />

@@ -20,7 +20,7 @@ import { ownsTurn, proposedText } from "../standalone-context";
 import { useFiles, updateFile, standaloneAttachments } from "../standalone";
 import { attachmentsForChatSend } from "../ai-chat-mentions";
 import { parseChatFileEdits } from "../chat-file-edits";
-import { rejectsImages } from "../agent-models";
+import { modelIgnore, rejectsImages } from "../agent-models";
 import { chatHasImages, chatTabSelection } from "../ai-chat-models";
 import { readState, writeState } from "../workspace-state";
 import { useSettings } from "./settings";
@@ -491,7 +491,7 @@ const useAiChat = create<AiChatStore>((set, get) => ({
     set({ sendingDraft: submitted, fileEdits: [], replyOutcome: null });
     const settings = useSettings.getState().aiChat;
     const { model, thinking, fast } = chatTabSelection(settings, state.models, state.tabOptions,
-      scoped ? state.conversation?.model : undefined);
+      scoped ? state.conversation?.model : undefined, modelIgnore(settings.modelIgnore, "vercel", state.models));
     const mode = fast ? gatewayFast(model, state.models) : undefined;
     const originId = state.conversation?.id ?? "";
     clearStreamQueue();
@@ -502,6 +502,7 @@ const useAiChat = create<AiChatStore>((set, get) => ({
     const stillOnOrigin = () => get().project === state.project && (get().conversation?.id ?? "") === originId;
     let attachments = state.attachments;
     try {
+      if (!model && settings.modelIgnore?.trim()) throw new Error("Choose a model or update Model Ignore in AI Chat settings.");
       attachments = state.project.startsWith("standalone:")
         ? await standaloneAttachments(state.project, state.attachments)
         : await attachmentsForChatSend(state.draft, state.project, state.attachments, !!chatFolder);

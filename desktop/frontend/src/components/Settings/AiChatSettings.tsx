@@ -1,7 +1,8 @@
 import { Combobox } from "@/components/Combobox";
 import { Loader2, RefreshCw } from "lucide-react";
 import { memo, useEffect, useMemo, useState } from "react";
-import { gatewayMetadata } from "@/lib/agent-models";
+import { gatewayMetadata, modelIgnore } from "@/lib/agent-models";
+import { ModelIgnore } from "./ModelIgnore";
 import { gatewayModelDates, listAgentModels } from "@/lib/git-client";
 import { AiChatPresets } from "./AiChatPresets";
 import { GatewayModelTable } from "./GatewayModelTable";
@@ -110,14 +111,15 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
     };
   }, [providerConfigured, modelsNonce]);
 
+  const ignored = useMemo(() => modelIgnore(value.modelIgnore, "vercel", models), [value.modelIgnore, models]);
   const listedModels = useMemo(() => {
     const rows = [...models];
     const known = new Set(rows.map(model => model.id));
     for (const id of new Set([selectedModel, ...hidden])) {
       if (id && !known.has(id)) rows.push({ id, name: id });
     }
-    return rows.filter(model => !model.id.endsWith("-batch"));
-  }, [models, selectedModel, hidden]);
+    return rows.filter(model => !model.id.endsWith("-batch") && !ignored(model.id));
+  }, [models, selectedModel, hidden, ignored]);
 
   const needsDates = providerConfigured && models.length > 0;
   // Keep visibility changes from restarting the metadata requests.
@@ -407,7 +409,10 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
       </section>
       </>}
 
-      <AiChatPresets value={value} models={models} configured={providerConfigured} loading={modelsLoading}
+      <ModelIgnore id="ai-chat-settings-model-ignore" scope="AI Chat and Gateway tools" value={value.modelIgnore} busy={busy}
+        onChange={modelIgnore => onChange({ ...value, modelIgnore })} />
+
+      <AiChatPresets value={value} models={models} ignored={ignored} configured={providerConfigured} loading={modelsLoading}
         busy={busy} onChange={onChange} />
 
       <section id="ai-chat-settings-models" className={cn("rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3", modelsChanged)}>

@@ -1,6 +1,8 @@
 import type { AgentPreset } from "../../../types/git";
 import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, AGENT_MOVE_DRAFT_EVENT, requestAgentFocus } from "./agent-context";
 import { isSimpleMode } from "./agent-modes";
+import { BUILTIN_AGENTS, modelIgnore, selectableAgents } from "./agent-models";
+import { useSettings } from "./stores/settings";
 import { hasConversation } from "./agent-continue";
 import { chatLabel, NEW_AGENT_CONVERSATION } from "./agent-summary";
 import { chatProjects, scopeKey } from "./chat-projects";
@@ -17,6 +19,18 @@ export function openNewAgentChat(agent: string, groupId = useEditor.getState().a
   const editor = useEditor.getState();
   const agents = useAgents.getState();
   if (!editor.project || !agents.project || !sameProject(editor.project, agents.project)) return;
+  const settings = useSettings.getState().agents;
+  if (modelIgnore(settings.modelIgnore, agent)("")) {
+    // New Chat can inherit an old tab's harness even after it has been excluded.
+    const builtins = agents.runtime?.builtinAgents.length ? agents.runtime.builtinAgents : BUILTIN_AGENTS;
+    const available = selectableAgents([...builtins, ...settings.customAgents.map(item => item.name)],
+      settings.enabledAgents, settings.agentOrder, settings.modelIgnore);
+    if (!available.length) {
+      agents.showNotice("No harnesses available. Check Model Ignore in AI Agent settings.");
+      return;
+    }
+    agent = available.includes(settings.defaultAgent) ? settings.defaultAgent : available[0];
+  }
   window.dispatchEvent(new Event(AGENT_FLUSH_DRAFT_EVENT));
   let id = reuseEditorTab(groupId, { kind: "agent", agent });
   if (!id) {

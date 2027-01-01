@@ -13,23 +13,25 @@ import { ChangedMark, useChangedClass } from "./setting-changed";
 type Props = {
   value: AiChatSettings;
   models: AiChatModel[];
+  ignored: (id: string) => boolean;
   configured: boolean;
   loading: boolean;
   busy: boolean;
   onChange: (settings: AiChatSettings) => void;
 };
 
-export function AiChatPresets({ value, models, configured, loading, busy, onChange }: Props) {
+export function AiChatPresets({ value, models, ignored, configured, loading, busy, onChange }: Props) {
   const [edit, setEdit] = useState<{ index: number; draft: AiChatPreset; trigger: HTMLButtonElement } | null>(null);
   const changed = useChangedClass("ai-chat-settings-presets");
   const { presets } = value;
   const hidden = value.hiddenModels.vercel;
-  const available = useMemo(() => models
+  const listed = useMemo(() => models.filter(model => !ignored(model.id)), [models, ignored]);
+  const available = useMemo(() => listed
     .filter(model => !hidden?.includes(model.id) && !model.id.endsWith("-batch"))
     .map(model => ({ ...model, inputPerMillion: model.inputPerMillion ?? NaN, outputPerMillion: model.outputPerMillion ?? NaN })),
-  [models, hidden]);
+  [listed, hidden]);
   const draft = edit?.draft;
-  const choices = draft && aiChatPresetChoices(draft, models, hidden ?? [], configured, loading);
+  const choices = draft && aiChatPresetChoices(draft, listed, hidden ?? [], configured, loading);
   const valid = !!draft?.name.trim() && !!draft.model && !choices?.problem && !busy;
   const update = (patch: Partial<AiChatPreset>) => {
     if (edit) setEdit({ ...edit, draft: { ...edit.draft, ...patch } });
@@ -97,7 +99,7 @@ export function AiChatPresets({ value, models, configured, loading, busy, onChan
             </div>
             <div id="ai-chat-preset-model-field" className="flex flex-col gap-1">
               <label id="ai-chat-preset-model-label" htmlFor="ai-chat-preset-model">Model</label>
-              <ModelCombobox id="ai-chat-preset-model" dense allowCustom={false} allowEmpty={false}
+              <ModelCombobox id="ai-chat-preset-model" dense ignored={ignored} allowCustom={false} allowEmpty={false}
                 value={draft.provider === "vercel" ? draft.model : ""} models={available} loading={loading} disabled={busy || !configured}
                 emptyLabel="Choose a model" title="Preset model" onChange={model => {
                   if (model !== draft.model || draft.provider !== "vercel") update({ provider: "vercel", model, thinking: "" });

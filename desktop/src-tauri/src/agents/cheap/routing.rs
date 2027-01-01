@@ -44,6 +44,10 @@ pub(super) fn select(
         .ok_or("No advertised model matches the selection for this session.")?;
     let settings = crate::app_settings::app_settings(app)?;
     let hidden = settings.agents.hidden_models.get(&req.agent);
+    let ignored = crate::model_ignore::ModelIgnore::new(&settings.agents.model_ignore, &req.agent)?;
+    if ignored.matches(&lead.id, &lead.name) {
+        return Err("Choose a model not excluded by Model Ignore in AI Agent settings.".into());
+    }
     let context = (req.prompt.len() as u64).saturating_add(32_768);
     let quotes: HashMap<_, _> = prices.iter().map(|q| (q.id.as_str(), q)).collect();
     fn describe<'a>(m: &'a AdvertisedModel, quotes: &HashMap<&str, &AgentModelQuote>) -> grouping::Model<'a> {
@@ -54,7 +58,7 @@ pub(super) fn select(
         }
     }
     let workers = models.iter()
-        .filter(|m| !hidden.is_some_and(|h| h.contains(&m.id)))
+        .filter(|m| !hidden.is_some_and(|h| h.contains(&m.id)) && !ignored.matches(&m.id, &m.name))
         .filter(|m| quotes.get(m.id.as_str()).is_none_or(|q| {
             q.tool_context.is_some_and(|limit| limit >= context)
         }))

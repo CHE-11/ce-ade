@@ -468,6 +468,11 @@ test("Agent preset popover explains stale choices inline and only applies valid 
   render();
   assert.equal(nodes.has("tab-agent-preset-item-2-error"), false);
   assert.equal(nodes.get("tab-agent-preset-item-2").disabled, false);
+  agents.modelIgnore = "pi/o?e\nretired";
+  render();
+  assert.equal(nodes.has("tab-agent-preset-item-4"), false);
+  assert.equal(nodes.has("tab-agent-preset-item-0"), false);
+  assert.ok(nodes.has("tab-agent-preset-settings"));
 });
 
 test("AI Chat preset editor filters models and lets a stale preset be repaired", async () => {
@@ -482,10 +487,10 @@ test("AI Chat preset editor filters models and lets a stale preset be repaired",
     "@/lib/agent-models": await import("./agent-models.ts"),
   }, { document: { body: {} } }, ".tsx");
   const value = { presets: [], hiddenModels: { vercel: ["hidden"] }, fast: true };
-  const models = [{ id: "a", reasoningEfforts: ["low"] }, { id: "b", reasoning: false }, { id: "hidden" }];
+  const models = [{ id: "a", reasoningEfforts: ["low"] }, { id: "b", reasoning: false }, { id: "hidden" }, { id: "ignored" }];
   const field = id => {
     nodes.clear();
-    AiChatPresets({ value, models, configured: true, onChange: next => Object.assign(value, next) });
+    AiChatPresets({ value, models, ignored: id => id === "ignored", configured: true, onChange: next => Object.assign(value, next) });
     return nodes.get("ai-chat-preset-" + id);
   };
   const event = { currentTarget: { focus() {} }, preventDefault() {}, stopPropagation() {} };
@@ -552,13 +557,29 @@ test("model, Fast and thinking choices belong to one tab and survive layout rest
     const state = restoreTabs(["p"]);
     state.tabs[0].options = a.useAiChat.getState().tabOptions;
     const restored = restoreTabs(["p"], JSON.parse(JSON.stringify(state)));
-    assert.deepEqual(structuredClone(chatTabSelection(defaults, [{ id: "default" }], restored.tabs[0].options, "old")),
+    assert.deepEqual(structuredClone(chatTabSelection(defaults, [{ id: "default" }], restored.tabs[0].options, "old", () => false)),
       { model: "custom/one", thinking: "", fast: false });
     assert.deepEqual(b.useAiChat.getState().tabOptions, { model: "second", thinking: "low", fast: false });
     assert.notEqual(openBlankChat(restored, "p", new Map()).active, restored.active);
     assert.equal(defaults.thinking, "high");
     assert.equal(defaults.models.vercel, "default");
   }
+});
+
+test("Model Ignore stops a restored AI Chat selection before IPC and keeps the draft", async () => {
+  const calls = [];
+  const aiChat = { models: { vercel: "allowed/default" }, modelIgnore: "blocked/*" };
+  const { createChatSession } = await loadChatStore({
+    "./settings": { useSettings: { getState: () => ({ aiChat }) } },
+    "../chat-client": { aiChatSend: request => calls.push(request) },
+  });
+  const { useAiChat } = createChatSession(undefined, true);
+  useAiChat.setState({ project: "p", draft: "Keep this", tabOptions: { model: "blocked/custom" } });
+  await useAiChat.getState().send();
+  assert.equal(calls.length, 0);
+  assert.match(useAiChat.getState().error, /Model Ignore/);
+  assert.equal(useAiChat.getState().draft, "Keep this");
+  assert.equal(useAiChat.getState().phase, "idle");
 });
 
 test("text-only chat rejects resolved image mentions before IPC and keeps the draft", async () => {
@@ -702,6 +723,8 @@ test("the composer switches Agent to Arena and routes Enter and click through th
     "@/lib/agent-slash": { slashCommands: () => [] }, "../../Agent/AgentComposerSuggestions": { useSuggestionScroll() {} },
     "../../../lib/use-mention-search": { useMentionSearch: () => ({ hits: [] }) },
     "@/lib/path-drag": { usePathDragComposer() {} }, "@/lib/tab-drag": { useTabComposerOver() {} },
+    "@/lib/api-chat-project-files": await loadHelper("api-chat-project-files"),
+    "@/lib/stores/projects": { useProjects: { getState: () => ({ projects: [] }) } },
     "../../ThinkingLevelIcon": { thinkingLevelColor: () => "" }, "../../ContextMenu": {},
   };
   const arena = await loadHelper("../components/ChatMode/Conversation/ChatModeArena", imports, {}, ".tsx");
@@ -1015,7 +1038,6 @@ test("one searchable chat list includes formerly collapsed chats and has no proj
   state = withChats;
   const view = sidebar();
   assert.equal(view.get("chat-new").children.at(-1), "New API chat");
-  assert.equal(view.get("chat-new-tab")["aria-label"], "API chat in new tab");
   assert.equal(view.get("chat-icon-two").type, "chat-icon");
   assert.equal(view.get("agent-history-list").fontSize, "15px");
   assert.equal(view.get("history-row-two").style.fontSize, undefined);
@@ -1295,6 +1317,7 @@ test("Chat tabs show the owning provider and distinguish live, finished and stop
     "lucide-react": { Loader2: "spinner", CircleCheck: "check", CircleSlash: "stopped", CircleX: "failed" },
     "../Agent/AgentBrandIcon": { AgentBrandIcon: "provider" },
     "@/lib/model-groups": await loadHelper("model-groups"),
+    "@/lib/agent-models": await import("./agent-models.ts"),
     "@/lib/ai-chat-models": await loadHelper("ai-chat-models"),
     "@/lib/stores/settings": { useSettings: read => read({ aiChat: { models: { vercel: "openai/gpt-4o" } } }) },
   }, {}, ".tsx");
@@ -1676,6 +1699,60 @@ test("the composer reads accessibility edits, line breaks and mention tokens bef
   assert.equal(api.current.readValue(), "Reply with OK only.\n@notes.txt");
   input.ref.current.childNodes = [];
   assert.equal(api.current.readValue(), "");
+});
+
+test("API Chat drop references preserve project ownership without copying into Chat files", async () => {
+  const tree = await loadHelper("tree");
+  const paths = await loadHelper("paths", { "./tree": tree }, { navigator: { userAgent: "Windows" } });
+  const { droppedFileReference, fileReferenceLabel } = await loadHelper("api-chat-project-files", { "./paths": paths });
+  const shared = "C:/config/chats/files";
+  const projects = [
+    { id: "first", path: "C:/work", name: "First", localPath: true },
+    { id: "nested", path: "C:/work/second", name: "Second", localPath: true },
+    { id: "remote", path: "C:/remote", name: "Remote", localPath: false },
+  ];
+  const drop = detail => droppedFileReference(detail, shared, projects);
+  assert.equal(drop({ path: "files/my file.txt", project: "C:/work" }), "project:first/files/my file.txt");
+  assert.equal(drop({ path: "C:\\WORK\\second\\my file.txt" }), "project:nested/my file.txt");
+  assert.equal(drop({ path: "my file.txt", project: shared }), "files/my file.txt");
+  assert.equal(drop({ path: "C:/remote/file.txt" }), null);
+  assert.equal(drop({ path: "C:/work/../elsewhere/file.txt" }), null);
+  assert.equal(drop({ path: "C:/work/second" }), null);
+  assert.equal(fileReferenceLabel("project:nested/my file.txt", projects), "Second · my file.txt");
+});
+
+test("API Chat only passes explicit project attachments to the Agent edit tools", async () => {
+  const path = "project:code/src/my file.ts";
+  const requests = [], results = [];
+  const api = await loadChatStore({
+    "../ai-chat-mentions": { attachmentsForChatSend: async (_text, _project, attachments) => attachments },
+    "../ai-chat-gateway": { isAbort: () => false, gatewayErrorText: String, streamGatewayReply: async (prepared, _signal, handlers) => {
+      assert.deepEqual(prepared.editableFiles.map(file => file.path), requests.at(-1).editFiles ? [path] : []);
+      handlers.onEdit?.({ path, text: "updated" });
+      return "Done.";
+    } },
+    "../chat-file-edits": await loadHelper("chat-file-edits", {}, { TextEncoder }),
+    "./settings": { useSettings: { getState: () => ({ aiChat: { models: {} } }) } },
+    "../chat-client": {
+      aiChatSend: async request => {
+        requests.push(request);
+        const editableFiles = [path, "project:code/src/unattached.ts"].map(path => ({ path, original: "before", grant: "grant" }));
+        return { turnId: "turn", conversation: { id: "chat", project: "owner", messages: [] }, editableFiles };
+      },
+      aiChatComplete: async result => results.push(result),
+    },
+  });
+  for (const editFiles of [false, true]) {
+    const store = api.createChatSession("settings").useAiChat;
+    store.setState({ project: "owner", draft: "Look at this", editFiles, refresh: async () => {},
+      attachments: [{ path, folder: false, selection: null }] });
+    await store.getState().send();
+    assert.equal(requests.at(-1).attachments[0].path, path);
+    assert.equal(requests.at(-1).editFiles, editFiles);
+    assert.equal(store.getState().error, null);
+    assert.equal(results.at(-1)?.kind, "done", results.at(-1)?.message);
+    assert.deepEqual(Array.from(store.getState().fileEdits, file => file.path), editFiles ? [path] : []);
+  }
 });
 
 test("Chat Mode never expands file names in message text beyond the attached files", async () => {

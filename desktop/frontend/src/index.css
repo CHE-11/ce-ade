@@ -805,6 +805,11 @@ body.provider-dragging * {
   user-select: none !important;
 }
 
+[data-markdown-hover] {
+  outline: 2px solid var(--app-sky-400);
+  outline-offset: -2px;
+}
+
 body.resizing-columns,
 body.resizing-columns * {
   cursor: col-resize !important;

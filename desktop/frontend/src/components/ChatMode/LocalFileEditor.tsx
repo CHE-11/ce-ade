@@ -3,6 +3,7 @@ import { useChatEditorAppearance } from "@/lib/chat-appearance";
 import { Play, X } from "lucide-react";
 import { fileName, isPdfPath, isImagePath } from "@/lib/paths";
 import { readBinaryFile } from "@/lib/workbench-client";
+import { installMarkdownEditorDrop } from "@/lib/markdown-drop";
 import { openChange } from "@/lib/git-client";
 import { readState, writeState } from "@/lib/workspace-state";
 import { useChatSession } from "./Conversation/ChatModeSession";
@@ -48,12 +49,15 @@ function TextEditor({ path }: { path: string }) {
     const view = readState<ReturnType<typeof editor.saveViewState>>(key, null);
     if (view) editor.restoreViewState(view);
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => void saveFile(path));
+    const name = fileName(path);
+    const stopDrop = installMarkdownEditorDrop(editor, path.slice(0, -name.length), name);
     const changed = editor.onDidChangeModelContent(() => updateFile(path, { draft: model.getValue() }));
     const remember = () => writeState(key, editor.saveViewState());
     const scroll = editor.onDidScrollChange(remember);
     const cursor = editor.onDidChangeCursorPosition(remember);
     editor.focus();
     return () => {
+      stopDrop?.();
       changed.dispose();
       scroll.dispose();
       cursor.dispose();

@@ -141,6 +141,31 @@ pub fn nested_file(dir: &Path, relative: &str) -> Result<PathBuf, String> {
     relative.split('/').try_fold(dir.to_owned(), |parent, part| file(&parent, part))
 }
 
+pub(crate) const PROJECT_FILE_PREFIX: &str = "project:";
+
+/// A saved API Chat reference names a registered project and a file inside it,
+/// never a filesystem path supplied by the chat or model.
+pub(crate) fn workspace_file<'a>(projects: &[crate::app_settings::Project], name: &'a str)
+    -> Result<(PathBuf, &'a str, PathBuf), String>
+{
+    let (id, relative) = name.strip_prefix(PROJECT_FILE_PREFIX).and_then(|name| name.split_once('/'))
+        .ok_or("Invalid project file reference.")?;
+    let project = projects.iter().find(|project| project.id == id && project.local_path)
+        .ok_or("This attachment's project is not available on this computer.")?;
+    let root = Path::new(&project.path);
+    if !root.is_absolute() || !root.is_dir() {
+        return Err("This attachment's project folder is unavailable.".into());
+    }
+    if relative.split('/').any(|part| part.eq_ignore_ascii_case(".git")) {
+        return Err("Git metadata cannot be attached to API Chat.".into());
+    }
+    let canonical = root.canonicalize().map_err(|e| e.to_string())?;
+    let target = nested_file(&canonical, relative)?;
+    if !target.is_file() { return Err("The attached project file no longer exists or is not a file.".into()); }
+    if let Some(reason) = crate::agent_ignore::block_reason(root, relative) { return Err(reason); }
+    Ok((canonical, relative, target))
+}
+
 fn document(root: &Path, project: Uuid, name: &str) -> Result<PathBuf, String> {
     if let Some(relative) = name.strip_prefix("files/") {
         nested_file(&directory(root, "files")?, relative)
@@ -300,7 +325,7 @@ fn execute(root: &Path, op: Operation) -> Result<Value, String> {
                 return Err("Invalid file replacement.".into());
             }
             // Check exact turn ownership before resolving or reading the proposed path.
-            let disk_hash = crate::ai_chat::take_edit(root, &project.to_string(), &conversation, &name, grant, &original)?;
+            let disk_hash = crate::ai_chat::take_edit(root, &project.to_string(), &conversation, &name, grant, &original, None)?;
             let baseline = saved.unwrap_or_else(|| original.clone());
             let hash: [u8; 32] = Sha256::digest(baseline.as_bytes()).into();
             if hash != disk_hash && baseline != original {
@@ -333,9 +358,44 @@ fn execute(root: &Path, op: Operation) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
+fn execute_api_chat(root: &Path, op: Operation, projects: &[crate::app_settings::Project]) -> Result<Value, String> {
+    match op {
+        Operation::ReadFile { name, .. } if name.starts_with(PROJECT_FILE_PREFIX) => {
+            let (_, _, path) = workspace_file(projects, &name)?;
+            let bytes = read_attachment(&path)?;
+            if bytes.contains(&0) { return Err("Cannot preview a binary file as text.".into()); }
+            String::from_utf8(bytes).map(Value::String).map_err(|e| e.to_string())
+        }
+        Operation::PreviewImage { name, .. } if name.starts_with(PROJECT_FILE_PREFIX) => {
+            let mime = crate::ai_chat::image_mime(&name).ok_or("Unsupported image.")?;
+            let (_, _, path) = workspace_file(projects, &name)?;
+            let data = STANDARD.encode(read_attachment(&path)?);
+            Ok(Value::String(format!("data:{mime};base64,{data}")))
+        }
+        Operation::ApplyEdit { project, conversation, grant, name, text, original, .. }
+            if name.starts_with(PROJECT_FILE_PREFIX) => {
+            if text.contains('\0') || text.len() > 240_000 { return Err("Invalid file replacement.".into()); }
+            let (_, _, path) = workspace_file(projects, &name)?;
+            crate::ai_chat::take_edit(root, &project.to_string(), &conversation, &name, grant, &original, Some(&path))?;
+            crate::fs_edit::apply_reviewed_text(&path, &original, &text)?;
+            Ok(Value::Null)
+        }
+        op => execute(root, op),
+    }
+}
+
 #[tauri::command]
 pub async fn chat_mode(app: tauri::AppHandle, folder: String, operation: Operation) -> Result<Value, String> {
     crate::blocking(move || {
+        let name = match &operation {
+            Operation::ReadFile { name, .. } | Operation::PreviewImage { name, .. } |
+            Operation::ApplyEdit { name, .. } => Some(name),
+            _ => None,
+        };
+        // Loading settings can take the storage lock itself.
+        let workspace_projects = if name.is_some_and(|name| name.starts_with(PROJECT_FILE_PREFIX)) {
+            crate::app_settings::app_settings(&app)?.projects
+        } else { Vec::new() };
         let _guard = crate::app_storage::storage_lock()?;
         let shared = root(&app, &folder)?;
         let since = crate::app_storage::chat_sync_since(&app)?;
@@ -359,7 +419,7 @@ pub async fn chat_mode(app: tauri::AppHandle, folder: String, operation: Operati
                 }
             }
         }
-        execute(&shared, operation)
+        execute_api_chat(&shared, operation, &workspace_projects)
     }).await
 }
 

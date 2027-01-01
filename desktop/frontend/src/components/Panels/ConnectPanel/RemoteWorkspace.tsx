@@ -7,8 +7,11 @@ import { shortcutBinding, shortcutLabel } from "@/lib/shortcuts";
 import { useSettings } from "@/lib/stores/settings";
 import type { SessionState } from "@/lib/stores/agents";
 import { remoteTranscript } from "@/lib/connect/remote-transcript";
+import { hostTurn, useHostOptions, type FirstTurn, type HostSettings as Settings } from "@/lib/connect/host-composer";
+import { ChatComputer } from "../../Agent/ChatComputer";
 import type { AgentPreset, ThinkingMode } from "../../../../../types/git";
 import { AgentChat, HostProviderPicker } from "../../Agent/AgentChat";
+import { ComposerQuotas, useQuotas, warnOnSend } from "../../Agent/ComposerQuotas";
 import { isComposerSubmit } from "../../Agent/AgentComposer";
 import type { ComposerInputHandle } from "../../Agent/ComposerInput";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
@@ -23,7 +26,7 @@ import { fileName } from "@/lib/paths";
 import { FastToggle } from "../../FastToggle";
 import { WorkspaceFiles, WorkspaceUI, type EditorProps, type FilesHandle, type OpenFiles } from "../../../../../../companion/src/components/WorkspaceFiles";
 import type { Catalog, Change, History, HostMode, Live, Session } from "../../../../../../companion/src/lib/daemon";
-import { isThinkingLevel } from "@/lib/agent-models";
+import { isThinkingLevel, modelIgnore } from "@/lib/agent-models";
 import { useConnect } from "@/lib/stores/connect";
 import { useComputerLink, useComputers } from "@/lib/connect/computers";
 import { monaco, setupMonaco } from "@/lib/monaco/setup";
@@ -36,7 +39,6 @@ const field = "min-w-0 w-full rounded border border-zinc-700 bg-zinc-900 px-2 py
 const message = (error: unknown) => error instanceof Error ? error.message : "Could not reach the computer.";
 type Listener = (changes: Change[]) => void;
 
-type Settings = { mode: HostMode; model: string; thinking: ThinkingMode | null; fast?: boolean };
 const settings = new Map<string, Settings>();
 const showExplorer = () => useLayout.getState().showTool("explorer");
 const sid = (id: string) => "daemon-" + id;
@@ -237,22 +239,37 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
   useEffect(() => {
     selections.set(host, { tabs, chat: selected, workspace, provider });
   }, [host, tabs, selected, workspace, provider]);
-  useEffect(() => {
-    if (catalog) setError("");
-  }, [catalog]);
 
   const preferred = useSettings(state => state.agents.defaultAgent);
   const enabledAgents = useSettings(state => state.agents.enabledAgents);
   const agentOrder = useSettings(state => state.agents.agentOrder);
-  const providers = useMemo(() => catalog ? hostProviders(catalog, enabledAgents, agentOrder) : [], [catalog, enabledAgents, agentOrder]);
-  const agent = [provider, preferred].find(name => catalog?.providers.includes(name)) ?? catalog?.providers[0] ?? "";
-  async function create(next = agent, source?: string, target = space?.id, chosen?: Settings) {
+  const rules = useSettings(state => state.agents.modelIgnore);
+  const providers = useMemo(() => catalog ? hostProviders(catalog, enabledAgents, agentOrder)
+    .filter(name => !modelIgnore(rules, name)("")) : [], [catalog, enabledAgents, agentOrder, rules]);
+  const agent = [provider, preferred, ...catalog?.providers ?? []].find(name => providers.includes(name) && catalog?.providers.includes(name)) ?? "";
+  async function create(next = agent, source?: string, target = space?.id, chosen?: Settings, first?: FirstTurn) {
     const index = catalog?.workspaces?.findIndex(item => item.id === target) ?? -1;
-    if (creating || !online || index < 0 || !target || !next) return;
+    if (creating || !online || index < 0 || !target || !next || !providers.includes(next) || !catalog?.providers.includes(next)) {
+      if (first) setError("The selected project or provider is unavailable. Press Alt+Left to return to your draft.");
+      return;
+    }
+    setError("");
     setCreating(true);
     try {
       const { chat } = await client.call("create", { project: index, workspace: target, provider: next, source });
       if (!mounted.current) return;
+      if (first) {
+        // Move the draft only after creation succeeds. A failed send can then be retried in this same chat.
+        settings.set(JSON.stringify([host, chat]), first.settings);
+        drafts.set(chat, first.text);
+        first.onCreated();
+        try {
+          if (useComputers.getState()[host]?.session !== session) throw Error("The computer disconnected.");
+          await client.call("send", hostTurn(chat, first.text, first.settings, !!catalog.modes));
+          drafts.delete(chat);
+        } catch (e) { setError(message(e) + " Check the chat before resending your draft."); }
+        if (!mounted.current) return;
+      }
       if (source) {
         const previous = settings.get(JSON.stringify([host, source]));
         if (chosen) settings.set(JSON.stringify([host, chat]), chosen);
@@ -269,7 +286,7 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
       setSelected(chat);
       setOffset(0);
       refresh();
-    } catch (e) { setError(message(e)); }
+    } catch (e) { setError(message(e) + (first ? " Press Alt+Left to return to your draft." : "")); }
     finally { setCreating(false); }
   }
   const files = catalog?.files === "read" || catalog?.files === "write";
@@ -404,7 +421,7 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
     const source: HostProjects = {
       host, catalog, selected, tabs: tabs.map(tab => tab.id), workspace: space?.id,
       files, canActivate: online && !creating, canCreate, browsing: explorer ? projectsExplorerOpen : fileView, loading, offset, page: setOffset, refresh, activate, open,
-      start: (id, provider) => void create(provider, undefined, id),
+      start: (id, provider, first) => void create(provider, undefined, id, undefined, first),
       archive: creating ? undefined : hostArchive(host, session, catalog), closeArchived: close,
     };
     useHostProjects.setState({ source });
@@ -450,7 +467,7 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
   const unavailable = (provider: string) => catalog?.providers.includes(provider) ? undefined
     : "Not installed on " + name + ". Install its CLI there, then refresh.";
   const button = "flex size-6 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 aria-pressed:bg-zinc-800 aria-pressed:text-sky-400 focus-visible:ring-1 focus-visible:ring-sky-400 disabled:opacity-40";
-  return <>
+  return <ComposerQuotas providers={visible ? providers : []} remote={{ session, catalog }}>
     <EditorTabs entries={entries} selected={activeFile ? fileTab(activeFile) : selected} close={closeTab} activate={activateTab}
       actions={<>
         {space && files && explorer && <button id="daemon-explorer-tab" type="button" aria-label="Show files in Explorer"
@@ -476,7 +493,10 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
         </button>
         {catalog && <HostProviderPicker newChat agent={agent} providers={providers} unavailable={unavailable} disabled={creating} onChange={setProvider}/>}
       </>}/>
-    {(catalogError || error) && <p id="daemon-catalog-error" role="alert" className="px-3 py-1 text-xs text-red-400">{catalogError || error}</p>}
+    {(catalogError || error) && <p id="daemon-catalog-error" role="alert" className="px-3 py-1 text-xs text-red-400">
+      {catalogError || error}
+      {!catalogError && <Button id="daemon-dismiss-error" size="xs" variant="ghost" onClick={() => setError("")}>Dismiss</Button>}
+    </p>}
     {creating && <p id="daemon-creating" role="status" className="px-3 py-1 text-xs text-zinc-400">Creating chat…</p>}
     <div id="daemon-workspace" className={split ? "grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_minmax(20rem,44%)] grid-rows-[minmax(0,1fr)]" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
       {visited.filter(id => files && catalog?.workspaces?.some(row => row.id === id)).map(id => <div id={"workspace-" + id} key={id} hidden={!fileView || space?.id !== id}
@@ -510,7 +530,7 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
         <Button id="daemon-show-projects" size="xs" variant="ghost" onClick={() => useLayout.getState().showTool("projects")}>Show projects</Button>
       </div>}
     </div>
-  </>;
+  </ComposerQuotas>;
 }
 
 function ChatSession({ host, computer, attach, providers, unavailable, branch, session, chat, directory, managed, access, path, showFiles, drafts, modes, build, workspace, catalog, agent, switchProvider, ready, creating }: {
@@ -535,31 +555,9 @@ function ChatSession({ host, computer, attach, providers, unavailable, branch, s
   const pictures = usePictures(state => state[key]);
   const picker = useRef<HTMLInputElement>(null);
   const chatSettings = useSettings(state => state.chat);
-  const installed = catalog.providers.includes(agent);
-  const probeModels = useComputers(state => state[host]?.probeModels);
-  const probe = useComputers(state => state[host]?.modelProbes[agent]);
-  const canProbe = !!catalog.refreshModels && ready && installed && online;
-  useEffect(() => {
-    if (canProbe) probeModels?.(agent);
-  }, [agent, canProbe, probeModels, session]);
-
-  const models = installed ? catalog.models?.[agent] : undefined;
-  const names = catalog.modelNames?.[agent];
-  const efforts = catalog.efforts?.[agent];
-  const quotes = useMemo(() => (models ?? []).map(id => ({
-    id, name: names?.[id] || id, inputPerMillion: NaN, outputPerMillion: NaN,
-    reasoningEfforts: efforts?.[id]?.filter(isThinkingLevel),
-  })), [models, names, efforts]);
-  const defaultModel = catalog.defaultModels?.[agent] ?? (models?.length === 1 ? models[0] : undefined);
-  const offered = efforts?.[model || defaultModel || ""] ?? [];
-  const options = [
-    { id: "agent", label: "Agent", hint: "Work in the shared workspace" },
-    ...(modes ? [
-      { id: "ask", label: "Ask", hint: "Answer questions, read only" },
-      { id: "plan", label: "Plan", hint: "Prepare a plan, read only" },
-      ...(build ? [{ id: "build", label: "Build", hint: "Implement the reviewed plan" }] : []),
-    ] : []),
-  ];
+  const { installed, probeModels, probe, canProbe, quotes, defaultModel, offered, options, invalid, canFast } =
+    useHostOptions(host, session, catalog, agent, { mode, model, thinking }, ready, build);
+  const quotas = useQuotas();
   useEffect(() => {
     settings.set(key, { mode, model, thinking, fast });
   }, [key, mode, model, thinking, fast]);
@@ -690,20 +688,17 @@ function ChatSession({ host, computer, attach, providers, unavailable, branch, s
   const queue = history?.queue;
   const queueing = !!running && !!queue;
   const full = (queue?.length ?? 0) >= 20;
-  const invalid = !installed || !options.some(option => option.id === mode) || (model && !models?.includes(model)) ||
-    (thinking && !offered.includes(thinking));
-  const canFast = !!catalog.fastModels?.[agent]?.includes(model);
   const uploading = !!pictures?.some(picture => !picture.upload);
   const canSubmit = !uploading && ready && !creating && !invalid && online && !busy && !!history && !!draft.trim() &&
     (queueing ? !full : !running && !queue?.length);
   function submit() {
     if (!canSubmit) return;
+    warnOnSend(quotas, agent, model || defaultModel || "");
     setMention(undefined);
     const sent = pictures ?? [];
     void perform(async () => {
-      await client.call("send", { chat, text: draft, turn: crypto.randomUUID(), ...(modes && { mode }),
+      await client.call("send", { ...hostTurn(chat, draft, { mode, model, thinking, fast: fast && canFast }, modes),
         ...(queueing && { queue: true }),
-        ...(thinking && { thinking }), ...(model && { model }), ...(fast && canFast && { fast }),
         ...(sent.length && { images: sent.map(picture => picture.upload!) }) });
       clearPictures(key, sent);
       if (mode === "build") setMode("agent");
@@ -761,10 +756,11 @@ function ChatSession({ host, computer, attach, providers, unavailable, branch, s
     composer={{
       sid,
       projects: <div id={sid("agent-projects")} className="flex min-w-0 items-center justify-end gap-2 px-2 pb-2 text-xs">
+        <ChatComputer id={sid("agent-computer")} host={host}/>
         {!managed && <span id="daemon-access" title={access} className="min-w-0 flex-1 truncate text-[11px] text-zinc-400">{access}</span>}
         <button id="daemon-chat-directory" type="button" title={[showFiles && "Show files", path, branch && "Branch " + branch, access].filter(Boolean).join("\n")}
           disabled={!showFiles} onClick={showFiles}
-          className="flex h-6 min-w-0 max-w-[55%] items-center gap-1 rounded px-1 text-zinc-200 enabled:hover:bg-zinc-800 focus-visible:outline-sky-500">
+          className="ml-auto flex h-6 min-w-0 max-w-[55%] items-center gap-1 rounded px-1 text-zinc-200 enabled:hover:bg-zinc-800 focus-visible:outline-sky-500">
           {managed ? <TreePine id="daemon-directory-icon" size={14} className="shrink-0 text-sky-400"/>
             : <Folder id="daemon-directory-icon" size={14} className="shrink-0"/>}
           <span id="daemon-directory-label" className="truncate">{directory}</span>

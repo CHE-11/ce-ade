@@ -26,7 +26,7 @@ export function useProviderError(rows:RunawayProvider[]) {
     if (!supported.has(agent) || reading?.stale || quotaLeft(reading?.data)===null) {
       return reading?.loading ? "Checking "+label+" limits…" : "Refresh "+label+" limits or remove the provider.";
     }
-    const source = providerModels(agent,settings.models[agent]??"",catalog[agent]??[],advertised,catalog);
+    const source = providerModels(agent,settings.models[agent]??"",catalog[agent]??[],advertised,catalog,settings.modelIgnore);
     const choices = composerModels(source,settings.hiddenModels?.[agent]).catalog;
     if (combos.some(c=>!choices.some(m=>m.id===c.model) ||
         (c.thinking && !offeredThinking(advertised,agent,c.model)?.some(level=>level===c.thinking)))) {
@@ -37,7 +37,7 @@ export function useProviderError(rows:RunawayProvider[]) {
 }
 
 function Combinations({p,id,update}:{p:RunawayProvider;id:string;update(p:RunawayProvider):void}) {
-  const {catalog,modelsLoading,modelsError} = useAgentComposerModels(p.agent);
+  const {catalog,modelsLoading,modelsError,ignored} = useAgentComposerModels(p.agent);
   const advertised = useAgentCatalog(s=>s.advertised);
   const patch = (i:number, c:RunawayCombo) => update({...p,combos:p.combos.map((v,j)=>i===j?c:v)});
   return <>
@@ -47,7 +47,7 @@ function Combinations({p,id,update}:{p:RunawayProvider;id:string;update(p:Runawa
       return <div key={i}>
         <div className="flex flex-wrap items-center gap-1">
           <button className="text-amber-400" title="Orchestrator" aria-label={"Star combination "+(i+1)} aria-pressed={p.star===i} onClick={()=>update({...p,star:i})}><Star size={14} fill={p.star===i?"currentColor":"none"}/></button>
-          <div className="min-w-0 flex-[1_1_8rem]"><ModelCombobox id={id+"-"+i} compact value={c.model} models={catalog} loading={modelsLoading} disabled={false} allowCustom={false} title={c.model||"Choose model"} onChange={model=>patch(i,{model,thinking:""})}/></div>
+          <div className="min-w-0 flex-[1_1_8rem]"><ModelCombobox id={id+"-"+i} compact value={c.model} models={catalog} ignored={ignored} loading={modelsLoading} disabled={false} allowCustom={false} title={c.model||"Choose model"} onChange={model=>patch(i,{model,thinking:""})}/></div>
           <select aria-label="Thinking mode" disabled={!levels?.length} value={c.thinking} onChange={e=>patch(i,{...c,thinking:e.target.value})}>
             <option value="">Default</option>
             {THINKING_LEVELS.filter(l=>levels?.includes(l.id)).map(l=><option key={l.id} value={l.id}>{l.label}</option>)}
@@ -64,8 +64,8 @@ function Combinations({p,id,update}:{p:RunawayProvider;id:string;update(p:Runawa
 }
 
 export function RunawayProviders({rows,id,change}:{rows:RunawayProvider[];id:string;change(rows:RunawayProvider[]):void}) {
-  const {enabledAgents,agentOrder,customAgents} = useSettings(s=>s.agents);
-  const names = selectableAgents([...BUILTIN_AGENTS,...customAgents.map(c=>c.name)],enabledAgents,agentOrder);
+  const {enabledAgents,agentOrder,customAgents,modelIgnore} = useSettings(s=>s.agents);
+  const names = selectableAgents([...BUILTIN_AGENTS,...customAgents.map(c=>c.name)],enabledAgents,agentOrder,modelIgnore);
   const remaining = names.filter(agent => !rows.some(row => row.agent === agent));
   const readings = useSyncExternalStore(usageStore.subscribe,usageStore.snapshot);
   const membership = JSON.stringify(names.filter(n=>supported.has(n)));

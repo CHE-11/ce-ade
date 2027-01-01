@@ -2,6 +2,8 @@ import { useRef, useState } from "react";
 import type { ChatFileEdit } from "../../../../types/git";
 import { useChatSession } from "./Conversation/ChatModeSession";
 import { FileDiff } from "./LocalFileEditor";
+import { fileReferenceLabel } from "@/lib/api-chat-project-files";
+import { useProjects } from "@/lib/stores/projects";
 
 export function ChatModeEditReview({ apply, error }: { apply: (edit: ChatFileEdit) => Promise<void>; error: (message: string) => void }) {
   const { useAiChat } = useChatSession();
@@ -13,6 +15,7 @@ export function ChatModeEditReview({ apply, error }: { apply: (edit: ChatFileEdi
   const applying = useRef(false);
   const selected = review && edits.includes(review) ? review : undefined;
   if (!enabled || !edits.length) return null;
+  const label = (path: string) => fileReferenceLabel(path, useProjects.getState().projects);
 
   function dismiss(edit: ChatFileEdit) {
     useAiChat.setState(state => ({ fileEdits: state.fileEdits.filter(item => item !== edit) }));
@@ -38,7 +41,7 @@ export function ChatModeEditReview({ apply, error }: { apply: (edit: ChatFileEdi
   return <section id="chat-edit-proposals" aria-label="Proposed file changes" className="flex min-h-0 shrink-0 flex-col rounded border border-zinc-800 p-2 text-xs">
     {selected ? <>
       <div id="chat-edit-review-header" className="flex items-center gap-2">
-        <span id="chat-edit-review-path" className="flex-1 truncate" title={selected.path}>{selected.path}</span>
+        <span id="chat-edit-review-path" className="flex-1 truncate" title={label(selected.path)}>{label(selected.path)}</span>
         <button id="chat-edit-apply" type="button" disabled={!idle || saving} onClick={() => void save(selected)}
           className="rounded bg-sky-700 px-2 py-1 disabled:opacity-50">Apply changes</button>
         <button id="chat-edit-dismiss" type="button" disabled={saving} onClick={() => dismiss(selected)} className="px-2 py-1 text-zinc-400">Dismiss</button>
@@ -48,9 +51,9 @@ export function ChatModeEditReview({ apply, error }: { apply: (edit: ChatFileEdi
         <FileDiff id="chat-edit-diff" before={selected.original} after={selected.text} />
       </div>
     </> : <div id="chat-edit-list" className="max-h-24 overflow-auto">
-      {edits.map((edit, index) => <button id={`chat-edit-review-${index}`} key={edit.path} type="button"
+      {edits.map((edit, index) => <button id={`chat-edit-review-${index}`} key={edit.path} type="button" title={label(edit.path)}
         onClick={() => setReview(edit)} className="block w-full truncate rounded px-2 py-1 text-left text-sky-300 hover:bg-zinc-800">
-        Review changes to {edit.path}
+        Review changes to {label(edit.path)}
       </button>)}
     </div>}
   </section>;

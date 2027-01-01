@@ -199,6 +199,22 @@ test("a removed head cannot dispatch a stale provider or consume the following t
   assert.deepEqual(tabs, []);
 });
 
+test("Model Ignore keeps a newly excluded queued turn for retry instead of sending the provider default", async () => {
+  for (const pattern of ["codex/*", "one"]) {
+    const {actions, settings, requests, chat} = setup();
+    settings.modelIgnore = pattern;
+    actions.sendQueuedNow("a");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 0);
+    assert.equal(chat().queue[0].turnId, "a");
+    assert.match(chat().error, /Model Ignore/);
+    settings.modelIgnore = "";
+    actions.sendQueuedNow("a");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(requests.map(r => r.model), ["one"]);
+  }
+});
+
 test("a disabled destination leaves the message queued for retry", async () => {
   const {actions, settings, requests, chat} = setup();
   actions.configureQueued("a", {provider:"claude"});

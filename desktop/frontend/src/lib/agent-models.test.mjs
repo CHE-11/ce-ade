@@ -5,6 +5,30 @@ import { rejectsImages, tokenPrice, composerModels, providerModels, sortModels, 
 
 const model = id => ({ id, name: id });
 
+test("Model Ignore excludes providers, model names, qualified IDs and saved choices without changing manual visibility", () => {
+  const models = [model("openai/gpt-5.1"), model("other/gpt-5x1"), model("other/old"), { id: "alias", name: "Preview 2" }, model("ok")];
+  const rules = "  OPENAI/*  \r\n\n gpt-5.1\npreview ?\npi/other/old";
+  const settings = { models: { pi: "alias" }, hiddenModels: { pi: ["ok"] }, modelIgnore: rules };
+  const probe = [{ agent: "pi", models }];
+  const preset = { provider: "pi", model: "alias", thinking: null };
+  const choices = presetChoices(preset, settings, {}, probe);
+  assert.deepEqual(choices.models.map(row => row.id), ["other/gpt-5x1"]);
+  assert.ok(choices.problem);
+  assert.equal(presetChoices(preset, { ...settings, modelIgnore: "" }, {}, probe).problem, null);
+  assert.deepEqual(settings.hiddenModels.pi, ["ok"]);
+  assert.equal(models.length, 5);
+});
+
+test("Model Ignore applies during discovery, including custom IDs and a provider's entire catalog", () => {
+  const data = providerModels("pi", "safe", [], null, {}, "gpt-5.?\nanthropic\n*preview*");
+  assert.equal(composerModels(data).resolve("openai/gpt-5.1"), "safe");
+  assert.equal(composerModels(data).resolve("anthropic/custom"), "safe");
+  assert.equal(composerModels(data).resolve("openai/gpt-5x1"), "openai/gpt-5x1");
+  const blocked = providerModels("pi", "safe", [model("safe")], null, {}, "pi/*");
+  assert.deepEqual(composerModels(blocked).catalog, []);
+  assert.equal(composerModels(blocked).resolve("safe"), "");
+});
+
 test("Runaway choices stay bound to the selected provider", () => {
   const catalog = ["codex","claude"].map((agent,i)=>({agent,session:"ce-ade-models",cwd:"",models:[{id:"shared",name:"Shared",efforts:i?["low"]:["high"]}]}));
   assert.deepEqual(offeredThinking(catalog,"codex","shared"),["high"]);

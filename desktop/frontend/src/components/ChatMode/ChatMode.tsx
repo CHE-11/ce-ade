@@ -4,7 +4,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
-import { activeTabOf, useEditor } from "@/lib/stores/editor";
+import { activeTabOf, dirtyPaths, useEditor } from "@/lib/stores/editor";
+import { useProjects } from "@/lib/stores/projects";
+import { filePath, sameProject } from "@/lib/paths";
+import { projectFileReference } from "@/lib/api-chat-project-files";
 import { toolIsShowing, useLayout } from "@/lib/stores/layout";
 import { closeTabsGuarded } from "@/lib/editor-actions";
 import { closeAgentFile } from "@/lib/standalone";
@@ -407,6 +410,16 @@ export function ChatWorkspace({ explorerChat, onShowChat, visible: agentVisible,
     if (!conversation || !chat.editFiles || chat.phase !== "idle" || !chat.fileEdits.includes(edit) ||
         chat.project !== tab.project || conversation !== tab.id) {
       throw new Error("This proposal is no longer active.");
+    }
+    const reference = projectFileReference(edit.path);
+    if (reference) {
+      const project = useProjects.getState().projects.find(item => item.id === reference.id && item.localPath);
+      if (!project) throw new Error("This attachment's project is not available on this computer.");
+      const { project: activeRoot, docs } = useEditor.getState();
+      const target = filePath(project.path, reference.relative);
+      if (activeRoot && dirtyPaths(docs).some(path => sameProject(filePath(activeRoot, path), target))) {
+        throw new Error("Save or discard the file's unsaved changes before applying this proposal.");
+      }
     }
     const doc = documents.docs.find(d => "files/" + d.name === edit.path);
     if (doc && (doc.saving || doc.confirmingClose || doc.text !== edit.original)) {

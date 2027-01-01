@@ -15,7 +15,6 @@ import {
   Download,
   Scissors,
   ExternalLink,
-  Eye,
   EyeOff,
   FileText,
   FilePlus,
@@ -51,17 +50,14 @@ import { observeResize } from "../../../lib/observe-resize";
 import { useExplorerIgnore } from "../../../lib/use-explorer-ignore";
 import {
   childEntries,
-  explorerHiddenMatcher,
   explorerHiddenPaths,
   explorerRowHeight,
   explorerSearchRows,
   folderOpen,
   flatChangedRows,
   flatFileRows,
-  handleExplorerVisibilityShortcut,
   parentFolders,
   setExplorerView,
-  toggleExplorerHiddenFiles,
   treeRows,
   useExplorerView,
   type ExplorerSearchItem,
@@ -195,14 +191,11 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const globs = chatFiles?.hiddenFileGlobs;
   const [indexedHidden, setIndexedHidden] = useState<string[]>([]);
   const hiddenPaths = useMemo(() => explorerHiddenPaths(entries, indexedHidden), [entries, indexedHidden]);
-  const excluded = useMemo(() => {
+  const isHidden = useMemo(() => {
     if (!globs) return undefined;
     const matches = hiddenFileMatcher(globs);
     return matches && isMultiRoot ? (path: string) => matches(resolveLocation(path).relativePath) : matches;
   }, [globs, isMultiRoot, resolveLocation]);
-  const isHidden = useMemo(() => explorerHiddenMatcher(view.hideHiddenFiles ? hiddenPaths : null, excluded),
-    [view.hideHiddenFiles, hiddenPaths, excluded]);
-  // Keep the shared directory cache intact so toggling visibility needs no disk reads.
   const visibleEntries = useMemo(() => {
     if (!isHidden) return entries;
     return Object.fromEntries(Object.entries(entries).map(([dir, items]) => [
@@ -1581,10 +1574,6 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
       data-explorer-panel={panelId}
       data-explorer-project={currentProjectKey}
       ref={panelRef}
-      aria-keyshortcuts="Control+H"
-      onKeyDown={(event) => {
-        if (!draft && event.currentTarget.contains(event.target as Node)) handleExplorerVisibilityShortcut(event);
-      }}
       style={appearance ? {
         "--explorer-row-height": `${appearance.rowHeight}px`,
         "--explorer-text-size": `${appearance.fontSize}px`,
@@ -1720,14 +1709,6 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
             ) : null}
           </span>
         </HeaderButton>}
-        <HeaderButton
-          id={sid("explorer-hidden-toggle")}
-          label={view.hideHiddenFiles ? "Show hidden files (Ctrl+H)" : "Hide hidden files (Ctrl+H)"}
-          pressed={!view.hideHiddenFiles}
-          onClick={toggleExplorerHiddenFiles}
-        >
-          <Eye id={sid("explorer-hidden-toggle-icon")} size={14} />
-        </HeaderButton>
         {chatFiles?.viewModeAction ?? (
           <HeaderButton id={sid("explorer-view-mode")} label={flat ? "View as tree" : "View as list"} pressed={flat} onClick={() => chatFiles ? setChatFlat(!flat) : setExplorerView({ flat: !flat })}>
             {flat ? <ListTree id={sid("explorer-view-mode-icon")} size={14} /> : <List id={sid("explorer-view-mode-icon")} size={14} />}
@@ -1944,18 +1925,6 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
               setExplorerView({ agentOnly: !agentOnly, changedOnly: false });
             }}
           />}
-          <ContextMenuSeparator id={sid("explorer-filter-visibility")} />
-          <ContextMenuItem
-            id={sid("explorer-filter-hidden")}
-            label="Show hidden files"
-            checked={!view.hideHiddenFiles}
-            icon={!view.hideHiddenFiles ? <Check /> : null}
-            trailing={<span id={sid("explorer-filter-hidden-shortcut")} className="text-zinc-400">Ctrl+H</span>}
-            onClick={() => {
-              setFilterMenu(null);
-              toggleExplorerHiddenFiles();
-            }}
-          />
         </ContextMenu>
       ) : null}
       {menu ? (() => {

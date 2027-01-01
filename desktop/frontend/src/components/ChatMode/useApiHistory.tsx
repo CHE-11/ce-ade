@@ -244,10 +244,6 @@ export function useApiHistory({ visible, history, query = "", search, matches, a
         <MessageSquarePlus id="chat-new-icon" size={15} className="hidden @[270px]:block" />
         New API chat
       </button>
-      <button id="chat-new-tab" type="button" className={cn(chatAction, "grow-0")} disabled={!state.tabs.length} aria-label="API chat in new tab"
-        title={state.tabs.length ? "API chat in new tab" : "Open a chat first"} onClick={newChatInTab}>
-        <SquarePlus id="chat-new-tab-icon" size={15} className="shrink-0" />
-      </button>
     </div>
   );
   const controls = (

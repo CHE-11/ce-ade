@@ -28,11 +28,13 @@ export function AgentPresetMenuItems({ sid, onPick, onSettings, problemOf }: Pro
   return (
     <>
       {settings.presets.map((preset, index) => {
+        const choices = presetChoices(preset, settings, catalog, advertised);
+        if (choices.ignored(preset.model)) return null;
         const id = sid("agent-preset-item-" + index);
         const mode = modes.find(item => item.id === preset.mode);
         const problem = problemOf ? problemOf(preset) : !agents.includes(preset.provider) ? "Provider disabled or unavailable. Choose another provider."
           : preset.mode && !mode ? "Mode unavailable. Edit this preset to choose another mode."
-          : presetChoices(preset, settings, catalog, advertised).problem;
+          : choices.problem;
         const thinking = THINKING_LEVELS.find(level => level.id === preset.thinking)?.label ?? "Default";
         const detail = [labelOf(preset.provider), preset.model, thinking, mode?.label ?? preset.mode].filter(Boolean).join(" · ");
         return (

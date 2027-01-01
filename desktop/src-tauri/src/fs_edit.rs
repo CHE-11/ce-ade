@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -336,6 +336,20 @@ fn atomic_write_from(
     Ok(())
 }
 
+// Serialize the version check and replacement across editor windows and API Chat.
+static SAVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(crate) fn apply_reviewed_text(path: &Path, original: &str, text: &str) -> Result<(), String> {
+    let _guard = SAVE.lock().unwrap_or_else(|error| error.into_inner());
+    let mut current = Vec::new();
+    fs::File::open(path).and_then(|file| file.take(original.len() as u64 + 1).read_to_end(&mut current))
+        .map_err(|error| error.to_string())?;
+    if current != original.as_bytes() {
+        return Err("The file changed on disk. Reattach it and request a fresh edit.".into());
+    }
+    atomic_write(path, text.as_bytes())
+}
+
 pub fn write_text_file(
     project: &Path,
     relative: &str,
@@ -344,8 +358,6 @@ pub fn write_text_file(
     eol: &str,
     expected_mtime_ms: Option<u64>,
 ) -> Result<WriteResult, String> {
-    // Serialize the version check and replacement across editor windows.
-    static SAVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = SAVE.lock().unwrap_or_else(|e| e.into_inner());
     let path = resolve(project, relative)?;
     if path.is_dir() {
@@ -638,6 +650,55 @@ fn rename_paths(project: &Path, from: &str, to: &str, replace: bool) -> Result<(
         })?;
     }
     Ok((source, target))
+}
+
+/// Return the project path to link. Only external files need a new copy; never
+/// recurse into a dropped directory or overwrite a concurrent drop.
+pub fn markdown_drop_path(project: &Path, document: &str, source: &Path) -> Result<String, String> {
+    let root = project_root(project)?;
+    let document = normalize_relative(document)?;
+    if document.is_empty() || !source.is_absolute() || !source.is_file() {
+        return Err("Drop a local file, not a folder or missing path.".into());
+    }
+    let canonical = source.canonicalize().map_err(|e| e.to_string())?;
+    if let Ok(relative) = canonical.strip_prefix(&root) {
+        return normalize_relative(&relative.to_string_lossy());
+    }
+    // Don't import the contents of a project symlink pointing outside the project.
+    if is_strict_child(project, source) {
+        return Err("That file points outside the project.".into());
+    }
+    let name = source.file_name().and_then(|s| s.to_str()).ok_or("Invalid file name.")?;
+    let stem = source.file_stem().and_then(|s| s.to_str()).ok_or("Invalid file name.")?;
+    let suffix = &name[stem.len()..];
+    let folder = match document.rsplit_once('/') {
+        Some((dir, _)) => format!("{dir}/assets"),
+        None => "assets".to_owned(),
+    };
+    let relative = format!("{folder}/{name}");
+    if check_name(&relative)? != relative {
+        return Err("Invalid file name.".into());
+    }
+    let mut input = fs::File::open(&canonical).map_err(|e| e.to_string())?;
+    let assets = resolve_in_root(&root, &folder)?;
+    fs::create_dir_all(&assets).map_err(|e| format!("Could not create {folder}: {e}"))?;
+    let assets = resolve_in_root(&root, &folder)?;
+    for i in 0..10000 {
+        let candidate = if i == 0 { name.to_owned() } else { format!("{stem} ({i}){suffix}") };
+        let target = assets.join(&candidate);
+        let mut output = match fs::File::create_new(&target) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Could not create {folder}/{candidate}: {e}")),
+        };
+        if let Err(e) = std::io::copy(&mut input, &mut output) {
+            drop(output);
+            let _ = fs::remove_file(&target);
+            return Err(format!("Could not copy {name}: {e}"));
+        }
+        return Ok(format!("{folder}/{candidate}"));
+    }
+    Err(format!("No free name for {name} in {folder}."))
 }
 
 /// Copies files and folders dropped from outside the explorer into a project folder.
@@ -1000,6 +1061,32 @@ mod tests {
         assert!(!project.join("note.txt").exists());
         assert_eq!(fs::read(project.join("dest/note.txt")).unwrap(), b"moved");
         let _ = fs::remove_dir_all(project);
+    }
+
+    #[test]
+    fn markdown_drops_reference_project_files_and_reserve_external_copies() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("work");
+        let local = project.join("logo.png");
+        let external = temp.path().join("logo.png");
+        fs::create_dir_all(project.join("docs")).unwrap();
+        fs::write(&local, b"project").unwrap();
+        fs::write(&external, b"external").unwrap();
+        let dropped = |source: &std::path::Path| super::markdown_drop_path(&project, "docs/readme.md", source);
+        assert_eq!(dropped(&local).unwrap(), "logo.png");
+        assert!(dropped(temp.path()).is_err());
+        assert!(dropped(&temp.path().join("missing")).is_err());
+        assert!(super::markdown_drop_path(&project, "../escape.md", &external).is_err());
+        assert!(!project.join("docs/assets").exists());
+        let first = dropped(&external).unwrap();
+        assert_eq!(first, "docs/assets/logo.png");
+        fs::write(&external, b"changed").unwrap();
+        let next = dropped(&external).unwrap();
+        assert_eq!(next, "docs/assets/logo (1).png");
+        assert_eq!(fs::read(project.join(first)).unwrap(), b"external");
+        assert_eq!(fs::read(project.join(next)).unwrap(), b"changed");
+        assert_eq!(fs::read(local).unwrap(), b"project");
+        assert_eq!(fs::read(external).unwrap(), b"changed");
     }
 
     #[test]

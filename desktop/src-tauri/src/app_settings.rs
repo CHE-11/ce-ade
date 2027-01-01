@@ -602,6 +602,8 @@ pub struct AiChatSettings {
     pub provider: String,
     /// Provider id to model id. A missing provider uses the first listed model.
     pub models: BTreeMap<String, String>,
+    #[serde(default, deserialize_with = "read_model_ignore")]
+    pub model_ignore: String,
     /// Provider id to model ids hidden from the AI Chat picker. Missing from an older file, so those files show every model.
     #[serde(default)]
     pub hidden_models: BTreeMap<String, Vec<String>>,
@@ -637,6 +639,10 @@ fn read_ai_chat_presets<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Ai
     }).collect())
 }
 
+fn read_model_ignore<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(JsonValue::deserialize(d)?.as_str().unwrap_or_default().to_owned())
+}
+
 fn read_fast<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     Ok(serde_json::Value::deserialize(d)?.as_bool().unwrap_or(false))
 }
@@ -662,6 +668,7 @@ impl Default for AiChatSettings {
             provider: "vercel".to_string(),
             presets: Vec::new(),
             models: BTreeMap::new(),
+            model_ignore: String::new(),
             hidden_models: BTreeMap::new(),
             fast: false,
             thinking: String::new(),
@@ -736,6 +743,8 @@ pub struct AgentSettings {
     pub models: BTreeMap<String, String>,
     /// Agent name to reasoning effort. Missing agents use the adapter default.
     pub thinking: BTreeMap<String, String>,
+    #[serde(default, deserialize_with = "read_model_ignore")]
+    pub model_ignore: String,
     /// Agent name to model ids left out of the composer model picker.
     pub hidden_models: BTreeMap<String, Vec<String>>,
     /// Agent name to model id to default reasoning effort. Wins over `thinking` for that model.
@@ -843,6 +852,7 @@ impl Default for AgentSettings {
             approval_ask_thinking: String::new(),
             models: BTreeMap::new(),
             thinking: BTreeMap::new(),
+            model_ignore: String::new(),
             hidden_models: BTreeMap::new(),
             model_fast: BTreeMap::new(),
             model_thinking: BTreeMap::new(),
@@ -4760,6 +4770,23 @@ mod tests {
         let loaded: super::PortableFile = serde_json::from_value(saved).unwrap();
         assert!(loaded.ai_chat.fast);
         assert_eq!(file.agents.model_fast, loaded.agents.model_fast);
+    }
+
+    #[test]
+    fn model_ignore_is_optional_and_independent_for_agents_and_gateway() {
+        let mut file: super::PortableFile = serde_json::from_str(
+            r#"{"agents":{"modelIgnore":42,"defaultAgent":"pi"},"aiChat":{}}"#,
+        ).unwrap();
+        assert!(file.agents.model_ignore.is_empty() && file.ai_chat.model_ignore.is_empty());
+        assert_eq!(file.agents.default_agent, "pi");
+        file.agents.model_ignore = "pi/test-*\n*preview*".into();
+        file.ai_chat.model_ignore = "other/*".into();
+        let saved = serde_json::to_value(file.normalize()).unwrap();
+        assert_eq!(saved["agents"]["modelIgnore"], "pi/test-*\n*preview*");
+        assert_eq!(saved["aiChat"]["modelIgnore"], "other/*");
+        let loaded: super::PortableFile = serde_json::from_value(saved).unwrap();
+        assert_eq!(loaded.agents.model_ignore, "pi/test-*\n*preview*");
+        assert_eq!(loaded.ai_chat.model_ignore, "other/*");
     }
 
     #[test]

@@ -181,7 +181,8 @@ function applyTabDrop(current: TabDrag) {
     const tab = editor.tabs[current.tabId];
     if (tab?.kind === "file") {
       const node = document.getElementById(current.composerId);
-      node?.dispatchEvent(new CustomEvent("ce-ade-attach-path", { detail: { path: tab.path, relativePath: tab.path, folder: false, project: "" } }));
+      const project = node?.hasAttribute("data-ai-chat-composer") ? editor.project : undefined;
+      node?.dispatchEvent(new CustomEvent("ce-ade-attach-path", { detail: { path: tab.path, relativePath: tab.path, folder: false, project: project ?? "" } }));
     }
     return;
   }

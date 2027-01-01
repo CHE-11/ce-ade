@@ -74,6 +74,13 @@ test("pointer drops preserve Explorer selections and single search attachments",
   assert.equal(drops.length, 3);
   assert.deepEqual(drops[2], agentItems);
 
+  composer.closest = selector => selector === "[data-ai-chat-composer]" ? composer : null;
+  gesture({ props: { onPointerDown: event => drag.startPathDrag(event, {
+    ...expected, agentItems, panelId: "explorer", label: "2 items",
+  }) } }, true);
+  assert.equal(drops.length, 4);
+  assert.deepEqual(drops[3], agentItems);
+
   const strip = new Element();
   strip.dataset = { tabStrip: "g2" };
   strip.closest = selector => selector === "#editor-area" || selector.includes("data-tab-strip") ? strip : null;
@@ -82,7 +89,24 @@ test("pointer drops preserve Explorer selections and single search attachments",
     ...expected, agentItems, panelId: "explorer", label: "2 items",
   }) } }, true);
   assert.deepEqual(opened, [["A/src/example.ts", "g2"]]);
-  assert.equal(drops.length, 3);
+  assert.equal(drops.length, 4);
+
+  const markdown = new Element();
+  markdown.dataset = {};
+  markdown.closest = selector => selector === "[data-markdown-drop]" ? markdown : strip.closest(selector);
+  document.elementFromPoint = () => markdown;
+  const references = [];
+  const detach = drag.registerMarkdownDrop(markdown, ({ paths, x, y }) => references.push([[...paths], x, y]));
+  const files = [...agentItems, { project: "B", path: "cat.png", folder: false }];
+  gesture({ props: { onPointerDown: event => drag.startPathDrag(event, {
+    ...expected, agentItems: files, panelId: "explorer", label: "3 items",
+  }) } }, true);
+  assert.deepEqual(references, [[["A/src/example.ts", "B/cat.png"], 40, 0]]);
+  assert.equal(opened.length, 1);
+  detach();
+  gesture(header, true);
+  assert.equal(references.length, 1);
+  assert.equal(opened.length, 2);
 });
 
 test("queue paste leaves text alone and handles native file lists and screenshots", async () => {

@@ -34,6 +34,27 @@ test("Vercel Fast uses speed on documented and newly advertised base models", ()
   assert.deepEqual(gatewayTier(undefined), {});
 });
 
+test("Model Ignore blocks saved Gateway tools before generation and respects rule changes", async () => {
+  const aiChat = { modelIgnore: "blocked/*\nTest Preview" };
+  const calls = [];
+  const api = await isolatedModule("./ai-chat-gateway.ts", {
+    "./stores/settings": { useSettings: { getState: () => ({ aiChat }) } },
+    "./agent-models": await import("./agent-models.ts"),
+    "./chat-client": { aiChatModels: async () => [{ id: "alias", name: "Test Preview" }], aiChatGatewayKey: async () => "fake" },
+    ai: { createGateway: () => model => model, generateText: async ({ model }) => {
+      calls.push(model);
+      return { text: "ok", usage: { outputTokenDetails: {} } };
+    } },
+  });
+  const complete = id => api.completeCode(id, "example", 20, new AbortController().signal, "complete");
+  await assert.rejects(complete("blocked/custom"), /Model Ignore/);
+  await assert.rejects(complete("alias"), /Model Ignore/);
+  assert.deepEqual(calls, []);
+  aiChat.modelIgnore = "";
+  await complete("alias");
+  assert.deepEqual(calls, ["alias"]);
+});
+
 test("AI Chat uses the native Gateway catalog including models beyond the old cap", async () => {
   const models = Array.from({ length: 401 }, (_, i) => ({ id: "test/" + i, name: String(i) }));
   models.push({ id: "zai/glm-5.2", name: "GLM", fast: true });
@@ -84,6 +105,7 @@ test("Gateway retry keeps the base model and Fast, then reads served speed after
   });
   const calls = [];
   const modules = {
+    "./stores/settings": { useSettings: { getState: () => ({ aiChat: {} }) } },
     "./completion-log": {},
     "./fast-mode": { gatewayTier },
     "./chat-client": { aiChatGatewayKey: async () => "fake" },
@@ -210,6 +232,7 @@ test("worktree names use only bounded draft text and reject unsafe or incomplete
 });
 
 async function isolatedModule(path, modules) {
+  if (path === "./ai-chat-gateway.ts") modules["./stores/settings"] ??= { useSettings: { getState: () => ({ aiChat: {} }) } };
   const { readFile } = await import("node:fs/promises");
   const { default: ts } = await import("typescript");
   const source = await readFile(new URL(path, import.meta.url), "utf8");
@@ -327,6 +350,10 @@ test("discarding a Fast draft leaves the saved default intact and saving preserv
   });
   const old = { defaultAgent: "codex", models: {}, customAgents: [], policyJson: "", timeoutSecs: 300 };
   assert.deepEqual(api.agentDraftFrom(old).modelFast, {});
+  assert.equal(api.agentDraftFrom(old).modelIgnore, "");
+  const rules = "openai/*\n*preview*";
+  const agentDraft = api.agentDraftFrom({ ...old, modelIgnore: rules });
+  assert.equal(api.agentSettingsFromDraft(agentDraft, ["codex"], []).settings.modelIgnore, rules);
   assert.deepEqual(api.agentDraftFrom(old).presets, []);
   const presets = [{ name: "Review", provider: "codex", model: "a", thinking: "high" }];
   const workModes = [{ id: "my-review", label: "My review" }];
