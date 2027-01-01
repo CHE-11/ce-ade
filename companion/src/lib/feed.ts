@@ -1,6 +1,6 @@
 // One paired computer, as the phone's views show it. The views speak in projects, chats and
 // commands. Everything here comes from that computer's daemon, which also checks every request.
-import { connectDaemon, Unanswered, type Catalog as Shared, type Change, type Chat as Row, type History, type Live, type Recovery, type Session } from "./daemon";
+import { connectDaemon, Unanswered, type Catalog as Shared, type Change, type Chat as Row, type Decision, type History, type Live, type PermissionChoice, type Recovery, type Session } from "./daemon";
 import type { Catalog, Chat, Inference, Message, Request } from "./catalog";
 import { identity, relayLink, type Computer, type Link } from "./relay";
 
@@ -44,6 +44,9 @@ type Watch = {
 };
 
 const thread = "workspace";
+/** The computer decides which answers this device may give. */
+const answers = (request: Extract<Decision, { kind: "permission" }>): PermissionChoice[] =>
+  request.choices ?? (request.canAllow ? ["once", "deny"] : ["deny"]);
 const rowsKept = 500;
 /** The projects and attention tabs each keep one chat open. */
 const watchedChats = 2;
@@ -125,7 +128,7 @@ export function openComputer({ computer, name, update, link }: {
       status: row.turn ? "running" : !row.outcome ? "idle" : ["done", "cancelled"].includes(row.outcome) ? row.outcome : "failure",
       stopTurn: row.turn ?? undefined,
       actions: row.requests.map(request => request.kind === "permission" ? {
-        id: request.id, kind: "approval", title: request.title, choices: request.canAllow ? ["once", "deny"] : ["deny"],
+        id: request.id, kind: "approval", title: request.title, choices: answers(request),
         body: [request.preview, !request.canAllow && "Allow this on the computer. This device can only deny it."].filter(Boolean).join("\n\n"),
       } : {
         id: request.id, kind: "question", title: "Question", body: "",
@@ -331,8 +334,11 @@ export function openComputer({ computer, name, update, link }: {
             return [...(answer?.selected ?? []), answer?.other].filter(Boolean).join(", ") || null;
           });
           await client.call("question", { ...about, answers }, operation);
-        } else if (value.choice === "once" || value.choice === "deny") await client.call("permission", { ...about, choice: value.choice }, operation);
-        else break;
+        } else {
+          const choice = answers(request).find(choice => choice === value.choice);
+          if (!choice) break;
+          await client.call("permission", { ...about, choice }, operation);
+        }
         return refresh();
       }
     }

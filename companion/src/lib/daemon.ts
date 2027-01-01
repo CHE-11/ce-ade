@@ -4,7 +4,8 @@ import type { Link } from "./relay";
 
 /** Where the computer sends notifications for this device. */
 export type Subscription = { endpoint: string; keys: { auth: string; p256dh: string } };
-export type Workspace = { id: string; project: string; main: number; name: string; git: boolean; managed: boolean; writable?: boolean };
+export type Workspace = { id: string; project: string; main: number; name: string; git: boolean; managed: boolean; writable?: boolean;
+  branch?: string | null };
 export type HostMode = "agent" | "ask" | "plan" | "build";
 export type Chat = { id: string; title: string; project: number; workspace?: string; provider: string; running: boolean; waiting: boolean;
   outcome?: string; updated: string; turn: string | null; requests: Decision[] };
@@ -16,10 +17,14 @@ export type Catalog = {
   defaultModels?: Record<string, string>;
   modelNames?: Record<string, Record<string, string>>;
   efforts?: Record<string, Record<string, string[]>>;
+  fastModels?: Record<string, string[]>;
   continueChat?: boolean;
   refreshModels?: boolean;
   refreshFile?: boolean;
   outline?: boolean;
+  /** Folders, moves and transfers, which the desktop Explorer needs. */
+  explorer?: boolean;
+  images?: boolean;
   language?: boolean;
   pushKey?: string;
   approve?: boolean;
@@ -53,7 +58,9 @@ export type History = {
   queue?: { turn: string; text: string; failed?: boolean }[];
   outcome?: { status: string; message: string } | null;
 };
-export type Decision = { id: string; kind: "permission"; canAllow: boolean; title: string; preview: string }
+export type PermissionChoice = "once" | "deny" | "allowTurn" | "alwaysProject" | "never";
+/** `choices` is missing on an older computer, which only knows once and deny. */
+export type Decision = { id: string; kind: "permission"; canAllow: boolean; choices?: PermissionChoice[]; title: string; preview: string }
   | { id: string; kind: "question"; questions: { question: string; options?: string[]; multiSelect?: boolean }[] };
 export type Live = {
   turn: string; prompt: string; tool: string; text: string; offset: number; more: boolean; requests: Decision[];
@@ -81,6 +88,15 @@ type Actions = {
   newFile: [FileName, unknown];
   moveFile: [Version & { destination: string }, unknown];
   removeFile: [Version, unknown];
+  newFolder: [FileName, unknown];
+  movePath: [FileName & { destination: string; replace: boolean }, unknown];
+  removePath: [FileName, unknown];
+  stat: [FileName, { exists: boolean; folder: boolean; size: number }];
+  fileIndex: [{ workspace: string }, { files: string[]; truncated: boolean }];
+  download: [FileName & { offset: number }, { data: string; size: number; revision: string }];
+  /** One piece of a file. Without data, the computer forgets the upload. */
+  upload: [{ upload: string; offset: number; data?: string }, unknown];
+  place: [FileName & { upload: string; size: number; sha256: string; replace: boolean }, unknown];
   search: [{ workspace: string; query: string; content: boolean }, { matches: Entry[]; truncated: boolean }];
   changes: [{ workspace: string }, Entry[]];
   diff: [FileName, string];
@@ -90,9 +106,9 @@ type Actions = {
   create: [{ project: number; provider: string; workspace?: string; source?: string }, { chat: string }];
   read: [{ chat: string; before?: number }, History];
   live: [{ chat: string; turn: string; offset: number }, Live | null];
-  send: [{ chat: string; text: string; turn: string; mode?: HostMode; model?: string; thinking?: string; queue?: boolean }, { turn: string; queued?: boolean }];
+  send: [{ chat: string; text: string; turn: string; mode?: HostMode; model?: string; thinking?: string; queue?: boolean; images?: string[]; fast?: boolean }, { turn: string; queued?: boolean }];
   cancel: [{ chat: string; turn: string; queued?: boolean }, { stopped: boolean }];
-  permission: [{ chat: string; turn: string; request: string; choice: "once" | "deny" }, unknown];
+  permission: [{ chat: string; turn: string; request: string; choice: PermissionChoice }, unknown];
   question: [{ chat: string; turn: string; request: string; answers: (string | null)[] }, unknown];
 };
 
@@ -226,7 +242,8 @@ export function connectDaemon(
       if (!connection) return Promise.reject(Error("Reconnect to the computer first."));
       if (calls.size >= 32) return Promise.reject(Error("Connection busy. Retry in a moment."));
       const id = ++counter;
-      const mutation = !!cursor && ["create","send","cancel","permission","question","save","newFile","moveFile","removeFile","launch","control","integrate"].includes(op);
+      const mutation = !!cursor && ["create","send","cancel","permission","question","save","newFile","moveFile","removeFile",
+        "newFolder","movePath","removePath","place","launch","control","integrate"].includes(op);
       const command = { op, ...params };
       const mutationId = mutation ? operation ?? crypto.randomUUID() : undefined;
       const request = mutationId ? { op: "mutation", version: 1, operation: mutationId, request: command } : command;
@@ -262,7 +279,7 @@ export function connectDaemon(
         };
         const send = () => {
           const current = connection;
-          const bulk = ["list", "read", "live", "entries", "openFile", "refreshFile", "search", "inspect", "changes", "diff", "review", "runs"].includes(op);
+          const bulk = ["list", "read", "live", "entries", "openFile", "refreshFile", "search", "fileIndex", "inspect", "changes", "diff", "review", "runs"].includes(op);
           const failed = (error: unknown) => {
             if (connection === current && calls.has(id)) fail(error instanceof Error ? error : Error(String(error)));
           };

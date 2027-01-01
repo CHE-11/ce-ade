@@ -191,7 +191,13 @@ export interface CheckoutChange extends FileChange {
   deletions: number | null;
 }
 
-export type LinkedWorktreeNames = Record<string, string>;
+/** Where a chat works. Chats with the same `root` share their files. */
+export interface ChatCheckout {
+  root: string;
+  /** Folder name of a linked worktree. Null in the project's own checkout. */
+  worktree: string | null;
+  branch: string;
+}
 
 export type ProjectGitAccess = "notRepository" | "localOnly" | "withRemote";
 

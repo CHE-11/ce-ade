@@ -30,14 +30,15 @@ export function Invite({ id, invite, pair, busy }: {
 }) {
   const [copied, setCopied] = useState("Copy link");
   const [now, tick] = useState(Date.now);
-  const path = useMemo(() => invite.link && qrPath(invite.link), [invite.link]);
+  const phone = invite.access === "phone";
+  const path = useMemo(() => phone && invite.link && qrPath(invite.link), [phone, invite.link]);
   useEffect(() => {
     setCopied("Copy link");
     const timer = setInterval(() => tick(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [invite.link]);
   const seconds = Math.max(0, Math.ceil((invite.expires - now) / 1000));
-  const size = qrSize(invite.link);
+  const size = path && qrSize(invite.link);
   return <div id={id} className="grid min-w-0 justify-items-center gap-2 rounded-md border border-zinc-800 p-3 text-center">
     <div id={id + "-access-row"} className="flex w-full min-w-0 flex-wrap items-center justify-between gap-2">
       <label id={id + "-device-type-label"} htmlFor={id + "-access-type"}>Device type</label>
@@ -46,7 +47,10 @@ export function Invite({ id, invite, pair, busy }: {
     <p id={id + "-access-hint"} className="w-full text-left text-zinc-400">{levels[invite.access].what}</p>
     {path && <svg id={id + "-qr"} role="img" aria-label="Pairing QR code" viewBox={`0 0 ${size} ${size}`} shapeRendering="crispEdges"
       className="w-full max-w-[245px] bg-white"><path id={id + "-qr-modules"} d={path} fill="black"/></svg>}
-    <p id={id + "-how"} className="text-zinc-400">{path ? "Scan this with your phone, or enter the code on the other device." : invite.link ? "Enter this code on the other device." : "Enter this code on the other device. Add a Companion site in Connect settings to show a QR code."}</p>
+    <p id={id + "-how"} className="text-zinc-400">
+      {path ? "Scan this with your phone, or enter the code on the other device." : "Enter this code on the other device."}
+      {phone && !invite.link && " Add a Companion site in Connect settings to show a QR code."}
+    </p>
     <strong id={id + "-code"} className="font-mono text-lg tracking-wider select-all">{invite.code.replace(/(...)(?=.)/g, "$1 ")}</strong>
     <span id={id + "-expiry"} className="tabular-nums text-zinc-400">Expires in {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</span>
     <div id={id + "-actions"} className="flex flex-wrap justify-center gap-2">

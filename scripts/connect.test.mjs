@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { basename, join } from "node:path";
@@ -398,6 +399,72 @@ test("access levels limit files, Git and programs, and a change applies at once"
   assert.equal((await phone.call("read", { chat })).workspace, workspace);
 });
 
+test("the Explorer changes and transfers files as far as the access level goes", { timeout: 90_000 }, async t => {
+  const { agent, project } = await setup(t, { git: true });
+  const phone = await connectPhone(t, await pairPhone(agent, "edit"));
+  const other = await connectPhone(t, await pairPhone(agent, "edit", "Other"));
+  const { chat } = await phone.call("create", { project: 0, provider: "fake" });
+  await other.call("list", {});
+  const catalog = await phone.call("list", {});
+  const [main] = catalog.workspaces, space = catalog.workspaces.find(row => row.managed);
+  assert.deepEqual([catalog.explorer, catalog.images, main.branch, catalog.fastModels.fake ?? []], [true, true, "main", []]);
+  assert.ok(space.branch && space.branch !== "main");
+  const workspace = space.id;
+  const index = async () => (await phone.call("fileIndex", { workspace })).files;
+  await phone.call("newFolder", { workspace, path: "docs/deep" });
+  await phone.call("movePath", { workspace, path: "note.txt", destination: "docs/deep/note.txt", replace: false });
+  await phone.call("movePath", { workspace, path: "docs", destination: "papers", replace: false });
+  assert.deepEqual((await index()).filter(path => path.endsWith(".txt")), ["papers/deep/note.txt"]);
+  assert.deepEqual(await phone.call("stat", { workspace, path: "papers" }), { exists: true, folder: true, size: 0 });
+
+  const PIECE = 256 * 1024, bytes = Buffer.alloc(3 * PIECE + 77, "ce-ade");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const stage = async client => {
+    const upload = crypto.randomUUID(), offsets = [];
+    for (let offset = 0; offset < bytes.length; offset += PIECE) offsets.push(offset);
+    await Promise.all(offsets.reverse().map(offset => client.call("upload", { upload, offset, data: bytes.subarray(offset, offset + PIECE).toString("base64") })));
+    return upload;
+  };
+  const target = { workspace, path: "assets/data.bin", size: bytes.length, sha256, replace: false };
+  const upload = await stage(phone);
+  await assert.rejects(other.call("place", { ...target, upload }), /incomplete/);
+  await assert.rejects(phone.call("place", { ...target, upload, path: ".env" }), /protected/);
+  await assert.rejects(phone.call("place", { ...target, upload, workspace: main.id }), /access does not include/);
+  await phone.call("place", { ...target, upload });
+  await assert.rejects(phone.call("place", { ...target, upload: await stage(phone) }), /exists/);
+  await until(() => phone.changes.some(change => change.changed === workspace && change.files));
+  let copy = [];
+  for (let offset = 0; offset < bytes.length; offset += PIECE) {
+    const part = await other.call("download", { workspace, path: target.path, offset });
+    assert.equal(part.size, bytes.length);
+    copy.push(Buffer.from(part.data, "base64"));
+  }
+  assert.ok(Buffer.concat(copy).equals(bytes));
+  assert.ok(!existsSync(join(project, "assets")) && existsSync(join(project, "note.txt")));
+
+  const image = crypto.randomUUID(), send = { chat, text: "say Seen" };
+  const attach = data => phone.call("upload", { upload: image, offset: 0, data: Buffer.from(data, "latin1").toString("base64") });
+  await attach("not an image");
+  await assert.rejects(phone.call("send", { ...send, turn: crypto.randomUUID(), images: [image] }), /PNG/);
+  await attach("\u0089PNG\r\n\u001a\n      ");
+  await assert.rejects(phone.call("send", { ...send, turn: crypto.randomUUID(), fast: true }), /fast mode/);
+  await phone.call("upload", { upload: image, offset: 0 });
+  await assert.rejects(phone.call("send", { ...send, turn: crypto.randomUUID(), images: [image] }), /missing/);
+
+  const device = (await agent.view()).devices.find(row => row.name === "Phone").id;
+  await agent.request({ action: "update", device, access: "chat" });
+  assert.equal((await phone.call("stat", { workspace, path: target.path })).size, bytes.length);
+  for (const [op, params] of [["newFolder", { path: "no" }], ["removePath", { path: "assets" }],
+    ["movePath", { path: "assets", destination: "no", replace: false }], ["place", { ...target, upload, path: "no" }]]) {
+    await assert.rejects(phone.call(op, { workspace, ...params }), /access does not include/);
+  }
+  await agent.request({ action: "update", device, access: "phone" });
+  for (const [op, params] of [["stat", { workspace, path: "papers" }], ["fileIndex", { workspace }], ["download", { workspace, path: target.path, offset: 0 }],
+    ["upload", { upload, offset: 0, data: "" }], ["send", { ...send, turn: crypto.randomUUID(), images: [] }]]) {
+    await assert.rejects(phone.call(op, params), /access does not include/);
+  }
+});
+
 test("agents only read a folder without Git, unless the device has full control", { timeout: 60_000 }, async t => {
   const { agent, project } = await setup(t);
   const owner = await connectPhone(t, await pairPhone(agent, "full", "Owner"));
@@ -429,6 +496,61 @@ test("agents only read a folder without Git, unless the device has full control"
   await owner.call("permission", { chat, turn, request: seen.id, choice: "once" });
   await ended();
   assert.equal(readFileSync(file, "utf8").trim(), "edit ran.txt");
+});
+
+test("a phone answers what a chat in this computer's own window asks", { timeout: 60_000 }, async t => {
+  const { agent, project } = await setup(t);
+  const phone = await connectPhone(t, await pairPhone(agent, "phone"));
+  const { chat } = await phone.call("create", { project: 0, provider: "fake" });
+  const session = JSON.parse(readFileSync(join(agent.state, "chats", chat + ".json"), "utf8")).name;
+  const ran = () => existsSync(join(project, "ran.txt")) ? readFileSync(join(project, "ran.txt"), "utf8").trim().split("\n") : [];
+  // The same message that a window sends. Full Access asks here only about what the user listed.
+  const start = async (prompt, window = true) => {
+    const turn = crypto.randomUUID();
+    await agent.call({ op: "prompt", spec: { turn, chat, provider: "fake", cwd: project, text: prompt, access: "full", rules: { window, worktree: null, memory: {},
+      request: { turnId: turn, project, agent: "fake", session, recordId: chat, prompt, permissionMode: "full-access", alwaysAsk: ["cargo", "npm"] } } } });
+    return turn;
+  };
+  const asked = (turn, seen) => until(async () => {
+    const request = (await phone.call("live", { chat, turn, offset: 0 }))?.requests[0];
+    return request && request.id !== seen && request;
+  });
+  const answer = (turn, request, choice) => phone.call("permission", { chat, turn, request: request.id, choice });
+  const ended = () => until(async () => !(await phone.call("read", { chat })).turn);
+
+  let turn = await start("ask cargo one\nask cargo two\nask cargo three\nask cargo four");
+  const first = await asked(turn);
+  assert.deepEqual([first.canAllow, first.choices, "window" in first], [true, ["once", "deny", "allowTurn", "alwaysProject", "never"], false]);
+  assert.deepEqual((await phone.call("list", {})).chats[0].requests[0].choices, first.choices);
+  for (const choice of ["alwaysAny", "allowChat", "anything"]) await assert.rejects(answer(turn, first, choice), /cannot give that answer/);
+  await answer(turn, first, "once");
+  const second = await asked(turn, first.id);
+  await answer(turn, second, "deny");
+  await answer(turn, await asked(turn, second.id), "allowTurn");
+  await ended();
+  assert.deepEqual(ran(), ["cargo one", "cargo three", "cargo four"]);
+
+  // Allowing the turn ended with it. These two answers stay with the project.
+  turn = await start("ask cargo one\nask npm one");
+  const always = await asked(turn);
+  await answer(turn, always, "alwaysProject");
+  await answer(turn, await asked(turn, always.id), "never");
+  await ended();
+  const saved = JSON.parse(readFileSync(join(project, ".ce-ade", "permissions.json"), "utf8"));
+  assert.deepEqual([saved.allow.length, saved.deny.length], [1, 1]);
+  await start("ask cargo one\nask npm one");
+  await ended();
+  assert.deepEqual(ran(), ["cargo one", "cargo three", "cargo four", "cargo one", "cargo one"]);
+
+  // The phone's own limit still holds for a turn that another device started.
+  turn = await start("ask cargo other", false);
+  const other = await asked(turn);
+  assert.deepEqual([other.canAllow, other.choices], [false, ["deny"]]);
+  await assert.rejects(answer(turn, other, "once"), /server desktop/);
+  await assert.rejects(answer(turn, other, "alwaysProject"), /cannot give that answer/);
+  await answer(turn, other, "deny");
+  await ended();
+  assert.equal(ran().length, 5);
 });
 
 test("reviewed changes merge, publish and retire without touching anything else", { timeout: 120_000 }, async t => {

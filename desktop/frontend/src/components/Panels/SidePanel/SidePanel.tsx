@@ -14,6 +14,7 @@ import type { GitUi, Workspace } from "../../../lib/use-git-ui";
 import { AIHistoryPanel } from "../AIHistoryPanel/AIHistoryPanel";
 import { ConnectPanel } from "../ConnectPanel/ConnectPanel";
 import { ExplorerPanel } from "../ExplorerPanel/ExplorerPanel";
+import { useAgentFiles } from "@/lib/connect/agent-files";
 import { MultiRootExplorerPanel } from "../MultiRootExplorerPanel/MultiRootExplorerPanel";
 import { ProjectsPanel } from "../ProjectsPanel/ProjectsPanel";
 import { SearchPanel } from "../SearchPanel/SearchPanel";
@@ -99,9 +100,7 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
           </div>
         </div>
       ) : null}
-      {remote && explorerVisible && <p id="agent-explorer-hint" className="m-auto px-4 text-center text-xs text-zinc-400">
-        Open Files in the Agent editor to browse this workspace.
-      </p>}
+      {remote && explorerVisible && <AgentExplorer workspace={workspace} side={side} />}
       {!remote && project && order.includes("explorer") ? (
         <div id="side-view-explorer" ref={setExplorerHost} className={cn("min-h-0 flex-1 flex-col", view === "explorer" ? "flex" : "hidden")}>
           {/* Keep the files above the shared Focus portal when switching root modes. */}
@@ -144,6 +143,18 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
     </aside>
   );
 });
+
+/** The same Explorer, for the files of the computer that is being controlled. */
+function AgentExplorer({ workspace, side }: { workspace: Workspace; side: Props["side"] }) {
+  const host = useAgentFiles(state => state.current);
+  const unavailable = useAgentFiles(state => state.unavailable);
+  if (!host) return <p id="agent-explorer-hint" className="m-auto px-4 text-center text-xs text-zinc-400">
+    {unavailable ?? "Connect to the computer to browse its files."}
+  </p>;
+  return <div id={"side-view-agent-explorer-" + side} className="flex min-h-0 flex-1 flex-col">
+    <ExplorerPanel host={host} project={host.files.key} projectName={host.title} workspace={workspace} reveal={null} onOpenFile={host.open} />
+  </div>;
+}
 
 function ProjectRequired({ feature }: { feature: string }) {
   return <p className="m-auto px-4 text-center text-xs text-zinc-500">Please select one Project to use {feature}.</p>;

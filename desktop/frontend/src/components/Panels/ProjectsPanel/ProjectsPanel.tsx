@@ -21,6 +21,8 @@ import {
   CircleX,
   Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
   Files,
   Focus,
   GitBranch,
@@ -54,18 +56,20 @@ import {
 } from "lucide-react";
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { AgentSession } from "../../../../../types/agents";
-import type { LinkedWorktreeNames, Project, ProjectGroup } from "../../../../../types/git";
+import type { ChatCheckout, Project, ProjectGroup } from "../../../../../types/git";
 import { chatBackground, ProjectChatRow } from "./ProjectChatRow";
 import { useComputers } from "@/lib/connect/computers";
 import { backgroundProjects, hostProjectTree, useHostProjects, WatchProjects, type HostProjects } from "./host-projects";
 import { useConnect } from "@/lib/stores/connect";
 import { activityKey, projectChatActivity, rollupActivity, type AgentActivity, type AgentActivityKind } from "../../../lib/agent-activity";
 import { chatLabel } from "../../../lib/agent-summary";
+import { checkoutMarks, type CheckoutMark } from "../../../lib/chat-checkouts";
+import { reconcile } from "../../../lib/runtime/background-jobs";
 import { formatDuration } from "../../../lib/chat-stats";
 import { lastRunDuration } from "../../../lib/stores/chat-stats";
 import { cn } from "../../../lib/cn";
 import { closeProjectTabs, confirmLeaveProject, diffDocumentPath, usePrompts } from "../../../lib/editor-actions";
-import { linkedWorktreeNames, openInTerminal, revealInExplorer } from "../../../lib/git-client";
+import { chatCheckouts, openInTerminal, revealInExplorer } from "../../../lib/git-client";
 import { openSavedProject, openSavedProjectTab } from "../../../lib/open-project";
 import { fileName, filePath, joinPath, projectKey, sameProject } from "../../../lib/paths";
 import { sessionKey, useAgents } from "../../../lib/stores/agents";
@@ -303,7 +307,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
   const [settingsMenu, setSettingsMenu] = useState<{ x: number; y: number } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [projectQuery, setProjectQuery] = useState("");
-  const [worktrees, setWorktrees] = useState<LinkedWorktreeNames>({});
+  const [worktrees, setWorktrees] = useState<Record<string, ChatCheckout>>({});
   const chatDirectories = useMemo(() => {
     if (host || !treeVisible) return "";
     const paths = new Set<string>();
@@ -318,13 +322,25 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
   useEffect(() => {
     if (!chatDirectories) return;
     let cancelled = false;
-    void linkedWorktreeNames(chatDirectories.split("\0")).then(names => {
-      if (!cancelled) setWorktrees(names);
-    }).catch(() => {
-      if (!cancelled) setWorktrees({});
-    });
-    return () => { cancelled = true; };
+    const load = () => chatCheckouts(chatDirectories.split("\0")).then(next => {
+      if (!cancelled) setWorktrees(current => JSON.stringify(current) === JSON.stringify(next) ? current : next);
+    }).catch(() => undefined);
+    void load();
+    // A running chat can switch its branch.
+    const stop = reconcile(load, 15_000, "focus");
+    return () => { cancelled = true; stop(); };
   }, [chatDirectories]);
+  const localMarks = useMemo(() => {
+    const marks = new Map<string, CheckoutMark>();
+    for (const project of host ? [] : projects) {
+      if (!project.localPath) continue;
+      const rows = (chats[projectKey(project.path)]?.agents ?? []).flatMap(agent => agent.sessions.map(session => ({
+        key: activityKey(project.path, agent.name, session.name), checkout: worktrees[session.cwd || project.path],
+      })));
+      for (const [key, mark] of checkoutMarks(rows)) marks.set(key, mark);
+    }
+    return marks;
+  }, [host, projects, chats, worktrees]);
   const [menu, setMenu] = useState<TreeMenu | null>(null);
   const [renaming, setRenaming] = useState<{ key: string; value: string } | null>(null);
   const [renamingGroup, setRenamingGroup] = useState<{ id: string; value: string } | null>(null);
@@ -1746,6 +1762,16 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
                 collapseAll();
               }}
             />
+            <ContextMenuSeparator id="projects-panel-menu-focus-separator" />
+            <ContextMenuItem
+              id="projects-panel-menu-focus-view"
+              icon={view.showFocus ? <EyeOff /> : <Eye />}
+              label={view.showFocus ? "Hide Focus view" : "Show Focus view"}
+              onClick={() => {
+                close();
+                patchView({ showFocus: !view.showFocus });
+              }}
+            />
             {!combined && <ContextMenuSeparator id="projects-panel-menu-close-separator" />}
             {closeAllProjects}
           </ContextMenu>
@@ -2008,7 +2034,8 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
                 const agentKey = `${project.id}:${agentName}`;
                 const chatKey = `${agentKey}:${session.name}`;
                 const extras = host ? [] : chatProjects(scopeKey(project.path, agentName, session.name));
-                const worktree = paired ? paired.worktrees.get(session.name) : project.localPath && worktrees[session.cwd || project.path];
+                const checkout = (paired?.marks ?? localMarks).get(activityKey(project.path, agentName, session.name));
+                const CheckoutIcon = checkout?.color ? TreePine : GitBranch;
                 const editing = renaming?.key === chatKey;
                 const focused = host ? host === remote && source?.selected === session.name : focusedKey === `agent\0${key}\0${agentName}\0${session.name}`;
                 const status = statusFor(project.path, agentName, session);
@@ -2114,10 +2141,10 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
                     {session.draft && !editing && (
                       <span id={domId("project-chat-draft", chatKey)} className="shrink-0 text-xs font-medium text-zinc-400">Draft</span>
                     )}
-                    {worktree && (
-                      <span id={domId("project-chat-worktree", chatKey)} title={worktree}
-                        role="img" aria-label={`Worktree: ${worktree}`} className="shrink-0 text-zinc-400">
-                        <TreePine id={domId("project-chat-worktree-icon", chatKey)} size="1em" aria-hidden="true" />
+                    {checkout && (
+                      <span id={domId("project-chat-worktree", chatKey)} title={checkout.label}
+                        role="img" aria-label={checkout.label.replaceAll("\n", ", ")} className="shrink-0 text-zinc-400" style={{ color: checkout.color }}>
+                        <CheckoutIcon id={domId("project-chat-worktree-icon", chatKey)} size="1em" aria-hidden="true" />
                       </span>
                     )}
                     {extras.length > 0 && <span id={domId("project-chat-projects", chatKey)}

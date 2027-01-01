@@ -4,6 +4,7 @@ import { create } from "zustand";
 import type { Catalog, Chat } from "../../../../../../companion/src/lib/daemon";
 import type { Project } from "../../../../../types/git";
 import { activityKey, type AgentActivity, type TurnRecord } from "@/lib/agent-activity";
+import { checkoutMarks, type CheckoutMark } from "@/lib/chat-checkouts";
 import { NEW_AGENT_CONVERSATION } from "@/lib/agent-summary";
 import { fileName, projectKey } from "@/lib/paths";
 import { orderProjectChats } from "./project-chat-order";
@@ -88,7 +89,7 @@ export function hostProjectTree(host: string, source: HostProjects | undefined, 
   const activity: Record<string, TurnRecord> = {};
   const approvals: string[] = [], questions: string[] = [];
   const attentionIds = view.needsAttentionOnly ? new Set<string>() : null;
-  const worktrees = new Map<string, string>();
+  const checkouts = new Map<string, Parameters<typeof checkoutMarks>[0]>();
   const paths = new Map<string, string>();
   const rows = new Map(catalog?.chats.map(row => [row.id, row]));
   const active = spaces.find(space => space.id === source?.workspace);
@@ -128,8 +129,10 @@ export function hostProjectTree(host: string, source: HostProjects | undefined, 
     }
     group.sessions.push({ name: row.id, recordId: row.id, cwd: space.id, title: hostChatTitle(row.title),
       lastUsedAt: row.updated, closed: false, requestSummary: null });
-    if (space.managed) worktrees.set(row.id, space.name);
     const key = activityKey(path, row.provider, row.id);
+    const places = checkouts.get(path) ?? [];
+    places.push({ key, checkout: { root: space.id, worktree: space.managed ? space.name : null, branch: space.branch ?? "" } });
+    checkouts.set(path, places);
     const status = hostActivity(row);
     if (status) activity[key] = { activity: status, seen: true };
     if (row.requests.some(request => request.kind === "permission")) approvals.push(key);
@@ -137,6 +140,7 @@ export function hostProjectTree(host: string, source: HostProjects | undefined, 
     if (row.running || row.waiting || status?.kind === "failure") attentionIds?.add(project.id);
   }
   ordered.sort(compare);
+  const marks = new Map<string, CheckoutMark>([...checkouts.values()].flatMap(places => [...checkoutMarks(places)]));
   const statusFor: Tree["statusFor"] = (path, agent, session) =>
     activity[activityKey(path, agent, session.name)]?.activity ?? null;
   const displayedChats: Tree["displayedChats"] = project => orderProjectChats(
@@ -149,7 +153,7 @@ export function hostProjectTree(host: string, source: HostProjects | undefined, 
     return true as const;
   };
   return {
-    workspaceIds, paths, worktrees, projects: ordered, ordered, chats, activeId, activity, approvals, questions, attentionIds,
+    workspaceIds, paths, marks, projects: ordered, ordered, chats, activeId, activity, approvals, questions, attentionIds,
     visibleProjects: attentionIds ? ordered.filter(project => attentionIds.has(project.id)) : ordered,
     statusFor, displayedChats, openChat, plans: new Set<string>(), turns: {}, liveRunning: new Set<string>(),
     liveProject: null, agentNames: catalog?.providers ?? [],

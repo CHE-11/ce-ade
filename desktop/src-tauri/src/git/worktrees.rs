@@ -35,25 +35,67 @@ fn parse_list(output: &str) -> Vec<Checkout> {
     rows
 }
 
-pub fn linked_name(cwd: &Path) -> Option<String> {
+/// The checkout that a chat works in. Chats with the same `root` share their files.
+#[derive(serde::Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatCheckout {
+    root: String,
+    /// The folder name of a linked worktree. The project's own checkout has none.
+    worktree: Option<String>,
+    /// A short commit ID when no branch is checked out.
+    pub branch: String,
+}
+
+/// The folder that holds a checkout's own HEAD. Submodules and worktrees point to it with a file.
+fn git_dir(root: &Path) -> Option<PathBuf> {
+    let entry = root.join(".git");
+    if entry.is_dir() {
+        return Some(entry);
+    }
+    let text = std::fs::read_to_string(&entry).ok()?;
+    Some(root.join(text.strip_prefix("gitdir:")?.trim()))
+}
+
+/// Reads Git's files directly, because the chat list asks again and again for many folders.
+pub fn chat_checkout(cwd: &Path) -> Option<ChatCheckout> {
     if !cwd.is_absolute() || !cwd.is_dir() {
         return None;
     }
     let path = cwd.canonicalize().ok()?;
     let root = path.ancestors().find(|dir| dir.join(".git").exists())?;
-    // Main checkouts normally have a directory. Submodules can also have
-    // a gitfile, but only linked worktrees have a separate common directory.
-    if !root.join(".git").is_file() {
-        return None;
+    let private = git_dir(root)?;
+    let head = std::fs::read_to_string(private.join("HEAD")).ok()?;
+    let head = head.trim();
+    let branch = match head.strip_prefix("ref: ") {
+        Some(name) => name.strip_prefix("refs/heads/").unwrap_or(name).to_owned(),
+        None => head.chars().take(8).collect(),
+    };
+    // A submodule can also have a gitfile. Only a linked worktree shares another folder's history.
+    let linked = root.join(".git").is_file() && private.join("commondir").is_file();
+    Some(ChatCheckout {
+        root: crate::files::display_path(root).to_string_lossy().into_owned(),
+        worktree: if linked { Some(root.file_name()?.to_string_lossy().into_owned()) } else { None },
+        branch,
+    })
+}
+
+/// Whether `cwd` is a worktree that ce-ade made for this project. It lies outside the project, so
+/// its path alone does not say whose it is.
+pub(crate) fn managed_for(project: &str, cwd: &str) -> bool {
+    let folder = Path::new(cwd).parent();
+    if !folder.and_then(Path::parent).is_some_and(|base| base.file_name() == Some("worktrees".as_ref())) {
+        return false;
     }
-    let dirs = git(root, &["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]).ok()?;
-    let mut lines = dirs.lines();
-    let private = lines.next()?;
-    let common = lines.next()?;
-    if private == common {
-        return None;
-    }
-    Some(root.file_name()?.to_string_lossy().into_owned())
+    Path::new(project).canonicalize().is_ok_and(|repo| managed(&crate::files::display_path(&repo), Path::new(cwd)))
+}
+
+/// The project that a managed worktree belongs to.
+pub(crate) fn managed_project(cwd: &str) -> Option<String> {
+    let private = git_dir(Path::new(cwd))?;
+    // .git/worktrees/<name>
+    let repo = private.parent()?.parent()?.parent()?.canonicalize().ok()?;
+    let repo = crate::files::display_path(&repo);
+    managed(&repo, Path::new(cwd)).then(|| repo.to_string_lossy().into_owned())
 }
 
 // Keep the host path independent of the portable settings and project folders.
@@ -285,11 +327,20 @@ fn sidekick_checkout_lifecycle() {
     assert!(change(project,".",row.clone(),"remove","").is_err());
     change(project,".",linked(),"unlock","").unwrap();
     let dir = Path::new(&row.path);
-    assert_eq!(linked_name(&repo), None);
-    assert_eq!(linked_name(dir).as_deref(), Some("test λ"));
+    let main = chat_checkout(&repo).unwrap();
+    assert_eq!((main.worktree, main.branch.as_str()), (None, "main"));
+    let own = chat_checkout(dir).unwrap();
+    assert_eq!((own.worktree.as_deref(), own.branch.as_str()), (Some("test λ"), "topic"));
     std::fs::create_dir(dir.join("subfolder")).unwrap();
-    assert_eq!(linked_name(&dir.join("subfolder")).as_deref(), Some("test λ"));
-    assert_eq!(linked_name(&dir.join("missing")), None);
+    assert_eq!(chat_checkout(&dir.join("subfolder")), Some(own));
+    assert_eq!(chat_checkout(&dir.join("missing")), None);
+    assert!(managed_for(project, &row.path) && !managed_for(root.to_str().unwrap(), &row.path));
+    assert!(!managed_for(project, project));
+    // The project list shows a chat that a paired device started there, and no other project does.
+    let listed = |owner: &str| crate::project_identity::session_owner("chat-of-a-device", &row.path, owner);
+    assert!(listed(project) && !listed(root.to_str().unwrap()));
+    assert_eq!(managed_project(&row.path).as_deref(), Some(project));
+    assert_eq!(managed_project(project), None);
     std::fs::write(dir.join("local"),"keep").unwrap();
     assert!(change(project,".",linked(),"remove","").is_err());
     git(dir,&["add","local"]).unwrap();

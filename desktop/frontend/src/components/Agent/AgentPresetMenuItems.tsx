@@ -14,9 +14,11 @@ type Props = {
   sid: (id: string) => string;
   onPick: (preset: AgentPreset) => void;
   onSettings: () => void;
+  /** Checks a preset against another computer instead of this one. */
+  problemOf?: (preset: AgentPreset) => string | null;
 };
 
-export function AgentPresetMenuItems({ sid, onPick, onSettings }: Props) {
+export function AgentPresetMenuItems({ sid, onPick, onSettings, problemOf }: Props) {
   const settings = useSettings(state => state.agents);
   const catalog = useAgentCatalog(state => state.catalog);
   const advertised = useAgentCatalog(state => state.advertised);
@@ -28,7 +30,7 @@ export function AgentPresetMenuItems({ sid, onPick, onSettings }: Props) {
       {settings.presets.map((preset, index) => {
         const id = sid("agent-preset-item-" + index);
         const mode = modes.find(item => item.id === preset.mode);
-        const problem = !agents.includes(preset.provider) ? "Provider disabled or unavailable. Choose another provider."
+        const problem = problemOf ? problemOf(preset) : !agents.includes(preset.provider) ? "Provider disabled or unavailable. Choose another provider."
           : preset.mode && !mode ? "Mode unavailable. Edit this preset to choose another mode."
           : presetChoices(preset, settings, catalog, advertised).problem;
         const thinking = THINKING_LEVELS.find(level => level.id === preset.thinking)?.label ?? "Default";

@@ -17,6 +17,7 @@ import { CodeModeCard } from "./CodeMode/CodeModeCard";
 import { lastTurnId } from "../../lib/code-mode";
 import { useEditor } from "../../lib/stores/editor";
 import { AgentPresetMenuItems } from "./AgentPresetMenuItems";
+import type { AgentPreset } from "../../../../types/git";
 import { builtinAgentLabel } from "../../lib/agent-models";
 import { applyAgentPreset, openNewAgentChat, switchAgentProvider } from "../../lib/reuse-editor-tab";
 import { capturedFileDiff, turnProjectPath, useTurns } from "../../lib/turn-changes";
@@ -117,6 +118,9 @@ type RemoteChatProps = {
   earlier?: () => void;
   children: React.ReactNode;
   providers: string[];
+  /** Why a provider cannot be chosen on that computer. */
+  unavailable?: (agent: string) => string | undefined;
+  presets?: { problemOf: (preset: AgentPreset) => string | null; pick: (preset: AgentPreset) => void; disabled: boolean };
   switchProvider: (agent: string) => void;
   providerDisabled: boolean;
   composer: ControlledComposer;
@@ -134,11 +138,11 @@ function ChatPanel({ sid, children, menus, input, ...events }: {
   </section>;
 }
 
-function ProviderPicker({ sid, agent, agents, running, labelOf, menu, open, dismiss, pick, onDefault, disabled, newChatMenu, children }: {
+function ProviderPicker({ sid, agent, agents, running, labelOf, menu, open, dismiss, pick, onDefault, disabled, newChatMenu, unavailable, children }: {
   sid: (id: string) => string; agent: string; agents: string[]; running: boolean; labelOf: (agent: string) => string;
   menu: { x: number; y: number } | null; open: (event: ReactMouseEvent) => void; dismiss: () => void;
   pick: (agent: string) => void; onDefault?: (event: ReactMouseEvent, agent: string) => void;
-  disabled?: boolean; newChatMenu?: boolean; children?: React.ReactNode;
+  disabled?: boolean; newChatMenu?: boolean; unavailable?: (agent: string) => string | undefined; children?: React.ReactNode;
 }) {
   return <>
     <button id={sid("agent-picker")} type="button" aria-haspopup="menu" aria-expanded={!!menu}
@@ -170,7 +174,10 @@ function ProviderPicker({ sid, agent, agents, running, labelOf, menu, open, dism
                   <Sparkles />
                 )
               }
-              trailing={hasAgentBrand(name) && name === agent ? <Check id={domId(sid("agent-picker-check"), name)} className="size-3.5 text-zinc-300" /> : null}
+              disabled={!!unavailable?.(name)}
+              title={unavailable?.(name)}
+              trailing={unavailable?.(name) ? <span id={domId(sid("agent-picker-missing"), name)} className="text-[11px] text-zinc-400">Not installed</span>
+                : hasAgentBrand(name) && name === agent ? <Check id={domId(sid("agent-picker-check"), name)} className="size-3.5 text-zinc-300" /> : null}
               label={labelOf(name)}
               onClick={() => pick(name)}
               onContextMenu={(event) => onDefault?.(event, name)}
@@ -185,12 +192,12 @@ function ProviderPicker({ sid, agent, agents, running, labelOf, menu, open, dism
 
 const remoteId = (id: string) => "daemon-" + id;
 
-export function HostProviderPicker({ agent, providers, disabled, running = false, newChat = false, onChange }: {
-  agent: string; providers: string[]; disabled: boolean; running?: boolean; newChat?: boolean; onChange: (provider: string) => void;
+export function HostProviderPicker({ agent, providers, disabled, running = false, newChat = false, unavailable, onChange }: {
+  agent: string; providers: string[]; disabled: boolean; running?: boolean; newChat?: boolean; unavailable?: (agent: string) => string | undefined; onChange: (provider: string) => void;
 }) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   return <ProviderPicker sid={newChat ? id => "daemon-new-" + id : remoteId} newChatMenu={newChat}
-    agent={agent} agents={providers} labelOf={builtinAgentLabel} running={running} menu={menu} disabled={disabled}
+    agent={agent} agents={providers} labelOf={builtinAgentLabel} running={running} menu={menu} disabled={disabled} unavailable={unavailable}
     open={event => {
       const rect = event.currentTarget.getBoundingClientRect();
       setMenu(menu ? null : { x: rect.left, y: rect.bottom + 4 });
@@ -201,11 +208,40 @@ export function HostProviderPicker({ agent, providers, disabled, running = false
     }}/>;
 }
 
+function HostPresetPicker({ problemOf, pick, disabled }: NonNullable<RemoteChatProps["presets"]>) {
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  return <>
+    <button id={remoteId("agent-preset-picker")} ref={button} type="button" aria-haspopup="menu" aria-expanded={!!menu}
+      aria-label="Presets" title="Presets" disabled={disabled} className={pickerButtonClass}
+      onClick={event => {
+        const rect = event.currentTarget.getBoundingClientRect();
+        setMenu(menu ? null : { x: rect.left, y: rect.bottom + 4 });
+      }}>
+      <Bookmark id={remoteId("agent-preset-icon")} size={14} />
+    </button>
+    {menu && <ContextMenu id={remoteId("agent-preset-menu")} label="Presets" x={menu.x} y={menu.y} triggerRef={button}
+      className="max-h-[min(24rem,80vh)] w-80 max-w-[calc(100vw-1rem)] overflow-y-auto"
+      onClose={() => setMenu(null)} onEscape={() => {
+        setMenu(null);
+        button.current?.focus();
+        return true;
+      }}>
+      <AgentPresetMenuItems sid={remoteId} problemOf={problemOf}
+        onPick={preset => { setMenu(null); pick(preset); }}
+        onSettings={() => { setMenu(null); useEditor.getState().openSettings("agents"); }} />
+    </ContextMenu>}
+  </>;
+}
+
 export const AgentChat = memo(function AgentChat(props: Props | RemoteChatProps) {
   if (!("remote" in props)) return <LocalAgentChat {...props}/>;
-  const { remote, notices, earlier, children, providers, switchProvider, providerDisabled, composer } = props;
-  const picker = <HostProviderPicker agent={remote.agent} providers={providers} running={!!remote.running}
-    disabled={providerDisabled} onChange={switchProvider}/>;
+  const { remote, notices, earlier, children, providers, unavailable, presets, switchProvider, providerDisabled, composer } = props;
+  const picker = <>
+    {presets && <HostPresetPicker {...presets}/>}
+    <HostProviderPicker agent={remote.agent} providers={providers} unavailable={unavailable} running={!!remote.running}
+      disabled={providerDisabled} onChange={switchProvider}/>
+  </>;
   return <ChatPanel sid={remoteId}>
     {notices}
     <AgentTranscript key={remote.key} remote onLoadEarlier={earlier} scope="daemon" session={remote} project={null} onRetry={() => {}} onOpenDiff={() => {}} />

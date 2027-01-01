@@ -197,6 +197,25 @@ it("offers only the answers that the computer takes from this device", async () 
   expect(computer.calls.some(call => call.op === "permission")).toBe(false);
 });
 
+it("gives every answer that the computer offers for its own chats", async () => {
+  Object.assign(row, { turn: "turn-1", running: true, requests: [
+    { kind: "permission", id: "p", title: "Run", preview: "cargo build", canAllow: true, choices: ["once", "deny", "allowTurn", "alwaysProject", "never"] },
+    { kind: "permission", id: "old", title: "Run", preview: "cargo build", canAllow: true },
+  ] });
+  computer.change({ changed: "chat-1", list: true, history: false });
+  await vi.waitFor(() => expect(chat().actions).toHaveLength(2));
+  expect(chat().actions.map(action => action.choices)).toEqual([["once", "deny", "allowTurn", "alwaysProject", "never"], ["once", "deny"]]);
+  for (const choice of ["once", "deny", "allowTurn", "alwaysProject", "never"] as const) {
+    computer.calls.length = 0;
+    expect(await outcome(await command({ kind: "decide", id: "chat-1", action: "p", choice }))).toBe("submitted");
+    expect(computer.calls.find(call => call.op === "permission")).toMatchObject({ turn: "turn-1", request: "p", choice });
+  }
+  computer.calls.length = 0;
+  for (const [action, choice] of [["p", "alwaysAny"], ["old", "never"]] as const)
+    expect(await outcome(await command({ kind: "decide", id: "chat-1", action, choice }))).toBe("rejected");
+  expect(computer.calls.some(call => call.op === "permission")).toBe(false);
+});
+
 it("asks what became of a message whose answer was lost, and never sends it twice", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {

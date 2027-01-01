@@ -129,7 +129,7 @@ impl Watches {
     }
 }
 
-fn resolve(root: &Path, path: &str, new: bool) -> Result<PathBuf, String> {
+pub(super) fn resolve(root: &Path, path: &str, new: bool) -> Result<PathBuf, String> {
     if !safe_name(path) { return Err(BLOCKED.into()); }
     let mut full = root.to_owned();
     let mut parts = path.split('/').peekable();
@@ -234,6 +234,104 @@ pub(super) fn remove(root: &Path, path: &str, revision: &str) -> Result<Value, S
     Ok(json!({}))
 }
 
+/// Resolves where something new goes, and creates the folders above it.
+pub(super) fn destination(root: &Path, path: &str, replace: bool) -> Result<PathBuf, String> {
+    if !safe_name(path) { return Err(BLOCKED.into()); }
+    for (end, _) in path.match_indices('/') {
+        let folder = &path[..end];
+        if let Ok(new) = resolve(root, folder, true) {
+            fs::create_dir(new).map_err(|error| format!("Could not create {folder}: {error}"))?;
+        } else if !resolve(root, folder, false)?.is_dir() {
+            return Err(format!("{folder} is not a folder."));
+        }
+    }
+    if !replace { return resolve(root, path, true); }
+    let target = resolve(root, path, false)?;
+    if !target.is_file() { return Err("Only files can be replaced.".into()); }
+    Ok(target)
+}
+
+/// Gives a finished temporary file its name. Without `replace`, a file that appeared meanwhile stays.
+pub(super) fn settle(root: &Path, path: &str, temp: &Path, replace: bool) -> Result<(), String> {
+    let target = destination(root, path, replace)?;
+    if replace {
+        let permissions = fs::metadata(&target).map_err(|_| BLOCKED)?.permissions();
+        if permissions.readonly() { return Err(BLOCKED.into()); }
+        fs::set_permissions(temp, permissions).map_err(|_| BLOCKED)?;
+    } else if fs::hard_link(temp, &target).is_ok() {
+        return Ok(());
+    } else if target.exists() {
+        return Err("Destination exists or is unavailable.".into());
+    }
+    // Some drives have no hard links.
+    fs::rename(temp, &target).map_err(|error| format!("Could not save {path}: {error}"))
+}
+
+pub(super) fn create_folder(root: &Path, path: &str) -> Result<Value, String> {
+    let target = destination(root, path, false)?;
+    fs::create_dir(target).map_err(|error| format!("Could not create {path}: {error}"))?;
+    Ok(json!({}))
+}
+
+/// Moves a file or a folder with everything in it.
+pub(super) fn relocate(root: &Path, path: &str, to: &str, replace: bool) -> Result<Value, String> {
+    let source = resolve(root, path, false)?;
+    if to.strip_prefix(path).is_some_and(|rest| rest.starts_with('/')) {
+        return Err("A folder cannot be moved into itself.".into());
+    }
+    if !safe_name(to) { return Err(BLOCKED.into()); }
+    // On Windows the target of a case-only rename already exists. It is the source itself.
+    let same = path != to && resolve(root, to, false).is_err() && path.to_lowercase() == to.to_lowercase()
+        && root.join(to).canonicalize().ok() == source.canonicalize().ok();
+    let target = if same { root.join(to) } else { destination(root, to, replace)? };
+    if replace && !source.is_file() { return Err("Only files can be replaced.".into()); }
+    fs::rename(&source, &target).map_err(|error| format!("Could not move {path}: {error}"))?;
+    Ok(json!({}))
+}
+
+/// The owner of the computer can bring it back from the Recycle Bin.
+pub(super) fn discard(root: &Path, path: &str) -> Result<Value, String> {
+    resolve(root, path, false)?;
+    crate::fs_edit::delete_path(root, path)?;
+    Ok(json!({}))
+}
+
+pub(super) fn stat(root: &Path, path: &str) -> Result<Value, String> {
+    if !safe_name(path) { return Err(BLOCKED.into()); }
+    // Something that cannot be opened still takes the name.
+    if matches!(root.join(path).symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(json!({"exists":false, "folder":false, "size":0}));
+    }
+    let meta = plain(&resolve(root, path, false)?)?;
+    Ok(json!({"exists":true, "folder":meta.is_dir(), "size":if meta.is_dir() { 0 } else { meta.len() }}))
+}
+
+/// Every file that the Explorer can list, for its search and its flat view.
+pub(super) fn index(root: &Path) -> Result<Value, String> {
+    // The answer also carries quotes and commas, and it has to stay below one megabyte.
+    const BYTES: usize = 800 * 1024;
+    let (mut rows, mut bytes, mut truncated) = (Vec::new(), 0, false);
+    let start = Instant::now();
+    for entry in walk(root).flatten() {
+        if start.elapsed() > Duration::from_secs(8) { truncated = true; break; }
+        if !entry.file_type().is_some_and(|kind| kind.is_file()) { continue; }
+        let Some(path) = entry.path().strip_prefix(root).ok().and_then(Path::to_str) else { continue };
+        let path = path.replace(std::path::MAIN_SEPARATOR, "/");
+        if !safe_name(&path) { continue; }
+        bytes += serde_json::to_string(&path).map_or(0, |text| text.len() + 1);
+        if bytes > BYTES { truncated = true; break; }
+        rows.push(path);
+    }
+    rows.sort();
+    Ok(json!({"files":rows, "truncated":truncated}))
+}
+
+fn walk(root: &Path) -> ignore::Walk {
+    ignore::WalkBuilder::new(root).hidden(false).follow_links(false).parents(false)
+        .filter_entry(|e| e.depth() == 0 || (plain(e.path()).is_ok() &&
+            e.file_name().to_str().is_some_and(safe_name))).build()
+}
+
 pub(super) fn entries(root: &Path, path: &str) -> Result<Value, String> {
     let folder = if path.is_empty() { root.to_owned() } else { resolve(root, path, false)? };
     let mut rows = Vec::new();
@@ -255,10 +353,7 @@ pub(super) fn search(root: &Path, query: &str, content: bool) -> Result<Value, S
     let mut matches = Vec::new();
     let start = Instant::now();
     let mut truncated = false;
-    let walker = ignore::WalkBuilder::new(root).hidden(false).follow_links(false).parents(false)
-        .filter_entry(|e| e.depth() == 0 || (plain(e.path()).is_ok() &&
-            e.file_name().to_str().is_some_and(safe_name))).build();
-    for entry in walker.flatten() {
+    for entry in walk(root).flatten() {
         if matches.len() == 100 || start.elapsed() > Duration::from_secs(2) { truncated = true; break; }
         if !entry.file_type().is_some_and(|t| t.is_file()) { continue; }
         let Ok(relative) = entry.path().strip_prefix(root) else { continue };
@@ -322,5 +417,32 @@ mod tests {
             std::os::unix::fs::symlink(&root, root.join("link")).unwrap();
             assert!(open(&root, "link/notes.txt").is_err());
         }
+    }
+
+    #[test]
+    fn explorer_moves_folders_and_never_overwrites_unasked() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = crate::files::display_path(&temp.path().canonicalize().unwrap());
+        create_folder(&root, "src/deep").unwrap();
+        assert!(create_folder(&root, "src/deep").is_err());
+        fs::write(root.join("src/deep/a.txt"), "a").unwrap();
+        fs::write(root.join("b.txt"), "b").unwrap();
+        fs::write(root.join(".env"), "SECRET=1").unwrap();
+        assert!(relocate(&root, "src", "src/deep/src", false).is_err());
+        assert!(relocate(&root, "b.txt", "src/deep/a.txt", false).is_err());
+        assert!(relocate(&root, "src", "b.txt", true).is_err(), "a folder never replaces a file");
+        assert!(relocate(&root, ".env", "notes.txt", false).is_err());
+        assert!(relocate(&root, "b.txt", "../b.txt", false).is_err());
+        assert_eq!(fs::read_to_string(root.join("src/deep/a.txt")).unwrap(), "a");
+        relocate(&root, "src", "Source", false).unwrap();
+        relocate(&root, "b.txt", "B.txt", false).unwrap();
+        relocate(&root, "B.txt", "Source/deep/a.txt", true).unwrap();
+        assert_eq!(fs::read_to_string(root.join("Source/deep/a.txt")).unwrap(), "b");
+        assert_eq!(index(&root).unwrap(), json!({"files":["Source/deep/a.txt"], "truncated":false}));
+        assert_eq!(stat(&root, "Source").unwrap()["folder"], true);
+        assert_eq!(stat(&root, "missing/file").unwrap()["exists"], false);
+        assert!(stat(&root, ".env").is_err() && discard(&root, ".env").is_err() && discard(&root, "../x").is_err());
+        fs::create_dir(root.join("empty")).unwrap();
+        assert!(destination(&root, "Source/deep/a.txt/x", false).is_err());
     }
 }

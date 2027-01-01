@@ -102,8 +102,9 @@ export function activeCheap(project: string, agent: string, session: string) {
 }
 
 type Checkout = import("../../../types/git").WorktreeCheckout;
-export function linkedWorktreeNames(paths: string[]) {
-  return invoke<import("../../../types/git").LinkedWorktreeNames>("linked_worktree_names", { paths });
+/** Folders outside Git are left out. */
+export function chatCheckouts(paths: string[]) {
+  return invoke<Record<string, import("../../../types/git").ChatCheckout>>("chat_checkouts", { paths });
 }
 export function projectGitAccess(project: string) {
   return invoke<import("../../../types/git").ProjectGitAccess>("project_git_access", { project });

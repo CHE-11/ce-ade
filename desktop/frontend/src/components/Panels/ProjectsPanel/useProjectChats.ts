@@ -21,6 +21,7 @@ import { sessionKey, useAgents } from "../../../lib/stores/agents";
 import { closeAgentEditorTabs, listedAgentTabs, useEditor, type Tab } from "../../../lib/stores/editor";
 import { ALL_PROJECTS_ID, useProjects } from "../../../lib/stores/projects";
 import { useSettings } from "../../../lib/stores/settings";
+import { useConnect } from "../../../lib/stores/connect";
 import { terminalStatus } from "../../../lib/stores/terminals";
 import { showToast } from "../../../lib/stores/toasts";
 import { messageOf } from "../../../lib/tree";
@@ -61,6 +62,8 @@ function sameGitStatuses(left: Record<string, RepoStatus>, right: Record<string,
 /** One snapshot covers all projects, including turns that outlived their window. */
 function useRunningTurns(visible: boolean) {
   const [turns, setTurns] = useState<Record<string, RunningAgentTurn>>({});
+  // Other devices start turns here without this window.
+  const hosting = useConnect(state => !!state.view?.hosting && state.view.devices.some(device => device.role !== "agent"));
   useEffect(() => {
     if (!visible) return;
     let cancelled = false;
@@ -85,12 +88,12 @@ function useRunningTurns(visible: boolean) {
       }
     };
     void load();
-    const stop = reconcile(load, 20_000, "focus");
+    const stop = reconcile(load, hosting ? 4_000 : 20_000, "focus");
     return () => {
       cancelled = true;
       stop();
     };
-  }, [visible]);
+  }, [visible, hosting]);
   return turns;
 }
 
@@ -518,6 +521,25 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
     }
     loadProject(project);
   }, [summaryStamp, chatPaths, loadProject]);
+
+  /** Running turns of chats that this window did not start, by key with their project. */
+  const foreignTurns = useRef(new Map<string, string>());
+  useEffect(() => {
+    if (!activityVisible) return;
+    const changed = new Set<string>();
+    for (const [key, project] of foreignTurns.current) if (!turns[key]) {
+      foreignTurns.current.delete(key);
+      changed.add(project);
+    }
+    for (const [key, turn] of Object.entries(turns)) {
+      if (foreignTurns.current.has(key) || useAgents.getState().hasChatWork(turn.project, turn.agent, turn.session)) continue;
+      const project = projectKey(turn.project);
+      foreignTurns.current.set(key, project);
+      const listed = chatsRef.current[project]?.agents.find(item => item.name === turn.agent)?.sessions.some(row => row.name === turn.session);
+      if (!listed) changed.add(project);
+    }
+    for (const project of ordered) if (changed.has(projectKey(project.path))) loadProject(project);
+  }, [turns, activityVisible]);
 
   useEffect(() => {
     if (!activityVisible || !staleChatsRef.current) return;

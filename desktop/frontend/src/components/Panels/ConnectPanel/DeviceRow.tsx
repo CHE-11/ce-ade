@@ -7,7 +7,7 @@ import { Combobox } from "../../Combobox";
 import { ActionConfirmDialog } from "../../Dialogs/ActionConfirmDialog";
 
 export const levels: Record<ConnectAccess, { name: string; what: string }> = {
-  phone: { name: "Phone · Chats only", what: "Send and receive chats, answer requests and queue messages. No file browser, Git, terminals or tasks." },
+  phone: { name: "Phone · Chats only", what: "Send and receive chats, queue messages and answer requests, including commands that chats started here ask to run. No file browser, Git, terminals or tasks." },
   chat: { name: "Chats", what: "Starts chats, answers them and reads files. Agents change their own worktrees only." },
   edit: { name: "Chats and edits", what: "Also edits, commits and syncs in those worktrees." },
   full: { name: "Full control", what: "Also changes the original folders, runs terminals and tasks, merges and publishes. It can do what you can do here." },

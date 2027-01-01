@@ -471,8 +471,8 @@ async function createTabFile(project: string, group: string, root: string | unde
 }
 
 type ControlledTabs = {
-  entries: Array<Pick<TabViewProps, "title" | "hasApproval" | "hasQuestion" | "status" | "tooltip"> & {
-    tab: Extract<Tab, { kind: "agent" }>;
+  entries: Array<Pick<TabViewProps, "title" | "hasApproval" | "hasQuestion" | "status" | "tooltip" | "mark"> & {
+    tab: Extract<Tab, { kind: "agent" | "file" }>;
   }>;
   selected: string;
   activate: (id: string) => void;

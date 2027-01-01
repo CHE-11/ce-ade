@@ -12,6 +12,7 @@ mod files;
 mod language;
 mod integration;
 mod processes;
+mod transfer;
 mod workspaces;
 use workspaces::{Identity, Workspace};
 
@@ -34,6 +35,15 @@ enum Request {
     NewFile { workspace: Uuid, path: String },
     MoveFile { workspace: Uuid, path: String, revision: String, destination: String },
     RemoveFile { workspace: Uuid, path: String, revision: String },
+    NewFolder { workspace: Uuid, path: String },
+    MovePath { workspace: Uuid, path: String, destination: String, replace: bool },
+    RemovePath { workspace: Uuid, path: String },
+    Stat { workspace: Uuid, path: String },
+    FileIndex { workspace: Uuid },
+    Download { workspace: Uuid, path: String, offset: u64 },
+    /// Without data it gives up on the upload.
+    Upload { upload: Uuid, offset: u64, data: Option<String> },
+    Place { workspace: Uuid, upload: Uuid, path: String, size: u64, sha256: String, replace: bool },
     Changes { workspace: Uuid },
     Diff { workspace: Uuid, path: String },
     Review { workspace: Uuid },
@@ -44,7 +54,7 @@ enum Request {
     Search { workspace: Uuid, query: String, content: bool },
     Read { chat: String, before: Option<usize> },
     Live { chat: String, turn: String, offset: usize },
-    Send { chat: String, text: String, turn: Uuid, mode: Option<String>, model: Option<String>, thinking: Option<String>, queue: Option<bool>, workspace: Option<Uuid> },
+    Send { chat: String, text: String, turn: Uuid, mode: Option<String>, model: Option<String>, thinking: Option<String>, queue: Option<bool>, workspace: Option<Uuid>, images: Option<Vec<Uuid>>, fast: Option<bool> },
     Cancel { chat: String, turn: String },
     Permission { chat: String, turn: String, request: String, choice: String },
     Question { chat: String, turn: String, request: String, answers: Vec<Option<String>> },
@@ -56,17 +66,27 @@ impl Request {
     fn needs(&self, managed: impl Fn(&Uuid) -> bool) -> Access {
         use Request::*;
         match self {
-            Save { workspace, .. } | NewFile { workspace, .. } | MoveFile { workspace, .. } | RemoveFile { workspace, .. } =>
+            Save { workspace, .. } | NewFile { workspace, .. } | MoveFile { workspace, .. } | RemoveFile { workspace, .. }
+            | NewFolder { workspace, .. } | MovePath { workspace, .. } | RemovePath { workspace, .. } | Place { workspace, .. } =>
                 if managed(workspace) { Access::Edit } else { Access::Full },
             Integrate { action: integration::Action::Merge | integration::Action::Publish, .. } => Access::Full,
             Integrate { .. } => Access::Edit,
             Inspect { tool: language::Tool::Outline, .. } => Access::Chat,
             // These run programs that the project chooses.
             Inspect { .. } | Runs { .. } | Launch { .. } | Control { .. } => Access::Full,
+            // Uploads stay outside the projects until `Place` or `Send` uses them.
+            Upload { .. } => Access::Chat,
+            Send { images: Some(_), .. } => Access::Chat,
             Attention | List { .. } | Models { .. } | Create { .. } | Read { .. } | Live { .. } | Send { .. } | Cancel { .. } | Permission { .. } | Question { .. } => Access::Phone,
-            Entries { .. } | OpenFile { .. } | RefreshFile { .. } | Changes { .. } | Diff { .. } | Review { .. } | Search { .. } => Access::Chat,
+            Entries { .. } | OpenFile { .. } | RefreshFile { .. } | Changes { .. } | Diff { .. } | Review { .. } | Search { .. }
+            | Stat { .. } | FileIndex { .. } | Download { .. } => Access::Chat,
         }
     }
+}
+
+/// Whether a file with this name may move between computers. The path uses forward slashes.
+pub(crate) fn travels(path: &str) -> bool {
+    files::safe_name(path)
 }
 
 type Changed = Arc<dyn Fn(Value) + Send + Sync>;
@@ -80,6 +100,7 @@ struct Installed {
     defaults: std::collections::BTreeMap<String, String>,
     names: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     efforts: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<String>>>,
+    fast: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl Installed {
@@ -89,7 +110,7 @@ impl Installed {
         };
         let mut found = Self {
             at: Instant::now(), providers: Vec::new(), models: Default::default(), defaults: Default::default(),
-            names: Default::default(), efforts: Default::default(),
+            names: Default::default(), efforts: Default::default(), fast: Default::default(),
         };
         for provider in providers {
             found.set_models(&provider, remote::cached_models(&provider).unwrap_or_default());
@@ -101,7 +122,7 @@ impl Installed {
     // Cached lists and live responses must allow exactly the same IDs. Never
     // pass a client-supplied CLI flag or advertise an unknown thinking level.
     fn set_models(&mut self, provider: &str, rows: Vec<remote::Model>) -> bool {
-        let mut ids = Vec::new();
+        let (mut ids, mut fast) = (Vec::new(), Vec::new());
         let mut efforts = std::collections::BTreeMap::new();
         let mut names = std::collections::BTreeMap::new();
         self.defaults.remove(provider);
@@ -120,6 +141,8 @@ impl Installed {
                 names.insert(id.to_owned(), name.to_owned());
             }
             efforts.insert(id.to_owned(), advertised_efforts(&row.efforts).unwrap_or_default());
+            // Only Codex lets one message choose its speed. A window offers it there too.
+            if row.fast && provider == "codex" { fast.push(id.to_owned()); }
             ids.push(id.to_owned());
             if ids.len() == 96 { break; }
         }
@@ -127,6 +150,7 @@ impl Installed {
         self.models.insert(provider.into(), ids);
         self.efforts.insert(provider.into(), efforts);
         self.names.insert(provider.into(), names);
+        self.fast.insert(provider.into(), fast);
         available
     }
 }
@@ -144,11 +168,22 @@ fn canonical(path: &Path) -> Option<PathBuf> {
     (path.is_absolute() && path.is_dir()).then(|| path.canonicalize().ok()).flatten()
 }
 
-/// What a turn waits for, as a device with this access sees it.
+/// What a turn waits for, as a device with this access sees it. `choices` holds every answer that it may give.
 fn answerable(requests: &[Value], access: Access) -> Vec<Value> {
     requests.iter().cloned().map(|mut request| {
-        if let Some(full) = request.as_object_mut().and_then(|request| request.remove("fullCanAllow")) && access >= Access::Full {
+        if request["kind"] != "permission" { return request; }
+        let mut take = |key: &str| request.as_object_mut().and_then(|request| request.remove(key));
+        let (window, full) = (take("window") == Some(json!(true)), take("fullCanAllow"));
+        if let Some(full) = full && access >= Access::Full {
             request["canAllow"] = full;
+        }
+        if window {
+            // This computer's user started the turn with their own rights, and its rules already
+            // refused what nobody may allow. The rest waits for that user, who may hold the phone.
+            request["canAllow"] = json!(true);
+            request["choices"] = json!(["once", "deny", "allowTurn", "alwaysProject", "never"]);
+        } else {
+            request["choices"] = if request["canAllow"] == true { json!(["once", "deny"]) } else { json!(["deny"]) };
         }
         request
     }).collect()
@@ -320,6 +355,7 @@ impl Share {
         let workspaces: Vec<_> = visible.iter().map(|(index, space)| json!({
             "id":space.identity.id, "project":space.identity.project, "name":space.name,
             "git":space.git, "managed":space.managed,
+            "branch":crate::git::worktrees::chat_checkout(&space.path).map(|checkout| checkout.branch),
             "main":indices.get(&space.main).unwrap_or(&indices[index]),
             "writable":access >= if space.managed { Access::Edit } else { Access::Full },
         })).collect();
@@ -327,16 +363,16 @@ impl Share {
         let (edit, full) = (access >= Access::Edit, access >= Access::Full);
         let installed = self.installed();
         Ok(json!({"chats":chats, "count":count, "providers":installed.providers, "models":installed.models,
-            "efforts":installed.efforts, "defaultModels":installed.defaults, "modelNames":installed.names,
+            "efforts":installed.efforts, "defaultModels":installed.defaults, "modelNames":installed.names, "fastModels":installed.fast,
             "continueChat":true, "refreshModels":true,
-            "edit":true, "agents":true, "approve":true, "modes":true, "refreshFile":files, "outline":files, "language":full,
+            "edit":true, "agents":true, "approve":true, "modes":true, "refreshFile":files, "outline":files, "explorer":files, "images":files, "language":full,
             "workspaces":workspaces, "files":if edit { "write" } else if files { "read" } else { "none" },
             "execution":{"terminal":full, "tasks":if full { &["*"][..] } else { &[] }},
             "git":{"commit":edit, "sync":edit, "discard":edit, "merge":full, "publish":full},
             "projects":visible.iter().map(|(_, s)| crate::files::display_path(&s.path)).collect::<Vec<_>>()}))
     }
 
-    fn send(&self, client: &Client, chat: Chat, text: String, turn: Uuid, mode: Option<String>, model: Option<String>, thinking: Option<String>, queue: Option<&State>, access: Access) -> Result<Value, String> {
+    fn send(&self, client: &Client, chat: Chat, text: String, turn: Uuid, mode: Option<String>, model: Option<String>, thinking: Option<String>, fast: bool, queue: Option<&State>, images: &[Uuid], device: &str, access: Access) -> Result<Value, String> {
         let installed = self.installed();
         if !installed.providers.contains(&chat.provider) { return Err("Install this provider on the server first.".into()); }
         if model.as_ref().is_some_and(|id| !installed.models.get(&chat.provider).is_some_and(|ids| ids.contains(id))) {
@@ -348,6 +384,9 @@ impl Share {
             if normalize_effort(level) != Some(level.as_str()) || levels.is_some_and(|values| !values.contains(level)) {
                 return Err("Choose a thinking level available for this model.".into());
             }
+        }
+        if fast && !model.as_ref().is_some_and(|id| installed.fast.get(&chat.provider).is_some_and(|ids| ids.contains(id))) {
+            return Err("This model has no fast mode.".into());
         }
         if text.trim().is_empty() || text.len() > 64 * 1024 { return Err("Enter a message up to 64 KiB.".into()); }
         let project = self.root(chat.project)?;
@@ -361,6 +400,7 @@ impl Share {
             "build" => return Err("Agents can only read this folder. Build needs a worktree or Full control.".into()),
             _ => return Err("Unknown host agent mode.".into()),
         };
+        let images = transfer::images(&self.directory, device, images)?;
         // Validate a follow-up with the same permissions and options as a normal send.
         // The host prepares fresh context only when the preceding turn has finished.
         if let Some(state) = queue {
@@ -374,7 +414,7 @@ impl Share {
         let summary = clip_summary(&text);
         let mut req = PromptRequest {
             project, agent: chat.provider, session: chat.name, record_id: Some(chat.id.clone()),
-            turn_id: turn.to_string(), prompt: text, model, thinking,
+            turn_id: turn.to_string(), prompt: text, model, thinking, fast: Some(fast),
             work_mode: Some(if mode == "build" { "agent" } else { mode }.into()),
             permission_mode: self.mode(chat.project, access).into(),
             always_ask: vec!["edit".into(), "write".into()],
@@ -394,6 +434,7 @@ impl Share {
         let questions = crate::agent_questions::agent_server(&req.project, &req.session)?;
         let tools = mcp_document(&[questions])["mcpServers"].take().as_array().cloned().unwrap_or_default();
         let mut spec = remote::spec(None, &req, &chat.id, tools)?;
+        spec.images.extend(images);
         // Imported chats without a provider handle need the same context as a local reply.
         if let Some(prior) = chats::prior_context(&chat.id) {
             spec.text = format!("Continue this conversation from the earlier transcript.\n\n{prior}\n\n{}", spec.text);
@@ -521,6 +562,19 @@ impl Share {
             NewFile { workspace, path } => files::create(&self.folder(workspace)?, &path),
             MoveFile { workspace, path, revision, destination } => files::rename(&self.folder(workspace)?, &path, &revision, &destination),
             RemoveFile { workspace, path, revision } => files::remove(&self.folder(workspace)?, &path, &revision),
+            NewFolder { workspace, path } => files::create_folder(&self.folder(workspace)?, &path),
+            MovePath { workspace, path, destination, replace } => files::relocate(&self.folder(workspace)?, &path, &destination, replace),
+            RemovePath { workspace, path } => files::discard(&self.folder(workspace)?, &path),
+            Stat { workspace, path } => files::stat(&self.folder(workspace)?, &path),
+            FileIndex { workspace } => files::index(&self.folder(workspace)?),
+            Download { workspace, path, offset } => transfer::download(&self.folder(workspace)?, &path, offset),
+            Upload { upload, offset, data: Some(data) } => transfer::stage(&self.directory, device, upload, offset, &data),
+            Upload { upload, data: None, .. } => {
+                transfer::discard(&self.directory, device, upload);
+                Ok(json!({}))
+            }
+            Place { workspace, upload, path, size, sha256, replace } =>
+                transfer::place(&self.directory, device, upload, &self.folder(workspace)?, &path, size, &sha256, replace),
             Changes { workspace } => files::changes(&self.folder(workspace)?),
             Diff { workspace, path } => files::diff(&self.folder(workspace)?, &path),
             Search { workspace, query, content } => files::search(&self.folder(workspace)?, &query, content),
@@ -565,12 +619,17 @@ impl Share {
                 Ok(json!({"turn":turn, "prompt":if offset == 0 { a.prompt.as_str() } else { "" }, "requests":answerable(&a.requests, access), "tool":a.tool,
                     "text":text, "offset":offset+text.len(), "more":offset+text.len()<a.text.len()}))
             }
-            Send { chat, text, turn, mode, model, thinking, queue, workspace } => {
+            Send { chat, text, turn, mode, model, thinking, queue, workspace, images, fast } => {
                 let row = owned(&chat)?;
                 if let Some(id) = workspace && self.spaces.lock().map_err(|_| DENIED)?[row.project].identity.id != id {
                     return Err(DENIED.into());
                 }
-                self.send(client, row, text, turn, mode, model, thinking, queue.unwrap_or(false).then_some(state), access)
+                let (images, queue) = (images.unwrap_or_default(), queue.unwrap_or(false).then_some(state));
+                let sent = self.send(client, row, text, turn, mode, model, thinking, fast.unwrap_or(false), queue, &images, device, access)?;
+                if queue.is_none() {
+                    images.into_iter().for_each(|image| transfer::discard(&self.directory, device, image));
+                }
+                Ok(sent)
             }
             Cancel { chat, turn } => {
                 current(&chat, &turn, None)?;
@@ -578,10 +637,12 @@ impl Share {
             }
             Permission { chat, turn, request, choice } => {
                 current(&chat, &turn, Some(&request))?;
-                if !matches!(choice.as_str(), "once" | "deny") { return Err("Choose Allow once or Deny.".into()); }
-                if choice == "once" && !state.lock().unwrap_or_else(|e| e.into_inner()).active.get(&chat)
-                    .is_some_and(|a| a.turn == turn && answerable(&a.requests, access).iter().any(|r| r["id"] == request && r["canAllow"] == true)) {
-                    return Err("Approve this operation on the server desktop.".into());
+                let choices = state.lock().unwrap_or_else(|e| e.into_inner()).active.get(&chat).filter(|a| a.turn == turn)
+                    .and_then(|a| answerable(&a.requests, access).into_iter().find(|r| r["id"] == request))
+                    .and_then(|mut r| r["choices"].take().as_array().cloned()).unwrap_or_default();
+                if !choices.iter().any(|allowed| allowed == choice.as_str()) {
+                    return Err(if choice == "once" { "Approve this operation on the server desktop." }
+                        else { "This device cannot give that answer. Choose Allow once or Deny." }.into());
                 }
                 client.call(json!({"op":"permission","turn":turn,"request":request,"choice":choice}), WAIT)
             }
@@ -610,6 +671,8 @@ struct Chat {
 struct Active {
     project: usize,
     read_only: bool,
+    /// Started in a window of this computer, not by a paired device.
+    window: bool,
     turn: String,
     prompt: String,
     text: String,
@@ -639,13 +702,17 @@ fn observe(share: &Share, state: &State, frame: Value) -> Option<Value> {
         let project = share.project(data["cwd"].as_str()?)?;
         source = project;
         let request = &data["rules"]["request"];
+        // A window names the project of a worktree chat. A paired device names the worktree itself.
+        let main = share.spaces.lock().ok()?.get(project)?.main;
+        let belongs = |path: &str| share.project(path).is_some_and(|index| index == project || index == main);
         if request["additionalProjects"].as_array().is_some_and(|projects| projects.iter()
-            .any(|p| p["path"].as_str().and_then(|path| share.project(path)) != Some(project))) { return None; }
-        if share.project(request["project"].as_str()?)? != project || share.chat(chat, None)?.project != project {
+            .any(|p| !p["path"].as_str().is_some_and(belongs))) { return None; }
+        if !belongs(request["project"].as_str()?) || share.chat(chat, None)?.project != project {
             return None;
         }
         state.active.insert(chat.to_owned(), Active {
             read_only: matches!(request["workMode"].as_str(), Some("plan" | "ask")),
+            window: data["rules"]["window"] == true,
             project, turn: turn.to_owned(),
             prompt: clipped(&display_user_text(data["cwd"].as_str()?, request["prompt"].as_str().unwrap_or_default()), 64_000),
             ..Default::default()
@@ -663,7 +730,7 @@ fn observe(share: &Share, state: &State, frame: Value) -> Option<Value> {
                 _ => return None,
             },
             "permission" => {
-                // A locally started turn can have broader rights than the remote grant.
+                // Another device can have started the turn with broader rights than this one has.
                 let root = share.root(a.project).ok()?;
                 let can_allow = |access| {
                     let limit = PromptRequest {
@@ -674,7 +741,7 @@ fn observe(share: &Share, state: &State, frame: Value) -> Option<Value> {
                     protection::block(&limit, Some(&data["call"])).is_none()
                 };
                 let (can_allow, full) = (can_allow(Access::Chat), can_allow(Access::Full));
-                a.requests.push(json!({"kind":kind,"id":data["id"],"canAllow":can_allow,"fullCanAllow":full,
+                a.requests.push(json!({"kind":kind,"id":data["id"],"canAllow":can_allow,"fullCanAllow":full,"window":a.window,
                     "title":clipped(data["call"]["title"].as_str().unwrap_or("Tool request"), 1024),
                     "preview":clipped(data["preview"].as_str().unwrap_or_default(), 4096)}));
             }
@@ -772,7 +839,8 @@ impl Hosting {
     pub fn request(&self, request: Value, device: &str, access: Access) -> Result<Value, String> {
         let client = self.connect()?;
         let inspect = request["op"] == "inspect";
-        let changed = matches!(request["op"].as_str(), Some("save" | "newFile" | "moveFile" | "removeFile" | "integrate"))
+        let changed = matches!(request["op"].as_str(), Some("save" | "newFile" | "moveFile" | "removeFile"
+            | "newFolder" | "movePath" | "removePath" | "place" | "integrate"))
             .then(|| request["workspace"].as_str().and_then(|id| Uuid::parse_str(id).ok())).flatten();
         let request = serde_json::from_value(request)
             .map_err(|_| "The other computer does not know this request. Update ce-ade on both.")?;

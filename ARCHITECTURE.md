@@ -254,6 +254,7 @@ flowchart LR
 | What a device can do | `agents/sharing.rs` | Every request with the access it needs, in `Request::needs` |
 | Pairing | `components/Panels/ConnectPanel/`, `lib/stores/connect.ts` | Pairing, devices and computer selection |
 | Shared projects | `ProjectsPanel/host-projects.ts`, `ConnectPanel/RemoteWorkspace.tsx` | The Agent catalog feeds Projects, EditorTabs, AgentChat and AgentTranscript. Chat and file commands stay on the paired connection. |
+| Remote files | `lib/connect/agent-files.ts`, `lib/connect/transfers.ts`, `transfer.rs`, `agents/sharing/transfer.rs` | The built-in `ExplorerPanel` takes the files of the selected worktree as its `host`. Transfers go in pieces of 256 KiB and never pass half a file to a project. |
 | Phone | `companion/src/lib/{relay,daemon,feed}.ts` | The same protocol in the browser. The desktop uses `daemon.ts` too. |
 | Relay | `relay/` | Forwards encrypted frames on `/api/v5/relay`. Keeps routing state in memory. |
 | Static site | `companion/out/` | Serves the mobile client and its update manifest from a separate trusted origin. The build pins one relay. |
@@ -267,7 +268,10 @@ The relay sees routing metadata and can disrupt service. Transport TLS, VAPID an
 - **Pairing.** The Agent makes an offer that works once, for five minutes. The link contains the Agent's identity, so it pairs at once. The nine digits do not, so both screens show a match code and the user confirms the match on both devices.
 - **Registration.** An Agent must have its computer ID in `COMPANION_DESKTOP_IDS` and sign a fresh challenge binding its ID and encryption key with both P-256 and ML-DSA-65. Controllers do not register.
 - **Access.** Each device has one level: `chat`, `edit` or `full`. Each level includes the ones before it. The Agent checks every request, whatever the Controller shows.
+- **Approvals.** A window marks its own turns with `rules.window`. Every paired device may answer what such a turn asks, because its rules already refused what nobody may allow. For a turn from a device, `observe` checks the request against the access of whoever answers. `choices` lists the answers that the Agent accepts.
 - **Worktrees.** A chat that a device starts in a Git repository gets a managed worktree. The original folder needs `full`. A folder without Git has no worktrees, so agents only read it unless the device has `full`.
+- **Ownership.** A managed worktree belongs to the project that it was made from (`git::worktrees::managed_for`). That is how the Agent's own Projects panel lists chats that a device started.
+- **Transfers.** Uploaded pieces wait in `uploads/` of the daemon's state folder, apart for each device. `place` checks the size and SHA-256, then gives the finished file its name. Protected names such as `.env` and `.git` travel in neither direction. Images of a message use the same uploads.
 - **Changes run once.** A change has an operation ID and a receipt that is written before it runs. After a lost connection the Controller asks for the receipt and never repeats the change by itself.
 - **Lifetime.** The daemon does not stop while remote access is on. Turning it off ends the terminals and tasks that devices started.
 

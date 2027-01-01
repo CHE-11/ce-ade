@@ -14,10 +14,12 @@ import { SidePanel } from "@/components/Panels/SidePanel/SidePanel";
 import { useLayout } from "@/lib/stores/layout";
 import type { GitUi, Workspace } from "@/lib/use-git-ui";
 import { useEditor } from "@/lib/stores/editor";
+import { useAgentFiles } from "@/lib/connect/agent-files";
+import { useSettings } from "@/lib/stores/settings";
 import { openBridge, share, shared } from "./dev-pair-ipc";
 import "@/index.css";
 
-type Args = { role: "controller" | "agent"; port: number; key: string; relay: string; project: string };
+type Args = { role: "controller" | "agent"; port: number; key: string; relay: string; project: string; transfer?: { upload: string; download: string } };
 
 function check(value: unknown, message: string): asserts value {
   if (!value) throw Error(message);
@@ -452,14 +454,60 @@ async function controller(host: HTMLElement, args: Args) {
   await until("the request count to clear", () => attention() === "0");
   dialog.style.width = "1080px";
   check(get("daemon-files-tab")?.getAttribute("aria-pressed") === "false", "Files should not replace or split the chat by default");
-  await press("daemon-files-tab");
-  const file = await until("the project's files beside the chat", () =>
-    Array.from(dialog.querySelectorAll("button")).find(button => button.textContent === "README.md"));
+  const mark = await until("the chat's worktree in Projects", () => get(selectedRow.id)?.querySelector<HTMLElement>('[id^="project-chat-worktree-"][role=img]'));
+  check(/Worktree: .+, Branch: .+/.test(mark.getAttribute("aria-label") ?? "") && mark.style.color, "The worktree needs its name, branch and color");
+
+  const agents = useSettings.getState().agents;
+  useSettings.setState({ agents: { ...agents, presets: [
+    { name: "Careful", provider: "fake", model: "fixture", thinking: "high", mode: "ask" },
+    { name: "Elsewhere", provider: "codex", model: "", thinking: null }] } });
+  await press("daemon-agent-preset-picker");
+  const preset = (name: string) => Array.from(document.querySelectorAll<HTMLElement>("#daemon-agent-preset-menu [role^=menuitem]"))
+    .find(item => item.textContent?.includes(name));
+  await until("presets that fit the Agent", () => preset("Careful") && preset("Elsewhere")?.matches(":disabled, [aria-disabled=true]"));
+  preset("Careful")!.click();
+  await until("the preset applied", () => get("daemon-agent-work-mode-label")?.textContent === "Ask");
+  await press("daemon-agent-work-mode");
+  await press("daemon-agent-work-mode-agent");
+  useSettings.setState({ agents });
+
+  const pixel = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="), char => char.charCodeAt(0));
+  const transferred = new DataTransfer();
+  transferred.items.add(new File([pixel], "pixel.png", { type: "image/png" }));
+  get("daemon-agent-input")!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: transferred, bubbles: true, cancelable: true }));
+  const picture = await until("the uploaded image", () => {
+    const row = dialog.querySelector<HTMLElement>("#daemon-pictures li");
+    return row && !row.querySelector('[id^="daemon-picture-wait-"]') ? row : null;
+  });
+  check(picture.textContent?.includes("pixel.png"), "The image failed: " + picture.title);
+  picture.querySelector("button")!.click();
+  await until("the removed image", () => !get("daemon-pictures"));
+
+  await press("daemon-explorer-tab");
+  const explorer = get("fixture-explorer")!;
+  const fileRow = (name: string) => Array.from(get("fixture-explorer")?.querySelectorAll<HTMLElement>('[id^="explorer-row-"]') ?? []).find(row => row.textContent?.trim() === name);
+  const file = await until("the Agent's files in the built-in Explorer", () => fileRow("README.md"));
+  check(usable("explorer-upload") && usable("explorer-new-file"), "The Explorer cannot add files in the chat's worktree");
+  layout(explorer, "explorer-upload", [220, 360]);
+  explorer.style.width = "";
+  await press("explorer-new-file");
+  await fill("explorer-draft-input", "made.txt");
+  get("explorer-draft-input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await until("the new file on the Agent", () => fileRow("made.txt"));
+  const { files } = useAgentFiles.getState().current!;
+  check(await files.upload("incoming", [{ source: args.transfer!.upload, name: "payload", replace: false }]), "Upload: " + get("explorer-transfer")?.textContent);
+  await until("the uploaded folder", () => fileRow("incoming"));
+  check(/1 protected item/.test((await until("the result of the upload", () => get("explorer-transfer")))?.textContent ?? ""), "The skipped secret was not mentioned");
+  layout(explorer, "explorer-upload", [220, 360]);
+  explorer.style.width = "";
+  check(await files.download([{ path: "incoming/payload", folder: true }], args.transfer!.download), "Download: " + get("explorer-transfer")?.textContent);
   file.click();
-  const model = () => monaco.editor.getModels().find(model => model.uri.scheme === "ce-ade-remote");
+  await until("the file as an editor tab", () => Array.from(editorTabs()).some(tab =>
+    tab.textContent?.includes("README.md") && tab.getAttribute("aria-selected") === "true"));
+  const model = () => monaco.editor.getModels().find(model => model.uri.scheme === "ce-ade-remote" && model.uri.toString().includes("README.md"));
   await until("the file", () => model()?.getValue().includes("Pair workspace"));
   layout(dialog, "daemon-new", [1080]);
-  const chat = get("daemon-selected")!.getBoundingClientRect(), editor = dialog.querySelector('[id$="-editor-0"]')!.getBoundingClientRect();
+  const chat = get("daemon-selected")!.getBoundingClientRect(), editor = Array.from(dialog.querySelectorAll<HTMLElement>('[id*="-editor-"]')).find(item => /-editor-\d+$/.test(item.id) && item.getClientRects().length)!.getBoundingClientRect();
   check(editor.width > 300 && chat.left >= editor.right, "The file covers the chat");
   model()!.setValue("Edited from the Controller\n");
   const save = () => dialog.querySelector<HTMLButtonElement>('[id$="-save"]:enabled');
@@ -517,14 +565,13 @@ async function controller(host: HTMLElement, args: Args) {
   check(!treeRun("Agent checkout") && !get("host-output"), "The main checkout inherited worktree runs");
   await press(selectedRow.id);
   await until("the chat worktree terminals", () => get("bottom-tab-terminal-count")?.textContent === "2" && treeRun("Agent checkout"));
-  await press("daemon-files-tab");
-  (await until("the worktree files after switching computers", () =>
-    Array.from(dialog.querySelectorAll("button")).find(button => button.textContent === "README.md"))).click();
+  (await until("the worktree files after switching computers", () => fileRow("README.md"))).click();
   await until("the reopened file", () => model()?.getValue().includes("Edited from the Controller"));
   share({ ran: true });
   await until("the lower access", () => shared.lowered);
   await until("a file that cannot be edited", () => !dialog.querySelector('[id$="-save"]') && dialog.textContent?.includes("Read only"));
   await until("the terminal access change", () => get("agent-runs-access") && !get("host-output") && !get("bottom-tab-terminal-count"));
+  await until("an Explorer that only reads", () => get("explorer-read-only") && !get("explorer-upload") && !get("explorer-new-file"));
   check(!usable("terminal-empty") && !get("host-run-shell"), "Access change revealed local or Agent shell actions");
   share({ readOnly: true });
   await until("the removal", () => shared.removed);
@@ -549,6 +596,11 @@ function Workbench() {
     <div id="fixture-local" className={computer ? "hidden" : "contents"}><ConnectPanel/></div>
     {paired && <div id="fixture-workbench" className="flex min-h-0 flex-1">
       <aside id="fixture-projects" className="flex w-64 shrink-0 flex-col"><ProjectsPanel sidebar visible onAddProject={() => {}}/></aside>
+      {computer && <aside id="fixture-explorer" className="flex w-60 shrink-0 flex-col">
+        <SidePanel side="left" project="C:/Controller" projectName="Controller" allProjects={false}
+          workspace={{ reportError: (error: string) => errors.push(error) } as Workspace} ui={{} as GitUi}
+          explorerReveal={null} searchSeed={null} onOpenTerminal={() => errors.push("Local terminal")} onAddProject={() => {}}/>
+      </aside>}
       <main id="fixture-editor" className="flex min-h-0 flex-col">{computer && <RemoteWorkbench computer={computer}/>}</main>
     </div>}
     {paired && <div id="fixture-bottom" className={bottomOpen ? "flex h-64 flex-col" : "hidden"}>
@@ -567,7 +619,10 @@ export async function run(args: Args) {
   await openBridge(args.port, args.key);
   const host = document.body.appendChild(document.createElement("div"));
   host.className = "flex h-screen flex-col bg-zinc-950 text-zinc-100";
-  useLayout.setState({ bottomTools: ["terminal", "tasks"], bottomTab: "terminal", bottomOpen: false });
+  useLayout.setState({ bottomTools: ["terminal", "tasks"], bottomTab: "terminal", bottomOpen: false,
+    left: { open: true, width: 240, active: "explorer", order: ["explorer"], topCount: 1, centerCount: 0 },
+    // The fixture shows Projects itself.
+    right: { open: false, width: 240, active: "projects", order: ["projects"], topCount: 1, centerCount: 0 } });
   createRoot(host).render(<Workbench/>);
   await (args.role === "agent" ? agent : controller)(host, args);
   return { [args.role]: Math.round(performance.now() - start) };

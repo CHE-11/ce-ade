@@ -372,7 +372,12 @@ pub struct RunningTurn {
 
 fn started(turn: &str) -> Option<(Rules, String, u64)> {
     let event = with_link(|link| link.streams.get(turn)?.events.iter().find(|event| event["event"] == "started").cloned())?;
-    Some((Rules::read(&event["data"]["rules"]).ok()?, event["chat"].as_str()?.to_owned(), event["data"]["at"].as_u64().unwrap_or(0)))
+    let mut rules = Rules::read(&event["data"]["rules"]).ok()?;
+    // A paired device names the worktree itself. Here that chat belongs to the worktree's project.
+    if let Some(project) = crate::git::worktrees::managed_project(&rules.request.project) {
+        rules.request.worktree = Some(std::mem::replace(&mut rules.request.project, project));
+    }
+    Some((rules, event["chat"].as_str()?.to_owned(), event["data"]["at"].as_u64().unwrap_or(0)))
 }
 
 /// Never starts the daemon. Without one, nothing is running.
@@ -725,6 +730,9 @@ pub(super) fn spec(app: Option<&AppHandle>, request: &PromptRequest, chat: &str,
     if let Some(app) = app {
         fill_skill_roots(app, &mut kept);
     }
+    let mut rules = json!(Rules { worktree: request.worktree.clone(), memory: Memory::of(app), request: kept });
+    // Paired devices may answer what a window's own turn asks. A turn from a device has no window.
+    rules["window"] = json!(app.is_some());
     Ok(Spec {
         turn: request.turn_id.clone(), chat: chat.to_owned(), provider: request.agent.clone(), cwd: request.cwd().to_owned(), text, images,
         model: named(&request.model), effort: named(&request.thinking), fast: request.fast == Some(true),
@@ -732,7 +740,7 @@ pub(super) fn spec(app: Option<&AppHandle>, request: &PromptRequest, chat: &str,
         access: access.into(), ask_first: access == "full" && !request.always_ask.is_empty(), unattended: false, temporary: false,
         writable: if access == "edit" { request.additional_projects.iter().filter(|row| !row.read_only()).map(|row| row.path.clone()).collect() } else { Vec::new() },
         timeout_secs: request.timeout_secs.into(), tools: Default::default(),
-        rules: json!(Rules { worktree: request.worktree.clone(), memory: Memory::of(app), request: kept }),
+        rules,
         launch: host::custom_launch(&request.agent).unwrap_or_default(),
     })
 }

@@ -23,8 +23,8 @@ const ANSWER: usize = 1_200_000;
 const RECEIPTS: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// These change something, so each one carries an ID and never runs twice.
 const MUTATIONS: &[&str] = &["create", "send", "cancel", "permission", "question", "save", "newFile", "moveFile", "removeFile",
-    "launch", "control", "integrate"];
-const TRACKED: &[&str] = &["save", "newFile", "moveFile", "removeFile", "launch", "control", "integrate"];
+    "newFolder", "movePath", "removePath", "place", "launch", "control", "integrate"];
+const TRACKED: &[&str] = &["save", "newFile", "moveFile", "removeFile", "newFolder", "movePath", "removePath", "place", "launch", "control", "integrate"];
 
 /// One connected device. It can do nothing until `active`.
 pub struct Peer {
@@ -519,7 +519,7 @@ impl Host {
             return;
         }
         // Reading a large folder or a diff must not hold up an approval.
-        if matches!(packet["request"]["op"].as_str(), Some("models" | "search" | "changes" | "diff" | "review" | "inspect")) {
+        if matches!(packet["request"]["op"].as_str(), Some("models" | "search" | "fileIndex" | "changes" | "diff" | "review" | "inspect")) {
             if self.slow.fetch_add(1, Ordering::SeqCst) >= SLOW {
                 self.slow.fetch_sub(1, Ordering::SeqCst);
                 return self.reply(&sid, &device, &packet, None, Err("The host is busy. Try again.".into()));

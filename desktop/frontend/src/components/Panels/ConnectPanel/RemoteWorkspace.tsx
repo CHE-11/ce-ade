@@ -6,15 +6,21 @@ import { useKeybindings } from "@/lib/commands";
 import { shortcutBinding, shortcutLabel } from "@/lib/shortcuts";
 import { useSettings } from "@/lib/stores/settings";
 import type { SessionState, TranscriptItem } from "@/lib/stores/agents";
-import type { ThinkingMode } from "../../../../../types/git";
+import type { AgentPreset, ThinkingMode } from "../../../../../types/git";
 import { AgentChat, HostProviderPicker } from "../../Agent/AgentChat";
 import { isComposerSubmit } from "../../Agent/AgentComposer";
 import type { ComposerInputHandle } from "../../Agent/ComposerInput";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Files, Folder, GitBranch, MessageSquarePlus, RefreshCw, SquareTerminal } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Files, Folder, FolderTree, GitBranch, Loader2, MessageSquarePlus, Paperclip, RefreshCw, SquareTerminal, TextSearch, X } from "lucide-react";
 import type { ConnectDevice } from "../../../../../types/git";
 import { useAgentRuns, useFollowAgentRuns } from "@/lib/connect/runs";
-import { WorkspaceFiles, WorkspaceUI, type EditorProps } from "../../../../../../companion/src/components/WorkspaceFiles";
+import { useFollowAgentFiles } from "@/lib/connect/agent-files";
+import { hostPresetProblem, hostProviders, presetMode } from "@/lib/connect/host-presets";
+import { addPictures, clearPictures, movePictures, PICTURE_TYPES, removePicture, usePictures } from "@/lib/connect/pictures";
+import { clipboardMediaFiles } from "@/lib/agent-media";
+import { fileName } from "@/lib/paths";
+import { FastToggle } from "../../FastToggle";
+import { WorkspaceFiles, WorkspaceUI, type EditorProps, type FilesHandle, type OpenFiles } from "../../../../../../companion/src/components/WorkspaceFiles";
 import type { Catalog, Change, Chat, History, HostMode, Live, Session } from "../../../../../../companion/src/lib/daemon";
 import { isThinkingLevel } from "@/lib/agent-models";
 import { useConnect } from "@/lib/stores/connect";
@@ -31,7 +37,9 @@ type Listener = (changes: Change[]) => void;
 
 type OpenChat = Pick<Chat, "id" | "title" | "workspace" | "provider">;
 const selections = new Map<string, { tabs: OpenChat[]; chat: string; workspace: string; provider: string }>();
-const settings = new Map<string, { mode: HostMode; model: string; thinking: ThinkingMode | null }>();
+type Settings = { mode: HostMode; model: string; thinking: ThinkingMode | null; fast?: boolean };
+const settings = new Map<string, Settings>();
+const showExplorer = () => useLayout.getState().showTool("explorer");
 const sid = (id: string) => "daemon-" + id;
 
 // Unsent messages outlive the window that they were written in.
@@ -111,7 +119,7 @@ function RemoteEditor(props: EditorProps) {
       } finally { replacing.current = false; }
     }
   }, [value]);
-  return <div id={id} ref={element} className="h-[44vh] min-h-40 overflow-hidden rounded border border-zinc-700"
+  return <div id={id} ref={element} className={props.fill ? "h-full min-h-0 overflow-hidden" : "h-[44vh] min-h-40 overflow-hidden rounded border border-zinc-700"}
     onKeyDownCapture={e => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
@@ -150,12 +158,12 @@ export function RemoteWorkspace({ computer, wide, visible }: { computer: Connect
           </div>
         </div>;
       })}
-      {session && <Chats visible={visible} host={computer.id} session={session} drafts={draftsOf(computer.id)} wide={wide}/>}
+      {session && <Chats visible={visible} host={computer.id} name={computer.name} session={session} drafts={draftsOf(computer.id)} wide={wide}/>}
     </section>
   </WorkspaceUI.Provider>;
 }
 
-function Chats({ host, session, drafts, wide, visible }: { visible: boolean; host: string; session: Session; drafts: Map<string, string>; wide: boolean }) {
+function Chats({ host, name, session, drafts, wide, visible }: { visible: boolean; host: string; name: string; session: Session; drafts: Map<string, string>; wide: boolean }) {
   const { client, online } = session;
   const { catalog, loading, offset, page: setOffset, refresh, error: catalogError } = useComputers(state => state[host]);
   const pending = useHostProjects(state => state.pending?.host === host ? state.pending : undefined);
@@ -192,6 +200,38 @@ function Chats({ host, session, drafts, wide, visible }: { visible: boolean; hos
     if (space && (next === "files" || next === "changes")) setVisited(old => old.includes(space.id) ? old : [...old, space.id]);
     setView(next);
   }
+  // Open files belong to a worktree. Its editor may still have to appear before it can open one.
+  const handles = useRef(new Map<string, FilesHandle>());
+  const waiting = useRef(new Map<string, (handle: FilesHandle) => void>());
+  const [openFiles, setOpenFiles] = useState<Record<string, OpenFiles>>({});
+  const shell = useMemo(() => ({
+    ready(id: string, handle: FilesHandle | null) {
+      if (!handle) { handles.current.delete(id); return; }
+      handles.current.set(id, handle);
+      waiting.current.get(id)?.(handle);
+      waiting.current.delete(id);
+    },
+    report: (id: string, files: OpenFiles) => setOpenFiles(old => ({ ...old, [id]: files })),
+  }), []);
+  const explorer = !!catalog?.explorer;
+  const opened = space && explorer ? openFiles[space.id] : undefined;
+  const openCount = opened?.tabs.length ?? 0;
+  const before = useRef({ id: "", count: 0 });
+  useEffect(() => {
+    // Closing the last file leads back to the chat.
+    const { id, count } = before.current;
+    if (view === "files" && id === space?.id && count && !openCount) setView("chats");
+    before.current = { id: space?.id ?? "", count: openCount };
+  }, [openCount, space?.id, view]);
+  function withFiles(run: (handle: FilesHandle) => void) {
+    if (!space) return;
+    browse("files");
+    const handle = handles.current.get(space.id);
+    if (handle) run(handle);
+    else waiting.current.set(space.id, run);
+  }
+  const attach = useRef<(path: string) => void>(undefined);
+
   const [provider, setProvider] = useState(selections.get(host)?.provider ?? "");
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
@@ -208,8 +248,11 @@ function Chats({ host, session, drafts, wide, visible }: { visible: boolean; hos
   }, [catalog]);
 
   const preferred = useSettings(state => state.agents.defaultAgent);
+  const enabledAgents = useSettings(state => state.agents.enabledAgents);
+  const agentOrder = useSettings(state => state.agents.agentOrder);
+  const providers = useMemo(() => catalog ? hostProviders(catalog, enabledAgents, agentOrder) : [], [catalog, enabledAgents, agentOrder]);
   const agent = [provider, preferred].find(name => catalog?.providers.includes(name)) ?? catalog?.providers[0] ?? "";
-  async function create(next = agent, source?: string, target = space?.id) {
+  async function create(next = agent, source?: string, target = space?.id, chosen?: Settings) {
     const index = catalog?.workspaces?.findIndex(item => item.id === target) ?? -1;
     if (creating || !online || index < 0 || !target || !next) return;
     setCreating(true);
@@ -218,7 +261,9 @@ function Chats({ host, session, drafts, wide, visible }: { visible: boolean; hos
       if (!mounted.current) return;
       if (source) {
         const previous = settings.get(JSON.stringify([host, source]));
-        if (previous) settings.set(JSON.stringify([host, chat]), { ...previous, model: "", thinking: null });
+        if (chosen) settings.set(JSON.stringify([host, chat]), chosen);
+        else if (previous) settings.set(JSON.stringify([host, chat]), { mode: previous.mode, model: "", thinking: null });
+        movePictures(JSON.stringify([host, source]), JSON.stringify([host, chat]));
         const pending = drafts.get(source);
         if (pending) {
           drafts.set(chat, pending);
@@ -251,6 +296,15 @@ function Chats({ host, session, drafts, wide, visible }: { visible: boolean; hos
       const key = event.key.toLowerCase();
       if (key === "p" && files && activeId) {
         event.preventDefault();
+        if (explorer) {
+          showExplorer();
+          requestAnimationFrame(() => {
+            const field = document.getElementById("explorer-search-input");
+            if (field) field.focus();
+            else document.getElementById("explorer-search-toggle")?.click();
+          });
+          return;
+        }
         browse("files");
         requestAnimationFrame(() => {
           const root = document.getElementById("workspace-" + activeId);
@@ -265,7 +319,7 @@ function Chats({ host, session, drafts, wide, visible }: { visible: boolean; hos
     }
     document.addEventListener("keydown", shortcut, true);
     return () => document.removeEventListener("keydown", shortcut, true);
-  }, [activeId, selected, files]);
+  }, [activeId, selected, files, explorer]);
   function open(row: OpenChat) {
     if (creating) return;
     setSelected(row.id);
@@ -293,10 +347,40 @@ function Chats({ host, session, drafts, wide, visible }: { visible: boolean; hos
       if (last) setProvider(last.provider);
       setOffset(0);
     }
-    setView(showFiles && !(fileView && sameProject) ? "files" : "chats");
+    if (showFiles && explorer) showExplorer();
+    setView(showFiles && !explorer && !(fileView && sameProject) ? "files" : "chats");
   }
 
   const canCreate = !!agent && online && !creating;
+  const folder = catalog?.projects[space?.main ?? -1];
+  const place = (folder ? fileName(folder) : "Files") + (space?.managed ? " / " + space.name : "");
+  const activeFile = tool === "files" && opened?.path || "";
+  const fileTab = (path: string) => "file:" + space?.id + ":" + path;
+  useFollowAgentFiles({
+    host, session, workspace: files && explorer ? space?.id : undefined, git: !!space?.git, computer: name, title: place,
+    writable: space?.writable ?? false, active: opened?.path || undefined,
+    reason: catalog?.access === "chat" ? "This device's access only allows reading" : "Changing the project folder needs Full control",
+    unavailable: !catalog ? undefined : !files ? "This device's access does not include files. Change it on " + name + "."
+      : !explorer ? "Update ce-ade on " + name + " to browse its files here." : undefined,
+    open: (path, options) => withFiles(handle => handle.open(path, options)),
+    attach: selected ? path => { if (!split) setView("chats"); requestAnimationFrame(() => attach.current?.(path)); } : undefined,
+    checkClosed(path) {
+      if (space && handles.current.get(space.id)?.dirty(path)) throw Error("Save or discard your edits to " + path + " first.");
+    },
+    moved: (from, to) => { if (space) handles.current.get(space.id)?.moved(from, to); },
+    removed: path => { if (space) handles.current.get(space.id)?.removed(path); },
+  });
+  function closeTab(id: string) {
+    const file = opened?.tabs.find(tab => fileTab(tab.path) === id);
+    if (file) withFiles(handle => handle.close(file.path));
+    else close(id);
+  }
+  function activateTab(id: string) {
+    const file = opened?.tabs.find(tab => fileTab(tab.path) === id);
+    if (file) { withFiles(handle => handle.select(file.path)); return; }
+    const tab = openTabs.find(row => row.id === id);
+    if (tab) open(tab);
+  }
   const bindings = useSettings(state => state.keybindings);
   useKeybindings([
     { id: "toggle-terminal", label: "Toggle terminal", group: "Terminal", global: true,
@@ -312,8 +396,8 @@ function Chats({ host, session, drafts, wide, visible }: { visible: boolean; hos
       keybinding: shortcutBinding("agent-new-chat", bindings), disabled: !space || !canCreate,
       run: () => void create() },
     { id: "close-tab", label: "Close tab", group: "File", global: true,
-      keybinding: shortcutBinding("close-tab", bindings), disabled: !selected || creating,
-      run: () => close(selected) },
+      keybinding: shortcutBinding("close-tab", bindings), disabled: !activeFile && (!selected || creating),
+      run: () => closeTab(activeFile ? fileTab(activeFile) : selected) },
   ], visible);
 
   useLayoutEffect(() => {
@@ -342,7 +426,7 @@ function Chats({ host, session, drafts, wide, visible }: { visible: boolean; hos
     : space?.writable ? "This folder has no Git repository. Agents change it directly, and some don't ask first."
     : "This folder has no Git repository, so agents can only read it. Full control lets them change it.";
   const directories = catalog?.workspaces?.filter(item => item.main === space?.main) ?? [];
-  const entries = openTabs.map(tab => {
+  const chatEntries = openTabs.map(tab => {
     const row = catalog?.chats.find(chat => chat.id === tab.id);
     const title = hostChatTitle(row?.title ?? tab.title);
     const available = catalog?.workspaces?.find(space => space.id === tab.workspace);
@@ -354,18 +438,30 @@ function Chats({ host, session, drafts, wide, visible }: { visible: boolean; hos
       status: row ? hostActivity(row) : null,
     };
   });
+  const entries = [...chatEntries, ...(opened?.tabs ?? []).map(({ path, dirty, preview }) => ({
+    tab: { id: fileTab(path), kind: "file" as const, path, preview }, title: fileName(path), tooltip: path + " · " + name,
+    hasApproval: false, hasQuestion: false, status: null, mark: dirty ? "dirty" as const : undefined,
+  }))];
   const controls = [
-    { id: "files", label: "Files", icon: Files, enabled: files },
+    { id: "files", label: explorer ? "Search in files" : "Files", icon: explorer ? TextSearch : Files, enabled: files },
     { id: "changes", label: "Changes", icon: GitBranch, enabled: files && space?.git },
   ] as const;
+  const unavailable = (provider: string) => catalog?.providers.includes(provider) ? undefined
+    : "Not installed on " + name + ". Install its CLI there, then refresh.";
   const button = "flex size-6 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 aria-pressed:bg-zinc-800 aria-pressed:text-sky-400 focus-visible:ring-1 focus-visible:ring-sky-400 disabled:opacity-40";
   return <>
-    <EditorTabs entries={entries} selected={selected} close={close}
-      activate={id => { const tab = openTabs.find(row => row.id === id); if (tab) open(tab); }}
+    <EditorTabs entries={entries} selected={activeFile ? fileTab(activeFile) : selected} close={closeTab} activate={activateTab}
       actions={<>
+        {space && files && explorer && <button id="daemon-explorer-tab" type="button" aria-label="Show files in Explorer"
+          title="Show files in Explorer · Ctrl+P to find a file" className={button} onClick={showExplorer}>
+          <FolderTree id="daemon-explorer-icon" size={14}/>
+        </button>}
         {space && controls.map(({ id, label, icon: Icon, enabled }) => enabled &&
           <button id={"daemon-" + id + "-tab"} key={id} type="button" aria-label={label}
-            title={label} aria-pressed={tool === id} className={button} onClick={() => browse(tool === id ? "chats" : id)}>
+            title={label} aria-pressed={tool === id && !(id === "files" && activeFile)} className={button} onClick={() => {
+              if (id === "files" && explorer && (tool !== "files" || activeFile)) withFiles(handle => handle.select(""));
+              else browse(tool === id ? "chats" : id);
+            }}>
             <Icon id={"daemon-" + id + "-icon"} size={14}/>
           </button>)}
         {space && canRun && <button id="daemon-runs-tab" type="button" aria-label="Show Agent terminal"
@@ -377,14 +473,14 @@ function Chats({ host, session, drafts, wide, visible }: { visible: boolean; hos
           disabled={!space || !canCreate} onClick={() => void create()} className={button}>
           <MessageSquarePlus id="daemon-new-icon" size={14}/>
         </button>
-        {catalog && <HostProviderPicker newChat agent={agent} providers={catalog.providers} disabled={creating} onChange={setProvider}/>}
+        {catalog && <HostProviderPicker newChat agent={agent} providers={providers} unavailable={unavailable} disabled={creating} onChange={setProvider}/>}
       </>}/>
     {(catalogError || error) && <p id="daemon-catalog-error" role="alert" className="px-3 py-1 text-xs text-red-400">{catalogError || error}</p>}
     {creating && <p id="daemon-creating" role="status" className="px-3 py-1 text-xs text-zinc-400">Creating chat…</p>}
     <div id="daemon-workspace" className={split ? "grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_minmax(20rem,44%)] grid-rows-[minmax(0,1fr)]" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
       {visited.filter(id => files && catalog?.workspaces?.some(row => row.id === id)).map(id => <div id={"workspace-" + id} key={id} hidden={!fileView || space?.id !== id}
-        className="min-h-0 min-w-0 flex-1 overflow-auto p-2 text-xs">
-        <WorkspaceFiles host={host} session={session} workspace={id}
+        className={cn("min-h-0 min-w-0 flex-1 overflow-auto text-xs", activeFile ? "px-2 pb-1" : "p-2")}>
+        <WorkspaceFiles shell={explorer ? shell : undefined} host={host} session={session} workspace={id}
           conditional={catalog?.refreshFile}
           outline={catalog?.outline} language={catalog?.language}
           writable={catalog?.workspaces?.find(row => row.id === id)?.writable ?? (catalog?.files === "write")}
@@ -393,12 +489,12 @@ function Chats({ host, session, drafts, wide, visible }: { visible: boolean; hos
       </div>)}
       {selected && catalog && <div id="daemon-selected" className={cn("min-h-0 min-w-0 flex-1 flex-col overflow-auto",
         !split && tool !== "chats" ? "hidden" : "flex", split && "col-start-2 row-start-1 border-l border-zinc-800")}>
-      <ChatSession key={selected} host={host} session={session} chat={selected} drafts={drafts} workspace={files ? active?.id : undefined}
+      <ChatSession key={selected} host={host} computer={name} attach={attach} providers={providers} unavailable={unavailable} session={session} chat={selected} drafts={drafts} workspace={files ? active?.id : undefined}
       catalog={catalog} agent={current?.provider ?? agent} creating={creating}
-      switchProvider={next => create(next, selected)} ready={!!current && !!active}
+      switchProvider={(next, chosen) => create(next, selected, space?.id, chosen)} ready={!!current && !!active}
       modes={!!catalog?.modes} build={!!(catalog?.edit && active && (active.managed || (!active.git && active.writable)))}
-      directory={active?.managed ? active.name : "Project directory"} access={access}
-      path={catalog.projects[project]} showFiles={files && active ? () => browse(fileView ? "chats" : "files") : undefined}/></div>}
+      directory={active?.managed ? active.name : "Project directory"} branch={active?.branch ?? undefined} access={access}
+      path={catalog.projects[project]} showFiles={files && active ? () => explorer ? showExplorer() : browse(fileView ? "chats" : "files") : undefined}/></div>}
       {!selected && tool === "chats" && catalog && <div id="daemon-start-hint" className="m-auto flex max-w-full flex-col items-center gap-2 p-4 text-center text-xs text-zinc-400">
         {space && directories.length > 1 && <Combobox id="daemon-project" value={space.id} aria-label="Project directory" className="max-w-full"
           onValueChange={id => { setWorkspace(id); setOffset(0); }}>
@@ -416,10 +512,12 @@ function Chats({ host, session, drafts, wide, visible }: { visible: boolean; hos
   </>;
 }
 
-function ChatSession({ host, session, chat, directory, access, path, showFiles, drafts, modes, build, workspace, catalog, agent, switchProvider, ready, creating }: {
+function ChatSession({ host, computer, attach, providers, unavailable, branch, session, chat, directory, access, path, showFiles, drafts, modes, build, workspace, catalog, agent, switchProvider, ready, creating }: {
+  computer: string; attach: RefObject<((path: string) => void) | undefined>; branch?: string;
+  providers: string[]; unavailable: (provider: string) => string | undefined;
   directory: string; access: string; path?: string; showFiles?: () => void;
   host: string; agent: string; catalog: Catalog; ready: boolean; creating: boolean;
-  switchProvider: (next: string) => void;
+  switchProvider: (next: string, chosen?: Settings) => void;
   workspace?: string;
   modes: boolean; build: boolean;
   session: Session; chat: string; drafts: Map<string, string>;
@@ -432,6 +530,9 @@ function ChatSession({ host, session, chat, directory, access, path, showFiles, 
   const [mode, setMode] = useState<HostMode>(settings.get(key)?.mode ?? "agent");
   const [model, setModel] = useState(settings.get(key)?.model ?? "");
   const [thinking, setThinking] = useState<ThinkingMode | null>(settings.get(key)?.thinking ?? null);
+  const [fast, setFast] = useState(settings.get(key)?.fast ?? false);
+  const pictures = usePictures(state => state[key]);
+  const picker = useRef<HTMLInputElement>(null);
   const chatSettings = useSettings(state => state.chat);
   const installed = catalog.providers.includes(agent);
   const probeModels = useComputers(state => state[host]?.probeModels);
@@ -459,8 +560,8 @@ function ChatSession({ host, session, chat, directory, access, path, showFiles, 
     ] : []),
   ];
   useEffect(() => {
-    settings.set(key, { mode, model, thinking });
-  }, [key, mode, model, thinking]);
+    settings.set(key, { mode, model, thinking, fast });
+  }, [key, mode, model, thinking, fast]);
   const [error, setError] = useState("");
   // Goes away as soon as reading works again, for example after a reconnect.
   const [unread, setUnread] = useState("");
@@ -499,6 +600,32 @@ function ChatSession({ host, session, chat, directory, access, path, showFiles, 
     });
   }
   useEffect(() => { input.current?.focus(); }, []);
+  const mentionFile = useRef<(path: string) => void>(undefined);
+  mentionFile.current = path => {
+    const next = draft + (draft && !/\s$/.test(draft) ? " " : "") + "@" + JSON.stringify(path) + " ";
+    write(next);
+    requestAnimationFrame(() => {
+      input.current?.focus();
+      input.current?.placeCaret(next.length);
+    });
+  };
+  useEffect(() => {
+    attach.current = path => mentionFile.current?.(path);
+    // A file dragged from the Explorer arrives here. Files of this computer do not exist over there.
+    const box = document.getElementById(sid("agent-composer"));
+    const drop = (event: Event) => {
+      const { project, relativePath } = (event as CustomEvent<{ project?: string; relativePath?: string }>).detail ?? {};
+      if (relativePath && workspace && project === "ce-ade-agent:" + host + "/" + workspace) mentionFile.current?.(relativePath);
+    };
+    box?.addEventListener("ce-ade-attach-path", drop);
+    return () => {
+      attach.current = undefined;
+      box?.removeEventListener("ce-ade-attach-path", drop);
+    };
+  }, [attach, host, workspace]);
+  function addImages(files: File[]) {
+    setError(files.length ? addPictures(key, client, files) : "");
+  }
 
   // Coalesce notifications while a read is in flight. A slow link must still
   // make progress, and a reconnect must start from the server's saved turn.
@@ -563,15 +690,20 @@ function ChatSession({ host, session, chat, directory, access, path, showFiles, 
   const full = (queue?.length ?? 0) >= 20;
   const invalid = !installed || !options.some(option => option.id === mode) || (model && !models?.includes(model)) ||
     (thinking && !offered.includes(thinking));
-  const canSubmit = ready && !creating && !invalid && online && !busy && !!history && !!draft.trim() &&
+  const canFast = !!catalog.fastModels?.[agent]?.includes(model);
+  const uploading = !!pictures?.some(picture => !picture.upload);
+  const canSubmit = !uploading && ready && !creating && !invalid && online && !busy && !!history && !!draft.trim() &&
     (queueing ? !full : !running && !queue?.length);
   function submit() {
     if (!canSubmit) return;
     setMention(undefined);
+    const sent = pictures ?? [];
     void perform(async () => {
       await client.call("send", { chat, text: draft, turn: crypto.randomUUID(), ...(modes && { mode }),
         ...(queueing && { queue: true }),
-        ...(thinking && { thinking }), ...(model && { model }) });
+        ...(thinking && { thinking }), ...(model && { model }), ...(fast && canFast && { fast }),
+        ...(sent.length && { images: sent.map(picture => picture.upload!) }) });
+      clearPictures(key, sent);
       if (mode === "build") setMode("agent");
       if (drafts.get(chat) === draft) {
         drafts.delete(chat);
@@ -614,8 +746,21 @@ function ChatSession({ host, session, chat, directory, access, path, showFiles, 
   const stop = () => running && void perform(() => client.call("cancel", { chat, turn: running }));
   const focus = () => input.current?.focusAtLastCaret();
   const ctrlEnter = chatSettings.sendKey === "ctrl-enter";
-  return <AgentChat remote={remote} providers={catalog.providers} switchProvider={switchProvider}
-    providerDisabled={!catalog.continueChat || !ready || !history || !!running || !!queue?.length || busy || creating || !online}
+  const changing = !ready || !history || !!running || !!queue?.length || busy || creating || !online;
+  function pickPreset(preset: AgentPreset) {
+    const chosen = { mode: presetMode(preset, mode), model: preset.model, thinking: preset.thinking, fast: false };
+    if (preset.provider !== agent) return switchProvider(preset.provider, chosen);
+    setMode(chosen.mode);
+    setModel(chosen.model);
+    setThinking(chosen.thinking);
+    setFast(false);
+    focus();
+  }
+  return <AgentChat remote={remote} providers={providers} unavailable={unavailable} switchProvider={switchProvider}
+    presets={{ disabled: !ready || creating || busy, pick: pickPreset,
+      problemOf: preset => hostPresetProblem(preset, catalog, computer) ??
+        (preset.provider !== agent && (!catalog.continueChat || changing) ? "Wait for this turn to finish to change the provider." : null) }}
+    providerDisabled={!catalog.continueChat || changing}
     earlier={history?.before && online ? older : undefined}
     notices={<div id="daemon-conversation" className="grid min-w-0 gap-1 px-2 text-xs empty:hidden">
       {(error || unread) && <div id="daemon-chat-error" role="alert" className="text-red-400">{error || unread} <Button id="daemon-reload" size="xs" disabled={!online} onClick={() => { setError(""); refresh(n => n + 1); }}>Reload</Button></div>}
@@ -628,11 +773,15 @@ function ChatSession({ host, session, chat, directory, access, path, showFiles, 
       sid,
       projects: <div id={sid("agent-projects")} className="flex min-w-0 items-center justify-end gap-2 px-2 pb-2 text-xs">
         <span id="daemon-access" title={access} className="min-w-0 flex-1 truncate text-[11px] text-zinc-400">{access}</span>
-        <button id="daemon-chat-directory" type="button" title={[path, access].filter(Boolean).join("\n")}
+        <button id="daemon-chat-directory" type="button" title={[path, branch && "Branch " + branch, access].filter(Boolean).join("\n")}
           disabled={!showFiles} onClick={showFiles}
           className="flex min-w-0 max-w-[55%] items-center gap-1 rounded px-1 text-zinc-200 enabled:hover:bg-zinc-800 focus-visible:ring-1 focus-visible:ring-sky-400">
           <Folder id="daemon-directory-icon" size={14} className="shrink-0"/>
           <span id="daemon-directory-label" className="truncate">{directory}</span>
+          {branch && branch !== directory && <>
+            <GitBranch id="daemon-branch-icon" size={12} className="shrink-0 text-zinc-400"/>
+            <span id="daemon-branch-label" className="truncate text-zinc-400">{branch}</span>
+          </>}
         </button>
       </div>,
       row: {
@@ -642,7 +791,13 @@ function ChatSession({ host, session, chat, directory, access, path, showFiles, 
       input: {
         id: sid("agent-input"), ref: input, value: draft, disabled: creating, spellCheck: chatSettings.spellCheck,
         placeholder: queueing ? "Queue a follow-up" : mode === "build" ? "Describe which parts of the plan to build…" : "Ask " + agent + (workspace ? " (@ for files)" : ""),
-        onPaste: () => false, onBlur: () => {}, onCaret: () => {},
+        onPaste: event => {
+          const files = clipboardMediaFiles(event.clipboardData);
+          if (!files.length || !catalog.images) return false;
+          event.preventDefault();
+          addImages(files);
+          return true;
+        }, onBlur: () => {}, onCaret: () => {},
         onValue: (value, end) => {
           write(value);
           const query = /(?:^|\s)@([^@\s]{1,128})$/u.exec(value.slice(0, end))?.[1];
@@ -672,24 +827,49 @@ function ChatSession({ host, session, chat, directory, access, path, showFiles, 
           }
         },
       },
-      suggestions: mention && choices.length > 0 && <div id="daemon-mentions" role="listbox" aria-label="Files" className="grid min-w-0 gap-1">
+      suggestions: <>
+        {!!pictures?.length && <ul id="daemon-pictures" aria-label="Attached images" className="flex flex-wrap gap-1.5 px-2 pb-1.5">
+          {pictures.map(picture => <li id={"daemon-picture-" + picture.id} key={picture.id} title={picture.error ?? picture.name}
+            className={cn("flex h-7 max-w-44 items-center gap-1.5 rounded border pr-0.5 pl-1 text-[11px]", picture.error ? "border-red-400/60 text-red-400" : "border-zinc-700 text-zinc-300")}>
+            <img id={"daemon-picture-preview-" + picture.id} src={picture.preview} alt="" className="size-5 shrink-0 rounded-sm object-cover"/>
+            <span id={"daemon-picture-name-" + picture.id} className="min-w-0 truncate">{picture.error ? "Upload failed" : picture.name}</span>
+            {!picture.upload && !picture.error && <Loader2 id={"daemon-picture-wait-" + picture.id} size={12} role="img" aria-label="Uploading" className="shrink-0 motion-safe:animate-spin"/>}
+            <button id={"daemon-picture-remove-" + picture.id} type="button" aria-label={"Remove " + picture.name} title="Remove"
+              onClick={() => removePicture(key, client, picture)}
+              className="flex size-5 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:ring-1 focus-visible:ring-sky-400">
+              <X id={"daemon-picture-remove-icon-" + picture.id} size={11}/>
+            </button>
+          </li>)}
+        </ul>}
+        {mention && choices.length > 0 && <div id="daemon-mentions" role="listbox" aria-label="Files" className="grid min-w-0 gap-1">
           {choices.map((path, i) => <button id={"daemon-mention-" + i} type="button" role="option"
             key={path} aria-selected={choice === i} title={path} onClick={() => insert(path)}
             className="truncate rounded px-2 py-1 text-left hover:bg-zinc-800 aria-selected:bg-zinc-700 focus-visible:outline-sky-500">{path}</button>)}
-        </div>,
+        </div>}</>,
       selectors: {
         agent, model, catalog: quotes, modelsLoading: !!probe?.loading,
         modelTitle: "Models on the selected computer · " + agent + (defaultModel ? " · Default " + defaultModel : ""),
-        setModel: value => { setModel(value); setThinking(null); focus(); },
+        setModel: value => { setModel(value); setThinking(null); setFast(false); focus(); },
         allowThinking: !!thinking || offered.some(isThinkingLevel), offered, thinkingValue: thinking, thinkingOverride: thinking,
         setThinking: value => { setThinking(value); focus(); },
         workMode: mode, setWorkMode: value => setMode(value as HostMode), options,
         closeMenu: focus, disabled: !ready || creating || busy,
       },
-      tools: catalog.refreshModels && <Button id="daemon-model-refresh" size="xs" variant="ghost" disabled={!canProbe || probe?.loading}
+      tools: <>
+        {canFast && <FastToggle id="daemon-agent-fast" active={fast} disabled={!ready || busy} onChange={value => { setFast(value); focus(); }}/>}
+        {catalog.images && <>
+          <input id="daemon-picture-input" ref={picker} type="file" multiple hidden accept={PICTURE_TYPES} tabIndex={-1} aria-label="Images to attach"
+            onChange={event => { addImages([...event.target.files ?? []]); event.target.value = ""; focus(); }}/>
+          <button id="daemon-agent-attach-media" type="button" aria-label="Attach images" title="Attach images" disabled={!online || creating}
+            onClick={() => picker.current?.click()}
+            className="flex size-6 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 focus-visible:ring-1 focus-visible:ring-sky-400 disabled:opacity-40">
+            <Paperclip id="daemon-agent-attach-icon" size={13}/>
+          </button>
+        </>}
+        {catalog.refreshModels && <Button id="daemon-model-refresh" size="xs" variant="ghost" disabled={!canProbe || probe?.loading}
         onClick={() => probeModels?.(agent, true)} aria-label="Refresh models" title="Refresh models on the selected computer">
           <RefreshCw id="daemon-model-refresh-icon" size={13} className={cn(probe?.loading && "motion-safe:animate-spin")}/>
-        </Button>,
+        </Button>}</>,
     }}>
     <div id="daemon-replies" className="max-h-[40%] shrink-0 overflow-auto px-2 text-xs">
       {running ? <span id="daemon-activity" role="status" className="truncate text-zinc-400">{live?.requests.length ? "Waiting for you" : live?.tool}</span>

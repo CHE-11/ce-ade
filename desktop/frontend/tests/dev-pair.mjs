@@ -4,7 +4,7 @@ import tailwind from "@tailwindcss/vite";
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,6 +42,14 @@ const root = await mkdtemp(join(cwd, "target", "dev-pair-ui-"));
 const folders = await checkouts(root);
 const project = folders.agent.project;
 const original = await readFile(join(project, "README.md"));
+// Travels to the Agent and back. Its secret stays here.
+const transfer = { upload: join(root, "payload"), download: join(root, "downloads") };
+const payload = randomBytes(700_000);
+await mkdir(join(transfer.upload, "deep"), { recursive: true });
+await mkdir(transfer.download);
+await writeFile(join(transfer.upload, "deep", "data.bin"), payload);
+await writeFile(join(transfer.upload, "empty.txt"), "");
+await writeFile(join(transfer.upload, ".env"), "SECRET=1");
 const keys = Object.fromEntries(roles.map(role => [role, randomBytes(32).toString("hex")]));
 const relay = await startRelay();
 const windows = new Map(), stops = [relay.close];
@@ -57,7 +65,7 @@ async function answer(role, desktop, request) {
 
 async function exercise(role, port) {
   const profile = await mkdtemp(join(root, "dev-pair-ui-"));
-  const args = JSON.stringify({ role, port, key: keys[role], relay: relay.origin, project });
+  const args = JSON.stringify({ role, port, key: keys[role], relay: relay.origin, project, transfer: role === "controller" ? transfer : undefined });
   const stage = `const finish = (error, timings) => window.__TAURI_INTERNALS__.invoke("relink_finished", { error, timings });
     try {
       document.head.appendChild(document.createElement("style")).textContent = ${JSON.stringify(css)};
@@ -121,7 +129,12 @@ try {
   const git = (...args) => execFileSync("git", ["-C", project, ...args], { encoding: "utf8", windowsHide: true });
   const worktree = git("worktree", "list", "--porcelain").split("\n").filter(line => line.startsWith("worktree ")).at(-1).slice(9);
   if (await readFile(join(worktree, "README.md"), "utf8") !== "Edited from the Controller\n") throw Error("The edit is missing in the chat's worktree.");
-  console.log("Both native windows passed pairing, access changes, a remote chat, a file edit, Agent terminals and tasks, and a reconnect in light and dark.");
+  const copy = join(transfer.download, "payload");
+  if (!payload.equals(await readFile(join(copy, "deep", "data.bin"))) || (await readdir(copy)).sort().join() !== "deep,empty.txt") {
+    throw Error("The transferred folder differs.");
+  }
+  if (!payload.equals(await readFile(join(worktree, "incoming", "payload", "deep", "data.bin")))) throw Error("The upload is missing in the chat's worktree.");
+  console.log("Both native windows passed pairing, access changes, a remote chat, a file edit, a folder upload and download, Agent terminals and tasks, and a reconnect in light and dark.");
 } finally {
   for (const stop of stops) await stop();
 }

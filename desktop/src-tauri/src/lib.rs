@@ -60,6 +60,7 @@ mod task_bridge;
 mod tasks_mcp;
 mod tasks;
 mod terminal;
+mod transfer;
 mod update;
 mod usage;
 mod provider_usage;
@@ -2278,11 +2279,11 @@ async fn swarm_prompt(app: tauri::AppHandle, request: agents::PromptRequest, opt
 }
 
 #[tauri::command]
-async fn linked_worktree_names(paths: Vec<String>) -> Result<std::collections::HashMap<String, String>, String> {
+async fn chat_checkouts(paths: Vec<String>) -> Result<std::collections::HashMap<String, git::worktrees::ChatCheckout>, String> {
     blocking(move || {
         Ok(paths.into_iter().filter_map(|path| {
-            let name = git::worktrees::linked_name(std::path::Path::new(&path))?;
-            Some((path, name))
+            let checkout = git::worktrees::chat_checkout(std::path::Path::new(&path))?;
+            Some((path, checkout))
         }).collect())
     }).await
 }
@@ -3223,7 +3224,9 @@ pub fn run() {
             runaway,
             swarm_prompt,
             swarm_cleanup,
-            linked_worktree_names, project_git_access, list_worktrees, worktree_status, create_worktree, lock_worktree, unlock_worktree, remove_worktree,
+            transfer::transfer_scan, transfer::transfer_digest, transfer::transfer_read, transfer::transfer_free_name,
+            transfer::transfer_folder, transfer::transfer_write, transfer::transfer_finish, transfer::transfer_discard,
+            chat_checkouts, project_git_access, list_worktrees, worktree_status, create_worktree, lock_worktree, unlock_worktree, remove_worktree,
             swarm_worktree_tasks,
             swarm_control,
             swarm_recovery,

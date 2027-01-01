@@ -1,5 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { open as chooseFiles } from "@tauri-apps/plugin-dialog";
 import {
   AppWindow,
   BotOff,
@@ -11,6 +12,7 @@ import {
   Columns2,
   ClipboardPaste,
   Copy,
+  Download,
   Scissors,
   ExternalLink,
   Eye,
@@ -34,6 +36,7 @@ import {
   Sparkles,
   SquareTerminal,
   Trash2,
+  Upload,
   WholeWord,
   X,
 } from "lucide-react";
@@ -41,6 +44,8 @@ import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef,
 import type { DirEntry, Project } from "../../../../../types/git";
 import type { FsChanged, IndexStatus } from "../../../../../types/workbench";
 import { attachToAgent } from "../../../lib/agent-context";
+import type { ExplorerHost } from "../../../lib/connect/agent-files";
+import { useTransfers } from "../../../lib/connect/transfers";
 import { cn } from "../../../lib/cn";
 import { observeResize } from "../../../lib/observe-resize";
 import { useExplorerIgnore } from "../../../lib/use-explorer-ignore";
@@ -84,6 +89,7 @@ import { readState, writeState } from "../../../lib/workspace-state";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../../ContextMenu";
 import { ActionConfirmDialog } from "../../Dialogs/ActionConfirmDialog";
 import { BatchRenameDialog, type BatchFile } from "./BatchRenameDialog";
+import { HostTransferStatus } from "./HostTransferStatus";
 import { folderPathColor } from "@/lib/tree-style";
 import { FileIcon } from "../../Editor/FileIcon";
 
@@ -108,6 +114,8 @@ type Props = {
     remove: (path: string, apply: () => Promise<void>) => Promise<void>;
     isDeleteShortcut?: (event: globalThis.KeyboardEvent) => boolean;
   };
+  /** The files are on a paired computer. `project` is then only a name for the saved view. */
+  host?: ExplorerHost;
   /** Path to expand to and select, with a nonce so the same path can be revealed twice. */
   reveal: { path: string; nonce: number; expand?: boolean } | null;
   visible?: boolean;
@@ -122,12 +130,13 @@ type Props = {
 
 const FLAT_VIRTUAL_THRESHOLD = 80;
 const MAX_EXPLORER_CACHE = 4;
-function deletePrompt(items: ReturnType<typeof explorerTargets>) {
+function deletePrompt(items: ReturnType<typeof explorerTargets>, computer?: string) {
   const names = items.slice(0, 4).map(item => item.path).join(", ");
   const extra = items.length > 4 ? `, and ${items.length - 4} more` : "";
   const summary = items.length === 1 ? names : `${items.length} items (${names}${extra})`;
   return "Delete " + summary + (items.some(item => item.folder) ? " and all folder contents" : "") +
-    "? Any open tabs for these files will close and unsaved edits will be lost. Items move to the recycle bin when supported.";
+    "? Any open tabs for these files will close and unsaved edits will be lost. Items move to the recycle bin " +
+    (computer ? "on " + computer + "." : "when supported.");
 }
 
 const explorerEntriesCache = new Map<string, Record<string, DirEntry[]>>();
@@ -151,7 +160,7 @@ function writeExplorerCache(key: string, value: Record<string, DirEntry[]>) {
   }
 }
 
-export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName, roots, workspace, chatFiles, reveal, visible = true, onOpenTerminal, onOpenFile, onClose, instance, inactiveProject = false, syncActive = false, onToggleSync }: Props) {
+export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName, roots, workspace, chatFiles, host, reveal, visible = true, onOpenTerminal, onOpenFile, onClose, instance, inactiveProject = false, syncActive = false, onToggleSync }: Props) {
   const sid = (id: string) => (instance ? `${instance}-${id}` : id);
   const isMultiRoot = Boolean(roots);
   const rootMap = useMemo(() => new Map((roots ?? []).map((item) => [item.id, item])), [roots]);
@@ -170,6 +179,11 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     ? `multi:${(roots ?? []).map((item) => `${item.id}:${projectKey(item.path)}`).join("|")}`
     : projectKey(project);
   const stateKey = `explorer:${currentProjectKey}`;
+  const hostRef = useRef(host);
+  hostRef.current = host;
+  const hostFiles = host?.files;
+  const readOnly = !!host && !host.writable;
+  const hostBusy = useTransfers(state => !!hostFiles && state[hostFiles.key]?.state === "running");
   const [entries, setEntries] = useState<Record<string, DirEntry[]>>(() => readExplorerCache(currentProjectKey) ?? {});
   const appearance = chatFiles?.appearance;
   const rowHeight = appearance?.rowHeight;
@@ -248,7 +262,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [chatFlat, setChatFlat] = useState(false);
   const flat = chatFiles ? !chatFiles.viewModeAction && chatFlat : view.flat;
-  const agentOnly = !chatFiles && view.agentOnly;
+  const agentOnly = !chatFiles && !host && view.agentOnly;
   const changedOnly = !chatFiles && (view.changedOnly || agentOnly);
   const changedOnlyRef = useRef(changedOnly);
   changedOnlyRef.current = changedOnly;
@@ -295,10 +309,11 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         return;
       }
       const { rootProject, rootId, relativePath } = resolveLocation(dir);
-      if (!rootProject) return;
+      // Keep what is shown until the other computer answers again.
+      if (!rootProject || (hostRef.current && !hostRef.current.online)) return;
       setLoading((current) => ({ ...current, [dir]: true }));
       try {
-        const rows = await listDirectory(rootProject, relativePath);
+        const rows = await (hostFiles ? hostFiles.list(relativePath) : listDirectory(rootProject, relativePath));
         if (prevProjectKeyRef.current !== targetKey) return;
         loadFailed.current.delete(dir);
         const mapped = rootId ? rows.map(row => ({ ...row, relativePath: `${rootId}/${row.relativePath}` })) : rows;
@@ -322,7 +337,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         }
       }
     },
-    [currentProjectKey, roots, resolveLocation],
+    [currentProjectKey, roots, resolveLocation, hostFiles],
   );
 
   const reloadOpen = useCallback(() => {
@@ -423,6 +438,18 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
       dirtyDirsRef.current.clear();
       for (const dir of dirs) void load(dir);
     };
+    if (hostFiles) {
+      const stopWatching = hostFiles.watch(() => {
+        overflowPendingRef.current = true;
+        window.clearTimeout(fsTimerRef.current);
+        fsTimerRef.current = window.setTimeout(flushFs, 300);
+      });
+      return () => {
+        window.clearTimeout(fsTimerRef.current);
+        fsTimerRef.current = 0;
+        stopWatching();
+      };
+    }
     const stop = listen<FsChanged>("fs-changed", (event) => {
       if (roots) {
         const matched = roots.find((item) => sameProject(event.payload.project, item.path));
@@ -456,7 +483,14 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
       fsTimerRef.current = 0;
       void stop.then((unlisten) => unlisten());
     };
-  }, [project, roots, load, reloadOpen]);
+  }, [project, roots, load, reloadOpen, hostFiles]);
+
+  const hostOnline = host?.online;
+  useEffect(() => {
+    if (!hostOnline) return;
+    if (visibleRef.current) reloadOpen();
+    else overflowPendingRef.current = true;
+  }, [hostOnline, reloadOpen]);
 
   useEffect(() => {
     if (!visible) return;
@@ -488,9 +522,20 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const pendingAutoRevealRef = useRef<string | null>(null);
 
   const diffStamp = workspace.diff ? workspace.diff.files.map((file) => `${file.path}\0${file.status}`).join("\n") + (workspace.diff.truncated ? "\n*" : "") : "";
+  const hostChanges = host?.changes;
   const gitMarks = useMemo(() => {
     const marks = new Map<string, string>();
     const folders = new Map<string, string>();
+    if (hostChanges) {
+      for (const { path, status } of hostChanges) {
+        if (isHidden?.(path)) continue;
+        marks.set(path, status);
+        for (const parent of parentFolders(path)) {
+          if (!folders.has(parent) || status === "unmerged") folders.set(parent, status);
+        }
+      }
+      return { marks, folders };
+    }
     const repo = workspace.activePath;
     if (!repo) return { marks, folders };
     for (const file of workspace.diff?.files ?? []) {
@@ -514,7 +559,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
       }
     }
     return { marks, folders };
-  }, [workspace.activePath, project, roots, diffStamp, isHidden]);
+  }, [workspace.activePath, project, roots, diffStamp, isHidden, hostChanges]);
   const filterMarks = useMemo(() => {
     if (!agentOnly) return gitMarks;
     if (!isAgentProject) return { marks: new Map<string, string>(), folders: new Map<string, string>() };
@@ -586,7 +631,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     const pull = () => {
       void Promise.all(
         targetRoots.map(async (item) => {
-          const index = await explorerIndex(item.path);
+          const index = await (hostFiles ? hostFiles.index() : explorerIndex(item.path));
           if (!index) return { ready: false, truncated: false, files: [], hidden: [] };
           const prefix = roots ? `${item.id}/` : "";
           return {
@@ -618,6 +663,17 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         });
     };
     pull();
+    if (hostFiles) {
+      const stop = hostFiles.watch(() => {
+        window.clearTimeout(timer);
+        timer = window.setTimeout(pull, 1000);
+      });
+      return () => {
+        cancel = true;
+        window.clearTimeout(timer);
+        stop();
+      };
+    }
     const matchesRoot = (target: string) => targetRoots.some((item) => sameProject(target, item.path));
     const stops = [
       listen<IndexStatus>("index-ready", (event) => {
@@ -636,7 +692,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         for (const unlisten of unlistens) unlisten();
       });
     };
-  }, [flat, changedOnly, project, roots, projectName, searchOpen]);
+  }, [flat, changedOnly, project, roots, projectName, searchOpen, hostFiles]);
 
   useEffect(() => {
     if (!searchOpen) return;
@@ -686,7 +742,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const windowStart = virtual ? Math.min(windowRange.start, rows.length) : 0;
   const windowEnd = virtual ? Math.min(Math.max(windowRange.end, windowStart), rows.length) : rows.length;
   const shownRows = useMemo(() => virtual ? rows.slice(windowStart, windowEnd) : rows, [rows, virtual, windowStart, windowEnd]);
-  const ignoreMarks = useExplorerIgnore(currentProjectKey, shownRows, resolveLocation, visible);
+  const ignoreMarks = useExplorerIgnore(currentProjectKey, shownRows, resolveLocation, visible && !host);
   useEffect(() => {
     if (!virtual) return;
     const node = treeRef.current;
@@ -728,6 +784,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
 
   const startDraft = (mode: Draft["mode"], base: string | null, folder: boolean) => {
     setMenu(null);
+    if (readOnly) return;
     if (mode === "rename" && base) {
       if (roots && !base.includes("/")) return;
       setDraft({ mode, parent: dirName(base), target: base, value: fileName(base) });
@@ -755,6 +812,12 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     return () => window.removeEventListener(NEW_FILE_EVENT, onNew);
   }, [entries, onClose]);
 
+  const moveOnHost = async (target: ExplorerHost, from: string, to: string, replace: boolean) => {
+    if (replace) target.checkClosed(to);
+    await target.files.move(from, to, replace);
+    target.moved(from, to);
+  };
+
   const relocate = async (from: string, to: string, replace = false) => {
     if (moving) return;
     const fromLoc = resolveLocation(from);
@@ -765,6 +828,8 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     try {
       if (chatFiles) {
         await chatFiles.move([{ from, to }], () => renameProjectPath(project, from, to, [], replace));
+      } else if (host) {
+        await moveOnHost(host, from, to, replace);
       } else {
         await moveExplorerPath(fromLoc.rootProject, fromLoc.relativePath, toLoc.relativePath, replace);
       }
@@ -795,13 +860,13 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     if (!loc.rootProject || !loc.relativePath) return;
     try {
       if (current.mode === "file") {
-        await createFile(loc.rootProject, loc.relativePath);
+        await (host ? host.files.createFile(path) : createFile(loc.rootProject, loc.relativePath));
         await load(current.parent);
         if (roots) useEditor.getState().openFile(joinPath(loc.rootProject, loc.relativePath));
         else if (onOpenFile) onOpenFile(path);
         else useEditor.getState().openFile(path);
       } else if (current.mode === "folder") {
-        await createFolder(loc.rootProject, loc.relativePath);
+        await (host ? host.files.createFolder(path) : createFolder(loc.rootProject, loc.relativePath));
         await load(current.parent);
         setOpen(path, true);
       } else if (current.target && current.target !== path) {
@@ -817,6 +882,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const targets = () => explorerTargets(rows, selectedPaths, Boolean(roots));
 
   const requestDelete = () => {
+    if (readOnly) return;
     const items = targets();
     if (items.length) setPendingDelete(items);
   };
@@ -824,6 +890,11 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const deleteItem = async (target: { path: string }) => {
     const loc = resolveLocation(target.path);
     if (!loc.rootProject || !loc.relativePath) return;
+    if (host) {
+      await host.files.remove(target.path);
+      host.removed(target.path);
+      return;
+    }
     const apply = () => deleteProjectPath(loc.rootProject, loc.relativePath);
     if (chatFiles) return chatFiles.remove(loc.relativePath, apply);
 
@@ -870,7 +941,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const transferCurrent = () => transferActive.current && prevProjectKeyRef.current === currentProjectKey;
   const destinationFor = (root: string, folder: string, name: string) => {
     const path = (item: string) => folder ? folder + "/" + item : item;
-    return explorerDestination(name, (item) => statPath(root, path(item)), async (isFolder) => {
+    return explorerDestination(name, (item) => host ? host.files.stat(path(item)) : statPath(root, path(item)), async (isFolder) => {
       if (!transferCurrent()) return "skip";
       if (pendingChoice.current) throw new Error("Finish the current file transfer first.");
       return new Promise<Choice>((resolve) => {
@@ -881,7 +952,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   };
 
   const movePaths = async (paths: string[], folder: string, cut = false) => {
-    if (moving || copying || pendingChoice.current || !paths.length) return;
+    if (moving || copying || pendingChoice.current || !paths.length || readOnly) return;
     const destination = resolveLocation(folder);
     if (!destination.rootProject || paths.some(path => resolveLocation(path).rootId !== destination.rootId)) {
       workspace.reportError("Move items within their original project.");
@@ -907,6 +978,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         refresh.add(dirName(path));
         refresh.add(folder);
         if (chatFiles) await chatFiles.move([{ from: path, to }], () => renameProjectPath(project, path, to, [], dest.replace));
+        else if (host) await moveOnHost(host, path, to, dest.replace);
         else await moveExplorerPath(destination.rootProject, from.relativePath, resolveLocation(to).relativePath, dest.replace);
         moved.push(to);
       }
@@ -931,8 +1003,66 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     selectionAnchorRef.current = path;
   };
 
+  const uploadTo = async (target: ExplorerHost, folder: string, sources: string[]) => {
+    if (readOnly) {
+      workspace.reportError(target.reason ?? "This device can only read these files.");
+      return;
+    }
+    if (copying || moving || hostBusy || pendingChoice.current || !sources.length) return;
+    // Answer name conflicts before anything is sent.
+    setCopying(true);
+    setDropTarget(null);
+    const items: { source: string; name: string; replace: boolean }[] = [];
+    try {
+      for (const source of sources) {
+        const dest = await destinationFor("", folder, fileName(source));
+        if (!transferCurrent()) return;
+        if (!dest) continue;
+        if (dest.replace) target.checkClosed(folder ? folder + "/" + dest.name : dest.name);
+        items.push({ source, ...dest });
+      }
+    } catch (error) {
+      workspace.reportError(messageOf(error));
+      return;
+    } finally {
+      setCopying(false);
+    }
+    if (!items.length) return;
+    try {
+      const sent = await target.files.upload(folder, items);
+      if (prevProjectKeyRef.current !== currentProjectKey) return;
+      if (folder) setOpen(folder, true);
+      await load(folder);
+      if (sent) selectSingle(folder ? folder + "/" + items[0].name : items[0].name);
+    } catch (error) {
+      workspace.reportError(messageOf(error));
+    }
+  };
+
+  const chooseUpload = async (folder: string, directory: boolean) => {
+    if (!host) return;
+    const chosen = await chooseFiles({ multiple: true, directory, title: "Upload to " + host.computer });
+    if (chosen && prevProjectKeyRef.current === currentProjectKey) await uploadTo(host, folder, [chosen].flat());
+  };
+
+  const download = async () => {
+    const items = targets();
+    if (!host || !items.length || hostBusy) return;
+    const destination = await chooseFiles({ directory: true, title: "Download to" });
+    if (!destination) return;
+    try { await host.files.download(items, destination); }
+    catch (error) { workspace.reportError(messageOf(error)); }
+  };
+
   const importExternal = async (folder: string, sources: string[], paste = false) => {
     const now = Date.now();
+    if (host) {
+      // The webview and the page can both report the same drop.
+      if (!paste && now - acceptedDrop.current < 400) return;
+      if (!paste) acceptedDrop.current = now;
+      await uploadTo(host, folder, [...new Set(sources.map(item => item.trim()).filter(Boolean))]);
+      return;
+    }
     if (copying || moving || pendingChoice.current || (!paste && now - acceptedDrop.current < 400)) return;
     const targetFolder = folder || (roots?.[0]?.id ?? "");
     const loc = resolveLocation(targetFolder);
@@ -1069,6 +1199,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
 
   const activeFilePath = useMemo(() => {
     if (chatFiles) return chatFiles.active ?? null;
+    if (host) return host.active ?? null;
     if (!activePath) return null;
     if (roots) {
       for (const item of roots) {
@@ -1086,7 +1217,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
       : editorProject && sameProject(editorProject, project)
         ? activePath
         : null;
-  }, [activePath, editorProject, project, roots, chatFiles]);
+  }, [activePath, editorProject, project, roots, chatFiles, host?.active]);
   const activeRowPath = activeFilePath && !isHidden?.(activeFilePath) ? activeFilePath : null;
 
   useEffect(() => {
@@ -1138,6 +1269,11 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     const paths = cut ? targets().map(item => item.path) : selectedPaths;
     setCutPaths([]);
     if (!paths.length) return;
+    if (host) {
+      if (!cut) workspace.reportError("Use Download to copy files from " + host.computer + " to this computer.");
+      else if (!readOnly) setCutPaths(paths);
+      return;
+    }
     try {
       await copyFilePaths(paths.map(absolutePath));
       if (cut && prevProjectKeyRef.current === currentProjectKey) setCutPaths(paths);
@@ -1148,6 +1284,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
 
   const paste = async (folder: string) => {
     if (copying || moving) return;
+    if (host && cutPaths.length) return movePaths(cutPaths, folder, true);
     try {
       const paths = await clipboardFilePaths();
       if (prevProjectKeyRef.current !== currentProjectKey) return;
@@ -1268,7 +1405,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
             const paths = explorerDragPaths(rows, selectedPaths, Boolean(roots), path);
             // Unlike a move, a mention keeps explicitly selected children of a selected folder.
             const selection = rowSelected && selectedPaths.length > 1 ? new Set(selectedPaths) : null;
-            const agentItems = selection ? rows.flatMap(({ entry }) => {
+            const agentItems = selection && !host ? rows.flatMap(({ entry }) => {
               if (!selection.has(entry.relativePath)) return [];
               const location = resolveLocation(entry.relativePath);
               const source = location.rootProject || project;
@@ -1288,7 +1425,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
               folder,
               label: agentItems && agentItems.length > 1 ? `${agentItems.length} items` : folder ? `${entry.name}/` : entry.name,
               onMove: (toFolder) => {
-                if (!isRootFolder && transferCurrent()) void movePathsRef.current(paths, toFolder);
+                if (!isRootFolder && !readOnly && transferCurrent()) void movePathsRef.current(paths, toFolder);
               },
             });
           }}
@@ -1492,7 +1629,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
               "min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide uppercase",
               inactiveProject ? "text-red-400" : "text-zinc-400",
             )}
-            title={project}
+            title={host?.title ?? project}
           >
             {projectName}
           </span>
@@ -1594,12 +1731,18 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
             {flat ? <ListTree id={sid("explorer-view-mode-icon")} size={14} /> : <List id={sid("explorer-view-mode-icon")} size={14} />}
           </HeaderButton>
         )}
-        <HeaderButton id={sid("explorer-new-file")} label="New file" onClick={() => startDraft("file", selected, Boolean(selected && entries[selected]))}>
+        {!readOnly && <HeaderButton id={sid("explorer-new-file")} label="New file" onClick={() => startDraft("file", selected, Boolean(selected && entries[selected]))}>
           <FilePlus size={14} />
-        </HeaderButton>
-        <HeaderButton id={sid("explorer-new-folder")} label="New folder" onClick={() => startDraft("folder", selected, Boolean(selected && entries[selected]))}>
+        </HeaderButton>}
+        {!readOnly && <HeaderButton id={sid("explorer-new-folder")} label="New folder" onClick={() => startDraft("folder", selected, Boolean(selected && entries[selected]))}>
           <FolderPlus size={14} />
-        </HeaderButton>
+        </HeaderButton>}
+        {host && !readOnly && (
+          <HeaderButton id={sid("explorer-upload")} label={"Upload files to " + host.computer}
+            onClick={() => void chooseUpload(!selected ? "" : entries[selected] ? selected : dirName(selected), false)}>
+            <Upload id={sid("explorer-upload-icon")} size={14} />
+          </HeaderButton>
+        )}
         {chatFiles?.closeAction && (
           <div id={sid("explorer-close-action")} className="ml-auto shrink-0">{chatFiles.closeAction}</div>
         )}
@@ -1668,14 +1811,21 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
           </div>
         </div>
       ) : null}
+      {host && readOnly && (
+        <p id={sid("explorer-read-only")} title={host.reason} className="shrink-0 truncate border-b border-zinc-800 px-3 py-1 text-[11px] text-zinc-500">
+          Read only{host.reason && " · " + host.reason}
+        </p>
+      )}
+      {host && <HostTransferStatus id={sid("explorer-transfer")} host={host.files.key} computer={host.computer}
+        reveal={(folder) => void workspace.revealInExplorer(folder)} />}
       {moving ? (
         <p id={sid("explorer-moving")} role="status" className="px-3 py-1 text-xs text-zinc-500">
-          Moving and updating imports…
+          {host ? "Moving…" : "Moving and updating imports…"}
         </p>
       ) : null}
       {copying ? (
         <p id={sid("explorer-copying")} className="px-3 py-1 text-xs text-zinc-500">
-          Copying…
+          {host ? "Checking names…" : "Copying…"}
         </p>
       ) : null}
       <div
@@ -1782,7 +1932,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
               setExplorerView({ changedOnly: !view.changedOnly, agentOnly: false });
             }}
           />
-          <ContextMenuItem
+          {!host && <ContextMenuItem
             id={sid("explorer-filter-agent")}
             icon={<Sparkles />}
             label="Agent files"
@@ -1791,7 +1941,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
               setFilterMenu(null);
               setExplorerView({ agentOnly: !agentOnly, changedOnly: false });
             }}
-          />
+          />}
           <ContextMenuSeparator id={sid("explorer-filter-visibility")} />
           <ContextMenuItem
             id={sid("explorer-filter-hidden")}
@@ -1811,19 +1961,29 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         const menuRoot = menuLoc.rootProject || project;
         const menuRel = menuLoc.relativePath;
         const isRootEntry = Boolean(roots && menu.path && !menu.path.includes("/"));
+        const menuFolder = menu.folder ? menu.path : dirName(menu.path);
         return (
         <ContextMenu id={sid("explorer-menu")} label="File actions" x={menu.x} y={menu.y} onClose={() => setMenu(null)} scrollParentId={sid("explorer-tree")}>
+          {!readOnly && <>
           <ContextMenuItem id={sid("explorer-menu-new-file")} icon={<FilePlus />} label="New file…" onClick={() => startDraft("file", menu.path || null, menu.folder)} />
           <ContextMenuItem id={sid("explorer-menu-new-folder")} icon={<FolderPlus />} label="New folder…" onClick={() => startDraft("folder", menu.path || null, menu.folder)} />
+          {host && <>
+            <ContextMenuItem id={sid("explorer-menu-upload")} icon={<Upload />} label="Upload files…" disabled={hostBusy} onClick={run(() => void chooseUpload(menuFolder, false))} />
+            <ContextMenuItem id={sid("explorer-menu-upload-folder")} icon={<Upload />} label="Upload folder…" disabled={hostBusy} onClick={run(() => void chooseUpload(menuFolder, true))} />
+          </>}
+          </>}
+          {host && menu.path && <ContextMenuItem id={sid("explorer-menu-download")} icon={<Download />} label="Download…" disabled={hostBusy} onClick={run(() => void download())} />}
+          {!readOnly && <>
           <ContextMenuSeparator id={sid("explorer-menu-clipboard")} />
           {menu.path && !isRootEntry && (
             <>
               <ContextMenuItem id={sid("explorer-menu-cut")} icon={<Scissors />} label="Cut" onClick={run(() => void copySelection(true))} />
-              <ContextMenuItem id={sid("explorer-menu-copy")} icon={<Copy />} label="Copy" onClick={run(() => void copySelection(false))} />
+              {!host && <ContextMenuItem id={sid("explorer-menu-copy")} icon={<Copy />} label="Copy" onClick={run(() => void copySelection(false))} />}
             </>
           )}
-          <ContextMenuItem id={sid("explorer-menu-paste")} icon={<ClipboardPaste />} label="Paste" onClick={run(() => void paste(menu.folder ? menu.path : dirName(menu.path)))} />
-          {menu.path && menuRoot && !chatFiles && (
+          <ContextMenuItem id={sid("explorer-menu-paste")} icon={<ClipboardPaste />} label="Paste" onClick={run(() => void paste(menuFolder))} />
+          </>}
+          {menu.path && menuRoot && !chatFiles && !host && (
             <ContextMenuItem id={sid("explorer-menu-open-chat")} icon={<MessageSquarePlus />} label="Open in Chat"
               onClick={run(() => {
                 const attachments = explorerChatItems(rows, selectedPaths, menu.path).map(({ path, folder }) => {
@@ -1839,7 +1999,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
           {menu.path && !isRootEntry ? (
             <>
               <ContextMenuSeparator id={sid("explorer-menu-separator-1")} />
-              {!menu.folder && !chatFiles ? (
+              {!menu.folder && !chatFiles && !host ? (
                 <ContextMenuItem
                   id={sid("explorer-menu-open-side")}
                   icon={<Columns2 />}
@@ -1859,7 +2019,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
                   })}
                 />
               ) : null}
-              {!menu.folder ? (
+              {!menu.folder && !host ? (
                 <ContextMenuItem
                   id={sid("explorer-menu-open-default")}
                   icon={<AppWindow />}
@@ -1867,12 +2027,13 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
                   onClick={run(() => void workspace.openChange(menuRoot, menuRel, "default"))}
                 />
               ) : null}
-              {(!chatFiles || chatFiles.attach) && <ContextMenuItem
+              {(host ? host.attach : !chatFiles || chatFiles.attach) && <ContextMenuItem
                 id={sid("explorer-menu-agent")}
                 icon={<Sparkles />}
-                label={chatFiles ? "Attach to chat" : "Add to agent context"}
+                label={chatFiles || host ? "Attach to chat" : "Add to agent context"}
                 onClick={run(() => {
                   if (chatFiles) return chatFiles.attach?.(menuRel, menu.folder);
+                  if (host) return host.attach?.(menuRel);
                   const agentRoot = useAgents.getState().project;
                   const crossProject = !agentRoot || !sameProject(agentRoot, menuRoot);
                   attachToAgent({
@@ -1891,13 +2052,14 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
                 label="Open in Terminal"
                 onClick={run(() => onOpenTerminal(joinPath(menuRoot, menu.folder ? menuRel : dirName(menuRel))))}
               />}
-              <ContextMenuItem id={sid("explorer-menu-reveal")} icon={<ExternalLink />} label="Reveal in file manager" onClick={run(() => void workspace.revealChange(menuRoot, menuRel))} />
+              {!host && <ContextMenuItem id={sid("explorer-menu-reveal")} icon={<ExternalLink />} label="Reveal in file manager" onClick={run(() => void workspace.revealChange(menuRoot, menuRel))} />}
               <ContextMenuSeparator id={sid("explorer-menu-separator-2")} />
-              <ContextMenuItem id={sid("explorer-menu-copy-path")} icon={<Copy />} label="Copy path" onClick={run(() => void navigator.clipboard.writeText(joinPath(menuRoot, menuRel)))} />
+              {!host && <ContextMenuItem id={sid("explorer-menu-copy-path")} icon={<Copy />} label="Copy path" onClick={run(() => void navigator.clipboard.writeText(joinPath(menuRoot, menuRel)))} />}
               <ContextMenuItem id={sid("explorer-menu-copy-relative")} icon={<Copy />} label="Copy relative path" onClick={run(() => void navigator.clipboard.writeText(menuRel))} />
+              {!readOnly && <>
               <ContextMenuSeparator id={sid("explorer-menu-separator-3")} />
               <ContextMenuItem id={sid("explorer-menu-rename")} icon={<Pencil />} label="Rename…" trailing={<span id={sid("explorer-menu-rename-key")} className="text-[0.85em] text-zinc-500">F2</span>} onClick={() => startDraft("rename", menu.path, menu.folder)} />
-              {!chatFiles && (
+              {!chatFiles && !host && (
                 <ContextMenuItem
                   id={sid("explorer-menu-batch-rename")}
                   icon={<Pencil />}
@@ -1921,8 +2083,9 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
                 danger
                 onClick={run(requestDelete)}
               />
+              </>}
             </>
-          ) : (
+          ) : host ? null : (
             <>
               <ContextMenuSeparator id={sid("explorer-menu-separator-root")} />
               <ContextMenuItem id={sid("explorer-menu-reveal-root")} icon={<ExternalLink />} label="Open in File Explorer" onClick={run(() => void workspace.revealInExplorer(menuRoot))} />
@@ -1964,7 +2127,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
       <ActionConfirmDialog
         id={sid("explorer-delete-dialog")}
         title={pendingDelete && pendingDelete.length > 1 ? "Delete items" : pendingDelete?.[0]?.folder ? "Delete folder" : "Delete file"}
-        copy={pendingDelete ? deletePrompt(pendingDelete) : ""}
+        copy={pendingDelete ? deletePrompt(pendingDelete, host?.computer) : ""}
         confirmLabel="Delete"
         confirmTone="destructive"
         open={pendingDelete !== null}

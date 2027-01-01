@@ -71,6 +71,8 @@ fn run_profile(prefix: &str, timeout: u64) {
             ai_chat_list, ai_chat_save, ai_chat_load, ai_chat_delete,
             folders_present, project_identity::resolve_project_identity,
             project_identity::bind_project_identity,
+            transfer::transfer_scan, transfer::transfer_digest, transfer::transfer_read, transfer::transfer_free_name,
+            transfer::transfer_folder, transfer::transfer_write, transfer::transfer_finish, transfer::transfer_discard,
             relink_finished
         ])
         .setup(move |app| {

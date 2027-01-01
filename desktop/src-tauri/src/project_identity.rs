@@ -284,7 +284,9 @@ pub fn session_owner(record: &str, cwd: &str, project: &str) -> bool {
             return owner == expected;
         }
     }
-    cwd.is_empty() || project_key(cwd) == project_key(project)
+    drop(owners);
+    // A chat that a paired device started has no saved owner, because the daemon cannot assign one.
+    cwd.is_empty() || project_key(cwd) == project_key(project) || crate::git::worktrees::managed_for(project, cwd)
 }
 
 pub fn remember_chat(project: &str, record: &str) -> Result<(), String> {

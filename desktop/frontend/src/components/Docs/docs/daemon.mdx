@@ -62,11 +62,11 @@ With a relay and a paired Agent, open **Project tree settings** in **Projects** 
 
 In either combined view, opening a chat switches to its computer. Switch back to **Selector** to see your saved local project groups.
 
-Choose **New agent chat** on the project row to start in that project. The new chat button on the tab bar uses the current directory, including the current worktree. Use the arrow beside it to choose the provider for new chats. **Files** and **Changes** open from the tab bar when your access allows them. Select the same tool again to hide it.
+Choose **New agent chat** on the project row to start in that project. The new chat button on the tab bar uses the current directory, including the current worktree. Use the arrow beside it to choose the provider for new chats. **Search in files** and **Changes** open from the tab bar when your access allows them. Select the same tool again to hide it.
 
 With **Full control**, the terminal icon in the tab bar opens the usual **Terminal** panel. It shows Connect terminals and task output for the selected Agent project or chat worktree. Terminals opened directly on the Agent desktop stay private to that window. In **Tasks**, expand a shared task to review its command and choose **Run on Agent**. Use **Take control** to interact with a terminal owned by another paired device. Press **Alt+Left** to return to your local terminals.
 
-Use the usual chat controls to choose a provider, model, thinking level and mode. The Controller asks the Agent for its available models the first time you use each provider on a connection. The provider’s default works while the list loads. Select a model to see which thinking levels it supports. If the list is empty, check the provider sign-in on the Agent and choose **Refresh models**. Changing providers continues the chat in a new session in the same workspace, with the most recent page of messages and your draft. The original chat stays available. Access is set on the Agent.
+Use the usual chat controls to choose a provider, model, thinking level and mode. Your own **Presets** work here too. Providers, models and presets that the Agent lacks are listed but cannot be chosen. Custom agents and local tools such as computer use stay on the computer that has them. Paste images or choose **Attach images** to send them with a message. The Controller asks the Agent for its available models the first time you use each provider on a connection. The provider’s default works while the list loads. Select a model to see which thinking levels it supports. If the list is empty, check the provider sign-in on the Agent and choose **Refresh models**. Changing providers continues the chat in a new session in the same workspace, with the most recent page of messages and your draft. The original chat stays available. Access is set on the Agent.
 
 | Key | Action |
 | --- | --- |
@@ -75,18 +75,28 @@ Use the usual chat controls to choose a provider, model, thinking level and mode
 | **Shift+Tab** | Cycle through the available modes in the composer |
 | **Ctrl+N** | Start a new agent chat |
 | **Ctrl+W** | Close the active chat tab. A running turn continues on the Agent. |
-| **Ctrl+P** | Find a file |
+| **Ctrl+P** | Find a file in the **Explorer** |
 | **Ctrl+S** | Save the open file on the Agent |
 | **Ctrl+1**, **Ctrl+2** | Go to the projects or to the chat |
 | **Alt+Left** | Return to this computer |
 
 **Ask** and **Plan** only read. Choose **Build** to carry out a plan. While an agent works, you can queue up to 20 messages for its chat.
 
-Several devices can use the same chat. An approval or a question is answered once, by whoever is first. Closing a device does not stop a turn. Choose **Stop** to end it.
+Several devices can use the same chat. An approval or a question is answered once, by whoever is first. Any paired device can answer what a chat started on the Agent itself asks, whatever its access level. It can allow the request once, for the turn or always in that project, or deny it once or always. For a chat that another device started, a device can only allow what its own access covers. Closing a device does not stop a turn. Choose **Stop** to end it.
+
+### Chats on the Agent
+
+**Projects** on the Agent lists the chats that other devices start, next to your own, and shows which ones are running. A tree icon marks a chat in its own worktree. Chats in the same worktree have the same color, and each other worktree has a different one. A branch icon marks chats in the project folder when other chats work somewhere else. Point at an icon to see the worktree and its branch. The Controller shows the same icons.
 
 ### Files
 
-You can open UTF-8 text files up to 160 KiB. If a file changed on the Agent since you opened it, ce-ade shows both versions and asks which one to keep. Text that you have not saved is kept as plain text on the device that you typed it on. Save or discard it to remove it from there.
+The **Explorer** in the side panel shows the files of the selected project or chat worktree on the Agent. Files open as editor tabs beside your chats. Create, rename, move and delete files as usual when your access allows it. Otherwise the Explorer says that it is read only.
+
+- **Upload.** Drag files or folders from this computer into the Explorer, or choose **Upload files** or **Upload folder** in its menu.
+- **Download.** Right-click a file or folder and choose **Download**.
+- **Limits.** A file can have up to 256 MB, and one transfer up to 2,000 files. Git data, dependencies and files with secrets, such as `.env`, are never transferred.
+
+You can edit UTF-8 text files up to 160 KiB. If a file changed on the Agent since you opened it, ce-ade shows both versions and asks which one to keep. Text that you have not saved is kept as plain text on the device that you typed it on. Save or discard it to remove it from there.
 
 If a connection drops while you change something, the change may or may not have happened. ce-ade never repeats it by itself. Choose **Check again**, or look at the file or the commit before you repeat it.
 
