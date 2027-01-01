@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const { name, version } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const setupName = `${name}_${version}_x64-setup.exe`;
-const nsisDir = join(root, "src-tauri", "target", "release", "bundle", "nsis");
+const nsisDir = join(root, "desktop", "src-tauri", "target", "release", "bundle", "nsis");
 const output = join(nsisDir, setupName);
 const signature = join(nsisDir, `${setupName}.sig`);
 

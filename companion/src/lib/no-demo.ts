@@ -1,5 +1,5 @@
-import type { Snapshot } from "./api";
+import type { DemoSnapshot } from "./demo";
 
-export function demo(): Snapshot | null {
+export function demo(): DemoSnapshot | null {
   return null;
 }

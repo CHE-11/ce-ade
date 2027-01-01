@@ -1,7 +1,7 @@
 # Embed the Common Controls v6 dependency for TaskDialogIndirect in the
 # Windows unit harness only. Keep the installed desktop manifest unchanged.
 $ErrorActionPreference = "Stop"
-$crate = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "../src-tauri")).Path
+$crate = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "../desktop/src-tauri")).Path
 $manifest = Join-Path $crate "Cargo.toml"
 $dependency = "link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
 Push-Location -LiteralPath $crate

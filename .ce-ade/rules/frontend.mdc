@@ -1,15 +1,15 @@
 ---
 description: React and TypeScript conventions for the ce-ade frontend.
-globs: frontend/**/*.{ts,tsx}
+globs: desktop/frontend/**/*.{ts,tsx}
 alwaysApply: false
 ---
 
 # Frontend
 
-- Components live in `frontend/src/components/[ComponentName].tsx`.
-- Pages live in `frontend/src/pages/[PageName].page.tsx` and set `document.title`.
+- Components live in `desktop/frontend/src/components/[ComponentName].tsx`.
+- Pages live in `desktop/frontend/src/pages/[PageName].page.tsx` and set `document.title`.
 - Every HTML element gets an `id` as its first attribute.
-- Style with Tailwind. Merge classes with `cn()` from `frontend/src/lib/cn.ts`.
+- Style with Tailwind. Merge classes with `cn()` from `desktop/frontend/src/lib/cn.ts`.
 
 ```tsx
 export function HomePage() {
@@ -21,4 +21,4 @@ export function HomePage() {
 }
 ```
 
-A new IPC call needs three pieces: a Rust command, a camelCase type in `types/git.ts`, and a wrapper in `frontend/src/lib/git-client.ts`.
+A new IPC call needs three pieces: a Rust command, a camelCase type in `desktop/types/git.ts`, and a wrapper in `desktop/frontend/src/lib/git-client.ts`.

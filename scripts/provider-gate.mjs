@@ -1,4 +1,4 @@
-// Checks each provider's real CLI against ce-ade's rules: src-tauri/tests/providers.rs, one process
+// Checks each provider's real CLI against ce-ade's rules: desktop/src-tauri/tests/providers.rs, one process
 // per provider and test. Uses your own sign-ins and small models.
 //
 //   node scripts/provider-gate.mjs                       every installed provider
@@ -13,7 +13,7 @@ import { availableParallelism } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const crate = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src-tauri");
+const crate = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../desktop/src-tauri");
 // Never in the temp folder: Codex may always write there. Apart from `target`, so Run Dev can keep running.
 const target = path.join(crate, "target", "provider-gate");
 const logs = path.join(target, "logs");

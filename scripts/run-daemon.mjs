@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const crate = path.join(root, "src-tauri");
+const crate = path.join(root, "desktop", "src-tauri");
 const START_WAIT_MS = 20_000;
 
 function daemonHome() {
@@ -28,11 +28,11 @@ function debugExe() {
 function packageVersion() {
   const text = readFileSync(path.join(crate, "Cargo.toml"), "utf8");
   const match = text.match(/^version\s*=\s*"([^"]+)"/m);
-  if (!match) throw new Error("Could not read the crate version from src-tauri/Cargo.toml.");
+  if (!match) throw new Error("Could not read the crate version from desktop/src-tauri/Cargo.toml.");
   return match[1];
 }
 
-// Match src-tauri/src/daemon/launch.rs so the debug window treats this as the same build.
+// Match desktop/src-tauri/src/daemon/launch.rs so the debug window treats this as the same build.
 function buildId(exe) {
   const meta = statSync(exe);
   const changed = Number.isFinite(meta.mtimeMs) ? Math.trunc(meta.mtimeMs) : 0;

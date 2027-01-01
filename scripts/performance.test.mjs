@@ -3,10 +3,10 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
-import ts from "../frontend/node_modules/typescript/lib/typescript.js";
+import ts from "../desktop/frontend/node_modules/typescript/lib/typescript.js";
 
 test("opening Settings keeps the workbench, Monaco and unvisited panels off the startup path", async () => {
-  const root = new URL("../frontend/src/", import.meta.url);
+  const root = new URL("../desktop/frontend/src/", import.meta.url);
   const visited = new Set();
   async function visit(url) {
     if (visited.has(url.href) || !url.href.startsWith(root.href)) return;
@@ -35,9 +35,9 @@ test("opening Settings keeps the workbench, Monaco and unvisited panels off the 
 });
 
 async function load(name, globals = {}, dependencies = {}) {
-  const source = await readFile(new URL(`../frontend/src/lib/${name}.ts`, import.meta.url), "utf8");
+  const source = await readFile(new URL(`../desktop/frontend/src/lib/${name}.ts`, import.meta.url), "utf8");
   if (name === "agent-transcript-rows") {
-    dependencies["./agent-questions-match.mjs"] = await import("../frontend/src/lib/agent-questions-match.mjs");
+    dependencies["./agent-questions-match.mjs"] = await import("../desktop/frontend/src/lib/agent-questions-match.mjs");
     dependencies["./code-mode"] = await load("code-mode");
   }
   const exports = {};

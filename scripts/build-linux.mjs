@@ -27,7 +27,7 @@ if (!host) {
 }
 
 const appImageName = `${name}_${version}_${host.arch}.AppImage`;
-const bundleDir = join(root, "src-tauri", "target", host.target, "release", "bundle", "appimage");
+const bundleDir = join(root, "desktop", "src-tauri", "target", host.target, "release", "bundle", "appimage");
 const output = join(bundleDir, appImageName);
 const signature = join(bundleDir, `${appImageName}.sig`);
 

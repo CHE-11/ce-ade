@@ -1,4 +1,4 @@
-// A phone's side of the relay. `src-tauri/src/connect` is the computer's side of the same protocol,
+// A phone's side of the relay. `desktop/src-tauri/src/connect` is the computer's side of the same protocol,
 // and `relay/pairing.mjs` passes the encrypted frames between them.
 import { answer, createSigner, digest, trafficKeys, validateSigner, type Offer, type Signer } from "./hybrid";
 

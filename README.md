@@ -112,9 +112,19 @@ ce-ade copies older history and plugin files when safe and leaves originals in p
 
 **Move all history** transfers local sidebar and Chat Mode conversations for this App Config and copies visible messages from enabled agents as you open each project. Folder sync can share these messages with other computers. Received agent chats appear in Projects and the AI History Panel. **Continue on this machine** creates a new local draft for review. Live provider sessions and permissions stay on the original machine. **Summarize into a new draft** asks the chat’s agent to generate an unsent handoff of up to 3,000 characters. Set the source limit in **Settings → App → App Config** (default 16,000 characters, maximum 48,000).
 
+## Repository layout
+
+| Project | Contents |
+| --- | --- |
+| [companion/](companion/README.md) | Hosted phone app |
+| [desktop/](desktop/) | Tauri app with the React UI in `frontend/`, Rust in `src-tauri/` and shared IPC types in `types/` |
+| [relay/](relay/README.md) | Standalone relay service |
+
+Run the commands below from the repository root. The pnpm workspace covers Desktop and the development tools in [`desktop/mcp/`](desktop/mcp/MCP.md). The `scripts/` folder holds release tooling and tests across projects. Companion and Relay keep their own lockfiles. For local development on either one, run `pnpm --dir companion install` or `pnpm --dir relay install`.
+
 ## Run it
 
-- `pnpm install` in the project root installs dependencies.
+- `pnpm install` installs the desktop and MCP dependencies.
 - `pnpm tauri dev` runs the app in development mode.
 - `pnpm build:exe` builds the Windows installer.
 - `pnpm build:app` builds the macOS app.
@@ -123,15 +133,15 @@ ce-ade copies older history and plugin files when safe and leaves originals in p
 
 In the Tasks panel, **Quick Clean** clears incremental compilation caches and temporary Rust archives of any age. The next build recompiles affected code. Compiled dependencies, executables, installers and Provider Gate results stay in place. **Cargo Clean** still removes the entire Cargo target directory.
 
-**Run Dev** and **Run Dev Hidden** check for maintenance one minute after startup, then hourly. At most once every 24 hours, they clear only caches and archives whose entire contents have gone seven days without modification. The last successful check is recorded in `src-tauri/target/.ce-ade-cache-maintenance`. The timer stops with the dev server.
+**Run Dev** and **Run Dev Hidden** check for maintenance one minute after startup, then hourly. At most once every 24 hours, they clear only caches and archives whose entire contents have gone seven days without modification. The last successful check is recorded in `desktop/src-tauri/target/.ce-ade-cache-maintenance`. The timer stops with the dev server.
 
-Both modes cover the main debug and release profiles and the separate Provider Gate and agent CLI test debug builds under `src-tauri/target`. If Cargo holds a build lock, Quick Clean asks you to retry and automatic maintenance waits for the next check. Linked directories are excluded. The helper builds independently with no external dependencies.
+Both modes cover the main debug and release profiles and the separate Provider Gate and agent CLI test debug builds under `desktop/src-tauri/target`. If Cargo holds a build lock, Quick Clean asks you to retry and automatic maintenance waits for the next check. Linked directories are excluded. The helper builds independently with no external dependencies.
 
 ## Live Swarm test
 
 On Windows, `node scripts/test-swarm-live.mjs --live` uses the signed-in Codex account through ce-ade's agent service and consumes provider usage. It requires the native build dependencies and Node.js with TypeScript stripping. Ordinary test runs skip it.
 
-The test gives solo and Swarm the same two-file arithmetic request under `src-tauri/target`. It compares a correct solo draft with the full Swarm workflow through independent review, integration and a read-only lead summary. Only the expected fixture edits can receive automatic test approval. The test then reintroduces one error, runs validation, routes the diagnostic to a repair worker and checks the result again.
+The test gives solo and Swarm the same two-file arithmetic request under `desktop/src-tauri/target`. It compares a correct solo draft with the full Swarm workflow through independent review, integration and a read-only lead summary. Only the expected fixture edits can receive automatic test approval. The test then reintroduces one error, runs validation, routes the diagnostic to a repair worker and checks the result again.
 
 The comparison reports elapsed time and provider token totals before the repair round. It measures coordination overhead on a small task. Cache hits, provider load and retries can affect the numbers.
 
@@ -166,7 +176,7 @@ The debug build can show what is on screen: the workspace, the visible elements,
 
 Open this repo in the installed app and run **Run Dev**. The agent there gets the same tools from `.ce-ade/mcp.json`, and the project rules tell it to use them. The debug window keeps its own tabs and bridges, so it can run beside the installed app.
 
-`pnpm install` in the project root also installs the small server in `mcp/`.
+`pnpm install` in the project root also installs the small server in [`desktop/mcp/`](desktop/mcp/MCP.md).
 
 ## Remote access
 
@@ -229,7 +239,7 @@ On a phone, open the Companion site and select the computer. All devices see the
 
 To remove a device, choose **Remove access** next to it on the Agent. **Forget** on a Controller only removes the computer from that device's list.
 
-The [daemon guide](frontend/src/components/Docs/docs/daemon.mdx) covers shortcuts, drafts, saved data and what to do when a connection fails. You can also read it in the app under **Documentation**.
+The [daemon guide](desktop/frontend/src/components/Docs/docs/daemon.mdx) covers shortcuts, drafts, saved data and what to do when a connection fails. You can also read it in the app under **Documentation**.
 
 ### Run a server without a desktop
 
@@ -266,7 +276,7 @@ Use **Run Dev Pair** in Tasks. It starts a local relay, opens a Controller and a
 - **Run Dev Pair Hosted** uses your HTTPS relay. Set `CE_ADE_PAIR_ORIGIN` before the launch or enter the address in **Connect** in both windows. Add the debug Agent's computer ID to the hosted relay's allowlist.
 - Run one pair at a time. The local relay uses port 1425. The tasks need Node.js 24 and the relay dependencies (`pnpm --dir relay install`).
 
-The two repositories are in `src-tauri/target/dev-pair/workspaces` and stay between runs. Treat them as disposable. Set `CE_ADE_PAIR_ROOT` to a fresh directory to start over. Provider CLIs use the same sign-ins and quotas as the installed app.
+The two repositories are in `desktop/src-tauri/target/dev-pair/workspaces` and stay between runs. Treat them as disposable. Set `CE_ADE_PAIR_ROOT` to a fresh directory to start over. Provider CLIs use the same sign-ins and quotas as the installed app.
 
 | Check | What it covers |
 | --- | --- |

@@ -32,7 +32,7 @@ flowchart TD
 | **Agent computer** | The computer that shares its projects through the relay and runs the work. | A desktop at home, a server |
 | **Controller** | A phone or another computer that uses an Agent computer. | Companion on a phone, ce-ade on a laptop |
 
-## 2. Frontend (`frontend/`)
+## 2. Frontend (`desktop/frontend/`)
 
 React 19, TypeScript, Vite 8, Tailwind 4, Zustand (state), Monaco (editor), xterm (terminal).
 
@@ -52,10 +52,10 @@ Settings and detached browser tabs open in their own windows. Each window has a 
 
 - **Request:** component → store → client wrapper → `invoke("command")` → Rust command → result.
 - **Push:** Rust emits events such as `agent-event`, `agent-permission-request`, `fs-changed` and `index-ready`. Turn events go only to the window that started the turn.
-- **Commands** are registered in `src-tauri/src/lib.rs`. **Shared types** live in `types/`.
+- **Commands** are registered in `desktop/src-tauri/src/lib.rs`. **Shared types** live in `desktop/types/`.
 - A daemon turn can outlive the window. `agent_join` follows a running turn again from its first event.
 
-## 4. Backend (`src-tauri/src/`)
+## 4. Backend (`desktop/src-tauri/src/`)
 
 | Area | Modules | Does |
 | --- | --- | --- |
@@ -114,7 +114,7 @@ The daemon implements `AgentBackend` (`agents/backend.rs`): `start`, `send`, `ca
 
 ### Provider gate
 
-Agent CLIs update on their own and can change what they do without asking. `pnpm gate:providers` (the **Provider Gate** task) runs `src-tauri/tests/providers.rs` with each real CLI in throwaway repos: read-only and Plan mode, editing, approvals, parallel chats, resume, stopping and tool-free replies. **Provider Gate (changed)** runs only the agents whose CLI version or driver code changed since their last pass.
+Agent CLIs update on their own and can change what they do without asking. `pnpm gate:providers` (the **Provider Gate** task) runs `desktop/src-tauri/tests/providers.rs` with each real CLI in throwaway repos: read-only and Plan mode, editing, approvals, parallel chats, resume, stopping and tool-free replies. **Provider Gate (changed)** runs only the agents whose CLI version or driver code changed since their last pass.
 
 | Result | Meaning |
 | --- | --- |
@@ -204,7 +204,7 @@ The window builds the server list for each session. Built-in servers are small s
 | `ce-ade-codemode` | Run short sandboxed JavaScript over project, git and code graph reads. Full mode also allows changes. | If enabled |
 | User, project and plugin servers | Anything else | From Settings, `.ce-ade/mcp.json` and plugins |
 
-The separate `ce-ade` server (`mcp/dev-server.mjs`) lets an agent inspect a debug build of ce-ade itself.
+The separate `ce-ade` server (`desktop/mcp/dev-server.mjs`) lets an agent inspect a debug build of ce-ade itself.
 
 ## 9. Storage
 

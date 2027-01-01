@@ -14,7 +14,7 @@ const hook = registerHooks({
 const { createWrappedSigner } = await import("../companion/src/lib/hybrid.ts");
 const { connectDaemon } = await import("../companion/src/lib/daemon.ts");
 const { invitation, pair, relayLink, phoneIdentity } = await import("../companion/src/lib/relay.ts");
-const { daemonLink } = await import("../frontend/src/lib/connect/link.ts");
+const { daemonLink } = await import("../desktop/frontend/src/lib/connect/link.ts");
 hook.deregister();
 const execute = promisify(execFile);
 const roots = [];

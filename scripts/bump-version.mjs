@@ -39,8 +39,8 @@ const next = `${major}.${minor}.${patch}`;
 pkg.version = next;
 const newline = source.endsWith("\n") ? "\n" : "";
 writeFileSync(packagePath, `${JSON.stringify(pkg, null, 2)}${newline}`);
-setJsonVersion(join(root, "src-tauri", "tauri.conf.json"), next);
-setCargoPackageVersion(join(root, "src-tauri", "Cargo.toml"), next);
+setJsonVersion(join(root, "desktop", "src-tauri", "tauri.conf.json"), next);
+setCargoPackageVersion(join(root, "desktop", "src-tauri", "Cargo.toml"), next);
 // Companion deploys from its own directory. Record the release instant with the version.
 const releaseDate = new Date().toISOString();
 writeFileSync(

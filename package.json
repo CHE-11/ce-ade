@@ -1,22 +1,19 @@
 {
   "name": "ce-ade",
   "private": true,
-  "version": "1.0.161",
+  "version": "1.0.162",
   "scripts": {
-    "dev": "pnpm --dir frontend dev",
-    "check:encoding": "node --test frontend/src/lib/ui-encoding.test.mjs",
+    "dev": "pnpm --dir desktop dev",
+    "check:encoding": "pnpm --dir desktop check:encoding",
     "bench:code-graph": "node scripts/code-graph-benchmark.mjs",
-    "build": "pnpm run check:encoding && pnpm --dir frontend build",
+    "build": "pnpm --dir desktop build",
     "gate:providers": "node scripts/provider-gate.mjs",
-    "ts:check": "pnpm run check:encoding && pnpm --dir frontend exec tsc --noEmit",
+    "ts:check": "pnpm --dir desktop ts:check",
     "version:bump": "node scripts/bump-version.mjs",
     "build:exe": "node scripts/build-exe.mjs",
     "publish:exe": "node scripts/publish-exe.mjs",
     "build:app": "node scripts/build-macos.mjs",
     "install:exe": "node scripts/install.mjs",
-    "tauri": "tauri"
-  },
-  "devDependencies": {
-    "@tauri-apps/cli": "^2"
+    "tauri": "pnpm --dir desktop tauri"
   }
 }

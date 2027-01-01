@@ -1,6 +1,6 @@
 ---
 description: Check agent drivers and permissions against the real provider CLIs.
-globs: src-tauri/src/agents/**/*.rs, src-tauri/src/daemon/**/*.rs, src-tauri/src/agent_permissions.rs, src-tauri/tests/providers.rs
+globs: desktop/src-tauri/src/agents/**/*.rs, desktop/src-tauri/src/daemon/**/*.rs, desktop/src-tauri/src/agent_permissions.rs, desktop/src-tauri/tests/providers.rs
 alwaysApply: false
 ---
 

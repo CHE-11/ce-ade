@@ -5,14 +5,14 @@ $ErrorActionPreference = "Stop"
 Push-Location -LiteralPath (Join-Path $PSScriptRoot "..")
 try {
     $dependency = "link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
-    $records = cargo rustc --offline --manifest-path src-tauri/Cargo.toml --profile test --lib --message-format=json-render-diagnostics -- -C link-arg=/MANIFEST:EMBED -C $dependency
+    $records = cargo rustc --offline --manifest-path desktop/src-tauri/Cargo.toml --profile test --lib --message-format=json-render-diagnostics -- -C link-arg=/MANIFEST:EMBED -C $dependency
     if ($LASTEXITCODE -ne 0) { throw "Plugin test build failed" }
     $artifact = $records | ConvertFrom-Json | Where-Object { $_.target.name -eq "ce_ade_lib" -and $_.profile.test -and $_.executable } | Select-Object -Last 1
     if (!$artifact) { throw "Missing ce-ade test executable" }
     $options = @("plugins::")
     if ($Live) { $options += @("--include-ignored", "--nocapture", "--skip", "live_headroom_proxy", "--skip", "competing_proxy_instance") }
     # Use a disposable home for the test process. Never inspect real agent settings.
-    $fixture = Join-Path $PWD "src-tauri/target/plugin-checks/home-$([guid]::NewGuid())"
+    $fixture = Join-Path $PWD "desktop/src-tauri/target/plugin-checks/home-$([guid]::NewGuid())"
     $names = @(".claude/settings.json", ".codex/config.toml", ".hermes/config.yaml")
     foreach ($name in $names) {
         $file = Join-Path $fixture $name

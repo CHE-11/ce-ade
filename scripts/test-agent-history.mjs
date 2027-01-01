@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 
-const cwd = fileURLToPath(new URL("../src-tauri/", import.meta.url));
+const cwd = fileURLToPath(new URL("../desktop/src-tauri/", import.meta.url));
 function run(program, args, capture = false) {
   const result = spawnSync(program, args, {
     cwd, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,

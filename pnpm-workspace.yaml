@@ -1,3 +1,4 @@
 packages:
-  - "frontend"
-  - "mcp"
+  - "desktop"
+  - "desktop/frontend"
+  - "desktop/mcp"

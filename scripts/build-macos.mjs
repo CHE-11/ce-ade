@@ -7,7 +7,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const { name, version } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const target = "aarch64-apple-darwin";
 const binaryName = `${name}_${String(version).split(".").join("_")}`;
-const releaseDir = join(root, "src-tauri", "target", target, "release");
+const releaseDir = join(root, "desktop", "src-tauri", "target", target, "release");
 const source = join(releaseDir, name);
 const destination = join(releaseDir, binaryName);
 

@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const nsisDir = join(root, "src-tauri", "target", "release", "bundle", "nsis");
+const nsisDir = join(root, "desktop", "src-tauri", "target", "release", "bundle", "nsis");
 
 if (!existsSync(nsisDir)) {
   console.error(`No NSIS installer in ${nsisDir}`);

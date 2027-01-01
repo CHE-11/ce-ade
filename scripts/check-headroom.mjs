@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 
-const cwd = resolve("src-tauri/target/plugin-checks/headroom");
+const cwd = resolve("desktop/src-tauri/target/plugin-checks/headroom");
 mkdirSync(cwd,{recursive:true});
 const env = Object.fromEntries(Object.entries(process.env).filter(([key])=>/^(PATH|SYSTEMROOT|WINDIR|TEMP|TMP|PATHEXT|COMSPEC|LOCALAPPDATA|APPDATA|PROGRAMFILES)$/i.test(key)));
 const child=spawn(process.argv[2]??(process.platform==="win32"?"uvx.exe":"uvx"),["--from","headroom-ai[mcp]==0.46.0","headroom","mcp","serve"],{

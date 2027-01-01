@@ -8,12 +8,12 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const { name, version } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const tag = `v${version}`;
 const setupName = `${name}_${version}_x64-setup.exe`;
-const nsisDir = join(root, "src-tauri", "target", "release", "bundle", "nsis");
+const nsisDir = join(root, "desktop", "src-tauri", "target", "release", "bundle", "nsis");
 const setupPath = join(nsisDir, setupName);
 const signaturePath = join(nsisDir, `${setupName}.sig`);
 const manifestPath = join(nsisDir, "latest.json");
 const notesPath = join(nsisDir, "release-notes.md");
-const versionFiles = ["package.json", "src-tauri/tauri.conf.json", "src-tauri/Cargo.toml", "companion/src/release.json"];
+const versionFiles = ["package.json", "desktop/src-tauri/tauri.conf.json", "desktop/src-tauri/Cargo.toml", "companion/src/release.json"];
 
 if (!existsSync(setupPath) || !existsSync(signaturePath)) {
   console.error(`Expected installer and signature at ${setupPath}`);
@@ -21,8 +21,8 @@ if (!existsSync(setupPath) || !existsSync(signaturePath)) {
   process.exit(1);
 }
 
-const tauriVersion = JSON.parse(readFileSync(join(root, "src-tauri", "tauri.conf.json"), "utf8")).version;
-const cargoVersion = /^version = "([^"]+)"/m.exec(readFileSync(join(root, "src-tauri", "Cargo.toml"), "utf8"))?.[1];
+const tauriVersion = JSON.parse(readFileSync(join(root, "desktop", "src-tauri", "tauri.conf.json"), "utf8")).version;
+const cargoVersion = /^version = "([^"]+)"/m.exec(readFileSync(join(root, "desktop", "src-tauri", "Cargo.toml"), "utf8"))?.[1];
 if (tauriVersion !== version || cargoVersion !== version) {
   console.error("package.json, tauri.conf.json, and Cargo.toml must use the same version.");
   process.exit(1);

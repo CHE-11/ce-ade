@@ -3,7 +3,7 @@ import { writeFileSync, unlinkSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { cwd, windowsHarness } from "./native-test-harness.mjs";
-import { reviewBundle } from "../frontend/tests/swarm-review.mjs";
+import { reviewBundle } from "../desktop/frontend/tests/swarm-review.mjs";
 
 if (process.platform !== "win32") throw Error("The native review test requires Windows.");
 const bundle = await reviewBundle();

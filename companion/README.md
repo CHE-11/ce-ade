@@ -68,6 +68,6 @@ Run the [local relay](../relay/README.md#local-development) separately at `http:
 | `pnpm e2e` | The demo, and a phone page that pairs with a real daemon through this relay. Needs the ce-ade debug build and free ports 3000 and 3001. |
 | `pnpm build` | The production build |
 
-`src/lib/relay.ts` handles the phone side of the encrypted connection. The desktop side lives in `src-tauri/src/connect`. **Connect Tests** exercises both with real daemons and the standalone relay.
+`src/lib/relay.ts` handles the phone side of the encrypted connection. The desktop side lives in `desktop/src-tauri/src/connect`. **Connect Tests** exercises both with real daemons and the standalone relay.
 
 Before you rely on unattended access, follow the [checks with real devices](workspace-checks.md).

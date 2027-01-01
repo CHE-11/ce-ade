@@ -4,7 +4,7 @@ import { rm } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { cwd, windowsHarness } from "./native-test-harness.mjs";
-import { taskBundle } from "../frontend/tests/task-cleanup.mjs";
+import { taskBundle } from "../desktop/frontend/tests/task-cleanup.mjs";
 
 if (process.platform !== "win32") throw Error("The desktop task test requires Windows.");
 // --live consumes Codex usage for a fresh chat. Keep the app profile

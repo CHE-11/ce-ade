@@ -14,8 +14,8 @@ import { pairRuntime } from "./dev-pair-runtime.mjs";
 import { checkReconnect, daemonOf, localOrigin, options, pairDesktops, roles } from "./dev-pair-connect.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const native = join(root, "src-tauri"), target = join(native, "target");
-const folder = join(target, "dev-pair"), frontend = join(root, "frontend");
+const native = join(root, "desktop", "src-tauri"), target = join(native, "target");
+const folder = join(target, "dev-pair"), frontend = join(root, "desktop", "frontend");
 const filename = process.platform === "win32" ? "ce-ade.exe" : "ce-ade";
 const binary = join(target, "debug", filename);
 const config = options(process.argv.slice(2), process.env.CE_ADE_PAIR_ORIGIN);

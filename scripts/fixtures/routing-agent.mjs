@@ -38,7 +38,7 @@ async function askQuestion(title) {
   assert.ok(server, "Missing ce-ade-questions.");
   const env = { ...process.env, ...(server.env ?? {}) };
   // The daemon rewrites the question server to its own executable. In this test that is the copied harness.
-  const exe = server.command || fileURLToPath(new URL("../../src-tauri/target/debug/ce-ade.exe", import.meta.url));
+  const exe = server.command || fileURLToPath(new URL("../../desktop/src-tauri/target/debug/ce-ade.exe", import.meta.url));
   const child = spawn(exe, server.args ?? [], { env, stdio: ["pipe", "pipe", "inherit"] });
   child.on("error", error => appendFileSync(join(home, "fixture-errors.log"), error.stack + "\n"));
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();

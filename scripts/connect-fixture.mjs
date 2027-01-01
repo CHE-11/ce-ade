@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { createRelay } from "../relay/server.mjs";
 
 const windows = process.platform === "win32";
-export const target = fileURLToPath(new URL("../src-tauri/target/", import.meta.url));
+export const target = fileURLToPath(new URL("../desktop/src-tauri/target/", import.meta.url));
 export const exe = join(target, "debug", windows ? "ce-ade.exe" : "ce-ade");
 
 export async function until(probe, wait = 15_000) {
@@ -86,7 +86,7 @@ export async function startDaemon(root) {
   const child = spawn(exe, ["--daemon", "--daemon-home", home], { env, windowsHide: true, stdio: "ignore" });
   const ended = once(child, "exit");
   const window = await until(async () => {
-    if (child.exitCode !== null) throw Error("The daemon did not start. Build src-tauri first.");
+    if (child.exitCode !== null) throw Error("The daemon did not start. Build desktop/src-tauri first.");
     return control(home).catch(() => null);
   }, 25_000);
   const view = () => window.request({ action: "state" });

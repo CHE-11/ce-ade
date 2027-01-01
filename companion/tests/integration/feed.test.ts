@@ -85,6 +85,19 @@ it("lists projects without their worktrees and puts each chat under its project"
   expect(chat().more).toBe(false);
 });
 
+it("hides a previously opened chat and rejects creation when its project is no longer shared", async () => {
+  await command({ kind: "read", id: row.id, limit: 60 });
+  expect(chat().messages).toHaveLength(2);
+  const previous = view.shared!;
+  computer.answers.list = () => ({ ...previous, sequence: 1, count: 0, projects: [], workspaces: [], chats: [] });
+  computer.change({ changed: "", list: true, history: false });
+  await vi.waitFor(() => expect(catalog().projects).toEqual([]));
+  expect(catalog().chats).toEqual([]);
+  const id = await command({ kind: "create", project: "main", agent: "codex", text: "New chat" });
+  expect(await outcome(id)).toBe("rejected");
+  expect(computer.calls.some(call => call.op === "create")).toBe(false);
+});
+
 it("follows the text of a running turn and returns to the saved chat when it ends", async () => {
   await command({ kind: "read", id: "chat-1", limit: 60 });
   Object.assign(row, { turn: "turn-1", running: true });
@@ -153,6 +166,34 @@ it("asks what became of a message whose answer was lost, and never sends it twic
     expect(computer.calls.find(call => call.op === "receipt")).toMatchObject({ operation: id });
     expect(view.feed.commands.find(command => command.id === id)!.status).toBe("submitted");
     expect(view.recovery).toEqual([]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("tracks an unanswered decision without saving its text or sending a second answer", async () => {
+  Object.assign(row, { turn: "turn-1", running: true, requests: [
+    { kind: "question", id: "q", questions: [{ question: "Which?" }] },
+  ] });
+  computer.change({ changed: row.id, list: true, history: false });
+  await vi.waitFor(() => expect(chat().actions).toHaveLength(1));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    computer.answers.question = () => "silence";
+    computer.answers.receipt = () => ({ status: "pending" });
+    const answer = (other: string): Request => ({
+      kind: "decide", id: row.id, action: "q", choice: "answer", answers: [{ id: "0", selected: [], other }],
+    });
+    const submit = await session.client.prepare({ device: "Office", thread: "workspace" }, answer("Private answer"));
+    await Promise.all([submit(), submit()]);
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(await outcome(submit.id)).toBe("uncertain");
+    expect(localStorage.length).toBe(1);
+    expect(localStorage.getItem(localStorage.key(0)!)).toBe("question");
+    expect(await outcome(await command(answer("Changed answer")))).toBe("rejected");
+    computer.answers.receipt = () => ({ status: "completed" });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await outcome(submit.id)).toBe("submitted");
+    expect(computer.calls.filter(call => call.op === "question")).toHaveLength(1);
+    expect(localStorage.length).toBe(0);
   } finally { vi.useRealTimers(); }
 });
 

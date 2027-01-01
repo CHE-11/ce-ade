@@ -1,5 +1,5 @@
 // Explicit opt-in only. This consumes live Codex usage and writes a disposable
-// arithmetic fixture under src-tauri/target. No chat or workspace is opened.
+// arithmetic fixture under desktop/src-tauri/target. No chat or workspace is opened.
 import { run, windowsHarness } from "./native-test-harness.mjs";
 
 if (process.platform !== "win32") throw new Error("The native Swarm test requires Windows.");

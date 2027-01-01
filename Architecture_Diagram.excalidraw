@@ -527,8 +527,8 @@
         "type": 3
       },
       "seed": 203201,
-      "version": 2,
-      "versionNonce": 8104895,
+      "version": 56,
+      "versionNonce": 504078448,
       "isDeleted": false,
       "boundElements": [
         {
@@ -536,7 +536,7 @@
           "id": "to-companion"
         }
       ],
-      "updated": 1798659242680,
+      "updated": 1798783947208,
       "link": null,
       "locked": false,
       "id": "companion-box",
@@ -562,11 +562,11 @@
       "index": "aF",
       "roundness": null,
       "seed": 203298,
-      "version": 2,
-      "versionNonce": 8105178,
+      "version": 56,
+      "versionNonce": 1381031568,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1798659242680,
+      "updated": 1798783947208,
       "link": null,
       "locked": false,
       "id": "companion-box-title",
@@ -602,11 +602,11 @@
       "index": "aG",
       "roundness": null,
       "seed": 203395,
-      "version": 2,
-      "versionNonce": 8105461,
+      "version": 56,
+      "versionNonce": 1587417712,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1798659242680,
+      "updated": 1798783947208,
       "link": null,
       "locked": false,
       "id": "companion-box-detail",
@@ -2414,19 +2414,19 @@
       "index": "az",
       "roundness": null,
       "seed": 205238,
-      "version": 3,
-      "versionNonce": 8118196,
+      "version": 58,
+      "versionNonce": 135414896,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1798659242680,
+      "updated": 1798783947209,
       "link": null,
       "locked": false,
       "id": "to-companion",
       "type": "arrow",
-      "x": 616,
-      "y": 342,
-      "width": 112,
-      "height": 0,
+      "x": 617.1693058183963,
+      "y": 341.99996720091536,
+      "width": 114.33861163679256,
+      "height": 5.684341886080802e-14,
       "strokeColor": "#8c388b",
       "backgroundColor": "transparent",
       "points": [
@@ -2435,8 +2435,8 @@
           0
         ],
         [
-          -112,
-          0
+          -114.33861163679256,
+          -5.684341886080802e-14
         ]
       ],
       "lastCommittedPoint": null,

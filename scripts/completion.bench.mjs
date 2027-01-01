@@ -1,5 +1,5 @@
 // Offline scheduler replay. Excludes Monaco rendering, native IPC and model latency.
-import * as api from "../frontend/src/lib/inline-completion.ts";
+import * as api from "../desktop/frontend/src/lib/inline-completion.ts";
 const prompts = ["return user.", "<Button onClick={", "let result = ", '{"name": "', "## Intro"];
 const median = a => a.sort((a,b) => a-b)[Math.floor(a.length/2)];
 const cold = [], warm = [], build = [], sizes = [];

@@ -1,102 +1,88 @@
-import type { Snapshot, Chat } from "./api";
-export function demo(): Snapshot {
-  const now = Date.now();
-  const chat: Chat = {
-    id: "1",
-    project: "ade",
-    title: "Refine the command palette",
-    agent: "Codex",
-    turn: "a",
-    status: "Waiting",
-    activity: "Permission requested",
-    started: now - 348000,
-    updated: now - 30000,
-    messages: [
-      {
-        role: "You",
-        text: "Make keyboard navigation smoother in the command palette.",
-      },
-      {
-        role: "Codex",
-        text: "I updated the focus handler. I’d like to run the **keyboard navigation** tests.",
-      },
-    ],
-    requests: [
-      {
-        id: "p",
-        command: "pnpm test palette",
-        reason: "Check keyboard navigation and focus restoration.",
-        paths: ["src/Palette.tsx"],
-        decisions: ["once", "deny", "alwaysProject", "alwaysAny", "never"],
-      },
-    ],
-    files: [
-      {
-        path: "src/Palette.tsx",
-        revision: "a",
-        status: "Modified",
-        patch:
-          "@@ -18,2 +18,2 @@\n   open();\n-  input.focus();\n+  input.focus({ preventScroll: true });",
-      },
-    ],
-  };
+import type { Chat, LocationOption } from "./catalog";
+
+export type DemoSnapshot = {
+  desktop: string;
+  name: string;
+  projects: LocationOption[];
+  agents: string[];
+  chats: Chat[];
+};
+
+export function demo(): DemoSnapshot {
+  const updated = Date.now() - 30000;
   return {
-    version: 1,
     desktop: "preview",
     name: "Studio PC",
-    sequence: 1,
     projects: [
       { id: "ade", name: "ce-ade" },
       { id: "mobile", name: "Companion" },
     ],
-    agents: ["Codex", "Claude"].map((id) => ({
-      id,
-      models: ["Default"],
-      modes: ["Plan", "Build"],
-      steer: false,
-      cancel: true,
-    })),
+    agents: ["Codex", "Claude"],
     chats: [
-      chat,
       {
-        ...chat,
+        id: "1",
+        project: "ade",
+        title: "Refine the command palette",
+        agent: "Codex",
+        updated,
+        status: "attention",
+        messages: [
+          {
+            role: "You",
+            text: "Make keyboard navigation smoother in the command palette.",
+          },
+          {
+            role: "Codex",
+            text: "I updated the focus handler. I’d like to run the **keyboard navigation** tests.",
+          },
+        ],
+        actions: [
+          {
+            kind: "approval",
+            id: "p",
+            title: "pnpm test palette",
+            body: "Check keyboard navigation and focus restoration.",
+            reason: "Always Ask: sudo",
+          },
+        ],
+      },
+      {
         id: "2",
-        turn: "b",
+        stopTurn: "b",
         title: "Sync session history",
         project: "mobile",
         agent: "Claude",
-        activity: "Checking event ordering",
-        status: "Running",
+        updated,
+        status: "running",
         messages: [{ role: "Claude", text: "Reviewing the session timeline…" }],
-        requests: [],
-        files: [],
-        plan: "- [x] Read session history\n- [ ] Check event ordering",
+        actions: [],
+        queue: [
+          { id: "queued-1", provider: null, text: "Check the retry path after reconnect." },
+          { id: "queued-2", provider: null, text: "Summarize any remaining event gaps." },
+        ],
       },
       {
-        ...chat,
         id: "3",
-        turn: "c",
+        project: "ade",
         title: "Update the project sidebar",
-        activity: "Waiting for your answer",
+        agent: "Codex",
+        updated,
+        status: "attention",
         messages: [],
-        files: [],
-        requests: [
+        actions: [
           {
+            kind: "question",
             id: "q",
-            command: "Sidebar layout",
-            paths: [],
-            reason: "Choose the default view.",
-            decisions: [],
+            title: "Sidebar layout",
+            body: "Choose the default view.",
             questions: [
               {
                 id: "view",
-                title: "How should projects be grouped?",
-                options: ["By folder", "By activity"],
-                multiple: false,
-                custom: true,
+                question: "How should projects be grouped?",
+                options: ["By folder", "By activity"].map((label) => ({ label, recommended: false })),
+                multiSelect: false,
               },
             ],
-            cancel: true,
           },
         ],
       },

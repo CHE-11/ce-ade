@@ -179,7 +179,7 @@ Time in seconds, n=6. "ce-ade faster" counts the six pairs that ran one after th
 
 ## Worth fixing in ce-ade
 
-1. **Claude follow-ups take about 25 ms longer than Paseo's.** About 18 ms of that passes before the prompt reaches the API. One possible cause is that ce-ade saves the whole chat to disk before it sends each prompt (`Turn::begin` in `src-tauri/src/agents/chats.rs`). This was not profiled, and the delay did not grow over 15 short turns. Profile it before changing anything.
+1. **Claude follow-ups take about 25 ms longer than Paseo's.** About 18 ms of that passes before the prompt reaches the API. One possible cause is that ce-ade saves the whole chat to disk before it sends each prompt (`Turn::begin` in `desktop/src-tauri/src/agents/chats.rs`). This was not profiled, and the delay did not grow over 15 short turns. Profile it before changing anything.
 2. **Live Codex follow-ups were about 0.9 s slower in all six pairs.** The replay shows no such gap, so ce-ade's own processing does not explain it. A difference in the request is possible. Compare the two requests before changing anything.
 
 ## Limits

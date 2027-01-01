@@ -2,7 +2,7 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cwd, run, windowsHarness } from "./native-test-harness.mjs";
-import { windowBundle } from "../frontend/tests/windows.mjs";
+import { windowBundle } from "../desktop/frontend/tests/windows.mjs";
 
 if (process.platform !== "win32") throw Error("This test requires Windows.");
 const executable = windowsHarness();

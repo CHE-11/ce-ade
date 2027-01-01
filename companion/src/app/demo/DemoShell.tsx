@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useInstalledMobileApp } from "../../hooks/useInstalledMobileApp";
-import type { Snapshot } from "../../lib/api";
+import type { DemoSnapshot } from "../../lib/demo";
 import type { Catalog, Chat, Request } from "../../lib/catalog";
 import type { Feed, MobileClient } from "../../lib/feed";
 
@@ -14,7 +14,7 @@ const CompanionShell = dynamic(
   { ssr: false },
 );
 
-export function initialCatalog(snapshot: Snapshot): Catalog {
+export function initialCatalog(snapshot: DemoSnapshot): Catalog {
   return {
     version: 2,
     canQueue: true,
@@ -22,7 +22,7 @@ export function initialCatalog(snapshot: Snapshot): Catalog {
     access: { create: true, send: true, decide: true, stop: true, archive: true },
     canCreateProject: true,
     // Fixture choices stay local to the demo. Connected clients use the desktop catalog.
-    providers: snapshot.agents.map(({id}) => ({
+    providers: snapshot.agents.map(id => ({
       id, label:id, defaultModel:id+"-standard", defaultThinking:"medium",
       models:["Standard","Fast","Pro"].map(label => ({
         id:id+"-"+label.toLowerCase(), label:id+" "+label,
@@ -39,27 +39,9 @@ export function initialCatalog(snapshot: Snapshot): Catalog {
       ready: true,
     },
     projects: snapshot.projects.map(project => ({
-      ...project, agents: snapshot.agents.map(agent => agent.id),
+      ...project, agents: [...snapshot.agents],
     })),
-    chats: snapshot.chats.map(chat => ({
-      id: chat.id, segment: chat.id, project: chat.project, agent: chat.agent, title: chat.title,
-      updated: chat.updated, messages: chat.messages,
-      queue: chat.id === "2" ? [
-        { id: "queued-1", provider: null, text: "Check the retry path after reconnect." },
-        { id: "queued-2", provider: null, text: "Summarize any remaining event gaps." },
-      ] : undefined,
-      status: chat.requests.length ? "attention" : chat.status.toLowerCase(),
-      stopTurn: chat.status === "Running" ? chat.turn : undefined,
-      actions: chat.requests.map(request => ({
-        id: request.id, title: request.command, body: request.reason,
-        kind: request.questions ? "question" : "approval",
-        reason: request.questions ? undefined : "Always Ask: sudo",
-        questions: request.questions?.map(q => ({
-          id: q.id, question: q.title, multiSelect: q.multiple,
-          options: q.options.map(label => ({ label, recommended: false })),
-        })),
-      })),
-    })),
+    chats: snapshot.chats.map(chat => ({ ...structuredClone(chat), segment: chat.id })),
   };
 }
 
@@ -179,7 +161,7 @@ export function simulate(previous: Catalog, request: Request, id: string, update
   return catalog;
 }
 
-export function DemoShell({ snapshot }: { snapshot: Snapshot }) {
+export function DemoShell({ snapshot }: { snapshot: DemoSnapshot }) {
   const { active: mobile, installed } = useInstalledMobileApp();
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);

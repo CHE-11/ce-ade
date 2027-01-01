@@ -2,7 +2,7 @@
 // Only the application executable normally receives a Common Controls v6 manifest.
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-export const cwd = fileURLToPath(new URL("../src-tauri/", import.meta.url));
+export const cwd = fileURLToPath(new URL("../desktop/src-tauri/", import.meta.url));
 
 export function run(command, args, capture = false, env = process.env) {
   const result = spawnSync(command, args, {

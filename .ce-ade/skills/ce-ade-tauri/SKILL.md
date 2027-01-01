@@ -10,10 +10,10 @@ metadata:
 
 ## Reconstruct the contract
 
-Confirm the target is the ce-ade source tree. Check the frontend package manifest, pnpm lockfile, src-tauri/Cargo.toml and available Cargo lockfile for resolved versions. Check installed versions where accessible. Prefer a working sibling command from this checkout when choosing APIs.
+Confirm the target is the ce-ade source tree. Check the frontend package manifest, pnpm lockfile, desktop/src-tauri/Cargo.toml and available Cargo lockfile for resolved versions. Check installed versions where accessible. Prefer a working sibling command from this checkout when choosing APIs.
 
-1. Search frontend/src for the command string. Follow the UI caller to the invoke wrapper and its TypeScript types. Record the inputs, project identity, expected result and error handling.
-2. Find the matching handler and its entry in `tauri::generate_handler!` in `src-tauri/src/lib.rs`. Follow the implementation into its Rust module. For a concrete example, trace `skills_list` through `skills::list` in `src-tauri/src/skills.rs`. Compare `skill_body` for a request carrying project, scope and folder.
+1. Search desktop/frontend/src for the command string. Follow the UI caller to the invoke wrapper and its TypeScript types. Record the inputs, project identity, expected result and error handling.
+2. Find the matching handler and its entry in `tauri::generate_handler!` in `desktop/src-tauri/src/lib.rs`. Follow the implementation into its Rust module. For a concrete example, trace `skills_list` through `skills::list` in `desktop/src-tauri/src/skills.rs`. Compare `skill_body` for a request carrying project, scope and folder.
 3. Compare the actual serialized request and response with both declarations. Check rename attributes, argument casing, nested fields, omitted versus null values and error variants. A typed invoke return value alone cannot validate runtime data.
 
 ## Diagnose or change

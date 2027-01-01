@@ -2,7 +2,7 @@
   "mcpServers": {
     "ce-ade": {
       "command": "node",
-      "args": ["mcp/dev-server.mjs"]
+      "args": ["desktop/mcp/dev-server.mjs"]
     }
   }
 }

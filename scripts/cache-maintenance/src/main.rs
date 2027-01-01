@@ -172,7 +172,7 @@ fn main() -> io::Result<()> {
             "Run cache maintenance from the project root",
         ));
     }
-    let root = workspace.join("src-tauri");
+    let root = workspace.join("desktop/src-tauri");
     match maintain(&root, automatic, SystemTime::now())? {
         Outcome::NotDue => {}
         Outcome::Busy if automatic => println!("Cargo is busy. Will retry later."),

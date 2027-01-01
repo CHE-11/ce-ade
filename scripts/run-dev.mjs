@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 
 // Ask the existing debug process before starting a second Vite server.
 async function revealDev() {
-  const file = new URL("../src-tauri/target/ce-ade-dev.json", import.meta.url);
+  const file = new URL("../desktop/src-tauri/target/ce-ade-dev.json", import.meta.url);
   let response;
   try {
     const { port, token } = JSON.parse(await readFile(file, "utf8"));

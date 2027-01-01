@@ -10,7 +10,7 @@ const filters = process.argv.includes("--smoke")
 if (process.platform === "win32") {
   const executable = windowsHarness();
   if (process.argv.includes("--smoke")) {
-    const { bundleControls } = await import("../frontend/tests/browser-controls.mjs");
+    const { bundleControls } = await import("../desktop/frontend/tests/browser-controls.mjs");
     const fixture = join(cwd, "target", "browser-controls-" + process.pid + ".js");
     writeFileSync(fixture, await bundleControls(), { flag: "wx" });
     try {

@@ -66,7 +66,7 @@
     readyPattern: "Dev pair ready"
 
   "Dev Pair Tests":
-    command: "node --test scripts/dev-pair.test.mjs mcp/dev-server.test.mjs"
+    command: "node --test scripts/dev-pair.test.mjs desktop/mcp/dev-server.test.mjs"
     detail: "Test isolated checkouts, startup, pairing two daemons and their reconnect. Needs the debug build."
     group: Tests
     showInStatusBar: false
@@ -78,7 +78,7 @@
     showInStatusBar: false
 
   "Dev Pair UI Tests":
-    command: "node frontend/tests/dev-pair.mjs"
+    command: "node desktop/frontend/tests/dev-pair.mjs"
     detail: "Pair two hidden Windows WebViews in Connect, then chat and edit a file on the Agent from the Controller."
     group: Tests
     showInStatusBar: false
@@ -123,14 +123,29 @@
     group: Tests
 
   "Build":
-    command: "pnpm build:exe"
-    detail: "Signed Windows installer. This does not start the debug window."
+    dependsOn: ["Hosted Companion Build", "Relay Build", "Desktop Build"]
+    dependsOrder: parallel
+    detail: "Build Companion, Relay and Desktop side by side."
     color: "#35f835"
     group: Tests
 
+  "Relay Build":
+    command: "pnpm --dir relay install --frozen-lockfile"
+    detail: "Install the relay dependencies using the deployment lockfile."
+    group: Companion
+    showInPanel: false
+    showInStatusBar: false
+
+  "Desktop Build":
+    command: "pnpm build:exe"
+    detail: "Signed Windows installer. This does not start the debug window."
+    group: Tests
+    showInPanel: false
+    showInStatusBar: false
+
   "Cargo Audit":
     command: |
-      cd src-tauri
+      cd desktop/src-tauri
       cargo audit --file "Cargo.lock"
     color: "#ffb22d"
     group: Tests
@@ -144,7 +159,7 @@
 
   "Cargo Clean":
     command: |
-      cd src-tauri
+      cd desktop/src-tauri
       cargo clean
     color: "#ff0202"
     group: Clean
@@ -152,16 +167,16 @@
   "Cargo Check":
     command: "cargo check"
     options:
-      cwd: "src-tauri"
+      cwd: "desktop/src-tauri"
     color: "#16c498"
     group: Tests
 
   "Sandbox Tests":
-    command: "cargo test --manifest-path src-tauri/Cargo.toml --test sandbox -- --nocapture"
+    command: "cargo test --manifest-path desktop/src-tauri/Cargo.toml --test sandbox -- --nocapture"
     group: Tests
 
   "Sandbox Benchmark":
-    command: "cargo test --manifest-path src-tauri/Cargo.toml --test sandbox -- --ignored --exact windows_worker::measure_windows --nocapture"
+    command: "cargo test --manifest-path desktop/src-tauri/Cargo.toml --test sandbox -- --ignored --exact windows_worker::measure_windows --nocapture"
     showInStatusBar: false
     group: Tests
 

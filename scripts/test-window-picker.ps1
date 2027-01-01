@@ -1,6 +1,6 @@
 # Exercise actual Windows routing. Only inject a press over our own test button.
 $ErrorActionPreference = 'Stop'
-$script = Get-Content -Raw -LiteralPath 'src-tauri/src/pick_window.ps1'
+$script = Get-Content -Raw -Encoding UTF8 -LiteralPath 'desktop/src-tauri/src/pick_window.ps1'
 $parts = $script.Split(@('$surface = [PickSurface]::new'), [StringSplitOptions]::None)
 . ([scriptblock]::Create($parts[0]))
 Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'

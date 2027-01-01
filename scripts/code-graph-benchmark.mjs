@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 
 const root = realpathSync(fileURLToPath(new URL("../", import.meta.url)));
-const rust = "src-tauri/src/", ui = "frontend/src/";
+const rust = "desktop/src-tauri/src/", ui = "desktop/frontend/src/";
 const client = ui+"lib/workbench-client.ts", index = rust+"index.rs", lib = rust+"lib.rs";
 const agents = rust+"agents.rs", workbench = ui+"pages/Workbench.page.tsx";
 
@@ -20,7 +20,7 @@ export const tasks = [
     ["apply_watcher_changes("], [[rust+"watcher.rs","crate::index::apply_watcher_changes"],
     [index,"super::apply_watcher_changes",3]]],
   ["types", "Which source files define or consume IndexStatus?",
-    ["IndexStatus"], [index,lib,"types/workbench.ts",client,workbench,ui+"lib/stores/project-index.ts",
+    ["IndexStatus"], [index,lib,"desktop/types/workbench.ts",client,workbench,ui+"lib/stores/project-index.ts",
     ui+"components/StatusBar/WorkbenchStatusBar.tsx",ui+"components/Panels/ExplorerPanel/ExplorerPanel.tsx"]
     .map(path=>[path,"IndexStatus"])],
   ["permissions", "Identify the Rust agent permission module and direct dependents.",
@@ -48,7 +48,7 @@ export function stats(values) {
 function inventory() {
   const args = ["--files","--no-config","--ignore-file",".ce-ade/ignore/.agentignore",
     "--ignore-file",".ce-ade/ignore/.indexignore","-g","*.{rs,ts,tsx,js,jsx,mts,cts,mjs,cjs}",
-    "frontend/src","types","src-tauri/src"];
+    "desktop/frontend/src","desktop/types","desktop/src-tauri/src"];
   return execFileSync("rg",args,{cwd:root,encoding:"utf8"}).trim().split(/\r?\n/)
     .map(path=>path.replaceAll("\\","/")).sort();
 }
