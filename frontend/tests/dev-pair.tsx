@@ -8,12 +8,16 @@ import { monaco } from "@/lib/monaco/setup";
 import { useConnect } from "@/lib/stores/connect";
 import { useProjects } from "@/lib/stores/projects";
 import { ProjectsTreeSettings } from "@/components/Panels/ProjectsPanel/ProjectsTreeSettings";
-import { readProjectsTreeView } from "@/components/Panels/ProjectsPanel/projects-tree-view";
+import { readProjectsTreeView, writeProjectsTreeView } from "@/components/Panels/ProjectsPanel/projects-tree-view";
+import { BottomPanel } from "@/components/Panels/BottomPanel/BottomPanel";
+import { SidePanel } from "@/components/Panels/SidePanel/SidePanel";
+import { useLayout } from "@/lib/stores/layout";
+import type { GitUi, Workspace } from "@/lib/use-git-ui";
 import { useEditor } from "@/lib/stores/editor";
 import { openBridge, share, shared } from "./dev-pair-ipc";
 import "@/index.css";
 
-type Args = { role: "controller" | "agent"; port: number; key: string; relay: string; relayKey: string; project: string };
+type Args = { role: "controller" | "agent"; port: number; key: string; relay: string; project: string };
 
 function check(value: unknown, message: string): asserts value {
   if (!value) throw Error(message);
@@ -54,9 +58,11 @@ async function fill(id: string, value: string) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 async function choose(id: string, value: string) {
-  const select = await until(id, () => usable(id)) as HTMLSelectElement;
-  select.value = value;
-  select.dispatchEvent(new Event("change", { bubbles: true }));
+  const trigger = await until(id, () => usable(id));
+  check(trigger.getAttribute("role") === "combobox", id + " should be a combobox");
+  trigger.scrollIntoView({ block: "nearest" });
+  await press(id);
+  await press(id + "-" + value);
 }
 
 /** Every control stays inside the pane and has a name, in both themes and at each width. */
@@ -75,6 +81,20 @@ function layout(host: HTMLElement, sample: string, widths = [264, 720]) {
         check(element.textContent?.trim() || element.getAttribute("aria-label") || element.getAttribute("aria-labelledby")
           || (element as HTMLInputElement).labels?.length, "Unnamed control " + element.id);
       }
+      if (usable("connect-host-projects-add")) {
+        for (const part of ["projects", "controllers-heading", "startup"]) {
+          check(getComputedStyle(get("connect-host-" + part)!).marginTop === "10px", place + "spacing above " + part);
+        }
+        const panel = get("connect-host")!.getBoundingClientRect();
+        for (const part of ["login-label", "running"]) {
+          const row = get("connect-host-" + part)!;
+          const box = row.getBoundingClientRect();
+          check(Math.abs(box.left + box.right - panel.left - panel.right) < 2 && getComputedStyle(row).textAlign === "center",
+            place + "off-center " + part);
+        }
+        const pair = get("connect-host-pair")?.getBoundingClientRect();
+        if (pair) check(Math.abs(pair.right - panel.right) < 1, place + "pairing action is not right aligned");
+      }
       check(host.scrollWidth <= host.clientWidth + 1, place + "overflow");
     }
   }
@@ -85,6 +105,7 @@ async function setup(host: HTMLElement, name: string, relay: string) {
   await until("the relay form", () => get("connect-settings-relay"));
   layout(host, "connect-name");
   await fill("connect-settings-relay", relay);
+  await fill("connect-settings-companion", "https://phone.example.org");
   await fill("connect-settings-name", name);
   await press("connect-settings-save");
   await until("the saved relay", () => !get("connect-settings") && get("connect-name")?.textContent === name);
@@ -96,20 +117,67 @@ async function agent(host: HTMLElement, args: Args) {
   check(get("connect-host-toggle")!.matches(":disabled"), "Remote access needs a relay first");
   await setup(host, "Office workstation with a long name", args.relay);
   await press("connect-host-toggle");
-  await until("the question for the relay key", () => get("connect-host-register-key"));
+  await until("the computer ID action", () => get("connect-host-register-copy"));
   check(get("connect-host-pair")?.matches(":disabled"), "Pairing was offered without a relay connection");
   layout(host, "connect-name");
-  await fill("connect-host-register-key", args.relayKey);
-  await press("connect-host-register-save");
+  await press("connect-host-register-retry");
   await until("the relay connection", () => get("connect-host-status")?.textContent?.includes("Ready"));
   check(get("connect-host-projects-path-0")?.textContent?.endsWith("Agent"), "The open project was not shared");
+  const picker = get("connect-host-projects-add")!;
+  check(picker.getAttribute("role") === "combobox" &&
+    picker.getBoundingClientRect().bottom <= get("connect-host-projects-path-0")!.getBoundingClientRect().top,
+    "The project picker should be above the shared projects");
+  const original = useProjects.getState().projects;
+  useProjects.setState({ projects: [{ id: "fixture-agent", name: "Agent", path: args.project,
+    paths: [], localPath: true, pinned: false, lastOpenedAt: 0 }] });
+  const key = (key: string, target = picker) => target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  await press(picker.id);
+  await until("the folder option", () => get(picker.id + "-browse-icon"));
+  check(!get(picker.id + "-fixture-agent"), "The picker offered an already shared project");
+  key("Escape");
+  await until("focus back on the project picker", () => picker.getAttribute("aria-expanded") === "false" && document.activeElement === picker);
+  await press("connect-host-projects-remove-0");
+  await until("the last project removed", () => !get("connect-host-projects-path-0"));
+  check(get("connect-host-pair")?.matches(":disabled"), "Pairing needs a shared project");
+  const agentProject = useProjects.getState().projects[0];
+  useProjects.setState({ projects: [agentProject, { ...agentProject, id: "other", name: "Another project with a very long name",
+    path: args.project + "-other" }] });
+  key("ArrowDown");
+  const search = await until("project search", () => get(picker.id + "-search"));
+  check(document.activeElement === search, "Opening the picker should focus project search");
+  const option = picker.id + "-fixture-agent";
+  check(get(option + "-path")?.textContent === args.project && get(picker.id + "-other"), "Project paths or choices missing");
+  layout(host, "connect-name");
+  await fill(search.id, "ageNT");
+  await until("only the matching project", () => !get(picker.id + "-other") && search.getAttribute("aria-activedescendant") === option);
+  key("Enter", search);
+  await until("the project shared again", () => get("connect-host-projects-path-0") && usable("connect-host-pair"));
+  check(document.activeElement === picker, "Choosing a project should restore picker focus");
+  useProjects.setState({ projects: [agentProject] });
+  const { loaded, projects } = useProjects.getState();
+  useProjects.setState({ loaded: true });
+  await press("connect-host-projects-all");
+  await until("all projects shared", () => useConnect.getState().view?.shareAll && !get("connect-host-projects-add"));
+  layout(host, "connect-name");
+  useProjects.setState({ projects: [{ ...projects[0], localPath: false }] });
+  await until("a project without a local folder removed", () => !get("connect-host-projects-path-0"));
+  useProjects.setState({ projects });
+  await until("new local project shared automatically", () => get("connect-host-projects-path-0"));
+  useProjects.setState({ projects: [] });
+  await until("automatic share removed", () => !get("connect-host-projects-path-0"));
+  await press("connect-host-projects-all");
+  await until("manual share restored", () => get("connect-host-projects-path-0") && get("connect-host-projects-add"));
+  useProjects.setState({ projects: original, loaded });
   await press("connect-host-pair");
   const code = () => get("connect-host-invite-code")?.textContent;
   const first = await until("the invitation", code);
   check(get("connect-host-invite-qr"), "The invitation has no QR code");
   layout(host, "connect-name");
+  check(!get("connect-host-invite-access") && useConnect.getState().view?.invite?.access === "phone", "Phone must be chat only");
+  await choose("connect-host-invite-access-type", "desktop");
+  const desktop = await until("a Desktop code", () => code() && code() !== first && code());
   await choose("connect-host-invite-access", "edit");
-  await until("a new code for the other access", () => code() && code() !== first);
+  await until("a new code for the other access", () => code() && code() !== desktop);
   share({ code: code() });
 
   const match = await until("the request", () => get("connect-request-match")?.textContent);
@@ -121,12 +189,26 @@ async function agent(host: HTMLElement, args: Args) {
   const row = await until("the paired device", () => useConnect.getState().view?.devices[0]);
   const id = "connect-host-" + row.id;
   await until("its connection", () => get(id + "-online"));
+  const pair = get("connect-host-pair")!.getBoundingClientRect();
+  const heading = get("connect-host-controllers-title")!.getBoundingClientRect();
+  check(heading.right <= pair.left && heading.top < pair.bottom && pair.bottom <= get(id)!.getBoundingClientRect().top,
+    "The pairing action should sit beside the heading above the connected controllers");
   layout(host, "connect-name");
   await until("the remote work", () => shared.worked, 60000);
+  const access = get(id + "-access")!;
+  access.focus();
+  key("End", access);
+  await until("Full control highlighted", () => access.getAttribute("aria-activedescendant") === access.id + "-full");
+  check(get(access.id + "-edit")?.getAttribute("aria-selected") === "true", "Highlighting an option changed access");
+  key("Enter", access);
+  await until("the Agent terminal and task", () => shared.ran, 45000);
   await choose(id + "-access", "chat");
   await until("the lower access", () => useConnect.getState().view?.devices[0].access === "chat");
   share({ lowered: true });
   await until("the read-only view", () => shared.readOnly);
+  await choose(id + "-access-type", "phone");
+  await until("phone permissions", () => !get(id + "-access") && get(id + "-scope"));
+  layout(host, "connect-name");
   await press(id + "-forget");
   await press(id + "-confirm-confirm");
   await until("the removed device", () => !get(id));
@@ -216,6 +298,11 @@ async function controller(host: HTMLElement, args: Args) {
   share({ match: await until("the match", () => get("connect-control-match")?.textContent) });
   layout(host, "connect-name");
 
+  await until("the local confirmation", () => usable("connect-control-confirm"));
+  // The primary button keeps its foreground in both themes. Sample the matching code.
+  layout(host, "connect-control-match");
+  await press("connect-control-confirm");
+
   // Pairing leads straight to the other computer.
   let dialog = await until("the remote workspace", () => document.querySelector<HTMLElement>("#projects-host-view"));
   await until("its projects", () => usable("daemon-new"));
@@ -248,10 +335,29 @@ async function controller(host: HTMLElement, args: Args) {
   await press("daemon-agent-picker");
   await until("provider choices", () => get("daemon-agent-picker-menu")?.textContent?.toLowerCase().includes("fake"));
   await press("daemon-agent-picker");
+  // The daemon starts without a model cache. Opening the chat must discover
+  // its choices, even if the user never presses Refresh models.
+  await press("daemon-agent-model");
+  const fast = await until("the Agent's models without a manual refresh", () => usable("daemon-agent-model-option-1"));
+  check(fast.textContent?.includes("Fast fixture"), "Missing the Agent's model name");
+  await press("daemon-agent-model");
+  await press("daemon-agent-thinking");
+  check(usable("daemon-agent-thinking-high") && get("daemon-agent-thinking-low")?.matches(":disabled"),
+    "Thinking options must match the Agent's default model");
+  await press("daemon-agent-thinking-default");
+  await press("daemon-agent-model");
+  await press(fast.id);
+  await until("a model without thinking levels", () => get("daemon-agent-thinking")?.matches(":disabled"));
   await press("daemon-agent-model");
   await press("daemon-agent-model-option-0");
   await press("daemon-agent-thinking");
+  check((await until("unavailable thinking option", () => get("daemon-agent-thinking-low"))).matches(":disabled"),
+    "The Controller offered a thinking level the Agent cannot use");
   await press("daemon-agent-thinking-high");
+  await press("daemon-model-refresh");
+  await until("manual model refresh", () => usable("daemon-model-refresh"));
+  check(get("daemon-agent-model")?.textContent?.includes("fixture") &&
+    get("daemon-agent-thinking-label")?.textContent === "High", "Refresh lost the selected model or thinking level");
   await press("daemon-agent-work-mode");
   await press("daemon-agent-work-mode-plan");
   await until("Plan mode", () => get("daemon-agent-work-mode-label")?.textContent === "Plan");
@@ -366,15 +472,67 @@ async function controller(host: HTMLElement, args: Args) {
   await press("daemon-agent-send");
   await until("a reply after the reconnect", () => transcript().split("After the reconnect").length > 2 && !get("daemon-agent-stop"));
   await until("an end to the errors of the lost connection", () => !get("daemon-chat-error"));
+  writeProjectsTreeView({ hideTerminals: false });
+  const bottom = get("fixture-bottom")!;
+  dialog.dispatchEvent(new KeyboardEvent("keydown", { ctrlKey: true, code: "Backquote", key: "`", bubbles: true, cancelable: true }));
+  await until("the terminal panel", () => usable("bottom-tab-terminal"));
+  check(!usable("terminal-empty") && !usable("terminal-empty-new") && get("agent-runs-access")?.textContent?.includes("Full control"),
+    "The Controller showed local terminal controls with Chats and edits access");
   share({ worked: true });
+  await until("the Agent shell action", () => usable("host-run-shell"));
+  check(get("agent-runs-target")?.textContent?.includes("Office workstation"), "The target computer is missing");
+  await press("bottom-tab-tasks");
+  await until("the Agent task", () => get("host-task-label-0")?.textContent === "Agent checkout");
+  await press("host-task-label-0");
+  await until("the command", () => usable("host-task-start-0"));
+  layout(bottom, "host-task-label-0");
+  await press("host-task-start-0");
+  const worktree = await until("the Agent worktree path", () => shared.worktree as string);
+  await until("task output from the Agent worktree", () => get("host-output")?.textContent?.includes(worktree));
+  await press("host-run-shell");
+  await fill("host-input", "git rev-parse --show-toplevel");
+  await press("host-send");
+  await until("the shell in the same worktree", () => get("host-output")?.textContent?.includes(worktree) && usable("host-input"));
+  await until("two Agent terminals", () => get("bottom-tab-terminal-count")?.textContent === "2");
+  layout(bottom, "agent-runs-target");
+  bottom.style.removeProperty("width");
+  const treeRun = (label: string) => Array.from(document.querySelectorAll<HTMLElement>('#projects-list [id^="project-terminal-name-"]'))
+    .find(item => item.textContent === label)?.closest("button");
+  (await until("the task in the project tree", () => treeRun("Agent checkout"))).click();
+  await until("the task selected from Projects", () => get("host-run-label")?.textContent?.includes("Agent checkout") && !get("host-input"));
+  (await until("the shell in the project tree", () => treeRun("Terminal 2"))).click();
+  await until("the shell selected from Projects", () => usable("host-input"));
+  await press("host-stop");
+  await until("the shell to exit", () => !get("host-input"));
+  dialog.dispatchEvent(new KeyboardEvent("keydown", { altKey: true, key: "ArrowLeft", bubbles: true, cancelable: true }));
+  await until("the local terminal panel", () => usable("terminal-empty-new") && !get("host-output") && !get("bottom-tab-terminal-count"));
+  await press("connect-control-" + computer + "-open");
+  dialog = await until("the Agent with both terminals", () => get("bottom-tab-terminal-count")?.textContent === "2" && get("projects-host-view"));
+  dialog.style.width = "1080px";
+  await until("the reopened chat", () => usable("daemon-agent-input"));
+  shortcut("w");
+  await press("daemon-project");
+  (await until("the main checkout option", () => document.querySelector<HTMLElement>('[id^="daemon-workspace-"][role="option"][aria-selected="false"]'))).click();
+  await until("an empty terminal list on the main checkout", () => get("host-runs-empty") && !get("bottom-tab-terminal-count"));
+  check(!treeRun("Agent checkout") && !get("host-output"), "The main checkout inherited worktree runs");
+  await press(selectedRow.id);
+  await until("the chat worktree terminals", () => get("bottom-tab-terminal-count")?.textContent === "2" && treeRun("Agent checkout"));
+  await press("daemon-files-tab");
+  (await until("the worktree files after switching computers", () =>
+    Array.from(dialog.querySelectorAll("button")).find(button => button.textContent === "README.md"))).click();
+  await until("the reopened file", () => model()?.getValue().includes("Edited from the Controller"));
+  share({ ran: true });
   await until("the lower access", () => shared.lowered);
   await until("a file that cannot be edited", () => !dialog.querySelector('[id$="-save"]') && dialog.textContent?.includes("Read only"));
+  await until("the terminal access change", () => get("agent-runs-access") && !get("host-output") && !get("bottom-tab-terminal-count"));
+  check(!usable("terminal-empty") && !get("host-run-shell"), "Access change revealed local or Agent shell actions");
   share({ readOnly: true });
   await until("the removal", () => shared.removed);
   await until("the reason", () => /no longer has access/.test(get("daemon-status")?.textContent ?? ""));
   dialog.dispatchEvent(new KeyboardEvent("keydown", { altKey: true, key: "ArrowLeft", bubbles: true, cancelable: true }));
-  await until("the return to this computer", () => !get("projects-host-view"));
+  await until("the return to this computer", () => !get("projects-host-view") && usable("terminal-empty-new"));
   layout(host, "connect-name");
+  check(usable("terminal-new"), "The local terminal controls did not return");
   const row = useConnect.getState().view!.devices[0];
   await press("connect-control-" + row.id + "-forget");
   await press("connect-control-" + row.id + "-confirm-confirm");
@@ -384,6 +542,7 @@ async function controller(host: HTMLElement, args: Args) {
 
 function Workbench() {
   const computer = useConnect(state => state.view?.devices.find(device => device.id === state.remote && device.role === "agent"));
+  const bottomOpen = useLayout(state => state.bottomOpen);
   const paired = useConnect(state => state.view?.devices.some(device => device.role === "agent"));
   return <>
     <ConnectRuntime/>
@@ -391,6 +550,13 @@ function Workbench() {
     {paired && <div id="fixture-workbench" className="flex min-h-0 flex-1">
       <aside id="fixture-projects" className="flex w-64 shrink-0 flex-col"><ProjectsPanel sidebar visible onAddProject={() => {}}/></aside>
       <main id="fixture-editor" className="flex min-h-0 flex-col">{computer && <RemoteWorkbench computer={computer}/>}</main>
+    </div>}
+    {paired && <div id="fixture-bottom" className={bottomOpen ? "flex h-64 flex-col" : "hidden"}>
+      <BottomPanel project="C:/Controller" visible={bottomOpen} maximized={false} onMaximize={() => {}}>
+        <SidePanel side="bottom" project="C:/Controller" projectName="Controller" allProjects={false}
+          workspace={{ reportError: (error: string) => errors.push(error) } as Workspace} ui={{} as GitUi}
+          explorerReveal={null} searchSeed={null} onOpenTerminal={() => errors.push("Local terminal")} onAddProject={() => {}}/>
+      </BottomPanel>
     </div>}
   </>;
 }
@@ -401,6 +567,7 @@ export async function run(args: Args) {
   await openBridge(args.port, args.key);
   const host = document.body.appendChild(document.createElement("div"));
   host.className = "flex h-screen flex-col bg-zinc-950 text-zinc-100";
+  useLayout.setState({ bottomTools: ["terminal", "tasks"], bottomTab: "terminal", bottomOpen: false });
   createRoot(host).render(<Workbench/>);
   await (args.role === "agent" ? agent : controller)(host, args);
   return { [args.role]: Math.round(performance.now() - start) };

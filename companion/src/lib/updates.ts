@@ -37,12 +37,13 @@ export function watchBuild(build: string, approve: (manual: boolean) => Promise<
     publish({ status: "checking", available });
     try {
       const timeout = setTimeout(() => controller.abort(), 10_000);
-      const response = await fetch("/healthz", { cache: "no-store", signal: controller.signal })
+      const response = await fetch("/build.json", { cache: "no-store", signal: controller.signal })
         .finally(() => clearTimeout(timeout));
       if (controller.signal.aborted || document.hidden) return;
-      const latest = response.headers.get("X-Companion-Build");
-      if (!response.ok || !latest) throw Error("Missing build");
-      const remote = response.headers.get("X-Companion-Version");
+      if (!response.ok || response.redirected) throw Error("Missing build");
+      const { build: latest, version: remote = null } = await response.json();
+      if (controller.signal.aborted || document.hidden) return;
+      if (typeof latest !== "string" || !latest || (remote !== null && typeof remote !== "string")) throw Error("Invalid build");
       if (remote && remote.localeCompare(version, "en", { numeric: true }) < 0) {
         available = undefined;
         publish({ status: "ready", olderVersion: remote });

@@ -89,7 +89,10 @@ pub fn serve(home: PathBuf, build: String, host: Arc<dyn Host>, limits: Limits) 
     let mut tools = Listener::bind(&tools_address).map_err(|error| format!("Could not open the tool connection: {error}"))?;
     // After this line, everything the daemon starts ends with it.
     let group = Group::enclose()?;
-    let hello = Hello { protocol: PROTOCOL, build, pid: std::process::id(), epoch: uuid::Uuid::new_v4().to_string() };
+    let hello = Hello {
+        protocol: PROTOCOL, connect_protocol: host.connect_protocol(),
+        build, pid: std::process::id(), epoch: uuid::Uuid::new_v4().to_string(),
+    };
     super::write_state(&home, &hello)?;
     let _ = std::fs::remove_file(home.join("daemon-error.txt"));
     host.recover();

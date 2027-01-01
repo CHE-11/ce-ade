@@ -195,7 +195,7 @@ export function ChatModePanel({ project, visible, instance, onOpenSettings, onRu
               </p>
             ) : null}
             <WriterNotice id={sid("chat-writer")} access={access} />
-            <ChatModeComposer sid={sid} onRunArena={onRunArena} project={chatFolder || project?.startsWith("standalone:") ? null : project} disabled={!access.writable || !configured || offlineBlocked} visible={visible} />
+            <ChatModeComposer sid={sid} onOpenSettings={onOpenSettings} onRunArena={onRunArena} project={chatFolder || project?.startsWith("standalone:") ? null : project} disabled={!access.writable || !configured || offlineBlocked} visible={visible} />
             {historyOpen ? (
               <button
                 id={sid("ai-chat-history-backdrop")}

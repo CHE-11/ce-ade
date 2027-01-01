@@ -17,20 +17,20 @@ A computer can be an Agent and a Controller at once. Both sides connect out to t
 
 ## Set up the Agent
 
-1. Open **Connect**. Enter the relay address and a name for this computer, then choose **Save**.
-2. Turn on **Remote access to this computer**. The open project is shared. Use **Share a project…** to add up to 32.
-3. When it says **Needs the relay key**, enter the key from your relay's operator and choose **Register**. This happens once. ce-ade saves a proof that only works for this computer. If you don't have the key, choose **Copy computer ID** and ask the operator to add that ID to the relay.
+1. Open **Connect**. Enter the relay address and a name for this computer. For QR links, enter the trusted **Companion site** on a separate HTTPS origin. Choose **Save**.
+2. Turn on **Remote access to this computer**. The open project is shared. Use **Share a project…** to add up to 32 folders manually, or choose **Share all projects** to follow the local Projects list. Adding or removing a project updates access for every paired device. Turn this option off to restore the manual list.
+3. If you see **Needs relay approval**, choose **Copy computer ID**. Ask the relay operator to add the ID to `COMPANION_DESKTOP_IDS` and restart the relay. Then choose **Retry**.
 
 **Ready** means that paired devices can connect. Remote access stays on after you close ce-ade. Check **Start when I log in** to have it back after a restart. The computer has to be awake.
 
-Use **Connect** in the main window. The gear next to the computer's name changes the relay address and the name.
+Use **Connect** in the main window. The gear next to the computer's name changes the relay address, Companion site and name. Connect v5 adds post-quantum signatures and key exchange. After upgrading, replace each Agent’s ID in the relay allowlist and pair every device again.
 
 ## Pair a device
 
-1. On the Agent choose **Pair a device**. Select the access under **New device gets**. A new selection makes a new code.
-2. On a phone, scan the QR code and confirm. Or open the relay address in its browser and scan or type the code there.
+1. On the Agent choose **Pair a device**. Choose **Phone** (the default) or **Desktop** under **Device type**. For Desktop, choose the access level too. Each change generates a new code.
+2. On a phone, scan the QR code and confirm. Or open the Companion site in its browser and scan or type the code there.
 3. On a computer, open **Connect** and enter the same relay address. Paste the link or type the nine digits under **Control another computer**, then choose **Connect**.
-4. If you typed the digits, compare the eight characters on both screens and choose **Allow** on the Agent. **Decline** if they differ or if you did not expect the request.
+4. If you typed the digits, compare the eight characters on both screens and choose **Allow** on the Agent, then **Codes match** on the Controller. **Decline** if they differ or if you did not expect the request.
 
 The QR code and the link connect at once, because they contain the Agent's identity. Send the link only to yourself. Links and codes work once, for five minutes, and a new one cancels the one before. An Agent can have up to 24 paired devices.
 
@@ -38,11 +38,12 @@ The QR code and the link connect at once, because they contain the Agent's ident
 
 | Access | What the device may do |
 | --- | --- |
-| **Chats** | Start chats, send messages, stop turns, answer questions and approvals, read files and changes |
+| **Phone** | Start chats, send and queue messages, stop turns and answer questions and approval requests. No direct file, Git, task or terminal access. |
+| **Desktop · Chats** | Also read files and review changes |
 | **Chats and edits** | Also edit files, stage, commit, sync with origin and discard in the worktrees of agents |
 | **Full control** | Also edit the original folders, run tasks and terminals, use language servers, merge and publish |
 
-Change it at any time next to the device in **Connect** on the Agent. It applies at once.
+Change the device type or access level in **Connect** on the Agent. Changes apply immediately. Existing pairings keep their access as **Desktop** until you change them. Select **Phone** for any previously paired phone you want to restrict.
 
 - A device sees every shared project and all chats in it.
 - A chat that a device starts in a Git repository gets its own worktree. Your folder keeps its files and its branch.
@@ -61,9 +62,11 @@ With a relay and a paired Agent, open **Project tree settings** in **Projects** 
 
 In either combined view, opening a chat switches to its computer. Switch back to **Selector** to see your saved local project groups.
 
-Choose **New agent chat** on the project row to start in that project. The new chat button on the tab bar uses the current directory, including the current worktree. Use the arrow beside it to choose the provider for new chats. **Files**, **Changes** and **Runs** open from the tab bar when your access allows them. Select the same tool again to hide it.
+Choose **New agent chat** on the project row to start in that project. The new chat button on the tab bar uses the current directory, including the current worktree. Use the arrow beside it to choose the provider for new chats. **Files** and **Changes** open from the tab bar when your access allows them. Select the same tool again to hide it.
 
-Use the usual chat controls to choose a provider, model, thinking level and mode. **Refresh models** checks the provider on the Agent. Until it reports models you can still use its default. Changing providers continues the chat in a new session in the same workspace, with the most recent page of messages and your draft. The original chat stays available. Access is set on the Agent.
+With **Full control**, the terminal icon in the tab bar opens the usual **Terminal** panel. It shows Connect terminals and task output for the selected Agent project or chat worktree. Terminals opened directly on the Agent desktop stay private to that window. In **Tasks**, expand a shared task to review its command and choose **Run on Agent**. Use **Take control** to interact with a terminal owned by another paired device. Press **Alt+Left** to return to your local terminals.
+
+Use the usual chat controls to choose a provider, model, thinking level and mode. The Controller asks the Agent for its available models the first time you use each provider on a connection. The provider’s default works while the list loads. Select a model to see which thinking levels it supports. If the list is empty, check the provider sign-in on the Agent and choose **Refresh models**. Changing providers continues the chat in a new session in the same workspace, with the most recent page of messages and your draft. The original chat stays available. Access is set on the Agent.
 
 | Key | Action |
 | --- | --- |
@@ -89,7 +92,7 @@ If a connection drops while you change something, the change may or may not have
 
 ### On a phone
 
-Open the relay address and add it to the Home Screen. On an iPhone, do this before you pair and scan the code inside the Home Screen app, because Safari keeps its pairings separately. **Desktops** lists the paired computers. **Projects** has the chats, **Needs Attention** the open questions and approvals, and **Files** the files, changes and runs. Turn on alerts under **Settings → Notifications** for each computer.
+Open the Companion site and add it to the Home Screen. On an iPhone, do this before you pair and scan the code inside the Home Screen app, because Safari keeps its pairings separately. **Desktops** lists the paired computers. **Projects** has the chats and **Needs Attention** lists open questions and approvals. The **Phone** device type hides **Files** and blocks workspace tools. Turn on alerts under **Settings → Notifications** for each computer.
 
 ## Use a terminal instead
 
@@ -98,24 +101,22 @@ Open the relay address and add it to the Home Screen. On an iPhone, do this befo
 - **Windows.** The installer adds `ce-ade` to your user `PATH`. Reopen your terminal after an update.
 - **macOS and Linux.** Put the executable on `PATH` as `ce-ade`, or use its full path.
 
-Set the relay key in the environment the first time.
+Run `ce-ade daemon id` and ask the relay operator to allow that ID first.
 
 ```powershell
-$env:CE_ADE_RELAY_KEY = "..."
-ce-ade daemon start --relay https://relay.example.org --project "D:\Projects\MyApp"
+ce-ade daemon start --relay https://relay.example.org --companion https://phone.example.org --project "D:\Projects\MyApp"
 ce-ade daemon pair --access edit
 ```
 
 ```sh
-export CE_ADE_RELAY_KEY=...
-ce-ade daemon start --relay https://relay.example.org --project /srv/my-app
+ce-ade daemon start --relay https://relay.example.org --companion https://phone.example.org --project /srv/my-app
 ce-ade daemon pair --access edit
 ```
 
 | Command | What it does |
 | --- | --- |
 | `ce-ade daemon start` | Turns remote access on and returns. Add `--project PATH` for each folder. A new list replaces the old one. `--name NAME` sets the name. |
-| `ce-ade daemon pair` | Shows a link and a code, waits for the device and asks before it allows a typed code. `--access` takes `chat`, `edit` or `full`. The default is `edit`. |
+| `ce-ade daemon pair` | Shows a link and a code, waits for the device and asks before it allows a typed code. `--access` takes `phone`, `chat`, `edit` or `full`. The default is `edit`. |
 | `ce-ade daemon status` | Shows the relay connection and the shared projects |
 | `ce-ade daemon devices` | Lists the paired devices with their IDs |
 | `ce-ade daemon access DEVICE full` | Changes what a device may do |
@@ -137,7 +138,7 @@ A changed relay address needs new pairings for the devices that control this com
 
 | What you see | What to do |
 | --- | --- |
-| **Needs the relay key** | Enter the key of the relay that you use now, or have its operator add the computer ID. A relay with a new key needs the new one. |
+| **Needs relay approval** | Choose **Copy computer ID**, have the operator allow it on this relay, then choose **Retry**. |
 | **Reconnecting…** | Check the relay address and the internet connection. ce-ade keeps trying. |
 | **Another ce-ade with this computer's identity is already connected** | A copy of the state folder is in use somewhere else. Turn off remote access there. |
 | The code is not accepted | It is older than five minutes, was used, or a newer one replaced it. Choose **Pair a device** again. Both sides need the same relay address. |
@@ -153,6 +154,6 @@ A changed relay address needs new pairings for the devices that control this com
 
 ## Saved data
 
-`connect/connect.json` in the state folder has the relay, shared projects and paired devices. `connect/identity.json` has the private key of this computer. On Windows the folder is `%LOCALAPPDATA%\ce-ade\state\connect`. Do not share it, sync it or copy it to another computer. If you delete it, pair every device again.
+`connect/connect.json` in the state folder has the relay, shared projects and paired devices. `connect/identity.json` contains public keys and OS key references or Windows-protected ciphertext. Keep the original OS account and key store available. On Linux, install `secret-tool` and unlock the desktop Secret Service. On Windows the folder is `%LOCALAPPDATA%\ce-ade\state\connect`. Do not share it, sync it or copy it to another computer. If you delete it, pair every device again.
 
-An earlier version used a separate Node.js host and server tokens. ce-ade takes over its identity, relay registration, projects and worktrees once and leaves remote access off. Turn it on and pair your devices again. Node.js is no longer needed for it.
+An earlier version used a separate Node.js host and server tokens. ce-ade takes over its identity, projects and worktrees once and leaves remote access off. Turn it on and pair your devices again. Node.js is no longer needed for it.

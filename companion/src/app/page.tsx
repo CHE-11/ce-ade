@@ -7,12 +7,12 @@ import { CompanionShell } from "../components/CompanionShell";
 import { WorkspacePane } from "../components/WorkspacePane";
 import { openComputer, type MobileClient, type View } from "../lib/feed";
 import { useInstalledMobileApp } from "../hooks/useInstalledMobileApp";
-import { identity, invitation, pair, validComputer, type Computer, type Invitation } from "../lib/relay";
+import { identity, invitation, pair, relayOrigin, validComputer, type Computer, type Invitation } from "../lib/relay";
 import { linkPush, unlinkPush, setPush, takeNotificationTarget, updateAppBadge } from "../lib/push";
 import { watchBuild, type UpdateState } from "../lib/updates";
 import { UpdateBanner, UpdateContext } from "../components/CompanionUpdates";
 
-const storage = "computers.v4", last = "computers.last.v4";
+const storage = "computers.v6", last = "computers.last.v6";
 function computers(): Computer[] {
   try {
     const saved = JSON.parse(localStorage.getItem(storage) ?? "[]");
@@ -20,7 +20,7 @@ function computers(): Computer[] {
   } catch { return []; }
 }
 type Link = { client: MobileClient; view?: View };
-type Pairing = { status: string; match?: string; failed: boolean };
+type Pairing = { status: string; match?: string; failed: boolean; confirm?: () => void };
 
 export default function Page(){
   const { active: mobile, installed } = useInstalledMobileApp();
@@ -142,7 +142,7 @@ export default function Page(){
     cancelPairing.current = () => { active = false; cancel?.(); };
     void identity().then(self => {
       if (!active) return;
-      cancel = pair({ self, name: name.trim() || "My phone", origin: location.origin, invitation,
+      cancel = pair({ self, name: name.trim() || "My phone", origin: relayOrigin, invitation,
         update: state => { if (active) setPairing(state); },
         paired(computer) {
           if (!active) return;
@@ -180,8 +180,8 @@ export default function Page(){
       const link = invitation(location.href, location.origin);
       if (location.hash) history.replaceState(null, "", "/");
       if (link) setInvite(link);
-      // Earlier versions kept two separate lists. Those computers have to be paired again.
-      for (const key of ["relay.computers.v3", "relay.last.v3"]) localStorage.removeItem(key);
+      // Discard old connection lists, including the v4 protocol’s v5 storage keys.
+      for (const key of ["relay.computers.v3", "relay.last.v3", "computers.v4", "computers.last.v4", "computers.v5", "computers.last.v5"]) localStorage.removeItem(key);
       const list = computers();
       setSaved(list);
       const params = new URLSearchParams(location.search);
@@ -264,7 +264,7 @@ export default function Page(){
       return <Activity key={owner} mode={owner === current ? "visible" : "hidden"}>
         <CompanionShell client={client} feed={feed} error={feed.online ? "" : view?.status ?? "Connecting…"} disconnect={disconnect}
           forget={forget} leave={leave}
-          files={view?.shared && <WorkspacePane owner={owner} view={view} />}
+          files={view?.shared && view.shared.files !== "none" && <WorkspacePane owner={owner} view={view} />}
           openChat={openChat?.owner === owner ? openChat.chat : undefined}
           onOpenChat={() => setOpenChat(latest => latest === openChat ? undefined : latest)}
           onAddDesktop={() => { setReturnTo(owner); select(""); }}
@@ -279,6 +279,7 @@ export default function Page(){
       {pairing && !pairing.failed ? <>
         <p id="pairing-status" role="status">{pairing.status}</p>
         {pairing.match && <strong id="pairing-match" className="text-center font-mono text-2xl tracking-widest">{pairing.match}</strong>}
+        {pairing.confirm && <button id="pairing-confirm" className="primary" onClick={pairing.confirm}>Codes match</button>}
         <button id="pairing-cancel" onClick={stopPairing}>Cancel</button>
       </> : <>
         {!returnTo && saved.map(pc => <div id={"computer-" + pc.owner} key={pc.owner}>

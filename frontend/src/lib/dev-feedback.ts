@@ -10,7 +10,7 @@ import { inputBusy } from "./input-gate";
 import { interactionMetrics } from "./interaction-metrics";
 import { sessionKey, useAgents } from "./stores/agents";
 import { tabTitle, useEditor } from "./stores/editor";
-import { useLayout } from "./stores/layout";
+import { isToolId, TOOL_LABELS, useLayout } from "./stores/layout";
 import { useProjectIndex } from "./stores/project-index";
 import { useProjects } from "./stores/projects";
 import { useTerminals } from "./stores/terminals";
@@ -234,8 +234,28 @@ export function useDevFeedback(input: DevWorkspaceInput) {
       if (controller.signal.aborted || !/^component-picked-[a-f0-9-]{36}$/.test(payload)) return;
       await emit(payload, await pickComponent(controller.signal));
     });
+    const view = getCurrentWebviewWindow().listen<{ reply: string; query: string; navigate: boolean }>("dev-view", async ({ payload }) => {
+      if (controller.signal.aborted || !/^dev-view-[a-f0-9-]{36}$/.test(payload.reply)) return;
+      try {
+        const params = new URLSearchParams(payload.query);
+        if (payload.navigate === true) {
+          await revealView(params, controller.signal);
+          await flush(true);
+        }
+        const id = params.get("id");
+        if (id) {
+          const el = document.getElementById(id);
+          await emit(payload.reply, { id, inView: !!el && inView(el), focused: !!el && el === document.activeElement });
+        } else {
+          await emit(payload.reply, { nodes: collectUi(params.get("idPrefix") ?? "") });
+        }
+      } catch (error) {
+        await emit(payload.reply, { error: error instanceof Error ? error.message : "Could not inspect the debug view." });
+      }
+    });
     return () => {
       controller.abort();
+      void view.then(unlisten => unlisten());
       void subscription.then(unlisten => unlisten());
     };
   }, []);
@@ -485,15 +505,78 @@ function workspaceSection(input: DevWorkspaceInput) {
   };
 }
 
-function collectUi() {
-  const nodes: { id: string; tag: string; role: string | null; text: string; disabled: boolean }[] = [];
+// Hit testing catches scrolled-out rows and controls behind a dialog even
+// when they still have layout boxes. Sample the visible part of large panels.
+function inView(el: HTMLElement) {
+  if (!isVisible(el)) return false;
+  const rect = el.getBoundingClientRect();
+  const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
+  const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
+  if (right <= left || bottom <= top) return false;
+  for (const [x, y] of [[0.5, 0.5], [0.1, 0.1], [0.9, 0.9], [0.1, 0.9], [0.9, 0.1]]) {
+    if (el.contains(document.elementFromPoint(left + (right - left) * x, top + (bottom - top) * y))) return true;
+  }
+  return false;
+}
+
+// Only the debug CLI requests navigation. Use workbench commands and a small
+// set of non-mutating menu openers, never arbitrary clicks or scripts.
+async function revealView(params: URLSearchParams, signal: AbortSignal) {
+  const panel = params.get("panel"), tab = params.get("tab"), open = params.get("open"), id = params.get("id");
+  if (panel && tab) throw Error("Choose a panel or an existing tab.");
+  if (panel) {
+    if (!isToolId(panel)) throw Error("Available panels: " + Object.keys(TOOL_LABELS).join(", "));
+    useLayout.getState().showTool(panel);
+  }
+  if (tab) {
+    const editor = useEditor.getState();
+    if (!editor.groups.some(group => group.tabs.includes(tab))) throw Error("Choose an open tab ID from workspace.");
+    editor.activate(tab);
+  }
+
+  // Hidden WebViews can pause animation frames. Allow lazy panels to mount.
+  const deadline = performance.now() + 3500;
+  const settle = () => new Promise<void>(resolve => window.setTimeout(resolve, 80));
+  async function reveal(target: string) {
+    do {
+      signal.throwIfAborted();
+      const el = document.getElementById(target);
+      if (el && isVisible(el)) {
+        el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+        if (inView(el)) return el;
+      }
+      await settle();
+    } while (performance.now() < deadline);
+    throw Error("Cannot see " + target + ". Check the profile, panel, dialog and required data in workspace and ui_tree.");
+  }
+  await settle();
+  if (open) {
+    const button = await reveal(open);
+    const allowed = ["projects-host", "projects-tree-settings", "connect-settings-toggle", "connect-tab-settings-toggle"];
+    if (!(button instanceof HTMLButtonElement) || button.disabled || button.getAttribute("aria-disabled") === "true" ||
+        (!allowed.includes(open) && !button.classList.contains("combobox-trigger"))) {
+      throw Error("Only enabled app comboboxes, Projects menus and Connect settings can be opened.");
+    }
+    if (button.getAttribute("aria-expanded") !== "true") button.click();
+    await settle();
+    if (button.getAttribute("aria-expanded") !== "true") throw Error("The requested menu did not open.");
+  }
+  if (id) {
+    const el = await reveal(id);
+    if (el.tabIndex >= 0 && !el.matches(":disabled")) el.focus({ preventScroll: true });
+    await settle();
+  }
+}
+
+function collectUi(prefix = "") {
+  const nodes: { id: string; tag: string; role: string | null; text: string; disabled: boolean; inView?: boolean; focused?: boolean }[] = [];
   // Stop traversal at the snapshot cap. Skip entire hidden and high-volume
   // subtrees instead of materializing every ID and walking its ancestors.
   const walker = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_ELEMENT, {
     acceptNode(node) {
       const el = node as Element;
       if (el.matches("head, [hidden], .hidden, .xterm-rows, .monaco-editor")) return NodeFilter.FILTER_REJECT;
-      return el.id ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+      return el.id && el.id.startsWith(prefix) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
     },
   });
   while (nodes.length < UI_LIMIT) {
@@ -504,6 +587,7 @@ function collectUi() {
     }
     nodes.push({
       id: el.id,
+      ...(prefix && { inView: inView(el), focused: el === document.activeElement }),
       tag: el.tagName.toLowerCase(),
       role: el.getAttribute("role"),
       text: ownText(el).replace(/\s+/g, " ").trim().slice(0, TEXT_LIMIT),

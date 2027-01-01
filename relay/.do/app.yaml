@@ -1,0 +1,34 @@
+name: ce-ade-relay
+region: sfo
+services:
+- name: relay
+  source_dir: relay
+  environment_slug: node-js
+  github:
+    repo: CHE-11/ce-ade
+    branch: main
+    deploy_on_push: false
+  build_command: pnpm install --frozen-lockfile
+  run_command: pnpm start
+  http_port: 3000
+  health_check:
+    http_path: /healthz
+  instance_count: 1
+  instance_size_slug: apps-s-1vcpu-0.5gb
+  envs:
+  - key: COMPANION_ORIGIN
+    scope: RUN_TIME
+    value: https://companion.example.org
+  - key: COMPANION_DESKTOP_IDS
+    scope: RUN_TIME
+    value: ""
+  - key: TRUST_DO_INGRESS
+    scope: RUN_TIME
+    value: "true"
+ingress:
+  rules:
+  - component:
+      name: relay
+    match:
+      path:
+        prefix: /

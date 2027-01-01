@@ -1,6 +1,7 @@
 // Read-only stdio MCP server for the running ce-ade debug window.
 // Uses only Node.js built-ins so it works even in worktrees without mcp/node_modules.
 
+import { parseArgs } from "node:util";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,7 +18,10 @@ const profiles = new Map([
 
 const INSTRUCTIONS = `Read-only dev feedback for the ce-ade debug window ("ce-ade (dev)").
 Use profile "controller" or "agent" to inspect Run Dev Pair. Omit profile for ordinary development.
-Use app_status, workspace, ui_tree, and console to verify app changes. Inspect screenshot alongside ui_tree for visual changes on Windows.
+Use app_status, workspace, ui_tree and console. Before visual checks, open the changed panel or tab and reveal the actual control.
+From the repo root use the separate debug CLI, e.g. node mcp/dev-server.mjs view --panel connect --id connect-host-toggle.
+Use --profile controller or --profile agent for Run Dev Pair. Check ui_tree with the target idPrefix. On Windows pass its exact visible ID to screenshot as targetId.
+Verify the image shows the requested state. An unrelated viewport is not evidence. If blocked, report the unverified state.
 If app_status reports running: false, use the tasks MCP. ${NOT_RUNNING}`;
 
 const tools = [
@@ -39,7 +43,7 @@ const tools = [
     name: "ui_tree",
     title: "UI tree",
     description:
-      "Visible elements in the ce-ade window that have an id, with tag, role, trimmed text, and disabled state.",
+      "Inspect the debug UI. Supply idPrefix for a fresh lookup including inView and focused. Check inView before screenshot.",
     inputSchema: {
       type: "object",
       properties: {
@@ -53,8 +57,14 @@ const tools = [
   {
     name: "screenshot",
     title: "Debug app screenshot",
-    description: "Capture the main ce-ade webview viewport as a PNG on Windows, including in Run Dev Hidden. Excludes native dialogs and separate webviews.",
-    inputSchema: { type: "object", properties: {} },
+    description: "Capture a Windows debug PNG after confirming targetId is in view. Open the relevant panel, menu or tab first. Excludes native dialogs and separate webviews.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        targetId: { type: "string", minLength: 1, description: "Exact ID of the changed panel or control confirmed in ui_tree." },
+        wholeWindow: { type: "boolean", description: "Only for an explicit whole-window check without a particular target." },
+      },
+    },
   },
   {
     name: "console",
@@ -71,13 +81,26 @@ for (const tool of tools) {
   };
 }
 
-async function runTool(name, args) {
+export async function runTool(name, args, request = loadFeedback) {
   const profile = args?.profile ?? "dev";
   if (!profiles.has(profile)) return fail("Unknown debug profile.");
-  const load = path => loadFeedback(profile, path);
+  const load = path => request(profile, path);
   if (name === "screenshot") {
+    const id = typeof args?.targetId === "string" ? args.targetId.trim() : "";
+    if (!id && args?.wholeWindow !== true) return fail("Use ui_tree to confirm the changed control, then supply its exact targetId. Use wholeWindow only for whole-window checks.");
+    const check = async () => {
+      const view = await load("view?" + new URLSearchParams({ id }));
+      if (!view.ok) return view.message;
+      if (view.body.id !== id || view.body.inView !== true) {
+        return "Target is missing, offscreen or covered. Open the correct view with node mcp/dev-server.mjs view, then check ui_tree on the same profile.";
+      }
+    };
+    const before = id && await check();
+    if (before) return fail(before);
     const loaded = await load("screenshot");
     if (!loaded.ok) return fail(loaded.message);
+    const after = id && await check();
+    if (after) return fail(after);
     const { data } = loaded.body;
     if (typeof data !== "string" || !data.startsWith("iVBORw0KGgo")) {
       return fail("The debug app did not return a PNG.");
@@ -102,13 +125,10 @@ async function runTool(name, args) {
     return ok(loaded.body.workspace);
   }
   if (name === "ui_tree") {
-    const loaded = await load();
-    if (!loaded.ok) {
-      return fail(loaded.message);
-    }
-    const ui = Array.isArray(loaded.body.ui) ? loaded.body.ui : [];
     const prefix = typeof args?.idPrefix === "string" ? args.idPrefix : "";
-    const nodes = prefix ? ui.filter((node) => typeof node?.id === "string" && node.id.startsWith(prefix)) : ui;
+    const loaded = await load(prefix ? "view?" + new URLSearchParams({ idPrefix: prefix }) : "feedback");
+    if (!loaded.ok) return fail(loaded.message);
+    const nodes = (prefix ? loaded.body.nodes : loaded.body.ui) ?? [];
     return ok({ count: nodes.length, nodes });
   }
   if (name === "console") {
@@ -121,7 +141,7 @@ async function runTool(name, args) {
   return fail(`Unknown tool ${name}.`);
 }
 
-async function loadFeedback(profile, path = "feedback") {
+async function loadFeedback(profile, path = "feedback", method = "GET") {
   const endpoint = await readEndpoint(profiles.get(profile));
   const missing = profile === "dev" ? NOT_RUNNING : "Check Run Dev Pair and the " + profile + " window.";
   if (!endpoint) {
@@ -129,9 +149,10 @@ async function loadFeedback(profile, path = "feedback") {
   }
   try {
     const response = await fetch(`http://127.0.0.1:${endpoint.port}/${path}`, {
+      method,
       headers: { Authorization: `Bearer ${endpoint.token}` },
       redirect: "error",
-      signal: AbortSignal.timeout(path === "screenshot" ? 15000 : 2000),
+      signal: AbortSignal.timeout(path === "screenshot" ? 15000 : path.startsWith("view?") ? 6000 : 2000),
     });
     if (response.status === 401) {
       return {
@@ -302,9 +323,29 @@ function takeHeaders(buffer, offset) {
   }
 }
 
+// Navigation is an explicit CLI command, never a tool on the read-only stdio server.
+async function view() {
+  const { values: { profile = "dev", ...target } } = parseArgs({
+    args: process.argv.slice(3),
+    options: { profile: { type: "string" }, panel: { type: "string" }, tab: { type: "string" },
+      open: { type: "string" }, id: { type: "string" } },
+  });
+  if (!profiles.has(profile)) throw Error("Unknown debug profile.");
+  if (!target.id && !target.panel && !target.tab && !target.open) {
+    throw Error("Use view [--profile dev|controller|agent] [--panel TOOL | --tab ID] [--open MENU_ID] [--id ELEMENT_ID].");
+  }
+  const loaded = await loadFeedback(profile, "view?" + new URLSearchParams(target), "POST");
+  if (!loaded.ok) throw Error(loaded.message);
+  if (target.id && (loaded.body.id !== target.id || !loaded.body.inView)) {
+    throw Error("The target left the viewport. Recheck workspace and ui_tree.");
+  }
+  console.log(JSON.stringify({ profile, ...target, inView: loaded.body.inView, focused: loaded.body.focused,
+    next: "Confirm the changed state with ui_tree and screenshot on this profile." }));
+}
+
 let buffer = Buffer.alloc(0);
 let queue = Promise.resolve();
-process.stdin.on("data", (chunk) => {
+function receive(chunk) {
   buffer = Buffer.concat([buffer, chunk]);
   for (;;) {
     const frame = takeFrame(buffer);
@@ -322,4 +363,13 @@ process.stdin.on("data", (chunk) => {
       }),
     );
   }
-});
+}
+
+if (import.meta.main ?? (process.argv[1] === fileURLToPath(import.meta.url))) {
+  if (process.argv[2] === "view") {
+    try { await view(); }
+    catch (error) { console.error(error.message); process.exitCode = 1; }
+  } else {
+    process.stdin.on("data", receive);
+  }
+}

@@ -125,11 +125,14 @@ pub(super) fn adopt_previous_host(home: &Path) -> Result<(), String> {
         previous = std::env::home_dir().unwrap_or_default().join(".ce-ade-remote");
     }
     let read = |name: &str| std::fs::read(previous.join(name)).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-    let Some(identity) = read("identity.json") else { return Ok(()) };
+    if !previous.join("identity.json").is_file() { return Ok(()); }
     // Two hosts with one identity would push each other off the relay.
     if let Some(session) = read("session.json") {
         stop_previous_host(&session);
     }
+    // Migrate the old file in place before copying any identity metadata.
+    super::wire::Identity::load(&previous)?;
+    let identity = read("identity.json").ok_or("Could not open the previous host identity.")?;
     let saved = read("hosting.json").unwrap_or_default();
     let settings = &saved["settings"];
     let projects: Vec<super::Project> = settings["projects"].as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(|path| {
@@ -139,9 +142,9 @@ pub(super) fn adopt_previous_host(home: &Path) -> Result<(), String> {
     let origin = settings["origin"].as_str().and_then(|origin| super::relay::origin(origin).ok()).unwrap_or_default();
     let config = super::Config {
         version: super::VERSION, name: settings["name"].as_str().map(super::label).unwrap_or_default(),
-        credential: saved["enrollment"].as_str().filter(|_| !origin.is_empty()).map(str::to_owned),
+        retired_proof: None,
         // Hosting again is the user's decision, because every device has to pair again.
-        relay: origin, hosting: false, projects, devices: Vec::new(),
+        relay: origin, companion: String::new(), hosting: false, projects, all_projects: None, devices: Vec::new(),
     };
     std::fs::create_dir_all(home).map_err(|error| error.to_string())?;
     for entry in std::fs::read_dir(&previous).into_iter().flatten().flatten() {
@@ -175,18 +178,19 @@ fn stop_previous_host(session: &Value) {
 
 const HELP: &str = "Usage: ce-ade daemon <command>
 
-  start [--relay https://HOST] [--project PATH ...] [--name NAME]
+  start [--relay https://HOST] [--companion https://SITE] [--project PATH ...] [--name NAME]
                              Let paired devices use these projects. Later starts keep the settings.
-                             Set CE_ADE_RELAY_KEY to the relay's enrollment key the first time.
-  pair [--access chat|edit|full]
+                             Ask the relay operator to allow the ID printed by ce-ade daemon id.
+  pair [--access phone|chat|edit|full]
                              Show a link and a code for a phone or another computer.
   status                     Show the relay connection and the shared projects.
   devices                    List the paired devices.
-  access DEVICE chat|edit|full
+  access DEVICE phone|chat|edit|full
   forget DEVICE              Disconnect a device and remove its access.
   id                         Print this computer's relay ID.
   stop                       Turn off remote access. Agents and pairings stay.
 
+phone Chat and queue messages without direct file, Git or terminal access.
 chat  Work with agents in their own worktrees, answer their requests and read files.
 edit  Also edit and commit in those worktrees.
 full  Also edit the original folders, use terminals and tasks, merge and publish.
@@ -231,7 +235,7 @@ fn run(args: &[String]) -> Result<(), String> {
     match (command, options.words.as_slice()) {
         ("start", []) => {
             let mut request = json!({"action": "configure", "hosting": true});
-            for (key, value) in [("relay", options.relay), ("name", options.name), ("relayKey", std::env::var("CE_ADE_RELAY_KEY").ok())] {
+            for (key, value) in [("relay", options.relay), ("companion", options.companion), ("name", options.name)] {
                 if let Some(value) = value {
                     request[key] = json!(value);
                 }
@@ -250,7 +254,7 @@ fn run(args: &[String]) -> Result<(), String> {
             print_status(&view)
         }
         ("pair", []) => pair(options.access.as_deref().unwrap_or("edit")),
-        ("status", []) => print_status(&call(json!({"action": "state"}))?),
+        ("status", []) => print_status(&call(json!({"action": "state", "statusOnly": true}))?),
         ("devices", []) => {
             for device in call(json!({"action": "state"}))?["devices"].as_array().into_iter().flatten() {
                 let text = |key: &str| device[key].as_str().unwrap_or("-");
@@ -277,6 +281,7 @@ fn run(args: &[String]) -> Result<(), String> {
 #[derive(Default)]
 struct Options {
     relay: Option<String>,
+    companion: Option<String>,
     name: Option<String>,
     access: Option<String>,
     projects: Vec<String>,
@@ -290,6 +295,7 @@ impl Options {
         while let Some(arg) = args.next() {
             let mut value = || args.next().cloned().ok_or_else(|| format!("{arg} needs a value."));
             match arg.as_str() {
+                "--companion" => options.companion = Some(value()?),
                 "--relay" => options.relay = Some(value()?),
                 "--name" => options.name = Some(value()?),
                 "--access" => options.access = Some(value()?),
@@ -315,24 +321,32 @@ fn print_status(view: &Value) -> Result<(), String> {
         println!("  {project}");
     }
     if text("status") == "unregistered" {
-        return Err(format!("Set CE_ADE_RELAY_KEY to the relay's COMPANION_ENROLLMENT_KEY and start again, or add this ID to COMPANION_DESKTOP_IDS:\n{}", text("id")));
+        return Err(format!("Ask the operator to add this computer ID to COMPANION_DESKTOP_IDS and retry.\n{}", text("id")));
     }
     Ok(())
 }
 
 fn pair(access: &str) -> Result<(), String> {
-    if !["chat", "edit", "full"].contains(&access) {
-        return Err("Choose chat, edit or full access.".into());
+    if !["phone", "chat", "edit", "full"].contains(&access) {
+        return Err("Choose phone, chat, edit or full access.".into());
     }
     let known = |view: &Value| view["devices"].as_array().map_or(0, |devices| devices.iter().filter(|device| device["role"] == "controller").count());
-    let before = known(&call(json!({"action": "state"}))?);
+    let state = call(json!({"action": "state"}))?;
+    // An older daemon would silently grant Edit for an unrecognized level.
+    if access == "phone" && !state["shareAll"].is_boolean() {
+        return Err("Restart the daemon to enable Phone permissions.".into());
+    }
+    let before = known(&state);
     let mut view = call(json!({"action": "pair", "access": access}))?;
     let (mut shown, mut asked) = (false, String::new());
     loop {
         if let Some(code) = view["invite"]["code"].as_str().filter(|_| !shown) {
             shown = true;
-            println!("Open this link on the other device, or enter the code there. Both work once, for five minutes.\n\n  {}\n\n  {} {} {}\n",
-                view["invite"]["link"].as_str().unwrap_or_default(), &code[..3], &code[3..6], &code[6..]);
+            if let Some(link) = view["invite"]["link"].as_str().filter(|s| !s.is_empty()) {
+                println!("Open this private Companion link on your device or use the code below.\n\n  {link}\n");
+            }
+            println!("Enter this code on the other device within five minutes.\n\n  {} {} {}\n",
+                &code[..3], &code[3..6], &code[6..]);
         }
         if let Some(matching) = view["request"]["match"].as_str().filter(|matching| *matching != asked) {
             asked = matching.to_owned();
@@ -386,7 +400,7 @@ mod tests {
         adopt_previous_host(&home).unwrap();
         let config: super::super::Config = serde_json::from_slice(&std::fs::read(home.join("connect.json")).unwrap()).unwrap();
         assert_eq!(super::super::wire::Identity::load(&home).unwrap().id, first.id);
-        assert_eq!((config.name.as_str(), config.relay.as_str(), config.credential.as_deref()), ("Office", "https://relay.example", Some("proof")));
+        assert_eq!((config.name.as_str(), config.relay.as_str()), ("Office", "https://relay.example"));
         assert_eq!(config.projects, [super::super::Project { id, path: project }]);
         assert!(!config.hosting && config.devices.is_empty() && home.join(format!("worktrees-{id}.json")).is_file());
         // A second start leaves what the user changed since then.

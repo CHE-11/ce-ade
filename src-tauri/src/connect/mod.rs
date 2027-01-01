@@ -23,7 +23,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use uuid::Uuid;
 
-const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 5;
 const INVITE: Duration = Duration::from_secs(300);
 const DEVICES: usize = 24;
 const PROJECTS: usize = 32;
@@ -36,6 +36,8 @@ const POLL: Duration = Duration::from_secs(20);
 #[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Access {
+    /// Phone can participate in chats but has no workspace tools.
+    Phone,
     /// Chat with agents, answer their requests and read files. Agents edit in their own worktrees.
     Chat,
     /// Also edit files in those worktrees, commit and sync.
@@ -68,6 +70,9 @@ struct Device {
     name: String,
     role: Role,
     key: String,
+    /// SHA-256 of the paired Controller’s ML-DSA public key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    controller_pin: Option<String>,
     /// For a Controller.
     #[serde(default)]
     access: Access,
@@ -97,12 +102,21 @@ struct Config {
     version: u32,
     name: String,
     relay: String,
-    /// Proves to the relay that its operator allowed this computer to host.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    credential: Option<String>,
+    companion: String,
+    #[serde(rename = "credential", skip_serializing)]
+    retired_proof: Option<String>,
     hosting: bool,
+    /// Explicit shares survive switching to and from the Projects list.
     projects: Vec<Project>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    all_projects: Option<Vec<Project>>,
     devices: Vec<Device>,
+}
+
+impl Config {
+    fn shared(&self) -> &[Project] {
+        self.all_projects.as_deref().unwrap_or(&self.projects)
+    }
 }
 
 /// Sharing the same folder again finds the worktrees that its agents made before.
@@ -196,7 +210,6 @@ struct State {
 
 struct Hub {
     origin: String,
-    credential: Option<String>,
     _connection: relay::Handle,
 }
 
@@ -214,6 +227,17 @@ static SERVICE: OnceLock<Result<Arc<Service>, String>> = OnceLock::new();
 
 pub(crate) fn home() -> PathBuf {
     crate::app_settings::state_folder().join("connect")
+}
+
+/// A busy daemon can outlive an upgrade. Keep revocation available without
+/// letting a new window open a legacy session or display an obsolete ID.
+pub(crate) fn check_protocol(protocol: u32, request: &Value) -> Result<(), String> {
+    if protocol == VERSION || request["action"] == "forget"
+        || request == &json!({"action": "configure", "hosting": false})
+    {
+        return Ok(());
+    }
+    Err(format!("Update and restart the daemon in Settings > Agents > Agent runtime to use Connect v{VERSION}."))
 }
 
 /// Starts Connect inside the daemon. Hosting resumes when it was on.
@@ -254,7 +278,17 @@ impl Service {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Config::default(),
             Err(error) => return Err(format!("Could not read {}: {error}", file.display())),
         };
-        config.version = VERSION;
+        // Upgrading the wire protocol retires grants. Removing a registration proof does not.
+        let remove_proof = config.retired_proof.take().is_some();
+        if config.version != VERSION || remove_proof {
+            if config.version != VERSION {
+                config.devices.clear();
+                config.version = VERSION;
+            }
+            if file.is_file() {
+                write_private(&file, &json!(config))?;
+            }
+        }
         if config.name.is_empty() {
             config.name = computer_name();
         }
@@ -287,6 +321,13 @@ impl Service {
     /// Saves first, so a full disk never leaves access that the user believes is gone.
     fn save(&self, state: &mut State, next: Config) -> Result<(), String> {
         write_private(&self.home.join("connect.json"), &json!(next))?;
+        let removed = state.config.shared().iter().any(|project| !next.shared().contains(project));
+        for peer in state.peers.values_mut() {
+            if removed || state.config.devices.iter().any(|old| peer.is(&old.id)
+                && next.devices.iter().any(|new| new.id == old.id && new.access < old.access)) {
+                peer.restrict();
+            }
+        }
         state.config = next;
         self.touch(state);
         Ok(())
@@ -297,12 +338,11 @@ impl Service {
     }
 
     /// Remembers a computer that let this one in.
-    fn learn(&self, device: Device) -> Result<(), String> {
-        let mut state = self.state();
+    fn learn(&self, state: &mut State, device: Device) -> Result<(), String> {
         let mut next = state.config.clone();
         next.devices.retain(|known| known.id != device.id);
         next.devices.push(device);
-        self.save(&mut state, next)
+        self.save(state, next)
     }
 
     fn sweep(&self) {
@@ -336,7 +376,7 @@ impl Service {
             return;
         }
         let current = self.state().host.clone();
-        let shared = current.map_or_else(|| host::Host::open(self), Ok).and_then(|host| host.share(&config.projects).map(|()| host));
+        let shared = current.map_or_else(|| host::Host::open(self), Ok).and_then(|host| host.share(config.shared()).map(|()| host));
         match shared {
             Ok(host) => self.state().host = Some(host),
             Err(error) => {
@@ -350,12 +390,12 @@ impl Service {
         }
         host::refresh(self);
         let mut state = self.state();
-        let same = state.hub.as_ref().is_some_and(|hub| hub.origin == config.relay && hub.credential == config.credential);
+        let same = state.hub.as_ref().is_some_and(|hub| hub.origin == config.relay);
         if !same || matches!(state.status, Status::Unregistered | Status::Failed(_)) {
             host::disconnect(&mut state);
             state.status = Status::Connecting;
             let connection = relay::open(&config.relay, Arc::new(host::Hub::new(self, &state)));
-            state.hub = Some(Hub { origin: config.relay, credential: config.credential, _connection: connection });
+            state.hub = Some(Hub { origin: config.relay, _connection: connection });
         }
         self.touch(&mut state);
     }
@@ -372,11 +412,12 @@ impl Service {
         let config = &state.config;
         let now = UNIX_EPOCH.elapsed().map_or(0, |time| time.as_millis() as u64);
         json!({
-            "revision": state.revision, "id": self.identity.id, "name": config.name, "relay": config.relay,
+            "revision": state.revision, "id": self.identity.id, "name": config.name, "relay": config.relay, "companion": config.companion,
             "hosting": config.hosting, "status": status, "error": error,
-            "projects": config.projects.iter().map(|project| crate::files::display_path(&project.path)).collect::<Vec<_>>(),
+            "shareAll": config.all_projects.is_some(),
+            "projects": config.shared().iter().map(|project| crate::files::display_path(&project.path)).collect::<Vec<_>>(),
             "invite": state.invite.as_ref().filter(|invite| invite.offered).map(|invite| json!({
-                "code": invite.code, "link": wire::link(&config.relay, &self.identity, &invite.secret), "access": invite.access,
+                "code": invite.code, "link": wire::link(&config.companion, &self.identity, &invite.secret), "access": invite.access,
                 "expires": now + invite.expires.saturating_duration_since(Instant::now()).as_millis() as u64,
             })),
             "request": state.pending.as_ref().and_then(|sid| state.peers.get(sid)).map(host::Peer::request),
@@ -424,8 +465,14 @@ impl Service {
                 let link = self.state().channels.get(id).map(|channel| channel.link.clone()).ok_or("The connection ended.")?;
                 return if action == "send" { link.send(&request["packet"]) } else { Ok(link.receive(request["seen"].as_u64())) };
             }
-            "configure" => self.configure(&request)?,
-            "pair" => host::invite(self, serde_json::from_value(request["access"].clone()).unwrap_or_default())?,
+            "configure" | "syncProjects" => self.configure(&request)?,
+            "pair" => {
+                let access = match request.get("access") {
+                    Some(value) => serde_json::from_value(value.clone()).map_err(|_| "Unknown access level.")?,
+                    None => Access::Phone,
+                };
+                host::invite(self, access)?;
+            }
             "cancelPairing" => {
                 let mut state = self.state();
                 host::cancel_invite(&mut state);
@@ -436,6 +483,12 @@ impl Service {
                 let mut state = self.state();
                 let link = control::Link::pairing(self, &state, text(&request, "code")?)?;
                 state.joining = Some(link.dial());
+                self.touch(&mut state);
+            }
+            "confirmJoin" => {
+                let mut state = self.state();
+                let link = state.joining.as_ref().ok_or("The pairing request ended.")?.link.clone();
+                link.confirm(&mut state, text(&request, "match")?)?;
                 self.touch(&mut state);
             }
             "cancelJoin" => {
@@ -480,21 +533,33 @@ impl Service {
             next.name = Some(label(name)).filter(|name| !name.is_empty()).ok_or("Enter a name for this computer.")?;
         }
         if let Some(address) = request["relay"].as_str() {
-            let address = relay::origin(address)?;
-            if address != next.relay {
-                // A proof is worth nothing to another relay's operator.
-                next.credential = None;
-            }
-            next.relay = address;
+            next.relay = relay::origin(address)?;
         }
-        if let Some(key) = request["relayKey"].as_str().map(str::trim).filter(|key| !key.is_empty()) {
-            if key.len() < 32 {
-                return Err("The relay key has at least 32 characters. Copy COMPANION_ENROLLMENT_KEY from your relay.".into());
-            }
-            next.credential = Some(wire::credential(&self.identity.id, key));
+        if let Some(site) = request["companion"].as_str() {
+            next.companion = if site.trim().is_empty() { String::new() } else {
+                relay::origin(site).map_err(|_| "Enter the Companion site's HTTPS address without a path.")?
+            };
         }
-        if let Some(paths) = request["projects"].as_array() {
-            next.projects = self.projects(&next.projects, paths)?;
+        if !next.companion.is_empty() && next.companion == next.relay {
+            return Err("Use separate addresses for Companion and the relay.".into());
+        }
+        let sync = request["action"] == "syncProjects";
+        if sync && state.config.all_projects.is_none() {
+            // A delayed Projects update must never turn automatic sharing back on.
+            return Ok(());
+        }
+        if sync || request["shareAll"] == true {
+            let paths = request["localProjects"].as_array().ok_or("The local project list is missing.")?;
+            let projects = self.projects(&next.projects, paths, true)?;
+            if next.all_projects.as_ref() == Some(&projects) && sync {
+                return Ok(());
+            }
+            next.all_projects = Some(projects);
+        } else if request["shareAll"] == false || request["projects"].is_array() {
+            next.all_projects = None;
+            if let Some(paths) = request["projects"].as_array() {
+                next.projects = self.projects(&next.projects, paths, false)?;
+            }
         }
         if let Some(hosting) = request["hosting"].as_bool() {
             next.hosting = hosting;
@@ -502,14 +567,18 @@ impl Service {
         if next.hosting && next.relay.is_empty() {
             return Err("Enter your relay's address first.".into());
         }
+        let moved = next.companion != state.config.companion || next.relay != state.config.relay;
         self.save(&mut state, next)?;
+        if moved {
+            host::cancel_invite(&mut state);
+        }
         drop(state);
         self.apply();
         Ok(())
     }
 
-    fn projects(&self, known: &[Project], paths: &[Value]) -> Result<Vec<Project>, String> {
-        if paths.len() > PROJECTS {
+    fn projects(&self, known: &[Project], paths: &[Value], automatic: bool) -> Result<Vec<Project>, String> {
+        if !automatic && paths.len() > PROJECTS {
             return Err(format!("Share up to {PROJECTS} projects."));
         }
         let own = self.home.canonicalize().map_err(|error| error.to_string())?;
@@ -517,10 +586,13 @@ impl Service {
         for path in paths {
             let shown = path.as_str().ok_or("Choose a project folder.")?;
             let path = Path::new(shown);
-            let path = path.canonicalize().ok().filter(|found| path.is_absolute() && found.is_dir() && found.parent().is_some())
-                .ok_or_else(|| format!("Choose an existing project folder, not a drive: {shown}"))?;
+            let Some(path) = path.canonicalize().ok().filter(|found| path.is_absolute() && found.is_dir() && found.parent().is_some()) else {
+                if automatic { continue; }
+                return Err(format!("Choose an existing project folder, not a drive: {shown}"));
+            };
             // An agent works inside these folders and must never find this computer's keys there.
-            if own.starts_with(&path) {
+            if own.starts_with(&path) || path.starts_with(&own) {
+                if automatic { continue; }
                 return Err(format!("{shown} contains ce-ade's own settings. Choose a project inside it."));
             }
             if projects.iter().all(|project| project.path != path) {
@@ -544,7 +616,7 @@ mod tests {
 
     #[test]
     fn levels_include_the_ones_below() {
-        assert!(Access::Chat < Access::Edit && Access::Edit < Access::Full);
+        assert!(Access::Phone < Access::Chat && Access::Chat < Access::Edit && Access::Edit < Access::Full);
     }
 
     #[test]
@@ -566,17 +638,53 @@ mod tests {
     }
 
     #[test]
-    fn secrets_stay_out_of_the_view_and_another_relay_gets_no_proof() {
+    fn stale_daemon_cannot_open_sessions_or_supply_old_ids() {
+        let old: crate::daemon::Hello = serde_json::from_value(json!({"protocol": 1})).unwrap();
+        for version in [old.connect_protocol, 4, VERSION + 1] {
+            for action in ["state", "open", "join", "send", "receive", "pair", "update", "configure"] {
+                let request = json!({"action": action});
+                assert!(check_protocol(version, &request).is_err());
+                assert!(check_protocol(VERSION, &request).is_ok());
+            }
+            assert!(check_protocol(version, &json!({"action": "forget", "device": "old"})).is_ok());
+            assert!(check_protocol(version, &json!({"action": "configure", "hosting": false})).is_ok());
+            assert!(check_protocol(version, &json!({"action": "configure", "hosting": false, "projects": []})).is_err());
+        }
+    }
+
+    #[test]
+    fn a_v5_upgrade_retires_grants_once_and_keeps_host_settings() {
+        let folder = tempfile::tempdir().unwrap();
+        let home = folder.path().join("connect");
+        let file = home.join("connect.json");
+        let old = json!({"version": 4, "name": "Office", "relay": "https://relay.example", "credential": "proof",
+            "devices": [{"id": "a", "name": "Phone", "role": "controller", "key": "k", "access": "full"}]});
+        write_private(&file, &old).unwrap();
+        let load = || Service::open(home.clone(), folder.path().join("daemon")).unwrap();
+        let service = load();
+        assert!(service.state().config.devices.is_empty());
+        let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["version"], VERSION);
+        assert_eq!(saved["devices"], json!([]));
+        assert!(saved.get("credential").is_none());
+        assert_eq!(saved["name"], "Office");
+        assert!(service.request(json!({"action":"configure","companion":"https://relay.example/"})).is_err());
+        assert!(service.request(json!({"action":"configure","companion":"https://phone.example/path"})).is_err());
+        let view = service.request(json!({"action":"configure","companion":"https://phone.example/"})).unwrap();
+        assert_eq!(view["companion"], "https://phone.example");
+        saved["devices"] = old["devices"].clone();
+        saved["devices"][0]["controllerPin"] = json!("b".repeat(64));
+        saved["credential"] = old["credential"].clone();
+        write_private(&file, &saved).unwrap();
+        assert_eq!(load().state().config.devices.len(), 1);
+        assert!(!std::fs::read_to_string(file).unwrap().contains("credential"));
+    }
+
+    #[test]
+    fn relay_configuration_requires_a_secure_address() {
         let (_folder, service) = service();
-        let key = "operator-key-operator-key-operator-key";
-        let view = service.request(json!({"action": "configure", "relay": "https://one.example/", "relayKey": key})).unwrap();
-        let proof = service.state().config.credential.clone().unwrap();
+        let view = service.request(json!({"action": "configure", "relay": "https://one.example/"})).unwrap();
         assert_eq!(view["relay"], "https://one.example");
-        assert!(!view.to_string().contains(&proof));
-        let saved = std::fs::read_to_string(service.home.join("connect.json")).unwrap();
-        assert!(saved.contains(&proof) && !saved.contains(key));
-        service.request(json!({"action": "configure", "relay": "https://two.example"})).unwrap();
-        assert_eq!(service.state().config.credential, None);
         assert!(service.request(json!({"action": "configure", "relay": "http://two.example"})).is_err());
         assert!(service.request(json!({"action": "pair"})).unwrap_err().contains("Turn on"));
     }

@@ -34,9 +34,27 @@ Each tool accepts an optional `profile`. Omit it for the ordinary debug window, 
 
 - `app_status`: reports whether the debug app is reachable, its PID, title, readiness, and snapshot age.
 - `workspace`: returns workspace roots, selection, active repository, dialogs, changed file names, and recent activity.
-- `ui_tree`: returns visible elements with IDs, including their tag, role, text, and disabled state. Optionally pass `idPrefix` to filter IDs.
-- `screenshot` returns the main WebView2 viewport as a PNG on Windows, even for hidden runs. It captures rendered content on demand, including visible text. Native dialogs and embedded browser webviews are separate.
+- `ui_tree`: returns visible elements with IDs, including their tag, role, text, and disabled state. Pass `idPrefix` to query the live UI before the snapshot size limit and see `inView` and `focused`.
+- `screenshot` takes an exact `targetId` and returns the main WebView2 viewport as a PNG on Windows, even for hidden runs. The target must be in view before and after capture. Use `wholeWindow: true` only to inspect the entire window. It captures rendered content on demand, including visible text. Native dialogs and embedded browser webviews are separate.
 - `console`: returns recent console warnings, errors, and unhandled exceptions.
+
+## Inspect a specific control
+
+The MCP tools are read-only. The separate `view` command navigates the debug workbench without bringing it to the foreground. For example, run this from the repository root to open Connect and reveal the remote access switch.
+
+```sh
+node mcp/dev-server.mjs view --panel connect --id connect-host-toggle
+```
+
+Use the panel key from `workspace` or pass `--tab` with the ID of an existing editor tab. Use `--open` to expand an app combobox, the Projects computer selector, project tree settings or Connect settings. The command scrolls to the requested ID and focuses it when possible. It cannot submit a form or select a menu option.
+
+For example, with **Run Dev Pair** and the Agent's Connect tab active, inspect the open project picker.
+
+```sh
+node mcp/dev-server.mjs view --profile agent --open connect-tab-host-projects-add --id connect-tab-host-projects-add-browse
+```
+
+Use the same profile for `ui_tree` and `screenshot`. Pass the option ID as `idPrefix` and look for the exact ID with `inView: true`. Pass it as `targetId` and verify the image shows the intended state. An offscreen or covered element may still be in the layout. If a required state is unavailable, report that gap and use a relevant native test.
 
 ## How it works
 

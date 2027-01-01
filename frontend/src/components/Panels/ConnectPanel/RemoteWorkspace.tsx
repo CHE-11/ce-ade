@@ -13,9 +13,10 @@ import type { ComposerInputHandle } from "../../Agent/ComposerInput";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Files, Folder, GitBranch, MessageSquarePlus, RefreshCw, SquareTerminal } from "lucide-react";
 import type { ConnectDevice } from "../../../../../types/git";
-import { HostRuns } from "../../../../../companion/src/components/HostRuns";
+import { useAgentRuns, useFollowAgentRuns } from "@/lib/connect/runs";
 import { WorkspaceFiles, WorkspaceUI, type EditorProps } from "../../../../../companion/src/components/WorkspaceFiles";
 import type { Catalog, Change, Chat, History, HostMode, Live, Session } from "../../../../../companion/src/lib/daemon";
+import { isThinkingLevel } from "@/lib/agent-models";
 import { useConnect } from "@/lib/stores/connect";
 import { useComputerLink, useComputers } from "@/lib/connect/computers";
 import { monaco, setupMonaco } from "@/lib/monaco/setup";
@@ -162,7 +163,7 @@ function Chats({ host, session, drafts, wide, visible }: { visible: boolean; hos
   const [tabs, setTabs] = useState<OpenChat[]>(selections.get(host)?.tabs ?? []);
   const [selected, setSelected] = useState(selections.get(host)?.chat ?? "");
   const [workspace, setWorkspace] = useState(selections.get(host)?.workspace ?? "");
-  const [view, setView] = useState<"chats" | "files" | "changes" | "runs">("chats");
+  const [view, setView] = useState<"chats" | "files" | "changes">("chats");
   const [visited, setVisited] = useState<string[]>([]);
   const listed = catalog?.chats.find(row => row.id === selected);
   // Catalog pages change as turns finish. Only use stable workspace IDs
@@ -235,7 +236,8 @@ function Chats({ host, session, drafts, wide, visible }: { visible: boolean; hos
   const files = catalog?.files === "read" || catalog?.files === "write";
   const execution = catalog?.execution;
   const canRun = !!(execution?.terminal || execution?.tasks.length);
-  const tool = !space || (view === "changes" && !space.git) || (view === "runs" ? !canRun : !files) ? "chats" : view;
+  useFollowAgentRuns(host, session, space?.id, visible && canRun);
+  const tool = !space || (view === "changes" && !space.git) || !files ? "chats" : view;
   const split = wide && !!selected && tool !== "chats";
   const fileView = (tool === "files" || tool === "changes") && files;
   const activeId = space?.id;
@@ -297,6 +299,15 @@ function Chats({ host, session, drafts, wide, visible }: { visible: boolean; hos
   const canCreate = !!agent && online && !creating;
   const bindings = useSettings(state => state.keybindings);
   useKeybindings([
+    { id: "toggle-terminal", label: "Toggle terminal", group: "Terminal", global: true,
+      keybinding: shortcutBinding("toggle-terminal", bindings), run: () => useLayout.getState().toggleTool("terminal") },
+    { id: "toggle-bottom", label: "Toggle bottom panel", group: "View", global: true,
+      keybinding: shortcutBinding("toggle-bottom", bindings), run: () => useLayout.getState().toggleBottom() },
+    { id: "show-tasks", label: "Show Tasks", group: "View", global: true,
+      keybinding: shortcutBinding("show-tasks", bindings), run: () => useLayout.getState().toggleTool("tasks") },
+    { id: "new-terminal", label: "New terminal", group: "Terminal", global: true,
+      keybinding: shortcutBinding("new-terminal", bindings), disabled: !execution?.terminal || !online || !space,
+      run: () => useAgentRuns.getState().current?.launch() },
     { id: "agent-new-chat", label: "New agent chat", group: "Agent", global: true,
       keybinding: shortcutBinding("agent-new-chat", bindings), disabled: !space || !canCreate,
       run: () => void create() },
@@ -346,7 +357,6 @@ function Chats({ host, session, drafts, wide, visible }: { visible: boolean; hos
   const controls = [
     { id: "files", label: "Files", icon: Files, enabled: files },
     { id: "changes", label: "Changes", icon: GitBranch, enabled: files && space?.git },
-    { id: "runs", label: "Runs", icon: SquareTerminal, enabled: canRun },
   ] as const;
   const button = "flex size-6 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 aria-pressed:bg-zinc-800 aria-pressed:text-sky-400 focus-visible:ring-1 focus-visible:ring-sky-400 disabled:opacity-40";
   return <>
@@ -358,6 +368,11 @@ function Chats({ host, session, drafts, wide, visible }: { visible: boolean; hos
             title={label} aria-pressed={tool === id} className={button} onClick={() => browse(tool === id ? "chats" : id)}>
             <Icon id={"daemon-" + id + "-icon"} size={14}/>
           </button>)}
+        {space && canRun && <button id="daemon-runs-tab" type="button" aria-label="Show Agent terminal"
+          title={["Show Agent terminal", shortcutLabel("toggle-terminal", bindings)].filter(Boolean).join(" · ")}
+          className={button} onClick={() => useLayout.getState().showTool(execution?.terminal ? "terminal" : "tasks")}>
+          <SquareTerminal id="daemon-runs-icon" size={14}/>
+        </button>}
         <button id="daemon-new" type="button" aria-label="New agent chat" title={["New agent chat", shortcutLabel("agent-new-chat", bindings), agent, access].filter(Boolean).join(" · ")}
           disabled={!space || !canCreate} onClick={() => void create()} className={button}>
           <MessageSquarePlus id="daemon-new-icon" size={14}/>
@@ -379,14 +394,11 @@ function Chats({ host, session, drafts, wide, visible }: { visible: boolean; hos
       {selected && catalog && <div id="daemon-selected" className={cn("min-h-0 min-w-0 flex-1 flex-col overflow-auto",
         !split && tool !== "chats" ? "hidden" : "flex", split && "col-start-2 row-start-1 border-l border-zinc-800")}>
       <ChatSession key={selected} host={host} session={session} chat={selected} drafts={drafts} workspace={files ? active?.id : undefined}
-      catalog={catalog} agent={current?.provider ?? agent} creating={creating} refreshModels={refresh}
+      catalog={catalog} agent={current?.provider ?? agent} creating={creating}
       switchProvider={next => create(next, selected)} ready={!!current && !!active}
       modes={!!catalog?.modes} build={!!(catalog?.edit && active && (active.managed || (!active.git && active.writable)))}
       directory={active?.managed ? active.name : "Project directory"} access={access}
       path={catalog.projects[project]} showFiles={files && active ? () => browse(fileView ? "chats" : "files") : undefined}/></div>}
-      {catalog && tool === "runs" && space && canRun && <div id="daemon-run-pane" className="col-start-1 row-start-1 min-h-0 min-w-0 flex-1 overflow-auto p-2 text-xs">
-        <HostRuns key={space.id} session={session} workspace={space.id} terminal={!!execution?.terminal}/>
-      </div>}
       {!selected && tool === "chats" && catalog && <div id="daemon-start-hint" className="m-auto flex max-w-full flex-col items-center gap-2 p-4 text-center text-xs text-zinc-400">
         {space && directories.length > 1 && <Combobox id="daemon-project" value={space.id} aria-label="Project directory" className="max-w-full"
           onValueChange={id => { setWorkspace(id); setOffset(0); }}>
@@ -404,10 +416,10 @@ function Chats({ host, session, drafts, wide, visible }: { visible: boolean; hos
   </>;
 }
 
-function ChatSession({ host, session, chat, directory, access, path, showFiles, drafts, modes, build, workspace, catalog, agent, switchProvider, ready, creating, refreshModels }: {
+function ChatSession({ host, session, chat, directory, access, path, showFiles, drafts, modes, build, workspace, catalog, agent, switchProvider, ready, creating }: {
   directory: string; access: string; path?: string; showFiles?: () => void;
   host: string; agent: string; catalog: Catalog; ready: boolean; creating: boolean;
-  switchProvider: (next: string) => void; refreshModels: () => void;
+  switchProvider: (next: string) => void;
   workspace?: string;
   modes: boolean; build: boolean;
   session: Session; chat: string; drafts: Map<string, string>;
@@ -420,13 +432,24 @@ function ChatSession({ host, session, chat, directory, access, path, showFiles, 
   const [mode, setMode] = useState<HostMode>(settings.get(key)?.mode ?? "agent");
   const [model, setModel] = useState(settings.get(key)?.model ?? "");
   const [thinking, setThinking] = useState<ThinkingMode | null>(settings.get(key)?.thinking ?? null);
-  const [probing, setProbing] = useState(false);
   const chatSettings = useSettings(state => state.chat);
-  const models = catalog.models?.[agent];
+  const installed = catalog.providers.includes(agent);
+  const probeModels = useComputers(state => state[host]?.probeModels);
+  const probe = useComputers(state => state[host]?.modelProbes[agent]);
+  const canProbe = !!catalog.refreshModels && ready && installed && online;
+  useEffect(() => {
+    if (canProbe) probeModels?.(agent);
+  }, [agent, canProbe, probeModels, session]);
+
+  const models = installed ? catalog.models?.[agent] : undefined;
+  const names = catalog.modelNames?.[agent];
+  const efforts = catalog.efforts?.[agent];
   const quotes = useMemo(() => (models ?? []).map(id => ({
-    id, name: id, inputPerMillion: NaN, outputPerMillion: NaN,
-  })), [models]);
-  const offered = model ? catalog.efforts?.[agent]?.[model] : undefined;
+    id, name: names?.[id] || id, inputPerMillion: NaN, outputPerMillion: NaN,
+    reasoningEfforts: efforts?.[id]?.filter(isThinkingLevel),
+  })), [models, names, efforts]);
+  const defaultModel = catalog.defaultModels?.[agent] ?? (models?.length === 1 ? models[0] : undefined);
+  const offered = efforts?.[model || defaultModel || ""] ?? [];
   const options = [
     { id: "agent", label: "Agent", hint: "Work in the shared workspace" },
     ...(modes ? [
@@ -538,8 +561,8 @@ function ChatSession({ host, session, chat, directory, access, path, showFiles, 
   const queue = history?.queue;
   const queueing = !!running && !!queue;
   const full = (queue?.length ?? 0) >= 20;
-  const invalid = !options.some(option => option.id === mode) || (model && !models?.includes(model)) ||
-    (thinking && (!catalog.efforts || (offered && !offered.includes(thinking))));
+  const invalid = !installed || !options.some(option => option.id === mode) || (model && !models?.includes(model)) ||
+    (thinking && !offered.includes(thinking));
   const canSubmit = ready && !creating && !invalid && online && !busy && !!history && !!draft.trim() &&
     (queueing ? !full : !running && !queue?.length);
   function submit() {
@@ -590,23 +613,16 @@ function ChatSession({ host, session, chat, directory, access, path, showFiles, 
   };
   const stop = () => running && void perform(() => client.call("cancel", { chat, turn: running }));
   const focus = () => input.current?.focusAtLastCaret();
-  async function probe() {
-    setProbing(true);
-    setError("");
-    try {
-      const result = await client.call("models", { provider: agent });
-      if (!result.refreshed) throw new Error("No models reported. Check the provider on that computer.");
-      refreshModels();
-    } catch (error) { setError(message(error)); }
-    finally { setProbing(false); }
-  }
   const ctrlEnter = chatSettings.sendKey === "ctrl-enter";
   return <AgentChat remote={remote} providers={catalog.providers} switchProvider={switchProvider}
     providerDisabled={!catalog.continueChat || !ready || !history || !!running || !!queue?.length || busy || creating || !online}
     earlier={history?.before && online ? older : undefined}
     notices={<div id="daemon-conversation" className="grid min-w-0 gap-1 px-2 text-xs empty:hidden">
       {(error || unread) && <div id="daemon-chat-error" role="alert" className="text-red-400">{error || unread} <Button id="daemon-reload" size="xs" disabled={!online} onClick={() => { setError(""); refresh(n => n + 1); }}>Reload</Button></div>}
-      {ready && invalid && <p id="daemon-invalid" role="alert">Choose an available model, thinking level and mode to send.</p>}
+      {ready && invalid && <p id="daemon-invalid" role="alert">{installed
+        ? "Choose an available model, thinking level and mode to send."
+        : "This provider is unavailable on the Agent. Choose another provider."}</p>}
+      {installed && probe?.error && <p id="daemon-model-error" role="status" className="text-amber-400">{probe.error}</p>}
     </div>}
     composer={{
       sid,
@@ -662,16 +678,17 @@ function ChatSession({ host, session, chat, directory, access, path, showFiles, 
             className="truncate rounded px-2 py-1 text-left hover:bg-zinc-800 aria-selected:bg-zinc-700 focus-visible:outline-sky-500">{path}</button>)}
         </div>,
       selectors: {
-        agent, model, catalog: quotes, modelsLoading: probing, modelTitle: "Models on the selected computer · " + agent,
+        agent, model, catalog: quotes, modelsLoading: !!probe?.loading,
+        modelTitle: "Models on the selected computer · " + agent + (defaultModel ? " · Default " + defaultModel : ""),
         setModel: value => { setModel(value); setThinking(null); focus(); },
-        allowThinking: !!catalog.efforts, offered, thinkingValue: thinking, thinkingOverride: thinking,
+        allowThinking: !!thinking || offered.some(isThinkingLevel), offered, thinkingValue: thinking, thinkingOverride: thinking,
         setThinking: value => { setThinking(value); focus(); },
         workMode: mode, setWorkMode: value => setMode(value as HostMode), options,
         closeMenu: focus, disabled: !ready || creating || busy,
       },
-      tools: catalog.refreshModels && <Button id="daemon-model-refresh" size="xs" variant="ghost" disabled={!online || probing || !ready}
-        onClick={probe} aria-label="Refresh models" title="Refresh models on the selected computer">
-          <RefreshCw id="daemon-model-refresh-icon" size={13} className={cn(probing && "motion-safe:animate-spin")}/>
+      tools: catalog.refreshModels && <Button id="daemon-model-refresh" size="xs" variant="ghost" disabled={!canProbe || probe?.loading}
+        onClick={() => probeModels?.(agent, true)} aria-label="Refresh models" title="Refresh models on the selected computer">
+          <RefreshCw id="daemon-model-refresh-icon" size={13} className={cn(probe?.loading && "motion-safe:animate-spin")}/>
         </Button>,
     }}>
     <div id="daemon-replies" className="max-h-[40%] shrink-0 overflow-auto px-2 text-xs">

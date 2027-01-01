@@ -6,9 +6,9 @@ You need an **Agent** (a computer with a signed-in provider), a **laptop** with 
 
 ## Set up
 
-1. Deploy the relay and install the same version of ce-ade on both computers.
+1. Deploy the relay and static Companion site on separate origins and install the same version of ce-ade on both computers.
 2. On the Agent, make a small Git repository with one commit outside of synced folders. Add a text file, a source file and a harmless task. Note the commit.
-3. In **Connect** on the Agent, enter the relay, turn on **Remote access to this computer**, register it and share only that repository. The status is **Ready**.
+3. In **Connect** on the Agent, enter the relay and trusted Companion addresses, turn on **Remote access to this computer**, register it and share only that repository. The status is **Ready**.
 4. Choose **Pair a device** with **Chats and edits**. Type the nine digits on the laptop. Both screens show the same eight characters. Choose **Allow**.
 5. Try the same digits on the phone. They must not work. Make a new code with **Chats and edits**, scan it with the phone and confirm.
 6. **Connect** on the Agent lists both devices. Close ce-ade on the Agent.

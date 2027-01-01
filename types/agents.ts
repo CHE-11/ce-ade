@@ -27,6 +27,7 @@ export interface AgentServiceStatus {
 
 export interface DaemonHello {
   protocol: number;
+  connectProtocol: number;
   build: string;
   pid: number;
   epoch: string;

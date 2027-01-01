@@ -11,9 +11,8 @@
   },
   "packageManager": "pnpm@11.27.1",
   "scripts": {
-    "dev": "node server.mjs --dev",
-    "build": "next build",
-    "start": "node server.mjs",
+    "dev": "next dev --hostname 127.0.0.1 --port 3000",
+    "build": "node build.mjs",
     "lint": "eslint .",
     "type-check": "next typegen && tsc --noEmit",
     "test": "vitest run tests/unit tests/integration",
@@ -21,6 +20,7 @@
     "verify": "pnpm type-check && pnpm lint && pnpm test && pnpm build"
   },
   "dependencies": {
+    "@noble/post-quantum": "0.8.2",
     "@simplewebauthn/browser": "^13",
     "lucide-react": "^0.577.0",
     "next": "^16",

@@ -250,6 +250,10 @@ impl Host for AppHost {
         }
     }
 
+    fn connect_protocol(&self) -> u32 {
+        crate::connect::VERSION
+    }
+
     fn connect(&self, request: Value) -> Result<Value, String> {
         crate::connect::request(request)
     }

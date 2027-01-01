@@ -2,14 +2,15 @@ import { useEffect, useState, type FormEvent } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { Monitor, QrCode, Settings, X } from "lucide-react";
+import { Folder, FolderOpen, FolderPlus, Monitor, QrCode, Settings, X } from "lucide-react";
 import type { ConnectAccess, ConnectRequest, ConnectView } from "../../../../../types/git";
 import { cn } from "@/lib/cn";
 import { sameProject } from "@/lib/paths";
-import { changeConnect, useConnect, watchConnect } from "@/lib/stores/connect";
+import { changeConnect, localProjectPaths, useConnect, watchConnect } from "@/lib/stores/connect";
 import { useEditor } from "@/lib/stores/editor";
 import { orderedProjects, useProjects } from "@/lib/stores/projects";
 import { Button } from "../../Button";
+import { Combobox } from "../../Combobox";
 import { DeviceRow } from "./DeviceRow";
 import { Invite, Request } from "./PairDevice";
 
@@ -20,7 +21,7 @@ const hint = "text-zinc-400";
 
 const statuses = {
   off: "Off", connecting: "Connecting…", online: "Ready", offline: "Reconnecting…",
-  unregistered: "Needs the relay key", failed: "Not connected",
+  unregistered: "Needs relay approval", failed: "Not connected",
 };
 
 /** Pairing and remote access, for this computer in both roles. The daemon owns everything it shows. */
@@ -67,7 +68,7 @@ function Connect({ id }: { id: string }) {
         </p>
       </div>
       {view.relay && <Button id={id + "-settings-toggle"} size="sm" variant="ghost" className={cn("size-7 shrink-0 p-0", settings && "bg-zinc-800 text-zinc-100")}
-        title="Name and relay" aria-label="Name and relay" aria-expanded={settings} aria-controls={id + "-settings"}
+        title="Name, relay and Companion" aria-label="Name, relay and Companion" aria-expanded={settings} aria-controls={id + "-settings"}
         onClick={() => showSettings(shown => !shown)}><Settings id={id + "-settings-icon"} size={14}/></Button>}
     </header>
     <Problem id={id + "-error"}>{error}</Problem>
@@ -82,20 +83,27 @@ function Setup({ id, view, close }: { id: string; view: ConnectView; close: () =
   const { busy, error, change } = useChange();
   const [name, setName] = useState(view.name);
   const [relay, setRelay] = useState(view.relay);
+  const [companion, setCompanion] = useState(view.companion ?? "");
   const pinned = view.devices.some(device => device.role === "controller") && relay.trim().replace(/\/$/, "") !== view.relay;
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (await change({ action: "configure", name, relay })) close();
+    if (await change({ action: "configure", name, relay, companion })) close();
   }
   return <form id={id} className="grid min-w-0 gap-2 border-t border-zinc-800 py-3" onSubmit={event => void save(event)}>
-    {!view.relay && <p id={id + "-intro"}>Computers and phones meet at your relay. Enter the same address on each of them.</p>}
+    {!view.relay && <p id={id + "-intro"}>Use the same relay on both computers. For phone pairing, add your trusted Companion site.</p>}
     <label id={id + "-relay-label"} className="grid gap-1">Relay address
       <input id={id + "-relay"} className={field} type="url" required placeholder="https://relay.example.org" spellCheck={false}
         value={relay} onChange={event => setRelay(event.target.value)}/>
     </label>
+    <label id={id + "-companion-label"} className="grid gap-1">Companion site (optional)
+      <input id={id + "-companion"} className={field} type="url" placeholder="https://phone.example.org" spellCheck={false}
+        aria-describedby={id + "-companion-hint"} value={companion} onChange={event => setCompanion(event.target.value)}/>
+    </label>
+    <p id={id + "-companion-hint"} className={hint}>QR links open this site. Use a trusted address separate from the relay.</p>
     <label id={id + "-name-label"} className="grid gap-1">Name of this computer
       <input id={id + "-name"} className={field} required maxLength={40} value={name} onChange={event => setName(event.target.value)}/>
     </label>
+    <ComputerId id={id + "-copy"} value={view.id}/>
     {pinned && <p id={id + "-moved"} className="text-amber-400">Devices that control this computer stay on the old relay until you pair them again.</p>}
     <Problem id={id + "-error"}>{error}</Problem>
     <div id={id + "-actions"} className="flex gap-2">
@@ -120,8 +128,10 @@ function Controller({ id, view }: { id: string; view: ConnectView }) {
     <h3 id={id + "-title"} className={title}>Control another computer</h3>
     {computers.map(device => <DeviceRow key={device.id} id={id + "-" + device.id} device={device}/>)}
     {waiting ? <div id={id + "-joining"} className="grid gap-2">
-      <p id={id + "-joining-status"} role="status">{joining.match ? "Allow this computer on the other one if it shows the same code." : joining.status}</p>
+      <p id={id + "-joining-status"} role="status">{joining.confirm ? "Continue only if you compared this code and approved it on the other computer." : joining.match ? "Allow this computer on the other one if it shows the same code." : joining.status}</p>
       {joining.match && <code id={id + "-match"} className="text-center text-lg tracking-widest select-text">{joining.match}</code>}
+      {joining.confirm && joining.match && <Button id={id + "-confirm"} size="sm" variant="primary" disabled={busy}
+        onClick={() => void change({ action: "confirmJoin", match: joining.match! })}>Codes match</Button>}
       <Button id={id + "-cancel"} size="sm" className="justify-self-start" onClick={() => void change({ action: "cancelJoin" })}>Cancel</Button>
     </div> : <form id={id + "-form"} className="flex min-w-0 gap-2" onSubmit={event => void join(event)}>
       <input id={id + "-code"} className={field} aria-label="Pairing code or link" placeholder="Pairing code or link" autoComplete="off" spellCheck={false}
@@ -137,6 +147,8 @@ function Controller({ id, view }: { id: string; view: ConnectView }) {
 function Agent({ id, view }: { id: string; view: ConnectView }) {
   const { busy, error, change, setError } = useChange();
   const project = useEditor(state => state.project);
+  const projects = useProjects(state => state.projects);
+  const loaded = useProjects(state => state.loaded);
   const devices = view.devices.filter(device => device.role === "controller");
   const pair = (access: ConnectAccess) => void change({ action: "pair", access });
   return <section id={id} aria-labelledby={id + "-title"} className={section}>
@@ -147,13 +159,14 @@ function Agent({ id, view }: { id: string; view: ConnectView }) {
         {statuses[view.status]}
       </span>}
       <button id={id + "-toggle"} type="button" role="switch" aria-labelledby={id + "-title"} aria-checked={view.hosting}
-        disabled={busy || !view.relay} title={view.relay ? undefined : "Enter your relay's address first"}
+        disabled={busy || !view.relay || (!view.hosting && view.shareAll && !loaded)} title={view.relay ? undefined : "Enter your relay's address first"}
         className={cn("inline-flex h-4 w-7 shrink-0 items-center rounded-full border focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 disabled:opacity-40",
           view.hosting ? "border-sky-500 bg-sky-600" : "border-zinc-600 bg-zinc-800")}
         onClick={() => void change({
           action: "configure", hosting: !view.hosting,
           // The open project is what someone wants to reach. They can change the list below.
-          ...(!view.hosting && !view.projects.length && project && { projects: [project] }),
+          ...(!view.hosting && !view.shareAll && !view.projects.length && project && { projects: [project] }),
+          ...(!view.hosting && view.shareAll && { shareAll: true, localProjects: localProjectPaths(projects) }),
         })}>
         <span id={id + "-thumb"} className={cn("size-2.5 rounded-full bg-white motion-safe:transition-transform", view.hosting ? "translate-x-3.5" : "translate-x-0.5")}/>
       </button>
@@ -161,54 +174,79 @@ function Agent({ id, view }: { id: string; view: ConnectView }) {
     <Problem id={id + "-error"}>{error || view.error}</Problem>
     {!view.hosting ? <p id={id + "-hint"} className={hint}>Work on this computer's projects from your phone or another computer.</p> : <>
       {view.status === "unregistered" && <Register id={id + "-register"} view={view}/>}
-      <Projects id={id + "-projects"} view={view} change={change} report={setError}/>
-      {devices.map(device => <DeviceRow key={device.id} id={id + "-" + device.id} device={device}/>)}
-      {view.invite ? <Invite id={id + "-invite"} invite={view.invite} pair={pair} busy={busy}/> :
-        <Button id={id + "-pair"} size="sm" variant="primary" className="justify-self-start" disabled={busy || view.status !== "online" || !view.projects.length}
-          title={!view.projects.length ? "Share a project first" : undefined} onClick={() => pair("chat")}>
+      <Projects id={id + "-projects"} view={view} busy={busy} change={change} report={setError}/>
+      <div id={id + "-controllers-heading"} className="mt-[10px] flex min-w-0 items-center justify-between gap-2">
+        <h4 id={id + "-controllers-title"} className="font-medium text-zinc-100">Connected Controllers</h4>
+        {!view.invite && <Button id={id + "-pair"} size="sm" variant="primary" className="shrink-0" disabled={busy || view.status !== "online" || !view.projects.length}
+          title={!view.projects.length ? "Share a project first" : undefined} onClick={() => pair("phone")}>
           <QrCode id={id + "-pair-icon"} size={14}/>Pair a device
         </Button>}
-      <label id={id + "-login-label"} className="flex items-center gap-2">
-        <input id={id + "-login"} type="checkbox" checked={view.login} disabled={busy}
-          onChange={event => void change({ action: "state", login: event.target.checked })}/>
-        Start when I log in
-      </label>
-      <p id={id + "-running"} className={hint}>Remote access stays on after you close ce-ade.</p>
+      </div>
+      {view.invite && <Invite id={id + "-invite"} invite={view.invite} pair={pair} busy={busy}/>}
+      {devices.map(device => <DeviceRow key={device.id} id={id + "-" + device.id} device={device}/>)}
+      <div id={id + "-startup"} className="m-[10px] grid min-w-0 justify-items-center gap-1 text-center">
+        <label id={id + "-login-label"} className="flex items-center gap-2">
+          <input id={id + "-login"} type="checkbox" checked={view.login} disabled={busy}
+            onChange={event => void change({ action: "state", login: event.target.checked })}/>
+          Start when I log in
+        </label>
+        <p id={id + "-running"} className={hint}>Remote access stays on after you close ce-ade.</p>
+      </div>
     </>}
   </section>;
 }
 
-/** Only a computer that others control has to be known to the relay. */
-function Register({ id, view }: { id: string; view: ConnectView }) {
-  const { busy, error, change } = useChange();
-  const [key, setKey] = useState("");
-  const [copied, setCopied] = useState("");
-  return <form id={id} className="grid min-w-0 gap-2 rounded-md border border-amber-500/40 p-2" onSubmit={event => {
-    event.preventDefault();
-    void change({ action: "configure", relayKey: key }).then(done => { if (done) setKey(""); });
-  }}>
-    <label id={id + "-label"} className="grid gap-1">Relay key
-      <input id={id + "-key"} className={field} type="password" autoComplete="off" value={key} onChange={event => setKey(event.target.value)}/>
-    </label>
-    <p id={id + "-hint"} className={hint}>
-      Enter your relay's COMPANION_ENROLLMENT_KEY once. ce-ade keeps a proof of it for this computer, not the key. You can also add this
-      computer's ID to COMPANION_DESKTOP_IDS.
-    </p>
-    <Problem id={id + "-error"}>{error}</Problem>
-    <div id={id + "-actions"} className="flex flex-wrap gap-2">
-      <Button id={id + "-save"} type="submit" size="sm" variant="primary" disabled={busy || !key.trim()}>Register</Button>
-      <Button id={id + "-copy"} size="sm" onClick={() => void writeText(view.id).then(() => setCopied("Copied"), () => setCopied(view.id))}>
-        {copied || "Copy computer ID"}
-      </Button>
-    </div>
-  </form>;
+function ComputerId({ id, value }: { id: string; value: string }) {
+  const [result, setResult] = useState<"copied" | "manual">();
+  return <>
+    <Button id={id} type="button" size="sm" className="justify-self-start" title={value}
+      onClick={() => void writeText(value).then(() => setResult("copied"), () => setResult("manual"))}>
+      {result === "copied" ? "Copied" : "Copy computer ID"}
+    </Button>
+    {result === "manual" && <code id={id + "-value"} tabIndex={0} className="min-w-0 break-all select-all">{value}</code>}
+  </>;
 }
 
-function Projects({ id, view, change, report }: {
-  id: string; view: ConnectView; change: (request: ConnectRequest) => Promise<boolean>; report: (error: string) => void;
+function Register({ id, view }: { id: string; view: ConnectView }) {
+  const { busy, error, change } = useChange();
+  return <div id={id} className="grid min-w-0 gap-2">
+    <p id={id + "-hint"} className={hint}>
+      Ask the relay operator to add this computer’s ID to the list of allowed computers, then retry.
+    </p>
+    <div id={id + "-actions"} className="flex flex-wrap gap-2">
+      <ComputerId id={id + "-copy"} value={view.id}/>
+      <Button id={id + "-retry"} size="sm" disabled={busy} onClick={() => void change({ action: "configure" })}>
+        {busy ? "Connecting…" : "Retry"}
+      </Button>
+    </div>
+    <Problem id={id + "-error"}>{error}</Problem>
+  </div>;
+}
+
+function projectOption(path: string, label: string, id: string) {
+  if (path === "browse") return <>
+    <FolderOpen id={id + "-icon"} aria-hidden size={15} className="shrink-0 text-zinc-400"/>
+    <span id={id + "-label"} className="text-[12px] font-medium">{label}</span>
+  </>;
+  return <>
+    <Folder id={id + "-icon"} aria-hidden size={15} className="shrink-0 text-zinc-400"/>
+    <span id={id + "-details"} title={path} className="grid w-0 grow gap-0.5">
+      <span id={id + "-label"} className="truncate text-[12px] font-medium">{label}</span>
+      <span id={id + "-path"} className="truncate text-left text-[11px] text-zinc-400 [direction:rtl]">
+        <bdi id={id + "-location"} dir="ltr">{path}</bdi>
+      </span>
+    </span>
+  </>;
+}
+
+function Projects({ id, view, busy, change, report }: {
+  id: string; view: ConnectView; busy: boolean; change: (request: ConnectRequest) => Promise<boolean>; report: (error: string) => void;
 }) {
   const known = useProjects(state => state.projects);
-  const others = orderedProjects(known).filter(project => !view.projects.some(path => sameProject(path, project.path)));
+  const loaded = useProjects(state => state.loaded);
+  const syncError = useConnect(state => state.projectSyncError);
+  const local = localProjectPaths(known);
+  const others = orderedProjects(known).filter(project => project.localPath && !view.projects.some(path => sameProject(path, project.path)));
   const share = (projects: string[]) => change({ action: "configure", projects });
   async function choose(value: string) {
     try {
@@ -216,16 +254,35 @@ function Projects({ id, view, change, report }: {
       if (path) await share([...view.projects, path]);
     } catch (error) { report(String(error)); }
   }
-  return <div id={id} className="grid min-w-0 gap-1">
-    {view.projects.map((path, index) => <div id={id + "-" + index} key={path} className="flex min-w-0 items-center gap-2">
-      <span id={id + "-path-" + index} className="min-w-0 flex-1 truncate" title={path}>{path}</span>
-      <Button id={id + "-remove-" + index} size="xs" variant="ghost" title="Stop sharing" aria-label={"Stop sharing " + path}
-        onClick={() => void share(view.projects.filter(item => item !== path))}><X id={id + "-remove-icon-" + index} size={13}/></Button>
-    </div>)}
-    <select id={id + "-add"} aria-label="Share a project" className={field} value="" onChange={event => void choose(event.target.value)}>
-      <option id={id + "-add-none"} value="" disabled>Share a project…</option>
+  return <div id={id} className="mt-[10px] grid min-w-0 gap-1">
+    <h4 id={id + "-label"} className="font-medium text-zinc-100">Projects</h4>
+    <label id={id + "-all-label"} className="flex items-center gap-2">
+      <input id={id + "-all"} type="checkbox" checked={!!view.shareAll} disabled={busy || !loaded || view.shareAll === undefined}
+        aria-describedby={id + "-hint"} onChange={event => void change(event.target.checked
+          ? { action: "configure", shareAll: true, localProjects: local }
+          : { action: "configure", shareAll: false })}/>
+      Share all projects
+    </label>
+    <p id={id + "-hint"} className={hint}>{view.shareAll === undefined
+      ? "Restart ce-ade and its daemon to enable Share all projects and Phone permissions."
+      : view.shareAll ? "New local projects are shared automatically. Turn this off to restore your manual list."
+      : "Include current and future local projects for every paired device."}</p>
+    {view.shareAll && loaded && local.length > view.projects.length &&
+      <p id={id + "-skipped"} className={hint}>Unavailable, duplicate or protected folders are skipped.</p>}
+    {view.shareAll && syncError && <Problem id={id + "-sync-error"}>{"Sharing may be out of date. Retrying… " + syncError}</Problem>}
+    {!view.shareAll && <Combobox id={id + "-add"} aria-label="Share a project" value="" placeholder="Share a project…"
+      className="mt-1 h-8 w-full text-[12px] font-normal" searchable={others.length > 0} searchLabel="Search projects"
+      placeholderIcon={<FolderPlus id={id + "-add-icon"} aria-hidden size={15} className="shrink-0 text-zinc-400"/>}
+      renderOption={projectOption} onValueChange={value => void choose(value)}>
       {others.map(project => <option id={id + "-add-" + project.id} key={project.id} value={project.path}>{project.name}</option>)}
       <option id={id + "-add-browse"} value="browse">Choose a folder…</option>
-    </select>
+    </Combobox>}
+    {view.projects.map((path, index) => <div id={id + "-" + index} key={path} className="flex min-w-0 items-center gap-2">
+      <span id={id + "-path-" + index} className="min-w-0 flex-1 truncate text-left [direction:rtl] focus-visible:whitespace-normal focus-visible:outline-sky-500" tabIndex={0} title={path}>
+        <bdi id={id + "-folder-" + index} dir="ltr">{path}</bdi>
+      </span>
+      {!view.shareAll && <Button id={id + "-remove-" + index} disabled={busy} size="xs" variant="ghost" title="Stop sharing" aria-label={"Stop sharing " + path}
+        onClick={() => void share(view.projects.filter(item => item !== path))}><X id={id + "-remove-icon-" + index} size={13}/></Button>}
+    </div>)}
   </div>;
 }

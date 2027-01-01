@@ -3,6 +3,7 @@ import { Loader2, RefreshCw } from "lucide-react";
 import { memo, useEffect, useMemo, useState } from "react";
 import { gatewayMetadata } from "@/lib/agent-models";
 import { gatewayModelDates, listAgentModels } from "@/lib/git-client";
+import { AiChatPresets } from "./AiChatPresets";
 import { GatewayModelTable } from "./GatewayModelTable";
 import type { AgentModelQuote, ModelDates, AiChatModel, AiChatProvider, AiChatSettings as AiChatSettingsData, AiChatStatus } from "../../../../types/git";
 import { hiddenAiChatModels } from "@/lib/ai-chat-models";
@@ -405,6 +406,9 @@ export const AiChatSettings = memo(function AiChatSettings({ busy, value, error,
         </div>
       </section>
       </>}
+
+      <AiChatPresets value={value} models={models} configured={providerConfigured} loading={modelsLoading}
+        busy={busy} onChange={onChange} />
 
       <section id="ai-chat-settings-models" className={cn("rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-3", modelsChanged)}>
         <div id="ai-chat-settings-models-header" className="flex flex-wrap items-start justify-between gap-2">

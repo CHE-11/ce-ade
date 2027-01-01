@@ -57,7 +57,7 @@ type ChangedInput = {
   commitVerbosity?: CommitVerbosity;
   agentAlerts?: AgentAlerts;
   aiChatAlerts?: AiChatAlerts;
-  aiChat?: Pick<AiChatSettings, "provider" | "models" | "hiddenModels" | "cloudflareAccountId" | "requestyRegion" | "litellmBaseUrl">;
+  aiChat?: Pick<AiChatSettings, "presets" | "provider" | "models" | "hiddenModels" | "cloudflareAccountId" | "requestyRegion" | "litellmBaseUrl">;
 };
 
 /** Ids of settings and sections whose value is not the built-in default. */
@@ -228,6 +228,7 @@ export function changedSettingIds(input: ChangedInput) {
   }
   if (input.aiChat) {
     const aiChat = input.aiChat;
+    mark("ai-chat-settings-presets", !!aiChat.presets?.length);
     mark("ai-chat-settings-provider", aiChat.provider !== DEFAULT_AI_CHAT_SETTINGS.provider);
     mark("ai-chat-settings-cloudflare-account", aiChat.cloudflareAccountId.trim() !== DEFAULT_AI_CHAT_SETTINGS.cloudflareAccountId);
     mark("ai-chat-settings-requesty-region", aiChat.requestyRegion !== DEFAULT_AI_CHAT_SETTINGS.requestyRegion);

@@ -430,6 +430,112 @@ test("a late completion updates only the original Chat Mode tab and uses its sto
   stop();
 });
 
+test("Agent preset popover explains stale choices inline and only applies valid presets", async () => {
+  const nodes = new Map();
+  const jsx = (_, props) => nodes.set(props.id, props);
+  const valid = { name: "Review", provider: "pi", model: "one", thinking: "low", mode: "plan" };
+  const presets = [
+    { ...valid, provider: "retired" }, { ...valid, model: "gone" },
+    { ...valid, thinking: "high" }, { ...valid, mode: "removed" }, valid,
+  ];
+  const agents = { presets, models: {}, hiddenModels: {}, workModes: [] };
+  const advertised = [{ agent: "pi", models: [{ id: "one", name: "One", efforts: ["low"] }] }];
+  const { AgentPresetMenuItems } = await loadHelper("../components/Agent/AgentPresetMenuItems", {
+    react: {}, "react/jsx-runtime": { jsx, jsxs: jsx }, "lucide-react": {}, "../ContextMenu": {},
+    "../ThinkingLevelIcon": { thinkingLevelColor: () => "" }, "./AgentBrandIcon": { hasAgentBrand: () => false },
+    "./useChatProviders": { useChatProviders: () => ({ agents: ["pi"], labelOf: id => id }) },
+    "../../lib/agent-models": await import("./agent-models.ts"),
+    "../../lib/agent-modes": await import("./agent-modes.ts"),
+    "../../lib/stores/settings": { useSettings: read => read({ agents }) },
+    "../../lib/stores/agent-catalog": { useAgentCatalog: read => read({ catalog: {}, advertised }) },
+  }, {}, ".tsx");
+  const applied = [];
+  const render = () => {
+    nodes.clear();
+    AgentPresetMenuItems({ sid: id => "tab-" + id, onPick: preset => applied.push(preset) });
+  };
+  render();
+  [/provider/i, /model/i, /thinking/i, /mode unavailable/i].forEach((reason, index) => {
+    const id = "tab-agent-preset-item-" + index;
+    assert.equal(nodes.get(id).disabled, true);
+    assert.match(nodes.get(id + "-error").children, reason);
+    nodes.get(id).onClick();
+  });
+  assert.equal(nodes.has("tab-agent-preset-item-4-error"), false);
+  nodes.get("tab-agent-preset-item-4").onClick();
+  assert.deepEqual(applied, [valid]);
+  advertised[0].models[0].efforts.push("high");
+  render();
+  assert.equal(nodes.has("tab-agent-preset-item-2-error"), false);
+  assert.equal(nodes.get("tab-agent-preset-item-2").disabled, false);
+});
+
+test("AI Chat preset editor filters models and lets a stale preset be repaired", async () => {
+  const nodes = new Map();
+  const jsx = (_, props) => nodes.set(props.id, props);
+  let edit;
+  const { AiChatPresets } = await loadHelper("../components/Settings/AiChatPresets", {
+    react: { useMemo: fn => fn(), useState: () => [edit, next => { edit = next; }] },
+    "react/jsx-runtime": { jsx, jsxs: jsx }, "react-dom": { createPortal: dialog => dialog },
+    "lucide-react": {}, "@/lib/cn": { cn: () => "" }, "./setting-changed": { useChangedClass() {} },
+    "../Button": {}, "../Dialogs/Dialog": {}, "./ModelCombobox": {}, "./ThinkingCombobox": {},
+    "@/lib/agent-models": await import("./agent-models.ts"),
+  }, { document: { body: {} } }, ".tsx");
+  const value = { presets: [], hiddenModels: { vercel: ["hidden"] }, fast: true };
+  const models = [{ id: "a", reasoningEfforts: ["low"] }, { id: "b", reasoning: false }, { id: "hidden" }];
+  const field = id => {
+    nodes.clear();
+    AiChatPresets({ value, models, configured: true, onChange: next => Object.assign(value, next) });
+    return nodes.get("ai-chat-preset-" + id);
+  };
+  const event = { currentTarget: { focus() {} }, preventDefault() {}, stopPropagation() {} };
+  field("add").onClick(event);
+  field("name").onChange({ target: { value: " Quick " } });
+  assert.equal(field("save").disabled, true);
+  assert.deepEqual(field("model").models.map(row => row.id), ["a", "b"]);
+  field("model").onChange("a");
+  assert.deepEqual(field("thinking").offered, ["low"]);
+  field("thinking").onChange("low");
+  field("form").onSubmit(event);
+  assert.deepEqual(structuredClone(value.presets), [{ name: "Quick", provider: "vercel", model: "a", thinking: "low" }]);
+  models[0].reasoningEfforts = ["high"];
+  field("0-edit").onClick(event);
+  assert.equal(field("save").disabled, true);
+  assert.match(field("error").children, /thinking/i);
+  field("model").onChange("b");
+  assert.equal(field("thinking").value, "");
+  field("cancel").onClick();
+  assert.equal(value.presets[0].model, "a");
+  field("0-edit").onClick(event);
+  field("thinking").onChange("high");
+  field("form").onSubmit(event);
+  assert.equal(value.presets[0].thinking, "high");
+  field("0-remove").onClick();
+  assert.equal(value.presets.length, 0);
+  assert.equal(value.fast, true);
+});
+
+test("applying a preset sets both choices together without changing Fast, drafts or sibling tabs", async () => {
+  const defaults = { models: { vercel: "old" }, thinking: "high", fast: true, presets: [] };
+  const saves = [];
+  const { createChatSession } = await loadChatStore({
+    "./settings": { useSettings: { getState: () => ({ aiChat: defaults, saveAiChat: async next => saves.push(next) }) } },
+  });
+  const chat = createChatSession("managed").useAiChat;
+  const sibling = createChatSession("managed").useAiChat;
+  chat.setState({ draft: "Keep me", tabOptions: { fast: true, thinking: "high" } });
+  const changes = [];
+  const stop = chat.subscribe(state => changes.push(state.tabOptions));
+  chat.getState().chooseModel("new", "");
+  stop();
+  assert.deepEqual(changes, [{ fast: true, model: "new", thinking: "" }]);
+  assert.equal(chat.getState().draft, "Keep me");
+  assert.deepEqual(sibling.getState().tabOptions, {});
+  assert.equal(saves.length, 0);
+  createChatSession().useAiChat.getState().chooseModel("new", "low");
+  assert.deepEqual(saves, [{ ...defaults, models: { vercel: "new" }, thinking: "low" }]);
+});
+
 test("model, Fast and thinking choices belong to one tab and survive layout restoration", async () => {
   const defaults = { models: { vercel: "default" }, thinking: "high", fast: false };
   const { createChatSession } = await loadChatStore({
@@ -557,8 +663,15 @@ test("Arena sends each distinct pair once in fresh Ask tabs with the same prompt
 test("the composer switches Agent to Arena and routes Enter and click through the same validated choices", async () => {
   const nodes = new Map(), slots = [];
   let cursor, runs = 0;
+  const presets = [
+    { name: "Old", provider: "vercel", model: "a", thinking: "high" },
+    { name: "Quick", provider: "vercel", model: "a", thinking: "low" },
+  ];
+  const applied = [];
   const state = {
-    draft: "Try this", phase: "idle", project: "p", attachments: [], models: [], editFiles: true,
+    status: { keys: [{ provider: "vercel", configured: true }] },
+    chooseModel: (...args) => applied.push(args),
+    draft: "Try this", phase: "idle", project: "p", attachments: [], models: [{ id: "a", reasoningEfforts: ["low"] }], editFiles: true,
     tabOptions: { model: "a", thinking: "low" }, send: assert.fail,
   };
   const useAiChat = Object.assign(read => read(state), { getState: () => state, setState: patch => Object.assign(state, patch) });
@@ -584,7 +697,7 @@ test("the composer switches Agent to Arena and routes Enter and click through th
     "./ChatModeArena": { ChatModeArena: "Arena" }, "./ChatModeFastToggle": {}, "../../Settings/ModelCombobox": {},
     "../useChatArena": await loadHelper("../components/ChatMode/useChatArena"),
     "@/lib/ai-chat-models": await loadHelper("ai-chat-models"), "@/lib/agent-models": await import("./agent-models.ts"),
-    "@/lib/stores/settings": { useSettings: read => read({ chat: { sendKey: "enter" }, aiChat: { models: {} } }) },
+    "@/lib/stores/settings": { useSettings: read => read({ chat: { sendKey: "enter" }, aiChat: { models: {}, presets } }) },
     "@/lib/stores/skills": { useSkills: () => [] }, "@/lib/stores/plugins": { usePlugins: () => [] },
     "@/lib/agent-slash": { slashCommands: () => [] }, "../../Agent/AgentComposerSuggestions": { useSuggestionScroll() {} },
     "../../../lib/use-mention-search": { useMentionSearch: () => ({ hits: [] }) },
@@ -600,6 +713,16 @@ test("the composer switches Agent to Arena and routes Enter and click through th
   }
   const enter = () => nodes.get("ai-chat-input").handlersRef.current.onKeyDown({ key: "Enter", nativeEvent: {}, preventDefault() {} });
   render();
+  nodes.get("ai-chat-preset-picker").onClick({ currentTarget: { getBoundingClientRect: () => ({}) } });
+  render();
+  assert.equal(nodes.get("ai-chat-preset-item-0").disabled, true);
+  assert.match(nodes.get("ai-chat-preset-item-0-error").children, /thinking/i);
+  nodes.get("ai-chat-preset-item-0").onClick();
+  assert.deepEqual(applied, []);
+  nodes.get("ai-chat-preset-item-1").onClick();
+  assert.deepEqual(applied, [["a", "low"]]);
+  render();
+  assert.equal(nodes.has("ai-chat-preset-menu"), false);
   const controls = nodes.get("ai-chat-composer-mode-thinking").children;
   assert.equal(controls[0].id, "ai-chat-thinking");
   assert.equal(controls[1].id, "ai-chat-mode");
@@ -616,6 +739,7 @@ test("the composer switches Agent to Arena and routes Enter and click through th
   render();
   assert.equal(state.editFiles, false);
   assert.equal(nodes.has("ai-chat-thinking"), false);
+  assert.equal(nodes.has("ai-chat-preset-picker"), false);
   assert.equal(nodes.get("ai-chat-arena-0-thinking").value, "low");
   assert.equal(nodes.get("ai-chat-send").disabled, true);
   enter();
@@ -877,7 +1001,7 @@ test("one searchable chat list includes formerly collapsed chats and has no proj
       close: key => { state = closeChat(state, key); },
     }, namesOnly);
     visit([api.actions, api.controls, api.overlay, api.openOnly ? api.openTabsView : api.results.map(api.chatRow)]);
-    nodes.set("agent-history-list", { onContextMenu: api.onContextMenu });
+    nodes.set("agent-history-list", { onContextMenu: api.onContextMenu, fontSize: api.fontSize });
     return nodes;
   }
   const withChats = state;
@@ -893,6 +1017,10 @@ test("one searchable chat list includes formerly collapsed chats and has no proj
   assert.equal(view.get("chat-new").children.at(-1), "New API chat");
   assert.equal(view.get("chat-new-tab")["aria-label"], "API chat in new tab");
   assert.equal(view.get("chat-icon-two").type, "chat-icon");
+  assert.equal(view.get("agent-history-list").fontSize, "15px");
+  assert.equal(view.get("history-row-two").style.fontSize, undefined);
+  assert.doesNotMatch(view.get("history-row-two").className, /(?:^|\s)text-/);
+  assert.match(view.get("history-row-one").className, /row-selected/);
   assert.equal(view.get("history-open-two")["aria-label"], "API chat: Two");
   assert.equal(view.get("chat-new-tab").disabled, false);
   view.get("chat-new-tab").onClick();

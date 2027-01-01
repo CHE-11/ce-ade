@@ -77,7 +77,7 @@ type AiChatStore = {
   stop: () => Promise<void>;
   rename: (id: string, title: string) => Promise<void>;
   remove: (id: string) => Promise<void>;
-  chooseModel: (model: string) => void;
+  chooseModel: (model: string, thinking?: string) => void;
   chooseFast: (fast: boolean, base?: string) => void;
   chooseThinking: (thinking: string) => void;
 };
@@ -718,13 +718,15 @@ const useAiChat = create<AiChatStore>((set, get) => ({
     if (get().conversation?.id === id) get().newConversation();
     await get().refresh();
   },
-  chooseModel: (model) => {
-    if (scoped) return set(state => ({ tabOptions: { ...state.tabOptions, model } }));
+  chooseModel: (model, thinking) => {
+    const options = thinking === undefined ? { model } : { model, thinking };
+    if (scoped) return set(state => ({ tabOptions: { ...state.tabOptions, ...options } }));
     const settings = useSettings.getState().aiChat;
     void useSettings.getState().saveAiChat({
       ...settings,
+      thinking: thinking ?? settings.thinking,
       models: { ...settings.models, vercel: model },
-    });
+    }).catch(caught => set({ error: gatewayErrorText(caught) }));
   },
   chooseFast: (fast, base) => {
     if (scoped) return set(state => ({

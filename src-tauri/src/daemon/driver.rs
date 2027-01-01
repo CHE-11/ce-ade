@@ -135,6 +135,10 @@ pub trait Host: Send + Sync + 'static {
     fn recover(&self) {}
     /// Called once the daemon accepts connections.
     fn serving(&self) {}
+    /// Wire version supported by this daemon's Connect service.
+    fn connect_protocol(&self) -> u32 {
+        0
+    }
     /// Requests from this computer's own window about other computers.
     fn connect(&self, _request: Value) -> Result<Value, String> {
         Err("This daemon cannot connect to other computers.".into())

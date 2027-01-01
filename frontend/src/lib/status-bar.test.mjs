@@ -252,6 +252,7 @@ test("statusBarTasksView defaults to all, coalesces updates, and rolls back on f
 
 test("TaskStatusItems switches between Show All and Popover layouts", async () => {
   let tasksView = "all";
+  let query = "";
   const runs = {
     "c:/repo\nRun Dev": { running: true, state: "running", error: null },
   };
@@ -273,9 +274,9 @@ test("TaskStatusItems switches between Show All and Popover layouts", async () =
       useEffect() {},
       useLayoutEffect() {},
       useMemo: fn => fn(),
-      useState: value => [value, () => {}],
+      useState: value => typeof value === "string" ? [query, next => { query = next; }] : [value, () => {}],
     },
-    "lucide-react": { ChevronLeft: icon, ChevronRight: icon, ChevronUp: icon, Play: icon },
+    "lucide-react": { ChevronLeft: icon, ChevronRight: icon, ChevronUp: icon, Play: icon, Search: icon },
     "../../lib/cn": { cn: (...parts) => parts.filter(Boolean).join(" ") },
     "../../lib/paths": { projectKey: p => p.toLowerCase() },
     "../../lib/stores/projects": { useActiveProject: () => ({ path: "c:/repo" }) },
@@ -288,30 +289,44 @@ test("TaskStatusItems switches between Show All and Popover layouts", async () =
     "../../lib/tree": { messageOf: String },
   });
 
-  const walkIds = (node, out = []) => {
+  const walkIds = (node, out = new Map()) => {
     if (!node || typeof node !== "object") return out;
     if (Array.isArray(node)) {
       for (const item of node) walkIds(item, out);
       return out;
     }
-    if (node.props?.id) out.push(node.props.id);
+    if (node.props?.id) out.set(node.props.id, node.props);
     if (node.props?.children) walkIds(node.props.children, out);
     return out;
   };
 
   const allIds = walkIds(TaskStatusItems());
-  assert.ok(allIds.includes("status-task-row"));
-  assert.ok(allIds.includes("status-task-run-dev"));
-  assert.ok(!allIds.includes("status-tasks-popover-trigger"));
-  assert.ok(!allIds.includes("status-task-hidden-task"));
+  assert.ok(allIds.has("status-task-row"));
+  assert.ok(allIds.has("status-task-run-dev"));
+  assert.ok(!allIds.has("status-tasks-popover-trigger"));
+  assert.ok(!allIds.has("status-task-hidden-task"));
 
   tasksView = "popover";
   const popoverIds = walkIds(TaskStatusItems());
-  assert.ok(popoverIds.includes("status-tasks-popover-trigger"));
-  assert.ok(popoverIds.includes("status-tasks-popover"));
-  assert.ok(popoverIds.includes("status-popup-task-run-dev"));
-  assert.ok(popoverIds.includes("status-tasks-popover-group-tests"));
-  assert.ok(popoverIds.includes("status-popup-task-ts-check"));
-  assert.ok(!popoverIds.includes("status-popup-task-hidden-task"));
-  assert.ok(!popoverIds.includes("status-task-row"));
+  assert.ok(popoverIds.has("status-tasks-popover-trigger"));
+  assert.ok(popoverIds.has("status-tasks-popover"));
+  assert.ok(popoverIds.has("status-popup-task-run-dev"));
+  assert.ok(popoverIds.has("status-tasks-popover-group-tests"));
+  assert.ok(popoverIds.has("status-popup-task-ts-check"));
+  assert.ok(!popoverIds.has("status-popup-task-hidden-task"));
+  assert.ok(!popoverIds.has("status-task-row"));
+
+  const search = value => {
+    popoverIds.get("status-tasks-popover-search").onChange({ currentTarget: { value } });
+    return walkIds(TaskStatusItems());
+  };
+  const checks = search("  cHeCk ");
+  assert.ok(checks.has("status-popup-task-ts-check"));
+  assert.ok(!checks.has("status-tasks-popover-ungrouped"));
+  assert.equal(checks.get("status-tasks-popover-trigger")["aria-label"], "Tasks (1 running)");
+  const dev = search("dev");
+  assert.ok(dev.has("status-popup-task-run-dev"));
+  assert.ok(!dev.has("status-tasks-popover-group-tests"));
+  assert.ok(search("hidden").has("status-tasks-popover-empty"));
+  assert.deepEqual([...search("").keys()], [...popoverIds.keys()]);
 });

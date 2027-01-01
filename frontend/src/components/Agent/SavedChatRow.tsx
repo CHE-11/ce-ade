@@ -86,7 +86,7 @@ export function SavedChatRow({ id, item, grouped, style, wrap, compactMetadata, 
         else onOpen(true);
       }}
       className={cn("flex w-full cursor-pointer items-center text-left select-none hover:bg-zinc-800/60 hover:text-zinc-200 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-400",
-        item.archived ? "text-zinc-500" : "text-zinc-400",
+        !compactMetadata && (item.archived ? "text-zinc-500" : "text-zinc-400"),
         style ? "gap-1" : "h-[22px] gap-1.5 pr-3", !style && (grouped ? "pl-7" : "pl-2"), wrap && "py-1")}>
       {(!style || !grouped) && brand}
       <span id={id + "-name"} className={cn("min-w-0 flex-1", wrap ? "break-all whitespace-normal" : "truncate")}>{title}</span>

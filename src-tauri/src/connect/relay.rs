@@ -98,7 +98,7 @@ pub fn origin(text: &str) -> Result<String, String> {
 
 pub fn open(origin: &str, session: Arc<dyn Session>) -> Handle {
     let (stop, mut stopped) = watch::channel(false);
-    let address = origin.replacen("http", "ws", 1) + "/api/v3/relay";
+    let address = origin.replacen("http", "ws", 1) + "/api/v5/relay";
     super::runtime().spawn(async move {
         let mut attempt = 0;
         while !*stopped.borrow() {

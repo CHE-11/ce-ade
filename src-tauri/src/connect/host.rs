@@ -34,8 +34,10 @@ pub struct Peer {
     reveal: String,
     name: String,
     device: Option<String>,
+    finished: bool,
     active: bool,
     transfers: Transfers,
+    scope_revision: u64,
 }
 
 impl Peer {
@@ -43,8 +45,14 @@ impl Peer {
         self.active && self.device.as_deref() == Some(device)
     }
 
+    /// Invalidate partial downloads and slow replies authorized before a downgrade.
+    pub fn restrict(&mut self) {
+        self.transfers = Transfers::default();
+        self.scope_revision += 1;
+    }
+
     pub fn request(&self) -> Value {
-        json!({"name": self.name, "match": wire::match_code(&self.channel.nonce, &self.reveal)})
+        json!({"name": self.name, "match": wire::match_code(&self.channel, &self.reveal, true)})
     }
 
     fn send(&mut self, kind: &str, data: &Value) -> Result<(), String> {
@@ -139,6 +147,7 @@ pub fn deny(state: &mut State, sid: &str) {
 /// Leaves the relay. Devices see that this computer went offline and keep their pairing.
 pub fn disconnect(state: &mut State) {
     state.generation += 1;
+    state.sid.clear();
     for (sid, peer) in std::mem::take(&mut state.peers) {
         relay::close_peer(&peer.sender, "pause", &sid);
     }
@@ -197,7 +206,8 @@ pub fn invite(service: &Service, access: Access) -> Result<(), String> {
 }
 
 fn add_device(service: &Service, state: &mut State, sid: &str) -> Result<(), String> {
-    let access = state.invite.as_ref().map(|invite| invite.access).unwrap_or_default();
+    let access = state.invite.as_ref().filter(|invite| invite.expires > Instant::now())
+        .ok_or("That invitation expired. Show a new code.")?.access;
     let peer = state.peers.get(sid).ok_or("That device disconnected.")?;
     let id = device_id(Role::Controller, &peer.channel.key);
     let mut next = state.config.clone();
@@ -207,10 +217,10 @@ fn add_device(service: &Service, state: &mut State, sid: &str) -> Result<(), Str
     }
     next.devices.push(Device {
         id: id.clone(), name: peer.name.clone(), role: Role::Controller, key: peer.channel.key.clone(), access,
-        push: None, owner: None, relay: None,
+        controller_pin: peer.channel.controller_pin.clone(), push: None, owner: None, relay: None,
     });
     service.save(state, next)?;
-    state.invite = None;
+    cancel_invite(state);
     admit(service, state, sid, id)
 }
 
@@ -269,37 +279,47 @@ impl Hub {
 
     fn join(&self, state: &mut State, sender: &Sender, frame: &Value) -> Option<()> {
         let (sid, key) = (frame["sid"].as_str()?, frame["key"].as_str()?);
+        if state.sender.is_none() || !wire::valid_sid(sid) || state.peers.contains_key(sid) { return None; }
         let code = frame["code"].as_str().unwrap_or_default();
         let invited = state.invite.as_ref().is_some_and(|invite| invite.expires > Instant::now()
-            && (code.is_empty() || [&invite.code, &invite.token].iter().any(|known| *known == code)));
+            && (code.is_empty() || invite.code == code));
         let known = state.config.devices.iter().any(|device| device.role == Role::Controller && device.key == key);
-        let channel = Channel::new(&self.service.identity, &state.sid, sid, key);
-        let Some(channel) = channel.filter(|_| key != self.service.identity.key && (invited || (code.is_empty() && known))) else {
+        if state.peers.len() >= DEVICES || !(invited || (code.is_empty() && known)) {
+            relay::close_peer(sender, "deny", sid);
+            return None;
+        }
+        let Some(channel) = Channel::new(&self.service.identity, &state.sid, sid, key) else {
             relay::close_peer(sender, "deny", sid);
             return None;
         };
         let mut peer = Peer {
             channel, sender: sender.clone(), code: code.to_owned(), reveal: wire::secret(), name: String::new(), device: None,
-            active: false, transfers: Transfers::default(),
+            finished: false, active: false, transfers: Transfers::default(), scope_revision: 0,
         };
         let commit = wire::digest(&peer.reveal);
-        let sent = peer.send("proof", &json!({"commit": commit}));
+        let Some(proof) = peer.channel.offer(&self.service.identity, &commit) else {
+            relay::close_peer(sender, "deny", sid);
+            return None;
+        };
+        let sent = peer.send("proof", &proof);
         state.peers.insert(sid.to_owned(), peer);
         sent.ok()
     }
 
-    fn hello(&self, state: &mut State, sid: &str, nonce: String, data: &Value) -> Result<(), String> {
+    fn finish(&self, state: &mut State, sid: &str, data: &Value) -> Result<(), String> {
         const REFUSED: &str = "refused";
         let config = state.config.clone();
         let peer = state.peers.get_mut(sid).ok_or(REFUSED)?;
-        if nonce.len() != 72 || !nonce.starts_with(&peer.channel.nonce) {
+        if peer.finished || !peer.channel.established() || peer.channel.controller_pin.is_none()
+            || data["computer"] != 1 || data["code"].as_str().unwrap_or_default() != peer.code {
             return Err(REFUSED.into());
         }
-        peer.channel.nonce = nonce;
+        peer.finished = true;
         peer.name = Some(label(data["name"].as_str().unwrap_or_default())).filter(|name| !name.is_empty()).unwrap_or_else(|| "Device".into());
         if !peer.code.is_empty() {
             // The code passed through the relay, so a person has to compare both screens.
-            if state.pending.is_some() || state.invite.is_none() {
+            if state.pending.is_some() || !state.invite.as_ref().is_some_and(|invite|
+                invite.expires > Instant::now() && invite.code == peer.code) {
                 return Err(REFUSED.into());
             }
             let reveal = json!({"reveal": peer.reveal});
@@ -316,7 +336,8 @@ impl Hub {
                 _ => Err(REFUSED.into()),
             };
         }
-        let device = config.devices.iter().find(|device| device.role == Role::Controller && device.key == peer.channel.key).ok_or(REFUSED)?;
+        let device = config.devices.iter().find(|device| device.role == Role::Controller
+            && device.key == peer.channel.key && device.controller_pin == peer.channel.controller_pin).ok_or(REFUSED)?;
         admit(&self.service, state, sid, device.id.clone())
     }
 }
@@ -329,11 +350,19 @@ impl relay::Session for Hub {
             return;
         }
         match frame["type"].as_str().unwrap_or_default() {
-            "challenge" => {
-                state.sid = frame["sid"].as_str().unwrap_or_default().to_owned();
-                let _ = sender.send(&service.identity.register(&state.sid, state.config.credential.as_deref()));
+            "challenge" if state.sid.is_empty() => {
+                let Some(sid) = frame["sid"].as_str().filter(|sid| wire::valid_sid(sid)) else { return sender.close() };
+                state.sid = sid.to_owned();
+                match service.identity.register(&state.sid) {
+                    Ok(frame) => { let _ = sender.send(&frame); }
+                    Err(error) => {
+                        state.status = Status::Failed(error);
+                        service.touch(&mut state);
+                        sender.close();
+                    }
+                }
             }
-            "registered" => {
+            "registered" if !state.sid.is_empty() && state.sender.is_none() => {
                 state.status = Status::Online;
                 state.sender = Some(sender.clone());
                 service.touch(&mut state);
@@ -344,7 +373,7 @@ impl relay::Session for Hub {
                     service.touch(&mut state);
                 }
             }
-            "collision" => offer(&mut state),
+            "collision" if state.pending.is_none() && state.invite.as_ref().is_some_and(|i| !i.offered) => offer(&mut state),
             "join" => drop(self.join(&mut state, sender, &frame)),
             "leave" => {
                 let sid = frame["sid"].as_str().unwrap_or_default();
@@ -354,13 +383,17 @@ impl relay::Session for Hub {
                 state.peers.remove(sid);
                 service.touch(&mut state);
             }
-            kind @ ("hello" | "command") => {
+            kind @ ("hello" | "finish" | "command") => {
                 let Some(sid) = frame["from"].as_str().map(str::to_owned) else { return };
                 let Some(peer) = state.peers.get_mut(&sid) else { return };
                 let started = peer.channel.started();
                 let Some((nonce, mut data)) = peer.channel.open(&frame) else { return deny(&mut state, &sid) };
                 if kind == "hello" && !started {
-                    if self.hello(&mut state, &sid, nonce, &data).is_err() {
+                    if peer.channel.accept(nonce, &data).is_none() {
+                        deny(&mut state, &sid);
+                    }
+                } else if kind == "finish" && started {
+                    if self.finish(&mut state, &sid, &data).is_err() {
                         deny(&mut state, &sid);
                     }
                 } else if kind == "command" && peer.active && data["kind"] == "computer" && data["version"] == 1 {
@@ -370,6 +403,8 @@ impl relay::Session for Hub {
                     if let Some(host) = host {
                         host.receive(sid, device, data["value"].take());
                     }
+                } else {
+                    deny(&mut state, &sid);
                 }
             }
             _ => {}
@@ -381,11 +416,13 @@ impl relay::Session for Hub {
         if state.generation != self.generation {
             return false;
         }
+        state.sid.clear();
         state.sender = None;
         state.peers.clear();
         state.pending = None;
         state.invite = None;
         let retry = match end {
+            _ if matches!(state.status, Status::Failed(_)) => false,
             End::Unregistered => {
                 state.status = Status::Unregistered;
                 false
@@ -485,7 +522,7 @@ impl Host {
         if matches!(packet["request"]["op"].as_str(), Some("models" | "search" | "changes" | "diff" | "review" | "inspect")) {
             if self.slow.fetch_add(1, Ordering::SeqCst) >= SLOW {
                 self.slow.fetch_sub(1, Ordering::SeqCst);
-                return self.reply(&sid, &device, &packet, Err("The host is busy. Try again.".into()));
+                return self.reply(&sid, &device, &packet, None, Err("The host is busy. Try again.".into()));
             }
             std::thread::spawn(move || {
                 self.answer(None, &sid, &device, packet);
@@ -496,13 +533,14 @@ impl Host {
         let _ = self.lane.send(Job::Packet { sid, device, packet });
     }
 
-    fn reply(&self, sid: &str, device: &str, packet: &Value, result: Result<Value, String>) {
+    fn reply(&self, sid: &str, device: &str, packet: &Value, revision: Option<u64>, result: Result<Value, String>) {
         let id = packet["id"].as_u64().unwrap_or_default();
         let request = &packet["request"];
         let mut state = self.service.state();
         // Access can end while the request runs. Its answer then goes nowhere.
         let Some(peer) = state.peers.get_mut(sid).filter(|peer| peer.is(device)) else { return };
         let value = match result {
+            Ok(_) if revision != Some(peer.scope_revision) => Err("Access changed. Refresh and try again.".into()),
             Ok(_) if request["op"] == "nextPart" =>
                 peer.transfers.take(id, request["token"].as_str().unwrap_or_default(), request["offset"].as_u64().unwrap_or_default()),
             Ok(result) if packet["parts"] == 1 && request["op"] != "mutation" => peer.transfers.start(id, result),
@@ -520,8 +558,10 @@ impl Host {
     }
 
     fn answer(self: &Arc<Self>, queues: Option<&mut Queues>, sid: &str, device: &str, packet: Value) {
+        let revision = self.service.state().peers.get(sid).filter(|peer| peer.is(device)).map(|peer| peer.scope_revision);
+        if revision.is_none() { return; }
         let result = self.respond(queues, device, &packet["request"]);
-        self.reply(sid, device, &packet, result);
+        self.reply(sid, device, &packet, revision, result);
     }
 
     fn device(&self, id: &str) -> Result<Device, String> {
@@ -540,6 +580,10 @@ impl Host {
                 let request = &envelope["request"];
                 if envelope["version"] != 1 || !request["op"].as_str().is_some_and(|op| MUTATIONS.contains(&op)) {
                     return Err("Invalid workspace mutation.".into());
+                }
+                // A previous Desktop grant may have cached a successful workspace mutation.
+                if device.access == Access::Phone && request["op"].as_str().is_some_and(|op| TRACKED.contains(&op)) {
+                    return Err("This device's access does not include workspace changes.".into());
                 }
                 Receipt::new(&self.service.home, id, &envelope["operation"])?.run(request, || self.execute(queues, &device, request))
             }

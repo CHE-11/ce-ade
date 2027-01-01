@@ -26,6 +26,7 @@ struct Progress {
     owner: String,
     commit: Option<String>,
     matching: Option<String>,
+    awaiting: Option<Device>,
     status: String,
     connected: bool,
     /// Counts the times that the other computer let this one in.
@@ -67,15 +68,22 @@ impl Link {
             if pinned.owner == service.identity.id {
                 return Err("This link is from this computer. Open it on the other one.".into());
             }
+            if state.config.relay.is_empty() {
+                return Err("Enter your relay's address before pairing.".into());
+            }
+            let site = relay::origin(&pinned.origin)?;
+            if site == state.config.relay || (!state.config.companion.is_empty() && site != state.config.companion) {
+                return Err("Use a link from your trusted Companion site.".into());
+            }
             let target = Target::Known { key: pinned.key, owner: pinned.owner, token: Some(pinned.token) };
-            return Ok(Self::new(service, relay::origin(&pinned.origin)?, target, None));
+            return Ok(Self::new(service, state.config.relay.clone(), target, None));
         }
         let digits: String = code.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
         if digits.len() != 9 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err("Enter the 9-digit code or paste the whole link from the other computer.".into());
         }
         if state.config.relay.is_empty() {
-            return Err("A code needs your relay's address. Enter it first, or paste the link instead.".into());
+            return Err("Enter your relay's address before pairing.".into());
         }
         Ok(Self::new(service, state.config.relay.clone(), Target::Code(digits), None))
     }
@@ -96,8 +104,21 @@ impl Link {
 
     pub fn view(&self) -> Value {
         let progress = self.progress();
-        json!({"status": progress.status, "match": progress.matching, "closed": progress.closed,
+        json!({"status": progress.status, "match": progress.matching, "confirm": progress.awaiting.is_some(),
+            "closed": progress.closed && progress.awaiting.is_none(),
             "device": progress.device.as_ref().filter(|_| progress.closed)})
+    }
+
+    /// Verify the displayed comparison locally before saving a numeric pairing.
+    pub fn confirm(&self, state: &mut State, shown: &str) -> Result<(), String> {
+        let mut progress = self.progress();
+        let device = progress.awaiting.as_ref().filter(|_| progress.matching.as_deref() == Some(shown))
+            .ok_or("The pairing request changed. Try again.")?.clone();
+        self.service.learn(state, device.clone())?;
+        progress.device = Some(device.id);
+        progress.awaiting = None;
+        progress.matching = None;
+        Ok(())
     }
 
     pub fn belongs(&self, device: &str) -> bool {
@@ -136,12 +157,13 @@ impl Link {
     }
 
     /// Returns what the other side proved, once it let this computer in.
-    fn step(&self, progress: &mut Progress, sender: &Sender, frame: &Value) -> Result<Option<Device>, String> {
+    fn step(&self, progress: &mut Progress, sender: &Sender, frame: &Value, name: Option<String>) -> Result<Option<Device>, String> {
         const REFUSED: &str = "The other computer could not prove its identity. Pair again.";
         let service = &self.service;
         match frame["type"].as_str().unwrap_or_default() {
             "challenge" => {
-                progress.sid = frame["sid"].as_str().ok_or(REFUSED)?.to_owned();
+                if !progress.sid.is_empty() { return Err(REFUSED.into()); }
+                progress.sid = frame["sid"].as_str().filter(|id| wire::valid_sid(id)).ok_or(REFUSED)?.to_owned();
                 let (code, owner) = match &self.target {
                     Target::Code(code) => (Some(code), None),
                     Target::Known { owner, .. } => (None, Some(owner)),
@@ -155,7 +177,7 @@ impl Link {
                     Target::Known { key: known, owner: by, .. } => known == key && by == owner,
                     Target::Code(_) => key != service.identity.key,
                 };
-                if !expected {
+                if !expected || progress.channel.is_some() || owner.len() != 64 || !owner.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return Err(REFUSED.into());
                 }
                 progress.owner = owner.to_owned();
@@ -170,10 +192,10 @@ impl Link {
                 let (nonce, mut data) = channel.open(frame).ok_or(REFUSED)?;
                 match kind {
                     "proof" if !started => {
-                        if nonce.len() != 36 {
+                        if !wire::valid_sid(&nonce) || data["owner"] != progress.owner {
                             return Err(REFUSED.into());
                         }
-                        channel.nonce = nonce + &channel.nonce;
+                        let hello = channel.answer(&service.identity, &progress.owner, &nonce, &data).ok_or(REFUSED)?;
                         let token = match &self.target {
                             Target::Known { token, .. } => token.as_deref(),
                             Target::Code(_) => {
@@ -182,20 +204,21 @@ impl Link {
                                 None
                             }
                         };
-                        let name = service.name();
-                        let hello = channel.seal("hello", &json!({"computer": 1, "name": name, "token": token}))?;
+                        let code = match &self.target { Target::Code(code) => Some(code), _ => None };
                         sender.send(&hello)?;
+                        let finish = channel.seal("finish", &json!({"computer": 1, "name": name, "token": token, "code": code}))?;
+                        sender.send(&finish)?;
                     }
                     "proof" => {
                         let reveal = data["reveal"].as_str().ok_or(REFUSED)?;
                         if progress.matching.is_some() || progress.commit.as_deref() != Some(&wire::digest(reveal)) {
                             return Err(REFUSED.into());
                         }
-                        progress.matching = Some(wire::match_code(&channel.nonce, reveal));
+                        progress.matching = Some(wire::match_code(channel, reveal, false));
                         progress.status = "Compare this code with the other computer and allow the connection there.".into();
                         progress.revision += 1;
                     }
-                    "allow" if started && !progress.connected => {
+                    "allow" if started && channel.established() && !progress.connected => {
                         if data["computer"] != 1 || (matches!(self.target, Target::Code(_)) && progress.matching.is_none()) {
                             return Err(REFUSED.into());
                         }
@@ -207,7 +230,7 @@ impl Link {
                         progress.revision += 1;
                         return Ok(Some(Device {
                             id: device_id(Role::Agent, &key), name: name.unwrap_or_else(|| "Computer".into()), role: Role::Agent, key,
-                            access: Default::default(), push: None, owner: Some(progress.owner.clone()), relay: Some(self.origin.clone()),
+                            controller_pin: None, access: Default::default(), push: None, owner: Some(progress.owner.clone()), relay: Some(self.origin.clone()),
                         }));
                     }
                     "update" if progress.connected && data["kind"] == "computer" && data["version"] == 1 => {
@@ -228,6 +251,9 @@ impl Link {
 
 impl Session for Link {
     fn frame(&self, sender: &Sender, frame: Value) {
+        // Service::view reads link progress with the service state locked. Never
+        // acquire that state from inside step, especially during the handshake.
+        let name = (frame["type"] == "proof").then(|| self.service.name());
         let (result, revision) = {
             let mut progress = self.progress();
             if progress.closed {
@@ -235,12 +261,23 @@ impl Session for Link {
             }
             progress.sender = Some(sender.clone());
             let before = progress.revision;
-            (self.step(&mut progress, sender, &frame), progress.revision != before)
+            (self.step(&mut progress, sender, &frame, name), progress.revision != before)
         };
         let saved = match result {
+            Ok(Some(device)) if matches!(self.target, Target::Code(_)) => {
+                let mut progress = self.progress();
+                progress.closed = true;
+                progress.awaiting = Some(device);
+                sender.close();
+                Ok(None)
+            }
             Ok(Some(device)) if self.pairing => {
                 let id = device.id.clone();
-                self.service.learn(device).map(|()| Some(id))
+                let mut state = self.service.state();
+                if !state.joining.as_ref().is_some_and(|joining| std::ptr::eq(joining.link.as_ref(), self)) {
+                    return;
+                }
+                self.service.learn(&mut state, device).map(|()| Some(id))
             }
             Ok(_) => Ok(None),
             Err(error) => Err(error),
@@ -269,10 +306,11 @@ impl Session for Link {
         let retry = {
             let mut progress = self.progress();
             progress.connected = false;
+            progress.sid.clear();
             progress.channel = None;
             progress.sender = None;
             progress.commit = None;
-            progress.matching = None;
+            if progress.awaiting.is_none() { progress.matching = None; }
             progress.revision += 1;
             if progress.closed {
                 false

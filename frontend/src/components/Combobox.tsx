@@ -12,7 +12,9 @@ type Props<T extends string | number> = {
   children: ReactNode;
   disabled?: boolean;
   searchable?: boolean;
+  searchLabel?: string;
   placeholder?: string;
+  placeholderIcon?: ReactNode;
   title?: string;
   "aria-label"?: string;
   "aria-labelledby"?: string;
@@ -20,12 +22,12 @@ type Props<T extends string | number> = {
   size?: "compact" | "default";
   iconFor?: (value: string) => ReactNode;
   renderValue?: (value: string, label: string) => ReactNode;
-  renderOption?: (value: string, label: string) => ReactNode;
+  renderOption?: (value: string, label: string, id: string) => ReactNode;
 };
 
 export function Combobox<T extends string | number>({
   id, value, name, children, className, disabled, title, placeholder = "Select…", size = "compact",
-  searchable, onValueChange, iconFor, renderValue, renderOption, ...labels
+  searchable, searchLabel = "Search options", placeholderIcon, onValueChange, iconFor, renderValue, renderOption, ...labels
 }: Props<T>) {
   const uid = useId();
   const base = id ?? "choice-" + uid;
@@ -185,7 +187,7 @@ export function Combobox<T extends string | number>({
       onClick={() => expanded ? close() : show()} onKeyDown={keyDown}
       className={cn("combobox-trigger inline-flex min-w-0 max-w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-zinc-700 bg-zinc-900 text-left font-medium text-zinc-100 normal-case tracking-normal motion-safe:transition-colors enabled:hover:border-zinc-600 enabled:hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-500 disabled:cursor-not-allowed disabled:opacity-50",
         size === "compact" ? "h-7 px-2 text-xs" : "h-9 px-3 text-sm", expanded && "border-sky-500", className)}>
-      {selected && iconFor?.(selected.value)}
+      {selected ? iconFor?.(selected.value) : placeholderIcon}
       {selected && renderValue ? renderValue(selected.value, label) :
         <span id={base + "-label"} className={cn("min-w-0 flex-1 truncate", !selected && "text-zinc-400")}>{label}</span>}
       <ChevronDown aria-hidden size={14} className={cn("shrink-0 text-zinc-400 motion-safe:transition-transform motion-safe:duration-120", expanded && "rotate-180")} />
@@ -196,9 +198,9 @@ export function Combobox<T extends string | number>({
         onClick={event => event.stopPropagation()} onKeyDown={keyDown}>
         {search && <div className="mx-2 flex shrink-0 items-center gap-2 border-b border-zinc-800 px-1">
           <Search size={14} aria-hidden className="shrink-0 text-zinc-400" />
-          <input ref={input} id={base + "-search"} role="combobox" aria-label="Search options" aria-expanded="true"
+          <input id={base + "-search"} ref={input} role="combobox" aria-label={searchLabel} aria-expanded="true"
             aria-autocomplete="list" aria-controls={listId} aria-activedescendant={active?.id}
-            placeholder="Search options…" className="h-9 min-w-0 flex-1 bg-transparent text-zinc-100 outline-none placeholder:text-zinc-400"
+            placeholder={searchLabel + "…"} className="h-9 min-w-0 flex-1 bg-transparent text-zinc-100 outline-none placeholder:text-zinc-400"
             value={query} onChange={event => { setQuery(event.target.value); setHighlight(undefined); }} />
         </div>}
         <div role="listbox" id={listId} aria-labelledby={base} className="min-h-0 overflow-y-auto overscroll-contain p-1">
@@ -214,7 +216,7 @@ export function Combobox<T extends string | number>({
                     row === active && "bg-zinc-800 text-zinc-50 forced-colors:outline forced-colors:-outline-offset-1",
                     row === selected && "font-medium")}>
                   {iconFor?.(row.value)}
-                  {renderOption ? renderOption(row.value, row.label) :
+                  {renderOption ? renderOption(row.value, row.label, row.id) :
                     <span id={row.id + "-label"} className="min-w-0 flex-1 wrap-anywhere">{row.label}</span>}
                   <Check size={14} aria-hidden className={cn("shrink-0 text-sky-400", row !== selected && "invisible")} />
                 </div>

@@ -16,6 +16,7 @@ For UI work, take inspiration from Linear's quiet surfaces, precise alignment an
 
 ## Make frequent actions effortless
 
+- Use only custom comboboxes for dropdown selection throughout the app. Reuse `Combobox` from `frontend/src/components/Combobox.tsx` with `<option>` children to match the app theme. Never use a native `<select>`.
 - Keep common actions visible and in stable positions. Give at most one action per group strong visual emphasis. Move occasional actions into a labeled menu. Give icon buttons accessible names and tooltips with existing shortcuts.
 - Make hover, keyboard focus, selection and disabled states distinct. Keep focus visible on selected rows. Reveal hover actions on keyboard focus too, without shifting content. Restore focus when a menu or dialog closes.
 - Give immediate feedback on activation. Preserve input, selection and scroll position during updates. Show progress for slow operations, a useful next step for empty views and a recovery action for failures. Respect reduced motion.

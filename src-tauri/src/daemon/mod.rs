@@ -35,6 +35,8 @@ pub const HOME_FLAG: &str = "--daemon-home";
 #[serde(rename_all = "camelCase", default)]
 pub struct Hello {
     pub protocol: u32,
+    /// Independent of local IPC. Older daemons advertise zero through serde's default.
+    pub connect_protocol: u32,
     /// Names the exact executable. A rebuilt app replaces the daemon of the old build.
     pub build: String,
     pub pid: u32,

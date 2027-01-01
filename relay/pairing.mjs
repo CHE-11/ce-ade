@@ -1,7 +1,27 @@
-import ws from "next/dist/compiled/ws/index.js";
+import { WebSocketServer } from "ws";
 import {createHash,createPublicKey,randomUUID,verify} from "node:crypto";
-import {validFrame,maxFrame} from "../src/lib/protocol.ts";
-import {enrolled} from "./enroll.mjs";
+import {validFrame,maxFrame} from "./protocol.mjs";
+
+// FIPS 204 ML-DSA-65 SubjectPublicKeyInfo header. The wire carries the raw key.
+const mlDsa65 = Buffer.from("308207b2300b0609608648016503040312038207a100", "hex");
+const handshakeLimit = 16_384;
+function signingId(f) {
+  if (typeof f.publicKey !== "string" || typeof f.pq !== "string" ||
+      f.publicKey.length !== 124 || f.pq.length !== 2604) return;
+  return createHash("sha256").update("ce-ade-v5:id:" + f.publicKey + ":" + f.pq).digest("hex");
+}
+
+function registered(f, sid, id) {
+  const der = Buffer.from(f.publicKey, "base64"), raw = Buffer.from(f.pq, "base64");
+  if (der.length !== 91 || raw.length !== 1952 || raw.toString("base64") !== f.pq ||
+      der.toString("base64") !== f.publicKey || typeof f.signature !== "string" || typeof f.pqSignature !== "string") return false;
+  const ec = createPublicKey({ key: der, format: "der", type: "spki" });
+  if (ec.asymmetricKeyDetails?.namedCurve !== "prime256v1") return false;
+  const message = Buffer.from("ce-ade-v5:register:" + sid + ":" + id + ":" + f.key);
+  if (!verify("sha256", message, { key: ec, dsaEncoding: "ieee-p1363" }, Buffer.from(f.signature, "base64"))) return false;
+  const pq = createPublicKey({ key: Buffer.concat([mlDsa65, raw]), format: "der", type: "spki" });
+  return verify(null, message, pq, Buffer.from(f.pqSignature, "base64"));
+}
 
 // Only registered desktops can submit encrypted Web Push records. Never follow
 // redirects or let a subscription turn the relay into a general HTTP proxy.
@@ -20,8 +40,8 @@ export async function forwardPush({endpoint,authorization,body}) {
   return response.status;
 }
 
-export function pairing(owners, enrollmentKey) {
-  const hub=new ws.WebSocketServer({noServer:true,maxPayload:maxFrame,perMessageDeflate:false});
+export function pairing(owners) {
+  const hub=new WebSocketServer({noServer:true,maxPayload:maxFrame,perMessageDeflate:false});
   const desktops=new Map(), invitations=new Map(), attempts=new Map();
   const send=(s,f)=>{
     if(s.bufferedAmount>2*maxFrame)return s.terminate();
@@ -52,28 +72,26 @@ export function pairing(owners, enrollmentKey) {
   },10000);
   timer.unref();
   hub.on("close",()=>clearInterval(timer));
-  hub.on("connection",(s,req)=>{
+  hub.on("connection",(s,req,ip=req.socket.remoteAddress)=>{
     if(hub.clients.size>256)return s.terminate();
-    const ip=req.socket.remoteAddress;
     s.alive=true;s.created=Date.now();s.sid=randomUUID();
     s.on("pong",()=>{s.alive=true;});
     s.on("close",()=>remove(s));
     s.on("error",()=>s.terminate());
     send(s,{type:"challenge",sid:s.sid});
     let pushes=0;
-    let budget=100,start=Date.now();
+    let budget=100,bytes=8*maxFrame,start=Date.now();
     s.on("message",(raw,binary)=>{
       if(s.readyState!==1)return;
-      if(Date.now()-start>=1000){budget=100;start=Date.now();}
-      if(binary||--budget<0||(!s.owner&&!s.host&&raw.length>2048))return s.close(1008);
+      if(Date.now()-start>=1000){budget=100;bytes=8*maxFrame;start=Date.now();}
+      if(binary||--budget<0||(bytes-=raw.length)<0||(!s.owner&&!s.allowed&&raw.length>handshakeLimit))return s.close(1008);
       try{
         const f=JSON.parse(raw.toString());
         if(!s.owner&&!s.host){
           if(typeof f.key!=="string"||!/^B[A-Za-z0-9+/]{86}=$/.test(f.key))return s.close(4401);
           s.key=f.key;
           if(f.type==="register"){
-            const der=Buffer.from(f.publicKey,"base64");
-            const id=createHash("sha256").update(der).digest("hex");
+            const id=signingId(f);
             if(!owners.includes(id)){
               const source="host:"+ip;
               let rate=attempts.get(source);
@@ -82,12 +100,10 @@ export function pairing(owners, enrollmentKey) {
                 attempts.set(source,rate={until:Date.now()+60000,left:12});
               }
               if(--rate.left<0)return s.close(1008);
-              if(!enrolled(id,f.enrollment,enrollmentKey))return s.close(4401);
+              return s.close(4401);
             }
-            if(!verify("sha256",Buffer.from("ce-ade-v3:"+s.sid+":"+s.key),
-              {key:createPublicKey({key:der,format:"der",type:"spki"}),dsaEncoding:"ieee-p1363"},Buffer.from(f.signature,"base64")))return s.close(4401);
+            if(!registered(f,s.sid,id))return s.close(4401);
             if(desktops.has(id))return s.close(4409);
-            if(!owners.includes(id))attempts.get("host:"+ip).left++;
             desktops.set(id,s);s.owner=id;s.phones=new Map();
             return send(s,{type:"registered"});
           }
@@ -128,11 +144,21 @@ export function pairing(owners, enrollmentKey) {
         }
         const target=s.owner?s.phones.get(f.to):s.host;
         if(!target||target.sid!==f.to)return;
-        if(s.owner&&f.type==="allow")target.allowed=true;
         if(s.owner&&f.type==="pause")return target.close(4408);
         if(s.owner&&f.type==="deny")return target.close(4403);
-        if(f.from!==s.sid || !(validFrame(f,s.owner?"desktop":"mobile")||
-          (["proof","hello","allow"].includes(f.type)&&typeof f.body==="string"&&f.body.length<2048)))return s.close(1008);
+        if(f.from!==s.sid)return s.close(1008);
+        const peer=s.owner?target:s;
+        if(peer.allowed){
+          if(!validFrame(f,s.owner?"desktop":"mobile"))return s.close(1008);
+        }else{
+          if(raw.length>handshakeLimit||typeof f.body!=="string")return s.close(1008);
+          if(s.owner&&f.type==="proof"&&!peer.proof)peer.proof=true;
+          else if(!s.owner&&f.type==="hello"&&peer.proof&&!peer.hello)peer.hello=true;
+          else if(!s.owner&&f.type==="finish"&&peer.hello&&!peer.finished)peer.finished=true;
+          else if(s.owner&&f.type==="proof"&&peer.finished&&!peer.revealed)peer.revealed=true;
+          else if(s.owner&&f.type==="allow"&&peer.finished)peer.allowed=true;
+          else return s.close(1008);
+        }
         send(target,f);
       }catch{s.close(4401);}
     });

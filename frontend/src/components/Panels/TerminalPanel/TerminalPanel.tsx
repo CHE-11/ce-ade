@@ -139,14 +139,14 @@ export function TerminalPanel({ project, visible, onError }: Props) {
   };
 
   return (
-    <div id="terminal-panel" className={cn("flex min-h-0 flex-1", inRail && "flex-col")}>
-      <div id="terminal-views" ref={viewsRef} className="flex min-h-0 min-w-0 flex-1 flex-row bg-chrome">
+    <div id="terminal-panel" className={cn("flex min-h-0 min-w-0 flex-1", inRail && "flex-col")}>
+      <div id="terminal-views" ref={viewsRef} className="@container/terminal-views flex min-h-0 min-w-0 flex-1 flex-row bg-chrome">
         {!project ? (
           <p id="terminal-empty" className="m-auto text-xs text-zinc-500">
             Open a project to start a terminal.
           </p>
         ) : mine.length === 0 ? (
-          <div id="terminal-empty" className="m-auto flex flex-col items-center gap-2 px-4 text-center">
+          <div id="terminal-empty" className="m-auto hidden flex-col items-center gap-2 px-4 text-center @[180px]/terminal-views:flex">
             <p id="terminal-empty-text" className="text-xs text-zinc-500">
               No open terminals.
             </p>

@@ -43,6 +43,7 @@ type Props = {
   ui: GitUi;
   updates: AppUpdates;
   hasProject: boolean;
+  agentName?: string;
   allProjects: boolean;
   onFocusAgent: () => void;
 };
@@ -566,7 +567,7 @@ const relayIndicators = {
   connecting: { label: "Remote access connecting…", Icon: Loader2, color: "motion-safe:animate-spin" },
   offline: { label: "Remote access reconnecting…", Icon: Loader2, color: "motion-safe:animate-spin text-amber-400" },
   online: { label: "Remote access on", Icon: CheckCircle2, color: "text-emerald-400" },
-  unregistered: { label: "Remote access needs the relay key", Icon: TriangleAlert, color: "text-amber-400" },
+  unregistered: { label: "Relay approval required for this computer", Icon: TriangleAlert, color: "text-amber-400" },
   failed: { label: "Remote access failed", Icon: TriangleAlert, color: "text-amber-400" },
 };
 
@@ -707,7 +708,7 @@ export function ChatModeStatusBar(props: StatusControlsProps) {
   return <StatusBar id="chat-mode-status-bar" content={content} />;
 }
 
-export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProjects }: Props) {
+export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProjects, agentName }: Props) {
   const index = useProjectIndex((state) => state.status);
   const { online, checking } = useOnlineState();
   const tab = useEditor((state) => activeTabOf(state));
@@ -720,7 +721,7 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
   const status = workspace.activeStatus;
   const controls = useStatusControls({ updates, onOpenEditorSettings: () => useEditor.getState().openSettings("editor") });
 
-  const showDoc = tab?.kind === "file" && doc?.status === "ready";
+  const showDoc = !agentName && tab?.kind === "file" && doc?.status === "ready";
   const languageServer =
     showDoc && editorSettings.languageServersEnabled
       ? (editorSettings.languageServers.find((server) => server.enabled && server.languages.includes(doc?.language ?? "")) ?? null)
@@ -743,7 +744,7 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
         </Item>
       </Group>
     ) : null,
-    branch: !allProjects && status ? (
+    branch: !agentName && !allProjects && status ? (
       <Group id="status-group-git">
         <Item
           id="status-branch"
@@ -761,18 +762,22 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
         </Item>
       </Group>
     ) : null,
-    gitMissing: !allProjects && !workspace.gitReady ? (
+    gitMissing: !agentName && !allProjects && !workspace.gitReady ? (
       <Item id="status-git-missing" className="text-amber-300" title="Install Git and make sure git is on PATH">
         <TriangleAlert id="status-git-missing-icon" className="size-[1.1em]" />
         Git missing
       </Item>
     ) : null,
-    index: hasProject && !allProjects ? (
+    index: !agentName && hasProject && !allProjects ? (
       <Group id="status-group-index">
         <IndexStatusItem index={index} />
       </Group>
     ) : null,
-    tasks: hasProject && !allProjects ? <TaskStatusItems /> : null,
+    tasks: agentName ? (
+      <Item id="status-agent-tasks" title={"Show tasks on " + agentName} onClick={() => useLayout.getState().showTool("tasks")}>
+        <span id="status-agent-tasks-label" className="max-w-44 truncate">Tasks · {agentName}</span>
+      </Item>
+    ) : hasProject && !allProjects ? <TaskStatusItems /> : null,
     fold: showDoc && (
       <Group id="status-group-editor">
         <div id="status-fold-levels" className="flex items-stretch tabular-nums">

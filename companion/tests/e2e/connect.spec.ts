@@ -2,9 +2,10 @@ import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { relayKey, startDaemon, target, type Agent } from "./computer";
+import { startRelay, startDaemon, target, type Agent } from "./computer";
 
 const origin = "http://127.0.0.1:3000";
+let relay: Awaited<ReturnType<typeof startRelay>>;
 let root: string, project: string, agent: Agent;
 
 test.describe.configure({ mode: "serial" });
@@ -19,10 +20,13 @@ test.beforeAll(async () => {
   git("add", ".");
   git("commit", "-qm", "base");
   agent = await startDaemon(join(root, "agent"));
-  const view = await agent.configure({ name: "Office", relay: origin, relayKey, projects: [project], hosting: true });
+  relay = await startRelay(3001, origin);
+  relay.allow((await agent.view()).id);
+  const view = await agent.configure({ name: "Office", relay: "http://127.0.0.1:3001", companion: origin, projects: [project], hosting: true });
   expect(view.status).toBe("online");
 });
 test.afterAll(async () => {
+  relay?.close();
   await agent?.stop();
   try { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
   catch { /* A process that is still ending can hold a file. */ }
@@ -65,6 +69,7 @@ test("a typed code needs the same letters on both screens", async ({ page }) => 
   await expect.poll(async () => (await agent.view()).request).toEqual({ name: "Pocket", match });
   await fits(page);
   await agent.request({ action: "approve", match });
+  await page.locator("#pairing-confirm").tap();
   await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
   await expect(page.getByRole("button", { name: "New chat in shared" }).first()).toBeVisible();
   await expect.poll(async () => (await agent.view()).devices[0]).toMatchObject({ name: "Pocket", role: "controller", access: "chat", online: true });

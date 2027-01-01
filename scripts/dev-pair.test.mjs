@@ -68,7 +68,7 @@ test("two daemons pair once, keep the pairing and return after the relay or a da
     relay.close();
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => {});
   });
-  const pair = auto => pairDesktops(desktops, { origin: relay.origin, local: true, auto, project });
+  const pair = auto => pairDesktops(desktops, { origin: relay.origin, local: true, allow: relay.allow, auto, project });
   assert.equal(await pair(false), "manual");
   assert.deepEqual((await agent.view()).devices, []);
   assert.equal(await pair(true), "paired");

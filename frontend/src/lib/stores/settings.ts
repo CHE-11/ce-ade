@@ -61,6 +61,7 @@ export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
 };
 
 export const DEFAULT_AI_CHAT_SETTINGS: AiChatSettings = {
+  presets: [],
   provider: "vercel",
   models: {},
   hiddenModels: {},
@@ -107,6 +108,9 @@ export function normalizeAiChatSettings(value: Partial<AiChatSettings> | null | 
   });
   return {
     provider,
+    presets: Array.isArray(value?.presets) ? value.presets.filter(preset =>
+      typeof preset?.name === "string" && preset.name.trim() && typeof preset.provider === "string" &&
+      typeof preset.model === "string" && preset.model.trim() && typeof preset.thinking === "string") : [],
     models: value?.models && typeof value.models === "object" ? { ...value.models } : {},
     hiddenModels: normalizeHiddenModels(value?.hiddenModels),
     fast: value?.fast === true,

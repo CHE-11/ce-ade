@@ -452,6 +452,12 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
         ],
       },
       {
+        id: "ai-chat-settings-presets",
+        label: "Presets",
+        keywords: "saved model thinking level reasoning effort",
+        controls: [{ id: "ai-chat-preset-add", label: "Add preset" }],
+      },
+      {
         id: "ai-chat-settings-models",
         label: "Gateway models",
         keywords: "visible hidden picker show default model list provider HQ country no training ZDR regional inference capabilities availability",

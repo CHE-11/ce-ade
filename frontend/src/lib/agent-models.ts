@@ -1,4 +1,4 @@
-import type { AdvertisedModel, AgentModelQuote, AgentPreset, AiChatModel, AgentSettings, SessionModelCatalog, ThinkingMode } from "../../../types/git";
+import type { AdvertisedModel, AgentModelQuote, AgentPreset, AiChatModel, AiChatPreset, AgentSettings, SessionModelCatalog, ThinkingMode } from "../../../types/git";
 import type { ChatRuntime } from "../../../types/agents";
 
 export type InputModel = Pick<AiChatModel, "id" | "inputModalities">;
@@ -539,6 +539,23 @@ export function composerModels(provider: ReturnType<typeof providerModels>, hidd
     const next = currentId(id);
     return !next || allowed(next) ? next : fallback;
   } };
+}
+
+export function aiChatPresetChoices(
+  preset: AiChatPreset, models: readonly AiChatModel[], hidden: readonly string[], configured: boolean, loading: boolean,
+) {
+  const model = models.find(item => item.id === preset.model && !item.id.endsWith("-batch"));
+  const offered = knownEfforts(model?.reasoningEfforts) ?? (model?.reasoning === false ? [] : null);
+  const problem = preset.provider !== "vercel" ? "Provider unavailable. Edit this preset to use Vercel AI Gateway."
+    : !configured ? "Add a Vercel AI Gateway key in AI Chat settings."
+    : hidden.includes(preset.model) ? "Model disabled. Enable it in AI Chat settings."
+    : loading ? "Checking available models…"
+    : !models.length ? "Could not verify models. Refresh the Gateway catalog."
+    : !model ? "Model unavailable. Choose another model."
+    : preset.thinking && (!isThinkingLevel(preset.thinking) || !thinkingAllowed(offered, preset.thinking))
+      ? "Thinking level unavailable for this model. Edit the preset."
+      : null;
+  return { offered, problem };
 }
 
 export function presetChoices(preset: AgentPreset, settings: Pick<AgentSettings, "models" | "hiddenModels">,

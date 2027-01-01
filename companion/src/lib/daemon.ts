@@ -13,6 +13,8 @@ export type Catalog = {
   agents?: boolean;
   modes?: boolean;
   models?: Record<string, string[]>;
+  defaultModels?: Record<string, string>;
+  modelNames?: Record<string, Record<string, string>>;
   efforts?: Record<string, Record<string, string[]>>;
   continueChat?: boolean;
   refreshModels?: boolean;
@@ -25,7 +27,7 @@ export type Catalog = {
   protocol?: number; instance?: string; sequence?: number; workspaces?: Workspace[]; files?: "none" | "read" | "write";
   execution?: { terminal: boolean; tasks: string[] };
   git?: { commit: boolean; merge: boolean; publish: boolean; sync?: boolean; discard?: boolean };
-  access?: "chat" | "edit" | "full";
+  access?: "phone" | "chat" | "edit" | "full";
 };
 export type Integration = { kind: "stage"; path: string; revision: string } | { kind: "unstage" | "stageDeletion"; path: string }
   | { kind: "commit"; message: string } | { kind: "merge" | "publish" | "fetch" | "pull" | "discard" };
@@ -238,7 +240,10 @@ export function connectDaemon(
         catch { return Promise.reject(Error("Enable device storage before changing this workspace.")); }
       }
       return new Promise<Actions[K][1]>((resolve, reject) => {
-        const timer = setTimeout(() => fail(Error("No reply from the host. Review the workspace before retrying.")), 25_000);
+        // The Agent allows 90 seconds for a provider to start and enumerate models.
+        const timer = setTimeout(() => fail(Error(op === "models"
+          ? "Model discovery timed out. Check the provider on the Agent and refresh models."
+          : "No reply from the host. Review the workspace before retrying.")), op === "models" ? 100_000 : 25_000);
         const finish = (answered: boolean) => {
           clearTimeout(timer);
           calls.delete(id);

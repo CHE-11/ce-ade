@@ -2,7 +2,7 @@ import { ChatModeArena } from "./ChatModeArena";
 import { arenaProblem } from "../useChatArena";
 import { ChatModeFastToggle } from "./ChatModeFastToggle";
 import { ChatModeAttachmentDialog } from "./ChatModeAttachmentDialog";
-import { Check, Clipboard, Columns3, Copy, Scissors } from "lucide-react";
+import { Bookmark, Check, Clipboard, Columns3, Copy, Pencil, Scissors } from "lucide-react";
 import { aiChatChip, aiChatDraft, aiChatPaste } from "@/lib/ai-chat-transfer";
 import { captureEdit, editHasSelection, restoreEdit, type SavedEdit } from "@/lib/composer-edit";
 import { copyDraft, hasInput, pastedDraft, readDraftClipboard, type ComposerTransfer } from "@/lib/composer-transfer";
@@ -26,7 +26,7 @@ import {
   type ParsedMention,
 } from "@/lib/agent-mentions";
 import { ImageInputNotice } from "../../ModelInputs";
-import { rejectsImages, THINKING_LEVELS } from "@/lib/agent-models";
+import { aiChatPresetChoices, rejectsImages, THINKING_LEVELS } from "@/lib/agent-models";
 import { filterSlashCommands, skillMentionCommands, slashCommands, type SlashCommand } from "@/lib/agent-slash";
 import { chatHasImages, chatTabSelection, hiddenAiChatModels, shownAiChatModels } from "@/lib/ai-chat-models";
 import { cn } from "@/lib/cn";
@@ -45,7 +45,7 @@ import { domId } from "@/lib/tree";
 import { dragHas, isPathDrag, readPathDrag } from "@/lib/workbench-drag";
 import { ComposerInput, type ComposerInputHandle } from "../../Agent/ComposerInput";
 import { useSuggestionScroll } from "../../Agent/AgentComposerSuggestions";
-import { ContextMenu, ContextMenuItem } from "../../ContextMenu";
+import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../../ContextMenu";
 import { ThinkingLevelIcon, thinkingLevelColor } from "../../ThinkingLevelIcon";
 import { FileIcon } from "../../Editor/FileIcon";
 import { focusedCodeEditor } from "../../Editor/CodeEditor";
@@ -58,6 +58,7 @@ const CHAT_MODES = [
 ] as const;
 
 type Props = {
+  onOpenSettings: () => void;
   onRunArena: () => void;
   sid: (id: string) => string;
   project: string | null;
@@ -234,7 +235,7 @@ const AiChatComposerField = memo(function AiChatComposerField({
   );
 });
 
-export function ChatModeComposer({ sid, project, disabled, visible, onRunArena }: Props) {
+export function ChatModeComposer({ sid, project, disabled, visible, onRunArena, onOpenSettings }: Props) {
   const { useAiChat, chatFolder, scoped } = useChatSession();
   const resources = useChatResources();
   const importing = useAiChat(state => state.importing);
@@ -298,9 +299,11 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena }
   const slashRef = useRef<Slash | null>(null);
   const [selected, setSelected] = useState(0);
   const [over, setOver] = useState(false);
-  const [menu, setMenu] = useState<{ kind: "thinking" | "list" | "mode"; x: number; y: number; right: number } | null>(null);
+  const presetButton = useRef<HTMLButtonElement>(null);
+  const configured = useAiChat(state => state.status?.keys.some(key => key.provider === "vercel" && key.configured) === true);
+  const [menu, setMenu] = useState<{ kind: "preset" | "thinking" | "list" | "mode"; x: number; y: number; right: number } | null>(null);
   useEffect(() => {
-    if (!visible || running) setMenu(current => current?.kind === "mode" ? null : current);
+    if (!visible || running) setMenu(current => current?.kind === "mode" || current?.kind === "preset" ? null : current);
   }, [visible, running]);
   const hidden = hiddenAiChatModels(settings, "vercel");
   const shownModels = shownAiChatModels(models, hidden);
@@ -1048,6 +1051,15 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena }
         {arena && <ChatModeArena id={sid("ai-chat-arena")} choices={arena} models={catalog} excludedIds={hidden} loading={modelsLoading}
           problem={problem} onChange={choices => useAiChat.setState({ tabOptions: { ...tabOptions, arena: choices } })} />}
         <div id={sid("ai-chat-composer-actions")} className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">
+          {!arena && <button id={sid("ai-chat-preset-picker")} ref={presetButton} type="button" disabled={running}
+            aria-label="Presets" title="Presets" aria-haspopup="menu" aria-expanded={menu?.kind === "preset"}
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:ring-2 focus-visible:ring-sky-400 disabled:opacity-50"
+            onClick={event => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              setMenu(menu?.kind === "preset" ? null : { kind: "preset", x: rect.left, y: rect.top, right: rect.right });
+            }}>
+            <Bookmark id={sid("ai-chat-preset-icon")} size={14} />
+          </button>}
           {!arena && <ModelCombobox
             id={sid("ai-chat-model")}
             value={model}
@@ -1213,6 +1225,49 @@ export function ChatModeComposer({ sid, project, disabled, visible, onRunArena }
               }}
             />
           ))}
+        </ContextMenu>
+      )}
+      {menu?.kind === "preset" && visible && !running && !arena && (
+        <ContextMenu id={sid("ai-chat-preset-menu")} label="Presets" x={menu.x} y={menu.y} anchorRight={menu.right}
+          above className="max-h-[min(24rem,80vh)] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto" triggerRef={presetButton} onClose={() => setMenu(null)}
+          onEscape={() => {
+            setMenu(null);
+            presetButton.current?.focus();
+            return true;
+          }}>
+          {settings.presets.map((preset, index) => {
+            const id = sid("ai-chat-preset-item-" + index);
+            const { problem } = aiChatPresetChoices(preset, models, hidden, configured, modelsLoading);
+            const level = THINKING_LEVELS.find(item => item.id === preset.thinking)?.label ?? (preset.thinking || "Default");
+            const selected = !problem && model === preset.model && selection.thinking === preset.thinking;
+            const detail = preset.model + " · " + level;
+            return (
+              <button id={id} key={index} type="button" role="menuitem" disabled={!!problem}
+                className="flex w-full items-start gap-2 px-2 py-1.5 text-left text-xs text-zinc-100 enabled:hover:bg-zinc-800 focus-visible:bg-zinc-800 focus-visible:outline-none disabled:text-zinc-400"
+                title={[preset.name, detail, problem].filter(Boolean).join(" · ")}
+                onClick={() => {
+                  if (problem) return;
+                  chooseModel(preset.model, preset.thinking);
+                  setMenu(null);
+                  presetButton.current?.focus();
+                }}>
+                {selected ? <Check id={id + "-check"} size={14} className="shrink-0 text-sky-400" />
+                  : <Bookmark id={id + "-icon"} size={14} className="shrink-0 text-zinc-400" />}
+                <span id={id + "-info"} className="flex min-w-0 flex-col">
+                  <span id={id + "-name"} className="truncate font-medium">{preset.name}</span>
+                  <span id={id + "-detail"} className="truncate text-[11px] text-zinc-400">{detail}</span>
+                  {problem && <span id={id + "-error"} className="text-[11px] text-amber-300">{problem}</span>}
+                </span>
+              </button>
+            );
+          })}
+          {settings.presets.length > 0 && <ContextMenuSeparator id={sid("ai-chat-preset-separator")} />}
+          <ContextMenuItem id={sid("ai-chat-preset-settings")} icon={<Pencil id={sid("ai-chat-preset-settings-pencil")} />}
+            label={settings.presets.length ? "Manage presets…" : "Add a preset…"}
+            onClick={() => {
+              setMenu(null);
+              onOpenSettings();
+            }} />
         </ContextMenu>
       )}
       {menu?.kind === "thinking" ? (

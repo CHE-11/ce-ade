@@ -2,7 +2,7 @@
 export type DevPairLaunch = { role: "controller" | "agent"; project: string };
 
 /** What a paired device may do. Each level includes the ones before it. */
-export type ConnectAccess = "chat" | "edit" | "full";
+export type ConnectAccess = "phone" | "chat" | "edit" | "full";
 export type ConnectDevice = {
   id: string; name: string; online: boolean;
   /** A controller uses this computer. An agent is a computer that this one uses. */
@@ -10,21 +10,22 @@ export type ConnectDevice = {
 };
 /** Everything Connect shows. `src-tauri/src/connect/mod.rs` saves it as connect.json. */
 export type ConnectView = {
-  revision: number; id: string; name: string; relay: string; login: boolean;
+  revision: number; id: string; name: string; relay: string; companion: string; login: boolean;
   hosting: boolean; status: "off" | "connecting" | "online" | "offline" | "unregistered" | "failed"; error: string | null;
-  projects: string[]; devices: ConnectDevice[];
+  shareAll: boolean; projects: string[]; devices: ConnectDevice[];
   invite: { code: string; link: string; access: ConnectAccess; expires: number } | null;
   /** A device that waits for someone to compare the code here. */
   request: { name: string; match: string } | null;
   /** This computer pairing with another one. It worked once `device` is set. */
-  joining: { status: string; match: string | null; closed: boolean; device: string | null } | null;
+  joining: { status: string; match: string | null; confirm: boolean; closed: boolean; device: string | null } | null;
 };
 export type ConnectRequest =
   | { action: "state"; after?: number; passive?: boolean; login?: boolean }
-  | { action: "configure"; name?: string; relay?: string; relayKey?: string; projects?: string[]; hosting?: boolean }
+  | { action: "configure"; name?: string; relay?: string; companion?: string; projects?: string[]; hosting?: boolean; shareAll?: boolean; localProjects?: string[] }
+  | { action: "syncProjects"; localProjects: string[] }
   | { action: "pair"; access: ConnectAccess }
   | { action: "cancelPairing" | "cancelJoin" }
-  | { action: "approve"; match: string }
+  | { action: "approve" | "confirmJoin"; match: string }
   | { action: "join"; code: string }
   | { action: "update"; device: string; name?: string; access?: ConnectAccess }
   | { action: "forget"; device: string };
@@ -1360,8 +1361,17 @@ export interface AiChatAlerts {
   cancelled: AiChatAlertRule;
 }
 
+export interface AiChatPreset {
+  name: string;
+  provider: string;
+  model: string;
+  /** Empty uses the provider default. Keep retired values until the preset is edited. */
+  thinking: string;
+}
+
 /** Read-only AI Chat. Provider keys stay in the credential manager. */
 export interface AiChatSettings {
+  presets: AiChatPreset[];
   fast: boolean;
   provider: AiChatProvider;
   models: Record<string, string>;

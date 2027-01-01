@@ -89,14 +89,28 @@
     isBackground: true
     readyPattern: "Daemon ready"
 
+  "Relay":
+    command: "pnpm --dir relay dev"
+    isBackground: true
+    readyPattern: "Relay listening on port"
+    group: Companion
+
+  "Relay Tests":
+    command: "pnpm --dir relay test"
+    group: Companion
+
   "Hosted Companion":
     command: "pnpm --dir companion dev"
     isBackground: true
-    readyPattern: "Companion ready at http://localhost:3000/demo"
+    readyPattern: "Ready in"
     group: Companion
 
   "Hosted Companion Build":
     command: "pnpm --dir companion build"
+    detail: "Validate the static export with a reserved test relay. Set the production pin in the hosting build."
+    options:
+      env:
+        NEXT_PUBLIC_RELAY_ORIGIN: "https://relay.example.org"
     group: Companion
 
   "Hosted Companion Tests":

@@ -3,18 +3,16 @@ import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync } from "node:fs";
-import { createServer } from "node:http";
 import { connect as dial } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { pairing } from "../companion/server/pairing.mjs";
+import { createRelay } from "../relay/server.mjs";
 
 const windows = process.platform === "win32";
 export const target = fileURLToPath(new URL("../src-tauri/target/", import.meta.url));
 export const exe = join(target, "debug", windows ? "ce-ade.exe" : "ce-ade");
-export const relayKey = "test-only-enrollment-key-with-enough-characters";
 
 export async function until(probe, wait = 15_000) {
   const end = Date.now() + wait;
@@ -26,20 +24,19 @@ export async function until(probe, wait = 15_000) {
   }
 }
 
-export async function startRelay(port = 0) {
-  const hub = pairing([], relayKey);
-  const server = createServer();
-  server.on("upgrade", (request, socket, head) => hub.handleUpgrade(request, socket, head, client => hub.emit("connection", client, request)));
+export async function startRelay(port = 0, companion) {
+  const owners = [];
+  const { hub, server } = createRelay({ owners, companion, dev: true });
   server.listen(port, "127.0.0.1");
   await once(server, "listening");
   const origin = "http://127.0.0.1:" + server.address().port;
   return {
     origin, port: server.address().port,
+    allow(id) { if (!owners.includes(id)) owners.push(id); },
     /** Cuts every connection, as a restarted relay would. */
     drop() { for (const socket of hub.clients) socket.terminate(); },
     close() {
       for (const socket of hub.clients) socket.terminate();
-      hub.close();
       server.close();
     },
   };

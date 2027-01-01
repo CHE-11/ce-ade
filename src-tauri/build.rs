@@ -1,4 +1,12 @@
 fn main() {
+    #[cfg(target_os = "macos")]
+    {
+        let source = "src/connect/wire/enclave.m";
+        println!("cargo:rerun-if-changed={source}");
+        cc::Build::new().file(source).flag("-fobjc-arc").compile("connect_enclave");
+        println!("cargo:rustc-link-lib=framework=Security");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+    }
     // Cargo's link-arg-tests only covers integration tests. The library
     // harness also needs Common Controls v6 before the Windows loader
     // resolves TaskDialogIndirect. Tauri supplies its own binary resource.

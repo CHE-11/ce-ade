@@ -74,6 +74,7 @@ import { isDraft } from "../../../lib/unused-chats";
 import { activeTabOf, closeAgentEditorTabs, listedAgentTabs, listedTabs, tabTitle, useEditor, type Tab } from "../../../lib/stores/editor";
 import { useLayout } from "../../../lib/stores/layout";
 import { useTasks } from "../../../lib/stores/tasks";
+import { useAgentRuns } from "@/lib/connect/runs";
 import { summarizeTerminals, terminalLabel, terminalStatus, useTerminals, type TerminalStatus, type TerminalTab } from "../../../lib/stores/terminals";
 import { ALL_PROJECTS_ID, groupIdOf, useProjects } from "../../../lib/stores/projects";
 import { useSettings } from "../../../lib/stores/settings";
@@ -355,7 +356,17 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
       .join("\0"),
   );
   const focusActive = focusVisible && view.focusEnabled && !view.focusCollapsed;
-  const panelTerminals = useTerminals((state) => !host && (focusActive || (treeVisible && !view.hideTerminals)) ? state.terminals : null);
+  const agentRuns = useAgentRuns(state => remote && state.current?.host === remote &&
+    state.current.workspace === source?.workspace ? state.current.list : undefined);
+  const agentTerminals = useMemo(() => agentRuns?.map((run, index) => ({
+    ...run, label: run.task || "Terminal " + (index + 1),
+    status: terminalStatus({ shell: run.id, hasCommand: !!run.task, exited: run.exit !== null, exitCode: run.exit }),
+    open() {
+      const current = useAgentRuns.getState().current;
+      if (current?.host === remote && current.workspace === source?.workspace) current.show(run.id);
+    },
+  } as const)), [agentRuns, remote, source?.workspace]);
+  const panelTerminals = useTerminals((state) => !remote && (focusActive || (treeVisible && !view.hideTerminals)) ? state.terminals : null);
   const focusedKey = useEditor((state) => {
     if (!treeVisible || remote) return "";
     const tab = activeTabOf(state);
@@ -552,6 +563,24 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
           });
         }
       }
+      if (remote) {
+        if (owner?.device.id === remote && owner.tree.activeId === project.id) {
+          for (const run of agentTerminals ?? []) {
+            const status = focusTerminalStatus(run.status, !!run.task);
+            const key = JSON.stringify([path, "agent-run", run.id]);
+            if (!status || (status === "complete" && reviewed.has(key))) continue;
+            items.push({
+              key, project: name, title: run.label, kind: "terminal", status,
+              open: async () => {
+                run.open();
+                if (status === "complete") setReviewed(previous => new Set(previous).add(key));
+                onFocusOpen?.();
+              },
+            });
+          }
+        }
+        continue;
+      }
       for (const tab of terminalsByProject.get(project.id)?.panel ?? []) {
         const status = focusTerminalStatus(terminalStatus(tab), Boolean(tab.task || tab.command));
         const key = JSON.stringify([path, "panel", tab.key, tab.sessionKey, tab.taskRunId, tab.id]);
@@ -587,7 +616,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
     }
     return items;
   }, [focusActive, allOrdered, owners, chats, approvals, questions, plans, activity, turns, liveProject, liveRunning,
-    terminalsByProject, editorProject, tabsByProject, reviewed, onFocusOpen]);
+    terminalsByProject, editorProject, tabsByProject, reviewed, onFocusOpen, remote, agentTerminals]);
 
   const stopChats = (project: Project, agent: string, sessions: string[]) => {
     const keys = sessions.map((session) => activityKey(project.path, agent, session));
@@ -1876,15 +1905,17 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
               const summary = rollupActivity(statuses);
               const listed = tabsByProject.get(project.id) ?? [];
               const tabs = listed.filter(tab => tab.kind !== "terminal");
-              const editorTerminals = listed.filter(tab => tab.kind === "terminal");
+              const sharedRuns = host && host === remote && paired?.activeId === project.id ? agentTerminals : undefined;
+              const editorTerminals = remote ? [] : listed.filter(tab => tab.kind === "terminal");
               const projectTerminals = terminalsByProject.get(project.id);
               const terminals = projectTerminals?.panel ?? [];
               const showTabs = !view.agentsOnly && tabs.length > 0;
-              const showTerminals = !view.hideTerminals && (editorTerminals.length > 0 || terminals.length > 0);
+              const showTerminals = !view.hideTerminals && (editorTerminals.length > 0 || terminals.length > 0 || !!sharedRuns?.length);
               const hasChildren = showTabs || showTerminals || flatChats.length > 0
                 || Boolean(cache?.error && !absent)
                 || shown.some(agent => agent.error && (view.agents === "provider" || !absent));
-              const terminalSummary = projectTerminals && summarizeTerminals(projectTerminals.statuses);
+              const terminalSummary = sharedRuns ? summarizeTerminals(sharedRuns.map(run => run.status))
+                : projectTerminals && summarizeTerminals(projectTerminals.statuses);
               const terminalsKey = `${project.id}:terminals`;
               const terminalsOpen = !collapsedAgents[terminalsKey];
               const tabsKey = `${project.id}:tabs`;
@@ -2311,7 +2342,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
                             role="treeitem"
                             aria-expanded={terminalsOpen}
                             onClick={() => setCollapsedAgents(current => ({ ...current, [terminalsKey]: terminalsOpen }))}
-                            onContextMenu={(event) => showMenu(event, { kind: "terminals", project, x: event.clientX, y: event.clientY })}
+                            onContextMenu={host ? undefined : (event) => showMenu(event, { kind: "terminals", project, x: event.clientX, y: event.clientY })}
                             className="flex w-full items-center gap-1 text-left text-zinc-300 hover:bg-zinc-800/60"
                             style={projectsRowStyle(depth + 1)}
                           >
@@ -2323,6 +2354,15 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
                           </button>
                           {terminalsOpen && (
                             <div id={domId("project-terminals-list", project.id)} role="group">
+                              {sharedRuns?.map(run => (
+                                <button id={domId("project-terminal", run.id)} key={run.id} type="button" role="treeitem"
+                                  title={run.label} onClick={run.open} style={projectsRowStyle(depth + 2)}
+                                  className="flex w-full items-center gap-1 text-left text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-400">
+                                  <SquareTerminal id={domId("project-terminal-icon", run.id)} size="0.92em" className="shrink-0"/>
+                                  <span id={domId("project-terminal-name", run.id)} className="min-w-0 flex-1 truncate">{run.label}</span>
+                                  <TerminalStatusIcon id={domId("project-terminal-status", run.id)} status={run.status}/>
+                                </button>
+                              ))}
                               {editorTerminals.map(tab => tabRow(tab, depth + 2))}
                               {terminals.map(tab => (
                                 <div

@@ -181,19 +181,21 @@ flowchart LR
 
 - The **Agent** is the computer that has the projects. Agents, terminals and tasks run there, with the provider accounts of that computer.
 - A **Controller** is a phone or another computer that uses them. It needs no copy of the project and no provider sign-in.
-- The **relay** is a small web service that you deploy once. It passes encrypted messages on and serves the phone app. No computer has to open a port.
+- The **relay** is a small web service that you deploy once. It forwards encrypted messages. The phone app runs on a separate trusted static site. No computer has to open a port.
 
 A computer can be both. Each pairing works in one direction, so pair a second time to control the other way round.
 
 ### 1. Deploy the relay
 
-Follow the [relay guide](companion/README.md#deploy-the-relay). You end up with an HTTPS address and a relay key (`COMPANION_ENROLLMENT_KEY`).
+Follow the [relay guide](relay/README.md) to register your computers. For phones, deploy [Companion](companion/README.md) on a separate HTTPS origin. Connect v5 requires new Agent IDs in the relay allowlist and fresh pairing on every device. Restart the updated daemons before collecting their IDs.
 
 ### 2. Turn on remote access on the Agent
 
-1. Open **Connect** and enter the relay address and a name for this computer. Choose **Save**.
+1. Open **Connect** and enter the relay address and a name for this computer. Add the trusted **Companion site** for QR codes and links. Choose **Save**.
 2. Turn on **Remote access to this computer**. This shares the open project. Add others with **Share a project…**.
-3. Enter the **Relay key** once and choose **Register**. ce-ade keeps a proof for this computer, not the key. Controllers never need the key.
+3. If you see **Needs relay approval**, choose **Copy computer ID**. Ask the operator to add it to `COMPANION_DESKTOP_IDS` and restart the relay, then choose **Retry**. Controllers need no entry.
+
+Connect protects desktop keys using the OS account. On Linux, install `secret-tool` from libsecret and unlock the desktop Secret Service before starting ce-ade. See [identity storage](ARCHITECTURE.md#connect-identity-storage) for migration and hardware requirements.
 
 The status changes to **Ready**. You can close ce-ade now. Remote access stays on until you turn the switch off. To have it back after a restart, check **Start when I log in**. The computer has to stay awake.
 
@@ -201,9 +203,9 @@ The status changes to **Ready**. You can close ce-ade now. Remote access stays o
 
 1. On the Agent choose **Pair a device** and select what the new device may do.
 2. On the other device:
-   - **Phone.** Scan the QR code with the camera and confirm. You can also open the relay address in the browser and scan or type the code there.
+   - **Phone.** Scan the QR code with the camera and confirm. You can also open the Companion site in the browser and scan or type the code there.
    - **Computer.** Open **Connect**, enter the same relay address, paste the link or type the nine digits under **Control another computer** and choose **Connect**.
-3. If you typed the digits, both screens show the same eight characters. Compare them and choose **Allow** on the Agent. The QR code and the link connect without this step, so treat the link like a password.
+3. If you typed the digits, both screens show the same eight characters. Compare them and choose **Allow** on the Agent, then **Codes match** on the Controller. The QR code and the link connect without this step, so treat the link like a password.
 
 A code or link works once, for five minutes. Later connections need no code.
 
@@ -217,13 +219,13 @@ A device sees all shared projects and their chats. A shared folder without Git h
 
 ### 4. Work on the other computer
 
-On a computer, choose **Open** next to the Agent in **Connect**, or select it in **Projects**. Expand a shared project to open a chat in an editor tab. Choose **New agent chat** on the project row to start a chat in that project. The composer lists the providers, models, thinking levels and modes available on the Agent. **Refresh models** asks the selected provider for its current list.
+On a computer, choose **Open** next to the Agent in **Connect**, or select it in **Projects**. Expand a shared project to open a chat in an editor tab. Choose **New agent chat** on the project row to start a chat in that project. The composer lists the providers installed on the Agent. Opening a chat or switching providers automatically loads the available models from that computer. The thinking menu follows the selected model. Choose **Refresh models** to retry or update the list after changing accounts on the Agent.
 
 In **Projects → Project tree settings → Computer view**, choose **Selector** (the default) to see one computer at a time. **Flat list** mixes all projects and shows the computer name under remote projects. **Group by computer** gives each computer a collapsible group. This setting becomes available when you have a relay and a paired Agent.
 
-Use **Files**, **Changes** or **Runs** in the tab bar to open the tools your access allows. Press **Alt+Left** to return to your local tabs in any view.
+Use **Files** and **Changes** in the tab bar to work on the Agent. With **Full control**, open **Terminal** or **Tasks** to see Connect sessions for the selected Agent project or chat worktree. Check the computer and folder at the top of the panel before running a command. **Alt+Left** returns to your local tabs and terminals.
 
-On a phone, open the relay address and select the computer. All devices see the same chats, and closing one of them does not stop a running turn.
+On a phone, open the Companion site and select the computer. All devices see the same chats, and closing one of them does not stop a running turn.
 
 To remove a device, choose **Remove access** next to it on the Agent. **Forget** on a Controller only removes the computer from that device's list.
 
@@ -234,9 +236,9 @@ The [daemon guide](frontend/src/components/Docs/docs/daemon.mdx) covers shortcut
 `ce-ade daemon` does the same from a terminal. The Windows installer adds `ce-ade` to your user `PATH`. Elsewhere, put the executable on `PATH` as `ce-ade` or use its full path. Sign in to the provider CLIs as the user who runs it.
 
 ```sh
-# The first time, with the relay key in the environment
-export CE_ADE_RELAY_KEY=...        # PowerShell: $env:CE_ADE_RELAY_KEY = "..."
-ce-ade daemon start --relay https://relay.example.org --project /srv/project
+# Ask the relay operator to allow this computer ID before starting
+ce-ade daemon id
+ce-ade daemon start --relay https://relay.example.org --companion https://phone.example.org --project /srv/project
 
 # Pair a device. Shows a link and a code, and asks before it lets a typed code in.
 ce-ade daemon pair --access edit
@@ -244,7 +246,7 @@ ce-ade daemon pair --access edit
 
 | Command | Result |
 | --- | --- |
-| `start [--relay URL] [--project PATH ...] [--name NAME]` | Turns remote access on. Later starts keep the settings. |
+| `start [--relay URL] [--companion URL] [--project PATH ...] [--name NAME]` | Turns remote access on. Later starts keep the settings. |
 | `pair [--access chat\|edit\|full]` | Pairs one device. The default is `edit`. |
 | `status`, `devices`, `id` | Show the connection, the paired devices or this computer's relay ID |
 | `access DEVICE chat\|edit\|full`, `forget DEVICE` | Change or remove a device |
@@ -254,15 +256,15 @@ ce-ade daemon pair --access edit
 
 ### Update from an earlier version
 
-Earlier versions had a separate Node.js host, server tokens, computer pairing and phone pairing. All of them are gone, and Node.js is no longer needed on the Agent. ce-ade keeps the identity, relay registration, projects and worktrees of an earlier host, with remote access turned off. Update ce-ade on every computer, deploy the current relay, turn remote access on and pair each device again.
+Earlier versions had a separate Node.js host, server tokens, computer pairing and phone pairing. All of them are gone, and Node.js is no longer needed on the Agent. ce-ade keeps the identity, projects and worktrees of an earlier host, with remote access turned off. Update ce-ade on every computer, deploy the current relay, turn remote access on and pair each device again.
 
 ## Test two computers on one desktop
 
 Use **Run Dev Pair** in Tasks. It starts a local relay, opens a Controller and an Agent window, and pairs them. Each has its own settings, identity, daemon and Git checkout. The ordinary debug app can stay open. If it is running, the pair shares its Vite server and native rebuilds. Rust changes restart the pair, so save edits first.
 
 - **Run Dev Pair Manual** uses the same local relay and leaves the pairing to you. Choose **Pair a device** in the Agent window and enter the code in the Controller window. Pairings are kept between runs. To pair again, remove the device on both sides first.
-- **Run Dev Pair Hosted** uses your HTTPS relay. Set `CE_ADE_PAIR_ORIGIN` before the launch or enter the address in **Connect** in both windows. The Agent asks for the relay key.
-- Run one pair at a time. The local relay uses port 1425. The tasks need Node.js 24 and the installed Companion dependencies.
+- **Run Dev Pair Hosted** uses your HTTPS relay. Set `CE_ADE_PAIR_ORIGIN` before the launch or enter the address in **Connect** in both windows. Add the debug Agent's computer ID to the hosted relay's allowlist.
+- Run one pair at a time. The local relay uses port 1425. The tasks need Node.js 24 and the relay dependencies (`pnpm --dir relay install`).
 
 The two repositories are in `src-tauri/target/dev-pair/workspaces` and stay between runs. Treat them as disposable. Set `CE_ADE_PAIR_ROOT` to a fresh directory to start over. Provider CLIs use the same sign-ins and quotas as the installed app.
 
@@ -277,4 +279,4 @@ The tests use a fake provider and need the debug build. Before you rely on unatt
 
 ## Mobile chat
 
-The phone app, **Companion**, is a website that your relay serves. Add it to the Home Screen to use it like an app. An iPhone needs that for notifications, so add it before you pair and scan the code inside the app. The [Companion guide](companion/README.md) covers the deployment and the phone.
+The phone app, **Companion**, is an independently hosted static site. Add it to the Home Screen to use it like an app. An iPhone needs that for notifications, so add it before you pair and scan the code inside the app. The [Companion guide](companion/README.md) covers the deployment and the phone.

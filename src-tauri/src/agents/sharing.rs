@@ -63,8 +63,8 @@ impl Request {
             Inspect { tool: language::Tool::Outline, .. } => Access::Chat,
             // These run programs that the project chooses.
             Inspect { .. } | Runs { .. } | Launch { .. } | Control { .. } => Access::Full,
-            Attention | List { .. } | Models { .. } | Create { .. } | Read { .. } | Live { .. } | Send { .. } | Cancel { .. } | Permission { .. } | Question { .. }
-            | Entries { .. } | OpenFile { .. } | RefreshFile { .. } | Changes { .. } | Diff { .. } | Review { .. } | Search { .. } => Access::Chat,
+            Attention | List { .. } | Models { .. } | Create { .. } | Read { .. } | Live { .. } | Send { .. } | Cancel { .. } | Permission { .. } | Question { .. } => Access::Phone,
+            Entries { .. } | OpenFile { .. } | RefreshFile { .. } | Changes { .. } | Diff { .. } | Review { .. } | Search { .. } => Access::Chat,
         }
     }
 }
@@ -72,10 +72,13 @@ impl Request {
 type Changed = Arc<dyn Fn(Value) + Send + Sync>;
 
 /// The providers on this computer and their models, as last looked up.
+#[derive(Clone)]
 struct Installed {
     at: Instant,
     providers: Vec<String>,
     models: std::collections::BTreeMap<String, Vec<String>>,
+    defaults: std::collections::BTreeMap<String, String>,
+    names: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     efforts: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<String>>>,
 }
 
@@ -84,13 +87,47 @@ impl Installed {
         let providers: Vec<String> = if fake() { vec!["fake".into()] } else {
             host::AGENTS.iter().filter(|provider| remote::driver_cli_found(provider)).map(|name| name.to_string()).collect()
         };
+        let mut found = Self {
+            at: Instant::now(), providers: Vec::new(), models: Default::default(), defaults: Default::default(),
+            names: Default::default(), efforts: Default::default(),
+        };
+        for provider in providers {
+            found.set_models(&provider, remote::cached_models(&provider).unwrap_or_default());
+            found.providers.push(provider);
+        }
+        found
+    }
+
+    // Cached lists and live responses must allow exactly the same IDs. Never
+    // pass a client-supplied CLI flag or advertise an unknown thinking level.
+    fn set_models(&mut self, provider: &str, rows: Vec<remote::Model>) -> bool {
+        let mut ids = Vec::new();
         let mut efforts = std::collections::BTreeMap::new();
-        let models = providers.iter().map(|name| {
-            let rows = cached_models(name);
-            efforts.insert(name.clone(), rows.iter().filter_map(|(id, levels)| Some((id.clone(), levels.clone()?))).collect());
-            (name.clone(), rows.into_iter().map(|(id, _)| id).collect())
-        }).collect();
-        Self { at: Instant::now(), models, efforts, providers }
+        let mut names = std::collections::BTreeMap::new();
+        self.defaults.remove(provider);
+        for row in rows {
+            let id = row.id.trim();
+            if id.is_empty() || id.starts_with('-') || id.len() > 128 ||
+                !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./:@+".contains(&b)) ||
+                efforts.contains_key(id) {
+                continue;
+            }
+            if row.current {
+                self.defaults.insert(provider.into(), id.into());
+            }
+            let name = row.name.trim();
+            if !name.is_empty() && name != id && name.len() <= 160 {
+                names.insert(id.to_owned(), name.to_owned());
+            }
+            efforts.insert(id.to_owned(), advertised_efforts(&row.efforts).unwrap_or_default());
+            ids.push(id.to_owned());
+            if ids.len() == 96 { break; }
+        }
+        let available = !ids.is_empty();
+        self.models.insert(provider.into(), ids);
+        self.efforts.insert(provider.into(), efforts);
+        self.names.insert(provider.into(), names);
+        available
     }
 }
 
@@ -124,17 +161,6 @@ fn clipped(text: &str, limit: usize) -> String {
 
 fn fake() -> bool {
     cfg!(debug_assertions) && std::env::var_os("CE_ADE_REMOTE_TEST").is_some()
-}
-
-// Only providers discovered on this host can supply model IDs. Never turn
-// a list request into a provider launch or pass a client-supplied CLI flag.
-fn cached_models(provider: &str) -> Vec<(String, Option<Vec<String>>)> {
-    if fake() && provider == "fake" { return vec![("fixture".into(), Some(vec!["high".into()]))]; }
-    read_cli_models_cache(&cli_models_cache_path(provider)).unwrap_or_default()
-        .into_iter().map(|model| (model.id, model.efforts))
-        .filter(|(id, _)| !id.starts_with('-') && id.len() <= 128 &&
-            id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./:@+".contains(&b)))
-        .take(96).collect()
 }
 
 // Resolve skills from the actual host checkout. Project metadata never expands
@@ -297,12 +323,14 @@ impl Share {
             "main":indices.get(&space.main).unwrap_or(&indices[index]),
             "writable":access >= if space.managed { Access::Edit } else { Access::Full },
         })).collect();
+        let files = access >= Access::Chat;
         let (edit, full) = (access >= Access::Edit, access >= Access::Full);
         let installed = self.installed();
         Ok(json!({"chats":chats, "count":count, "providers":installed.providers, "models":installed.models,
-            "efforts":installed.efforts, "continueChat":true, "refreshModels":true,
-            "edit":true, "agents":true, "approve":true, "modes":true, "refreshFile":true, "outline":true, "language":full,
-            "workspaces":workspaces, "files":if edit { "write" } else { "read" },
+            "efforts":installed.efforts, "defaultModels":installed.defaults, "modelNames":installed.names,
+            "continueChat":true, "refreshModels":true,
+            "edit":true, "agents":true, "approve":true, "modes":true, "refreshFile":files, "outline":files, "language":full,
+            "workspaces":workspaces, "files":if edit { "write" } else if files { "read" } else { "none" },
             "execution":{"terminal":full, "tasks":if full { &["*"][..] } else { &[] }},
             "git":{"commit":edit, "sync":edit, "discard":edit, "merge":full, "publish":full},
             "projects":visible.iter().map(|(_, s)| crate::files::display_path(&s.path)).collect::<Vec<_>>()}))
@@ -315,7 +343,8 @@ impl Share {
             return Err("Choose a model available on this host.".into());
         }
         if let Some(level) = &thinking {
-            let levels = model.as_ref().and_then(|id| installed.efforts.get(&chat.provider)?.get(id));
+            let selected = model.as_ref().or_else(|| installed.defaults.get(&chat.provider));
+            let levels = selected.and_then(|id| installed.efforts.get(&chat.provider)?.get(id));
             if normalize_effort(level) != Some(level.as_str()) || levels.is_some_and(|values| !values.contains(level)) {
                 return Err("Choose a thinking level available for this model.".into());
             }
@@ -426,13 +455,23 @@ impl Share {
             Launch { workspace, task, revision } => self.processes.launch(self, workspace, device, task, revision),
             Control { workspace, run, action } => self.processes.control(self, workspace, device, run, action),
             Models { provider } => {
-                if !self.installed().providers.contains(&provider) { return Err("Choose an installed agent.".into()); }
-                if !fake() {
-                    remote::models_with_client(client, &provider).map_err(|_| "Could not refresh models. Check the provider sign-in on that computer.")?;
+                // An explicit lookup should also pick up CLI installs and removals
+                // since the last list, even inside the one-minute cache window.
+                let found = Installed::find();
+                {
+                    let mut installed = self.installed.lock().map_err(|_| DENIED)?;
+                    if installed.providers != found.providers {
+                        *installed = Arc::new(found);
+                    }
+                    if !installed.providers.contains(&provider) { return Err("Choose an installed agent.".into()); }
                 }
-                let next = Arc::new(Installed::find());
-                let refreshed = next.models.get(&provider).is_some_and(|ids| !ids.is_empty());
-                *self.installed.lock().map_err(|_| DENIED)? = next;
+                let rows = remote::models_with_client(client, &provider)
+                    .map_err(|_| "Could not refresh models. Check the provider sign-in on that computer.")?;
+                // The cache write is best effort. Use the actual reply immediately,
+                // without replacing a different provider's concurrent refresh.
+                let mut installed = self.installed.lock().map_err(|_| DENIED)?;
+                if !installed.providers.contains(&provider) { return Err("Choose an installed agent.".into()); }
+                let refreshed = Arc::make_mut(&mut installed).set_models(&provider, rows);
                 Ok(json!({"refreshed":refreshed}))
             }
             Create { project, provider, workspace, source } => {

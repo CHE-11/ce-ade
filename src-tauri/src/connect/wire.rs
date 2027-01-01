@@ -3,8 +3,8 @@
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use p256::ecdh::diffie_hellman;
-use p256::ecdsa::signature::Signer;
-use p256::ecdsa::{Signature, SigningKey};
+mod hybrid;
+mod storage;
 use p256::{PublicKey, SecretKey};
 use ring::aead::{AES_128_GCM, AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-const BROKEN: &str = "This computer's identity is damaged. Remove connect/identity.json and pair your devices again.";
+const BROKEN: &str = "Could not verify the Connect identity. Check the original OS account and connect/identity.json.";
 /// DER header of an uncompressed P-256 public key.
 const SPKI: &[u8] = &[
     0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce,
@@ -57,57 +57,55 @@ fn shared(secret: &SecretKey, public: &PublicKey) -> [u8; 32] {
     bytes
 }
 
+fn pq_public(key: &ml_dsa::SigningKey<ml_dsa::MlDsa65>) -> String {
+    use ml_dsa::Keypair;
+    STANDARD.encode(key.verifying_key().encode())
+}
+
+fn computer_id(public: &str, pq: &str) -> String {
+    digest(&format!("ce-ade-v5:id:{public}:{pq}"))
+}
+
 pub struct Identity {
-    /// What the relay registers: the SHA-256 of the public signing key.
+    /// What the relay registers: a fingerprint of both public signing keys.
     pub id: String,
     public_key: String,
     /// The public encryption key. Paired devices know this computer by it.
     pub key: String,
     pub push_key: String,
-    sign: SigningKey,
-    secret: SecretKey,
+    pq: storage::PqSigningKey,
+    pq_public: String,
+    sign: storage::Key,
+    secret: storage::Key,
 }
 
 impl Identity {
-    /// Reads `identity.json`, creating it once. The format is the one ce-ade's first hosts used,
-    /// so a computer that is already registered with its relay stays registered.
     pub fn load(directory: &Path) -> Result<Self, String> {
-        let file = directory.join("identity.json");
-        if !file.is_file() {
-            let jwk = |key: &SecretKey| {
-                let public = point(&key.public_key());
-                json!({"kty": "EC", "crv": "P-256", "ext": true, "d": URL_SAFE_NO_PAD.encode(key.to_bytes()),
-                    "x": URL_SAFE_NO_PAD.encode(&public[1..33]), "y": URL_SAFE_NO_PAD.encode(&public[33..])})
-            };
-            let (sign, secret) = (new_key(), new_key());
-            super::write_private(&file, &json!({"sign": jwk(&sign), "box": jwk(&secret)}))?;
-        }
-        let saved: Value = std::fs::read(&file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).ok_or(BROKEN)?;
-        let read = |name: &str| {
-            let bytes = saved[name]["d"].as_str().and_then(|text| URL_SAFE_NO_PAD.decode(text).ok())?;
-            SecretKey::from_slice(&bytes).ok()
-        };
-        let (sign, secret) = (read("sign").ok_or(BROKEN)?, read("box").ok_or(BROKEN)?);
+        let (sign, secret, pq) = storage::load(directory)?;
         let public = point(&sign.public_key());
-        let der = [SPKI, &public].concat();
+        let public_key = STANDARD.encode([SPKI, &public].concat());
+        let pq_public = pq_public(&pq);
         Ok(Self {
-            id: hex(&Sha256::digest(&der)),
-            public_key: STANDARD.encode(der),
+            id: computer_id(&public_key, &pq_public),
+            public_key, pq_public, pq,
             key: STANDARD.encode(point(&secret.public_key())),
             push_key: URL_SAFE_NO_PAD.encode(public),
-            sign: SigningKey::from(sign),
+            sign,
             secret,
         })
     }
 
-    fn signature(&self, text: &str) -> Vec<u8> {
-        let signature: Signature = self.sign.sign(text.as_bytes());
-        signature.to_bytes().to_vec()
+    fn pq_sign(&self, message: &str) -> String {
+        use ml_dsa::Signer;
+        let signature: ml_dsa::Signature<ml_dsa::MlDsa65> = self.pq.sign(message.as_bytes());
+        STANDARD.encode(signature.encode())
     }
 
-    pub fn register(&self, sid: &str, credential: Option<&str>) -> Value {
-        let signature = STANDARD.encode(self.signature(&format!("ce-ade-v3:{sid}:{}", self.key)));
-        json!({"type": "register", "key": self.key, "publicKey": self.public_key, "signature": signature, "enrollment": credential})
+    pub fn register(&self, sid: &str) -> Result<Value, String> {
+        let challenge = format!("ce-ade-v5:register:{sid}:{}:{}", self.id, self.key);
+        let signature = STANDARD.encode(self.sign.sign(challenge.as_bytes())?);
+        Ok(json!({"type": "register", "key": self.key, "publicKey": self.public_key, "signature": signature,
+            "pq": self.pq_public, "pqSignature": self.pq_sign(&challenge)}))
     }
 
     /// Encrypts one alert for a browser's push service (RFC 8291) and signs it (RFC 8292).
@@ -118,7 +116,7 @@ impl Identity {
         let expires = std::time::UNIX_EPOCH.elapsed().map_or(0, |time| time.as_secs()) + 3600;
         let claims = [json!({"typ": "JWT", "alg": "ES256"}), json!({"aud": audience, "exp": expires, "sub": format!("{origin}/")})]
             .map(|part| URL_SAFE_NO_PAD.encode(part.to_string())).join(".");
-        let signature = URL_SAFE_NO_PAD.encode(self.signature(&claims));
+        let signature = URL_SAFE_NO_PAD.encode(self.sign.sign(claims.as_bytes())?);
 
         let receiver = decode(p256dh)?;
         let public = PublicKey::from_sec1_bytes(&receiver).map_err(|_| BAD)?;
@@ -148,18 +146,13 @@ impl Identity {
     }
 }
 
-/// The relay's operator key never leaves this computer. Only this proof for one ID does.
-pub fn credential(id: &str, relay_key: &str) -> String {
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, relay_key.as_bytes());
-    URL_SAFE_NO_PAD.encode(ring::hmac::sign(&key, format!("ce-ade-v3-host:{id}").as_bytes()))
-}
-
 /// The invitation in a QR code. It pins this computer's keys, so the relay cannot answer for it.
 pub fn link(origin: &str, identity: &Identity, token: &str) -> String {
+    if origin.is_empty() { return String::new(); }
     let id: Vec<u8> = (0..32).filter_map(|at| u8::from_str_radix(&identity.id[at * 2..at * 2 + 2], 16).ok()).collect();
     let key = STANDARD.decode(&identity.key).unwrap_or_default();
     let token = URL_SAFE_NO_PAD.decode(token).unwrap_or_default();
-    format!("{origin}/#host={}", URL_SAFE_NO_PAD.encode([id, key, token].concat()))
+    format!("{origin}/#v5={}", URL_SAFE_NO_PAD.encode([id, key, token].concat()))
 }
 
 pub struct Pinned {
@@ -170,7 +163,7 @@ pub struct Pinned {
 }
 
 pub fn read_link(link: &str) -> Option<Pinned> {
-    let (origin, code) = link.trim().split_once("/#host=")?;
+    let (origin, code) = link.trim().split_once("/#v5=")?;
     let bytes = URL_SAFE_NO_PAD.decode(code).ok().filter(|bytes| bytes.len() == 129)?;
     PublicKey::from_sec1_bytes(&bytes[32..97]).ok()?;
     Some(Pinned {
@@ -184,7 +177,12 @@ pub struct Channel {
     pub local: String,
     pub remote: String,
     pub key: String,
-    cipher: LessSafeKey,
+    own: String,
+    outgoing: LessSafeKey,
+    incoming: LessSafeKey,
+    offer: Option<hybrid::Offer>,
+    transcript: Option<String>,
+    pub controller_pin: Option<String>,
     pub nonce: String,
     received: u64,
     sent: u64,
@@ -195,18 +193,40 @@ fn context(kind: &str, from: &str, to: &str) -> String {
     format!(r#"{{"type":"{kind}","from":"{from}","to":"{to}"}}"#)
 }
 
+// Both the phone and the desktop bind the traffic keys to the protocol,
+// the phase and the ordered pair of device identities.
+fn traffic_key(shared: &[u8], phase: &str, from: &str, to: &str) -> Option<LessSafeKey> {
+    let salt = ring::hkdf::Salt::new(ring::hkdf::HKDF_SHA256, phase.as_bytes());
+    let info = format!("ce-ade-v5:{from}:{to}");
+    let mut key = [0u8; 32];
+    salt.extract(shared).expand(&[info.as_bytes()], &AES_256_GCM).ok()?.fill(&mut key).ok()?;
+    Some(LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &key).ok()?))
+}
+
+pub fn valid_sid(id: &str) -> bool {
+    id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()
+}
+
 impl Channel {
     pub fn new(identity: &Identity, local: &str, remote: &str, key: &str) -> Option<Self> {
         // IDs are part of the authenticated text above, so they must not contain anything else.
-        if [local, remote].iter().any(|id| uuid::Uuid::parse_str(id).is_err()) {
+        if !valid_sid(local) || !valid_sid(remote) || local == remote || key.len() != 88 || key == identity.key {
             return None;
         }
         let public = PublicKey::from_sec1_bytes(&STANDARD.decode(key).ok()?).ok()?;
-        let cipher = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &shared(&identity.secret, &public)).ok()?);
+        if STANDARD.encode(point(&public)) != key { return None; }
+        let handshake = identity.secret.agree(&public).ok()?;
         Some(Self {
-            local: local.to_owned(), remote: remote.to_owned(), key: key.to_owned(), cipher,
+            local: local.to_owned(), remote: remote.to_owned(), key: key.to_owned(), own: identity.key.clone(),
+            outgoing: traffic_key(&handshake, "handshake", &identity.key, key)?,
+            incoming: traffic_key(&handshake, "handshake", key, &identity.key)?,
+            offer: None, transcript: None, controller_pin: None,
             nonce: uuid::Uuid::new_v4().to_string(), received: 0, sent: 0,
         })
+    }
+
+    pub fn established(&self) -> bool {
+        self.transcript.is_some()
     }
 
     pub fn started(&self) -> bool {
@@ -214,11 +234,14 @@ impl Channel {
     }
 
     pub fn seal(&mut self, kind: &str, data: &Value) -> Result<Value, String> {
+        if !self.established() && (self.sent != 0 || !matches!(kind, "proof" | "hello")) {
+            return Err("Complete the hybrid handshake first.".into());
+        }
         self.sent += 1;
         let mut text = json!({"nonce": self.nonce, "n": self.sent, "data": data}).to_string().into_bytes();
         let iv = random::<NONCE_LEN>();
         let context = context(kind, &self.local, &self.remote);
-        self.cipher.seal_in_place_append_tag(Nonce::assume_unique_for_key(iv), Aad::from(context), &mut text)
+        self.outgoing.seal_in_place_append_tag(Nonce::assume_unique_for_key(iv), Aad::from(context), &mut text)
             .map_err(|_| "Could not encrypt the message.")?;
         let body = STANDARD.encode(iv) + &STANDARD.encode(text);
         if body.len() > 2_000_000 {
@@ -230,10 +253,12 @@ impl Channel {
 
     /// Returns the sender's nonce and message. A repeated or reordered message is `None`.
     pub fn open(&mut self, frame: &Value) -> Option<(String, Value)> {
+        if frame["from"] != self.remote || frame["to"] != self.local { return None; }
         let (kind, body) = (frame["type"].as_str()?, frame["body"].as_str()?);
+        if !self.established() && (self.started() || body.len() > 16_384 || !matches!(kind, "proof" | "hello")) { return None; }
         let iv = STANDARD.decode(body.get(..16)?).ok()?;
         let mut text = STANDARD.decode(body.get(16..)?).ok()?;
-        let plain = self.cipher.open_in_place(Nonce::try_assume_unique_for_key(&iv).ok()?,
+        let plain = self.incoming.open_in_place(Nonce::try_assume_unique_for_key(&iv).ok()?,
             Aad::from(context(kind, &self.remote, &self.local)), &mut text).ok()?;
         let mut message: Value = serde_json::from_slice(plain).ok()?;
         let number = message["n"].as_u64().filter(|number| *number > self.received)?;
@@ -250,13 +275,94 @@ impl Channel {
 
 /// What both screens show while someone compares them. The host commits to `reveal` before it
 /// learns the other nonce, so a dishonest relay gets a single guess instead of a search.
-pub fn match_code(nonce: &str, reveal: &str) -> String {
-    digest(&format!("{nonce}{reveal}"))[..8].to_uppercase()
+pub fn match_code(channel: &Channel, reveal: &str, agent: bool) -> String {
+    let (host, controller) = if agent { (&channel.own, &channel.key) } else { (&channel.key, &channel.own) };
+    digest(&format!("ce-ade-v5:match:{host}:{controller}:{}:{reveal}", channel.transcript.as_deref().unwrap_or_default()))[..8].to_uppercase()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn legacy(key: &SecretKey) -> Value {
+        let public = point(&key.public_key());
+        json!({"kty": "EC", "crv": "P-256", "ext": true, "d": URL_SAFE_NO_PAD.encode(key.to_bytes()),
+            "x": URL_SAFE_NO_PAD.encode(&public[1..33]), "y": URL_SAFE_NO_PAD.encode(&public[33..])})
+    }
+
+    #[test]
+    fn protection_preserves_both_keys_and_registration_across_restarts() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("identity.json");
+        let (sign, agreement) = (new_key(), new_key());
+        let old = json!({"sign": legacy(&sign), "box": legacy(&agreement)});
+        std::fs::write(&file, old.to_string()).unwrap();
+        let previous_id = hex(&Sha256::digest([SPKI, &point(&sign.public_key())].concat()));
+        let first = Identity::load(folder.path()).unwrap();
+        let protected = std::fs::read_to_string(&file).unwrap();
+        for name in ["sign", "box"] {
+            assert!(!protected.contains(old[name]["d"].as_str().unwrap()));
+            let saved: Value = serde_json::from_str(&protected).unwrap();
+            assert!(saved[name].get("d").is_none());
+            #[cfg(windows)]
+            assert_eq!(saved[name]["provider"], "dpapi");
+        }
+        let second = Identity::load(folder.path()).unwrap();
+        assert_ne!(first.id, previous_id);
+        assert_eq!(first.id, second.id);
+        assert_eq!(first.public_key, STANDARD.encode([SPKI, &point(&sign.public_key())].concat()));
+        assert_eq!(second.key, STANDARD.encode(point(&agreement.public_key())));
+        let peer = new_key();
+        assert_eq!(second.secret.agree(&peer.public_key()).unwrap(), shared(&peer, &agreement.public_key()));
+        let frame = second.register("challenge").unwrap();
+        assert!(frame["pqSignature"].is_string() && frame["signature"].is_string());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), protected);
+        let mut damaged: Value = serde_json::from_str(&protected).unwrap();
+        damaged["sign"]["public"] = damaged["box"]["public"].clone();
+        std::fs::write(&file, damaged.to_string()).unwrap();
+        assert!(Identity::load(folder.path()).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), damaged.to_string());
+        #[cfg(windows)]
+        {
+            damaged = serde_json::from_str(&protected).unwrap();
+            damaged["box"]["ciphertext"] = json!("AAAA");
+            std::fs::write(&file, damaged.to_string()).unwrap();
+            assert!(Identity::load(folder.path()).is_err());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), damaged.to_string());
+        }
+    }
+
+    #[test]
+    fn v4_protected_keys_get_one_new_id_and_a_missing_post_quantum_key_fails_closed() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("identity.json");
+        let load = || Identity::load(folder.path());
+        let original = load().unwrap();
+        let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        saved["version"] = json!(1);
+        saved.as_object_mut().unwrap().remove("pq");
+        std::fs::write(&file, saved.to_string()).unwrap();
+        let upgraded = load().unwrap();
+        assert_eq!(original.public_key, upgraded.public_key);
+        assert_eq!(original.key, upgraded.key);
+        assert_ne!(original.id, upgraded.id);
+        assert_eq!(load().unwrap().id, upgraded.id);
+        saved["version"] = json!(2);
+        std::fs::write(&file, saved.to_string()).unwrap();
+        assert!(load().is_err());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), saved.to_string());
+    }
+
+    #[test]
+    fn migration_rejects_a_damaged_key_without_replacing_the_original_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("identity.json");
+        let mut damaged = json!({"sign": legacy(&new_key()), "box": legacy(&new_key())});
+        damaged["box"]["x"] = json!("bad");
+        std::fs::write(&file, damaged.to_string()).unwrap();
+        assert!(Identity::load(folder.path()).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), damaged.to_string());
+    }
 
     #[test]
     fn channels_agree_and_reject_replays_and_other_types() {
@@ -266,31 +372,49 @@ mod tests {
         let (a, b) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
         let mut server = Channel::new(&host, &a, &b, &phone.key).unwrap();
         let mut client = Channel::new(&phone, &b, &a, &host.key).unwrap();
-        let proof = server.seal("proof", &Value::Null).unwrap();
-        let (nonce, _) = client.open(&proof).unwrap();
-        client.nonce = nonce + &client.nonce;
-        let hello = client.seal("hello", &json!({"name": "Phone"})).unwrap();
+        let proof = server.offer(&host, &digest("secret")).unwrap();
+        let proof = server.seal("proof", &proof).unwrap();
+        let (nonce, offer) = client.open(&proof).unwrap();
+        let mut invalid = offer.clone();
+        invalid["pqSignature"] = json!(STANDARD.encode([0; 3309]));
+        assert!(client.answer(&phone, &host.id, &nonce, &invalid).is_none());
+        invalid = offer.clone();
+        invalid["kem"] = json!("");
+        assert!(client.answer(&phone, &host.id, &nonce, &invalid).is_none());
+        assert!(client.seal("finish", &json!({})).is_err());
+        let hello = client.answer(&phone, &host.id, &nonce, &offer).unwrap();
         let (nonce, data) = server.open(&hello).unwrap();
-        assert_eq!((nonce.len(), data["name"].as_str()), (72, Some("Phone")));
-        server.nonce = nonce;
+        assert!(data.get("token").is_none());
+        server.accept(nonce, &data).unwrap();
+        assert_eq!(server.controller_pin, Some(digest(&phone.pq_public)));
+        let finish = client.seal("finish", &json!({"name": "Phone"})).unwrap();
+        assert_eq!(server.open(&finish).unwrap().1["name"], "Phone");
+        assert_eq!(match_code(&server, "secret", true), match_code(&client, "secret", false));
+        assert_ne!(match_code(&server, "secret", true), match_code(&client, "secret", true));
         assert!(server.open(&hello).is_none());
         let mut other = client.seal("command", &json!(1)).unwrap();
         other["type"] = json!("hello");
         assert!(server.open(&other).is_none());
-        assert_eq!(server.open(&client.seal("command", &json!("Hi 👋")).unwrap()).unwrap().1, "Hi 👋");
+        let message = client.seal("command", &json!("Hi 👋")).unwrap();
+        let mut fresh = Channel::new(&host, &a, &b, &phone.key).unwrap();
+        fresh.nonce = server.nonce[..36].to_owned();
+        assert!(fresh.open(&message).is_none());
+        fresh.offer(&host, &digest("secret")).unwrap();
+        assert!(fresh.accept(server.nonce.clone(), &data).is_none());
+        assert!(fresh.open(&message).is_none());
+        assert_eq!(server.open(&message).unwrap().1, "Hi 👋");
+        assert!(server.open(&message).is_none());
         assert!(Channel::new(&host, "a\"", &b, &phone.key).is_none());
     }
 
     #[test]
-    fn links_pin_the_host_and_credentials_match_the_relay() {
+    fn links_pin_the_host() {
         let folder = tempfile::tempdir().unwrap();
         let host = Identity::load(folder.path()).unwrap();
         let token = secret();
         let pinned = read_link(&link("https://relay.example", &host, &token)).unwrap();
         assert_eq!((pinned.origin.as_str(), &pinned.owner, &pinned.key, &pinned.token),
             ("https://relay.example", &host.id, &host.key, &token));
-        assert!(read_link("https://relay.example/#host=AAAA").is_none());
-        // The same input as `issueEnrollment` in companion/tests/integration/enrollment.test.ts.
-        assert_eq!(credential(&"a".repeat(64), &"k".repeat(32)).len(), 43);
+        assert!(read_link("https://relay.example/#v5=AAAA").is_none());
     }
 }

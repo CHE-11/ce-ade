@@ -12,7 +12,7 @@ export function useAgentComputers() {
 
 // The local editor stays mounted behind the selected computer. Its commands
 // are suspended by Workbench while this editor is active.
-export function RemoteWorkbench({ computer, visible = true }: { computer: ConnectDevice; visible?: boolean }) {
+export function RemoteWorkbench({ computer, visible = true, covered = false }: { computer: ConnectDevice; visible?: boolean; covered?: boolean }) {
   const panel = useRef<HTMLDivElement>(null);
   const [wide, setWide] = useState(false);
   useLayoutEffect(() => {
@@ -36,7 +36,7 @@ export function RemoteWorkbench({ computer, visible = true }: { computer: Connec
     };
   }, []);
 
-  return <div id="projects-host-view" ref={panel} role="region" aria-label="Remote workspace"
+  return <div id="projects-host-view" ref={panel} hidden={covered} role="region" aria-label="Remote workspace"
     className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-zinc-900 text-zinc-100"
     onKeyDown={event => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") event.preventDefault();

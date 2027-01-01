@@ -1,68 +1,24 @@
-# Companion and relay
+# Companion
 
-This folder is one Node.js web service with two jobs:
+Companion is a client-side mobile app. Publish the static export on its own trusted HTTPS origin. The [relay](../relay/README.md) runs separately and cannot supply the application or its updates.
 
-- **The relay** connects computers and phones that run ce-ade. It passes on messages that only the two paired devices can read.
-- **Companion** is the phone app, a website that the same service delivers.
+## Deploy the static site
 
-It needs no database, volume or VPN, and no computer opens a port. For the whole process from the relay to the first chat, see [Remote access](../README.md#remote-access).
+1. Choose a trusted site such as `https://phone.example.org` and a different relay such as `https://relay.example.org`. Reserve the site and its release credentials for Companion. Use a fresh origin when migrating from a combined service.
+2. Deploy the [relay](../relay/README.md) with `COMPANION_ORIGIN` set to the site address. Add the Agent's public computer ID to the relay allowlist.
+3. Configure [the static site template](.do/app.yaml) with your repository, branch and `NEXT_PUBLIC_RELAY_ORIGIN`. This public build variable is the relay's exact HTTPS origin without a trailing slash. Rebuild to change it. Keep credentials out of the static build.
+4. In `companion` use Node.js 24 and run `pnpm install --frozen-lockfile` and `pnpm build`. Publish only `out/` at the site root. No Node process is required at runtime. Serve HTML, `build.json` and `sw.js` with revalidation, and allow long caching for hashed assets.
+5. In **Connect** save the relay address and the separate **Companion site**. A QR link opens the trusted site with the computer identity and a one-time secret in the fragment. A blank site leaves numeric pairing available. The phone only connects to the relay selected at build time.
 
-## Deploy the relay
-
-You need one always-running instance, because the open connections are held in its memory.
-
-1. **Make a relay key.** Use a random secret of at least 32 characters, for example:
-
-   ```sh
-   node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
-   ```
-
-2. **Deploy the service** on its own HTTPS address. On DigitalOcean App Platform create one web service from your repository. [.do/app.yaml](.do/app.yaml) is a template for `CHE-11/ce-ade` on `main`. Change both for a fork. The settings are:
-
-   | Setting | Value |
-   | --- | --- |
-   | Source directory | `companion` |
-   | Node.js | 24 |
-   | Build command | `pnpm install --frozen-lockfile && pnpm build` |
-   | Run command | `pnpm start` |
-   | HTTP port | 3000, or set `PORT` |
-   | Health check | `/healthz` |
-   | Instances | 1 |
-
-3. **Set the key** as the encrypted runtime variable `COMPANION_ENROLLMENT_KEY` and deploy.
-4. **Check it.** `https://YOUR-RELAY/healthz` returns `ok`.
-5. **Connect a computer.** Enter the address in **Connect**, turn on remote access and enter the relay key. The status changes to **Ready**.
-
-On your own server, put a proxy with HTTPS in front of the port and block direct access to it. Forward WebSocket upgrades for `/api/v3/relay` and allow connections to be idle for at least 60 seconds.
-
-### Which computers may register
-
-Only a computer that others control has to register. Phones and controlling computers never do. There are two ways, and you can use both:
-
-| Variable | Use |
-| --- | --- |
-| `COMPANION_ENROLLMENT_KEY` | Whoever has the key can register a computer. ce-ade asks for it once and keeps a proof for that computer, not the key. |
-| `COMPANION_DESKTOP_IDS` | A comma-separated list of computer IDs that may register without the key. Get the ID with **Copy computer ID** in **Connect** or `ce-ade daemon id`. |
-
-Without either variable, no computer can register. To register a computer for someone without giving them the key, add their ID to the list.
-
-To withdraw a registration, remove the ID and restart the service. A new key ends the registrations of all computers that used the old one. Each of them asks for the new key.
-
-Registration lets a computer use the relay. It gives nobody access to that computer. Access comes from pairing, which the computer itself decides.
-
-### What the relay can see
-
-The relay sees computer IDs, connection times, message sizes and, while a code is valid, the pairing offer. Chats, files, names of projects and access levels are encrypted between the devices. It stores nothing.
-
-The relay also delivers the phone app. Whoever runs it can change that code, so use a relay that you trust.
+The phone stores a non-extractable P-256 device key in IndexedDB. It uses a native non-extractable ML-DSA-65 signing key when available. Otherwise it encrypts a signing seed with a non-extractable AES key and uses the seed in memory to sign. Every connection requires hybrid P-256 and ML-KEM-768 key exchange. The static app cannot guarantee Secure Enclave or Android Keystore backing. Keep the site and its release pipeline trusted. Clearing its storage requires pairing again.
 
 ## Use the phone app
 
 1. On the computer choose **Connect → Pair a device**.
-2. Scan the QR code with the phone's camera, open the link and confirm. Or open the relay address, scan the code there or type its nine digits. After typing, compare the eight characters on both screens and choose **Allow** on the computer.
+2. Scan the QR code with the phone's camera, open the link and confirm. Or open the Companion site, scan the code there or type its nine digits. After typing, compare the eight characters on both screens and choose **Allow** on the computer, then **Codes match** on the phone.
 3. Add the page to the Home Screen to use it like an app.
 
-On an iPhone, add the relay address to the Home Screen first, open it from there and scan the code inside the app. The Home Screen app has its own storage, so it does not know a pairing that you made in Safari.
+On an iPhone, add the Companion site to the Home Screen first, open it from there and scan the code inside the app. The Home Screen app has its own storage, so it does not know a pairing that you made in Safari.
 
 | Tab | What it shows |
 | --- | --- |
@@ -78,7 +34,7 @@ Chats and files stay on the computer, which has to be awake with remote access o
 
 ### Updating the installed app
 
-The App Platform template enables automatic deployments from `main`. For an existing service, check its live branch and deployment settings separately. Preserve its runtime desktop IDs and secrets. A production deployment returns its build ID and release version in the `X-Companion-Build` and `X-Companion-Version` headers on `/healthz`.
+The template disables automatic deployments. Publish reviewed builds atomically. The app reads the build ID and release version from the static site's `/build.json`.
 
 Companion checks when opened, brought back into focus or reconnected, and every five minutes while visible. An idle session can reload automatically. If an update is waiting, save any drafts before choosing **Reload**. Use **Settings → App → Check for updates** to check again after dismissing the banner. A rebuild can have the same release version and a new build ID.
 
@@ -94,7 +50,7 @@ On devices with app icon badges, the badge shows the number in **Needs Attention
 
 ### Update from an earlier version
 
-Deploy this version, update ce-ade on the computers and pair each phone again. Tokens, shared keys, `COMPANION_DEVICES` and `pnpm enroll` are no longer used, and `/api/v2/relay` is gone. `COMPANION_DESKTOP_IDS` keeps working for computers that already used the hosted workspaces.
+Save drafts, retire the combined service and update every desktop and daemon. Install Companion from the new trusted address. Pair every device again and enable notifications again. V5 creates a fresh phone identity and clears old phone connection lists. Replace the Agent IDs in the relay allowlist before pairing.
 
 ## Develop
 
@@ -103,15 +59,15 @@ pnpm install
 pnpm dev          # http://127.0.0.1:3000, with sample data on /demo
 ```
 
-A page on `127.0.0.1` may use the relay on the same address without HTTPS. To register a debug build of ce-ade, start the service with `COMPANION_ENROLLMENT_KEY` set.
+Run the [local relay](../relay/README.md#local-development) separately at `http://127.0.0.1:3001`. Debug builds allow loopback HTTP.
 
 | Command | What it checks |
 | --- | --- |
 | `pnpm type-check` | Generates the route types, then runs TypeScript. Stop your own `pnpm dev` first. |
 | `pnpm test` | Unit and integration tests |
-| `pnpm e2e` | The demo, and a phone page that pairs with a real daemon through this relay. Needs the ce-ade debug build and a free port 3000. |
+| `pnpm e2e` | The demo, and a phone page that pairs with a real daemon through this relay. Needs the ce-ade debug build and free ports 3000 and 3001. |
 | `pnpm build` | The production build |
 
-`server/pairing.mjs` is the relay, `server/enroll.mjs` checks registrations, and `src/lib/relay.ts` is the phone's side of the encryption. The other side is in `src-tauri/src/connect`. In the repository root, `node --test scripts/connect.test.mjs` runs the relay with real daemons. Run it and `pnpm e2e` after an update of Next.js, because the relay uses its WebSocket implementation.
+`src/lib/relay.ts` handles the phone side of the encrypted connection. The desktop side lives in `src-tauri/src/connect`. **Connect Tests** exercises both with real daemons and the standalone relay.
 
 Before you rely on unattended access, follow the [checks with real devices](workspace-checks.md).

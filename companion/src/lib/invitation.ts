@@ -44,7 +44,7 @@ export function readConnectFrame({ width, height, data }: ImageData) {
     if (words[0] >> 4 !== 4 || count > words.length - 2) continue;
     const bytes = Uint8Array.from({ length: count }, (_, n) => (words[n + 1] << 4) | (words[n + 2] >> 4));
     const url = new TextDecoder().decode(bytes);
-    if (/^https?:\/\/.+\/#host=/.test(url)) return url;
+    if (/^https?:\/\/.+\/#v5=/.test(url)) return url;
   }
   return "";
 }

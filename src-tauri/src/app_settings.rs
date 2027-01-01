@@ -593,6 +593,8 @@ impl Default for AiChatAlerts {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AiChatSettings {
+    #[serde(deserialize_with = "read_ai_chat_presets")]
+    pub presets: Vec<AiChatPreset>,
     #[serde(deserialize_with = "read_fast")]
     pub fast: bool,
     /// `vercel`, `openrouter`, `cloudflare`, `requesty`, or `litellm`.
@@ -610,6 +612,28 @@ pub struct AiChatSettings {
     pub requesty_region: String,
     pub litellm_base_url: String,
     pub alerts: AiChatAlerts,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AiChatPreset {
+    pub name: String,
+    pub provider: String,
+    pub model: String,
+    #[serde(default)]
+    pub thinking: String,
+}
+
+fn read_ai_chat_presets<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<AiChatPreset>, D::Error> {
+    let JsonValue::Array(rows) = JsonValue::deserialize(d)? else {
+        return Ok(Vec::new());
+    };
+    // Preserve retired providers and levels so the picker can explain and repair stale presets.
+    Ok(rows.into_iter().filter_map(|row| {
+        let mut preset: AiChatPreset = serde_json::from_value(row).ok()?;
+        preset.name = preset.name.trim().to_owned();
+        preset.model = preset.model.trim().to_owned();
+        (!preset.name.is_empty() && !preset.model.is_empty()).then_some(preset)
+    }).collect())
 }
 
 fn read_fast<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
@@ -635,6 +659,7 @@ impl Default for AiChatSettings {
     fn default() -> Self {
         Self {
             provider: "vercel".to_string(),
+            presets: Vec::new(),
             models: BTreeMap::new(),
             hidden_models: BTreeMap::new(),
             fast: false,
@@ -5027,6 +5052,21 @@ mod tests {
     }
 
     #[test]
+    fn ai_chat_presets_round_trip_with_stale_and_malformed_entries() {
+        let file: super::PortableFile = serde_json::from_str(r#"{"aiChat":{"presets":[
+            {"name":"Quick","provider":"vercel","model":"a","thinking":"low"},
+            null, {"name":"bad","model":5},
+            {"name":"Old","provider":"retired","model":"b","thinking":"legacy"}
+        ]}}"#).unwrap();
+        let settings = file.normalize().ai_chat;
+        assert_eq!(settings.presets.len(), 2);
+        assert_eq!(settings.presets[0].thinking, "low");
+        assert_eq!(settings.presets[1].thinking, "legacy");
+        let saved = serde_json::to_string(&settings).unwrap();
+        assert_eq!(serde_json::from_str::<super::AiChatSettings>(&saved).unwrap(), settings);
+    }
+
+    #[test]
     fn ai_chat_settings_default_when_an_older_file_omits_them() {
         let directory = temp_folder("ai-chat-settings");
         let path = directory.join("ce-ade.json");
@@ -5038,6 +5078,7 @@ mod tests {
         assert!(loaded.ai_chat.alerts.when_background);
         assert_eq!(loaded.ai_chat.alerts.done.sound, "chime");
         assert!(loaded.ai_chat.alerts.done.notify);
+        assert!(loaded.ai_chat.presets.is_empty());
         assert!(loaded.ai_chat.hidden_models.is_empty());
 
         let mut next = loaded;

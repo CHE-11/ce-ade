@@ -225,7 +225,7 @@ The separate `ce-ade` server (`mcp/dev-server.mjs`) lets an agent inspect a debu
 
 On Windows, app data is `%LOCALAPPDATA%\ce-ade`. Debug builds use `ce-ade-dev`. Older daemon chat files may still use an earlier name for the `link` field. Load reads that field as `link` and writes `link` on the next save.
 
-## 10. Remote access (`connect/`, `companion/`)
+## 10. Remote access (`connect/`, `relay/`, `companion/`)
 
 One computer or phone works on another computer through a relay. The daemon does this for both sides, so there is no extra process, and it goes on without a window.
 
@@ -238,15 +238,15 @@ flowchart LR
   subgraph A["Agent computer"]
     AD["Daemon: connect/host.rs"] --> Sharing["agents/sharing"] --> Work["Chats, worktrees, files, runs"]
   end
-  CD <--> Relay["Relay: companion/server/pairing.mjs"]
+  CD <--> Relay["Relay: relay/pairing.mjs"]
   Phone <--> Relay
   Relay <--> AD
 ```
 
 | Part | Code | Does |
 | --- | --- | --- |
-| Settings and state | `connect/mod.rs` | `connect.json`: name, relay, shared projects and devices. One view of it goes to the window and the command line. |
-| Identity and encryption | `connect/wire.rs` | One key pair per computer (`identity.json`), the pairing link and the match code |
+| Settings and state | `connect/mod.rs` | `connect.json`: name, relay, trusted Companion origin, shared projects and devices. One view of it goes to the window and the command line. |
+| Identity and encryption | `connect/wire.rs` | Signing and agreement keys in `connect/wire/storage.rs`, the pairing link and the match code |
 | Relay connection | `connect/relay.rs` | Keeps the socket open and reconnects |
 | Agent side | `connect/host.rs` | Codes, approval, access levels, queued messages, receipts, notifications |
 | Controller side | `connect/control.rs` | Joins an Agent computer and passes requests of the window on |
@@ -255,14 +255,38 @@ flowchart LR
 | Pairing | `components/Panels/ConnectPanel/`, `lib/stores/connect.ts` | Pairing, devices and computer selection |
 | Shared projects | `ProjectsPanel/host-projects.ts`, `ConnectPanel/RemoteWorkspace.tsx` | The Agent catalog feeds Projects, EditorTabs, AgentChat and AgentTranscript. Chat and file commands stay on the paired connection. |
 | Phone | `companion/src/lib/{relay,daemon,feed}.ts` | The same protocol in the browser. The desktop uses `daemon.ts` too. |
-| Relay | `companion/server/` | Forwards encrypted frames on `/api/v3/relay`. Serves the phone page. Stores nothing. |
+| Relay | `relay/` | Forwards encrypted frames on `/api/v5/relay`. Keeps routing state in memory. |
+| Static site | `companion/out/` | Serves the mobile client and its update manifest from a separate trusted origin. The build pins one relay. |
 
-- **Pairing.** The Agent makes an offer that works once, for five minutes. The link contains the Agent's identity, so it pairs at once. The nine digits do not, so both screens show a match code and a person allows the device.
-- **Registration.** The relay only accepts Agent computers that it knows: a proof made from `COMPANION_ENROLLMENT_KEY`, or an ID in `COMPANION_DESKTOP_IDS`. Controllers do not register.
+Connect v5 requires fresh pairing. The desktop retains project settings and existing P-256 keys. The new computer ID fingerprints both the P-256 and ML-DSA-65 signing keys. V4 grants, push subscriptions, links, relay paths and phone connection lists cannot authorize v5 sessions. The user must allow each new Agent ID and pair again.
+
+The static P-256 ECDH channel carries only an offer and answer. The Agent signs its fresh P-256 and ML-KEM-768 public keys, the match commitment, session identifiers, identities and nonce with both signing keys. The Controller verifies the signatures and owner fingerprint, encapsulates to that ML-KEM key and signs the answer with ML-DSA-65. The answer binds the offer hash, both nonces, its ephemeral P-256 key, KEM ciphertext and Controller signing key. Each side uses HKDF-SHA-256 with the transcript hash as salt, the fixed-width P-256 and ML-KEM shared secrets as input, and the v5 label and ordered device keys as context. The resulting directional AES-256-GCM keys protect the Controller's finish message, including the invitation token and name. The Agent checks that message before granting access. Subsequent connections require the pinned Controller signing key as well as the P-256 device key.
+
+The relay sees routing metadata and can disrupt service. Transport TLS, VAPID and browser Web Push have independent cryptography. The hybrid protocol is specific to Connect and needs independent review.
+
+- **Pairing.** The Agent makes an offer that works once, for five minutes. The link contains the Agent's identity, so it pairs at once. The nine digits do not, so both screens show a match code and the user confirms the match on both devices.
+- **Registration.** An Agent must have its computer ID in `COMPANION_DESKTOP_IDS` and sign a fresh challenge binding its ID and encryption key with both P-256 and ML-DSA-65. Controllers do not register.
 - **Access.** Each device has one level: `chat`, `edit` or `full`. Each level includes the ones before it. The Agent checks every request, whatever the Controller shows.
 - **Worktrees.** A chat that a device starts in a Git repository gets a managed worktree. The original folder needs `full`. A folder without Git has no worktrees, so agents only read it unless the device has `full`.
 - **Changes run once.** A change has an operation ID and a receipt that is written before it runs. After a lost connection the Controller asks for the receipt and never repeats the change by itself.
 - **Lifetime.** The daemon does not stop while remote access is on. Turning it off ends the terminals and tasks that devices started.
+
+### Connect identity storage
+
+Each profile retains two P-256 keys and adds an independent ML-DSA-65 signing key. The table covers P-256. The desktop stores the ML-DSA seed using current-user DPAPI, Keychain or Secret Service. The relay receives only public keys and signatures. The static phone client prefers native non-extractable ML-DSA. Its software fallback keeps a seed encrypted under a non-extractable AES-256-GCM key and decrypts it briefly to sign.
+
+| Platform | New identity | Existing identity or unsupported hardware operation |
+| --- | --- | --- |
+| Windows | Non-exportable keys in the CNG Platform Crypto Provider when available | Current-user DPAPI ciphertext |
+| macOS | Secure Enclave keys when available | Login Keychain entries |
+| Linux | Desktop Secret Service through `/usr/bin/secret-tool` | Same |
+| iOS and Android browsers | Non-extractable Web Crypto ECDH key in IndexedDB | The browser must restore a non-extractable key |
+
+Hardware support is checked separately for signing and agreement. The daemon verifies the operation after reopening each new key. The static phone site cannot require Secure Enclave or Android Keystore backing. A compromised endpoint or trusted site could still use a key while it is unlocked. Protect the OS account and Companion deployment.
+
+On the next daemon start, the original public coordinates must match both private keys before migration. The daemon reopens and verifies both replacements before atomically replacing `connect/identity.json` with public keys and OS references or encrypted blobs. Upgrading a protected v1 identity adds an OS-protected ML-DSA seed once and changes the ID. A damaged v2 record fails closed. Old copies in backups may still contain private keys. If exposure is suspected, revoke the old computer ID and provision a fresh identity and pairings.
+
+For a missing or locked key store, restore access as the original OS user and restart the daemon. On Linux, install the libsecret tools and provide an unlocked Secret Service session. Connect stops if a recorded key cannot be recovered. Copying the state folder alone does not migrate a protected identity.
 
 ## 11. Build and release
 

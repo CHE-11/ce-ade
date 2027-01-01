@@ -130,6 +130,13 @@ impl Fake {
 }
 
 impl Driver for Fake {
+    fn models(&mut self) -> Result<Value, String> {
+        Ok(json!([
+            {"id":"fixture", "name":"fixture", "current":true, "efforts":["high"]},
+            {"id":"fixture-fast", "name":"Fast fixture", "efforts":[]}
+        ]))
+    }
+
     fn start(&mut self, spec: &Spec) -> Result<(), String> {
         if spec.text == "panic" {
             panic!("fake driver panic");

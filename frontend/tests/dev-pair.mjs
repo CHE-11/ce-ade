@@ -4,11 +4,11 @@ import tailwind from "@tailwindcss/vite";
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { relayKey, startDaemon, startRelay } from "../../scripts/connect-fixture.mjs";
+import { startDaemon, startRelay } from "../../scripts/connect-fixture.mjs";
 import { checkouts } from "../../scripts/dev-pair-checkouts.mjs";
 import { daemonOf, roles } from "../../scripts/dev-pair-connect.mjs";
 import { cwd, run, windowsHarness } from "../../scripts/native-test-harness.mjs";
@@ -51,12 +51,13 @@ const login = { controller: false, agent: false };
 async function answer(role, desktop, request) {
   if (typeof request.login === "boolean") login[role] = request.login;
   const result = await desktop.request(request);
+  if (role === "agent" && result?.status === "unregistered") relay.allow(result.id);
   return result?.devices ? { ...result, login: login[role] } : result;
 }
 
 async function exercise(role, port) {
   const profile = await mkdtemp(join(root, "dev-pair-ui-"));
-  const args = JSON.stringify({ role, port, key: keys[role], relay: relay.origin, relayKey, project });
+  const args = JSON.stringify({ role, port, key: keys[role], relay: relay.origin, project });
   const stage = `const finish = (error, timings) => window.__TAURI_INTERNALS__.invoke("relink_finished", { error, timings });
     try {
       document.head.appendChild(document.createElement("style")).textContent = ${JSON.stringify(css)};
@@ -97,6 +98,14 @@ try {
       const message = JSON.parse(raw.toString());
       if (message.share) {
         if (message.share.drop) relay.drop();
+        if (message.share.worked) {
+          const entries = execFileSync("git", ["-C", project, "worktree", "list", "--porcelain"], { encoding: "utf8", windowsHide: true });
+          const directory = entries.split("\n").filter(line => line.startsWith("worktree ")).at(-1).slice(9);
+          socket.send(JSON.stringify({ share: { worktree: directory } }));
+          const tasks = join(directory, ".ce-ade");
+          await mkdir(tasks, { recursive: true });
+          await writeFile(join(tasks, "tasks.yml"), "Tasks:\n  Agent checkout:\n    command: git rev-parse --show-toplevel\n", "utf8");
+        }
         for (const [other, window] of windows) if (other !== role) window.send(JSON.stringify(message));
         return;
       }
@@ -112,7 +121,7 @@ try {
   const git = (...args) => execFileSync("git", ["-C", project, ...args], { encoding: "utf8", windowsHide: true });
   const worktree = git("worktree", "list", "--porcelain").split("\n").filter(line => line.startsWith("worktree ")).at(-1).slice(9);
   if (await readFile(join(worktree, "README.md"), "utf8") !== "Edited from the Controller\n") throw Error("The edit is missing in the chat's worktree.");
-  console.log("Both native windows passed pairing, access changes, a remote chat, a file edit and a reconnect in light and dark.");
+  console.log("Both native windows passed pairing, access changes, a remote chat, a file edit, Agent terminals and tasks, and a reconnect in light and dark.");
 } finally {
   for (const stop of stops) await stop();
 }

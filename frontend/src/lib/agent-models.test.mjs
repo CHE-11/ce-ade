@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { attachmentSupport, presetChoices, filterPickerModels, modelIntelligence } from "./agent-models.ts";
+import { attachmentSupport, aiChatPresetChoices, presetChoices, filterPickerModels, modelIntelligence } from "./agent-models.ts";
 import { rejectsImages, tokenPrice, composerModels, providerModels, sortModels, gatewayMetadata, orderAgents, DAEMON_AGENTS, reorderShown, runtimeAgents, BUILTIN_AGENTS, advertisedModelsFor, antigravityEffort, offeredThinking, clampThinking } from "./agent-models.ts";
 
 const model = id => ({ id, name: id });
@@ -10,6 +10,25 @@ test("Runaway choices stay bound to the selected provider", () => {
   assert.deepEqual(offeredThinking(catalog,"codex","shared"),["high"]);
   assert.deepEqual(offeredThinking(catalog,"claude","shared"),["low"]);
   assert.equal(offeredThinking(catalog,"claude","missing"),null);
+});
+
+test("AI Chat presets revalidate the gateway, visible model and current reasoning options", () => {
+  const preset = { provider: "vercel", model: "a", thinking: "xhigh" };
+  const catalog = [{ ...model("a"), reasoningEfforts: ["low", "extra-high"] }];
+  const check = (patch = {}, models = catalog, hidden = [], configured = true) =>
+    aiChatPresetChoices({ ...preset, ...patch }, models, hidden, configured, false);
+  assert.equal(check().problem, null);
+  assert.deepEqual(check().offered, ["low", "xhigh"]);
+  assert.match(check({ provider: "retired" }).problem, /provider/i);
+  assert.match(check({}, catalog, [], false).problem, /key/i);
+  assert.match(check({}, catalog, ["a"]).problem, /disabled/i);
+  assert.match(check({ model: "gone" }).problem, /unavailable/i);
+  assert.match(check({ thinking: "high" }).problem, /thinking/i);
+  assert.match(check({ thinking: "obsolete" }, [model("a")]).problem, /thinking/i);
+  assert.equal(check({}, [model("a")]).problem, null);
+  assert.ok(check({}, [{ ...model("a"), reasoning: false }]).problem);
+  assert.equal(check({ thinking: "" }, [{ ...model("a"), reasoning: false }]).problem, null);
+  assert.ok(aiChatPresetChoices(preset, [], [], true, true).problem);
 });
 
 test("presets respect provider-specific thinking, hidden models and discovery", () => {

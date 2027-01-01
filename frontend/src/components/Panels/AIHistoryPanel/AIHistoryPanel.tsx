@@ -1,6 +1,6 @@
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { ChatHistoryTools, ChatWorkspaceContext } from "../../ChatMode/ChatWorkspaceContext";
-import { useApiHistory } from "../../ChatMode/useApiHistory";
+import { historyRowClass, useApiHistory } from "../../ChatMode/useApiHistory";
 import { MessageMatches } from "./MessageMatches";
 import { agentTranscripts, transcriptSettings } from "../../../lib/git-client";
 import { useSavedChats, withSavedChats, type ChatListItem } from "../../Agent/SavedTranscripts";
@@ -262,7 +262,7 @@ function ChatRow({
       className={cn(
         "group flex h-[22px] w-full cursor-pointer items-center gap-1.5 pr-3 text-left select-none",
         grouped ? "pl-7" : "pl-2",
-        selected ? "row-selected text-zinc-100" : session.closed ? "text-zinc-500 hover:bg-zinc-800/60 hover:text-zinc-200" : "text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200",
+        historyRowClass(selected),
       )}
     >
       {drag && createPortal(
@@ -843,7 +843,8 @@ function HistoryContents({ project, active, chat }: Props & { chat: NonNullable<
           </p>
         ) : null}
 
-        <div id="agent-history-list" onContextMenu={api.onContextMenu} ref={scrollRef} data-panel-scroll="" className="min-h-0 flex-1 overflow-y-auto pb-2 text-base">
+        <div id="agent-history-list" onContextMenu={api.onContextMenu} ref={scrollRef} data-panel-scroll=""
+          style={{ fontSize: api.fontSize }} className="min-h-0 flex-1 overflow-y-auto pb-2 leading-tight text-zinc-400">
           {conversation.dialog}
           {searchMessages && project && <MessageMatches key={JSON.stringify([project,query.trim(),oldestFirst])}
             project={project} groups={groups} query={query.trim()} oldest={oldestFirst} hasNameMatches={hasMatches || pendingSearch} onOpen={openChat} />}

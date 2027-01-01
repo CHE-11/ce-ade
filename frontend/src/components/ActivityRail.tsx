@@ -12,6 +12,8 @@ import { isEditorTool, isRailLauncher, isToolId, otherSide, railBandItems, TOOL_
 import { useActiveProject } from "../lib/stores/projects";
 import { useSettings } from "../lib/stores/settings";
 import { useSentSkillCount } from "../lib/stores/skills";
+import { selectedAgent, useConnect } from "../lib/stores/connect";
+import { useAgentRuns } from "../lib/connect/runs";
 import { useRunningTaskCount, useTaskCount } from "../lib/stores/tasks";
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "./ContextMenu";
 import sidekickRobot from "./Panels/SidekickPanel/sidekick-robot.svg";
@@ -301,8 +303,13 @@ export function usePanelDrag(source: "rail" | "bottom", onMoved?: (tool: RailIte
 export function ActivityRail({ side, changedFiles, onOpenDashboard, onOpenSettings, onOpenDocs }: Props) {
   const keybindings = useSettings((state) => state.keybindings);
   const projectPath = useActiveProject()?.path ?? null;
-  const runningTasks = useRunningTaskCount(projectPath);
-  const taskCount = useTaskCount(projectPath);
+  const remote = useConnect(selectedAgent);
+  const localRunning = useRunningTaskCount(remote ? null : projectPath);
+  const localTasks = useTaskCount(remote ? null : projectPath);
+  const agentRunning = useAgentRuns(state => state.current?.list.filter(run => run.task && run.exit === null).length);
+  const agentTasks = useAgentRuns(state => state.current?.data?.tasks.length);
+  const runningTasks = remote ? agentRunning ?? 0 : localRunning;
+  const taskCount = remote ? agentTasks ?? 0 : localTasks;
   const sentSkills = useSentSkillCount();
   const runningChats = useAgents(state => sessionSummary(state.states).runningCount);
   const waiting = useWaitingCount();
@@ -627,7 +634,7 @@ export function ActivityRail({ side, changedFiles, onOpenDashboard, onOpenSettin
             focusMenuTrigger();
           }}>
           {selected && <>
-            {isEditorTool(selected) && <>
+            {isEditorTool(selected) && !remote && <>
             <ContextMenuItem
               id={`rail-menu-open-${selected}`}
               icon={<AppWindow />}

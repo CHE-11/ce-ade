@@ -1,5 +1,6 @@
 import { devPair } from "@/lib/dev-pair";
-import { useConnect } from "@/lib/stores/connect";
+import { selectedAgent, useConnect } from "@/lib/stores/connect";
+import { useAgentRuns } from "@/lib/connect/runs";
 import { RemoteWorkbench } from "../components/Panels/ConnectPanel/RemoteWorkbench";
 import { ConnectRuntime } from "../components/Panels/ConnectPanel/ConnectRuntime";
 import { initialMode, useWorkspaceMode } from "../lib/window-state";
@@ -252,7 +253,8 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     if (boot.ready && launchMode === "chat") useLayout.getState().showTool("history");
   }, [boot.ready, launchMode]);
   const agentMode = mode === "agent";
-  const remote = useConnect(state => state.view?.devices.find(device => device.id === state.remote && device.role === "agent"));
+  const remote = useConnect(selectedAgent);
+  const canLaunch = useAgentRuns(state => !!state.current && state.current.host === remote?.id && !state.current.busy);
   useEffect(() => {
     if (remote) showWorkspace("agent");
   }, [remote?.id, showWorkspace]);
@@ -764,6 +766,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     setSearchSeed((current) => ({ text: seed ?? "", nonce: (current?.nonce ?? 0) + 1 }));
   };
   const openTerminal = useCallback((cwd?: string) => {
+    if (selectedAgent(useConnect.getState())) return;
     const target = projectPathRef.current;
     if (!target) return;
     useTerminals.getState().add(target, cwd);
@@ -877,7 +880,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   };
 
   const openWindow = newWindowCommand(mode, message => workspace.reportError(message));
-  const commands: Command[] = ([
+  const localCommands: Command[] = ([
     openWindow,
     ...foldCommands.map(({ id, label, group, level }) => ({
       id, label, group, disabled: !canRunFile,
@@ -1062,6 +1065,16 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     keybinding: applyShortcut(command.id, command.keybinding, keybindings),
   }));
 
+  // The title bar can still open the command palette with the local editor hidden.
+  const commands: Command[] = remote ? [
+    ...localCommands.filter(command => ["new-window", "show-connect", "show-projects", "toggle-side",
+      "toggle-right", "toggle-bottom", "toggle-terminal"].includes(command.id)),
+    { id: "show-tasks", label: "Show Agent tasks", group: "View", run: () => useLayout.getState().showTool("tasks") },
+    { id: "open-terminal", label: "Open Agent terminal", group: "View", run: () => useLayout.getState().showTool("terminal") },
+    { id: "new-terminal", label: "New Agent terminal", group: "Terminal", disabled: !canLaunch,
+      keybinding: applyShortcut("new-terminal", "Mod+Shift+Backquote", keybindings),
+      run: () => useAgentRuns.getState().current?.launch() },
+  ] : localCommands;
   commandsRef.current = agentMode ? commands : [];
   useKeybindings(agentMode ? commands : commands.filter(c => c.id === "new-window"), boot.ready && !(agentMode && remote));
 
@@ -1133,7 +1146,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     },
   });
 
-  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "codeGraph" || tool === "projects" || tool === "search" || tool === "skills" || tool === "history" || tool === "sidekick" || tool === "logs" || tool === "usage" || tool === "models" || tool === "runaway" || tool === "connect";
+  const showsWithoutProject = (tool: typeof leftPane.active) => (!!remote && (tool === "tasks" || tool === "terminal" || tool === "explorer")) || tool === "codeGraph" || tool === "projects" || tool === "search" || tool === "skills" || tool === "history" || tool === "sidekick" || tool === "logs" || tool === "usage" || tool === "models" || tool === "runaway" || tool === "connect";
   const showLeft = leftPane.open && !zen && leftPane.count > 0 && (hasProject || showsWithoutProject(leftPane.active));
   const showRight = rightPane.open && rightPane.count > 0 && !zen && (hasProject || showsWithoutProject(rightPane.active));
   const hasProjectsExplorerTarget = useMemo(
@@ -1196,7 +1209,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
         settings={() => { closeAgentFile(); ui.openSettings("aichat"); }}>
       <ProjectFocusVisible value={!dashboardMode}>
       <div id="agent-workspace" inert={!agentMode} className={agentMode ? "contents" : "hidden"}>
-      {!workspace.gitReady ? (
+      {!remote && !workspace.gitReady ? (
         <p id="git-missing" className="border-b border-amber-900 bg-amber-950/50 px-3 py-1.5 text-xs text-amber-200">
           Install Git and make sure `git` is on your PATH, then restart ce-ade. Editing and agents still work.
         </p>
@@ -1278,7 +1291,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
         ) : null}
 
         <main id="center-column" className={cn("relative flex min-h-0 min-w-0 flex-1", dockLeft ? "flex-row-reverse" : !bottomInRail && "flex-col")}>
-          {remote && <RemoteWorkbench computer={remote} visible={agentMode}/>}
+          {remote && <RemoteWorkbench computer={remote} visible={agentMode} covered={fillCenter}/>}
           <div id="center-editor-content" inert={!!remote} className={fillCenter || remote ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
           {agentPath ? (
             <LocalFileEditor agentMode key={agentPath} path={agentPath} close={closeAgentFile} />
@@ -1451,7 +1464,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
         ) : null}
       </div>
 
-      {!zen && agentMode ? <WorkbenchStatusBar workspace={workspace} ui={ui} updates={updates} hasProject={hasProject} allProjects={multiProject} onFocusAgent={focusAgent} /> : null}
+      {!zen && agentMode ? <WorkbenchStatusBar agentName={remote?.name} workspace={workspace} ui={ui} updates={updates} hasProject={hasProject} allProjects={multiProject} onFocusAgent={focusAgent} /> : null}
 
       </div>
       </ProjectFocusVisible>

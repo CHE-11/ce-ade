@@ -19,16 +19,14 @@ function setup() {
   }
   return { fetch, reload, visible, win };
 }
-const health = (id: string) => new Response("ok", { headers: { "X-Companion-Build": id } });
+const health = (id: string) => Response.json({ build: id });
 const flush = () => vi.advanceTimersByTimeAsync(0);
 
 it("reports a deferred build immediately on resume, even during the reload cooldown", async () => {
   const { fetch, reload, visible } = setup();
   const publish = vi.fn();
   sessionStorage.setItem("companion.update.at", String(Date.now()));
-  fetch.mockResolvedValueOnce(health("a")).mockResolvedValue(new Response("ok", {
-    headers: { "X-Companion-Build": "b", "X-Companion-Version": "1.1.0" },
-  }));
+  fetch.mockResolvedValueOnce(health("a")).mockImplementation(async () => Response.json({ build: "b", version: "1.1.0" }));
   const watcher = watchBuild("a", async () => true, publish);
   await flush();
   visible(false);
@@ -49,7 +47,7 @@ afterEach(() => {
 
 it("reports manual checks without reloading and asks before applying a deferred build", async () => {
   const { fetch, reload } = setup();
-  fetch.mockResolvedValueOnce(health("a")).mockResolvedValue(health("b"));
+  fetch.mockResolvedValueOnce(health("a")).mockImplementation(async () => health("b"));
   const publish = vi.fn();
   const approve = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
   const watcher = watchBuild("a", approve, publish);
@@ -68,7 +66,7 @@ it("reports manual checks without reloading and asks before applying a deferred 
 
 it("keeps the pending update offline and clears it if the deployment rolls back", async () => {
   const { fetch, reload } = setup();
-  fetch.mockResolvedValueOnce(health("b")).mockRejectedValueOnce(Error("offline")).mockResolvedValue(health("a"));
+  fetch.mockResolvedValueOnce(health("b")).mockRejectedValueOnce(Error("offline")).mockImplementation(async () => health("a"));
   const publish = vi.fn();
   const watcher = watchBuild("a", async manual => manual, publish);
   await flush();
@@ -83,9 +81,7 @@ it("keeps the pending update offline and clears it if the deployment rolls back"
 it("reports an older server on focus without offering a downgrade during rollout", async () => {
   const { fetch, reload, win } = setup();
   const publish = vi.fn();
-  fetch.mockResolvedValueOnce(health("a")).mockResolvedValue(new Response("ok", {
-    headers: { "X-Companion-Build": "old", "X-Companion-Version": "0.1.0" },
-  }));
+  fetch.mockResolvedValueOnce(health("a")).mockImplementation(async () => Response.json({ build: "old", version: "0.1.0" }));
   const watcher = watchBuild("a", async () => true, publish);
   await flush();
   win.dispatchEvent(new Event("focus"));
@@ -97,10 +93,10 @@ it("reports an older server on focus without offering a downgrade during rollout
 
 it("checks a resumed document once and prevents reload loops during rollout", async () => {
   const { fetch, reload, visible, win } = setup();
-  fetch.mockResolvedValueOnce(health("a")).mockResolvedValue(health("b"));
+  fetch.mockResolvedValueOnce(health("a")).mockImplementation(async () => health("b"));
   const { stop } = watchBuild("a", async () => true);
   await flush();
-  expect(fetch).toHaveBeenCalledWith("/healthz", expect.objectContaining({ cache: "no-store" }));
+  expect(fetch).toHaveBeenCalledWith("/build.json", expect.objectContaining({ cache: "no-store" }));
   expect(reload).not.toHaveBeenCalled();
   visible(false);
   await vi.advanceTimersByTimeAsync(300_000);
@@ -122,7 +118,7 @@ it("checks a resumed document once and prevents reload loops during rollout", as
 it("keeps offline and edited sessions usable, retrying on reconnect and page restore", async () => {
   const { fetch, reload, win } = setup();
   fetch.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(new Response("ok"))
-    .mockResolvedValue(health("b"));
+    .mockImplementation(async () => health("b"));
   const approve = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
   const { stop } = watchBuild("a", approve);
   await flush();
@@ -141,7 +137,7 @@ it("keeps offline and edited sessions usable, retrying on reconnect and page res
 
 it("rechecks immediately on a fast resume even while the suspended fetch is settling", async () => {
   const { fetch, reload, visible } = setup();
-  fetch.mockResolvedValue(health("b"));
+  fetch.mockImplementation(async () => health("b"));
   const { stop } = watchBuild("a", async () => true);
   visible(false);
   visible(true);
@@ -153,7 +149,7 @@ it("rechecks immediately on a fast resume even while the suspended fetch is sett
 
 it("ignores late checks after suspension or teardown", async () => {
   const { fetch, reload, visible, win } = setup();
-  fetch.mockResolvedValue(health("b"));
+  fetch.mockImplementation(async () => health("b"));
   const { stop } = watchBuild("a", async () => true);
   visible(false);
   await flush();

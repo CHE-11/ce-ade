@@ -10,6 +10,8 @@ export type Computer = {
   recovery: Recovery[];
   waiting?: number;
   catalog?: Catalog;
+  modelProbes: Record<string, { loading: boolean; error?: string }>;
+  probeModels: (provider: string, force?: boolean) => void;
   error?: string;
   loading: boolean;
   offset: number;
@@ -17,7 +19,10 @@ export type Computer = {
   refresh: () => void;
 };
 
-const initial: Computer = { status: "Connecting…", recovery: [], loading: false, offset: 0, page() {}, refresh() {} };
+const initial: Computer = {
+  status: "Connecting…", recovery: [], loading: false, offset: 0, page() {}, refresh() {},
+  modelProbes: {}, probeModels() {},
+};
 export const useComputers = create<Record<string, Computer>>(() => ({}));
 
 // A visible selector and the open workspace share one channel per Agent.
@@ -28,7 +33,7 @@ const offsets = new Map<string, number>();
 function follow(id: string) {
   let readers = 0;
   let revision = 0;
-  let current: Computer = { ...initial, offset: offsets.get(id) ?? 0, page, refresh: readCatalog };
+  let current: Computer = { ...initial, offset: offsets.get(id) ?? 0, page, refresh: readCatalog, probeModels };
   let stopped = false;
   let reading = false;
   let dirty = false;
@@ -64,6 +69,32 @@ function follow(id: string) {
     }
   }
 
+  // Discover only the provider of a remote composer. The same computer
+  // can have multiple chats, but needs just one probe per provider per link.
+  async function probeModels(provider: string, force = false) {
+    const { session, catalog, modelProbes } = current;
+    if (stopped || !session?.online || !catalog?.refreshModels || !catalog.providers.includes(provider)) return;
+    const previous = modelProbes[provider];
+    if (previous && (!force || previous.loading)) return;
+    const update = (loading: boolean, error?: string) => {
+      if (!stopped && current.session === session) {
+        publish({ modelProbes: { ...current.modelProbes, [provider]: { loading, error } } });
+      }
+    };
+    update(true);
+    let problem: string | undefined;
+    try {
+      const { refreshed } = await session.client.call("models", { provider });
+      if (!refreshed) problem = "No models reported. Check the provider on the Agent and refresh models.";
+    } catch (error) {
+      problem = error instanceof Error ? error.message : "Could not refresh models on the Agent.";
+    }
+    if (stopped || current.session !== session) return;
+    // Even a rejected lookup can mean the Agent's provider list changed.
+    await readCatalog();
+    update(false, problem);
+  }
+
   async function refresh() {
     dirty = true;
     if (reading) return;
@@ -91,7 +122,8 @@ function follow(id: string) {
       const changed = online !== !!current.session?.online;
       if (!changed && status === current.status) return;
       const session = changed ? { client, listeners, online } : current.session;
-      publish({ status, session, waiting: online ? current.waiting : undefined });
+      publish({ status, session, waiting: online ? current.waiting : undefined,
+        modelProbes: changed ? {} : current.modelProbes });
       if (changed) {
         if (online) void refresh();
         else publish({ loading: false });

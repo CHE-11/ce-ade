@@ -1,5 +1,5 @@
 // Pairs the two test desktops with the requests that their Connect panels make.
-import { control, relayKey, until } from "./connect-fixture.mjs";
+import { control, until } from "./connect-fixture.mjs";
 
 export const roles = ["controller", "agent"];
 export const localOrigin = "http://127.0.0.1:1425";
@@ -46,10 +46,10 @@ const state = desktop => desktop.request({ action: "state" });
 const other = role => role === "agent" ? "controller" : "agent";
 
 /** Enters the relay on both sides and shares the test project. Without `auto` a person pairs them. */
-export async function pairDesktops(desktops, { origin, local, auto, project }) {
+export async function pairDesktops(desktops, { origin, local, auto, project, allow }) {
   const { controller, agent } = desktops;
-  // A hosted relay has its own key. The panel asks for that one.
-  const relay = { ...(origin && { relay: origin }), ...(local && { relayKey }) };
+  if (local) allow((await state(agent)).id);
+  const relay = { ...(origin && { relay: origin }), ...(local && { companion: "http://127.0.0.1:3000" }) };
   // Both run on one computer, whose name would otherwise stand for the two of them.
   await controller.request({ action: "configure", name: "Dev Controller", ...relay });
   await agent.request({ action: "configure", name: "Dev Agent", ...relay, projects: [project], ...(origin && { hosting: true }) });

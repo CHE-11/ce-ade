@@ -88,8 +88,11 @@ To work on ce-ade from the installed app, open this repository and run **Run Dev
 
 - `app_status` reports whether the debug window is reachable, its process id, and how old the latest snapshot is.
 - `workspace` returns roots, selection, the active repository, dialogs, changed file names, and recent activity.
-- `ui_tree` returns visible elements that have an id, including tag, role, text, and disabled state. Pass `idPrefix` to keep only ids that start with that string.
+- `ui_tree` returns visible elements that have an id, including tag, role, text, and disabled state. Pass `idPrefix` for a live lookup with visibility and focus information.
+- `screenshot` on Windows requires the exact `targetId` of the control in view. Use `wholeWindow: true` only for whole-window checks.
 - `console` returns recent warnings, errors, and unhandled exceptions.
+
+To open a panel in the native debug window, run `node mcp/dev-server.mjs view --panel connect --id connect-host-toggle` from the repository root. This separate command works with **Run Dev Hidden**. Check the exact ID in `ui_tree` before capturing the image. For **Run Dev Pair**, use `--profile agent` or `--profile controller` and set the same `profile` on the MCP calls.
 
 ### Connect
 

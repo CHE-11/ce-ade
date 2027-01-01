@@ -27,7 +27,7 @@ The `ce-ade` stdio MCP server is connected in this session and is read-only. Aft
 - `ui_tree` — visible elements that have an id. Pass `idPrefix` to narrow the list
 - `console` — warnings, errors, and unhandled exceptions
 
-Never use the Vite URL, browser tools or `vite preview` for verification. If `app_status` is unavailable or stale, check both dev tasks and wait for the active run. If neither is active, start `Run Dev Hidden` with Tasks MCP. Confirm the dev profile finished in `task_log`, then call `app_status`, `workspace`, `ui_tree` and `console` in this turn. On Windows, inspect `screenshot` alongside `ui_tree` for visual changes.
+Never use the Vite URL, browser tools or `vite preview` for verification. If `app_status` is unavailable or stale, check both dev tasks and wait for the active run. If neither is active, start `Run Dev Hidden` with Tasks MCP. Confirm the dev profile finished in `task_log`, then call `app_status`, `workspace`, `ui_tree` and `console` in this turn. For visual changes, **navigate to the changed surface first**. Open the relevant panel, tab, menu or dialog and reproduce the requested state in the correct debug profile. Follow `dev-feedback.mdc` to reveal the item and confirm its exact ID in `ui_tree` before taking a Windows `screenshot`. Inspect the image itself. Never use an unrelated viewport or a closed control as evidence for the requested state.
 
 An agent session keeps the MCP servers it started with. Close it and start another after `.ce-ade/mcp.json` changes.
 

@@ -117,7 +117,7 @@ async function reload() {
   })));
   // After a rebuild that replaced both daemons.
   for (const desktop of Object.values(desktops)) desktop.close();
-  const outcome = await pairDesktops(desktops, { ...config, project: projects.agent.project });
+  const outcome = await pairDesktops(desktops, { ...config, allow: relay?.allow, project: projects.agent.project });
   for (const role of roles) launch(role);
   const end = Date.now() + 90_000;
   // A window can be open while its page is still loading.

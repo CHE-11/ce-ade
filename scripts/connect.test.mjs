@@ -6,13 +6,14 @@ import { basename, join } from "node:path";
 import { after, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import { exe, profile, relayKey, startDaemon, startRelay, target, until } from "./connect-fixture.mjs";
+import { exe, profile, startDaemon, startRelay, target, until } from "./connect-fixture.mjs";
 
 const hook = registerHooks({
   resolve: (name, context, next) => next(/^\.\/\w+$/.test(name) && context.parentURL?.includes("/companion/src/lib/") ? name + ".ts" : name, context),
 });
+const { createWrappedSigner } = await import("../companion/src/lib/hybrid.ts");
 const { connectDaemon } = await import("../companion/src/lib/daemon.ts");
-const { invitation, pair, relayLink } = await import("../companion/src/lib/relay.ts");
+const { invitation, pair, relayLink, phoneIdentity } = await import("../companion/src/lib/relay.ts");
 const { daemonLink } = await import("../frontend/src/lib/connect/link.ts");
 hook.deregister();
 const execute = promisify(execFile);
@@ -28,11 +29,12 @@ after(() => {
     catch { /* A process that is still ending can hold a file. */ }
   }
 });
-const development = { socket: origin => new WebSocket(origin.replace("http", "ws") + "/api/v3/relay") };
+const companion = "https://phone.example.org";
+const development = { socket: origin => new WebSocket(origin.replace("http", "ws") + "/api/v5/relay") };
 
-async function phoneKey() {
-  const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveKey"]);
-  return { box: pair.privateKey, key: Buffer.from(await crypto.subtle.exportKey("raw", pair.publicKey)).toString("base64") };
+async function phoneKey(signer) {
+  const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
+  return phoneIdentity(pair, signer);
 }
 
 /** Follows one connection the way a screen does. */
@@ -48,20 +50,21 @@ async function open(t, link, peer = crypto.randomUUID()) {
   return Object.assign(session, client);
 }
 
-async function pairPhone(agent, access, name = "Phone", code) {
-  const self = await phoneKey();
+async function pairPhone(agent, access, name = "Phone", code, signer) {
+  const self = await phoneKey(signer);
   const text = code ?? (await agent.invite(access)).link;
   const outcome = Promise.withResolvers();
-  let match;
+  let match, confirm;
   const cancel = pair({
-    self, name, origin: agent.origin, invitation: invitation(text), paired: outcome.resolve,
+    self, name, origin: agent.origin, invitation: invitation(text, companion, agent.origin), paired: outcome.resolve,
     update(state) {
       match = state.match ?? match;
+      confirm = state.confirm;
       if (state.failed) outcome.reject(Error(state.status));
     },
   }, development);
   outcome.promise.catch(() => {});
-  return { self, name, computer: outcome.promise, cancel, match: () => until(() => match) };
+  return { self, name, computer: outcome.promise, cancel, match: () => until(() => match), confirm: () => until(() => confirm) };
 }
 
 const connectPhone = async (t, phone) => open(t, relayLink(phone.self, phone.name, await phone.computer, development));
@@ -86,17 +89,20 @@ async function setup(t, { git = false } = {}) {
   }
   const agent = Object.assign(await startDaemon(join(root, "agent")), { origin: relay.origin });
   t.after(agent.stop);
-  const view = await agent.configure({ name: "Office", relay: relay.origin, relayKey, projects: [project], hosting: true });
+  relay.allow((await agent.view()).id);
+  const view = await agent.configure({ name: "Office", relay: relay.origin, companion, projects: [project], hosting: true });
   assert.equal(view.status, "online");
   return { root, relay, project, agent, view, git: run };
 }
 
-test("a computer registers with the relay's key and hosting ends when it is turned off", { timeout: 60_000 }, async t => {
+test("a computer registers with its allowed ID and hosting ends when it is turned off", { timeout: 60_000 }, async t => {
   const { agent, project, relay, view } = await setup(t);
   assert.match(view.id, /^[a-f0-9]{64}$/);
   assert.equal(basename(view.projects[0]), "shared");
   const saved = readFileSync(join(agent.state, "connect", "connect.json"), "utf8");
-  assert.ok(!saved.includes(relayKey) && !JSON.stringify(view).includes(JSON.parse(saved).credential));
+  assert.ok(!("credential" in JSON.parse(saved)));
+  const identity = JSON.parse(readFileSync(join(agent.state, "connect", "identity.json"), "utf8"));
+  assert.ok(!identity.sign.d && !identity.box.d);
   const phone = await connectPhone(t, await pairPhone(agent, "chat"));
   assert.equal((await agent.request({ action: "configure", hosting: false })).status, "off");
   await until(() => !phone.connected);
@@ -105,8 +111,6 @@ test("a computer registers with the relay's key and hosting ends when it is turn
   assert.equal((await agent.configure({ hosting: true })).status, "online");
   await until(() => phone.connected);
   assert.equal((await phone.call("list", {})).projects.length, 1);
-  assert.equal((await agent.configure({ relayKey: "another-key-with-at-least-32-characters" })).status, "unregistered");
-  assert.equal((await agent.configure({ relayKey })).status, "online");
   await assert.rejects(agent.request({ action: "configure", projects: [join(project, "missing")] }), /existing project/);
   relay.drop();
   await until(async () => (await agent.view()).status !== "online");
@@ -114,11 +118,26 @@ test("a computer registers with the relay's key and hosting ends when it is turn
   await until(() => phone.connected);
 });
 
+test("v5 requires the pinned ML-DSA key on reconnect, including the wrapped mobile signer", { timeout: 60_000 }, async t => {
+  const { agent } = await setup(t);
+  const signer = await createWrappedSigner();
+  assert.equal(signer.key.extractable, false);
+  const phone = await pairPhone(agent, "chat", "Mobile", undefined, signer);
+  await phone.computer;
+  const wrong = await connectPhone(t, { ...phone, self: { ...phone.self, signer: await createWrappedSigner() } });
+  assert.equal(wrong.connected, false);
+  assert.match(wrong.status, /no longer/);
+  const restored = await connectPhone(t, { ...phone, self: structuredClone(phone.self) });
+  assert.equal(restored.connected, true);
+  assert.equal((await agent.view()).devices.length, 1);
+});
+
 test("a link pairs at once, a code needs both screens, and each works a single time", { timeout: 60_000 }, async t => {
   const { agent, relay } = await setup(t);
   const { link, code } = await agent.invite("chat");
   assert.match(code, /^\d{9}$/);
-  assert.equal(new URL(link).origin, relay.origin);
+  assert.equal(new URL(link).origin, companion);
+  assert.ok(!link.includes(relay.origin));
   const first = await pairPhone(agent, "", "First", link);
   assert.equal((await first.computer).name, "Office");
   assert.equal((await agent.view()).request, null);
@@ -132,6 +151,7 @@ test("a link pairs at once, a code needs both screens, and each works a single t
   await assert.rejects(agent.request({ action: "approve", match: "00000000" }), /ended/);
   assert.equal((await agent.view()).devices.length, 1);
   await agent.request({ action: "approve", match });
+  (await typed.confirm())();
   await typed.computer;
   assert.deepEqual((await agent.view()).devices.map(d => [d.name, d.role, d.access]), [["First", "controller", "chat"], ["Typed", "controller", "edit"]]);
 
@@ -160,6 +180,10 @@ test("another computer pairs by code and by link, and works through its own daem
   const request = await until(async () => (await agent.view()).request);
   await until(async () => (await laptop.view()).joining.match === request.match);
   await agent.request({ action: "approve", match: request.match });
+  await until(async () => (await laptop.view()).joining.confirm);
+  assert.equal((await laptop.view()).devices.length, 0);
+  await assert.rejects(laptop.request({ action: "confirmJoin", match: "wrong" }), /changed/);
+  await laptop.request({ action: "confirmJoin", match: request.match });
   const joined = await until(async () => {
     const { joining } = await laptop.view();
     return joining.closed && joining;
@@ -196,12 +220,19 @@ test("another computer pairs by code and by link, and works through its own daem
 
 test("two devices share turns, questions, approvals and the queue without a window", { timeout: 90_000 }, async t => {
   const { root, agent, project } = await setup(t, { git: true });
-  const alice = await pairPhone(agent, "chat", "Alice");
+  const alice = await pairPhone(agent, "phone", "Alice");
   const a = await connectPhone(t, alice);
   const b = await connectPhone(t, await pairPhone(agent, "chat", "Bob"));
   const list = await a.call("list", {});
   await b.call("list", {});
   const workspace = list.workspaces[0].id;
+  assert.deepEqual([list.access, list.files, list.outline, list.execution.terminal, list.execution.tasks], ["phone", "none", false, false, []]);
+  for (const [op, params] of [
+    ["entries", { path: "" }], ["openFile", { path: "note.txt" }], ["changes", {}],
+    ["review", {}], ["runs", {}], ["newFile", { path: "blocked.txt" }],
+    ["control", { run: crypto.randomUUID(), action: { kind: "stop" } }],
+  ]) await assert.rejects(a.call(op, { workspace, ...params }), /access does not include/);
+  assert.ok(!existsSync(join(project, "blocked.txt")));
   await assert.rejects(a.call("create", { project: 1, provider: "fake" }), /unavailable/);
   await assert.rejects(a.call("create", { project: 0, provider: "shell" }), /installed/);
   await assert.rejects(a.call("shutdown", {}), /does not know/);
@@ -224,8 +255,16 @@ test("two devices share turns, questions, approvals and the queue without a wind
   const turn = crypto.randomUUID();
   await assert.rejects(a.call("send", { chat, mode: "full-access", turn: crypto.randomUUID(), text: "say skipped" }), /Unknown host agent mode/);
   await assert.rejects(a.call("send", { chat, turn: crypto.randomUUID(), model: "--flag", text: "say skipped" }), /model available/);
-  assert.deepEqual(list.efforts.fake.fixture, ["high"]);
+  assert.deepEqual(list.models.fake, [], "a new Agent has no cached models");
   assert.deepEqual(await a.call("models", { provider: "fake" }), { refreshed: true });
+  const discovered = await a.call("list", {});
+  assert.deepEqual(discovered.models.fake, ["fixture", "fixture-fast"]);
+  assert.equal(discovered.defaultModels.fake, "fixture");
+  assert.equal(discovered.modelNames.fake["fixture-fast"], "Fast fixture");
+  assert.deepEqual(discovered.efforts.fake.fixture, ["high"]);
+  assert.deepEqual(discovered.efforts.fake["fixture-fast"], []);
+  await assert.rejects(a.call("send", { chat, turn: crypto.randomUUID(), thinking: "low", text: "say skipped" }), /thinking level/);
+  await assert.rejects(a.call("send", { chat, turn: crypto.randomUUID(), model: "fixture-fast", thinking: "high", text: "say skipped" }), /thinking level/);
   await assert.rejects(a.call("models", { provider: "shell" }), /installed/);
   await assert.rejects(a.call("send", { chat, turn: crypto.randomUUID(), model: "fixture", thinking: "low", text: "say skipped" }), /thinking level/);
   await a.call("send", { chat, turn, mode: "plan", model: "fixture", thinking: "high", text: "say Hello\nquestion Continue?\nsay Done" });
@@ -296,6 +335,28 @@ test("two devices share turns, questions, approvals and the queue without a wind
   assert.equal((await b.call("read", { chat })).turn, null);
 });
 
+test("sharing all follows local folders and restores manual shares", { timeout: 60_000 }, async t => {
+  const { root, agent, project } = await setup(t);
+  const phone = await connectPhone(t, await pairPhone(agent, "phone"));
+  const second = join(root, "second");
+  mkdirSync(second);
+  const original = await phone.call("list", {});
+  const view = await agent.configure({ shareAll: true, localProjects: [second, second, root, join(root, "missing")] });
+  assert.equal(view.shareAll, true);
+  assert.deepEqual(view.projects, [second]);
+  assert.deepEqual((await phone.call("list", {})).projects, [second]);
+  const sync = paths => agent.request({ action: "syncProjects", localProjects: paths });
+  await sync([project, second]);
+  assert.equal((await phone.call("list", {})).projects.length, 2);
+  await sync([]);
+  assert.deepEqual((await phone.call("list", {})).projects, []);
+  await agent.configure({ shareAll: false });
+  await sync([second]);
+  const restored = await phone.call("list", {});
+  assert.deepEqual(restored.projects, original.projects);
+  assert.deepEqual(restored.workspaces, original.workspaces);
+});
+
 test("access levels limit files, Git and programs, and a change applies at once", { timeout: 90_000 }, async t => {
   const { agent } = await setup(t, { git: true });
   const phone = await connectPhone(t, await pairPhone(agent, "chat"));
@@ -330,6 +391,11 @@ test("access levels limit files, Git and programs, and a change applies at once"
   await save(main, "main");
   await until(() => phone.changes.some(change => change.changed === main && change.files));
   assert.equal((await phone.call("runs", { workspace })).tasks[0].name, "Verify");
+  const restricted = await level("phone");
+  assert.deepEqual([restricted.files, restricted.execution.terminal, restricted.git.merge], ["none", false, false]);
+  await assert.rejects(phone.call("runs", { workspace }), /access/);
+  await assert.rejects(phone.call("openFile", { workspace, path: "note.txt" }), /access/);
+  assert.equal((await phone.call("read", { chat })).workspace, workspace);
 });
 
 test("agents only read a folder without Git, unless the device has full control", { timeout: 60_000 }, async t => {
@@ -345,7 +411,7 @@ test("agents only read a folder without Git, unless the device has full control"
     return turn;
   };
   const ended = () => until(async () => !(await owner.call("read", { chat })).turn);
-  for (const access of ["edit", "chat"]) {
+  for (const access of ["edit", "chat", "phone"]) {
     await agent.request({ action: "update", device: guestId, access });
     // A provider that never asks gets the same limit, because the whole turn is read-only.
     await send(guest, { text: "ask edit ran.txt" });
@@ -461,7 +527,7 @@ setTimeout(() => process.exit(), 40_000);`);
 
 test("projects can change while work continues, and a restarted daemon hosts again", { timeout: 90_000 }, async t => {
   const { root, agent, project } = await setup(t);
-  const phone = await pairPhone(agent, "chat");
+  const phone = await pairPhone(agent, "phone");
   const session = await connectPhone(t, phone);
   await session.call("list", {});
   const { chat } = await session.call("create", { project: 0, provider: "fake" });
@@ -482,13 +548,20 @@ test("projects can change while work continues, and a restarted daemon hosts aga
   await session.call("question", { chat, turn, request: live.requests[0].id, answers: ["Yes"] });
   await until(async () => (await session.call("read", { chat })).history.at(-1)?.text.includes("Queued"));
 
+  await agent.configure({ shareAll: true, localProjects: [project, second] });
   await agent.stop();
   await until(() => !session.connected);
   const restarted = await startDaemon(join(root, "agent"));
   t.after(restarted.stop);
   await until(async () => (await restarted.view()).status === "online");
   await until(() => session.connected);
-  assert.equal((await session.call("list", {})).chats[0].id, chat);
+  const resumed = await session.call("list", {});
+  assert.equal(resumed.chats[0].id, chat);
+  assert.equal(resumed.access, "phone");
+  assert.equal(resumed.projects.length, 2);
+  assert.equal((await restarted.view()).shareAll, true);
+  await restarted.configure({ shareAll: false });
+  assert.deepEqual((await session.call("list", {})).projects, [project]);
 });
 
 test("the command line hosts, pairs and stops outside the checkout", { timeout: 90_000 }, async t => {
@@ -500,7 +573,8 @@ test("the command line hosts, pairs and stops outside the checkout", { timeout: 
   const cli = async (args, extra) => (await execute(exe, ["daemon", ...args], { cwd: root, env: { ...env, ...extra }, windowsHide: true, timeout: 40_000 })).stdout.trim();
   assert.match(await cli(["--help"]), /Usage: ce-ade daemon/);
   await assert.rejects(cli(["start", "--shell"]), /Unknown option/);
-  const start = await cli(["start", "--relay", relay.origin, "--project", "shared", "--name", "Server"], { CE_ADE_RELAY_KEY: relayKey });
+  relay.allow(await cli(["id"]));
+  const start = await cli(["start", "--relay", relay.origin, "--companion", companion, "--project", "shared", "--name", "Server"]);
   const { control } = await import("./connect-fixture.mjs");
   const daemon = await control(home);
   t.after(async () => {

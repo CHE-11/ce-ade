@@ -13,25 +13,20 @@ ingress:
         exact: ""
       path:
         prefix: /
-name: ce-ade-app
+name: ce-ade-mobile
 region: sfo
-services:
+static_sites:
 - build_command: |
     pnpm install --frozen-lockfile && pnpm build
   environment_slug: node-js
   envs:
-  - key: COMPANION_DESKTOP_IDS
-    scope: RUN_TIME
-    value: ""
+  - key: NEXT_PUBLIC_RELAY_ORIGIN
+    scope: BUILD_TIME
+    value: https://relay.example.org
   github:
     branch: main
-    deploy_on_push: true
+    deploy_on_push: false
     repo: CHE-11/ce-ade
-  health_check:
-    http_path: /healthz
-  http_port: 3000
-  instance_count: 1
-  instance_size_slug: apps-s-1vcpu-0.5gb
   name: ce-ade-companion
-  run_command: pnpm start
+  output_dir: out
   source_dir: companion

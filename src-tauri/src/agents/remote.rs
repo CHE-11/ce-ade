@@ -226,7 +226,15 @@ fn call(message: Value) -> Result<Value, String> {
 
 /// Asks the daemon about other computers. An answer can take as long as one long poll.
 pub(crate) fn connect(request: Value) -> Result<Value, String> {
-    client(true)?.call(json!({"op": "connect", "request": request}), Duration::from_secs(40))
+    let client = client(true)?;
+    if let Err(error) = crate::connect::check_protocol(client.hello().connect_protocol, &request) {
+        // The CLI can still report why Connect is unavailable without querying the old daemon.
+        if request["action"] == "state" && request["statusOnly"] == true {
+            return Ok(json!({"name": "Connect", "status": "failed", "error": error}));
+        }
+        return Err(error);
+    }
+    client.call(json!({"op": "connect", "request": request}), Duration::from_secs(40))
 }
 
 /// Starts the daemon while the user is still typing.
@@ -846,9 +854,15 @@ pub(super) fn models_with_client(connection: &Client, agent: &str) -> Result<Vec
     Ok(models)
 }
 
+pub(super) fn cached_models(agent: &str) -> Option<Vec<Model>> {
+    fs::read(cli_models_cache_path(agent)).ok()
+        .and_then(|text| serde_json::from_slice::<Vec<Model>>(&text).ok())
+        .filter(|list| !list.is_empty())
+}
+
 /// The model settings of a chat, in the form that Cheap and Swarm compare.
 pub(super) fn options(agent: &str, model: Option<&str>) -> Vec<AdvertisedConfig> {
-    let saved = fs::read(cli_models_cache_path(agent)).ok().and_then(|text| serde_json::from_slice::<Vec<Model>>(&text).ok()).filter(|list| !list.is_empty());
+    let saved = cached_models(agent);
     config(&saved.or_else(|| models(agent).ok()).unwrap_or_default(), model)
 }
 

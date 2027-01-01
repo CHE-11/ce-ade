@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, ChevronUp, Play } from "lucide-react";
+import { ChevronLeft, ChevronRight, ChevronUp, Play, Search } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toastError } from "../../lib/stores/toasts";
 import { messageOf } from "../../lib/tree";
@@ -105,6 +105,8 @@ export function TaskStatusItems() {
   const scroller = useRef<HTMLDivElement>(null);
   const popoverTrigger = useRef<HTMLButtonElement>(null);
   const popoverPanel = useRef<HTMLDivElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState("");
   const [overflow, setOverflow] = useState(false);
   const [popoverOpen, setPopoverOpen] = useState(false);
 
@@ -179,23 +181,27 @@ export function TaskStatusItems() {
   };
 
   if (tasksView === "popover") {
+    const filter = query.trim().toLowerCase();
+    const matches = (task: ProjectTask) => !filter || task.name.toLowerCase().includes(filter);
     const standalone: ProjectTask[] = [];
     const grouped: { kind: string; tasks: ProjectTask[] }[] = [];
     let totalTasks = 0;
     let runningCount = 0;
     for (const item of items) {
       if ("kind" in item) {
-        grouped.push(item);
+        const tasks = filter ? item.tasks.filter(matches) : item.tasks;
+        if (tasks.length) grouped.push({ kind: item.kind, tasks });
         totalTasks += item.tasks.length;
         for (const task of item.tasks) {
           if (runs[taskRunKey(path, task.name)]?.running) runningCount += 1;
         }
       } else {
-        standalone.push(item);
+        if (matches(item)) standalone.push(item);
         totalTasks += 1;
         if (runs[taskRunKey(path, item.name)]?.running) runningCount += 1;
       }
     }
+    const matchCount = grouped.reduce((count, section) => count + section.tasks.length, standalone.length);
     const triggerLabel = runningCount > 0 ? `Tasks (${runningCount} running)` : `Tasks (${totalTasks})`;
     return (
       <div id="status-group-tasks" className="flex h-full min-w-0 flex-1 items-stretch justify-center">
@@ -235,21 +241,43 @@ export function TaskStatusItems() {
           onBeforeToggle={(event) => {
             if (event.newState === "open") positionAbove(popoverPanel.current, popoverTrigger.current, 18);
           }}
-          onToggle={(event) => setPopoverOpen(event.currentTarget.matches(":popover-open"))}
-          className="fixed inset-auto m-0 max-h-[calc(100vh-4rem)] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-lg border border-zinc-700 bg-zinc-900 p-1.5 text-xs text-zinc-200 shadow-xl"
+          onToggle={(event) => {
+            const open = event.currentTarget.matches(":popover-open");
+            setPopoverOpen(open);
+            if (open) searchInput.current?.focus();
+            else setQuery("");
+          }}
+          className="fixed inset-auto m-0 max-h-[calc(100vh-4rem)] w-72 max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-lg border border-zinc-700 bg-zinc-900 p-1.5 text-xs text-zinc-200 shadow-xl [&:popover-open]:flex"
         >
           <div
             id="status-tasks-popover-header"
-            className="mb-1 flex items-center justify-between border-b border-zinc-800 px-2 pt-0.5 pb-1.5"
+            className="mb-1 flex shrink-0 items-center gap-2 border-b border-zinc-800 px-2 focus-within:border-sky-500"
           >
-            <span id="status-tasks-popover-title" className="font-medium text-zinc-100">
+            <span id="status-tasks-popover-title" className="sr-only">
               Tasks
             </span>
-            <span id="status-tasks-popover-count" className="text-[11px] tabular-nums text-zinc-500">
-              {totalTasks}
+            <Search id="status-tasks-popover-search-icon" size={14} aria-hidden="true" className="text-zinc-400" />
+            <input
+              id="status-tasks-popover-search"
+              ref={searchInput}
+              type="search"
+              aria-label="Search tasks"
+              aria-controls="status-tasks-popover-list"
+              placeholder="Search tasks…"
+              className="h-8 min-w-0 flex-1 bg-transparent text-zinc-100 outline-none placeholder:text-zinc-400"
+              value={query}
+              onChange={(event) => setQuery(event.currentTarget.value)}
+            />
+            <span id="status-tasks-popover-count" role="status" className="text-[11px] tabular-nums text-zinc-400">
+              {filter ? `${matchCount} of ${totalTasks}` : totalTasks}
             </span>
           </div>
-          <div id="status-tasks-popover-list" className="flex flex-col">
+          <div id="status-tasks-popover-list" className="overflow-y-auto">
+            {matchCount === 0 && (
+              <div id="status-tasks-popover-empty" className="px-2 py-3 text-center text-zinc-400">
+                No matching tasks
+              </div>
+            )}
             {standalone.length > 0 ? (
               <div id="status-tasks-popover-ungrouped" className="flex flex-col">
                 {standalone.map((task) => taskButton(task, true))}

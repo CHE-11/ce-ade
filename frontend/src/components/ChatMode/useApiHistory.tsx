@@ -33,6 +33,10 @@ type SidebarMenu = { x: number; y: number; label: string; actions: MenuAction[] 
 const chatAction = "flex h-7 grow items-center justify-center gap-1 whitespace-nowrap rounded px-1 text-xs font-medium enabled:hover:bg-zinc-800 enabled:hover:text-white focus-visible:outline-sky-500 disabled:cursor-not-allowed disabled:text-zinc-500";
 const tool = "rounded px-1 py-px text-zinc-500 hover:bg-zinc-700 hover:text-white";
 
+export function historyRowClass(selected: boolean) {
+  return selected ? "row-selected text-zinc-100" : "hover:bg-zinc-800/60 hover:text-zinc-200";
+}
+
 export function useApiHistory({ visible, history, query = "", search, matches, active, state, close, act, openMany, select, newChat, newChatInTab, attach, files, tools }: ApiHistoryProps, namesOnly = false, oldest = false) {
   const press = useRef<{ x: number; y: number; target: string; moved: boolean } | null>(null);
   const [drag, setDrag] = useState<{ x: number; y: number; valid: boolean }>();
@@ -148,7 +152,7 @@ export function useApiHistory({ visible, history, query = "", search, matches, a
       chat.updatedAt ? modifiedDate.format(chat.updatedAt) : "Unknown date",
       chat.model || "Draft",
     ].join(" | ");
-    return <div id={`history-row-${chat.id}`} key={`api-${chat.id}`} style={openOnly ? undefined : { fontSize: treeStyle.fontSize, height: details ? 44 : 22 }}
+    return <div id={`history-row-${chat.id}`} key={`api-${chat.id}`} style={openOnly ? undefined : { height: details ? 44 : 22 }}
       onContextMenu={event => {
         if (marked && selected.length > 1) {
           const tabs = selected.map(tabFor).filter(tab => tab !== undefined);
@@ -171,7 +175,10 @@ export function useApiHistory({ visible, history, query = "", search, matches, a
           { label: "Delete chat", icon: <Trash2 />, danger: true, run: () => act({ kind: "delete", id: chat.id, name: chat.title }) },
         ]);
       }}
-      className={cn("group flex select-none items-center rounded leading-tight", marked ? "bg-sky-700/50 text-white" : "hover:bg-zinc-800", !marked && activeId === chat.id && "bg-sky-400/10 text-sky-300")}>
+      className={cn("group flex select-none items-center rounded leading-tight",
+        marked ? "bg-sky-700/50 text-white" : openOnly
+          ? cn("hover:bg-zinc-800", activeId === chat.id && "bg-sky-400/10 text-sky-300")
+          : historyRowClass(activeId === chat.id))}>
         <button id={`history-open-${chat.id}`} aria-pressed={marked} className={cn("flex min-w-0 flex-1 items-center gap-1.5 text-left focus-visible:outline-sky-500", openOnly ? "min-h-[var(--chat-row-height)]" : "h-full")} aria-label={`API chat: ${chat.title}`} title={info ? chat.title + "\nModified " + info : chat.title}
           onPointerDown={event => {
             press.current = null;
@@ -293,5 +300,5 @@ export function useApiHistory({ visible, history, query = "", search, matches, a
       </p>}
     </div>
   );
-  return { results, chatRow, details, openOnly, openTabsView, controls, actions, overlay, onContextMenu };
+  return { results, chatRow, fontSize: treeStyle.fontSize, details, openOnly, openTabsView, controls, actions, overlay, onContextMenu };
 }
