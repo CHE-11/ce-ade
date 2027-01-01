@@ -15,6 +15,8 @@ import { useLayout } from "@/lib/stores/layout";
 import type { GitUi, Workspace } from "@/lib/use-git-ui";
 import { useEditor } from "@/lib/stores/editor";
 import { useAgentFiles } from "@/lib/connect/agent-files";
+import { useComputers } from "@/lib/connect/computers";
+import { usePrompts } from "@/lib/editor-actions";
 import { useSettings } from "@/lib/stores/settings";
 import { openBridge, share, shared } from "./dev-pair-ipc";
 import "@/index.css";
@@ -159,7 +161,9 @@ async function agent(host: HTMLElement, args: Args) {
   const { loaded, projects } = useProjects.getState();
   useProjects.setState({ loaded: true });
   await press("connect-host-projects-all");
-  await until("all projects shared", () => useConnect.getState().view?.shareAll && !get("connect-host-projects-add"));
+  await until("all projects shared", () => useConnect.getState().view?.shareAll && !get("connect-host-projects-add") && !get("connect-host-projects-list"));
+  await press("connect-host-projects-toggle");
+  await until("expanded shared projects", () => get("connect-host-projects-path-0"));
   layout(host, "connect-name");
   useProjects.setState({ projects: [{ ...projects[0], localPath: false }] });
   await until("a project without a local folder removed", () => !get("connect-host-projects-path-0"));
@@ -220,7 +224,24 @@ async function agent(host: HTMLElement, args: Args) {
   await until("the end of remote access", () => useConnect.getState().view?.status === "off");
 }
 
-async function checkComputerViews(computer: string, chat: string, projectPath: string) {
+async function projectMenu(row: HTMLElement, merged = false) {
+  row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: innerWidth - 10, clientY: innerHeight - 10 }));
+  const menu = await until("Agent project context menu", () => document.querySelector<HTMLElement>('[role=menu][id^="project-menu-"]'));
+  const group = menu.querySelector<HTMLElement>('[role=group][id^="project-menu-host-"]');
+  check(group?.getAttribute("aria-label")?.includes("Office workstation"), "Missing Agent computer label");
+  check(!!menu.querySelector('[id^="project-menu-remove-"]') === merged, "Local project commands on the wrong computer");
+  const actions = [...group!.querySelectorAll<HTMLButtonElement>('[role=menuitem]')];
+  check(actions.map(item => item.textContent).join("|") === "Open project|New agent chat|Show files|Refresh", "Unexpected Agent project actions");
+  const bounds = menu.getBoundingClientRect();
+  check(bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight, "Project menu clipped");
+  const [open, create, files, refresh] = actions;
+  return { open, create, files, refresh, async dismiss() {
+    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await until("focus back on the Agent project", () => !menu.isConnected && document.activeElement === row);
+  } };
+}
+
+async function checkComputerViews(computer: string, chat: string, backgroundChat: string, projectPath: string) {
   const original = useProjects.getState().projects;
   const local = { id: "fixture-local-project", name: "Controller", path: projectPath, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 };
   useProjects.setState({ projects: [local] });
@@ -246,6 +267,11 @@ async function checkComputerViews(computer: string, chat: string, projectPath: s
       const bounds = caption.getBoundingClientRect();
       check(bounds.width > 0 && bounds.right <= pane.getBoundingClientRect().right && bounds.top >= caption.closest('[data-project-id]')!.getBoundingClientRect().top,
         "Flat computer name clipped at " + width + " in " + theme);
+      const actions = await projectMenu(caption.closest<HTMLElement>('[data-project-id]')!);
+      check(document.activeElement === actions.open, "The Agent project menu did not focus Open project");
+      actions.open.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      check(document.activeElement === actions.create, "ArrowDown did not reach New agent chat");
+      await actions.dismiss();
     }
   }
   pane.style.width = "";
@@ -273,11 +299,64 @@ async function checkComputerViews(computer: string, chat: string, projectPath: s
   await until("both groups expanded", () => get(chat) && localRow());
   await press("projects-return-local");
   await until("background Agent projects", () => !get("projects-host-view") && get(chat) && localRow());
+  const agentRow = () => pane.querySelector<HTMLElement>('[data-project-id^="host/"]')!;
+  const previous = useComputers.getState()[computer].catalog;
+  await press((await projectMenu(agentRow())).refresh.id);
+  await until("the background Agent refreshed", () => useComputers.getState()[computer].catalog !== previous);
+  check(!get("projects-host-view"), "Refresh switched computers");
+  await press((await projectMenu(agentRow())).open.id);
+  await until("the Agent project opened from its menu", () => get("projects-host-view") && agentRow()?.getAttribute("aria-current") === "true");
+  await press("projects-return-local");
+  await until("local editor after opening the Agent project", () => !get("projects-host-view") && get(chat));
   await press(chat);
   await until("the draft reopened from the other computer", () => get("daemon-agent-input")?.textContent === "unsubmitted draft");
   check(useConnect.getState().remote === computer, "The chat opened on the wrong computer");
   await mode("selector");
   await until("the restored selector", () => get("projects-host") && !localRow() && get(chat));
+  await press("projects-host");
+  const list = await until("All Computers option at top of Desktops list", () => get("projects-host-list"));
+  const options = [...list.querySelectorAll<HTMLElement>('[role="option"]')];
+  check(options[0]?.id === "projects-all" && options[0].textContent?.includes("All Computers"), "All Computers must be at the top of the list");
+  check(options[1]?.id === "projects-local", "This computer must follow All Computers");
+  await press("projects-all");
+  await until("All Computers view active", () => readProjectsTreeView().allComputers && get("projects-host-label")?.textContent === "All Computers" && localRow() && get(chat));
+  const chatComputer = await until("computer name under chat title", () => get(chat)?.querySelector<HTMLElement>('[id^="project-chat-computer-name-"]'));
+  check(chatComputer.textContent?.includes("Office workstation") && chatComputer.parentElement?.querySelector("svg"), "Missing computer name or icon under chat title");
+  for (const theme of ["light", "dark"] as const) {
+    applyAppearance("zinc", theme);
+    for (const width of [196, 420]) {
+      pane.style.width = width + "px";
+      await new Promise(requestAnimationFrame);
+      const bounds = chatComputer.getBoundingClientRect();
+      const rowBounds = get(chat)!.getBoundingClientRect();
+      check(bounds.width > 0 && bounds.right <= pane.getBoundingClientRect().right && bounds.top >= rowBounds.top && bounds.bottom <= rowBounds.bottom + 1,
+        "Chat computer name clipped in All Computers at " + width + " in " + theme);
+    }
+  }
+  pane.style.width = "";
+  await press("projects-return-local");
+  await until("local editor with All Computers kept", () => !get("projects-host-view") && get("projects-host-label")?.textContent === "All Computers" && localRow() && get(chat));
+  const background = await until("the other Agent chat", () => get(backgroundChat));
+  background.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  const archive = await until("Archive chat in the Agent menu", () => document.querySelector<HTMLElement>('[role=menuitem][id^="project-chat-menu-close-"]'));
+  check(archive.textContent === "Archive chat" && document.activeElement === archive, "Agent archive must be keyboard accessible");
+  archive.click();
+  await until("the background chat archived", () => !get(backgroundChat) && get(chat));
+  check(!get("projects-host-view") && localRow(), "Archiving a background chat switched computers");
+  await press(chat);
+  await until("remote draft reopened from All Computers", () => get("daemon-agent-input")?.textContent === "unsubmitted draft" && get("projects-host-label")?.textContent === "All Computers");
+  await (await projectMenu(agentRow())).dismiss();
+  useProjects.setState({ projects: [{ ...local, name: "Agent" }] });
+  const merged = await until("one merged row for both computers", () => !agentRow() ? localRow() : null);
+  const sharedMenu = await projectMenu(merged, true);
+  check(get("projects-host-view") && document.querySelector('[id^="project-menu-local-"]')?.textContent === "This computer", "Opening a merged menu changed computers or hid the local actions");
+  await sharedMenu.dismiss();
+  check(useConnect.getState().remote === computer, "Dismissing a merged menu switched computers");
+  useProjects.setState({ projects: [local] });
+  await until("separate projects again", agentRow);
+  await press("projects-host");
+  await press("projects-remote-" + computer);
+  await until("exited All Computers back to single computer", () => !readProjectsTreeView().allComputers && get("projects-host") && !localRow() && get(chat));
   useProjects.setState({ projects: original });
 }
 
@@ -316,7 +395,7 @@ async function controller(host: HTMLElement, args: Args) {
   await press("daemon-new");
   await until("a new chat", () => usable("daemon-agent-picker") && get("daemon-agent-transcript"));
   const tree = get("projects-list")!;
-  const selectedChat = () => tree.querySelector<HTMLElement>('[id^="project-chat-"][role=treeitem][aria-selected=true]');
+  const selectedChat = () => get("projects-list")?.querySelector<HTMLElement>('[id^="project-chat-"][role=treeitem][aria-selected=true]');
   const selectedRow = await until("the selected chat under its project", selectedChat);
   check(!!get("projects-header") && !!tree.querySelector('[data-project-id][aria-current=true]'),
     "The shared project must use the standard Projects tree");
@@ -378,10 +457,39 @@ async function controller(host: HTMLElement, args: Args) {
   await until("the first tab's draft", () => get("daemon-agent-input")?.textContent === "unsubmitted draft");
   editorTabs()[1].click();
   await until("the second tab", () => editorTabs()[1].getAttribute("aria-selected") === "true");
+  const second = selectedChat()!.id;
   shortcut("w");
   await until("return to the first tab", () => editorTabs().length === 1 && get("daemon-agent-input")?.textContent === "unsubmitted draft");
+  check(get(second), "Closing a tab must not archive the chat");
+  const agentProject = () => get("projects-list")!.querySelector<HTMLElement>('[data-project-id^="host/"]')!;
+  await press((await projectMenu(agentProject())).create.id);
+  const third = await until("another selected Agent chat", () => editorTabs().length === 2 && selectedChat()?.id !== selectedRow.id ? selectedChat() : null);
+  const archive = third.querySelector<HTMLButtonElement>('button[aria-label="Archive chat"]');
+  check(archive, "The Agent chat is missing its Projects archive action");
+  archive.focus();
+  const pane = get("fixture-projects")!;
+  for (const theme of ["light", "dark"] as const) {
+    applyAppearance("zinc", theme);
+    for (const width of [196, 420]) {
+      pane.style.width = width + "px";
+      await new Promise(requestAnimationFrame);
+      const rect = archive.getBoundingClientRect();
+      check(document.activeElement === archive && rect.width > 0 && rect.right <= pane.getBoundingClientRect().right + 1 &&
+        archive.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)),
+        "Focused archive button clipped at " + width + " in " + theme);
+    }
+  }
+  pane.style.width = "";
+  await press(archive.id);
+  await until("archive closes only its tab", () => !get(third.id) && editorTabs().length === 1 && get("daemon-agent-input")?.textContent === "unsubmitted draft");
   const computer = useConnect.getState().remote;
-  await checkComputerViews(computer, selectedRow.id, args.project);
+  const previous = useComputers.getState()[computer].catalog;
+  await press("daemon-refresh");
+  await until("the refreshed Agent tree", () => useComputers.getState()[computer].catalog !== previous && get(second) && get(selectedRow.id) && !get(third.id));
+  await press(get(selectedRow.id)!.querySelector<HTMLButtonElement>('button[aria-label="Archive chat"]')!.id);
+  await until("archive protects unsent drafts", () => usePrompts.getState().notice?.includes("unsent message") && get("daemon-agent-input")?.textContent === "unsubmitted draft");
+  usePrompts.getState().setNotice(null);
+  await checkComputerViews(computer, selectedRow.id, second, args.project);
   dialog = get("projects-host-view")!;
   const selector = get("projects-host")!;
   const key = (key: string) => selector.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
@@ -409,6 +517,8 @@ async function controller(host: HTMLElement, args: Args) {
   key("Enter");
   await until("the reopened computer list", () => selector.getAttribute("aria-expanded") === "true");
   key("Home");
+  await until("the All Computers option", () => selector.getAttribute("aria-activedescendant") === "projects-all");
+  key("ArrowDown");
   await until("the local option", () => selector.getAttribute("aria-activedescendant") === "projects-local");
   key("Enter");
   await until("the local workbench", () => !get("projects-host-view"));
@@ -429,6 +539,7 @@ async function controller(host: HTMLElement, args: Args) {
   await press("daemon-agent-send");
   await until("the approval", () => usable("daemon-decision-0-once"));
   await until("one waiting approval", () => attention() === "1");
+  await until("archive unavailable during a turn", () => selectedChat() && !selectedChat()!.querySelector('button[aria-label="Archive chat"]'));
   await press("projects-needs-attention");
   await until("the chat in Needs Attention", () => get(selectedRow.id)?.getAttribute("aria-selected") === "true");
   await press("projects-needs-attention");
@@ -483,6 +594,9 @@ async function controller(host: HTMLElement, args: Args) {
   picture.querySelector("button")!.click();
   await until("the removed image", () => !get("daemon-pictures"));
 
+  useLayout.setState(state => ({ left: { ...state.left, open: false } }));
+  await press((await projectMenu(agentProject())).files.id);
+  await until("Explorer opened from the Agent project menu", () => useLayout.getState().left.open && useLayout.getState().left.active === "explorer");
   await press("daemon-explorer-tab");
   const explorer = get("fixture-explorer")!;
   const fileRow = (name: string) => Array.from(get("fixture-explorer")?.querySelectorAll<HTMLElement>('[id^="explorer-row-"]') ?? []).find(row => row.textContent?.trim() === name);

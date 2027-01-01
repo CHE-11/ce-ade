@@ -146,3 +146,54 @@ test("a desktop draft fills the input, survives phone edits and clears once sent
   await input.fill("Next");
   await expect(input).toHaveValue("Next");
 });
+
+test.describe("Touch archive gestures on chat rows", () => {
+  test.use({ hasTouch: true, viewport: { width: 375, height: 780 }, reducedMotion: "reduce" });
+
+  test("touch swipe and long press on row text archive confirmed idle chats", async ({ page }) => {
+    await page.goto("http://127.0.0.1:3000/demo");
+    await page.getByRole("button", { name: "Compact list" }).tap();
+    const cdp = await page.context().newCDPSession(page);
+
+    const firstRow = page.getByRole("button", { name: /Document deployment · 1/ }).first();
+    const firstText = firstRow.locator("span").first();
+    const box1 = (await firstText.boundingBox())!;
+    const x1 = Math.round(box1.x + box1.width / 2);
+    const y1 = Math.round(box1.y + box1.height / 2);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: x1, y: y1, id: 1 }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x1 - 12, y: y1, id: 1 }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x1 - 90, y: y1 + 4, id: 1 }] });
+    await expect(firstRow).toContainText("Archive");
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    const dialog = page.locator("#confirm-dialog");
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Archive chat", exact: true }).tap();
+    await expect(firstRow).toHaveCount(0);
+
+    const secondRow = page.getByRole("button", { name: /Review keyboard bindings · 1/ }).first();
+    // Keep the target when the modal makes the row inaccessible to role queries.
+    const secondText = await secondRow.locator("span").first().elementHandle();
+    const box2 = (await secondText.boundingBox())!;
+    const x2 = Math.round(box2.x + box2.width / 2);
+    const y2 = Math.round(box2.y + box2.height / 2);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: x2, y: y2, id: 2 }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x2 + 2, y: y2 - 2, id: 2 }] });
+    await expect(dialog).toBeVisible({ timeout: 2000 });
+    // Some touch browsers dispatch a MouseEvent without pointerType after the hold timer.
+    const prevented = await secondText.evaluate(target => !target.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+    ));
+    expect(prevented).toBe(true);
+    // Releasing the held finger after the modal opens must not dismiss it or open the chat.
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Archive chat", exact: true }).tap();
+    await expect(secondRow).toHaveCount(0);
+    const thirdRow = page.getByRole("button", { name: /Inspect release configuration · 1/ }).first();
+    await thirdRow.tap();
+    await page.getByRole("button", { name: "Archive chat", exact: true }).press("Enter");
+    await dialog.getByRole("button", { name: "Archive chat", exact: true }).tap();
+    await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
+    await expect(thirdRow).toHaveCount(0);
+  });
+});

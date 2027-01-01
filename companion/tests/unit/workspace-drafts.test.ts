@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { forgetComputerData } from "../../src/lib/forget";
 import { refreshBuffer, workspaceDrafts } from "../../src/lib/workspace-drafts";
 
 function memory(): Storage {
@@ -51,4 +52,28 @@ it("treats a recreated file with the same contents as a different revision", () 
   expect(refreshBuffer(dirty, recreated).conflict).toEqual(recreated);
   const reverted = { ...dirty, draft: dirty.base.text };
   expect(refreshBuffer(reverted, recreated)).toEqual({ ...reverted, base: recreated });
+});
+
+it("purges drafts, pending mutations and view state only for the forgotten computer", () => {
+  const storage = memory();
+  const forgotten = "a".repeat(64), kept = "b".repeat(64);
+  workspaceDrafts(forgotten, forgotten, "main").save(storage, [dirty]);
+  workspaceDrafts(kept, kept, "main").save(storage, [dirty]);
+  storage.setItem(`ce-ade.pending.${forgotten}.op-1`, "save");
+  storage.setItem(`ce-ade.pending.${kept}.op-2`, "save");
+  storage.setItem(`companion.list.${forgotten}.0`, "{}");
+  storage.setItem(`companion.views.${forgotten}`, "{}");
+  storage.setItem(`relay.push.${forgotten}`, "on");
+  storage.setItem("appearance", "dark");
+
+  forgetComputerData(storage, forgotten);
+
+  expect(workspaceDrafts(forgotten, forgotten, "main").load(storage)).toEqual([]);
+  expect(workspaceDrafts(kept, kept, "main").load(storage)).toEqual([dirty]);
+  expect(storage.getItem(`ce-ade.pending.${forgotten}.op-1`)).toBeNull();
+  expect(storage.getItem(`ce-ade.pending.${kept}.op-2`)).toBe("save");
+  expect(storage.getItem(`companion.list.${forgotten}.0`)).toBeNull();
+  expect(storage.getItem(`companion.views.${forgotten}`)).toBeNull();
+  expect(storage.getItem(`relay.push.${forgotten}`)).toBeNull();
+  expect(storage.getItem("appearance")).toBe("dark");
 });

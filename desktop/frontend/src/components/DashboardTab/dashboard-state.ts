@@ -28,6 +28,12 @@ type DashboardState = Filters & {
   brief: BriefStatus;
   /** What caused each failure the user dismissed, by card key. A new failure has a new cause, so it shows again. */
   dismissed: Record<string, FailureCause>;
+  /** Multi-selected chat rows for bulk triage, by card key. */
+  selectedKeys: Record<string, boolean>;
+  /** Card currently opened in the Board slide-over inspector drawer. */
+  boardInspectKey: string | null;
+  /** Preferred project pre-filled into Quick Launch when triggered from a project row. */
+  quickLaunchProjectId: string | null;
 };
 
 export type FailureCause = object | string;
@@ -37,7 +43,15 @@ export const scrollTops = new Map<string, number>();
 
 /** Kept outside the tab, which is removed while another tab is open. Typed replies and finished checks must survive that. */
 export const useDashboardState = create<DashboardState>(() => ({
-  ...clearFilters, open: {}, replies: {}, checks: {}, brief: { status: "idle" }, dismissed: {},
+  ...clearFilters,
+  open: {},
+  replies: {},
+  checks: {},
+  brief: { status: "idle" },
+  dismissed: {},
+  selectedKeys: {},
+  boardInspectKey: null,
+  quickLaunchProjectId: null,
 }));
 
 const set = useDashboardState.setState;
@@ -52,6 +66,28 @@ export function typeReply(key: string, text: string) {
 
 export function dismissFailure(key: string, cause: FailureCause) {
   set((state) => ({ dismissed: { ...state.dismissed, [key]: cause } }));
+}
+
+export function toggleSelectCard(key: string, selected?: boolean) {
+  set((state) => {
+    const next = { ...state.selectedKeys };
+    const value = selected ?? !next[key];
+    if (value) next[key] = true;
+    else delete next[key];
+    return { selectedKeys: next };
+  });
+}
+
+export function clearSelection() {
+  set({ selectedKeys: {} });
+}
+
+export function setBoardInspect(key: string | null) {
+  set({ boardInspectKey: key });
+}
+
+export function setQuickLaunchProject(projectId: string | null) {
+  set({ quickLaunchProjectId: projectId });
 }
 
 /** The verdict word the review was asked to start with. `null` when the model put it another way. */

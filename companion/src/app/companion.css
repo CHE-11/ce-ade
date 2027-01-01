@@ -363,6 +363,21 @@ body:has(#companion-shell) {
 .companion [role="alert"] {
   color: light-dark(#ae2730, #ff9898);
 }
+.shell .archiveNotice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 18px;
+  border-top: 1px solid var(--line);
+  font-size: .875rem;
+}
+.shell .archiveNotice span {
+  flex: 1;
+  overflow-wrap: anywhere;
+  max-height: 25dvh;
+  overflow-y: auto;
+}
+.shell .archiveNotice button { max-width: 40%; min-height: 44px; }
 .shell .timeline {
   overflow-x: hidden;
   overflow-y: auto;

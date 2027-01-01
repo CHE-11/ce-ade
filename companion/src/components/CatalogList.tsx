@@ -191,6 +191,8 @@ function ChatRow({ entry, open, now, archive }: {
   const { chat: c, desktop: d } = entry;
   const press = useRef<ReturnType<typeof beginArchivePress> | null>(null);
   const suppressClick = useRef(false);
+  // WebKit may deliver a plain MouseEvent after the hold opened the dialog.
+  const suppressMenuUntil = useRef(0);
   const currentArchive = useRef(archive);
   const [ready, setReady] = useState(false);
   const canArchive = !!archive;
@@ -221,25 +223,34 @@ function ChatRow({ entry, open, now, archive }: {
       style={archive ? {
         touchAction: "pan-y pinch-zoom",
         userSelect: "none",
+        WebkitUserSelect: "none",
         WebkitTouchCallout: "none",
       } : undefined}
       onContextMenu={(event) => {
         const native = event.nativeEvent;
-        if (press.current || (archive && "pointerType" in native && native.pointerType === "touch")) {
+        if (press.current || Date.now() < suppressMenuUntil.current ||
+            (archive && "pointerType" in native && native.pointerType === "touch")) {
           event.preventDefault();
         }
       }}
       data-on={ready && !!archive}
       onPointerDown={(event) => {
-        if (!event.isPrimary || event.button !== 0) return;
+        if (!event.isPrimary) return;
+        suppressMenuUntil.current = 0;
+        if (event.button !== 0) return;
         suppressClick.current = false;
         if (!archive) return;
-        const { pointerId, clientX, clientY } = event;
-        event.currentTarget.setPointerCapture(pointerId);
+        const { pointerId, clientX, clientY, pointerType } = event;
+        try {
+          event.currentTarget.setPointerCapture(pointerId);
+        } catch {
+          /* Synthetic pointer events may not have an active pointer ID. */
+        }
         press.current?.cancel();
         press.current = beginArchivePress({ pointerId, clientX, clientY }, () => {
           press.current = null;
           suppressClick.current = true;
+          if (pointerType === "touch") suppressMenuUntil.current = Date.now() + 1000;
           currentArchive.current?.();
         });
       }}
@@ -250,7 +261,9 @@ function ChatRow({ entry, open, now, archive }: {
         setReady(gesture === "archive");
       }}
       onPointerCancel={cancelPress}
-      onLostPointerCapture={cancelPress}
+      onLostPointerCapture={(event) => {
+        if (event.target === event.currentTarget) cancelPress(event);
+      }}
       onPointerUp={(event) => {
         if (press.current?.pointerId !== event.pointerId) return;
         const gesture = press.current.move(event);

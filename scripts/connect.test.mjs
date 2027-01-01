@@ -227,6 +227,7 @@ test("two devices share turns, questions, approvals and the queue without a wind
   const list = await a.call("list", {});
   await b.call("list", {});
   const workspace = list.workspaces[0].id;
+  assert.equal(list.archive, true);
   assert.deepEqual([list.access, list.files, list.outline, list.execution.terminal, list.execution.tasks], ["phone", "none", false, false, []]);
   for (const [op, params] of [
     ["entries", { path: "" }], ["openFile", { path: "note.txt" }], ["changes", {}],
@@ -252,6 +253,7 @@ test("two devices share turns, questions, approvals and the queue without a wind
   assert.deepEqual((await a.call("list", {})).chats.map(c => c.id), [chat]);
   await assert.rejects(a.call("read", { chat: hidden }), /unavailable/);
   await assert.rejects(a.call("send", { chat: hidden, text: "say private", turn: crypto.randomUUID() }), /unavailable/);
+  await assert.rejects(a.call("archive", { chat: hidden }), /unavailable/);
 
   const turn = crypto.randomUUID();
   await assert.rejects(a.call("send", { chat, mode: "full-access", turn: crypto.randomUUID(), text: "say skipped" }), /Unknown host agent mode/);
@@ -328,12 +330,24 @@ test("two devices share turns, questions, approvals and the queue without a wind
   const running = crypto.randomUUID();
   await b.call("send", { chat, turn: running, text: "stream 2000" });
   await until(async () => (await b.call("live", { chat, turn: running, offset: 0 }))?.text);
+  await assert.rejects(b.call("archive", { chat }), /finish/);
   await b.call("send", { ...queued[0], turn: crypto.randomUUID(), text: "say Should not run" });
+  await assert.rejects(b.call("archive", { chat }), /queued/);
   await b.call("cancel", { chat, turn: running });
   await until(async () => (await b.call("read", { chat })).outcome?.status === "cancelled");
   assert.deepEqual((await b.call("read", { chat })).queue, []);
   await sleep(400);
   assert.equal((await b.call("read", { chat })).turn, null);
+
+  const phone = await connectPhone(t, alice);
+  await phone.call("list", {});
+  const archiveOp = crypto.randomUUID();
+  assert.deepEqual(await phone.call("archive", { chat: copy.chat }, archiveOp), { archived: true });
+  assert.deepEqual(await phone.call("archive", { chat: copy.chat }, archiveOp), { archived: true });
+  assert.ok(existsSync(join(chats, copy.chat + ".ce-ade-closed")));
+  await until(() => b.changes.some(change => change.changed === copy.chat && change.list));
+  assert.deepEqual((await b.call("list", {})).chats.map(c => c.id), [chat]);
+  await assert.rejects(b.call("read", { chat: copy.chat }), /unavailable/);
 });
 
 test("sharing all follows local folders and restores manual shares", { timeout: 60_000 }, async t => {

@@ -110,3 +110,13 @@ test("change labels need something to compare with", () => {
   assert.equal(insights.changeLabel(10, 0), "");
   assert.equal(insights.changeLabel(10, undefined), "");
 });
+
+test("daily outcomes, token composition and efficiency ratios aggregate accurately", () => {
+  const result = insights.buildInsights([chat([
+    turn(at(27, 9), { durationMs: 30_000, status: "done", toolCalls: { read: 2, edit: 1 }, permissionRequests: 1, usage: { total: 100, input: 40, output: 30, thought: 10, cachedRead: 20, cachedWrite: null } }),
+    turn(at(27, 10), { durationMs: 90_000, status: "error", toolCalls: { read: 1 }, permissionRequests: 0, usage: { total: 50, input: 30, output: 20, thought: null, cachedRead: null, cachedWrite: null } }),
+  ])], 7, "turns", now);
+  assert.deepEqual(plain(result.dailyOutcomes[6]), { done: 1, stopped: 0, failed: 1 });
+  assert.deepEqual(plain(result.tokenBreakdown), { input: 70, cachedRead: 20, output: 50, thought: 10, total: 150 });
+  assert.deepEqual(plain(result.efficiency), { completionRate: 50, avgDurationMs: 60_000, toolsPerTurn: 2, approvalsPerTurn: 0.5 });
+});

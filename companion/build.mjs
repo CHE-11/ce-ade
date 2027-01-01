@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { writeFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { injectCsp } from "./src/lib/csp.mjs";
 import release from "./src/release.json" with { type: "json" };
 
 const relay = process.env.NEXT_PUBLIC_RELAY_ORIGIN;
@@ -17,4 +19,9 @@ const result = spawnSync(process.execPath, [next, "build"], {
 });
 if (result.error) throw result.error;
 if (result.status !== 0) process.exit(result.status ?? 1);
+for (const entry of await readdir("out", { recursive: true })) {
+  if (!entry.endsWith(".html")) continue;
+  const file = join("out", entry);
+  await writeFile(file, injectCsp(await readFile(file, "utf8"), relay), "utf8");
+}
 await writeFile("out/build.json", JSON.stringify({ build, version: release.version }), "utf8");

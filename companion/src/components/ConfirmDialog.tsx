@@ -23,11 +23,13 @@ const ConfirmContext = createContext<((options: ConfirmOptions) => Promise<boole
 export function ConfirmProvider({ children }: { children: ReactNode }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const pending = useRef<((value: boolean) => void) | null>(null);
+  const backdropPress = useRef(false);
   const [options, setOptions] = useState<ConfirmOptions | null>(null);
 
   const settle = useCallback((value: boolean) => {
     const resolve = pending.current;
     pending.current = null;
+    backdropPress.current = false;
     if (dialog.current?.open) dialog.current.close();
     setOptions(null);
     resolve?.(value);
@@ -35,6 +37,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
 
   const confirm = useCallback((next: ConfirmOptions) => {
     pending.current?.(false);
+    backdropPress.current = false;
     return new Promise<boolean>((resolve) => {
       pending.current = resolve;
       setOptions(next);
@@ -65,8 +68,12 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
         onClose={() => {
           if (pending.current) settle(false);
         }}
+        onPointerDown={(event) => {
+          backdropPress.current = event.target === event.currentTarget;
+        }}
         onClick={(event) => {
-          if (event.target === event.currentTarget) settle(false);
+          if (backdropPress.current && event.target === event.currentTarget) settle(false);
+          backdropPress.current = false;
         }}
       >
         {options && (

@@ -11,13 +11,13 @@ export function HostReview({ session, workspace, selected, refresh }: {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, setConfirm] = useState<"publish" | "merge" | "discard">();
   const { client, online } = session;
   const disabled = busy || !online;
   async function act(action?: Integration) {
     if (disabled) return;
     setBusy(true);
-    setConfirm(false);
+    setConfirm(undefined);
     setNotice("");
     try {
       if (action && review) {
@@ -82,14 +82,22 @@ export function HostReview({ session, workspace, selected, refresh }: {
       {review.committed && <>
         <p id="host-committed-label">Committed changes compared with {review.target}</p>
         <pre id="host-committed" className="max-h-56 overflow-auto">{review.committed}</pre>
-        {review.publish && <Button id="host-publish" size="sm" disabled={disabled} onClick={() => act({ kind:"publish" })}>Publish branch to origin</Button>}
-        {review.merge && <Button id="host-merge" size="sm" disabled={disabled} onClick={() => act({ kind:"merge" })}>Merge on host</Button>}
+        {review.publish && (confirm === "publish" ? <div id="host-publish-confirm" className="grid gap-2" role="alert">
+          Push {review.branch} to origin from the host?
+          <Button id="host-publish-confirm-action" size="sm" disabled={disabled} onClick={() => act({ kind:"publish" })}>Push {review.branch} to origin</Button>
+          <Button id="host-publish-cancel" size="sm" disabled={busy} onClick={() => setConfirm(undefined)}>Cancel</Button>
+        </div> : <Button id="host-publish" size="sm" disabled={disabled} onClick={() => setConfirm("publish")}>Publish branch to origin</Button>)}
+        {review.merge && (confirm === "merge" ? <div id="host-merge-confirm" className="grid gap-2" role="alert">
+          Merge {review.branch} into {review.target} on the host?
+          <Button id="host-merge-confirm-action" size="sm" disabled={disabled} onClick={() => act({ kind:"merge" })}>Merge into {review.target}</Button>
+          <Button id="host-merge-cancel" size="sm" disabled={busy} onClick={() => setConfirm(undefined)}>Cancel</Button>
+        </div> : <Button id="host-merge" size="sm" disabled={disabled} onClick={() => setConfirm("merge")}>Merge on host</Button>)}
       </>}
-      {review.discard && (confirm ? <div id="host-discard-confirm" className="grid gap-2" role="alert">
+      {review.discard && (confirm === "discard" ? <div id="host-discard-confirm" className="grid gap-2" role="alert">
         Remove this checkout and detach its chats? The branch and commits stay on the host. Unsaved device drafts will lose their workspace.
         <Button id="host-discard-confirm-action" size="sm" disabled={disabled} onClick={() => act({ kind:"discard" })}>Remove {review.branch} checkout</Button>
-        <Button id="host-discard-cancel" size="sm" disabled={busy} onClick={() => setConfirm(false)}>Cancel</Button>
-      </div> : <Button id="host-discard" size="sm" disabled={disabled} onClick={() => setConfirm(true)}>Discard workspace</Button>)}
+        <Button id="host-discard-cancel" size="sm" disabled={busy} onClick={() => setConfirm(undefined)}>Cancel</Button>
+      </div> : <Button id="host-discard" size="sm" disabled={disabled} onClick={() => setConfirm("discard")}>Discard workspace</Button>)}
     </>}
   </div>;
 }

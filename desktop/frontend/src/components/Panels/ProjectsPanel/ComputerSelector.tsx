@@ -1,10 +1,12 @@
-import { CircleAlert, Laptop, Monitor, MonitorDot } from "lucide-react";
+import { CircleAlert, Laptop, Layers, Monitor, MonitorDot } from "lucide-react";
 import type { ConnectDevice } from "../../../../../types/git";
 import { useWaitingCount } from "@/lib/agent/waiting-requests";
 import { cn } from "@/lib/cn";
 import { useComputerLink, useComputers } from "@/lib/connect/computers";
 import { useConnect } from "@/lib/stores/connect";
 import { Combobox } from "../../Combobox";
+
+export const ALL_COMPUTERS_VALUE = "__all__";
 
 function WatchComputer({ id }: { id: string }) {
   useComputerLink(id);
@@ -23,14 +25,20 @@ function Attention({ id, count, partial }: { id: string; count?: number; partial
   </span>;
 }
 
-export function ComputerSelector({ computers, value }: { computers: ConnectDevice[]; value: string }) {
+export function ComputerSelector({ computers, value, onChange }: {
+  computers: ConnectDevice[];
+  value: string;
+  onChange?: (value: string) => void;
+}) {
   const local = useWaitingCount();
   const name = useConnect(state => state.view?.name);
   const links = useComputers();
   const total = computers.length + 1;
   const waiting = computers.reduce((sum, device) => sum + (links[device.id]?.waiting ?? 0), local);
   const partial = computers.some(device => links[device.id]?.waiting === undefined);
-  const selected = computers.find(device => device.id === value)?.name ?? "This computer";
+  const selected = value === ALL_COMPUTERS_VALUE
+    ? "All Computers"
+    : computers.find(device => device.id === value)?.name ?? "This computer";
   const summary = selected + " · " + total + " computers · " + waiting +
     (waiting === 1 ? " request needs attention" : " requests need attention") +
     (partial ? " (some computers haven’t reported)" : "");
@@ -39,7 +47,7 @@ export function ComputerSelector({ computers, value }: { computers: ConnectDevic
     {computers.map(device => <WatchComputer key={device.id} id={device.id}/>)}
     <Combobox id="projects-host" aria-label={"Computer, " + summary} title={summary} value={value}
       className="mx-2 my-1 h-8 shrink-0 gap-1.5 border-zinc-800 bg-zinc-900 px-2 text-[12px]"
-      onValueChange={remote => useConnect.setState({ remote })}
+      onValueChange={next => onChange ? onChange(next) : useConnect.setState({ remote: next })}
       renderValue={(_, label) => <>
         <span id="projects-host-count" title={total + " computers"} className="inline-flex shrink-0 items-center gap-1 border-r border-zinc-700 pr-2 text-[11px] tabular-nums text-zinc-300">
           <Monitor id="projects-host-count-icon" size={14} aria-hidden/>{total}
@@ -48,20 +56,22 @@ export function ComputerSelector({ computers, value }: { computers: ConnectDevic
         <Attention id="projects-host-attention" count={waiting} partial={partial}/>
       </>}
       renderOption={(device, label) => {
-        const id = device ? "projects-remote-" + device : "projects-local";
-        const link = links[device];
+        const all = device === ALL_COMPUTERS_VALUE;
+        const id = all ? "projects-all" : device ? "projects-remote-" + device : "projects-local";
+        const link = all || !device ? undefined : links[device];
         const online = link?.session?.online;
-        const Icon = !device ? Laptop : online ? MonitorDot : Monitor;
-        const detail = !device ? name || "Local" : online ? "Connected" : link?.status ?? "Connecting…";
+        const Icon = all ? Layers : !device ? Laptop : online ? MonitorDot : Monitor;
+        const detail = all ? total + " computers" : !device ? name || "Local" : online ? "Connected" : link?.status ?? "Connecting…";
         return <>
           <Icon id={id + "-icon"} size={16} aria-hidden className={cn("shrink-0", device === value ? "text-sky-400" : "text-zinc-400")}/>
           <span id={id + "-info"} className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span id={id + "-name"} className="wrap-anywhere text-[12px]">{label}</span>
             <span id={id + "-detail"} className="wrap-anywhere text-[11px] font-normal text-zinc-400">{detail}</span>
           </span>
-          <Attention id={id + "-attention"} count={device ? link?.waiting : local}/>
+          <Attention id={id + "-attention"} count={all ? waiting : device ? link?.waiting : local} partial={all ? partial : undefined}/>
         </>;
       }}>
+      <option id="projects-all" value={ALL_COMPUTERS_VALUE}>All Computers</option>
       <option id="projects-local" value="">This computer</option>
       {computers.map(device => <option id={"projects-remote-" + device.id} key={device.id} value={device.id}>{device.name}</option>)}
     </Combobox>

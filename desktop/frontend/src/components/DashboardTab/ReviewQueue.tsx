@@ -1,10 +1,11 @@
-import { CircleCheck } from "lucide-react";
+import { CircleCheck, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { permissionPreview } from "../../lib/permission-preview";
+import { useSettings } from "../../lib/stores/settings";
 import { messageOf } from "../../lib/tree";
 import { Section, TextButton } from "./DashboardParts";
-import { pruneChecks } from "./dashboard-state";
-import { mergeQueue, releaseQueue, reviewHeadline, type QueueEntry, type ReviewChat, type ReviewItem } from "./review-queue";
+import { checkApproval, pruneChecks, useDashboardState } from "./dashboard-state";
+import { mergeQueue, releaseQueue, reviewHeadline, type ApprovalReview, type QueueEntry, type ReviewChat, type ReviewItem } from "./review-queue";
 import { ReviewCard, type ReviewActions } from "./ReviewCard";
 
 /** A card must stay put this long before a click on it counts. */
@@ -111,6 +112,14 @@ export function ReviewQueue({ id, items, matches, onOpenChat, onShowAll }: Props
   const shown = entries.filter((entry) => matches(entry.item));
   const waiting = shown.filter((entry) => entry.goneAt === undefined);
   const hidden = entries.filter((entry) => entry.goneAt === undefined).length - waiting.length;
+  const askModel = useSettings((state) => state.agents.approvalAskModel?.trim() ?? "");
+  const askThinking = useSettings((state) => state.agents.approvalAskThinking ?? "");
+  const checks = useDashboardState((state) => state.checks);
+  const uncheckedApprovals = askModel
+    ? waiting
+      .map((entry) => entry.item)
+      .filter((item): item is ApprovalReview => item.kind === "approval" && !checks[item.id])
+    : [];
 
   const order = useRef<string[]>([]);
   order.current = waiting.map((entry) => entry.item.id);
@@ -161,9 +170,26 @@ export function ReviewQueue({ id, items, matches, onOpenChat, onShowAll }: Props
       id={id}
       title={waiting.length ? reviewHeadline(waiting.map(({ item }) => item), (item) => permissionPreview(item.request).kind === "execute") : "Waiting on you"}
       action={waiting.length ? (
-        <p id={`${id}-keys`} className="hidden text-[10px] text-zinc-400 @2xl:block">
-          <kbd id={`${id}-key-move`} className="font-sans text-zinc-400">↑ ↓</kbd> move, <kbd id={`${id}-key-allow`} className="font-sans text-zinc-400">Ctrl+Enter</kbd> allow or submit, <kbd id={`${id}-key-deny`} className="font-sans text-zinc-400">Ctrl+Backspace</kbd> deny
-        </p>
+        <div id={`${id}-header-tools`} className="flex flex-wrap items-center gap-2">
+          {uncheckedApprovals.length > 1 ? (
+            <TextButton
+              id={`${id}-check-all`}
+              className="flex items-center gap-1 text-sky-300"
+              title={`Ask ${askModel} to review all ${uncheckedApprovals.length} unchecked approvals`}
+              onClick={() => {
+                for (const item of uncheckedApprovals) {
+                  const preview = permissionPreview(item.request);
+                  void checkApproval(item.request, preview.question, askModel, askThinking);
+                }
+              }}
+            >
+              <Sparkles id={`${id}-check-all-icon`} size={12} /> Check {uncheckedApprovals.length} with AI
+            </TextButton>
+          ) : null}
+          <p id={`${id}-keys`} className="hidden text-[10px] text-zinc-400 @2xl:block">
+            <kbd id={`${id}-key-move`} className="font-sans text-zinc-400">↑ ↓</kbd> move, <kbd id={`${id}-key-allow`} className="font-sans text-zinc-400">Ctrl+Enter</kbd> allow or submit, <kbd id={`${id}-key-deny`} className="font-sans text-zinc-400">Ctrl+Backspace</kbd> deny
+          </p>
+        </div>
       ) : null}
     >
       {shown.length ? (

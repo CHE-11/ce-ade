@@ -95,6 +95,7 @@ type LocalDraft = { text: string; base: string };
 type Pending = {
   id: string;
   request: Request;
+  archive?: { tab: number; title: string; device: string };
   error?: string;
   draft?: string;
   /** Desktop draft this message was sent from, until the desktop reports that it changed. */
@@ -561,6 +562,9 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
     const next: Pending = {
       id: "",
       request,
+      archive: request.kind === "archive" ? {
+        tab, device: d.device, title: d.data.chats.find(c => c.id === request.id)?.title || "Untitled conversation",
+      } : undefined,
       creating: request.kind === "create",
       action: request.kind === "decide" ? request.action : undefined,
       draft: request.kind === "send" || request.kind === "switchProvider" || request.kind === "create" ? request.text : undefined,
@@ -588,22 +592,25 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
       go(tab, opened.key);
     }
   }
+  function clearReceipt(key: string, receipt: Pending) {
+    track(old => {
+      if (old[key] !== receipt) return old;
+      const next = { ...old };
+      delete next[key];
+      return next;
+    });
+  }
   useEffect(() => {
-    for (const n of [0, 1]) {
-      const key = views[n];
-      const receipt = pending[key];
-      if (receipt?.request.kind !== "archive" || !receipt.id) continue;
-      if (feed.commands.some(c => c.id === receipt.id && c.status === "submitted")) {
-        track(old => {
-          if (old[key] !== receipt) return old;
-          const next = { ...old };
-          delete next[key];
-          return next;
-        });
+    for (const [key, receipt] of Object.entries(pending)) {
+      if (!receipt.archive || !receipt.id) continue;
+      if (!feed.commands.some(c => c.id === receipt.id && c.status === "submitted")) continue;
+      clearReceipt(key, receipt);
+      for (const n of [0, 1]) {
+        if (views[n] !== key) continue;
         setViews(old => old[n] === key ? { ...old, [n]: "" } : old);
         if (n === tab) requestAnimationFrame(() => {
           const list = document.getElementById("companion-list-" + n);
-          list?.querySelector<HTMLElement>("header button")?.focus({ preventScroll: true });
+          list?.querySelector<HTMLElement>("header button, input[type=search]")?.focus({ preventScroll: true });
         });
       }
     }
@@ -672,7 +679,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
   }
   function archiveAction({ key, desktop: d, chat }: Entry) {
     if (!feed.online || !d.catalog || !d.data.access.archive || chat.status === "running" ||
-        chat.actions.length || commandState(key, d, chat).blocked) return;
+        chat.actions.length || chat.queue?.length || commandState(key, d, chat).blocked) return;
     return () => {
       void confirm({
         title: "Archive “" + chat.title + "”?",
@@ -683,6 +690,28 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
         if (ok) void submit(key, d, { kind: "archive", id: chat.id, segment: chat.segment ?? chat.id });
       });
     };
+  }
+  // Keep feedback outside the scrolling list, even if a status change filtered out the row.
+  function archiveNotice(n: number) {
+    for (const [key, p] of Object.entries(pending)) {
+      if (!p.archive || (views[n] ? views[n] !== key : p.archive.tab !== n)) continue;
+      const { title, device: host } = p.archive;
+      if (device && device !== host) continue;
+      const { result, status } = commandState(key, all.find(d => d.device === host));
+      if (status === "submitted") continue;
+      const message = p.error ||
+        (result?.startsWith("error:") ? result.slice(6)
+          : status === "uncertain" ? "Delivery uncertain. Check desktop history before archiving again."
+          : status === "rejected" ? "Could not archive chat. Refresh and try again." : "");
+      return (
+        <div className="archiveNotice" role={message ? "alert" : "status"}>
+          <span>{message ? `“${title}”: ${message}` : `Archiving “${title}”…`}</span>
+          {message && <button onClick={() => clearReceipt(key, p)}>
+            {status === "uncertain" ? "I checked history" : "Dismiss"}
+          </button>}
+        </div>
+      );
+    }
   }
   function conversation(n: number) {
     const fresh = views[n] === "new";
@@ -776,7 +805,9 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
           {entry && d?.catalog && d.data.access.archive && chat && chat.status !== "running" && (
             <button
               aria-label="Archive chat"
-              title={chat.actions.length ? "Resolve pending requests before archiving" : "Archive chat"}
+              title={chat.actions.length ? "Resolve pending requests before archiving"
+                : chat.queue?.length ? "Cancel queued messages before archiving"
+                : "Archive chat"}
               disabled={!archive}
               onClick={archive}
             >
@@ -860,7 +891,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
                 )}
               </div>
             )}
-            {p && (
+            {p && !p.archive && (
               <small role="status">
                 {p.error ||
                   (result?.startsWith("error:")
@@ -870,9 +901,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
                       : status === "rejected"
                         ? "Rejected. Check permissions and refresh the conversation."
                         : status || "Sending…")}
-                {status==="uncertain" && <button onClick={()=>track(old=>{
-                  const next={...old};delete next[key];return next;
-                })}>I checked history</button>}
+                {status === "uncertain" && <button onClick={() => clearReceipt(key, p)}>I checked history</button>}
 
               </small>
             )}
@@ -1109,6 +1138,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
             {n === 4 && files}
           </div>
           {views[n] && conversation(n)}
+          {(n === 0 || n === 1) && archiveNotice(n)}
         </section>
       ))}
       <dialog

@@ -1,6 +1,6 @@
 import { Combobox } from "../../Combobox";
 import { EditorTabs } from "../../Editor/EditorTabs";
-import { hostActivity, hostChatTitle, useHostProjects, type HostProjects } from "../ProjectsPanel/host-projects";
+import { draftsOf, hostActivity, hostArchive, hostChatTitle, selections, useHostProjects, type HostProjects, type OpenChat } from "../ProjectsPanel/host-projects";
 import { useLayout } from "@/lib/stores/layout";
 import { useKeybindings } from "@/lib/commands";
 import { shortcutBinding, shortcutLabel } from "@/lib/shortcuts";
@@ -21,7 +21,7 @@ import { clipboardMediaFiles } from "@/lib/agent-media";
 import { fileName } from "@/lib/paths";
 import { FastToggle } from "../../FastToggle";
 import { WorkspaceFiles, WorkspaceUI, type EditorProps, type FilesHandle, type OpenFiles } from "../../../../../../companion/src/components/WorkspaceFiles";
-import type { Catalog, Change, Chat, History, HostMode, Live, Session } from "../../../../../../companion/src/lib/daemon";
+import type { Catalog, Change, History, HostMode, Live, Session } from "../../../../../../companion/src/lib/daemon";
 import { isThinkingLevel } from "@/lib/agent-models";
 import { useConnect } from "@/lib/stores/connect";
 import { useComputerLink, useComputers } from "@/lib/connect/computers";
@@ -35,20 +35,10 @@ const field = "min-w-0 w-full rounded border border-zinc-700 bg-zinc-900 px-2 py
 const message = (error: unknown) => error instanceof Error ? error.message : "Could not reach the computer.";
 type Listener = (changes: Change[]) => void;
 
-type OpenChat = Pick<Chat, "id" | "title" | "workspace" | "provider">;
-const selections = new Map<string, { tabs: OpenChat[]; chat: string; workspace: string; provider: string }>();
 type Settings = { mode: HostMode; model: string; thinking: ThinkingMode | null; fast?: boolean };
 const settings = new Map<string, Settings>();
 const showExplorer = () => useLayout.getState().showTool("explorer");
 const sid = (id: string) => "daemon-" + id;
-
-// Unsent messages outlive the window that they were written in.
-const unsent = new Map<string, Map<string, string>>();
-function draftsOf(computer: string) {
-  const drafts = unsent.get(computer) ?? new Map<string, string>();
-  unsent.set(computer, drafts);
-  return drafts;
-}
 
 // Never register host files in local documents, language services, task stores
 // or the filesystem opener. Even the model URI has no local path.
@@ -173,6 +163,7 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
   const [workspace, setWorkspace] = useState(selections.get(host)?.workspace ?? "");
   const [view, setView] = useState<"chats" | "files" | "changes">("chats");
   const [visited, setVisited] = useState<string[]>([]);
+  const archiving = useHostProjects(state => state.archiving.has(JSON.stringify([host, selected])));
   const listed = catalog?.chats.find(row => row.id === selected);
   // Catalog pages change as turns finish. Only use stable workspace IDs
   // for chats that are no longer on this page.
@@ -327,13 +318,12 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
     setView("chats");
   }
   function close(id: string) {
-    if (creating) return;
     const remaining = openTabs.filter(tab => tab.id !== id);
-    setTabs(remaining);
+    setTabs(previous => previous.filter(tab => tab.id !== id));
     if (id !== selected) return;
     if (active) setWorkspace(active.id);
     const neighbor = remaining.at(-1);
-    if (neighbor) open(neighbor);
+    if (neighbor && !creating) open(neighbor);
     else setSelected("");
   }
   function activate(id: string, showFiles = false) {
@@ -373,7 +363,7 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
   function closeTab(id: string) {
     const file = opened?.tabs.find(tab => fileTab(tab.path) === id);
     if (file) withFiles(handle => handle.close(file.path));
-    else close(id);
+    else if (!creating) close(id);
   }
   function activateTab(id: string) {
     const file = opened?.tabs.find(tab => fileTab(tab.path) === id);
@@ -403,8 +393,9 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
   useLayoutEffect(() => {
     const source: HostProjects = {
       host, catalog, selected, tabs: tabs.map(tab => tab.id), workspace: space?.id,
-      files, canCreate, browsing: fileView, loading, offset, page: setOffset, refresh, activate, open,
+      files, canActivate: online && !creating, canCreate, browsing: fileView, loading, offset, page: setOffset, refresh, activate, open,
       start: (id, provider) => void create(provider, undefined, id),
+      archive: creating ? undefined : hostArchive(host, session, catalog), closeArchived: close,
     };
     useHostProjects.setState({ source });
     if (!catalog) return;
@@ -487,7 +478,7 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
           review={space?.id === id && space.managed && !!catalog?.git && Object.values(catalog.git).some(Boolean)}
           visible={space?.id === id && fileView} changes={tool === "changes"}/>
       </div>)}
-      {selected && catalog && <div id="daemon-selected" className={cn("min-h-0 min-w-0 flex-1 flex-col overflow-auto",
+      {selected && catalog && <div id="daemon-selected" inert={archiving} className={cn("min-h-0 min-w-0 flex-1 flex-col overflow-auto",
         !split && tool !== "chats" ? "hidden" : "flex", split && "col-start-2 row-start-1 border-l border-zinc-800")}>
       <ChatSession key={selected} host={host} computer={name} attach={attach} providers={providers} unavailable={unavailable} session={session} chat={selected} drafts={drafts} workspace={files ? active?.id : undefined}
       catalog={catalog} agent={current?.provider ?? agent} creating={creating}

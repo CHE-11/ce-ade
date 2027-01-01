@@ -56,6 +56,7 @@ enum Request {
     Live { chat: String, turn: String, offset: usize },
     Send { chat: String, text: String, turn: Uuid, mode: Option<String>, model: Option<String>, thinking: Option<String>, queue: Option<bool>, workspace: Option<Uuid>, images: Option<Vec<Uuid>>, fast: Option<bool> },
     Cancel { chat: String, turn: String },
+    Archive { chat: String },
     Permission { chat: String, turn: String, request: String, choice: String },
     Question { chat: String, turn: String, request: String, answers: Vec<Option<String>> },
 }
@@ -77,7 +78,7 @@ impl Request {
             // Uploads stay outside the projects until `Place` or `Send` uses them.
             Upload { .. } => Access::Chat,
             Send { images: Some(_), .. } => Access::Chat,
-            Attention | List { .. } | Models { .. } | Create { .. } | Read { .. } | Live { .. } | Send { .. } | Cancel { .. } | Permission { .. } | Question { .. } => Access::Phone,
+            Attention | List { .. } | Models { .. } | Create { .. } | Archive { .. } | Read { .. } | Live { .. } | Send { .. } | Cancel { .. } | Permission { .. } | Question { .. } => Access::Phone,
             Entries { .. } | OpenFile { .. } | RefreshFile { .. } | Changes { .. } | Diff { .. } | Review { .. } | Search { .. }
             | Stat { .. } | FileIndex { .. } | Download { .. } => Access::Chat,
         }
@@ -364,7 +365,7 @@ impl Share {
         let installed = self.installed();
         Ok(json!({"chats":chats, "count":count, "providers":installed.providers, "models":installed.models,
             "efforts":installed.efforts, "defaultModels":installed.defaults, "modelNames":installed.names, "fastModels":installed.fast,
-            "continueChat":true, "refreshModels":true,
+            "continueChat":true, "refreshModels":true, "archive":true,
             "edit":true, "agents":true, "approve":true, "modes":true, "refreshFile":files, "outline":files, "explorer":files, "images":files, "language":full,
             "workspaces":workspaces, "files":if edit { "write" } else if files { "read" } else { "none" },
             "execution":{"terminal":full, "tasks":if full { &["*"][..] } else { &[] }},
@@ -634,6 +635,20 @@ impl Share {
             Cancel { chat, turn } => {
                 current(&chat, &turn, None)?;
                 client.call(json!({"op":"cancel", "turn":turn}), WAIT)
+            }
+            Archive { chat } => {
+                let row = owned(&chat)?;
+                if state.lock().map_err(|_| DENIED)?.active.contains_key(&chat) {
+                    return Err("Wait for the current turn to finish before archiving.".into());
+                }
+                client.call(json!({"op":"close", "chat":chat}), WAIT)?;
+                let file = session_file(&row.provider, &chat)?;
+                crate::fs_edit::atomic_write(&file.with_extension("ce-ade-closed"), b"true")
+                    .map_err(|e| format!("Could not archive the chat: {e}"))?;
+                state.lock().unwrap_or_else(|e| e.into_inner()).outcomes.remove(&chat);
+                let audience = self.spaces.lock().map_err(|_| DENIED)?[row.project].identity.clone();
+                (self.changed)(json!({"changed":chat, "audience":audience, "list":true, "history":false}));
+                Ok(json!({"archived":true}))
             }
             Permission { chat, turn, request, choice } => {
                 current(&chat, &turn, Some(&request))?;

@@ -258,6 +258,83 @@ it("tracks an unanswered decision without saving its text or sending a second an
   } finally { vi.useRealTimers(); }
 });
 
+it("enables archiving only when the host supports it and removes archived idle chats", async () => {
+  expect(catalog().access.archive).toBe(false);
+  expect(await outcome(await command({ kind: "archive", id: "chat-1", segment: "chat-1" }))).toBe("rejected");
+  expect(computer.calls.some(call => call.op === "archive")).toBe(false);
+
+  const advertised = { ...view.shared!, archive: true };
+  computer.answers.list = () => advertised;
+  computer.change({ list: true });
+  await vi.waitFor(() => expect(catalog().access.archive).toBe(true));
+
+  Object.assign(row, { turn: "turn-1", running: true });
+  computer.change({ changed: "chat-1", list: true, history: false });
+  await vi.waitFor(() => expect(chat().status).toBe("running"));
+  expect(await outcome(await command({ kind: "archive", id: "chat-1", segment: "chat-1" }))).toBe("rejected");
+  expect(computer.calls.some(call => call.op === "archive")).toBe(false);
+
+  Object.assign(row, { turn: null, running: false });
+  computer.change({ changed: "chat-1", list: true, history: false });
+  await vi.waitFor(() => expect(chat().status).toBe("done"));
+  computer.answers.archive = () => {
+    computer.answers.list = () => ({ ...advertised, count: 0, chats: [] });
+    return { archived: true };
+  };
+  expect(await outcome(await command({ kind: "archive", id: "chat-1", segment: "chat-1" }))).toBe("submitted");
+  expect(computer.calls.find(call => call.op === "archive")).toEqual({ op: "archive", chat: "chat-1" });
+  expect(catalog().chats).toEqual([]);
+});
+
+it("refuses stale or queued archives and keeps the row when the host rejects the request", async () => {
+  const advertised = { ...view.shared!, archive: true };
+  computer.answers.list = () => advertised;
+  computer.change({ list: true });
+  await vi.waitFor(() => expect(catalog().access.archive).toBe(true));
+  const request = { kind: "archive", id: row.id, segment: row.id } as const;
+  expect(await outcome(await command({ ...request, segment: "old" }))).toBe("rejected");
+  computer.answers.read = () => ({ history: [], before: 0, turn: null, queue: [{ turn: "next", text: "Later" }] });
+  await command({ kind: "read", id: row.id, limit: 60 });
+  expect(await outcome(await command(request))).toBe("rejected");
+  expect(computer.calls.some(call => call.op === "archive")).toBe(false);
+
+  computer.answers.read = () => ({ history: [], before: 0, turn: null, queue: [] });
+  computer.change({ changed: row.id, history: true });
+  await vi.waitFor(() => expect(chat().queue).toEqual([]));
+  computer.answers.archive = () => { throw Error("Wait for the current turn to finish."); };
+  const id = await command(request);
+  expect(await outcome(id)).toBe("rejected");
+  expect(catalog().results[id]).toBe("error:Wait for the current turn to finish.");
+  expect(chat().id).toBe(row.id);
+});
+
+it("reconciles an unanswered archive once and stops polling the removed chat", async () => {
+  const advertised = { ...view.shared!, archive: true };
+  computer.answers.list = () => advertised;
+  computer.change({ list: true });
+  await vi.waitFor(() => expect(catalog().access.archive).toBe(true));
+  await command({ kind: "read", id: row.id, limit: 60 });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    computer.answers.archive = () => {
+      computer.answers.list = () => ({ ...advertised, count: 0, chats: [] });
+      computer.answers.read = () => { throw Error("Chat unavailable"); };
+      return "silence";
+    };
+    const id = await command({ kind: "archive", id: row.id, segment: row.id });
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(await outcome(id)).toBe("submitted");
+    expect(view.recovery).toEqual([]);
+    expect(catalog().chats).toEqual([]);
+    expect(computer.calls.filter(call => call.op === "archive")).toHaveLength(1);
+    expect(computer.calls.find(call => call.op === "receipt")).toMatchObject({ operation: id });
+    const reads = () => computer.calls.filter(call => call.op === "read").length;
+    const before = reads();
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(reads()).toBe(before);
+  } finally { vi.useRealTimers(); }
+});
+
 it("keeps what it showed while the computer is away and refuses commands", async () => {
   computer.status(false);
   expect(view.feed).toMatchObject({ online: false, threads: [{ device: "Office" }] });

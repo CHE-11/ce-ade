@@ -38,10 +38,16 @@ test("dashboard view defaults to the overview, keeps a saved board and ignores t
   const insights = view.readDashboardView();
   assert.deepEqual([insights.view, insights.boardGroup, insights.period, insights.measure, insights.showLimits],
     ["insights", "provider", 30, "tokens", false]);
-  const legacy = view.readDashboardView({ ...saved, measure: "cost" });
-  assert.deepEqual([legacy.view, legacy.period, legacy.measure, legacy.showLimits], ["insights", 30, "turns", false]);
+  const cost = view.readDashboardView({ ...saved, measure: "cost" });
+  assert.deepEqual([cost.view, cost.period, cost.measure, cost.showLimits], ["insights", 30, "cost", false]);
   assert.equal(view.readDashboardView({ ...saved, measure: "unknown" }).measure, "turns");
   assert.equal(view.readDashboardView({ ...saved, period: 0 }).period, 7);
+  view.writeDashboardView({ view: "runs", density: "compact", boardSort: "recent", quickLaunchOpen: true, collapsedColumns: ["idle"] });
+  const runs = view.readDashboardView();
+  assert.deepEqual([runs.view, runs.density, runs.boardSort, runs.quickLaunchOpen, runs.collapsedColumns],
+    ["runs", "compact", "recent", true, ["idle"]]);
+  assert.equal(view.readDashboardView({ ...saved, density: "bogus" }).density, "comfortable");
+  assert.equal(view.readDashboardView({ ...saved, boardSort: "bogus" }).boardSort, "urgency");
 });
 
 test("board grouping places waiting chats first and can switch to project or provider columns", async () => {
@@ -117,6 +123,11 @@ test("search finds a waiting command or answer across projects and keeps its boa
   assert.deepEqual(select("", null, "attention"), [["a"], ["1", "2"], ["a"]]);
   assert.deepEqual(select("codex"), [["b"], [], ["b"]]);
   assert.deepEqual(select(""), [["a", "b"], ["1", "2"], ["a", "b"]]);
+  const byProvider = filterDashboard(
+    { cards: [{ ...cards[0], agent: "claude" }, { ...cards[1], agent: "codex" }], projects, reviews: [{ ...reviews[0], chat: { ...reviews[0].chat, agent: "claude" } }, reviews[1]] },
+    { query: "", projectId: null, filter: "all", provider: "codex" },
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify([byProvider.cards.map(c => c.key), byProvider.reviews.map(r => r.id)])), [["b"], []]);
 });
 
 test("the overview separates plans, results and live work without repeating requests", async () => {

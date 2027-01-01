@@ -76,7 +76,7 @@ export function simulate(previous: Catalog, request: Request, id: string, update
   if (!chat) return previous;
   if (request.kind === "archive") {
     if (!catalog.access.archive || request.segment !== (chat.segment ?? chat.id) ||
-        chat.status === "running" || chat.actions.length) return previous;
+        chat.status === "running" || chat.actions.length || chat.queue?.length) return previous;
     catalog.chats = catalog.chats.filter(c => c.id !== request.id);
     return catalog;
   }

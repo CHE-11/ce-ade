@@ -167,7 +167,10 @@ it("separates missing, mixed, read-only and optional desktop grants", () => {
   expect(permissions(undefined, true)).toContain("Varies by desktop");
   expect(permissions({ create: false, send: false, decide: false })).toContain("Read only");
   expect(permissions({ ...data.access, stop: undefined })).not.toContain("Stop running agents");
+  expect(permissions({ ...data.access, archive: false })).not.toContain("Archive chats");
   expect(permissions(data.access)).toContain("Stop running agents");
+  expect(permissions(data.access)).toContain("Archive chats");
+  expect(renderToStaticMarkup(<Preview query="Sync session" />)).toContain("-webkit-user-select:none");
 });
 it("offers only the approval choices that the computer accepts", () => {
   const { choices, ...action } = data.chats.find((item) => item.actions[0]?.kind === "approval")!.actions[0];

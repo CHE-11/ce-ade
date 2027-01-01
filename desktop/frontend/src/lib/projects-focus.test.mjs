@@ -41,6 +41,11 @@ test("Projects keeps long chat titles readable with and without details", async 
   assert.equal(local.replace(/<[^>]*>/g, ""), "OpenAI" + label + "Done");
   assert.match(local, /project-chat-name[^>]*truncate.*project-chat-status-slot.*id="status"/);
   assert.match(render({ chatKey: "chat", label, agent: "codex" }, true), /break-all whitespace-normal/);
+  const noStatus = render({ chatKey: "chat", label, agent: "codex", status: null, actions: React.createElement("button", { id: "act" }, "Act") });
+  assert.doesNotMatch(noStatus, /project-chat-status-slot/);
+  assert.match(noStatus, /id="project-chat-icons"[^>]*absolute[^>]*size-0[^>]*group-hover\/chat:static/);
+  const noIcons = render({ chatKey: "chat", label, agent: "codex", status: null, actions: null });
+  assert.doesNotMatch(noIcons, /project-chat-icons/);
 });
 
 test("Explorer tabs show Focus only when active and outside the Projects split", async () => {

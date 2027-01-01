@@ -40,6 +40,11 @@ it("requires an allowed computer ID and its fresh signature, and limits unknown 
     assert.equal(await register(other), 1008);
     assert.equal(await register(host), 1000);
     hub.close();
+    // A known ID is public, so its failed signatures are limited before verification.
+    hub = pairing([host.id]);
+    for (let i = 0; i < 12; i++) assert.equal(await register(host, f => { f.signature = registration(other, "x").signature; }), 4401);
+    assert.equal(await register(host), 1008);
+    hub.close();
     hub = pairing([]);
     assert.equal(await register(host), 4401);
   } finally {

@@ -1,5 +1,6 @@
 import { useConnect } from "@/lib/stores/connect";
-import { useComputerLink, type Computer } from "@/lib/connect/computers";
+import { useComputerLink, useComputers, type Computer } from "@/lib/connect/computers";
+import { usePictures } from "@/lib/connect/pictures";
 import { create } from "zustand";
 import type { Catalog, Chat } from "../../../../../../companion/src/lib/daemon";
 import type { Project } from "../../../../../types/git";
@@ -22,6 +23,7 @@ export type HostProjects = {
   selected: string;
   tabs: string[];
   files: boolean;
+  canActivate: boolean;
   canCreate: boolean;
   browsing: boolean;
   loading: boolean;
@@ -31,10 +33,58 @@ export type HostProjects = {
   activate: (workspace: string, files?: boolean) => void;
   start: (workspace: string, agent?: string) => void;
   open: (chat: Chat) => void;
+  archive?: (chat: string) => Promise<void>;
+  closeArchived?: (chat: string) => void;
 };
 
 type Navigation = { host: string; session: Computer["session"]; run: (source: HostProjects) => void };
-export const useHostProjects = create<{ source?: HostProjects; pending?: Navigation }>(() => ({}));
+export const useHostProjects = create<{ source?: HostProjects; pending?: Navigation; archiving: ReadonlySet<string> }>(() => ({ archiving: new Set() }));
+
+// A background computer has no mounted editor, but its tabs and drafts survive.
+export type OpenChat = Pick<Chat, "id" | "title" | "workspace" | "provider">;
+export const selections = new Map<string, { tabs: OpenChat[]; chat: string; workspace: string; provider: string }>();
+const unsent = new Map<string, Map<string, string>>();
+export function draftsOf(computer: string) {
+  const drafts = unsent.get(computer) ?? new Map<string, string>();
+  unsent.set(computer, drafts);
+  return drafts;
+}
+
+export function hostArchive(host: string, session: Computer["session"], catalog?: Catalog): HostProjects["archive"] {
+  if (!session?.online || !catalog?.archive) return;
+  return async chat => {
+    const computer = useComputers.getState()[host];
+    const row = computer?.catalog?.chats.find(item => item.id === chat);
+    if (computer?.session !== session || !computer.catalog?.archive || !row) throw Error("Refresh the shared chats and try again.");
+    if (row.running || row.waiting) throw Error("Wait for the current turn to finish before archiving.");
+    const key = JSON.stringify([host, chat]);
+    if (unsent.get(host)?.get(chat)?.trim() || usePictures.getState()[key]?.length) {
+      throw Error("Send or clear the unsent message and attachments before archiving this chat.");
+    }
+    const { archiving } = useHostProjects.getState();
+    if (archiving.has(key)) return;
+    useHostProjects.setState({ archiving: new Set(archiving).add(key) });
+    try {
+      const result = await session.client.call("archive", { chat });
+      if (!result.archived) throw Error("Could not archive the chat. Refresh and try again.");
+      // Use the current selection, not the one from when the request started.
+      const { source } = useHostProjects.getState();
+      if (source?.host === host) source.closeArchived?.(chat);
+      else {
+        const saved = selections.get(host);
+        if (saved) {
+          saved.tabs = saved.tabs.filter(tab => tab.id !== chat);
+          if (saved.chat === chat) saved.chat = saved.tabs.at(-1)?.id ?? "";
+        }
+      }
+    } finally {
+      const remaining = new Set(useHostProjects.getState().archiving);
+      remaining.delete(key);
+      useHostProjects.setState({ archiving: remaining });
+      useComputers.getState()[host]?.refresh();
+    }
+  };
+}
 
 // Mounting the destination editor can take a render. Only that editor may
 // handle this click, and only while its original connection is still live.
@@ -58,12 +108,14 @@ export function backgroundProjects(host: string, computer?: Computer): HostProje
   return {
     host, catalog, selected: "", tabs: [], browsing: false,
     files: catalog?.files === "read" || catalog?.files === "write",
+    canActivate: !!session?.online,
     canCreate: !!session?.online && !!catalog?.providers.length,
     loading: !!computer?.loading, offset: computer?.offset ?? 0,
     page: offset => computer?.page(offset), refresh: () => computer?.refresh(),
     activate: (id, files) => navigate(source => source.activate(id, files)),
     start: (id, agent) => navigate(source => source.start(id, agent)),
     open: row => navigate(source => source.open(row)),
+    archive: hostArchive(host, session, catalog),
   };
 }
 
@@ -97,6 +149,7 @@ export function hostProjectTree(host: string, source: HostProjects | undefined, 
   const mainId = active && spaces[active.main]?.id;
   const activeId = mainId ? projectId(mainId) : null;
   const workspaceIds = new Map<string, string>();
+  const projectUuids = new Map<string, string>();
   const tabs = (source?.tabs ?? []).flatMap(session => {
     const agent = rows.get(session)?.provider;
     return agent ? [{ agent, session }] : [];
@@ -106,6 +159,7 @@ export function hostProjectTree(host: string, source: HostProjects | undefined, 
     if (space.main !== index) return;
     const path = projectId(space.id);
     workspaceIds.set(path, space.id);
+    if (space.project) projectUuids.set(path, space.project);
     const label = catalog?.projects[index] ?? space.name;
     paths.set(path, label);
     ordered.push({ id: path, path, name: fileName(label) || space.name, paths: [], localPath: false, pinned: false, lastOpenedAt: 0 });
@@ -153,7 +207,7 @@ export function hostProjectTree(host: string, source: HostProjects | undefined, 
     return true as const;
   };
   return {
-    workspaceIds, paths, marks, projects: ordered, ordered, chats, activeId, activity, approvals, questions, attentionIds,
+    workspaceIds, projectUuids, paths, marks, projects: ordered, ordered, chats, activeId, activity, approvals, questions, attentionIds,
     visibleProjects: attentionIds ? ordered.filter(project => attentionIds.has(project.id)) : ordered,
     statusFor, displayedChats, openChat, plans: new Set<string>(), turns: {}, liveRunning: new Set<string>(),
     liveProject: null, agentNames: catalog?.providers ?? [],

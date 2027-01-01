@@ -1,4 +1,4 @@
-import { Sparkles } from "lucide-react";
+import { Monitor, Sparkles } from "lucide-react";
 import type { CSSProperties, HTMLAttributes, ReactNode } from "react";
 import { cn } from "../../../lib/cn";
 import { domId } from "../../../lib/tree";
@@ -10,6 +10,7 @@ type Props = Pick<HTMLAttributes<HTMLDivElement>, "onPointerDown" | "onContextMe
   chatKey?: string;
   agent: string;
   label: string;
+  computerName?: string;
   title?: string;
   focused: boolean;
   editing?: boolean;
@@ -27,8 +28,11 @@ export function chatBackground(alternating: boolean) {
     : "hover:bg-zinc-800/60";
 }
 
+const CHAT_ICONS_HOVER_CLASS =
+  "pointer-events-none absolute right-0 size-0 overflow-hidden opacity-0 group-hover/chat:pointer-events-auto group-hover/chat:static group-hover/chat:size-auto group-hover/chat:overflow-visible group-hover/chat:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:static has-[:focus-visible]:size-auto has-[:focus-visible]:overflow-visible has-[:focus-visible]:opacity-100";
+
 export function ProjectChatRow({
-  id, chatKey, agent, label, title, focused, editing, view, style,
+  id, chatKey, agent, label, computerName, title, focused, editing, view, style,
   onOpen, onPointerDown, onContextMenu, children, actions, status,
 }: Props) {
   const part = (name: string) => chatKey ? domId(`project-chat-${name}`, chatKey) : `${id}-${name}`;
@@ -38,7 +42,7 @@ export function ProjectChatRow({
       role="treeitem"
       aria-selected={focused}
       tabIndex={editing ? -1 : 0}
-      title={editing ? undefined : title ?? label}
+      title={editing ? undefined : title ?? (computerName ? `${label} · ${computerName}` : label)}
       onPointerDown={onPointerDown}
       onClick={editing ? undefined : onOpen}
       onContextMenu={onContextMenu}
@@ -48,9 +52,9 @@ export function ProjectChatRow({
         onOpen();
       }}
       className={cn(
-        "group/chat flex w-full cursor-pointer items-center gap-1 text-left focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-400",
+        "group/chat relative flex w-full cursor-pointer items-center gap-1 text-left focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-400",
         chatBackground(view.alternatingRows),
-        view.chatDetails && "py-1",
+        (view.chatDetails || computerName) && "py-1",
         focused ? "font-bold text-zinc-100" : "text-zinc-400 hover:text-zinc-200",
       )}
       style={style}
@@ -60,21 +64,38 @@ export function ProjectChatRow({
       ) : (
         <Sparkles id={part("icon")} size="0.92em" className="shrink-0 text-violet-300" />
       )}
-      {!editing && (
+      {!editing && (computerName ? (
+        <span id={part("text")} className="flex min-w-0 flex-1 flex-col leading-tight">
+          <span
+            id={chatKey ? part("name") : part("label")}
+            className={cn(view.chatDetails ? "break-all whitespace-normal" : "truncate", focused && "underline decoration-zinc-100 underline-offset-2")}
+          >
+            {label}
+          </span>
+          <span id={part("computer")} className="mt-0.5 flex min-w-0 items-center gap-1 text-[0.85em] font-normal text-zinc-400">
+            <Monitor id={part("computer-icon")} size="0.92em" className="shrink-0" aria-hidden />
+            <span id={part("computer-name")} className="truncate">{computerName}</span>
+          </span>
+        </span>
+      ) : (
         <span
           id={chatKey ? part("name") : part("label")}
           className={cn("min-w-0 flex-1", view.chatDetails ? "break-all whitespace-normal" : "truncate", focused && "underline decoration-zinc-100 underline-offset-2")}
         >
           {label}
         </span>
-      )}
+      ))}
       {children}
-      <div id={part("icons")} className="flex shrink-0 items-center gap-1">
-        {actions}
-        <span id={part("status-slot")} className="grid size-(--projects-icon-slot) place-items-center">
-          {status}
-        </span>
-      </div>
+      {(actions || status) && (
+        <div id={part("icons")} className={cn("flex shrink-0 items-center gap-1", !status && CHAT_ICONS_HOVER_CLASS)}>
+          {actions}
+          {status && (
+            <span id={part("status-slot")} className="grid size-(--projects-icon-slot) shrink-0 place-items-center">
+              {status}
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 }

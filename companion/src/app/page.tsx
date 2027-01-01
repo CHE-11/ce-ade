@@ -8,7 +8,8 @@ import { WorkspacePane } from "../components/WorkspacePane";
 import { openComputer, type MobileClient, type View } from "../lib/feed";
 import { useInstalledMobileApp } from "../hooks/useInstalledMobileApp";
 import { identity, invitation, pair, relayOrigin, validComputer, type Computer, type Invitation } from "../lib/relay";
-import { linkPush, unlinkPush, setPush, takeNotificationTarget, updateAppBadge } from "../lib/push";
+import { linkPush, unlinkPush, setPush, takeNotificationTarget, updateAppBadge, forgetNotificationTarget } from "../lib/push";
+import { forgetComputerData } from "../lib/forget";
 import { watchBuild, type UpdateState } from "../lib/updates";
 import { UpdateBanner, UpdateContext } from "../components/CompanionUpdates";
 
@@ -87,10 +88,7 @@ export default function Page(){
   function forget(id:string){
     if(!id){
       if (!current) void updateAppBadge(0);
-      for(const pc of computers()){
-        void setPush(pc.owner,false).catch(()=>{});
-        remove(pc.owner);
-      }
+      for(const pc of computers())release(pc.owner);
       localStorage.setItem(storage,"[]");
       localStorage.removeItem(last);
       setSaved([]);
@@ -98,14 +96,30 @@ export default function Page(){
       setReturnTo("");
       return;
     }
-    void setPush(id,false).catch(()=>{});
     const next=computers().filter(pc=>pc.owner!==id);
     localStorage.setItem(storage,JSON.stringify(next));
     if(localStorage.getItem(last)===id)localStorage.removeItem(last);
-    remove(id);
+    release(id);
     setSaved(next);
     if(current===id)select("");
     if(returnTo===id)setReturnTo("");
+  }
+  // The desktop keeps a push subscription until this session tells it otherwise, so the
+  // session closes only after that request or a short wait. Then nothing of the computer stays here.
+  function release(id: string) {
+    if (id === current) void updateAppBadge(0);
+    const session = sessions.current.get(id);
+    sessions.current.delete(id);
+    setLinks(old => { const next = { ...old }; delete next[id]; return next; });
+    const cleared = setPush(id, false).catch(() => {});
+    void Promise.race([cleared, new Promise(resolve => setTimeout(resolve, 3000))]).finally(() => {
+      session?.stop();
+      // Pairing again in the meantime starts fresh data that must stay.
+      if (sessions.current.has(id) || computers().some(pc => pc.owner === id)) return;
+      unlinkPush(id);
+      forgetComputerData(localStorage, id);
+      void forgetNotificationTarget(id);
+    });
   }
   function connect(computer: Computer) {
     const id = computer.owner;
@@ -177,7 +191,10 @@ export default function Page(){
     }
     queueMicrotask(async () => {
       if (!active) return;
-      const link = invitation(location.href, location.origin);
+      const launchWindow = window as Window & { __companionLaunchHref?: string };
+      const launched = launchWindow.__companionLaunchHref ?? location.href;
+      delete launchWindow.__companionLaunchHref;
+      const link = invitation(launched, location.origin);
       if (location.hash) history.replaceState(null, "", "/");
       if (link) setInvite(link);
       // Discard old connection lists, including the v4 protocol’s v5 storage keys.
@@ -289,7 +306,7 @@ export default function Page(){
         {pairing && <p id="pairing-error" role="alert">{pairing.status}</p>}
         <label id="phone-name-label">Phone name <input id="phone-name" maxLength={40} value={name} onChange={e => setName(e.target.value)} /></label>
         {invite ? <>
-          <p id="invitation-status">A computer invited this phone. Connect only if the link or QR code came from your own computer.</p>
+          <p id="invitation-status">A computer{"computer" in invite ? <> (<code className="font-mono">{invite.computer.owner.slice(0, 12)}</code>)</> : ""} invited this phone. Connect only if the link or QR code came from your own computer.</p>
           <button id="invitation-connect" className="primary" disabled={!name.trim()} onClick={() => join(invite)}>Connect</button>
           <button id="invitation-clear" className="scan" onClick={() => setInvite(undefined)}>Not now</button>
         </> : <>

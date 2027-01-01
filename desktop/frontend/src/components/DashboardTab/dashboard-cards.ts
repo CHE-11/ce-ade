@@ -1,6 +1,6 @@
 import type { AgentActivityKind } from "../../lib/agent-activity";
 import type { RepoStatus } from "../../../../types/git";
-import type { DashboardBoardGroup } from "./dashboard-view";
+import type { DashboardBoardGroup, DashboardBoardSort } from "./dashboard-view";
 
 export type DashboardCard = {
   key: string;
@@ -63,29 +63,60 @@ export function statusColumnId(card: Pick<DashboardCard, "approval" | "question"
   return "idle";
 }
 
+export function sortBoardCards(cards: readonly DashboardCard[], sort: DashboardBoardSort): DashboardCard[] {
+  const urgency = (card: DashboardCard) => {
+    if (card.permissionRequestId) return 0;
+    if (card.approval) return 1;
+    if (card.question) return 2;
+    if (card.plan) return 3;
+    if (card.kind === "attention") return 4;
+    if (card.kind === "failure") return 5;
+    if (card.kind === "running") return 6;
+    return 7;
+  };
+  const copy = [...cards];
+  if (sort === "recent") {
+    return copy.sort((left, right) =>
+      (right.lastUsed ?? 0) - (left.lastUsed ?? 0)
+      || urgency(left) - urgency(right)
+      || left.title.localeCompare(right.title, undefined, { sensitivity: "base" }));
+  }
+  if (sort === "title") {
+    return copy.sort((left, right) =>
+      left.title.localeCompare(right.title, undefined, { sensitivity: "base" })
+      || urgency(left) - urgency(right));
+  }
+  return copy.sort((left, right) =>
+    urgency(left) - urgency(right)
+    || (right.lastUsed ?? 0) - (left.lastUsed ?? 0)
+    || left.title.localeCompare(right.title, undefined, { sensitivity: "base" }));
+}
+
 export function groupBoardCards(
   cards: DashboardCard[],
   group: DashboardBoardGroup,
   projects: { id: string; name: string }[],
+  sort?: DashboardBoardSort,
 ): DashboardBoardColumn[] {
+  const ordered = sort ? sortBoardCards(cards, sort) : cards;
   if (group === "status") {
     return STATUS_COLUMNS.map((column) => ({
       ...column,
-      cards: cards.filter((card) => statusColumnId(card) === column.id),
+      cards: ordered.filter((card) => statusColumnId(card) === column.id),
     }));
   }
   if (group === "project") {
     return projects.map((project) => ({
       id: project.id,
       label: project.name,
-      cards: cards.filter((card) => card.projectId === project.id),
+      cards: ordered.filter((card) => card.projectId === project.id),
     }));
   }
-  const providers = [...new Set(cards.map((card) => card.agent))].sort((left, right) =>
+  const providers = [...new Set(ordered.map((card) => card.agent))].sort((left, right) =>
     left.localeCompare(right, undefined, { sensitivity: "base" }),
   );
   return providers.map((agent) => {
-    const grouped = cards.filter((card) => card.agent === agent);
+    const grouped = ordered.filter((card) => card.agent === agent);
     return {
       id: agent,
       label: grouped[0]?.agentLabel || agent,

@@ -18,11 +18,13 @@ const HISTORY: usize = 256;
 const QUEUED: usize = 20;
 const QUEUES: usize = 64;
 const SLOW: usize = 3;
+/// A device completes the automatic part of the handshake within this time.
+const HANDSHAKE: Duration = Duration::from_secs(30);
 /// Encrypted and encoded, this still fits into one frame.
 const ANSWER: usize = 1_200_000;
 const RECEIPTS: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// These change something, so each one carries an ID and never runs twice.
-const MUTATIONS: &[&str] = &["create", "send", "cancel", "permission", "question", "save", "newFile", "moveFile", "removeFile",
+const MUTATIONS: &[&str] = &["create", "send", "cancel", "archive", "permission", "question", "save", "newFile", "moveFile", "removeFile",
     "newFolder", "movePath", "removePath", "place", "launch", "control", "integrate"];
 const TRACKED: &[&str] = &["save", "newFile", "moveFile", "removeFile", "newFolder", "movePath", "removePath", "place", "launch", "control", "integrate"];
 
@@ -38,6 +40,7 @@ pub struct Peer {
     active: bool,
     transfers: Transfers,
     scope_revision: u64,
+    opened: Instant,
 }
 
 impl Peer {
@@ -281,6 +284,13 @@ impl Hub {
         let (sid, key) = (frame["sid"].as_str()?, frame["key"].as_str()?);
         if state.sender.is_none() || !wire::valid_sid(sid) || state.peers.contains_key(sid) { return None; }
         let code = frame["code"].as_str().unwrap_or_default();
+        // Anyone can join while an invitation is open. Free the slots of peers that never finished the handshake.
+        let stale: Vec<String> = state.peers.iter()
+            .filter(|(_, peer)| !peer.finished && peer.opened.elapsed() > HANDSHAKE)
+            .map(|(sid, _)| sid.clone()).collect();
+        for stale in stale {
+            deny(state, &stale);
+        }
         let invited = state.invite.as_ref().is_some_and(|invite| invite.expires > Instant::now()
             && (code.is_empty() || invite.code == code));
         let known = state.config.devices.iter().any(|device| device.role == Role::Controller && device.key == key);
@@ -294,7 +304,7 @@ impl Hub {
         };
         let mut peer = Peer {
             channel, sender: sender.clone(), code: code.to_owned(), reveal: wire::secret(), name: String::new(), device: None,
-            finished: false, active: false, transfers: Transfers::default(), scope_revision: 0,
+            finished: false, active: false, transfers: Transfers::default(), scope_revision: 0, opened: Instant::now(),
         };
         let commit = wire::digest(&peer.reveal);
         let Some(proof) = peer.channel.offer(&self.service.identity, &commit) else {
@@ -647,6 +657,7 @@ impl Host {
                 Ok(json!({"turn": checked["turn"], "queued": true}))
             }
             "send" if queues.0.get(chat).is_some_and(|queue| !queue.is_empty()) => Err("Check the queued messages before sending.".into()),
+            "archive" if queues.0.get(chat).is_some_and(|queue| !queue.is_empty()) => Err("Cancel queued messages before archiving.".into()),
             _ => call(request.clone()),
         }
     }

@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { ComputerSelector } from "./ComputerSelector";
+import { ALL_COMPUTERS_VALUE, ComputerSelector } from "./ComputerSelector";
 import { useAgentComputers } from "../ConnectPanel/RemoteWorkbench";
 import { ChatWorkspaceContext } from "../../ChatMode/ChatWorkspaceContext";
 import { SavedChatRow, useSyncedChat } from "../../Agent/SavedChatRow";
@@ -107,6 +107,7 @@ import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, PROJECT_DROP_EVENT
 import { openNewAgentChat } from "../../../lib/reuse-editor-tab";
 import { writeProjectsTreeView as patchView } from "./projects-tree-view";
 import { useComputerViewAvailable, useProjectsTreeView } from "./useProjectsTreeView";
+import { mergeProjectsByProject, orderMergedChats, type MergeProjectSource, type MergedProject } from "./merged-projects";
 
 type DragKind = "project" | "group" | "chat" | "tab" | "all";
 
@@ -154,13 +155,14 @@ function chatName(session: AgentSession) {
 type MenuPoint = { x: number; y: number };
 
 type TreeMenu =
-  | (MenuPoint & { kind: "project"; project: Project; ids?: string[] })
+  | (MenuPoint & { kind: "project"; project: Project; ids?: string[]; remoteIds?: string[] })
+  | (MenuPoint & { kind: "hostProject"; rowId: string; name: string; expandKey: string; remoteIds: string[] })
   | (MenuPoint & { kind: "files"; project: Project })
   | (MenuPoint & { kind: "tabs"; project: Project })
   | (MenuPoint & { kind: "terminals"; project: Project })
   | (MenuPoint & { kind: "tab"; project: Project; tab: Tab })
   | (MenuPoint & { kind: "agent"; project: Project; agent: string })
-  | (MenuPoint & { kind: "chat"; project: Project; agent: string; session: ProjectChat })
+  | (MenuPoint & { kind: "chat" | "hostChat"; project: Project; agent: string; session: ProjectChat })
   | (MenuPoint & { kind: "group"; group: ProjectGroup })
   | (MenuPoint & { kind: "panel" });
 
@@ -243,19 +245,35 @@ export const ProjectsPanel = memo(function ProjectsPanel(props: Props) {
   const computers = useAgentComputers();
   const remote = useConnect(state => state.remote);
   const view = useProjectsTreeView();
-  const combined = useComputerViewAvailable() && view.computerView !== "selector";
+  const settingsCombined = useComputerViewAvailable() && view.computerView !== "selector";
+  const allComputers = !settingsCombined && !!computers.length && view.allComputers;
+  const combined = settingsCombined || allComputers;
   const host = !combined && (props.sidebar || props.focusOnly) && computers.some(device => device.id === remote) ? remote : "";
   return <>
     {combined && props.visible !== false && computers.map(device => <WatchProjects key={device.id} host={device.id}/>)}
-    {!combined && !!computers.length && props.visible !== false && !props.focusOnly && <ComputerSelector computers={computers} value={host}/>}
-    <ProjectsTree key={combined ? "combined" : host} {...props} host={host} combined={combined} computers={computers}/>
+    {!settingsCombined && !!computers.length && props.visible !== false && !props.focusOnly && (
+      <ComputerSelector
+        computers={computers}
+        value={allComputers ? ALL_COMPUTERS_VALUE : host}
+        onChange={next => {
+          if (next === ALL_COMPUTERS_VALUE) {
+            patchView({ allComputers: true });
+            return;
+          }
+          if (view.allComputers) patchView({ allComputers: false });
+          useConnect.setState({ remote: next });
+        }}
+      />
+    )}
+    <ProjectsTree key={allComputers ? "all-computers" : settingsCombined ? "combined" : host} {...props} host={host} combined={combined} mergeByProject={allComputers} computers={computers}/>
   </>;
 });
 
-const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, visible = true, explorerHost, focusOnly = false, onFocusOpen, onAddProject }: Props & { host: string; combined: boolean; computers: ReturnType<typeof useAgentComputers> }) {
+const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject, computers, visible = true, explorerHost, focusOnly = false, onFocusOpen, onAddProject }: Props & { host: string; combined: boolean; mergeByProject: boolean; computers: ReturnType<typeof useAgentComputers> }) {
   useProjectScopeRevision();
   const chatWorkspace = useContext(ChatWorkspaceContext);
   const view = useProjectsTreeView();
+  const localComputerName = useConnect(state => state.view?.name?.trim()) || "This computer";
   const currentChat = useEditor(state => {
     const tab = activeTabOf(state);
     return tab?.kind === "agent" ? tab : null;
@@ -263,10 +281,11 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
   const focusVisible = useContext(ProjectFocusVisible) && view.showFocus && (visible || Boolean(explorerHost));
   const treeVisible = visible && !focusOnly;
   const activityVisible = treeVisible || (focusVisible && view.focusEnabled);
-  const treeKey = combined ? TREE_KEY + ":computers" : host ? TREE_KEY + ":" + host : TREE_KEY;
+  const treeKey = mergeByProject ? TREE_KEY + ":all-computers" : combined ? TREE_KEY + ":computers" : host ? TREE_KEY + ":" + host : TREE_KEY;
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => readState<Record<string, boolean>>(treeKey, {}));
   const remote = useConnect(state => combined ? state.remote : host);
   const source = useHostProjects(state => state.source?.host === remote ? state.source : undefined);
+  const archiving = useHostProjects(state => state.archiving);
   const links = useComputers(state => combined ? state : undefined);
   const local = useProjectChats({ visible: !host && visible, treeVisible: !host && treeVisible, activityVisible: !host && activityVisible, expanded });
   const hosts = useMemo(() => computers.flatMap(device => {
@@ -277,10 +296,12 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
     const tree = hostProjectTree(device.id, commands, view, local.compareProjects);
     return [{ device, link, source: commands, tree }];
   }), [combined, computers, host, links, source, view, local.compareProjects]);
+  type HostEntry = (typeof hosts)[number];
+  type CombinedProjectSource = MergeProjectSource & { owner?: HostEntry };
   const owners = useMemo(() => new Map(hosts.flatMap(owner =>
     owner.tree.ordered.map(project => [project.id, owner] as const))), [hosts]);
   const paired = host ? hosts[0]?.tree : undefined;
-  const grouped = combined && view.computerView === "grouped";
+  const grouped = combined && !mergeByProject && view.computerView === "grouped";
   const showLocal = () => {
     if (combined && useConnect.getState().remote) useConnect.setState({ remote: "" });
   };
@@ -296,6 +317,25 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
   const allOrdered = useMemo(() => combined
     ? [...ordered, ...hosts.flatMap(owner => owner.tree.ordered)].sort(compareProjects)
     : ordered, [combined, ordered, hosts, compareProjects]);
+  const allMergedProjects = useMemo(() => {
+    if (!mergeByProject) return [];
+    const sources: CombinedProjectSource[] = [
+      ...ordered.map(project => ({
+        project,
+        computerId: "",
+        computerName: localComputerName,
+        projectUuid: project.id,
+      })),
+      ...hosts.flatMap(owner => owner.tree.ordered.map(project => ({
+        project,
+        computerId: owner.device.id,
+        computerName: owner.device.name,
+        projectUuid: owner.tree.projectUuids.get(project.id),
+        owner,
+      }))),
+    ];
+    return mergeProjectsByProject(sources, compareProjects);
+  }, [mergeByProject, ordered, hosts, localComputerName, compareProjects]);
   const localGroups = useProjects(state => state.groups);
   const groups = useMemo(() => host || combined ? [] : localGroups, [host, combined, localGroups]);
   const localFiles = useLayout(state => state.projectsExplorerProjectId);
@@ -448,9 +488,12 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
   // A catalog refresh or a background turn must leave the user's folders alone.
   const currentId = remote ? hosts.find(owner => owner.device.id === remote)?.tree.activeId : activeId;
   const activePath = allOrdered.find(project => project.id === currentId)?.path;
+  const activeExpandKey = mergeByProject
+    ? allMergedProjects.find(group => group.sources.some(item => item.project.id === currentId))?.expandKey
+    : activePath ? projectKey(activePath) : undefined;
   useEffect(() => {
-    if (focusOnly || !activePath) return;
-    const key = projectKey(activePath);
+    if (focusOnly || !activeExpandKey) return;
+    const key = activeExpandKey;
     const collapsedOnSelect = leaveClosed.current === key;
     leaveClosed.current = null;
     setExpanded((current) => {
@@ -475,7 +518,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
       writeState(treeKey, next);
       return next;
     });
-  }, [activePath, singleOpen, focusOnly, treeKey]);
+  }, [activeExpandKey, singleOpen, focusOnly, treeKey]);
 
   const activeGroupId = groups.find((group) => activeId !== null && group.projectIds.includes(activeId))?.id ?? null;
   useEffect(() => {
@@ -730,7 +773,11 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
 
   const expandAll = () => {
     const next: Record<string, boolean> = {};
-    for (const project of allOrdered) next[projectKey(project.path)] = true;
+    if (mergeByProject) {
+      for (const group of allMergedProjects) next[group.expandKey] = true;
+    } else {
+      for (const project of allOrdered) next[projectKey(project.path)] = true;
+    }
     setExpanded(next);
     writeState(treeKey, next);
     setCollapsedAgents({});
@@ -748,6 +795,11 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
   };
 
   const notice = (text: string) => usePrompts.getState().setNotice(text);
+  const archiveAction = (source: HostProjects, chat: string, status: AgentActivity | null) => {
+    const archive = source.archive;
+    if (!archive || status?.kind === "running" || status?.kind === "attention" || archiving.has(JSON.stringify([source.host, chat]))) return;
+    return () => void archive(chat).catch(error => notice(messageOf(error)));
+  };
 
   const rememberGroupRename = (next: { id: string; value: string } | null) => {
     renamingGroupRef.current = next;
@@ -1055,17 +1107,24 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
   };
 
   const showMenu = (event: MouseEvent, next: TreeMenu) => {
+    if (next.kind === "hostProject") {
+      event.preventDefault();
+      event.stopPropagation();
+      setMenu(next);
+      return;
+    }
     if (host || ("project" in next && owners.has(next.project.id))) {
       event.preventDefault();
       event.stopPropagation();
+      if (next.kind === "chat" && owners.get(next.project.id)?.source.catalog?.archive) setMenu({ ...next, kind: "hostChat" });
       return;
     }
     const target = event.target;
     if (target instanceof Element && target.closest("input, textarea")) return;
     event.preventDefault();
     event.stopPropagation();
-    if ("project" in next) showLocal();
     const bulk = next.kind === "project" && selectedIds.length > 1 && selection?.has(next.project.id);
+    if ("project" in next && (next.kind !== "project" || !next.remoteIds?.length || bulk)) showLocal();
     if (next.kind === "project" && !bulk) {
       anchor.current = next.project.id;
       setSelection(null);
@@ -1076,7 +1135,45 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
 
   const openedMenu = () => {
     if (!menu) return null;
-    const close = () => setMenu(null);
+    const dismissProject = (rowId: string) => {
+      setMenu(null);
+      document.getElementById(domId("project-row", rowId))?.focus({ preventScroll: true });
+    };
+    const close = () => {
+      // A merged menu should only switch to this computer for a local command.
+      if (menu.kind === "project" && menu.remoteIds?.length) showLocal();
+      setMenu(null);
+    };
+    const hostActions = (ids: string[], rowId: string, expandKey: string) => ids.map(id => {
+      // Resolve live commands by the original computer and workspace, never by project name.
+      const owner = owners.get(id);
+      const workspace = owner?.tree.workspaceIds.get(id);
+      if (!owner || !workspace) return null;
+      const { source, device, tree } = owner;
+      const name = device.name || "Agent computer";
+      const run = (action: () => void) => {
+        dismissProject(rowId);
+        setOpen(expandKey, true);
+        action();
+      };
+      const hiding = source.browsing && tree.activeId === id && !source.catalog?.explorer;
+      return (
+        <div id={domId("project-menu-host", id)} key={id} role="group" aria-label={name} className="not-first:mt-1 not-first:border-t not-first:border-zinc-700 not-first:pt-1">
+          <div id={domId("project-menu-computer", id)} title={name} className="flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-zinc-400">
+            <Monitor id={domId("project-menu-computer-icon", id)} size={13} className="shrink-0" />
+            <span id={domId("project-menu-computer-name", id)} className="max-w-64 truncate">{name}</span>
+          </div>
+          <ContextMenuItem id={domId("project-menu-open", id)} icon={<FolderOpen />} label="Open project"
+            disabled={!source.canActivate} onClick={() => run(() => source.activate(workspace))} />
+          <ContextMenuItem id={domId("project-menu-new-agent", id)} icon={<MessageSquarePlus />} label="New agent chat"
+            disabled={!source.canCreate} onClick={() => run(() => source.start(workspace))} />
+          {source.files && <ContextMenuItem id={domId("project-menu-files", id)} icon={<Files />} label={hiding ? "Hide files" : "Show files"}
+            disabled={!source.canActivate} onClick={() => run(() => source.activate(workspace, true))} />}
+          <ContextMenuItem id={domId("project-menu-refresh", id)} icon={<RotateCcw />} label="Refresh" title={`Refresh shared projects and chats on ${name}`}
+            disabled={!source.canActivate || source.loading} onClick={() => { dismissProject(rowId); source.refresh(); }} />
+        </div>
+      );
+    });
     const closeAllProjects = !combined && (
       <ContextMenuItem
         id="projects-menu-close-all"
@@ -1110,17 +1207,27 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
       </>;
     };
     switch (menu.kind) {
+      case "hostProject":
+        return (
+          <ContextMenu id={domId("project-menu", menu.rowId)} label={menu.name} x={menu.x} y={menu.y} scrollParentId="projects-list"
+            className="max-h-[calc(100vh-1rem)] overflow-y-auto" onClose={() => dismissProject(menu.rowId)}>
+            {hostActions(menu.remoteIds, menu.rowId, menu.expandKey)}
+          </ContextMenu>
+        );
       case "project": {
         const project = menu.project;
         const ids = menu.ids ?? [project.id];
         const bulk = ids.length > 1;
+        const remoteIds = !bulk && menu.remoteIds?.length ? menu.remoteIds : undefined;
         const projectTabs = [...(tabsByProject.get(project.id) ?? []), ...listedAgentTabs(project.path)];
         const fileTabs = projectTabs.filter((tab) => tab.kind === "file" || tab.kind === "diff");
         const agentTabs = projectTabs.filter((tab) => tab.kind === "agent");
         const projectAgents = chats[projectKey(project.path)]?.agents ?? [];
         const projectChatCount = projectAgents.reduce((total, agent) => total + agent.sessions.length, 0);
         return (
-          <ContextMenu id={domId("project-menu", project.id)} label={project.name} x={menu.x} y={menu.y} scrollParentId="projects-list" onClose={close}>
+          <ContextMenu id={domId("project-menu", project.id)} label={project.name} x={menu.x} y={menu.y} scrollParentId="projects-list"
+            className={remoteIds && "max-h-[calc(100vh-1rem)] overflow-y-auto"} onClose={remoteIds ? () => dismissProject(project.id) : close}>
+            {remoteIds && <div id={domId("project-menu-local", project.id)} className="px-2 py-1 text-xs font-medium text-zinc-400">This computer</div>}
             {bulk ? <>
               {scopeActions(ids, project)}
               <div id="project-selection-count" className="px-2 py-1 text-xs text-zinc-400">{ids.length} projects selected</div>
@@ -1303,6 +1410,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
               </>
             )}
             {!bulk && closeAllProjects}
+            {remoteIds && hostActions(remoteIds, project.id, projectKey(project.path))}
           </ContextMenu>
         );
       }
@@ -1553,6 +1661,23 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
                 }}
               />
             ) : null}
+          </ContextMenu>
+        );
+      }
+      case "hostChat": {
+        const { project, agent, session } = menu;
+        const owner = owners.get(project.id);
+        const archive = owner && owner.source.catalog?.chats.some(chat => chat.id === session.name)
+          ? archiveAction(owner.source, session.name, owner.tree.statusFor(project.path, agent, session)) : undefined;
+        const chatKey = `${project.id}:${agent}:${session.name}`;
+        const dismiss = () => {
+          close();
+          document.getElementById(domId("project-chat", chatKey))?.focus({ preventScroll: true });
+        };
+        return (
+          <ContextMenu id={domId("project-chat-menu", chatKey)} label={chatLabel(session)} x={menu.x} y={menu.y} scrollParentId="projects-list" onClose={dismiss}>
+            <ContextMenuItem id={domId("project-chat-menu-close", chatKey)} icon={<Archive />} label="Archive chat"
+              disabled={!archive} onClick={() => { dismiss(); archive?.(); }} />
           </ContextMenu>
         );
       }
@@ -1910,13 +2035,233 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
           </p>
         ) : (
           (() => {
+            const renderTabRow = (project: Project, tab: Tab, depth: number) => {
+              const key = projectKey(project.path);
+              const tabKey = `${project.id}:${tab.id}`;
+              const focused = focusedKey === `tab\0${key}\0${tab.id}`;
+              const iconPath = tab.kind === "file" || tab.kind === "diff" ? tab.path : tab.kind === "stash" ? tab.path : null;
+              const browser = tab.kind === "browser";
+              const CloseIcon = tab.kind === "agent" ? Archive : X;
+              return (
+                <div
+                  id={domId("project-tab", tabKey)}
+                  key={tabKey}
+                  role="treeitem"
+                  aria-selected={focused}
+                  tabIndex={0}
+                  title={tab.kind === "terminal" ? tab.cwd : tabTitle(tab)}
+                  onPointerDown={(event) => beginPointerDrag(event, "tab", tabKey, tabTitle(tab),
+                    () => projectTabDrop(tab, tabLocations(project.path, tab).reveal, tabTitle(tab)))}
+                  onClick={() => { showLocal(); void openTab(project, tab); }}
+                  onContextMenu={(event) => showMenu(event, { kind: "tab", project, tab, x: event.clientX, y: event.clientY })}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && event.target === event.currentTarget) { showLocal(); void openTab(project, tab); }
+                  }}
+                  className={cn(
+                    "group flex w-full cursor-pointer items-center gap-1 text-left hover:bg-zinc-800/60",
+                    focused ? "font-bold text-zinc-100" : "text-zinc-400 hover:text-zinc-200",
+                  )}
+                  style={projectsRowStyle(depth)}
+                >
+                  {iconPath ? (
+                    <FileIcon id={domId("project-tab-icon", tabKey)} path={iconPath} size="0.92em" />
+                  ) : browser ? (
+                    <Globe id={domId("project-tab-icon", tabKey)} size="0.92em" className="shrink-0 text-sky-300" />
+                  ) : tab.kind === "terminal" ? (
+                    <SquareTerminal id={domId("project-tab-icon", tabKey)} size="0.92em" className="shrink-0" />
+                  ) : (
+                    <Files id={domId("project-tab-icon", tabKey)} size="0.92em" className="shrink-0 text-zinc-500" />
+                  )}
+                  <span id={domId("project-tab-name", tabKey)} className={cn("min-w-0 flex-1 truncate", focused && "underline decoration-zinc-100 underline-offset-2")}>
+                    {tabTitle(tab)}
+                  </span>
+                  {tab.kind === "terminal" && (
+                    <TerminalStatusIcon
+                      id={domId("project-terminal-status", tabKey)}
+                      status={!editorProject || !sameProject(editorProject, project.path) ? "Saved" : terminalStatus(tab)}
+                    />
+                  )}
+                  {tab.kind === "terminal" ? (
+                    <TerminalActions
+                      id={tabKey}
+                      saved={!editorProject || !sameProject(editorProject, project.path)}
+                      onRestart={() => {
+                        const editor = useEditor.getState();
+                        if (editor.project && sameProject(editor.project, project.path)) editor.restartTerminal(tab.id);
+                        else void openTab(project, tab);
+                      }}
+                      onKill={() => void closeProjectTabs(project.path, [tab])}
+                    />
+                  ) : (
+                    <RowAction id={domId("project-tab-close", tabKey)} label="Close tab" onClick={() => void closeProjectTabs(project.path, [tab])}>
+                      <CloseIcon id={domId("project-tab-close-icon", tabKey)} size="0.92em" />
+                    </RowAction>
+                  )}
+                </div>
+              );
+            };
+            const renderChatRow = (project: Project, agentName: string, session: ProjectChat, depth: number, chatComputerName?: string) => {
+              const owner = owners.get(project.id);
+              const source = owner?.source;
+              const sourceHost = source?.host;
+              const paired = owner?.tree;
+              const { statusFor, approvals, questions, plans, openChat, liveProject } = paired ?? local;
+              const key = projectKey(project.path);
+              const absent = folderAbsent(project);
+              const current = currentId === project.id;
+              const live = current && liveProject === project.path && !absent;
+              const wrap = view.chatDetails || Boolean(chatComputerName);
+              const item = session.transcript;
+              if (item) return (
+                <div id={domId("project-saved-row", project.id + item.id)} key={project.id + ":" + item.id}
+                  className={cn("grid grid-cols-[minmax(0,1fr)_var(--projects-icon-slot)_1.08em] items-center gap-x-1 [&>button>span]:mr-(--projects-indent)", chatBackground(view.alternatingRows))} style={projectsRowStyle(depth, wrap)}>
+                  <SavedChatRow id={domId("project-saved", project.id + item.id)}
+                    item={item} grouped={false} wrap={view.chatDetails} computerName={chatComputerName}
+                    style={{ minWidth: 0, alignSelf: "stretch", gridColumn: "1 / -1", gridRow: 1 }}
+                    onOpen={details => conversation.open({
+                      details,
+                      project: project.path, item, enabled: !absent && agentNames.includes(item.agent),
+                      activate: live ? undefined : () => openSavedProject(project.id),
+                      onDelete: live ? () => loadProject(project) : undefined,
+                    })} />
+                  <RowAction id={domId("project-saved-hide", project.id + item.id)} label="Hide synced chat"
+                    className="col-start-2 row-start-1"
+                    onClick={() => hideChat(project.id, item.id)}>
+                    <X id={domId("project-saved-hide-icon", project.id + item.id)} size="0.92em" />
+                  </RowAction>
+                </div>
+              );
+              const agentKey = `${project.id}:${agentName}`;
+              const chatKey = `${agentKey}:${session.name}`;
+              const extras = sourceHost ? [] : chatProjects(scopeKey(project.path, agentName, session.name));
+              const checkout = (paired?.marks ?? localMarks).get(activityKey(project.path, agentName, session.name));
+              const CheckoutIcon = checkout?.color ? TreePine : GitBranch;
+              const editing = renaming?.key === chatKey;
+              const focused = sourceHost ? sourceHost === remote && source?.selected === session.name : focusedKey === `agent\0${key}\0${agentName}\0${session.name}`;
+              const status = statusFor(project.path, agentName, session);
+              const hasApproval = approvals.includes(activityKey(project.path, agentName, session.name));
+              const hasQuestion = questions.includes(activityKey(project.path, agentName, session.name));
+              const hasPlan = plans.has(activityKey(project.path, agentName, session.name));
+              const archive = source && archiveAction(source, session.name, status);
+              const pendingArchive = source && archiving.has(JSON.stringify([source.host, session.name]));
+              return (
+                <ProjectChatRow
+                  id={domId("project-chat", chatKey)}
+                  key={chatKey}
+                  chatKey={chatKey}
+                  agent={agentName}
+                  label={chatLabel(session)}
+                  computerName={chatComputerName}
+                  focused={focused}
+                  editing={editing}
+                  view={view}
+                  style={projectsRowStyle(depth, wrap)}
+                  onPointerDown={(event) => {
+                    if (!sourceHost && !editing && session.recordId) beginPointerDrag(event, "chat", chatKey, chatLabel(session), () => ({
+                      kind: "chat",
+                      chat: { project: project.path, agent: agentName, session: session.name, recordId: session.recordId, title: chatLabel(session) },
+                    }));
+                  }}
+                  onOpen={() => {
+                    if (!sourceHost) showLocal();
+                    void openChat(project, agentName, session.name);
+                  }}
+                  onContextMenu={(event) => showMenu(event, { kind: "chat", project, agent: agentName, session, x: event.clientX, y: event.clientY })}
+                  actions={!editing && (!source || archive) && (
+                    <div
+                      id={domId("project-chat-actions", chatKey)}
+                      className={cn("flex gap-1", CHAT_ACTIONS_HOVER_CLASS)}
+                    >
+                      {!source && session.recordId && (
+                        <RowAction id={domId("project-chat-rename", chatKey)} label="Rename chat" onClick={() => startRename(chatKey, session)}>
+                          <Pencil id={domId("project-chat-rename-icon", chatKey)} size="0.92em" />
+                        </RowAction>
+                      )}
+                      <RowAction id={domId("project-chat-close", chatKey)} label={isDraftChat(session) ? "Delete draft" : "Archive chat"} danger={isDraftChat(session)} onClick={archive ?? (() => removeChat(project, agentName, session))}>
+                        {isDraftChat(session)
+                          ? <Trash2 id={domId("project-chat-close-icon", chatKey)} size="0.92em" />
+                          : <Archive id={domId("project-chat-close-icon", chatKey)} size="0.92em" />}
+                      </RowAction>
+                    </div>
+                  )}
+                  status={pendingArchive ? <Loader2 id={domId("project-chat-archiving", chatKey)} aria-label="Archiving chat" size="0.92em" className="motion-safe:animate-spin" /> : !editing && (status || hasApproval || hasQuestion || hasPlan) && (
+                    <StatusMark
+                      id={domId("project-chat-status", chatKey)}
+                      hasApproval={hasApproval}
+                      hasQuestion={hasQuestion}
+                      hasPlan={hasPlan}
+                      status={status}
+                      stopLabel="Stop this chat"
+                      stopping={Boolean(stopping[activityKey(project.path, agentName, session.name)])}
+                      onStop={sourceHost ? undefined : () => stopChats(project, agentName, [session.name])}
+                    />
+                  )}
+                >
+                  {editing && (
+                    <input
+                      id={domId("project-chat-rename-input", chatKey)}
+                      value={renaming.value}
+                      autoFocus
+                      maxLength={120}
+                      aria-label="Chat name"
+                      onClick={(event) => event.stopPropagation()}
+                      onFocus={(event) => {
+                        renameArmed.current = true;
+                        const input = event.currentTarget;
+                        input.setSelectionRange(0, input.value.length, "backward");
+                        input.scrollLeft = 0;
+                        requestAnimationFrame(() => {
+                          input.scrollLeft = 0;
+                        });
+                      }}
+                      onChange={(event) => {
+                        const next = { key: chatKey, value: event.target.value };
+                        renamingRef.current = next;
+                        setRenaming(next);
+                      }}
+                      onKeyDown={(event) => {
+                        event.stopPropagation();
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          finishRename(project, agentName, session, chatKey, true);
+                        } else if (event.key === "Escape") {
+                          event.preventDefault();
+                          finishRename(project, agentName, session, chatKey, false);
+                        }
+                      }}
+                      onBlur={() => {
+                        if (!renameArmed.current) return;
+                        finishRename(project, agentName, session, chatKey, true);
+                      }}
+                      className="min-w-0 flex-1 bg-transparent text-zinc-100 outline-none select-text"
+                    />
+                  )}
+                  {!sourceHost && view.chatDetails && !editing && !session.draft && (
+                    <ChatRunTime id={domId("project-chat-time", chatKey)} project={project.path} agent={agentName} name={session.name} />
+                  )}
+                  {session.draft && !editing && (
+                    <span id={domId("project-chat-draft", chatKey)} className="shrink-0 text-xs font-medium text-zinc-400">Draft</span>
+                  )}
+                  {checkout && (
+                    <span id={domId("project-chat-worktree", chatKey)} title={checkout.label}
+                      role="img" aria-label={checkout.label.replaceAll("\n", ", ")} className="shrink-0 text-zinc-400" style={{ color: checkout.color }}>
+                      <CheckoutIcon id={domId("project-chat-worktree-icon", chatKey)} size="1em" aria-hidden="true" />
+                    </span>
+                  )}
+                  {extras.length > 0 && <span id={domId("project-chat-projects", chatKey)}
+                    title={extras.map(row => row.path).join("\n")} className="shrink-0 whitespace-nowrap text-[10px] text-zinc-400">
+                    {extras.length + 1} projects
+                  </span>}
+                </ProjectChatRow>
+              );
+            };
             const renderProject = (project: Project, depth: number) => {
               const owner = owners.get(project.id);
               const source = owner?.source;
               const host = source?.host;
               const paired = owner?.tree;
               const workspace = paired?.workspaceIds.get(project.id);
-              const { chats, displayedChats, statusFor, approvals, questions, plans, openChat, liveProject } = paired ?? local;
+              const { chats, displayedChats, statusFor, approvals, questions, plans } = paired ?? local;
               const filesProjectId = source ? (source.browsing ? paired?.activeId : null) : localFiles;
               const computerName = combined && !grouped ? owner?.device.name : undefined;
               const key = projectKey(project.path);
@@ -1924,7 +2269,6 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
               const open = Boolean(expanded[key]);
               const cache = chats[key];
               const current = currentId === project.id;
-              const live = current && liveProject === project.path && !absent;
               const { shown, flatChats } = displayedChats(project, cache?.saved);
               const selected = !host && !remote && selection ? selection.has(project.id) : current;
               const { statuses, hasApproval, hasQuestion, hasPlan } = projectActivity(project, flatChats);
@@ -1946,214 +2290,8 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
               const terminalsOpen = !collapsedAgents[terminalsKey];
               const tabsKey = `${project.id}:tabs`;
               const tabsOpen = !collapsedAgents[tabsKey];
-              const tabRow = (tab: Tab, depth: number) => {
-                const tabKey = `${project.id}:${tab.id}`;
-                const focused = focusedKey === `tab\0${key}\0${tab.id}`;
-                const iconPath = tab.kind === "file" || tab.kind === "diff" ? tab.path : tab.kind === "stash" ? tab.path : null;
-                const browser = tab.kind === "browser";
-                const CloseIcon = tab.kind === "agent" ? Archive : X;
-                return (
-                  <div
-                    id={domId("project-tab", tabKey)}
-                    key={tabKey}
-                    role="treeitem"
-                    aria-selected={focused}
-                    tabIndex={0}
-                    title={tab.kind === "terminal" ? tab.cwd : tabTitle(tab)}
-                    onPointerDown={(event) => beginPointerDrag(event, "tab", tabKey, tabTitle(tab),
-                      () => projectTabDrop(tab, tabLocations(project.path, tab).reveal, tabTitle(tab)))}
-                    onClick={() => { showLocal(); void openTab(project, tab); }}
-                    onContextMenu={(event) => showMenu(event, { kind: "tab", project, tab, x: event.clientX, y: event.clientY })}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && event.target === event.currentTarget) { showLocal(); void openTab(project, tab); }
-                    }}
-                    className={cn(
-                      "group flex w-full cursor-pointer items-center gap-1 text-left hover:bg-zinc-800/60",
-                      focused ? "font-bold text-zinc-100" : "text-zinc-400 hover:text-zinc-200",
-                    )}
-                    style={projectsRowStyle(depth)}
-                  >
-                    {iconPath ? (
-                      <FileIcon id={domId("project-tab-icon", tabKey)} path={iconPath} size="0.92em" />
-                    ) : browser ? (
-                      <Globe id={domId("project-tab-icon", tabKey)} size="0.92em" className="shrink-0 text-sky-300" />
-                    ) : tab.kind === "terminal" ? (
-                      <SquareTerminal id={domId("project-tab-icon", tabKey)} size="0.92em" className="shrink-0" />
-                    ) : (
-                      <Files id={domId("project-tab-icon", tabKey)} size="0.92em" className="shrink-0 text-zinc-500" />
-                    )}
-                    <span id={domId("project-tab-name", tabKey)} className={cn("min-w-0 flex-1 truncate", focused && "underline decoration-zinc-100 underline-offset-2")}>
-                      {tabTitle(tab)}
-                    </span>
-                    {tab.kind === "terminal" && (
-                      <TerminalStatusIcon
-                        id={domId("project-terminal-status", tabKey)}
-                        status={!editorProject || !sameProject(editorProject, project.path) ? "Saved" : terminalStatus(tab)}
-                      />
-                    )}
-                    {tab.kind === "terminal" ? (
-                      <TerminalActions
-                        id={tabKey}
-                        saved={!editorProject || !sameProject(editorProject, project.path)}
-                        onRestart={() => {
-                          const editor = useEditor.getState();
-                          if (editor.project && sameProject(editor.project, project.path)) editor.restartTerminal(tab.id);
-                          else void openTab(project, tab);
-                        }}
-                        onKill={() => void closeProjectTabs(project.path, [tab])}
-                      />
-                    ) : (
-                      <RowAction id={domId("project-tab-close", tabKey)} label="Close tab" onClick={() => void closeProjectTabs(project.path, [tab])}>
-                        <CloseIcon id={domId("project-tab-close-icon", tabKey)} size="0.92em" />
-                      </RowAction>
-                    )}
-                  </div>
-                );
-              };
-              const chatRow = (agentName: string, session: ProjectChat, depth: number) => {
-                const item = session.transcript;
-                if (item) return (
-                  <div id={domId("project-saved-row", project.id + item.id)} key={item.id}
-                    className={cn("grid grid-cols-[minmax(0,1fr)_var(--projects-icon-slot)_1.08em] items-center gap-x-1 [&>button>span]:mr-(--projects-indent)", chatBackground(view.alternatingRows))} style={projectsRowStyle(depth, view.chatDetails)}>
-                    <SavedChatRow id={domId("project-saved", project.id + item.id)}
-                      item={item} grouped={false} wrap={view.chatDetails}
-                      style={{ minWidth: 0, alignSelf: "stretch", gridColumn: "1 / -1", gridRow: 1 }}
-                      onOpen={details => conversation.open({
-                        details,
-                        project: project.path, item, enabled: !absent && agentNames.includes(item.agent),
-                        activate: live ? undefined : () => openSavedProject(project.id),
-                        onDelete: live ? () => loadProject(project) : undefined,
-                      })} />
-                    <RowAction id={domId("project-saved-hide", project.id + item.id)} label="Hide synced chat"
-                      className="col-start-2 row-start-1"
-                      onClick={() => hideChat(project.id, item.id)}>
-                      <X id={domId("project-saved-hide-icon", project.id + item.id)} size="0.92em" />
-                    </RowAction>
-                  </div>
-                );
-                const agentKey = `${project.id}:${agentName}`;
-                const chatKey = `${agentKey}:${session.name}`;
-                const extras = host ? [] : chatProjects(scopeKey(project.path, agentName, session.name));
-                const checkout = (paired?.marks ?? localMarks).get(activityKey(project.path, agentName, session.name));
-                const CheckoutIcon = checkout?.color ? TreePine : GitBranch;
-                const editing = renaming?.key === chatKey;
-                const focused = host ? host === remote && source?.selected === session.name : focusedKey === `agent\0${key}\0${agentName}\0${session.name}`;
-                const status = statusFor(project.path, agentName, session);
-                const hasApproval = approvals.includes(activityKey(project.path, agentName, session.name));
-                const hasQuestion = questions.includes(activityKey(project.path, agentName, session.name));
-                const hasPlan = plans.has(activityKey(project.path, agentName, session.name));
-                return (
-                  <ProjectChatRow
-                    id={domId("project-chat", chatKey)}
-                    key={chatKey}
-                    chatKey={chatKey}
-                    agent={agentName}
-                    label={chatLabel(session)}
-                    focused={focused}
-                    editing={editing}
-                    view={view}
-                    style={projectsRowStyle(depth, view.chatDetails)}
-                    onPointerDown={(event) => {
-                      if (!host && !editing && session.recordId) beginPointerDrag(event, "chat", chatKey, chatLabel(session), () => ({
-                        kind: "chat",
-                        chat: { project: project.path, agent: agentName, session: session.name, recordId: session.recordId, title: chatLabel(session) },
-                      }));
-                    }}
-                    onOpen={() => {
-                      if (!host) showLocal();
-                      void openChat(project, agentName, session.name);
-                    }}
-                    onContextMenu={(event) => showMenu(event, { kind: "chat", project, agent: agentName, session, x: event.clientX, y: event.clientY })}
-                    actions={!host &&
-                      <div id={domId("project-chat-actions", chatKey)}
-                        className="pointer-events-none flex gap-1 opacity-0 group-hover/chat:pointer-events-auto group-hover/chat:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
-                        {editing ? null : (
-                          <>
-                            {session.recordId && (
-                              <RowAction id={domId("project-chat-rename", chatKey)} label="Rename chat" onClick={() => startRename(chatKey, session)}>
-                                <Pencil id={domId("project-chat-rename-icon", chatKey)} size="0.92em" />
-                              </RowAction>
-                            )}
-                            <RowAction id={domId("project-chat-close", chatKey)} label={isDraftChat(session) ? "Delete draft" : "Archive chat"} danger={isDraftChat(session)} onClick={() => removeChat(project, agentName, session)}>
-                              {isDraftChat(session)
-                                ? <Trash2 id={domId("project-chat-close-icon", chatKey)} size="0.92em" />
-                                : <Archive id={domId("project-chat-close-icon", chatKey)} size="0.92em" />}
-                            </RowAction>
-                          </>
-                        )}
-                      </div>
-                    }
-                    status={!editing && (status || hasApproval || hasQuestion || hasPlan) && (
-                      <StatusMark
-                        id={domId("project-chat-status", chatKey)}
-                        hasApproval={hasApproval}
-                        hasQuestion={hasQuestion}
-                        hasPlan={hasPlan}
-                        status={status}
-                        stopLabel="Stop this chat"
-                        stopping={Boolean(stopping[activityKey(project.path, agentName, session.name)])}
-                        onStop={host ? undefined : () => stopChats(project, agentName, [session.name])}
-                      />
-                    )}
-                  >
-                    {editing && (
-                      <input
-                        id={domId("project-chat-rename-input", chatKey)}
-                        value={renaming.value}
-                        autoFocus
-                        maxLength={120}
-                        aria-label="Chat name"
-                        onClick={(event) => event.stopPropagation()}
-                        onFocus={(event) => {
-                          renameArmed.current = true;
-                          const input = event.currentTarget;
-                          input.setSelectionRange(0, input.value.length, "backward");
-                          input.scrollLeft = 0;
-                          requestAnimationFrame(() => {
-                            input.scrollLeft = 0;
-                          });
-                        }}
-                        onChange={(event) => {
-                          const next = { key: chatKey, value: event.target.value };
-                          renamingRef.current = next;
-                          setRenaming(next);
-                        }}
-                        onKeyDown={(event) => {
-                          event.stopPropagation();
-                          if (event.key === "Enter") {
-                            event.preventDefault();
-                            finishRename(project, agentName, session, chatKey, true);
-                          } else if (event.key === "Escape") {
-                            event.preventDefault();
-                            finishRename(project, agentName, session, chatKey, false);
-                          }
-                        }}
-                        onBlur={() => {
-                          if (!renameArmed.current) return;
-                          finishRename(project, agentName, session, chatKey, true);
-                        }}
-                        className="min-w-0 flex-1 bg-transparent text-zinc-100 outline-none select-text"
-                      />
-                    )}
-                    {!host && view.chatDetails && !editing && !session.draft && (
-                      <ChatRunTime id={domId("project-chat-time", chatKey)} project={project.path} agent={agentName} name={session.name} />
-                    )}
-                    {session.draft && !editing && (
-                      <span id={domId("project-chat-draft", chatKey)} className="shrink-0 text-xs font-medium text-zinc-400">Draft</span>
-                    )}
-                    {checkout && (
-                      <span id={domId("project-chat-worktree", chatKey)} title={checkout.label}
-                        role="img" aria-label={checkout.label.replaceAll("\n", ", ")} className="shrink-0 text-zinc-400" style={{ color: checkout.color }}>
-                        <CheckoutIcon id={domId("project-chat-worktree-icon", chatKey)} size="1em" aria-hidden="true" />
-                      </span>
-                    )}
-                    {extras.length > 0 && <span id={domId("project-chat-projects", chatKey)}
-                      title={extras.map(row => row.path).join("\n")} className="shrink-0 whitespace-nowrap text-[10px] text-zinc-400">
-                      {extras.length + 1} projects
-                    </span>}
-                  </ProjectChatRow>
-                );
-              };
+              const tabRow = (tab: Tab, depth: number) => renderTabRow(project, tab, depth);
+              const chatRow = (agentName: string, session: ProjectChat, depth: number) => renderChatRow(project, agentName, session, depth);
               return (
                 <div id={domId("project-node", project.id)} key={project.id} role="none" style={{ paddingBottom: "var(--projects-bottom-padding)" }}>
                   <div
@@ -2196,7 +2334,10 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
                       }
                     }}
                     onContextMenu={(event) => {
-                      showMenu(event, { kind: "project", project, x: event.clientX, y: event.clientY });
+                      const point = { x: event.clientX, y: event.clientY };
+                      showMenu(event, host
+                        ? { ...point, kind: "hostProject", rowId: project.id, name: project.name, expandKey: key, remoteIds: [project.id] }
+                        : { ...point, kind: "project", project });
                     }}
                     onPointerDown={(event) => {
                       if (event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -2206,7 +2347,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
                         () => all ? projectFolders(projects) : projectFolders(projects, selection?.has(project.id) ? selectedIds : [project.id]));
                     }}
                     className={cn(
-                      "group flex cursor-pointer select-none items-center gap-1",
+                      "group relative flex cursor-pointer select-none items-center gap-1",
                       selected ? "row-selected text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/60",
                       dropTarget === `project:${project.id}` && "bg-amber-500/15",
                     )}
@@ -2264,63 +2405,75 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
                     </span>
                     {open && cache?.loading ? <Loader2 id={domId("project-loading", project.id)} size="0.92em" className="shrink-0 animate-spin text-zinc-500" /> : null}
                     {terminalSummary && <TerminalStatusIcon id={domId("project-terminal-summary", project.id)} {...terminalSummary} />}
-                    <RowIcons id={domId("project-icons", project.id)}>
-                      <span id={domId("project-status-slot", project.id)} className="grid place-items-center">
-                        <StatusMark id={domId("project-status", project.id)} status={summary?.activity} count={summary?.count}
-                          hasApproval={hasApproval} hasQuestion={hasQuestion} hasPlan={hasPlan} />
-                      </span>
-                      <span id={domId("project-badge-slot", project.id)} className="grid place-items-center">
-                        {host ? source?.canCreate && (
-                          <RowAction id={domId("project-new-chat", project.id)} label="New agent chat"
-                            className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
-                            onClick={() => workspace && source?.start(workspace)}>
-                            <MessageSquarePlus id={domId("project-new-chat-icon", project.id)} size="1em" />
-                          </RowAction>
-                        ) : gitStatuses[key]?.dirty ? <GitBranch id={domId("project-git-dirty", project.id)} size="0.92em" className="shrink-0 text-red-400" aria-label="Uncommitted Git changes" /> : null}
-                      </span>
-                      <button
-                        id={domId("project-focus", project.id)}
-                        type="button"
-                        aria-pressed={focusedProjectId === project.id}
-                        aria-label={focusedProjectId === project.id ? "Unfocus this project" : "Focus this project"}
-                        title={focusedProjectId === project.id ? "Unfocus this project" : "Focus this project"}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          setFocusedGroupId(null);
-                          setFocusedProjectId((current) => (current === project.id ? null : project.id));
-                        }}
-                        className={cn(
-                          "relative z-10 flex size-(--projects-icon-slot) shrink-0 items-center justify-center rounded transition-opacity",
-                          focusedProjectId === project.id
-                            ? "bg-sky-500/20 text-sky-300 opacity-100"
-                            : "text-zinc-500 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-zinc-800 hover:text-zinc-200",
-                        )}
-                      >
-                        <Focus id={domId("project-focus-icon", project.id)} size="0.92em" />
-                      </button>
-                      {(!host || source?.files) && <button
-                        id={domId("project-files", project.id)}
-                        type="button"
-                        aria-pressed={filesProjectId === project.id}
-                        aria-label={filesProjectId === project.id ? "Hide files" : "Show files"}
-                        title={filesProjectId === project.id ? "Hide files" : "Show files"}
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          if (offerRemoveMissing(project)) return;
-                          toggleFiles(project);
-                        }}
-                        onContextMenu={(event) => showMenu(event, { kind: "files", project, x: event.clientX, y: event.clientY })}
-                        className={cn(
-                          "relative z-10 flex size-(--projects-icon-slot) shrink-0 items-center justify-center rounded transition-opacity",
-                          filesProjectId === project.id
-                            ? "bg-sky-500/20 text-sky-300 opacity-100"
-                            : "text-zinc-500 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-zinc-800 hover:text-zinc-200",
-                        )}
-                      >
-                        <Files id={domId("project-files-icon", project.id)} size="1em" />
-                      </button>}
-                    </RowIcons>
+                    {(() => {
+                      const hasStatus = Boolean(summary?.activity || hasApproval || hasQuestion || hasPlan);
+                      const hasDirty = !host && Boolean(gitStatuses[key]?.dirty);
+                      const focusActive = focusedProjectId === project.id;
+                      const filesActive = (!host || source?.files) && filesProjectId === project.id;
+                      const hasVisibleIcons = hasStatus || hasDirty || focusActive || filesActive;
+                      return (
+                        <RowIcons id={domId("project-icons", project.id)} visible={hasVisibleIcons}>
+                          {hasStatus && (
+                            <span id={domId("project-status-slot", project.id)} className="grid size-(--projects-icon-slot) shrink-0 place-items-center">
+                              <StatusMark id={domId("project-status", project.id)} status={summary?.activity} count={summary?.count}
+                                hasApproval={hasApproval} hasQuestion={hasQuestion} hasPlan={hasPlan} />
+                            </span>
+                          )}
+                          {host ? source?.canCreate && (
+                            <RowAction id={domId("project-new-chat", project.id)} label="New agent chat" hoverOnly
+                              onClick={() => workspace && source?.start(workspace)}>
+                              <MessageSquarePlus id={domId("project-new-chat-icon", project.id)} size="1em" />
+                            </RowAction>
+                          ) : hasDirty ? (
+                            <span id={domId("project-badge-slot", project.id)} className="grid size-(--projects-icon-slot) shrink-0 place-items-center">
+                              <GitBranch id={domId("project-git-dirty", project.id)} size="0.92em" className="shrink-0 text-red-400" aria-label="Uncommitted Git changes" />
+                            </span>
+                          ) : null}
+                          <button
+                            id={domId("project-focus", project.id)}
+                            type="button"
+                            aria-pressed={focusActive}
+                            aria-label={focusActive ? "Unfocus this project" : "Focus this project"}
+                            title={focusActive ? "Unfocus this project" : "Focus this project"}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setFocusedGroupId(null);
+                              setFocusedProjectId((current) => (current === project.id ? null : project.id));
+                            }}
+                            className={cn(
+                              "flex shrink-0 items-center justify-center rounded transition-opacity",
+                              focusActive
+                                ? "relative z-10 size-(--projects-icon-slot) bg-sky-500/20 text-sky-300 opacity-100"
+                                : cn("text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200", HOVER_ICON_SLOT_CLASS),
+                            )}
+                          >
+                            <Focus id={domId("project-focus-icon", project.id)} size="0.92em" />
+                          </button>
+                          {(!host || source?.files) && <button
+                            id={domId("project-files", project.id)}
+                            type="button"
+                            aria-pressed={filesActive}
+                            aria-label={filesActive ? "Hide files" : "Show files"}
+                            title={filesActive ? "Hide files" : "Show files"}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              if (offerRemoveMissing(project)) return;
+                              toggleFiles(project);
+                            }}
+                            onContextMenu={(event) => showMenu(event, { kind: "files", project, x: event.clientX, y: event.clientY })}
+                            className={cn(
+                              "flex shrink-0 items-center justify-center rounded transition-opacity",
+                              filesActive
+                                ? "relative z-10 size-(--projects-icon-slot) bg-sky-500/20 text-sky-300 opacity-100"
+                                : cn("text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200", HOVER_ICON_SLOT_CLASS),
+                            )}
+                          >
+                            <Files id={domId("project-files-icon", project.id)} size="1em" />
+                          </button>}
+                        </RowIcons>
+                      );
+                    })()}
                   </div>
                   {hasChildren && open ? (
                     <div id={domId("project-children", project.id)} role="group">
@@ -2472,8 +2625,8 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
                                 {agent.name}
                               </span>
                               <RowIcons id={domId("project-agent-icons", agentKey)}>
-                                <span id={domId("project-agent-status-slot", agentKey)} className="grid place-items-center">
-                                  {agentSummary || agentHasApproval || agentHasQuestion || agentHasPlan ? (
+                                {(agentSummary || agentHasApproval || agentHasQuestion || agentHasPlan) && (
+                                  <span id={domId("project-agent-status-slot", agentKey)} className="grid size-(--projects-icon-slot) shrink-0 place-items-center">
                                     <StatusMark
                                       id={domId("project-agent-status", agentKey)}
                                       hasApproval={agentHasApproval}
@@ -2485,9 +2638,8 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
                                       stopping={agent.sessions.some((session) => stopping[activityKey(project.path, agent.name, session.name)])}
                                       onStop={host ? undefined : () => stopChats(project, agent.name, runningChats(project, agent))}
                                     />
-                                  ) : null}
-                                </span>
-                                <span id={domId("project-agent-spacer", agentKey)} className="col-span-2" aria-hidden="true" />
+                                  </span>
+                                )}
                                 <RowAction
                                   id={domId("project-agent-new-chat", agentKey)}
                                   label={`New ${agent.name} chat`}
@@ -2541,6 +2693,514 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
                 </div>
               );
             };
+            const renderMergedProject = (group: MergedProject<CombinedProjectSource>, depth: number) => {
+              const localSource = group.localSource;
+              const localAbsent = localSource ? folderAbsent(localSource.project) : false;
+              const liveLocal = localSource && !localAbsent ? localSource : undefined;
+              const absent = Boolean(localSource && localAbsent && group.remoteSources.length === 0);
+              const activeSource = group.sources.find(item => item.project.id === currentId);
+              const current = Boolean(activeSource);
+              const open = Boolean(expanded[group.expandKey]);
+              const selected = liveLocal && !remote && selection ? selection.has(liveLocal.project.id) : current;
+              const allChatItems: { source: CombinedProjectSource; agentName: string; session: ProjectChat; computerName: string }[] = [];
+              const allStatuses: AgentActivity[] = [];
+              let hasApproval = false;
+              let hasQuestion = false;
+              let hasPlan = false;
+              let anyLoading = false;
+              const projectErrors: { key: string; text: string }[] = [];
+              const agentErrors: { key: string; agent: string; text: string }[] = [];
+              const tabPositions = new Map<string, number>();
+              let tabIndex = 0;
+
+              for (const item of group.sources) {
+                const srcProject = item.project;
+                const srcKey = projectKey(srcProject.path);
+                const srcTree = item.owner?.tree ?? local;
+                const srcAbsent = folderAbsent(srcProject);
+                const srcCache = srcTree.chats[srcKey];
+                if (srcCache?.loading) anyLoading = true;
+                if (srcCache?.error && !srcAbsent) projectErrors.push({ key: srcProject.id, text: srcCache.error });
+                const { shown, flatChats } = srcTree.displayedChats(srcProject, srcCache?.saved);
+                for (const agent of shown) {
+                  if (agent.error && (view.agents === "provider" || !srcAbsent)) {
+                    agentErrors.push({ key: `${srcProject.id}:${agent.name}`, agent: agent.name, text: agent.error });
+                  }
+                }
+                for (const row of flatChats) {
+                  allChatItems.push({ source: item, agentName: row.agentName, session: row.session, computerName: item.computerName });
+                }
+                const act = projectActivity(srcProject, flatChats);
+                allStatuses.push(...act.statuses);
+                if (act.hasApproval) hasApproval = true;
+                if (act.hasQuestion) hasQuestion = true;
+                if (act.hasPlan) hasPlan = true;
+                if (view.chatSort === "tab") {
+                  const openTabsForSource = item.owner
+                    ? (item.owner.source.tabs ?? []).flatMap(session => {
+                        const provider = item.owner?.source.catalog?.chats.find(chat => chat.id === session)?.provider;
+                        return provider ? [{ agent: provider, session }] : [];
+                      })
+                    : listedAgentTabs(srcProject.path, true);
+                  for (const tab of openTabsForSource) {
+                    const posKey = `${srcProject.id}\0${tab.agent}\0${tab.session}`;
+                    if (!tabPositions.has(posKey)) tabPositions.set(posKey, tabIndex++);
+                  }
+                }
+              }
+
+              const { providerGroups, flatChats } = orderMergedChats(
+                allChatItems,
+                view,
+                row => (row.source.owner?.tree ?? local).statusFor(row.source.project.path, row.agentName, row.session)?.kind === "running" ? 0 : 1,
+                row => tabPositions.get(`${row.source.project.id}\0${row.agentName}\0${row.session.name}`) ?? tabIndex,
+              );
+              const summary = rollupActivity(allStatuses);
+              const listed = liveLocal ? (tabsByProject.get(liveLocal.project.id) ?? []) : [];
+              const tabs = listed.filter(tab => tab.kind !== "terminal");
+              const activeRemoteSource = group.remoteSources.find(item => item.owner?.device.id === remote && item.owner.tree.activeId === item.project.id);
+              const sharedRuns = activeRemoteSource ? agentTerminals : undefined;
+              const editorTerminals = !remote && liveLocal ? listed.filter(tab => tab.kind === "terminal") : [];
+              const projectTerminals = liveLocal ? terminalsByProject.get(liveLocal.project.id) : undefined;
+              const terminals = projectTerminals?.panel ?? [];
+              const showTabs = !view.agentsOnly && tabs.length > 0;
+              const showTerminals = !view.hideTerminals && (editorTerminals.length > 0 || terminals.length > 0 || !!sharedRuns?.length);
+              const hasChildren = showTabs || showTerminals || flatChats.length > 0 || projectErrors.length > 0 || agentErrors.length > 0;
+              const combinedTerminalStatuses = [...(sharedRuns?.map(run => run.status) ?? []), ...(projectTerminals?.statuses ?? [])];
+              const terminalSummary = combinedTerminalStatuses.length ? summarizeTerminals(combinedTerminalStatuses) : undefined;
+              const terminalsKey = `${group.id}:terminals`;
+              const terminalsOpen = !collapsedAgents[terminalsKey];
+              const tabsKey = `${group.id}:tabs`;
+              const tabsOpen = !collapsedAgents[tabsKey];
+              const primaryRemote = group.remoteSources[0];
+              const primaryRemoteWorkspace = primaryRemote?.owner?.tree.workspaceIds.get(primaryRemote.project.id);
+              const activeRemoteFiles = activeSource?.owner?.source.files ? activeSource : undefined;
+              const filesTarget = activeRemoteFiles ?? liveLocal ?? group.remoteSources.find(item => item.owner?.source.files);
+              const filesActive = Boolean(filesTarget && (filesTarget.owner
+                ? (filesTarget.owner.source.browsing && filesTarget.owner.tree.activeId === filesTarget.project.id)
+                : localFiles === filesTarget.project.id));
+              const rowTitle = group.sources.map(item => {
+                const pathLabel = item.owner
+                  ? item.owner.tree.paths.get(item.project.id) ?? item.project.name
+                  : folderAbsent(item.project)
+                    ? `${item.project.path} — this folder is not on this computer`
+                    : item.project.path;
+                return `${item.computerName} · ${pathLabel}`;
+              }).join("\n");
+              const activateMerged = () => {
+                if (liveLocal) {
+                  showLocal();
+                  closeAgentFile();
+                  void openSavedProject(liveLocal.project.id);
+                  return;
+                }
+                if (primaryRemoteWorkspace) primaryRemote?.owner?.source.activate(primaryRemoteWorkspace);
+              };
+
+              return (
+                <div id={domId("project-node", group.id)} key={group.id} role="none" style={{ paddingBottom: "var(--projects-bottom-padding)" }}>
+                  <div
+                    id={domId("project-row", group.id)}
+                    data-project-id={group.id}
+                    role="treeitem"
+                    aria-expanded={hasChildren ? open : undefined}
+                    aria-selected={selected}
+                    aria-current={current || undefined}
+                    onClickCapture={event => { if (liveLocal) selectRow(event, liveLocal.project.id); }}
+                    title={rowTitle}
+                    tabIndex={0}
+                    onKeyDown={event => {
+                      if (event.currentTarget !== event.target) return;
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        if (absent && localSource && offerRemoveMissing(localSource.project)) return;
+                        activateMerged();
+                        setOpen(group.expandKey, true);
+                      } else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+                        event.preventDefault();
+                        setOpen(group.expandKey, event.key === "ArrowRight");
+                      }
+                    }}
+                    onClick={(event) => {
+                      if (suppressProjectClick.current) return;
+                      const target = event.target;
+                      const button = target instanceof Element ? target.closest("button") : null;
+                      if (button?.id.startsWith("project-files") || button?.id.startsWith("project-focus") || button?.id.startsWith("project-chevron")) return;
+                      if (absent && localSource && offerRemoveMissing(localSource.project)) return;
+                      if (!current) {
+                        if (!open) setOpen(group.expandKey, true);
+                        activateMerged();
+                        return;
+                      }
+                      if (!open) setOpen(group.expandKey, true);
+                    }}
+                    onContextMenu={(event) => {
+                      const point = { x: event.clientX, y: event.clientY };
+                      const remoteIds = group.remoteSources.map(item => item.project.id);
+                      if (liveLocal || remoteIds.length) {
+                        showMenu(event, liveLocal
+                          ? { ...point, kind: "project", project: liveLocal.project, remoteIds }
+                          : { ...point, kind: "hostProject", rowId: group.id, name: group.name, expandKey: group.expandKey, remoteIds });
+                        return;
+                      }
+                      if (absent && localSource && offerRemoveMissing(localSource.project)) return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                    }}
+                    onPointerDown={(event) => {
+                      if (event.ctrlKey || event.metaKey || event.shiftKey || !liveLocal) return;
+                      const localProject = liveLocal.project;
+                      const all = localProject.id === ALL_PROJECTS_ID;
+                      beginPointerDrag(event, all ? "all" : "project", localProject.id, group.name,
+                        () => all ? projectFolders(projects) : projectFolders(projects, selection?.has(localProject.id) ? selectedIds : [localProject.id]));
+                    }}
+                    className={cn(
+                      "group relative flex cursor-pointer select-none items-center gap-1 focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-sky-500",
+                      selected ? "row-selected text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/60",
+                      dropTarget === `project:${group.id}` && "bg-amber-500/15",
+                    )}
+                    style={projectsRowStyle(depth)}
+                  >
+                    {hasChildren ? (
+                      <Chevron
+                        id={domId("project-chevron", group.id)}
+                        open={open}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          if (absent && localSource && offerRemoveMissing(localSource.project)) return;
+                          setOpen(group.expandKey, !open);
+                        }}
+                      />
+                    ) : (
+                      <span id={domId("project-indent", group.id)} className="size-(--projects-icon-slot) shrink-0" aria-hidden />
+                    )}
+                    {hasChildren && open ? (
+                      <FolderOpen id={domId("project-icon", group.id)} size="1.08em" className="shrink-0 text-sky-400" />
+                    ) : (
+                      <Folder id={domId("project-icon-closed", group.id)} size="1.08em" className="shrink-0 text-sky-400" />
+                    )}
+                    <span
+                      id={domId("project-name", group.id)}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        if (suppressProjectClick.current) return;
+                        if (absent && localSource && offerRemoveMissing(localSource.project)) return;
+                        if (current) {
+                          if (hasChildren) setOpen(group.expandKey, !open);
+                          return;
+                        }
+                        if (!open) setOpen(group.expandKey, true);
+                        activateMerged();
+                      }}
+                      className={cn("min-w-0 flex-1 truncate", absent && "text-red-400")}
+                    >
+                      {group.name}
+                    </span>
+                    {open && anyLoading ? <Loader2 id={domId("project-loading", group.id)} size="0.92em" className="shrink-0 animate-spin text-zinc-500" /> : null}
+                    {terminalSummary && <TerminalStatusIcon id={domId("project-terminal-summary", group.id)} {...terminalSummary} />}
+                    {(() => {
+                      const hasStatus = Boolean(summary?.activity || hasApproval || hasQuestion || hasPlan);
+                      const hasDirty = Boolean(liveLocal && gitStatuses[projectKey(liveLocal.project.path)]?.dirty);
+                      const focusActive = focusedProjectId === group.id;
+                      const hasVisibleIcons = hasStatus || hasDirty || focusActive || filesActive;
+                      return (
+                        <RowIcons id={domId("project-icons", group.id)} visible={hasVisibleIcons}>
+                          {hasStatus && (
+                            <span id={domId("project-status-slot", group.id)} className="grid size-(--projects-icon-slot) shrink-0 place-items-center">
+                              <StatusMark id={domId("project-status", group.id)} status={summary?.activity} count={summary?.count}
+                                hasApproval={hasApproval} hasQuestion={hasQuestion} hasPlan={hasPlan} />
+                            </span>
+                          )}
+                          {!liveLocal && primaryRemote?.owner?.source.canCreate ? (
+                            <RowAction id={domId("project-new-chat", group.id)} label="New agent chat" hoverOnly
+                              onClick={() => primaryRemoteWorkspace && primaryRemote.owner?.source.start(primaryRemoteWorkspace)}>
+                              <MessageSquarePlus id={domId("project-new-chat-icon", group.id)} size="1em" />
+                            </RowAction>
+                          ) : hasDirty ? (
+                            <span id={domId("project-badge-slot", group.id)} className="grid size-(--projects-icon-slot) shrink-0 place-items-center">
+                              <GitBranch id={domId("project-git-dirty", group.id)} size="0.92em" className="shrink-0 text-red-400" aria-label="Uncommitted Git changes" />
+                            </span>
+                          ) : null}
+                          <button
+                            id={domId("project-focus", group.id)}
+                            type="button"
+                            aria-pressed={focusActive}
+                            aria-label={focusActive ? "Unfocus this project" : "Focus this project"}
+                            title={focusActive ? "Unfocus this project" : "Focus this project"}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setFocusedGroupId(null);
+                              setFocusedProjectId((currentFocused) => (currentFocused === group.id ? null : group.id));
+                            }}
+                            className={cn(
+                              "flex shrink-0 items-center justify-center rounded transition-opacity",
+                              focusActive
+                                ? "relative z-10 size-(--projects-icon-slot) bg-sky-500/20 text-sky-300 opacity-100"
+                                : cn("text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200", HOVER_ICON_SLOT_CLASS),
+                            )}
+                          >
+                            <Focus id={domId("project-focus-icon", group.id)} size="0.92em" />
+                          </button>
+                          {filesTarget && (
+                            <button
+                              id={domId("project-files", group.id)}
+                              type="button"
+                              aria-pressed={filesActive}
+                              aria-label={filesActive ? "Hide files" : "Show files"}
+                              title={filesActive ? "Hide files" : "Show files"}
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                if (absent && localSource && offerRemoveMissing(localSource.project)) return;
+                                toggleFiles(filesTarget.project);
+                              }}
+                              onContextMenu={filesTarget.owner ? undefined : (event) => showMenu(event, { kind: "files", project: filesTarget.project, x: event.clientX, y: event.clientY })}
+                              className={cn(
+                                "flex shrink-0 items-center justify-center rounded transition-opacity",
+                                filesActive
+                                  ? "relative z-10 size-(--projects-icon-slot) bg-sky-500/20 text-sky-300 opacity-100"
+                                  : cn("text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200", HOVER_ICON_SLOT_CLASS),
+                              )}
+                            >
+                              <Files id={domId("project-files-icon", group.id)} size="1em" />
+                            </button>
+                          )}
+                        </RowIcons>
+                      );
+                    })()}
+                  </div>
+                  {hasChildren && open ? (
+                    <div id={domId("project-children", group.id)} role="group">
+                      {showTabs && liveLocal && view.tabs === "split" ? (
+                        <div id={domId("project-tabs", group.id)} role="none">
+                          <div
+                            id={domId("project-tabs-row", group.id)}
+                            role="treeitem"
+                            aria-expanded={tabsOpen}
+                            onClick={() => setCollapsedAgents((currentCollapsed) => ({ ...currentCollapsed, [tabsKey]: tabsOpen }))}
+                            onContextMenu={(event) => showMenu(event, { kind: "tabs", project: liveLocal.project, x: event.clientX, y: event.clientY })}
+                            className="group flex cursor-pointer items-center gap-1 text-zinc-300 hover:bg-zinc-800/60"
+                            style={projectsRowStyle(depth + 1)}
+                          >
+                            <Chevron
+                              id={domId("project-tabs-chevron", group.id)}
+                              open={tabsOpen}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                setCollapsedAgents((currentCollapsed) => ({ ...currentCollapsed, [tabsKey]: tabsOpen }));
+                              }}
+                            />
+                            <Files id={domId("project-tabs-icon", group.id)} size="1em" className="shrink-0 text-zinc-400" />
+                            <span id={domId("project-tabs-name", group.id)} className="min-w-0 flex-1 truncate">
+                              Open tabs
+                            </span>
+                            <RowAction id={domId("project-tabs-close", group.id)} label="Close tabs" onClick={() => void closeProjectTabs(liveLocal.project.path, tabs)}>
+                              <X id={domId("project-tabs-close-icon", group.id)} size="0.92em" />
+                            </RowAction>
+                          </div>
+                          {tabsOpen ? (
+                            <div id={domId("project-tabs-list", group.id)} role="group">
+                              <PanelRows items={tabs} height="var(--projects-row-height)">{tab => renderTabRow(liveLocal.project, tab, depth + 2)}</PanelRows>
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      {showTabs && liveLocal && view.tabs === "flat" ? (
+                        <PanelRows items={tabs} height="var(--projects-row-height)">{tab => renderTabRow(liveLocal.project, tab, depth + 1)}</PanelRows>
+                      ) : null}
+                      {showTerminals && (
+                        <div id={domId("project-terminals", group.id)} role="none">
+                          <button
+                            id={domId("project-terminals-row", group.id)}
+                            type="button"
+                            role="treeitem"
+                            aria-expanded={terminalsOpen}
+                            onClick={() => setCollapsedAgents(currentCollapsed => ({ ...currentCollapsed, [terminalsKey]: terminalsOpen }))}
+                            onContextMenu={!liveLocal ? undefined : (event) => showMenu(event, { kind: "terminals", project: liveLocal.project, x: event.clientX, y: event.clientY })}
+                            className="flex w-full items-center gap-1 text-left text-zinc-300 hover:bg-zinc-800/60"
+                            style={projectsRowStyle(depth + 1)}
+                          >
+                            {terminalsOpen
+                              ? <ChevronDown id={domId("project-terminals-chevron", group.id)} size="1em" className="w-(--projects-icon-slot) shrink-0 text-zinc-500" />
+                              : <ChevronRight id={domId("project-terminals-chevron", group.id)} size="1em" className="w-(--projects-icon-slot) shrink-0 text-zinc-500" />}
+                            <SquareTerminal id={domId("project-terminals-icon", group.id)} size="1em" className="text-zinc-400" />
+                            Terminals
+                          </button>
+                          {terminalsOpen && (
+                            <div id={domId("project-terminals-list", group.id)} role="group">
+                              {sharedRuns?.map(run => (
+                                <button id={domId("project-terminal", run.id)} key={run.id} type="button" role="treeitem"
+                                  title={run.label} onClick={run.open} style={projectsRowStyle(depth + 2)}
+                                  className="flex w-full items-center gap-1 text-left text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-400">
+                                  <SquareTerminal id={domId("project-terminal-icon", run.id)} size="0.92em" className="shrink-0"/>
+                                  <span id={domId("project-terminal-name", run.id)} className="min-w-0 flex-1 truncate">{run.label}</span>
+                                  <TerminalStatusIcon id={domId("project-terminal-status", run.id)} status={run.status}/>
+                                </button>
+                              ))}
+                              {liveLocal && editorTerminals.map(tab => renderTabRow(liveLocal.project, tab, depth + 2))}
+                              {liveLocal && terminals.map(tab => (
+                                <div
+                                  id={domId("project-terminal", tab.key)}
+                                  key={tab.key}
+                                  role="treeitem"
+                                  tabIndex={0}
+                                  onKeyDown={(event) => {
+                                    if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+                                      event.preventDefault();
+                                      event.currentTarget.click();
+                                    }
+                                  }}
+                                  title={tab.cwd}
+                                  onClick={() => { showLocal(); void openPanelTerminal(liveLocal.project, tab); }}
+                                  className="flex w-full cursor-pointer items-center gap-1 text-left text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200"
+                                  style={projectsRowStyle(depth + 2)}
+                                >
+                                  <SquareTerminal id={domId("project-terminal-icon", tab.key)} size="0.92em" className="shrink-0" />
+                                  <span id={domId("project-terminal-name", tab.key)} className="min-w-0 flex-1 truncate">{terminalLabel(tab)}</span>
+                                  <TerminalStatusIcon id={domId("project-terminal-status", tab.key)} status={terminalStatus(tab)} />
+                                  <TerminalActions
+                                    id={tab.key}
+                                    onRestart={() => {
+                                      if (tab.task) void useTasks.getState().rerun(liveLocal.project.path, tab.task).catch((caught) => notice(messageOf(caught)));
+                                      else useTerminals.getState().restartShell(tab.key);
+                                    }}
+                                    onKill={() => useTerminals.getState().remove(tab.key)}
+                                  />
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {projectErrors.map(error => (
+                        <p id={domId("project-chats-error", error.key)} key={error.key} className="py-1 text-red-300" style={projectsNoteStyle(depth)}>
+                          {error.text}
+                        </p>
+                      ))}
+                      {view.agents === "provider" ? (
+                        <>
+                          {providerGroups.map(providerGroup => {
+                            const agentKey = `${group.id}:${providerGroup.name}`;
+                            const agentOpen = !collapsedAgents[agentKey];
+                            const providerStatuses = providerGroup.items.flatMap(item => {
+                              const status = (item.source.owner?.tree ?? local).statusFor(item.source.project.path, item.agentName, item.session);
+                              return status ? [status] : [];
+                            });
+                            const agentSummary = rollupActivity(providerStatuses);
+                            const agentHasApproval = providerGroup.items.some(item =>
+                              (item.source.owner?.tree ?? local).approvals.includes(activityKey(item.source.project.path, item.agentName, item.session.name)));
+                            const agentHasQuestion = providerGroup.items.some(item =>
+                              (item.source.owner?.tree ?? local).questions.includes(activityKey(item.source.project.path, item.agentName, item.session.name)));
+                            const agentHasPlan = providerGroup.items.some(item =>
+                              (item.source.owner?.tree ?? local).plans.has(activityKey(item.source.project.path, item.agentName, item.session.name)));
+                            const localRunningNames = liveLocal
+                              ? providerGroup.items
+                                .filter(item => !item.source.owner && local.statusFor(item.source.project.path, item.agentName, item.session)?.kind === "running")
+                                .map(item => item.session.name)
+                              : [];
+                            const supportsProvider = (candidate: CombinedProjectSource | undefined) => {
+                              if (!candidate) return false;
+                              if (candidate.owner) {
+                                return candidate.owner.source.canCreate && candidate.owner.tree.agentNames.some(name => name.toLowerCase() === providerGroup.name.toLowerCase());
+                              }
+                              return !folderAbsent(candidate.project) && agentNames.some(name => name.toLowerCase() === providerGroup.name.toLowerCase());
+                            };
+                            const newChatTarget = [activeSource, liveLocal, ...group.remoteSources].find(supportsProvider) ?? liveLocal ?? primaryRemote;
+                            const providerErrors = agentErrors.filter(error => error.agent.toLowerCase() === providerGroup.name.toLowerCase());
+                            return (
+                              <div id={domId("project-agent", agentKey)} key={agentKey} role="none">
+                                <div
+                                  id={domId("project-agent-row", agentKey)}
+                                  role="treeitem"
+                                  aria-expanded={agentOpen}
+                                  title={providerGroup.name}
+                                  onClick={() => {
+                                    if (liveLocal && !agentOpen) loadProject(liveLocal.project);
+                                    setCollapsedAgents((currentCollapsed) => ({ ...currentCollapsed, [agentKey]: agentOpen }));
+                                  }}
+                                  onContextMenu={liveLocal ? (event) => showMenu(event, { kind: "agent", project: liveLocal.project, agent: providerGroup.name, x: event.clientX, y: event.clientY }) : undefined}
+                                  className="group flex cursor-pointer items-center gap-1 text-zinc-300 hover:bg-zinc-800/60"
+                                  style={projectsRowStyle(depth + 1)}
+                                >
+                                  <Chevron
+                                    id={domId("project-agent-chevron", agentKey)}
+                                    open={agentOpen}
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      setCollapsedAgents((currentCollapsed) => ({ ...currentCollapsed, [agentKey]: agentOpen }));
+                                    }}
+                                  />
+                                  {hasAgentBrand(providerGroup.name) ? (
+                                    <AgentBrandIcon id={domId("project-agent-icon", agentKey)} agent={providerGroup.name} className="size-[1em]" />
+                                  ) : (
+                                    <Sparkles id={domId("project-agent-icon", agentKey)} size="1em" className="shrink-0 text-violet-300" />
+                                  )}
+                                  <span id={domId("project-agent-name", agentKey)} className="min-w-0 flex-1 truncate">
+                                    {providerGroup.name}
+                                  </span>
+                                  <RowIcons id={domId("project-agent-icons", agentKey)}>
+                                    {(agentSummary || agentHasApproval || agentHasQuestion || agentHasPlan) && (
+                                      <span id={domId("project-agent-status-slot", agentKey)} className="grid size-(--projects-icon-slot) shrink-0 place-items-center">
+                                        <StatusMark
+                                          id={domId("project-agent-status", agentKey)}
+                                          hasApproval={agentHasApproval}
+                                          hasQuestion={agentHasQuestion}
+                                          hasPlan={agentHasPlan}
+                                          status={agentSummary?.activity}
+                                          count={agentSummary?.count}
+                                          stopLabel={agentSummary && agentSummary.count > 1 ? `Stop ${agentSummary.count} running ${providerGroup.name} chats` : `Stop running ${providerGroup.name} chat`}
+                                          stopping={Boolean(liveLocal && localRunningNames.some(name => stopping[activityKey(liveLocal.project.path, providerGroup.name, name)]))}
+                                          onStop={liveLocal && localRunningNames.length > 0 ? () => stopChats(liveLocal.project, providerGroup.name, localRunningNames) : undefined}
+                                        />
+                                      </span>
+                                    )}
+                                    {newChatTarget && (
+                                      <RowAction
+                                        id={domId("project-agent-new-chat", agentKey)}
+                                        label={`New ${providerGroup.name} chat`}
+                                        onClick={() => startAgentChat(newChatTarget.project, providerGroup.name)}
+                                      >
+                                        <MessageSquarePlus id={domId("project-agent-new-chat-icon", agentKey)} size="0.92em" />
+                                      </RowAction>
+                                    )}
+                                  </RowIcons>
+                                </div>
+                                {agentOpen ? (
+                                  <div id={domId("project-agent-chats", agentKey)} role="group">
+                                    {providerErrors.map(error => (
+                                      <p id={domId("project-agent-error", error.key)} key={error.key} className="py-1 text-red-300" style={projectsNoteStyle(depth + 1)}>
+                                        {error.text}
+                                      </p>
+                                    ))}
+                                    {providerGroup.items.map(item => renderChatRow(item.source.project, item.agentName, item.session, depth + 2, item.computerName))}
+                                  </div>
+                                ) : null}
+                              </div>
+                            );
+                          })}
+                          {agentErrors
+                            .filter(error => !providerGroups.some(item => item.name.toLowerCase() === error.agent.toLowerCase()))
+                            .map(error => (
+                              <p id={domId("project-agent-error", error.key)} key={error.key} className="py-1 text-red-300" style={projectsNoteStyle(depth)}>
+                                {error.text}
+                              </p>
+                            ))}
+                        </>
+                      ) : (
+                        <>
+                          {agentErrors.map(error => (
+                            <p id={domId("project-agent-error", error.key)} key={error.key} className="py-1 text-red-300" style={projectsNoteStyle(depth)}>
+                              {error.text}
+                            </p>
+                          ))}
+                          {flatChats.map(item => renderChatRow(item.source.project, item.agentName, item.session, depth + 1, item.computerName))}
+                        </>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            };
             // Expanded projects can contain wrapped text and arbitrary child
             // heights. Window only the fixed-height runs on either side.
             const renderProjects = (list: Project[], depth: number) => {
@@ -2563,6 +3223,59 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
               }
               return rows;
             };
+            if (combined && mergeByProject) {
+              const allowedIds = new Set<string>([
+                ...localRows.map(project => project.id),
+                ...hosts.flatMap(owner => owner.tree.visibleProjects.map(project => project.id)),
+              ]);
+              const mergedList = allMergedProjects.flatMap(group => {
+                if (focusedProjectId && group.id !== focusedProjectId) return [];
+                const visibleSources = group.sources.filter(item => allowedIds.has(item.project.id));
+                if (!visibleSources.length) return [];
+                const matchedSources = !projectNeedle || group.name.toLowerCase().includes(projectNeedle)
+                  ? visibleSources
+                  : visibleSources.filter(item => item.computerName.toLowerCase().includes(projectNeedle));
+                if (!matchedSources.length) return [];
+                return [{
+                  ...group,
+                  sources: matchedSources,
+                  localSource: matchedSources.find(item => !item.computerId),
+                  remoteSources: matchedSources.filter(item => Boolean(item.computerId)),
+                }];
+              });
+              const filtered = !!projectNeedle || !!focusedProjectId || view.needsAttentionOnly;
+              const hostNotices = hosts.flatMap(owner => {
+                const link = owner.link;
+                const commands = owner.source;
+                const status = !link?.session?.online ? link?.status ?? "Connecting…"
+                  : link.error || (!commands?.catalog ? "Loading projects…" : "");
+                const pages = commands?.catalog && commands.catalog.count > 100;
+                if (!status && !pages) return [];
+                return [{ id: owner.device.id, name: owner.device.name, commands, status }];
+              });
+              return <>
+                {mergedList.map(group => renderMergedProject(group, 0))}
+                {hostNotices.map(({ id, name, commands, status }) => {
+                  const prefix = "projects-computer-" + id;
+                  return <div id={prefix} key={id} role="none">
+                    <div id={prefix + "-projects"} aria-label={name}>
+                      {status && (
+                        <p id={prefix + "-status"} role="status" className="break-words px-3 py-1 text-xs text-zinc-400">
+                          {name} · {status}
+                        </p>
+                      )}
+                      <ChatPages id={prefix} source={commands} name={name} />
+                    </div>
+                  </div>;
+                })}
+                {filtered && !mergedList.length && <p id="projects-search-empty" className="px-3 py-2 text-xs text-zinc-400">No matching projects.</p>}
+                {!filtered && !mergedList.length && !hostNotices.length && (
+                  <p id="projects-empty" className="px-3 py-2 text-xs text-zinc-600">
+                    Add a folder, or share a project in Connect on another computer.
+                  </p>
+                )}
+              </>;
+            }
             if (combined) {
               const sections = [
                 { id: "local", name: "This computer", projects: localRows, owner: undefined },
@@ -2668,7 +3381,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
                         }}
                         onContextMenu={(event) => showMenu(event, { kind: "group", group, x: event.clientX, y: event.clientY })}
                         className={cn(
-                          "group flex cursor-pointer items-center gap-1 text-zinc-200 hover:bg-zinc-800/60",
+                          "group relative flex cursor-pointer items-center gap-1 text-zinc-200 hover:bg-zinc-800/60",
                           dropTarget === groupKey && "bg-amber-500/15",
                         )}
                         style={projectsRowStyle(0)}
@@ -2724,58 +3437,74 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
                           </span>
                         )}
                         {terminalSummary && <TerminalStatusIcon id={domId("project-group-terminal-summary", group.id)} {...terminalSummary} />}
-                        <RowIcons id={domId("project-group-icons", group.id)}>
-                          <span id={domId("project-group-status-slot", group.id)} className="grid place-items-center">
-                            <StatusMark
-                              id={domId("project-group-status", group.id)}
-                              status={summary?.activity}
-                              count={summary?.count}
-                              hasApproval={memberActivity.some(item => item.hasApproval)}
-                              hasQuestion={memberActivity.some(item => item.hasQuestion)}
-                              hasPlan={memberActivity.some(item => item.hasPlan)}
-                            />
-                          </span>
-                          <span id={domId("project-group-badge-slot", group.id)} className="grid place-items-center">
-                            {group.projectIds.some(id => dirtyProjectIds.has(id)) ? (
-                              <GitBranch id={domId("project-group-git-dirty", group.id)} size="0.92em" className="shrink-0 text-red-400" aria-label="At least one project has uncommitted Git changes" />
-                            ) : null}
-                          </span>
-                          {editing ? null : (
-                            <RowAction
-                              id={domId("project-group-focus", group.id)}
-                              label="Focus this group"
-                              className={focusedGroupId === group.id ? "bg-sky-500/20 text-sky-300 opacity-100" : "opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"}
-                              onClick={() => {
-                                setFocusedProjectId(null);
-                                setFocusedGroupId(group.id);
-                              }}
-                            >
-                              <Focus id={domId("project-group-focus-icon", group.id)} size="0.92em" />
-                            </RowAction>
-                          )}
-                          {editing ? null : (
-                            <button
-                              id={domId("project-group-files", group.id)}
-                              type="button"
-                              aria-pressed={filesProjectId === group.id}
-                              aria-label={filesProjectId === group.id ? "Hide files" : "Show files"}
-                              title={filesProjectId === group.id ? "Hide files" : "Show files"}
-                              onMouseDown={(event) => event.preventDefault()}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                useLayout.getState().toggleProjectsExplorer(group.id);
-                              }}
-                              className={cn(
-                                "relative z-10 flex size-(--projects-icon-slot) shrink-0 items-center justify-center rounded transition-opacity",
-                                filesProjectId === group.id
-                                  ? "bg-sky-500/20 text-sky-300 opacity-100"
-                                  : "text-zinc-500 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-zinc-800 hover:text-zinc-200",
+                        {(() => {
+                          const groupHasApproval = memberActivity.some(item => item.hasApproval);
+                          const groupHasQuestion = memberActivity.some(item => item.hasQuestion);
+                          const groupHasPlan = memberActivity.some(item => item.hasPlan);
+                          const groupHasStatus = Boolean(summary?.activity || groupHasApproval || groupHasQuestion || groupHasPlan);
+                          const groupHasDirty = group.projectIds.some(id => dirtyProjectIds.has(id));
+                          const groupFocusActive = !editing && focusedGroupId === group.id;
+                          const groupFilesActive = !editing && filesProjectId === group.id;
+                          const groupHasVisibleIcons = groupHasStatus || groupHasDirty || groupFocusActive || groupFilesActive;
+                          if (!groupHasVisibleIcons && editing) return null;
+                          return (
+                            <RowIcons id={domId("project-group-icons", group.id)} visible={groupHasVisibleIcons}>
+                              {groupHasStatus && (
+                                <span id={domId("project-group-status-slot", group.id)} className="grid size-(--projects-icon-slot) shrink-0 place-items-center">
+                                  <StatusMark
+                                    id={domId("project-group-status", group.id)}
+                                    status={summary?.activity}
+                                    count={summary?.count}
+                                    hasApproval={groupHasApproval}
+                                    hasQuestion={groupHasQuestion}
+                                    hasPlan={groupHasPlan}
+                                  />
+                                </span>
                               )}
-                            >
-                              <Files id={domId("project-group-files-icon", group.id)} size="1em" />
-                            </button>
-                          )}
-                        </RowIcons>
+                              {groupHasDirty && (
+                                <span id={domId("project-group-badge-slot", group.id)} className="grid size-(--projects-icon-slot) shrink-0 place-items-center">
+                                  <GitBranch id={domId("project-group-git-dirty", group.id)} size="0.92em" className="shrink-0 text-red-400" aria-label="At least one project has uncommitted Git changes" />
+                                </span>
+                              )}
+                              {editing ? null : (
+                                <RowAction
+                                  id={domId("project-group-focus", group.id)}
+                                  label="Focus this group"
+                                  hoverOnly={!groupFocusActive}
+                                  className={groupFocusActive ? "relative z-10 bg-sky-500/20 text-sky-300 opacity-100" : "transition-opacity"}
+                                  onClick={() => {
+                                    setFocusedProjectId(null);
+                                    setFocusedGroupId(group.id);
+                                  }}
+                                >
+                                  <Focus id={domId("project-group-focus-icon", group.id)} size="0.92em" />
+                                </RowAction>
+                              )}
+                              {editing ? null : (
+                                <button
+                                  id={domId("project-group-files", group.id)}
+                                  type="button"
+                                  aria-pressed={groupFilesActive}
+                                  aria-label={groupFilesActive ? "Hide files" : "Show files"}
+                                  title={groupFilesActive ? "Hide files" : "Show files"}
+                                  onMouseDown={(event) => event.preventDefault()}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    useLayout.getState().toggleProjectsExplorer(group.id);
+                                  }}
+                                  className={cn(
+                                    "flex shrink-0 items-center justify-center rounded transition-opacity",
+                                    groupFilesActive
+                                      ? "relative z-10 size-(--projects-icon-slot) bg-sky-500/20 text-sky-300 opacity-100"
+                                      : cn("text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200", HOVER_ICON_SLOT_CLASS),
+                                  )}
+                                >
+                                  <Files id={domId("project-group-files-icon", group.id)} size="1em" />
+                                </button>
+                              )}
+                            </RowIcons>
+                          );
+                        })()}
                       </div>
                       {open ? (
                         <div
@@ -2833,7 +3562,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
           <span id="project-drag-ghost-label" className="truncate">{projectDrag.label}</span>
         </div>
       ) : null}
-      {!host && openedMenu()}
+      {(!host || menu?.kind === "hostChat" || menu?.kind === "hostProject") && openedMenu()}
       <ActionConfirmDialog
         id="projects-remove-selected-dialog"
         title={pendingRemoval.length === 1 ? "Stop running agents and remove project?" : "Stop running agents and remove projects?"}
@@ -2890,9 +3619,18 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, vis
   );
 });
 
-function RowIcons({ id, children }: { id: string; children: ReactNode }) {
+const ROW_ICONS_HOVER_CLASS =
+  "pointer-events-none absolute right-0 size-0 overflow-hidden opacity-0 group-hover:pointer-events-auto group-hover:static group-hover:size-auto group-hover:overflow-visible group-hover:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:static has-[:focus-visible]:size-auto has-[:focus-visible]:overflow-visible has-[:focus-visible]:opacity-100";
+
+const HOVER_ICON_SLOT_CLASS =
+  "pointer-events-none absolute right-0 size-0 overflow-hidden opacity-0 group-hover:pointer-events-auto group-hover:relative group-hover:z-10 group-hover:size-(--projects-icon-slot) group-hover:overflow-visible group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:relative focus-visible:z-10 focus-visible:size-(--projects-icon-slot) focus-visible:overflow-visible focus-visible:opacity-100";
+
+const CHAT_ACTIONS_HOVER_CLASS =
+  "pointer-events-none absolute right-0 size-0 overflow-hidden opacity-0 group-hover/chat:pointer-events-auto group-hover/chat:static group-hover/chat:size-auto group-hover/chat:overflow-visible group-hover/chat:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:static has-[:focus-visible]:size-auto has-[:focus-visible]:overflow-visible has-[:focus-visible]:opacity-100";
+
+function RowIcons({ id, visible = true, children }: { id: string; visible?: boolean; children: ReactNode }) {
   return (
-    <div id={id} className="grid shrink-0 grid-cols-[repeat(4,var(--projects-icon-slot))] place-items-center gap-1">
+    <div id={id} className={cn("flex shrink-0 items-center gap-1", !visible && ROW_ICONS_HOVER_CLASS)}>
       {children}
     </div>
   );
@@ -3015,7 +3753,7 @@ function TerminalActions({ id, saved, onRestart, onKill }: {
   );
 }
 
-function RowAction({ id, label, danger, className, onClick, children }: { id: string; label: string; danger?: boolean; className?: string; onClick: () => void; children: ReactNode }) {
+function RowAction({ id, label, danger, hoverOnly, className, onClick, children }: { id: string; label: string; danger?: boolean; hoverOnly?: boolean; className?: string; onClick: () => void; children: ReactNode }) {
   return (
     <button
       id={id}
@@ -3027,7 +3765,8 @@ function RowAction({ id, label, danger, className, onClick, children }: { id: st
         onClick();
       }}
       className={cn(
-        "flex size-(--projects-icon-slot) shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800",
+        "flex shrink-0 items-center justify-center rounded text-zinc-500 hover:bg-zinc-800",
+        hoverOnly ? HOVER_ICON_SLOT_CLASS : "size-(--projects-icon-slot)",
         danger ? "hover:text-red-300" : "hover:text-zinc-200",
         className,
       )}

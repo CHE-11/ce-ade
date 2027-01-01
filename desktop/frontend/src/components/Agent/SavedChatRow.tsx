@@ -1,4 +1,4 @@
-import { CircleX, Cloud, Sparkles } from "lucide-react";
+import { CircleX, Cloud, Monitor, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import type { PortableTranscript } from "../../../../types/git";
@@ -61,13 +61,14 @@ export function useSyncedChat(id: string) {
   };
 }
 
-export function SavedChatRow({ id, item, grouped, style, wrap, compactMetadata, onOpen, onMenu }: {
+export function SavedChatRow({ id, item, grouped, style, wrap, computerName, compactMetadata, onOpen, onMenu }: {
   compactMetadata?: boolean;
   id: string;
   item: PortableTranscript;
   grouped: boolean;
   style?: CSSProperties;
   wrap?: boolean;
+  computerName?: string;
   onOpen: (details: boolean) => void;
   onMenu?: (x: number, y: number) => void;
 }) {
@@ -87,9 +88,19 @@ export function SavedChatRow({ id, item, grouped, style, wrap, compactMetadata, 
       }}
       className={cn("flex w-full cursor-pointer items-center text-left select-none hover:bg-zinc-800/60 hover:text-zinc-200 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-400",
         !compactMetadata && (item.archived ? "text-zinc-500" : "text-zinc-400"),
-        style ? "gap-1" : "h-[22px] gap-1.5 pr-3", !style && (grouped ? "pl-7" : "pl-2"), wrap && "py-1")}>
+        style ? "gap-1" : "h-[22px] gap-1.5 pr-3", !style && (grouped ? "pl-7" : "pl-2"), (wrap || computerName) && "py-1")}>
       {(!style || !grouped) && brand}
-      <span id={id + "-name"} className={cn("min-w-0 flex-1", wrap ? "break-all whitespace-normal" : "truncate")}>{title}</span>
+      {computerName ? (
+        <span id={id + "-text"} className="flex min-w-0 flex-1 flex-col leading-tight">
+          <span id={id + "-name"} className={cn(wrap ? "break-all whitespace-normal" : "truncate")}>{title}</span>
+          <span id={id + "-computer"} className="mt-0.5 flex min-w-0 items-center gap-1 text-[0.85em] font-normal text-zinc-400">
+            <Monitor id={id + "-computer-icon"} size="0.92em" className="shrink-0" aria-hidden />
+            <span id={id + "-computer-name"} className="truncate">{computerName}</span>
+          </span>
+        </span>
+      ) : (
+        <span id={id + "-name"} className={cn("min-w-0 flex-1", wrap ? "break-all whitespace-normal" : "truncate")}>{title}</span>
+      )}
       {item.archived && (compactMetadata ? (
         <CircleX id={id + "-closed"} size="0.92em" role="img" aria-label="Closed" className="shrink-0 text-zinc-500" />
       ) : (

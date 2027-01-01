@@ -22,6 +22,15 @@ export async function takeNotificationTarget(): Promise<{ owner: string; chat: s
   } catch { /* The launch URL and live messages work without Cache Storage. */ }
 }
 
+/** A pending notification tap must not reopen a computer this device has forgotten. */
+export async function forgetNotificationTarget(owner: string) {
+  try {
+    const cache = await caches.open("companion-launch");
+    const response = await cache.match("/notification-target");
+    if (response && (await response.json())?.owner === owner) await cache.delete("/notification-target");
+  } catch { /* Nothing was stored. */ }
+}
+
 export async function updateAppBadge(count: number) {
   try {
     if (!count && typeof navigator.clearAppBadge === "function") await navigator.clearAppBadge();

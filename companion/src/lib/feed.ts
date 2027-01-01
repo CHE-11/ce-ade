@@ -50,7 +50,7 @@ const answers = (request: Extract<Decision, { kind: "permission" }>): Permission
 const rowsKept = 500;
 /** The projects and attention tabs each keep one chat open. */
 const watchedChats = 2;
-const conversation = ["create", "send", "cancel", "permission", "question"];
+const conversation = ["create", "send", "cancel", "archive", "permission", "question"];
 const modes = [
   { id: "agent", label: "Agent" }, { id: "ask", label: "Ask · read only" },
   { id: "plan", label: "Plan · read only" }, { id: "build", label: "Build the plan" },
@@ -96,7 +96,7 @@ export function openComputer({ computer, name, update, link }: {
     const spaces = from.workspaces ?? [];
     return {
       version: 2, seen: ++version, canQueue: true, modes, results,
-      access: { create: true, send: true, decide: true, stop: true },
+      access: { create: true, send: true, decide: true, stop: true, archive: from.archive === true },
       providers: from.providers.map(id => {
         const models = from.models?.[id] ?? [];
         const current = from.defaultModels?.[id];
@@ -180,7 +180,7 @@ export function openComputer({ computer, name, update, link }: {
       while (listStale && online) {
         listStale = false;
         const first = await client.call("list", {});
-        const complete = listAll || first.count !== shared?.count;
+        const complete = listAll || first.count !== shared?.count || first.chats.length === first.count;
         listAll = false;
         const found = new Map(first.chats.map(row => [row.id, row]));
         if (!complete) for (const row of rows) if (!found.has(row.id)) found.set(row.id, row);
@@ -193,6 +193,9 @@ export function openComputer({ computer, name, update, link }: {
         shared = first;
         for (const id of probes.keys()) if (!first.providers.includes(id)) probes.delete(id);
         rows = [...found.values()];
+        // Another device or a recovered archive can remove a watched chat. Don't
+        // keep retrying its history, or mistake a partial first page for removal.
+        if (complete) for (const id of watched.keys()) if (!found.has(id)) watched.delete(id);
         publish();
       }
     } catch {
@@ -320,6 +323,20 @@ export function openComputer({ computer, name, update, link }: {
         return chat;
       }
       case "stop": await client.call("cancel", { chat: value.id, turn: value.turn }, operation); return;
+      case "archive": {
+        if (shared?.archive !== true) break;
+        if (!row || value.segment !== row.id) throw Error("This chat changed. Refresh before archiving.");
+        if (row.running || row.turn || row.requests.length) throw Error("Resolve active work before archiving.");
+        if (watched.get(value.id)?.queue.length) throw Error("Cancel queued messages before archiving.");
+        const reply = await client.call("archive", { chat: value.id }, operation);
+        if (reply?.archived !== true) throw Error("Could not archive chat. Refresh and try again.");
+        watched.delete(value.id);
+        unsent.delete(value.id);
+        rows = rows.filter(item => item.id !== value.id);
+        // The receipt is final. Don't keep the view waiting on another round trip.
+        void refresh();
+        return;
+      }
       case "queue":
         if (value.action !== "cancel") break;
         await client.call("cancel", { chat: value.id, turn: value.item, queued: true }, operation);

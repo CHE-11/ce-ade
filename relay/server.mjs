@@ -27,7 +27,8 @@ export function createRelay({ owners = [], companion, digitalOcean = false, dev 
     const origin = req.headers.origin;
     if (req.url !== "/api/v5/relay" || req.method !== "GET" ||
         (origin !== undefined && (!companion || origin !== companion))) {
-      return socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      socket.on("error", () => socket.destroy());
+      return socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n", () => socket.destroy());
     }
     // Enable only behind the managed ingress, never on a directly reachable port.
     const address = digitalOcean ? req.headers["do-connecting-ip"] : undefined;
@@ -40,10 +41,14 @@ export function createRelay({ owners = [], companion, digitalOcean = false, dev 
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const dev = process.argv.includes("--dev");
+  const digitalOcean = process.env.TRUST_DO_INGRESS === "true";
+  if (digitalOcean) {
+    console.warn("TRUST_DO_INGRESS is enabled: keep this port behind DigitalOcean ingress so client addresses cannot be forged.");
+  }
   const { server } = createRelay({
     dev, owners: (process.env.COMPANION_DESKTOP_IDS || "").split(",").map(id => id.trim()).filter(Boolean),
     companion: process.env.COMPANION_ORIGIN || (dev ? "http://127.0.0.1:3000" : undefined),
-    digitalOcean: process.env.TRUST_DO_INGRESS === "true",
+    digitalOcean,
   });
   server.listen(Number(process.env.PORT || (dev ? 3001 : 3000)), dev ? "127.0.0.1" : "0.0.0.0",
     () => console.log("Relay listening on port " + server.address().port));

@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { Folder, FolderOpen, FolderPlus, Monitor, QrCode, Settings, X } from "lucide-react";
+import { ChevronDown, Folder, FolderOpen, FolderPlus, Monitor, QrCode, Settings, X } from "lucide-react";
 import type { ConnectAccess, ConnectRequest, ConnectView } from "../../../../../types/git";
 import { cn } from "@/lib/cn";
 import { sameProject } from "@/lib/paths";
@@ -245,28 +245,41 @@ function Projects({ id, view, busy, change, report }: {
   const known = useProjects(state => state.projects);
   const loaded = useProjects(state => state.loaded);
   const syncError = useConnect(state => state.projectSyncError);
+  const shareAll = !!view.shareAll;
+  const [showList, setShowList] = useState(!shareAll);
+  useEffect(() => {
+    setShowList(!shareAll);
+  }, [shareAll]);
   const local = localProjectPaths(known);
   const others = orderedProjects(known).filter(project => project.localPath && !view.projects.some(path => sameProject(path, project.path)));
+  const listOpen = showList && view.projects.length > 0;
   const share = (projects: string[]) => change({ action: "configure", projects });
   async function choose(value: string) {
     try {
       const path = value === "browse" ? await open({ directory: true, multiple: false, title: "Share a project" }) : value;
-      if (path) await share([...view.projects, path]);
+      if (path && await share([...view.projects, path])) setShowList(true);
     } catch (error) { report(String(error)); }
   }
   return <div id={id} className="mt-[10px] grid min-w-0 gap-1">
-    <h4 id={id + "-label"} className="font-medium text-zinc-100">Projects</h4>
+    <div id={id + "-heading"} className="flex min-w-0 items-center justify-between gap-2">
+      <h4 id={id + "-label"} className="font-medium text-zinc-100">Projects</h4>
+      <Button id={id + "-toggle"} size="xs" variant="ghost" disabled={!view.projects.length}
+        className="size-6 shrink-0 p-0 text-zinc-400 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-500"
+        title={!view.projects.length ? "No shared projects" : listOpen ? "Hide projects" : "Show projects"}
+        aria-label={!view.projects.length ? "No shared projects" : listOpen ? "Hide projects" : "Show projects"}
+        aria-expanded={listOpen} aria-controls={listOpen ? id + "-list" : undefined}
+        onClick={() => setShowList(shown => !shown)}>
+        <ChevronDown id={id + "-toggle-icon"} aria-hidden size={14}
+          className={cn("motion-safe:transition-transform", !listOpen && "-rotate-90")}/>
+      </Button>
+    </div>
     <label id={id + "-all-label"} className="flex items-center gap-2">
-      <input id={id + "-all"} type="checkbox" checked={!!view.shareAll} disabled={busy || !loaded || view.shareAll === undefined}
+      <input id={id + "-all"} type="checkbox" checked={shareAll} disabled={busy || !loaded || view.shareAll === undefined}
         aria-describedby={id + "-hint"} onChange={event => void change(event.target.checked
           ? { action: "configure", shareAll: true, localProjects: local }
           : { action: "configure", shareAll: false })}/>
       Share all projects
     </label>
-    <p id={id + "-hint"} className={hint}>{view.shareAll === undefined
-      ? "Restart ce-ade and its daemon to enable Share all projects and Phone permissions."
-      : view.shareAll ? "New local projects are shared automatically. Turn this off to restore your manual list."
-      : "Include current and future local projects for every paired device."}</p>
     {view.shareAll && loaded && local.length > view.projects.length &&
       <p id={id + "-skipped"} className={hint}>Unavailable, duplicate or protected folders are skipped.</p>}
     {view.shareAll && syncError && <Problem id={id + "-sync-error"}>{"Sharing may be out of date. Retrying… " + syncError}</Problem>}
@@ -277,12 +290,14 @@ function Projects({ id, view, busy, change, report }: {
       {others.map(project => <option id={id + "-add-" + project.id} key={project.id} value={project.path}>{project.name}</option>)}
       <option id={id + "-add-browse"} value="browse">Choose a folder…</option>
     </Combobox>}
-    {view.projects.map((path, index) => <div id={id + "-" + index} key={path} className="flex min-w-0 items-center gap-2">
-      <span id={id + "-path-" + index} className="min-w-0 flex-1 truncate text-left [direction:rtl] focus-visible:whitespace-normal focus-visible:outline-sky-500" tabIndex={0} title={path}>
-        <bdi id={id + "-folder-" + index} dir="ltr">{path}</bdi>
-      </span>
-      {!view.shareAll && <Button id={id + "-remove-" + index} disabled={busy} size="xs" variant="ghost" title="Stop sharing" aria-label={"Stop sharing " + path}
-        onClick={() => void share(view.projects.filter(item => item !== path))}><X id={id + "-remove-icon-" + index} size={13}/></Button>}
-    </div>)}
+    {listOpen && <div id={id + "-list"} className="grid min-w-0 gap-1">
+      {view.projects.map((path, index) => <div id={id + "-" + index} key={path} className="flex min-w-0 items-center gap-2">
+        <span id={id + "-path-" + index} className="min-w-0 flex-1 truncate text-left [direction:rtl] focus-visible:whitespace-normal focus-visible:outline-sky-500" tabIndex={0} title={path}>
+          <bdi id={id + "-folder-" + index} dir="ltr">{path}</bdi>
+        </span>
+        {!view.shareAll && <Button id={id + "-remove-" + index} disabled={busy} size="xs" variant="ghost" title="Stop sharing" aria-label={"Stop sharing " + path}
+          onClick={() => void share(view.projects.filter(item => item !== path))}><X id={id + "-remove-icon-" + index} size={13}/></Button>}
+      </div>)}
+    </div>}
   </div>;
 }

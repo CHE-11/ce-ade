@@ -5,6 +5,12 @@ import {validFrame,maxFrame} from "./protocol.mjs";
 // FIPS 204 ML-DSA-65 SubjectPublicKeyInfo header. The wire carries the raw key.
 const mlDsa65 = Buffer.from("308207b2300b0609608648016503040312038207a100", "hex");
 const handshakeLimit = 16_384;
+// Sockets that have not proven anything get their own, smaller share of the relay.
+export const limits = {
+  clients: 256, pending: 96, perAddress: 32, connectionsPerMinute: 120,
+  // A peer must finish the automatic handshake quickly. Only then may a person take time to compare codes.
+  handshake: 30_000, comparison: 300_000, pushesPerMinute: 120,
+};
 function signingId(f) {
   if (typeof f.publicKey !== "string" || typeof f.pq !== "string" ||
       f.publicKey.length !== 124 || f.pq.length !== 2604) return;
@@ -40,13 +46,39 @@ export async function forwardPush({endpoint,authorization,body}) {
   return response.status;
 }
 
+// Attempts per key and minute. A full table forgets its oldest entry instead of refusing everyone.
+function limiter(allowance, size = 4096) {
+  const entries = new Map();
+  function entry(key) {
+    let rate = entries.get(key);
+    if (!rate || rate.until < Date.now()) {
+      entries.delete(key);
+      if (entries.size >= size) entries.delete(entries.keys().next().value);
+      entries.set(key, rate = { until: Date.now() + 60000, left: allowance });
+    }
+    return rate;
+  }
+  return {
+    allowed: key => entry(key).left > 0,
+    take: key => --entry(key).left >= 0,
+    sweep() { for (const [key, rate] of entries) if (rate.until < Date.now()) entries.delete(key); },
+  };
+}
+
 export function pairing(owners) {
   const hub=new WebSocketServer({noServer:true,maxPayload:maxFrame,perMessageDeflate:false});
-  const desktops=new Map(), invitations=new Map(), attempts=new Map();
+  const desktops=new Map(), invitations=new Map(), open=new Map();
+  const connections=limiter(limits.connectionsPerMinute), codes=limiter(10), joins=limiter(30),
+    unknownHosts=limiter(12), failedHosts=limiter(12);
   const send=(s,f)=>{
     if(s.bufferedAmount>2*maxFrame)return s.terminate();
     if(s.readyState===1)s.send(JSON.stringify(f));
   };
+  // A peer that never answers the close handshake still gives its slot back.
+  function shut(s,code){
+    s.close(code);
+    setTimeout(()=>s.terminate(),5000).unref();
+  }
   function cancel(s){
     if(s.offer)for(const id of s.offer.keys)invitations.delete(id);
     s.offer=null;
@@ -57,76 +89,77 @@ export function pairing(owners) {
     cancel(s);
     if(desktops.get(s.owner)===s){
       desktops.delete(s.owner);
-      for(const p of s.phones.values())p.close(4000);
+      for(const p of s.phones.values())shut(p,4000);
     }
     if(s.host?.phones.delete(s.sid))send(s.host,{type:"leave",sid:s.sid});
   }
   const timer=setInterval(()=>{
     for(const s of hub.clients){
       if(s.offer?.expires<=Date.now())cancel(s);
-      if(s.host&&!s.allowed&&Date.now()-s.created>300000){s.close(4403);continue;}
+      if(s.host&&!s.allowed&&Date.now()-s.created>(s.finished?limits.comparison:limits.handshake)){shut(s,4403);continue;}
       if(!s.alive||(!s.owner&&!s.host&&Date.now()-s.created>10000))s.terminate();
       else {s.alive=false;s.ping();send(s,{type:"heartbeat"});}
     }
-    for(const [ip,r] of attempts)if(r.until<Date.now())attempts.delete(ip);
+    for(const rates of [connections,codes,joins,unknownHosts,failedHosts])rates.sweep();
   },10000);
   timer.unref();
   hub.on("close",()=>clearInterval(timer));
-  hub.on("connection",(s,req,ip=req.socket.remoteAddress)=>{
-    if(hub.clients.size>256)return s.terminate();
+  hub.on("connection",(s,req,ip=req.socket.remoteAddress??"")=>{
+    let pending=0;
+    for(const c of hub.clients)if(!c.owner&&!c.allowed)pending++;
+    if(hub.clients.size>limits.clients||pending>limits.pending||(open.get(ip)??0)>=limits.perAddress||!connections.take(ip))
+      return s.terminate();
+    open.set(ip,(open.get(ip)??0)+1);
     s.alive=true;s.created=Date.now();s.sid=randomUUID();
     s.on("pong",()=>{s.alive=true;});
-    s.on("close",()=>remove(s));
+    s.on("close",()=>{
+      const left=open.get(ip)-1;
+      if(left>0)open.set(ip,left);else open.delete(ip);
+      remove(s);
+    });
     s.on("error",()=>s.terminate());
     send(s,{type:"challenge",sid:s.sid});
-    let pushes=0;
+    let pushes=0,pushBudget=limits.pushesPerMinute,pushStart=Date.now();
     let budget=100,bytes=8*maxFrame,start=Date.now();
     s.on("message",(raw,binary)=>{
       if(s.readyState!==1)return;
       if(Date.now()-start>=1000){budget=100;bytes=8*maxFrame;start=Date.now();}
-      if(binary||--budget<0||(bytes-=raw.length)<0||(!s.owner&&!s.allowed&&raw.length>handshakeLimit))return s.close(1008);
+      if(binary||--budget<0||(bytes-=raw.length)<0||(!s.owner&&!s.allowed&&raw.length>handshakeLimit))return shut(s,1008);
       try{
         const f=JSON.parse(raw.toString());
         if(!s.owner&&!s.host){
-          if(typeof f.key!=="string"||!/^B[A-Za-z0-9+/]{86}=$/.test(f.key))return s.close(4401);
+          if(typeof f.key!=="string"||!/^B[A-Za-z0-9+/]{86}=$/.test(f.key))return shut(s,4401);
           s.key=f.key;
           if(f.type==="register"){
             const id=signingId(f);
-            if(!owners.includes(id)){
-              const source="host:"+ip;
-              let rate=attempts.get(source);
-              if(!rate||rate.until<Date.now()){
-                if(attempts.size>=2048)return s.close(1008);
-                attempts.set(source,rate={until:Date.now()+60000,left:12});
-              }
-              if(--rate.left<0)return s.close(1008);
-              return s.close(4401);
-            }
-            if(!registered(f,s.sid,id))return s.close(4401);
-            if(desktops.has(id))return s.close(4409);
+            if(!owners.includes(id))return shut(s,unknownHosts.take(ip)?4401:1008);
+            // Computer IDs are public. Limit failed signatures before spending time on verification.
+            const attempt=ip+" "+id;
+            if(!failedHosts.allowed(attempt))return shut(s,1008);
+            let valid=false;
+            try{valid=registered(f,s.sid,id);}catch{/* A malformed key fails like a bad signature. */}
+            if(!valid){failedHosts.take(attempt);return shut(s,4401);}
+            if(desktops.has(id))return shut(s,4409);
             desktops.set(id,s);s.owner=id;s.phones=new Map();
             return send(s,{type:"registered"});
           }
-          if(f.type!=="join")return s.close(4401);
+          if(f.type!=="join")return shut(s,4401);
           let host=desktops.get(f.owner);
           if(f.code){
-            let rate=attempts.get(ip);
-            if(!rate||rate.until<Date.now()){
-              if(attempts.size>=2048)return s.close(1008);
-              attempts.set(ip,rate={until:Date.now()+60000,left:10});
-            }
-            if(--rate.left<0)return s.close(1008);
+            if(!codes.take(ip))return shut(s,1008);
             host=invitations.get(f.code);
-            if(!host||host.offer.expires<=Date.now())return s.close(4403);
-            cancel(host);
-          }
-          if(!host||host.readyState!==1||host.phones.size>=24)return s.close(4004);
+            if(!host||host.offer.expires<=Date.now())return shut(s,4403);
+          }else if(!joins.take(ip))return shut(s,1008);
+          if(!host||host.readyState!==1||host.phones.size>=24)return shut(s,4004);
+          // Each code works once. A full computer keeps its invitation.
+          if(f.code)cancel(host);
           host.phones.set(s.sid,s);s.host=host;
           send(host,{type:"join",sid:s.sid,key:s.key,code:f.code||""});
           return send(s,{type:"host",sid:host.sid,key:host.key,owner:host.owner});
         }
         if(s.owner && f.type==="push"){
-          if(pushes>=24)return;
+          if(Date.now()-pushStart>=60000){pushBudget=limits.pushesPerMinute;pushStart=Date.now();}
+          if(pushes>=24||--pushBudget<0)return;
           pushes++;
           void forwardPush(f).then(status=>{
             if(!status || status>=300)send(s,{type:"push-error",status});
@@ -136,31 +169,34 @@ export function pairing(owners) {
         if(s.owner&&f.type==="cancel")return cancel(s);
         if(s.owner&&f.type==="invite"){
           cancel(s);
+          // The token is echoed for the desktop's bookkeeping. Only the code finds an invitation.
           if(!/^\d{9}$/.test(f.code)||typeof f.token!=="string"||!/^[a-f0-9-]{36}$/.test(f.token)
-            ||invitations.has(f.code)||invitations.has(f.token))return send(s,{type:"collision"});
-          s.offer={keys:[f.code,f.token],expires:Date.now()+300000};
-          for(const id of s.offer.keys)invitations.set(id,s);
+            ||invitations.has(f.code))return send(s,{type:"collision"});
+          s.offer={keys:[f.code],expires:Date.now()+300000};
+          invitations.set(f.code,s);
           return send(s,{type:"offered",token:f.token});
         }
         const target=s.owner?s.phones.get(f.to):s.host;
-        if(!target||target.sid!==f.to)return;
-        if(s.owner&&f.type==="pause")return target.close(4408);
-        if(s.owner&&f.type==="deny")return target.close(4403);
-        if(f.from!==s.sid)return s.close(1008);
+        // A desktop may still address a phone that just left. A waiting phone has no such excuse.
+        if(!target||target.sid!==f.to)return s.owner||s.allowed?undefined:shut(s,1008);
+        if(s.owner&&f.type==="pause")return shut(target,4408);
+        if(s.owner&&f.type==="deny")return shut(target,4403);
+        if(f.from!==s.sid)return shut(s,1008);
         const peer=s.owner?target:s;
         if(peer.allowed){
-          if(!validFrame(f,s.owner?"desktop":"mobile"))return s.close(1008);
+          if(!validFrame(f,s.owner?"desktop":"mobile"))return shut(s,1008);
         }else{
-          if(raw.length>handshakeLimit||typeof f.body!=="string")return s.close(1008);
+          if(raw.length>handshakeLimit||typeof f.body!=="string")return shut(s,1008);
           if(s.owner&&f.type==="proof"&&!peer.proof)peer.proof=true;
           else if(!s.owner&&f.type==="hello"&&peer.proof&&!peer.hello)peer.hello=true;
           else if(!s.owner&&f.type==="finish"&&peer.hello&&!peer.finished)peer.finished=true;
           else if(s.owner&&f.type==="proof"&&peer.finished&&!peer.revealed)peer.revealed=true;
           else if(s.owner&&f.type==="allow"&&peer.finished)peer.allowed=true;
-          else return s.close(1008);
+          else return shut(s,1008);
         }
-        send(target,f);
-      }catch{s.close(4401);}
+        // Pass on only the routing envelope and the ciphertext.
+        send(target,{type:f.type,from:f.from,to:f.to,thread:f.thread,id:f.id,body:f.body});
+      }catch{shut(s,4401);}
     });
   });
   return hub;

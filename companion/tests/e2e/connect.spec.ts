@@ -134,6 +134,41 @@ test("a paired phone starts a chat, answers it, edits a file and returns after a
   await expect(page.locator(".thread.timeline:visible")).toContainText("Finished");
   await expect(page.locator("#companion-computers")).toHaveCount(0);
 
+  await page.getByRole("button", { name: "Back", exact: true }).tap();
+  await page.getByRole("button", { name: "Compact list" }).tap();
+  const row = page.locator(".chatRow.result:visible").first();
+  const cdp = await page.context().newCDPSession(page);
+  async function swipeAndConfirm() {
+    const box = (await row.locator("span").first().boundingBox())!;
+    const x = Math.round(box.x + box.width / 2), y = Math.round(box.y + box.height / 2);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, id: 1 }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x - 14, y, id: 1 }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x - 96, y, id: 1 }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await page.locator("#confirm-dialog").getByRole("button", { name: "Archive chat", exact: true }).tap();
+  }
+  // Fail only the first archive, before delivery. The list must show the error without opening a chat.
+  await page.evaluate(() => {
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key.startsWith("ce-ade.pending.") && value === "archive") {
+        Storage.prototype.setItem = save;
+        throw new Error("Storage full");
+      }
+      save.call(this, key, value);
+    };
+  });
+  await swipeAndConfirm();
+  const notice = page.locator(".archiveNotice:visible");
+  await expect(notice).toContainText("Enable device storage");
+  await expect(notice).toBeInViewport();
+  await notice.getByRole("button", { name: "Dismiss" }).tap();
+  await expect(notice).toHaveCount(0);
+  await swipeAndConfirm();
+  await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
+  await expect(page.locator(".chatRow.result:visible")).toHaveCount(0);
+  await expect(notice).toHaveCount(0);
+
   const device = (await agent.view()).devices.find(device => device.access === "edit")!;
   await agent.request({ action: "forget", device: device.id });
   await expect(page.getByText(/no longer has access/).first()).toBeVisible();

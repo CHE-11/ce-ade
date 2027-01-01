@@ -10,6 +10,7 @@ export type ChatSort = "recent" | "creation" | "name" | "nameDesc" | "tab";
 
 export type ProjectsTreeView = {
   computerView: "selector" | "flat" | "grouped";
+  allComputers: boolean;
   tabs: TabsLayout;
   agents: AgentsLayout;
   /** Hide file tabs in the projects tree. Editor tabs stay open. */
@@ -33,6 +34,7 @@ export type ProjectsTreeView = {
 
 const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
   computerView: "selector",
+  allComputers: false,
   tabs: "split",
   agents: "flat",
   agentsOnly: true,
@@ -62,6 +64,7 @@ export function readProjectsTreeView(saved = projectsTreeSnapshot()): ProjectsTr
   return {
     computerView: saved.computerView === "flat" || saved.computerView === "grouped"
       ? saved.computerView : DEFAULT_PROJECTS_TREE_VIEW.computerView,
+    allComputers: saved.allComputers === true,
     tabs: saved.tabs === "flat" ? "flat" : DEFAULT_PROJECTS_TREE_VIEW.tabs,
     agents: saved.agents === "provider" || saved.agents === "flat"
       ? saved.agents : DEFAULT_PROJECTS_TREE_VIEW.agents,

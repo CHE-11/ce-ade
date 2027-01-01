@@ -6,8 +6,19 @@ const maxFrame = 2_100_000;
 // Shared with the desktop TypeScript build, where Node globals are intentionally absent.
 declare const process: { env: { NEXT_PUBLIC_RELAY_ORIGIN?: string; NODE_ENV?: string } };
 // Supplied by the trusted static build. Neither a link nor the relay controls this value.
-export const relayOrigin = process.env.NEXT_PUBLIC_RELAY_ORIGIN ||
-  (process.env.NODE_ENV === "development" ? "http://127.0.0.1:3001" : "");
+export function trustedRelay(configured = process.env.NEXT_PUBLIC_RELAY_ORIGIN, mode = process.env.NODE_ENV) {
+  const development = mode === "development";
+  const raw = configured || (development ? "http://127.0.0.1:3001" : "");
+  if (!raw) return "";
+  try {
+    const url = new URL(raw);
+    if (url.origin === raw && (url.protocol === "https:" || (development && url.protocol === "http:" && url.hostname === "127.0.0.1"))) {
+      return raw;
+    }
+  } catch { /* Reject an invalid build variable. */ }
+  return "";
+}
+export const relayOrigin = trustedRelay();
 
 export type Identity = { key: string; box: CryptoKey; signer: Signer };
 /** A paired computer. The keys pin it, so the relay cannot answer in its place. */
@@ -43,23 +54,42 @@ export async function phoneIdentity(pair: CryptoKeyPair, stored?: Signer): Promi
 }
 
 export async function identity(): Promise<Identity> {
+  type Stored = { box: CryptoKeyPair; signer: Signer };
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open("companion-relay-v5", 1);
     request.onupgradeneeded = () => request.result.createObjectStore("keys");
     request.onerror = () => reject(request.error);
     request.onsuccess = () => resolve(request.result);
   });
-  const candidate = { box: await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]),
-    signer: await createSigner() };
-  const keys = await new Promise<typeof candidate>((resolve, reject) => {
-    const work = db.transaction("keys", "readwrite"), store = work.objectStore("keys"), request = store.get("phone");
-    request.onsuccess = () => { if (!request.result) store.add(candidate, "phone"); };
+  const read = () => new Promise<Stored | undefined>((resolve, reject) => {
+    const work = db.transaction("keys", "readonly"), request = work.objectStore("keys").get("phone");
     work.onabort = () => reject(work.error);
-    work.oncomplete = () => resolve(request.result ?? candidate);
+    work.oncomplete = () => resolve(request.result);
   });
-  db.close();
-  validateSigner(keys.signer);
-  return phoneIdentity(keys.box, keys.signer);
+  try {
+    let keys = await read();
+    if (!keys) {
+      const candidate: Stored = {
+        box: await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]),
+        signer: await createSigner(),
+      };
+      keys = await new Promise<Stored>((resolve, reject) => {
+        const work = db.transaction("keys", "readwrite"), store = work.objectStore("keys"), request = store.get("phone");
+        request.onsuccess = () => { if (!request.result) store.add(candidate, "phone"); };
+        work.onabort = () => reject(work.error);
+        work.oncomplete = () => resolve(request.result ?? candidate);
+      }).catch(async error => {
+        // Another tab may have stored the phone identity first while we generated keys.
+        const winner = await read();
+        if (winner) return winner;
+        throw error;
+      });
+    }
+    validateSigner(keys.signer);
+    return await phoneIdentity(keys.box, keys.signer);
+  } finally {
+    db.close();
+  }
 }
 
 /** Reads what someone scanned, pasted or typed: a link from a computer, or its nine digits. */

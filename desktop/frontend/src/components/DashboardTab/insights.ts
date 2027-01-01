@@ -30,6 +30,23 @@ export type Totals = {
   approvals: number;
 };
 
+export type DailyOutcome = { done: number; stopped: number; failed: number };
+
+export type TokenBreakdown = {
+  input: number;
+  cachedRead: number;
+  output: number;
+  thought: number;
+  total: number;
+};
+
+export type Efficiency = {
+  completionRate: number;
+  avgDurationMs: number;
+  toolsPerTurn: number;
+  approvalsPerTurn: number;
+};
+
 export type Insights = {
   /** Local midnights, oldest first. */
   days: number[];
@@ -43,6 +60,11 @@ export type Insights = {
   chats: ChatSlice[];
   /** Turns started, by weekday (Monday first) and hour. */
   hours: number[][];
+  /** Daily turn outcome counts, aligned with `days`. */
+  dailyOutcomes: DailyOutcome[];
+  /** Token split across turns that reported component usage. */
+  tokenBreakdown: TokenBreakdown;
+  efficiency: Efficiency;
   currency: string;
 };
 
@@ -137,6 +159,8 @@ export function buildInsights(chats: readonly StatChat[], period: number, measur
   const tools = new Map<string, Slice>();
   const chatRows = new Map<string, ChatSlice>();
   const hours = Array.from({ length: 7 }, () => new Array<number>(24).fill(0));
+  const dailyOutcomes: DailyOutcome[] = days.map(() => ({ done: 0, stopped: 0, failed: 0 }));
+  const tokenBreakdown: TokenBreakdown = { input: 0, cachedRead: 0, output: 0, thought: 0, total: 0 };
   const add = <T extends Slice>(rows: Map<string, T>, row: T) => {
     const known = rows.get(row.id);
     if (!known) rows.set(row.id, row);
@@ -151,10 +175,20 @@ export function buildInsights(chats: readonly StatChat[], period: number, measur
       if (turn.startedAt < start) continue;
       const at = new Date(turn.startedAt);
       hours[(at.getDay() + 6) % 7][at.getHours()] += 1;
+      const dayIdx = dayIndex.get(new Date(at.getFullYear(), at.getMonth(), at.getDate()).getTime());
+      if (dayIdx !== undefined) {
+        if (turn.status === "done") dailyOutcomes[dayIdx].done += 1;
+        else if (turn.status === "cancelled") dailyOutcomes[dayIdx].stopped += 1;
+        else dailyOutcomes[dayIdx].failed += 1;
+      }
+      if (turn.usage.input) tokenBreakdown.input += turn.usage.input;
+      if (turn.usage.cachedRead) tokenBreakdown.cachedRead += turn.usage.cachedRead;
+      if (turn.usage.output) tokenBreakdown.output += turn.usage.output;
+      if (turn.usage.thought) tokenBreakdown.thought += turn.usage.thought;
       for (const [kind, calls] of Object.entries(turn.toolCalls)) add(tools, { id: kind, label: kind, value: calls, turns: 1 });
       const value = amount(turn, measure, currency);
       if (value === null) continue;
-      const day = dayIndex.get(at.setHours(0, 0, 0, 0))!;
+      const day = dayIdx ?? dayIndex.get(at.setHours(0, 0, 0, 0))!;
       const values = series.get(chat.agent) ?? new Array<number>(days.length).fill(0);
       values[day] += value;
       series.set(chat.agent, values);
@@ -168,10 +202,19 @@ export function buildInsights(chats: readonly StatChat[], period: number, measur
     }
   }
 
+  tokenBreakdown.total = tokenBreakdown.input + tokenBreakdown.cachedRead + tokenBreakdown.output + tokenBreakdown.thought;
+  const totals = totalsFor(current, currency);
+  const efficiency: Efficiency = {
+    completionRate: totals.turns ? Math.round((totals.done / totals.turns) * 100) : 0,
+    avgDurationMs: totals.turns ? Math.round(totals.durationMs / totals.turns) : 0,
+    toolsPerTurn: totals.turns ? Math.round((totals.toolCalls / totals.turns) * 10) / 10 : 0,
+    approvalsPerTurn: totals.turns ? Math.round((totals.approvals / totals.turns) * 10) / 10 : 0,
+  };
+
   return {
-    days, hours, currency,
+    days, hours, currency, dailyOutcomes, tokenBreakdown, efficiency,
     series: [...series].map(([agent, values]) => ({ agent, values })),
-    totals: totalsFor(current, currency),
+    totals,
     previous: earlier.length && !dropped ? totalsFor(earlier, currency) : null,
     projects: ranked(projects),
     models: ranked(models),

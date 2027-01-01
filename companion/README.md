@@ -7,7 +7,7 @@ Companion is a client-side mobile app. Publish the static export on its own trus
 1. Choose a trusted site such as `https://phone.example.org` and a different relay such as `https://relay.example.org`. Reserve the site and its release credentials for Companion. Use a fresh origin when migrating from a combined service.
 2. Deploy the [relay](../relay/README.md) with `COMPANION_ORIGIN` set to the site address. Add the Agent's public computer ID to the relay allowlist.
 3. Configure [the static site template](.do/app.yaml) with your repository, branch and `NEXT_PUBLIC_RELAY_ORIGIN`. This public build variable is the relay's exact HTTPS origin without a trailing slash. Rebuild to change it. Keep credentials out of the static build.
-4. In `companion` use Node.js 24 and run `pnpm install --frozen-lockfile` and `pnpm build`. Publish only `out/` at the site root. No Node process is required at runtime. Serve HTML, `build.json` and `sw.js` with revalidation, and allow long caching for hashed assets.
+4. In `companion` use Node.js 24 and run `pnpm install --frozen-lockfile` and `pnpm build`. Publish only `out/` at the site root. No Node process is required at runtime. Serve HTML, `build.json` and `sw.js` with revalidation, and allow long caching for hashed assets. The build injects a hash-pinned `Content-Security-Policy` and `no-referrer` meta tag into each HTML page; add `frame-ancestors 'none'` and `X-Content-Type-Options: nosniff` at the CDN when custom headers are available.
 5. In **Connect** save the relay address and the separate **Companion site**. A QR link opens the trusted site with the computer identity and a one-time secret in the fragment. A blank site leaves numeric pairing available. The phone only connects to the relay selected at build time.
 
 The phone stores a non-extractable P-256 device key in IndexedDB. It uses a native non-extractable ML-DSA-65 signing key when available. Otherwise it encrypts a signing seed with a non-extractable AES key and uses the seed in memory to sign. Every connection requires hybrid P-256 and ML-KEM-768 key exchange. The static app cannot guarantee Secure Enclave or Android Keystore backing. Keep the site and its release pipeline trusted. Clearing its storage requires pairing again.
@@ -30,7 +30,7 @@ On an iPhone, add the Companion site to the Home Screen first, open it from ther
 
 What you can do depends on the access that the computer gave this phone. **Forget** only removes the computer from the phone. To take the access away, choose **Remove access** on the computer.
 
-Chats and files stay on the computer, which has to be awake with remote access on. Text of files that you have not saved stays on the phone as plain text. Messages that you have not sent are cleared when the page reloads, and nothing is sent later by itself. If the outcome of a change is unknown, the app says so and offers **Check again**.
+Chats and files stay on the computer, which has to be awake with remote access on. Text of files that you have not saved stays on the phone as plain text until you save or forget the computer. Messages that you have not sent are cleared when the page reloads, and nothing is sent later by itself. If the outcome of a change is unknown, the app says so and offers **Check again**.
 
 ### Updating the installed app
 

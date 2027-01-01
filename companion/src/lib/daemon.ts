@@ -20,6 +20,7 @@ export type Catalog = {
   fastModels?: Record<string, string[]>;
   continueChat?: boolean;
   refreshModels?: boolean;
+  archive?: boolean;
   refreshFile?: boolean;
   outline?: boolean;
   /** Folders, moves and transfers, which the desktop Explorer needs. */
@@ -108,6 +109,7 @@ type Actions = {
   live: [{ chat: string; turn: string; offset: number }, Live | null];
   send: [{ chat: string; text: string; turn: string; mode?: HostMode; model?: string; thinking?: string; queue?: boolean; images?: string[]; fast?: boolean }, { turn: string; queued?: boolean }];
   cancel: [{ chat: string; turn: string; queued?: boolean }, { stopped: boolean }];
+  archive: [{ chat: string }, { archived: boolean }];
   permission: [{ chat: string; turn: string; request: string; choice: PermissionChoice }, unknown];
   question: [{ chat: string; turn: string; request: string; answers: (string | null)[] }, unknown];
 };
@@ -242,7 +244,7 @@ export function connectDaemon(
       if (!connection) return Promise.reject(Error("Reconnect to the computer first."));
       if (calls.size >= 32) return Promise.reject(Error("Connection busy. Retry in a moment."));
       const id = ++counter;
-      const mutation = !!cursor && ["create","send","cancel","permission","question","save","newFile","moveFile","removeFile",
+      const mutation = !!cursor && ["create","send","cancel","archive","permission","question","save","newFile","moveFile","removeFile",
         "newFolder","movePath","removePath","place","launch","control","integrate"].includes(op);
       const command = { op, ...params };
       const mutationId = mutation ? operation ?? crypto.randomUUID() : undefined;
