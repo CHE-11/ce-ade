@@ -10,6 +10,7 @@ export type Feed = {
   /** The computer, by its public ID. */
   me: string;
   online: boolean;
+  refreshModels?: (provider: string, force?: boolean) => Promise<void>;
   peers: { device: string; session: string }[];
   threads: (Address & Transcript)[];
   commands: (Address & { id: string; status: "submitted" | "rejected" | "uncertain" })[];
@@ -70,7 +71,9 @@ export function openComputer({ computer, name, update, link }: {
   let recovery: Recovery[] = [];
   let client: Session["client"] | undefined;
   let status = "Connecting…", online = false, closed = false;
-  let version = 0, listing = false, listStale = false, listAll = false;
+  const probes = new Map<string, { loading: boolean; modelError?: string }>();
+  let listing: Promise<void> | undefined;
+  let version = 0, listStale = false, listAll = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let stop: (() => void) | undefined;
 
@@ -80,6 +83,7 @@ export function openComputer({ computer, name, update, link }: {
       status, shared, recovery, session: { client, listeners, online },
       feed: {
         me: computer.owner, online, commands, peers: [{ device: computer.name, session: computer.owner }],
+        refreshModels: shared?.refreshModels ? refreshModels : undefined,
         threads: shared ? [{ device: computer.name, thread, surface: "Projects", title: computer.name, messages: [], catalog: catalog(shared) }] : [],
       },
     });
@@ -90,10 +94,15 @@ export function openComputer({ computer, name, update, link }: {
     return {
       version: 2, seen: ++version, canQueue: true, modes, results,
       access: { create: true, send: true, decide: true, stop: true },
-      providers: from.providers.map(id => ({
-        id, label: id, defaultModel: "", defaultThinking: null,
-        models: (from.models?.[id] ?? []).map(model => ({ id: model, label: model })),
-      })),
+      providers: from.providers.map(id => {
+        const models = from.models?.[id] ?? [];
+        const current = from.defaultModels?.[id];
+        return {
+          id, label: id, defaultThinking: null, ...probes.get(id),
+          defaultModel: current && models.includes(current) ? current : "",
+          models: models.map(model => ({ id: model, label: from.modelNames?.[id]?.[model] || model })),
+        };
+      }),
       // The computer calls every original folder "Main".
       projects: spaces.flatMap((space, index) => space.managed ? []
         : [{ id: space.id, name: from.projects[index]?.split(/[\\/]/).at(-1) || space.name, agents: from.providers }]),
@@ -132,12 +141,38 @@ export function openComputer({ computer, name, update, link }: {
     };
   }
 
+  // The Agent updates its cache and returns only a flag. Read the catalog again
+  // even on failure, since a provider may have been removed on the computer.
+  async function refreshModels(provider: string, force = false) {
+    if (closed || !online || !client || !shared?.refreshModels || !shared.providers.includes(provider)) return;
+    const previous = probes.get(provider);
+    if (previous && (!force || previous.loading)) return;
+    const probe = { loading: true };
+    probes.set(provider, probe);
+    publish();
+    let modelError: string | undefined;
+    try {
+      const { refreshed } = await client.call("models", { provider });
+      if (!refreshed) modelError = "No models reported. Check the provider on the desktop and try again.";
+    } catch (error) {
+      modelError = text(error);
+    }
+    if (closed || probes.get(provider) !== probe) return;
+    await refresh();
+    if (closed || probes.get(provider) !== probe) return;
+    if (listStale) modelError ??= "Could not load the updated models. Try again.";
+    probes.set(provider, { loading: false, modelError });
+    publish();
+  }
+
   // One read at a time. Changes that arrive meanwhile are read together afterwards.
   async function refresh(all = false) {
     listStale = true;
     listAll ||= all;
-    if (listing || !client || !online) return;
-    listing = true;
+    if (!client || !online) return;
+    return listing ??= readCatalog(client);
+  }
+  async function readCatalog(client: Session["client"]) {
     try {
       while (listStale && online) {
         listStale = false;
@@ -153,13 +188,14 @@ export function openComputer({ computer, name, update, link }: {
           offset += page.chats.length;
         }
         shared = first;
+        for (const id of probes.keys()) if (!first.providers.includes(id)) probes.delete(id);
         rows = [...found.values()];
         publish();
       }
     } catch {
       listStale = listAll = true;
       again();
-    } finally { listing = false; }
+    } finally { listing = undefined; }
   }
   function again() {
     clearTimeout(retry);
@@ -343,6 +379,7 @@ export function openComputer({ computer, name, update, link }: {
         const opened = connected && !online;
         status = label;
         online = connected;
+        if (!online) probes.clear();
         publish();
         if (!opened) return;
         void refresh(!shared);

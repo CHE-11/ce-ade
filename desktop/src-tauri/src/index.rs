@@ -59,6 +59,7 @@ static INDEX_JOBS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
 #[derive(Default)]
 struct ProjectIndex {
     files: Vec<String>,
+    hidden: HashSet<String>,
     /// Parent directories of `files`, filled on the first folder mention.
     folders: Vec<String>,
     folders_ready: bool,
@@ -331,7 +332,8 @@ fn walker(root: &Path, overrides: Option<Override>, ignore_set: Option<Gitignore
 
 #[cfg(test)]
 fn walk_files(root: &Path) -> (Vec<String>, bool) {
-    walk_files_with(root, &|_, _| {}, &AtomicBool::new(false), None)
+    let (files, truncated, _) = walk_files_with(root, &|_, _| {}, &AtomicBool::new(false), None);
+    (files, truncated)
 }
 
 fn walk_files_with(
@@ -339,8 +341,9 @@ fn walk_files_with(
     progress: &(dyn Fn(usize, &str) + Sync),
     cancelled: &AtomicBool,
     ignore_set: Option<Gitignore>,
-) -> (Vec<String>, bool) {
+) -> (Vec<String>, bool, HashSet<String>) {
     let found = Mutex::new(Vec::new());
+    let hidden = Mutex::new(HashSet::new());
     let count = AtomicUsize::new(0);
     let truncated = AtomicBool::new(false);
     walker(root, None, ignore_set).build_parallel().run(|| {
@@ -351,6 +354,11 @@ fn walk_files_with(
             let Ok(entry) = entry else {
                 return WalkState::Continue;
             };
+            if crate::files::is_hidden(|| entry.metadata().ok())
+                && let Some(path) = relative_of(root, entry.path())
+            {
+                hidden.lock().unwrap_or_else(|e| e.into_inner()).insert(path);
+            }
             if !entry.file_type().is_some_and(|kind| kind.is_file()) {
                 return WalkState::Continue;
             }
@@ -379,7 +387,8 @@ fn walk_files_with(
         .into_inner()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     files.sort_by_cached_key(|path| path.to_lowercase());
-    (files, truncated.load(Ordering::Relaxed))
+    let hidden = hidden.into_inner().unwrap_or_else(|e| e.into_inner());
+    (files, truncated.load(Ordering::Relaxed), hidden)
 }
 
 /// Walks the project and replaces its file list. Emits `index-ready` when done.
@@ -436,7 +445,7 @@ pub fn index_project(app: &AppHandle, project: &Path) -> Result<IndexStatus, Str
             .checked_sub(std::time::Duration::from_millis(200))
             .unwrap_or_else(Instant::now),
     );
-    let (files, truncated) = walk_files_with(project, &|seen, current_file| {
+    let (files, truncated, hidden) = walk_files_with(project, &|seen, current_file| {
         let current = lock()
             .get(&progress_key)
             .is_some_and(|entry| entry.generation == generation);
@@ -476,6 +485,7 @@ pub fn index_project(app: &AppHandle, project: &Path) -> Result<IndexStatus, Str
         }
         entry.generation = generation;
         entry.files = files;
+        entry.hidden = hidden;
         invalidate_folders(entry);
         entry.ready = true;
         entry.truncated = truncated;
@@ -550,14 +560,19 @@ pub fn apply_watcher_changes(project: &Path, changes: &[(String, bool)]) -> bool
     for (relative, structural) in changes {
         let full = project.join(relative);
         let name = relative.rsplit('/').next().unwrap_or(relative);
-        let hidden = skipped(name) || skipped(relative);
+        let skip = skipped(name) || skipped(relative);
         let ignored = entry.ignore_set.as_ref().is_some_and(|set| {
             matches!(set.matched_path_or_any_parents(&full, full.is_dir()), Match::Ignore(_))
         });
+        if !skip && !ignored && crate::files::is_hidden(|| full.symlink_metadata().ok()) {
+            changed |= entry.hidden.insert(relative.clone());
+        } else {
+            changed |= entry.hidden.remove(relative);
+        }
         let position = entry
             .files
             .binary_search_by(|probe| probe.to_lowercase().cmp(&relative.to_lowercase()));
-        if full.is_file() && !hidden && !ignored {
+        if full.is_file() && !skip && !ignored {
             if let Err(index) = position {
                 if entry.files.len() < MAX_INDEXED_FILES {
                     entry.files.insert(index, relative.clone());
@@ -565,7 +580,7 @@ pub fn apply_watcher_changes(project: &Path, changes: &[(String, bool)]) -> bool
                 }
             }
         } else if full.is_dir() {
-            if hidden || ignored || !*structural {
+            if skip || ignored || !*structural {
                 continue;
             }
             entry.ready = false;
@@ -577,6 +592,7 @@ pub fn apply_watcher_changes(project: &Path, changes: &[(String, bool)]) -> bool
                 changed = true;
             }
             let prefix = format!("{}/", relative.to_lowercase());
+            entry.hidden.retain(|path| !path.to_lowercase().starts_with(&prefix));
             let before = entry.files.len();
             entry
                 .files
@@ -1304,6 +1320,23 @@ pub(crate) fn graph_inventory(project: &Path, changed: Option<&std::collections:
     }).cloned().collect())
 }
 
+#[derive(Serialize)]
+pub struct ExplorerIndex {
+    files: Vec<String>,
+    hidden: Vec<String>,
+    truncated: bool,
+}
+
+pub fn explorer_index(project: &Path) -> Option<ExplorerIndex> {
+    let map = lock();
+    let entry = map.get(&project_key(project))?;
+    entry.ready.then(|| ExplorerIndex {
+        files: entry.files.clone(),
+        hidden: entry.hidden.iter().cloned().collect(),
+        truncated: entry.truncated,
+    })
+}
+
 pub fn indexed_files(project: &Path) -> Option<Vec<String>> {
     let map = lock();
     let entry = map.get(&project_key(project))?;
@@ -1314,7 +1347,7 @@ pub fn indexed_files(project: &Path) -> Option<Vec<String>> {
 /// Use a fresh walk with the same exclusions as the Explorer.
 pub fn move_files(app: &AppHandle, project: &Path) -> Result<Vec<String>, String> {
     let ignore = index_ignore_for_project(app, project)?;
-    let (files, truncated) =
+    let (files, truncated, _) =
         walk_files_with(project, &|_, _| {}, &AtomicBool::new(false), Some(ignore));
     if truncated {
         return Err("Too many files to update imports. Narrow the project index first.".into());
@@ -1809,7 +1842,7 @@ mod tests {
         let project = temp_project("cancelled");
         fs::write(project.join("file.txt"), "text").unwrap();
         let cancelled = std::sync::atomic::AtomicBool::new(true);
-        let (files, truncated) = super::walk_files_with(&project, &|_, _| panic!("cancelled walk reported progress"), &cancelled, None);
+        let (files, truncated, _) = super::walk_files_with(&project, &|_, _| panic!("cancelled walk reported progress"), &cancelled, None);
         assert!(files.is_empty());
         assert!(!truncated);
         fs::remove_dir_all(project).unwrap();
@@ -1907,7 +1940,7 @@ mod tests {
         fs::write(project.join("debug.log"), "x").unwrap();
         fs::write(project.join("keep.log"), "x").unwrap();
         let rules = super::build_index_ignore(&project, "build/\n*.log\n!keep.log\n", "").unwrap();
-        let (files, truncated) = super::walk_files_with(
+        let (files, truncated, _) = super::walk_files_with(
             &project,
             &|_, _| {},
             &std::sync::atomic::AtomicBool::new(false),
@@ -1929,7 +1962,7 @@ mod tests {
             "*.log\n",
             "!keep.log\nprivate.txt\n",
         ).unwrap();
-        let (files, _) = super::walk_files_with(
+        let (files, _, _) = super::walk_files_with(
             &project,
             &|_, _| {},
             &std::sync::atomic::AtomicBool::new(false),

@@ -139,6 +139,7 @@ export interface DirEntry {
   name: string;
   relativePath: string;
   kind: DirKind;
+  hidden?: boolean;
 }
 
 export interface DirSearch {

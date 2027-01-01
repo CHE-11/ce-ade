@@ -1,4 +1,5 @@
 import { Brain, Boxes, Cpu, Route } from "lucide-react";
+import { useEffect } from "react";
 import type { Catalog, Inference, Provider, QueueAction, QueuedMessage } from "../lib/catalog";
 import { Combobox } from "./Combobox";
 import { QueueDrawer, visibleQueue } from "./QueueDrawer";
@@ -20,6 +21,7 @@ export function ChatOptions({
   catalog,
   agents,
   agent,
+  refreshModels,
   choose,
   value,
   change,
@@ -34,6 +36,7 @@ export function ChatOptions({
   catalog: Catalog;
   agents: string[];
   agent: string;
+  refreshModels?: (provider: string) => Promise<void>;
   choose?: (id: string) => void;
   value?: Inference;
   change: (choice: Inference) => void;
@@ -46,6 +49,10 @@ export function ChatOptions({
   settings?: boolean;
 }) {
   const provider = catalog.providers?.find((p) => p.id === agent);
+  const providerId = settings && provider?.id;
+  useEffect(() => {
+    if (providerId) void refreshModels?.(providerId);
+  }, [providerId, refreshModels]);
   const configurable = provider;
   const queued = visibleQueue(queue);
   const showSettings = settings && (!!configurable || !!choose);
@@ -86,10 +93,8 @@ export function ChatOptions({
                     value: "",
                     label:
                       provider.loading && !provider.models.length ? "Loading models…" : "Provider default",
-                    detail:
-                      !provider.loading && !provider.models.length
-                        ? "No models listed by desktop"
-                        : undefined,
+                    detail: provider.modelError ? "Refresh failed. Retry on Desktops."
+                      : !provider.loading && !provider.models.length ? "No models listed by desktop" : undefined,
                   },
                   ...provider.models.map((m) => ({
                     value: m.id,

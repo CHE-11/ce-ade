@@ -2,7 +2,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { initialCatalog, simulate } from "../../src/app/demo/DemoShell";
 import { ChatOptions, availableChoice } from "../../src/components/ChatOptions";
+import { DesktopModels } from "../../src/components/CompanionShell";
 import { demo } from "../../src/lib/demo";
+import type { Feed } from "../../src/lib/feed";
 
 const catalog = initialCatalog(demo());
 it("keeps the original chat, transcript and worktree across provider changes and later sends", () => {
@@ -32,6 +34,29 @@ const props = {
   choose: () => {},
   change: () => {},
 };
+
+it("shows model refresh only on supported desktops and disables it when offline or busy", () => {
+  const provider = catalog.providers![0];
+  const feed: Feed = {
+    online: true, me: "office", peers: [], commands: [],
+    threads: [{ device: "Office", thread: "workspace", surface: "Projects", title: "Office", messages: [],
+      catalog: { ...catalog, providers: [{ ...provider, modelError: "Check sign-in" }] } }],
+  };
+  const render = () => renderToStaticMarkup(<DesktopModels feed={feed} />);
+  expect(render()).toBe("");
+  feed.refreshModels = async () => {};
+  expect(render()).toContain("Models on Office");
+  expect(render()).toContain('aria-label="Refresh models for Codex"');
+  expect(render()).toContain("Check sign-in");
+  expect(render()).not.toContain("disabled");
+  feed.online = false;
+  expect(render()).toContain("disabled");
+  feed.online = true;
+  feed.threads[0].catalog!.providers = [{ ...provider, loading: true, models: [] }];
+  expect(render()).toContain("Refreshing…");
+  expect(render()).toContain("disabled");
+  expect(renderToStaticMarkup(<ChatOptions {...props} catalog={feed.threads[0].catalog!} />)).toContain("Loading models…");
+});
 
 it("offers only the selected desktop provider's models and shows its inherited thinking level", () => {
   const value = { model: "Codex-fast", thinking: null };

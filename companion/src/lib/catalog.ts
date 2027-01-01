@@ -38,6 +38,7 @@ export type Provider = {
   defaultModel: string;
   defaultThinking: string | null;
   loading?: boolean;
+  modelError?: string;
 };
 export type Chat = {
   /** Opaque provider session behind this stable conversation ID. */

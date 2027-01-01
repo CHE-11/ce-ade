@@ -1466,6 +1466,11 @@ async fn mention_search(
 }
 
 #[tauri::command]
+async fn explorer_index(project: String) -> Result<Option<index::ExplorerIndex>, String> {
+    blocking(move || Ok(index::explorer_index(Path::new(&project)))).await
+}
+
+#[tauri::command]
 async fn indexed_files(project: String) -> Result<Vec<String>, String> {
     blocking(move || Ok(index::indexed_files(Path::new(&project)).unwrap_or_default())).await
 }
@@ -3131,6 +3136,7 @@ pub fn run() {
             mention_search,
             mention_search_projects,
             indexed_files,
+            explorer_index,
             find_symbol_exports,
             search_text,
             search_projects,

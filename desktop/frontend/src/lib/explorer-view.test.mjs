@@ -5,29 +5,47 @@ import test from "node:test";
 const hooks = registerHooks({
   resolve(name, context, next) {
     if (name === "./workspace-state") {
-      return next("data:text/javascript,export const readState = () => {}, writeState = () => {}");
+      return next("data:text/javascript," + encodeURIComponent(`
+        const state = new Map([["explorerView", { changedOnly: true }]]);
+        export const readState = key => state.get(key);
+        export const writeState = (key, value) => state.set(key, value);
+      `));
     }
     return next(["./paths", "./tree"].includes(name) ? name + ".ts" : name, context);
   },
 });
-const { explorerHiddenMatcher, explorerSearchRows, explorerView, handleExplorerVisibilityShortcut, isExplorerDotPath } = await import("./explorer-view.ts");
+const { explorerHiddenMatcher, explorerHiddenPaths, explorerSearchRows, explorerView, handleExplorerVisibilityShortcut } = await import("./explorer-view.ts");
+const initial = await import("./explorer-view.ts?initial");
+const restored = await import("./explorer-view.ts?restored");
 hooks.deregister();
 
-test("hidden row indicators match the paths removed by the visibility toggle", () => {
-  const paths = [".env", ".config/app", "src\\.cache\\index.ts", "app.test.ts", "private", ""];
-  const marked = paths.filter(isExplorerDotPath);
-  assert.deepEqual(marked, paths.slice(0, 3));
-  assert.deepEqual(paths.filter(explorerHiddenMatcher(true)), marked);
-  assert.deepEqual(paths.filter(explorerHiddenMatcher(true, path => path === "private")), [...marked, "private"]);
+test("auto-reveal defaults on and remembers an opt-out across view changes and reloads", () => {
+  assert.equal(initial.explorerView().autoReveal, true);
+  initial.setExplorerView({ autoReveal: false });
+  initial.setExplorerView({ flat: true });
+  assert.equal(restored.explorerView().autoReveal, false);
+  assert.equal(restored.explorerView().changedOnly, true);
+  assert.equal(restored.explorerView().flat, true);
+  restored.setExplorerView({ autoReveal: true, flat: false });
 });
 
-test("Ctrl+H toggles dotfiles once per press without changing other filters", () => {
-  const paths = [".git", ".git/config", ".env", "src/.cache/index.ts", "src/app.ts", "private"];
+test("only attribute-hidden entries get indicators, and hidden parents suppress flat results", () => {
+  const marked = explorerHiddenPaths({
+    a: [{ relativePath: "a/.env", hidden: false }, { relativePath: "a/private", hidden: true }],
+  }, ["a/.env", "b/secret.txt"]);
+  assert.deepEqual([...marked].sort(), ["a/private", "b/secret.txt"]);
+  const paths = ["a/.env", "a/.config/app", "a/private/report", "b/private/report", "b/secret.txt"];
+  assert.deepEqual(paths.filter(explorerHiddenMatcher(marked)), ["a/private/report", "b/secret.txt"]);
+});
+
+test("Ctrl+H toggles hidden attributes once per press without changing other filters", () => {
+  const paths = ["hidden", "hidden/config", ".env", "src/.cache/index.ts", "src/app.ts", "private"];
+  const marked = new Set(["hidden", "src/app.ts"]);
   const visible = () => {
-    const hidden = explorerHiddenMatcher(explorerView().hideDotfiles, path => path === "private");
+    const hidden = explorerHiddenMatcher(explorerView().hideHiddenFiles ? marked : null, path => path === "private");
     return paths.filter(path => !hidden?.(path));
   };
-  assert.equal(explorerView().hideDotfiles, false);
+  assert.equal(explorerView().hideHiddenFiles, false);
   assert.deepEqual(visible(), paths.slice(0, -1));
   const press = (overrides = {}) => {
     let prevented = false, stopped = false;
@@ -43,7 +61,7 @@ test("Ctrl+H toggles dotfiles once per press without changing other filters", ()
   }
   assert.deepEqual(press(), [true, true]);
   assert.deepEqual(press({ repeat: true }), [true, true]);
-  assert.deepEqual(visible(), ["src/app.ts"]);
+  assert.deepEqual(visible(), [".env", "src/.cache/index.ts"]);
   assert.deepEqual(press({ key: "H" }), [true, true]);
   assert.deepEqual(visible(), paths.slice(0, -1));
 });

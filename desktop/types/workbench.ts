@@ -44,6 +44,12 @@ export interface HeadFile {
   binary: boolean;
 }
 
+export interface ExplorerIndex {
+  files: string[];
+  hidden: string[];
+  truncated: boolean;
+}
+
 export interface IndexStatus {
   /** Lowercased with forward slashes on Windows. Compare with `projectKey`. */
   project: string;

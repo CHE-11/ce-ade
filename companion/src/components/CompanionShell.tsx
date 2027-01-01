@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMobileViewport } from "../hooks/useMobileViewport";
-import { Archive, ArrowLeft, FolderPlus, LogOut, Plus, Monitor, Square, Trash2, X } from "lucide-react";
+import { Archive, ArrowLeft, FolderPlus, LogOut, Plus, Monitor, RefreshCw, Square, Trash2, X } from "lucide-react";
 import { Combobox } from "./Combobox";
 import { ChatOptions, availableChoice } from "./ChatOptions";
 import { visibleQueue } from "./QueueDrawer";
@@ -179,6 +179,34 @@ function ConnectionNotice({ problems, onLeave }: {
     </dialog>
   );
 }
+export function DesktopModels({ feed }: { feed: Feed }) {
+  const { refreshModels } = feed;
+  const desktop = feed.threads[0];
+  const providers = desktop?.catalog?.providers;
+  if (!refreshModels || !providers?.length) return null;
+  return (
+    <div id="companion-desktop-models" className="wrap-anywhere">
+      <h2>Models on {desktop.device}</h2>
+      {providers.map(({ id, label, models, loading, modelError }) => (
+        <div key={id} className="flex items-center gap-3 py-1">
+          <div className="min-w-0 flex-1">
+            {label}
+            <small role="status" className="text-[var(--muted)]">
+              {loading ? "Refreshing…" : models.length + (models.length === 1 ? " model" : " models")}
+            </small>
+            {modelError && <small role="alert">{modelError}</small>}
+          </div>
+          <button id={"companion-refresh-models-" + id} className="min-h-11 shrink-0 px-2"
+            aria-label={"Refresh models for " + label} disabled={!feed.online || loading}
+            onClick={() => void refreshModels(id, true)}>
+            <RefreshCw size={16} /> Refresh
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function DesktopRows({
   rows, selected, showAll, allStatus, onSelect, onForget, onDisconnect,
 }: {
@@ -854,6 +882,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
             </small>}
             {!created && (d.data.access.send || visibleQueue(chat?.queue).length > 0) && (
               <ChatOptions catalog={d.data} agent={providerId} agents={(owner ?? selectedProject)?.agents ?? []}
+                refreshModels={n === tab && !offline ? feed.refreshModels : undefined}
                 value={inference ?? (switching ? undefined : chat?.inference)} existing={!!entry}
                 disabled={!!blocked || offline || chat?.status === "running"}
                 queue={chat?.queue}
@@ -1048,6 +1077,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
                 onForget={requestForget}
                 onDisconnect={requestDisconnect}
               />}
+              <DesktopModels feed={feed} />
               {!items.length && <>
                 <p>Open ce-ade on a desktop and enable Companion.</p>
                 <button

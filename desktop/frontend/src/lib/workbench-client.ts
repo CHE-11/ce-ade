@@ -17,6 +17,7 @@ import type {
 } from "../../../types/git";
 import type {
   BinaryFile,
+  ExplorerIndex,
   FileStat,
   HeadFile,
   IndexStatus,
@@ -150,6 +151,10 @@ export function indexIgnore() {
 
 export function saveIndexIgnore(text: string) {
   return invoke<void>("save_index_ignore", { text });
+}
+
+export function explorerIndex(project: string) {
+  return invoke<ExplorerIndex | null>("explorer_index", { project });
 }
 
 /** Relative paths from the project index. Empty until the index is ready. */

@@ -75,6 +75,48 @@ beforeEach(async () => {
 });
 afterEach(() => { session.stop(); vi.unstubAllGlobals(); });
 
+it("discovers only the requested provider and reads its names and default from the next list", async () => {
+  expect(view.feed.refreshModels).toBeUndefined();
+  const cached = { ...view.shared!, refreshModels: true, providers: ["codex", "other"], models: {} };
+  computer.answers.list = () => cached;
+  computer.change({ list: true });
+  await vi.waitFor(() => expect(view.feed.refreshModels).toBeDefined());
+  computer.answers.models = () => {
+    computer.answers.list = () => ({ ...cached, models: { codex: ["fast", "pro"] },
+      modelNames: { codex: { fast: "Fast model" } }, defaultModels: { codex: "fast" } });
+    return { refreshed: true };
+  };
+  const refresh = view.feed.refreshModels!;
+  const first = refresh("codex");
+  expect(catalog().providers![0].loading).toBe(true);
+  await Promise.all([first, refresh("codex", true)]);
+  await refresh("codex");
+  expect(computer.calls.filter(call => call.op === "models")).toEqual([{ op: "models", provider: "codex" }]);
+  expect(catalog().providers![0]).toMatchObject({ loading: false, defaultModel: "fast",
+    models: [{ id: "fast", label: "Fast model" }, { id: "pro", label: "pro" }] });
+  await refresh("codex", true);
+  expect(computer.calls.filter(call => call.op === "models")).toHaveLength(2);
+});
+
+it("keeps cached models on discovery failure and permits retry and rediscovery after reconnect", async () => {
+  const cached = { ...view.shared!, refreshModels: true };
+  computer.answers.list = () => cached;
+  computer.change({ list: true });
+  await vi.waitFor(() => expect(view.feed.refreshModels).toBeDefined());
+  computer.answers.models = () => { throw Error("Check sign-in"); };
+  await view.feed.refreshModels!("codex");
+  expect(catalog().providers![0]).toMatchObject({ loading: false, modelError: "Check sign-in", models: [{ id: "fast" }] });
+  computer.answers.models = () => ({ refreshed: true });
+  await view.feed.refreshModels!("codex", true);
+  expect(catalog().providers![0].modelError).toBeUndefined();
+  computer.status(false);
+  await view.feed.refreshModels?.("codex", true);
+  computer.status(true);
+  await vi.waitFor(() => expect(view.feed.refreshModels).toBeDefined());
+  await view.feed.refreshModels!("codex");
+  expect(computer.calls.filter(call => call.op === "models")).toHaveLength(3);
+});
+
 it("lists projects without their worktrees and puts each chat under its project", async () => {
   expect(view.feed.online).toBe(true);
   expect(catalog().projects).toEqual([{ id: "main", name: "site", agents: ["codex"] }]);

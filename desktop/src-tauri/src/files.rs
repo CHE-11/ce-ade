@@ -20,6 +20,27 @@ pub struct DirEntry {
     pub name: String,
     pub relative_path: String,
     pub kind: DirKind,
+    pub hidden: bool,
+}
+
+/// Read the entry's own flags, never infer visibility from its name.
+pub(crate) fn is_hidden(metadata: impl FnOnce() -> Option<fs::Metadata>) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
+        metadata().is_some_and(|m| m.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        metadata().is_some_and(|m| m.st_flags() & libc::UF_HIDDEN != 0)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = metadata;
+        false
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -57,6 +78,7 @@ pub fn list_directory(repo: &Path, relative: &str) -> Result<Vec<DirEntry>, Stri
             name,
             relative_path,
             kind: entry_kind(&item.path()),
+            hidden: is_hidden(|| item.metadata().ok()),
         });
     }
     sort_entries(&mut entries);
@@ -111,6 +133,7 @@ pub fn search_directory(repo: &Path, query: &str) -> Result<DirSearch, String> {
                     name: name.clone(),
                     relative_path: relative_path.clone(),
                     kind,
+                    hidden: is_hidden(|| item.metadata().ok()),
                 });
             }
             if kind == DirKind::Folder && descend_into(&path, &root, &mut seen) {
@@ -912,6 +935,26 @@ mod tests {
             Path::new(r"C:\Work\Repos-other\app")
         ));
         assert!(!is_strict_child(root, Path::new(r"C:\Work")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hidden_attributes_do_not_depend_on_dot_prefixes() {
+        let root = scratch("hidden");
+        fs::create_dir_all(root.join("private")).unwrap();
+        fs::write(root.join("secret.txt"), "").unwrap();
+        fs::write(root.join(".env"), "").unwrap();
+        fs::create_dir(root.join(".config")).unwrap();
+        for name in ["private", "secret.txt"] {
+            assert!(std::process::Command::new("attrib")
+                .arg("+H").arg(root.join(name)).status().unwrap().success());
+        }
+        let rows = list_directory(&root, "").unwrap();
+        assert_eq!(rows.len(), 4);
+        for row in rows {
+            assert_eq!(row.hidden, matches!(row.name.as_str(), "private" | "secret.txt"));
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

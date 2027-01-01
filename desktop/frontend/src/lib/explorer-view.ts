@@ -4,10 +4,11 @@ import { dirName, fileName } from "./paths";
 import { readState, writeState } from "./workspace-state";
 
 export type ExplorerView = {
+  autoReveal: boolean;
   changedOnly: boolean;
   agentOnly: boolean;
   flat: boolean;
-  hideDotfiles: boolean;
+  hideHiddenFiles: boolean;
 };
 
 export type ExplorerRow = {
@@ -24,13 +25,15 @@ const listeners = new Set<(view: ExplorerView) => void>();
 
 function readView(): StoredView {
   const saved = readState<unknown>(KEY, null);
-  const record = saved && typeof saved === "object" && !Array.isArray(saved) ? { ...(saved as Record<string, unknown>) } : {};
+  const { hideDotfiles, ...record } = saved && typeof saved === "object" && !Array.isArray(saved) ? saved as Record<string, unknown> : {};
   return {
     ...record,
+    // Older Explorer views always followed the active file.
+    autoReveal: record.autoReveal !== false,
     changedOnly: record.changedOnly === true,
     agentOnly: record.agentOnly === true,
     flat: record.flat === true,
-    hideDotfiles: record.hideDotfiles === true,
+    hideHiddenFiles: (record.hideHiddenFiles ?? hideDotfiles) === true,
   };
 }
 
@@ -59,8 +62,8 @@ export function useExplorerView() {
   return view;
 }
 
-export function toggleExplorerDotfiles() {
-  setExplorerView({ hideDotfiles: !explorerView().hideDotfiles });
+export function toggleExplorerHiddenFiles() {
+  setExplorerView({ hideHiddenFiles: !explorerView().hideHiddenFiles });
 }
 
 export function handleExplorerVisibilityShortcut(event: React.KeyboardEvent) {
@@ -68,12 +71,31 @@ export function handleExplorerVisibilityShortcut(event: React.KeyboardEvent) {
   if (event.key.toLowerCase() !== "h") return;
   event.preventDefault();
   event.stopPropagation();
-  if (!event.repeat) toggleExplorerDotfiles();
+  if (!event.repeat) toggleExplorerHiddenFiles();
 }
 
-export function explorerHiddenMatcher(hideDotfiles: boolean, excluded?: (path: string) => boolean) {
-  if (!hideDotfiles) return excluded;
-  return (path: string) => /(^|[\\/])\./.test(path) || excluded?.(path) === true;
+export function explorerHiddenPaths(entries: Record<string, DirEntry[]>, indexed: string[]) {
+  const hidden = new Set(indexed);
+  // A newly read directory takes precedence over the last index snapshot.
+  for (const children of Object.values(entries)) {
+    for (const item of children) {
+      if (item.hidden) hidden.add(item.relativePath);
+      else hidden.delete(item.relativePath);
+    }
+  }
+  return hidden;
+}
+
+export function explorerHiddenMatcher(hidden: ReadonlySet<string> | null, excluded?: (path: string) => boolean) {
+  if (!hidden?.size) return excluded;
+  return (path: string) => {
+    if (excluded?.(path)) return true;
+    // Flat lists and search results can include descendants of a hidden folder.
+    for (let part = path; part; part = dirName(part)) {
+      if (hidden.has(part)) return true;
+    }
+    return false;
+  };
 }
 
 export function parentFolders(path: string) {

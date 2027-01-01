@@ -13,11 +13,14 @@ import {
   Copy,
   Scissors,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileText,
   FilePlus,
   Folder,
   FolderPlus,
   FolderSync,
+  GalleryVertical,
   LightbulbOff,
   List,
   ListFilter,
@@ -44,6 +47,7 @@ import { useExplorerIgnore } from "../../../lib/use-explorer-ignore";
 import {
   childEntries,
   explorerHiddenMatcher,
+  explorerHiddenPaths,
   explorerRowHeight,
   explorerSearchRows,
   folderOpen,
@@ -52,7 +56,7 @@ import {
   handleExplorerVisibilityShortcut,
   parentFolders,
   setExplorerView,
-  toggleExplorerDotfiles,
+  toggleExplorerHiddenFiles,
   treeRows,
   useExplorerView,
   type ExplorerSearchItem,
@@ -72,7 +76,7 @@ import { domId, messageOf, missingFolderError } from "../../../lib/tree";
 import type { Workspace } from "../../../lib/use-git-ui";
 import { cancelPathDrag, startPathDrag, usePathDragHover, usePathDragPoint } from "../../../lib/path-drag";
 import { dragHas, isPathDrag, readPathDrag } from "../../../lib/workbench-drag";
-import { createFile, createFolder, deleteProjectPath, importPaths, indexedFiles, indexStatus, renameProjectPath, statPath } from "../../../lib/workbench-client";
+import { createFile, createFolder, deleteProjectPath, explorerIndex, importPaths, renameProjectPath, statPath } from "../../../lib/workbench-client";
 import { explorerDestination, type ConflictChoice as Choice } from "../../../lib/explorer-conflict";
 import { Button } from "../../Button";
 import { Dialog } from "../../Dialogs/Dialog";
@@ -171,11 +175,17 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const rowHeight = appearance?.rowHeight;
   const iconSize = appearance?.iconSize ?? "1.08em";
   const view = useExplorerView();
+  const { autoReveal = true } = view;
   const globs = chatFiles?.hiddenFileGlobs;
-  const isHidden = useMemo(() => {
-    const hidden = explorerHiddenMatcher(view.hideDotfiles, globs ? hiddenFileMatcher(globs) : undefined);
-    return hidden && isMultiRoot ? (path: string) => hidden(resolveLocation(path).relativePath) : hidden;
-  }, [view.hideDotfiles, globs, isMultiRoot, resolveLocation]);
+  const [indexedHidden, setIndexedHidden] = useState<string[]>([]);
+  const hiddenPaths = useMemo(() => explorerHiddenPaths(entries, indexedHidden), [entries, indexedHidden]);
+  const excluded = useMemo(() => {
+    if (!globs) return undefined;
+    const matches = hiddenFileMatcher(globs);
+    return matches && isMultiRoot ? (path: string) => matches(resolveLocation(path).relativePath) : matches;
+  }, [globs, isMultiRoot, resolveLocation]);
+  const isHidden = useMemo(() => explorerHiddenMatcher(view.hideHiddenFiles ? hiddenPaths : null, excluded),
+    [view.hideHiddenFiles, hiddenPaths, excluded]);
   // Keep the shared directory cache intact so toggling visibility needs no disk reads.
   const visibleEntries = useMemo(() => {
     if (!isHidden) return entries;
@@ -360,6 +370,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     setBatch(null);
     setDraft(null);
     setFlatFiles(null);
+    setIndexedHidden([]);
     setFlatReady(false);
     setFlatTruncated(false);
     setFlatError(null);
@@ -575,11 +586,15 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
     const pull = () => {
       void Promise.all(
         targetRoots.map(async (item) => {
-          const status = await indexStatus(item.path);
-          if (!status.ready) return { ready: false, truncated: status.truncated, files: [] as string[] };
-          const files = await indexedFiles(item.path);
+          const index = await explorerIndex(item.path);
+          if (!index) return { ready: false, truncated: false, files: [], hidden: [] };
           const prefix = roots ? `${item.id}/` : "";
-          return { ready: true, truncated: status.truncated, files: files.map((file) => `${prefix}${file}`) };
+          return {
+            ready: true,
+            truncated: index.truncated,
+            files: index.files.map(file => prefix + file),
+            hidden: index.hidden.map(path => prefix + path),
+          };
         }),
       )
         .then((results) => {
@@ -591,6 +606,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
             return;
           }
           const files = results.flatMap((result) => result.files);
+          setIndexedHidden(results.flatMap(result => result.hidden));
           setFlatFiles((current) => (current && current.length === files.length && current.every((file, index) => file === files[index]) ? current : files));
           setFlatReady(true);
           setFlatTruncated(results.some((result) => result.truncated));
@@ -1074,7 +1090,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
   const activeRowPath = activeFilePath && !isHidden?.(activeFilePath) ? activeFilePath : null;
 
   useEffect(() => {
-    if (!visible || !activeRowPath) return;
+    if (!autoReveal || !visible || !activeRowPath) return;
     const frame = requestAnimationFrame(() => {
       selectSingle(activeRowPath);
       const missingParents = parentFolders(activeRowPath).filter((parent) => !expandedRef.current[parent]);
@@ -1097,9 +1113,12 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
       pendingAutoRevealRef.current = activeRowPath;
       scrollToRow(activeRowPath);
     });
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(frame);
+      if (pendingAutoRevealRef.current === activeRowPath) pendingAutoRevealRef.current = null;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, activeRowPath, stateKey]);
+  }, [autoReveal, visible, activeRowPath, stateKey]);
 
   useEffect(() => {
     const target = pendingAutoRevealRef.current;
@@ -1231,6 +1250,8 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
       return slash < 0 ? rootName : `${rootName}/${directory.slice(slash + 1)}`;
     })() : directory;
     const nodeLoc = resolveLocation(path);
+    const hidden = hiddenPaths.has(path);
+    const nameColor = hidden ? "text-zinc-400" : mark?.className;
     const ignored = ignoreMarks?.get(path);
     return (
       <div id={domId("explorer-node", path)} key={path} role="none">
@@ -1329,7 +1350,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
             <DraftInput id={sid("explorer-draft-input")} draft={draft} onChange={(value) => setDraft({ ...draft, value })} onCommit={() => void commitDraft()} onCancel={() => setDraft(null)} />
           ) : showPath ? (
             <>
-              <span id={domId("explorer-name", path)} className={cn("min-w-0 max-w-[55%] truncate", mark?.className)}>
+              <span id={domId("explorer-name", path)} className={cn("min-w-0 max-w-[55%] truncate", nameColor)}>
                 {entry.name}
               </span>
               {displayDirectory ? (
@@ -1341,7 +1362,7 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
               )}
             </>
           ) : (
-            <span id={domId("explorer-name", path)} className={cn("min-w-0 flex-1 truncate", mark?.className)}>
+            <span id={domId("explorer-name", path)} className={cn("min-w-0 flex-1 truncate", nameColor)}>
               {entry.name}
             </span>
           )}
@@ -1368,6 +1389,15 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
                 </span>
               ))}
             </span>
+          )}
+          {hidden && !renaming && (
+            <EyeOff
+              id={domId("explorer-hidden", path)}
+              size="1.08em"
+              className="shrink-0 text-zinc-400"
+              role="img"
+              aria-label={folder ? "Hidden folder" : "Hidden file"}
+            />
           )}
         </div>
         {nested && isOpen ? (
@@ -1485,9 +1515,8 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         </div>
       )}
       <div id={sid("explorer-actions")} className={cn(
-        "flex shrink-0 items-center justify-center border-b border-zinc-800",
+        "flex shrink-0 items-center justify-center border-b border-zinc-800 [&>button]:shrink",
         chatFiles?.hideHeader ? "h-9 gap-0.5 px-1" : "gap-1 px-2 pb-1",
-        chatFiles?.closeAction && "[&>button]:shrink",
         chatFiles?.hideHeader && shownDrop === "" && "bg-sky-500/15",
       )}>
         <HeaderButton
@@ -1505,6 +1534,14 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
         </HeaderButton>
         <HeaderButton id={sid("explorer-refresh")} label={chatFiles?.indexing ? "Refresh (indexing)" : "Refresh"} onClick={reloadOpen}>
           <RefreshCw size={13} className={chatFiles?.indexing ? "text-sky-400 motion-safe:animate-spin" : undefined} />
+        </HeaderButton>
+        <HeaderButton
+          id={sid("explorer-auto-reveal")}
+          label="Auto-reveal current file"
+          pressed={autoReveal}
+          onClick={() => setExplorerView({ autoReveal: !autoReveal })}
+        >
+          <GalleryVertical id={sid("explorer-auto-reveal-icon")} size={14} />
         </HeaderButton>
         <HeaderButton
           id={sid("explorer-collapse")}
@@ -1544,6 +1581,14 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
             ) : null}
           </span>
         </HeaderButton>}
+        <HeaderButton
+          id={sid("explorer-hidden-toggle")}
+          label={view.hideHiddenFiles ? "Show hidden files (Ctrl+H)" : "Hide hidden files (Ctrl+H)"}
+          pressed={!view.hideHiddenFiles}
+          onClick={toggleExplorerHiddenFiles}
+        >
+          <Eye id={sid("explorer-hidden-toggle-icon")} size={14} />
+        </HeaderButton>
         {chatFiles?.viewModeAction ?? (
           <HeaderButton id={sid("explorer-view-mode")} label={flat ? "View as tree" : "View as list"} pressed={flat} onClick={() => chatFiles ? setChatFlat(!flat) : setExplorerView({ flat: !flat })}>
             {flat ? <ListTree id={sid("explorer-view-mode-icon")} size={14} /> : <List id={sid("explorer-view-mode-icon")} size={14} />}
@@ -1751,12 +1796,12 @@ export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName,
           <ContextMenuItem
             id={sid("explorer-filter-hidden")}
             label="Show hidden files"
-            checked={!view.hideDotfiles}
-            icon={!view.hideDotfiles ? <Check /> : null}
+            checked={!view.hideHiddenFiles}
+            icon={!view.hideHiddenFiles ? <Check /> : null}
             trailing={<span id={sid("explorer-filter-hidden-shortcut")} className="text-zinc-400">Ctrl+H</span>}
             onClick={() => {
               setFilterMenu(null);
-              toggleExplorerDotfiles();
+              toggleExplorerHiddenFiles();
             }}
           />
         </ContextMenu>
