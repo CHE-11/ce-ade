@@ -10,6 +10,7 @@ export const MAX_PROJECTS_ROW_HEIGHT = 40;
 export const DEFAULT_PROJECTS_PADDING = 8;
 export const MIN_PROJECTS_PADDING = 0;
 export const MAX_PROJECTS_PADDING = 24;
+export const DEFAULT_PROJECT_BOTTOM_PADDING = 20;
 export const MAX_PROJECT_BOTTOM_PADDING = 50;
 
 /** Matches the file explorer so both trees share one default. */
@@ -27,7 +28,7 @@ export type ProjectsMetrics = {
 export const DEFAULT_PROJECTS_METRICS: ProjectsMetrics = {
   rowHeight: DEFAULT_PROJECTS_ROW_HEIGHT,
   padding: DEFAULT_PROJECTS_PADDING,
-  bottomPadding: 0,
+  bottomPadding: DEFAULT_PROJECT_BOTTOM_PADDING,
   textSize: DEFAULT_PROJECTS_TEXT_SIZE,
 };
 
@@ -51,7 +52,7 @@ function clampMetric(value: unknown, min: number, max: number, fallback: number)
 export function projectsMetricsFrom(input: Partial<ProjectsMetrics> | null | undefined): ProjectsMetrics {
   return {
     rowHeight: clampMetric(input?.rowHeight, MIN_PROJECTS_ROW_HEIGHT, MAX_PROJECTS_ROW_HEIGHT, DEFAULT_PROJECTS_ROW_HEIGHT),
-    bottomPadding: clampMetric(input?.bottomPadding, 0, MAX_PROJECT_BOTTOM_PADDING, 0),
+    bottomPadding: clampMetric(input?.bottomPadding, 0, MAX_PROJECT_BOTTOM_PADDING, DEFAULT_PROJECT_BOTTOM_PADDING),
     padding: clampMetric(input?.padding, MIN_PROJECTS_PADDING, MAX_PROJECTS_PADDING, DEFAULT_PROJECTS_PADDING),
     textSize: clampMetric(input?.textSize, MIN_PROJECTS_TEXT_SIZE, MAX_PROJECTS_TEXT_SIZE, DEFAULT_PROJECTS_TEXT_SIZE),
   };
