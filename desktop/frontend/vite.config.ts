@@ -49,7 +49,7 @@ export default defineConfig(({ command }) => ({
   },
   plugins: [react(), tailwindcss(), sharedWorkspaces, cacheMaintenance],
   resolve: {
-    dedupe: ["react", "react-dom", "lucide-react"],
+    dedupe: ["react", "react-dom", "lucide-react", "@noble/post-quantum"],
     alias: {
       "@": path.resolve(rootDir, "src"),
     },

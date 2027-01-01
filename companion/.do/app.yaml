@@ -22,7 +22,7 @@ static_sites:
   envs:
   - key: NEXT_PUBLIC_RELAY_ORIGIN
     scope: BUILD_TIME
-    value: https://relay.example.org
+    value: 
   github:
     branch: main
     deploy_on_push: false
