@@ -51,6 +51,7 @@ const MIN_PROJECTS_ROW_HEIGHT: u32 = 16;
 const MAX_PROJECTS_ROW_HEIGHT: u32 = 40;
 const DEFAULT_PROJECTS_PADDING: u32 = 8;
 const MAX_PROJECTS_PADDING: u32 = 24;
+const DEFAULT_PROJECTS_BOTTOM_PADDING: u32 = 20;
 const MAX_PROJECTS_BOTTOM_PADDING: u32 = 50;
 const DEFAULT_PROJECTS_TEXT_SIZE: u32 = 13;
 const MIN_PROJECTS_TEXT_SIZE: u32 = 8;
@@ -1240,7 +1241,7 @@ impl Default for PortableFile {
             keep_awake: Default::default(),
             projects_row_height: DEFAULT_PROJECTS_ROW_HEIGHT,
             projects_padding: DEFAULT_PROJECTS_PADDING,
-            projects_bottom_padding: 0,
+            projects_bottom_padding: DEFAULT_PROJECTS_BOTTOM_PADDING,
             projects_text_size: DEFAULT_PROJECTS_TEXT_SIZE,
             explorer_row_height: DEFAULT_EXPLORER_ROW_HEIGHT,
             explorer_padding: DEFAULT_EXPLORER_PADDING,
@@ -2592,7 +2593,9 @@ fn read_status_bar_task_gap<'de, D: serde::Deserializer<'de>>(deserializer: D) -
 
 fn read_project_bottom_padding<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(value.as_u64().unwrap_or_default().min(u64::from(MAX_PROJECTS_BOTTOM_PADDING)) as u32)
+    Ok(value.as_u64()
+        .unwrap_or(u64::from(DEFAULT_PROJECTS_BOTTOM_PADDING))
+        .min(u64::from(MAX_PROJECTS_BOTTOM_PADDING)) as u32)
 }
 
 const MAX_KEYBINDINGS: usize = 200;
@@ -4156,7 +4159,7 @@ mod tests {
         assert_eq!(loaded.projects_row_height, 22);
         assert_eq!(loaded.explorer_row_height, 28);
         assert_eq!(loaded.projects_padding, 8);
-        assert_eq!(loaded.projects_bottom_padding, 0);
+        assert_eq!(loaded.projects_bottom_padding, 20);
         assert_eq!(loaded.explorer_padding, 4);
         assert_eq!(loaded.projects_text_size, 12);
         assert_eq!(loaded.explorer_text_size, 13);
@@ -4184,6 +4187,14 @@ mod tests {
         assert_eq!(again.projects_text_size, customized.projects_text_size);
         assert_eq!(again.explorer_text_size, customized.explorer_text_size);
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn project_bottom_padding_preserves_none_and_defaults_invalid_values_to_medium() {
+        let none: super::PortableFile = serde_json::from_str(r#"{"projectsBottomPadding":0}"#).unwrap();
+        let invalid: super::PortableFile = serde_json::from_str(r#"{"projectsBottomPadding":null}"#).unwrap();
+        assert_eq!(none.normalize().projects_bottom_padding, 0);
+        assert_eq!(invalid.normalize().projects_bottom_padding, 20);
     }
 
     #[test]
