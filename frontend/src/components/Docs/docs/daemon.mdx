@@ -5,145 +5,154 @@ order: 8
 
 # Daemon
 
-The daemon runs chats on the computer that holds your project. For local chats, ce-ade starts it automatically. To work from another computer, open **Connect** on the Agent and choose **Host workspaces on this computer**. Install Node.js 24, register the displayed ID with your relay operator, add the projects to share and choose **Start hosting**.
+The daemon is the background process that runs your agents. ce-ade starts it for you. The same daemon lets a phone or another computer work on this one through your relay. There is nothing else to install.
 
-Select a project or workspace, grant the device only the access it needs and create a one-time invitation. Scan the QR code on your phone or choose **Projects → Add computer** on the Controller and paste the token. A separate invitation is required for each device. The same workspace and conversation are available to authorized devices. Unsaved file drafts and their original text are stored locally on the editing device.
-
-Closing the desktop leaves managed hosting active. Choose **Stop hosting** to end remote access and stop hosted terminals and tasks. **Start hosting at login** is optional and stays enabled until you turn it off. **Revoke access** removes an individual device.
-
-| Computer | What you need | What you do |
+| Part | What it is | What it needs |
 | --- | --- | --- |
-| **Agent** (server) | The daemon, project files and signed-in provider CLIs | Share folders, issue tokens and manage access. The desktop is optional. |
-| **Controller** (your computer) | The ce-ade desktop | Paste a token, send messages and review requests. No daemon command, provider sign-in or local project copy is required. |
+| **Agent** | The computer that has the projects and runs the agents | ce-ade, the project folders and signed-in [provider CLIs](agent-setup.mdx) |
+| **Controller** | A phone or another computer that uses the Agent | ce-ade, or a browser on a phone |
+| **Relay** | The web service that both sides connect to | One deployment with an HTTPS address |
 
-Both computers make outbound connections to the same Companion relay. Chat traffic is encrypted between them. They can be on separate networks without opening an inbound port on the Agent.
+A computer can be an Agent and a Controller at once. Both sides connect out to the relay, so no computer has to open a port. Chats and files are encrypted between the two devices. The relay cannot read them.
 
-## Agent setup
+## Set up the Agent
 
-Use a current ce-ade executable for the server's OS, Node.js 24 and an existing project folder. Install and sign in to each [provider CLI](agent-setup.mdx) as the user who will run the daemon. Have your Companion relay's HTTPS address ready.
+1. Open **Connect**. Enter the relay address and a name for this computer, then choose **Save**.
+2. Turn on **Remote access to this computer**. The open project is shared. Use **Share a project…** to add up to 32.
+3. When it says **Needs the relay key**, enter the key from your relay's operator and choose **Register**. This happens once. ce-ade saves a proof that only works for this computer. If you don't have the key, choose **Copy computer ID** and ask the operator to add that ID to the relay.
 
-Run `ce-ade daemon --help` in a new terminal on the Agent. The command works from any directory and prints the available commands without opening the desktop.
+**Ready** means that paired devices can connect. Remote access stays on after you close ce-ade. Check **Start when I log in** to have it back after a restart. The computer has to be awake.
 
-- **Windows** — The installer adds ce-ade to your user `PATH`. If the command opens the desktop, update ce-ade and reopen your terminal. Use `Get-Command ce-ade` in PowerShell to check which copy runs.
-- **macOS and Linux** — Put the executable on `PATH` as `ce-ade`, or use its absolute path in place of `ce-ade`.
-- **Source checkout** — From the repository root you can also use `pnpm daemon` or `node scripts/ce-ade-daemon.mjs` with the same commands. Pass `--exe PATH` to `serve` to select a native build.
+Use **Connect** in the main window. The gear next to the computer's name changes the relay address and the name.
 
-To open a local folder named `daemon` in the desktop, use `ce-ade -- daemon`.
+## Pair a device
 
-### Register the Agent once
+1. On the Agent choose **Pair a device**. Select the access under **New device gets**. A new selection makes a new code.
+2. On a phone, scan the QR code and confirm. Or open the relay address in its browser and scan or type the code there.
+3. On a computer, open **Connect** and enter the same relay address. Paste the link or type the nine digits under **Control another computer**, then choose **Connect**.
+4. If you typed the digits, compare the eight characters on both screens and choose **Allow** on the Agent. **Decline** if they differ or if you did not expect the request.
+
+The QR code and the link connect at once, because they contain the Agent's identity. Send the link only to yourself. Links and codes work once, for five minutes, and a new one cancels the one before. An Agent can have up to 24 paired devices.
+
+### Access
+
+| Access | What the device may do |
+| --- | --- |
+| **Chats** | Start chats, send messages, stop turns, answer questions and approvals, read files and changes |
+| **Chats and edits** | Also edit files, stage, commit, sync with origin and discard in the worktrees of agents |
+| **Full control** | Also edit the original folders, run tasks and terminals, use language servers, merge and publish |
+
+Change it at any time next to the device in **Connect** on the Agent. It applies at once.
+
+- A device sees every shared project and all chats in it.
+- A chat that a device starts in a Git repository gets its own worktree. Your folder keeps its files and its branch.
+- A folder without Git has no worktrees, so agents can only read it. With **Full control** they change the folder itself. Some agents do that without asking first.
+- **Full control** includes a shell as your user, which reaches files outside the shared projects. Give it only to devices that you trust like this computer.
+
+## Work on another computer
+
+Choose **Open** next to the computer in **Connect**, or select it at the top of **Projects**. The same project tree shows that computer’s shared folders. Expand a folder and choose a chat to open it in an editor tab. Your local tabs stay open in the background.
+
+With a relay and a paired Agent, open **Project tree settings** in **Projects** and choose **Computer view**.
+
+- **Selector** is the default. Choose one computer at a time.
+- **Flat list** shows all projects together. A monitor icon and computer name appear below each remote project.
+- **Group by computer** puts local projects under **This computer** and shared projects under each Agent. Collapse or expand each computer independently.
+
+In either combined view, opening a chat switches to its computer. Switch back to **Selector** to see your saved local project groups.
+
+Choose **New agent chat** on the project row to start in that project. The new chat button on the tab bar uses the current directory, including the current worktree. Use the arrow beside it to choose the provider for new chats. **Files**, **Changes** and **Runs** open from the tab bar when your access allows them. Select the same tool again to hide it.
+
+Use the usual chat controls to choose a provider, model, thinking level and mode. **Refresh models** checks the provider on the Agent. Until it reports models you can still use its default. Changing providers continues the chat in a new session in the same workspace, with the most recent page of messages and your draft. The original chat stays available. Access is set on the Agent.
+
+| Key | Action |
+| --- | --- |
+| **Enter** | Send, or use **Ctrl+Enter** if configured. **Shift+Enter** starts a new line. |
+| `@` | Mention a file of the Agent |
+| **Shift+Tab** | Cycle through the available modes in the composer |
+| **Ctrl+N** | Start a new agent chat |
+| **Ctrl+W** | Close the active chat tab. A running turn continues on the Agent. |
+| **Ctrl+P** | Find a file |
+| **Ctrl+S** | Save the open file on the Agent |
+| **Ctrl+1**, **Ctrl+2** | Go to the projects or to the chat |
+| **Alt+Left** | Return to this computer |
+
+**Ask** and **Plan** only read. Choose **Build** to carry out a plan. While an agent works, you can queue up to 20 messages for its chat.
+
+Several devices can use the same chat. An approval or a question is answered once, by whoever is first. Closing a device does not stop a turn. Choose **Stop** to end it.
+
+### Files
+
+You can open UTF-8 text files up to 160 KiB. If a file changed on the Agent since you opened it, ce-ade shows both versions and asks which one to keep. Text that you have not saved is kept as plain text on the device that you typed it on. Save or discard it to remove it from there.
+
+If a connection drops while you change something, the change may or may not have happened. ce-ade never repeats it by itself. Choose **Check again**, or look at the file or the commit before you repeat it.
+
+### On a phone
+
+Open the relay address and add it to the Home Screen. On an iPhone, do this before you pair and scan the code inside the Home Screen app, because Safari keeps its pairings separately. **Desktops** lists the paired computers. **Projects** has the chats, **Needs Attention** the open questions and approvals, and **Files** the files, changes and runs. Turn on alerts under **Settings → Notifications** for each computer.
+
+## Use a terminal instead
+
+`ce-ade daemon` does the same without a window, for example on a server. It uses the daemon and settings of the installed app under the same user.
+
+- **Windows.** The installer adds `ce-ade` to your user `PATH`. Reopen your terminal after an update.
+- **macOS and Linux.** Put the executable on `PATH` as `ce-ade`, or use its full path.
+
+Set the relay key in the environment the first time.
 
 ```powershell
-ce-ade daemon id
+$env:CE_ADE_RELAY_KEY = "..."
+ce-ade daemon start --relay https://relay.example.org --project "D:\Projects\MyApp"
+ce-ade daemon pair --access edit
 ```
-
-Give this **public host ID** to the relay operator. Use the supplied credential in the `CE_ADE_RELAY_ENROLLMENT` environment variable before starting the foreground CLI. A relay can also register the ID in `COMPANION_DESKTOP_IDS`. Only the Agent needs registration. The Controller will use a private invitation token. The CLI uses a separate profile from managed hosting by default.
-
-### Start the host
-
-In your first terminal, replace the example relay address and project folder with your own. Use the HTTPS address without a path. You can use `--project .` to share the current folder.
-
-**Windows PowerShell**
-
-```powershell
-ce-ade daemon serve `
-  --relay https://relay.example.org `
-  --project "D:\Projects\MyApp"
-```
-
-**macOS or Linux shell**
 
 ```sh
-ce-ade daemon serve \
-  --relay https://relay.example.org \
-  --project /srv/my-app
+export CE_ADE_RELAY_KEY=...
+ce-ade daemon start --relay https://relay.example.org --project /srv/my-app
+ce-ade daemon pair --access edit
 ```
 
-- Remote prompts have **read-only** project access by default. With `--edit`, starting a chat from Main in a Git repository creates a managed worktree from HEAD on the host. Select that worktree to add another chat there. Existing Main chats stay read-only. In a non-Git folder, approved agent edits change the shared folder directly.
-- Add `--files` for restricted text file browsing, search and Git review. Use `--write-files` only when you want devices to edit host files directly, including files in Main. Both grants are independent of agent editing. Changing grants requires a new invitation.
-- Repeat `--project` for each additional folder. Choose the exact folder a chat uses, including a separate worktree if needed.
-- `serve` uses the ce-ade executable you launched by default. An explicit `--exe PATH` takes priority over `CE_ADE_BIN`.
-
-Leave this terminal running. When you see **Daemon ready**, the Agent can accept connections even with its desktop closed.
-
-### Issue a token
-
-Open a second terminal on the **Agent** as the same user. You can run this command from any folder.
-
-```powershell
-ce-ade daemon token --project PATH --allow agents --allow approve
-```
-
-Replace `PATH` with a shared project folder. Transfer the full token privately to your Controller. It works **once within five minutes**. Issuing a new token cancels the previous unused one.
-
-A token without permissions lists workspaces only. Repeat `--project PATH` to select multiple projects, or use `ce-ade daemon workspaces` and choose individual checkouts with `--workspace UUID`. Each project includes its managed worktrees. Omitting both selectors shares the whole catalog.
-
-| Invitation flag | Access on this device |
+| Command | What it does |
 | --- | --- |
-| `--allow agents` | Read, start, continue and stop chats and answer questions |
-| `--allow approve` | Answer tool permissions, requires `agents` |
-| `--allow read` | Browse files, search and view diffs |
-| `--allow write` | Edit managed worktrees |
-| `--allow main` | Edit the original shared folder |
-| `--allow tasks` | Run the host's enabled named tasks |
-| `--allow terminal` | Use the host account's unrestricted shell |
-| `--allow commit`, `--allow merge`, `--allow publish` | Authorize each reviewed Git action separately |
-| `--allow sync` | Fetch a managed branch from origin and review a fast-forward pull |
-| `--allow discard` | Remove a clean, idle managed checkout while retaining its branch |
-| `--allow language` | Start a host language server for diagnostics or a formatting preview |
+| `ce-ade daemon start` | Turns remote access on and returns. Add `--project PATH` for each folder. A new list replaces the old one. `--name NAME` sets the name. |
+| `ce-ade daemon pair` | Shows a link and a code, waits for the device and asks before it allows a typed code. `--access` takes `chat`, `edit` or `full`. The default is `edit`. |
+| `ce-ade daemon status` | Shows the relay connection and the shared projects |
+| `ce-ade daemon devices` | Lists the paired devices with their IDs |
+| `ce-ade daemon access DEVICE full` | Changes what a device may do |
+| `ce-ade daemon forget DEVICE` | Disconnects a device and removes its access |
+| `ce-ade daemon id` | Prints the ID that a relay operator can register |
+| `ce-ade daemon stop` | Turns remote access off. Agents and pairings stay. |
 
-Enable the matching host options when you start `serve`. Git actions require `--edit`, file access and the specific action flag, such as `--sync` or `--discard`. Language servers require file access and `--terminal` on the host. The device can have `language` without receiving interactive shell access. Language servers may run project code as the host user.
+After a restart of the server, run `ce-ade daemon start` again as the same user. To open a folder named `daemon` in the desktop, use `ce-ade -- daemon`.
 
-File editing and Git permissions include reading. Each invitation is limited by the flags on `serve`. Shells and task commands run as the host account and can access files beyond the selected workspace. Use a dedicated account when you need isolation.
+## Remove access or turn it off
 
-Check `ce-ade daemon devices` for the saved grants. Older pairings marked **legacy** keep their previous access. Revoke and pair again to change a device's permissions.
+- **One device.** Choose **Remove access** next to it on the Agent. It is disconnected at once and has to pair again.
+- **All devices, for now.** Turn off **Remote access to this computer**. Devices stay paired. Hosted terminals and tasks end.
+- **A computer you controlled.** Choose **Forget** in **Connect**. That only clears it from this computer. Its owner can still see the pairing and remove it.
 
-## Controller setup
+A changed relay address needs new pairings for the devices that control this computer.
 
-1. Choose **Connect to computer** on the welcome screen or in **Connect**. You can also select **Add computer** in **Projects**.
-2. Under **Remote server**, paste the token into **Server token** and choose **Connect to server**.
-3. Choose a project and workspace. Open a saved chat or select a provider and choose **New chat**.
-4. Press **Enter** to send a message. Use **Shift+Enter** for a new line. You can answer questions, choose **Allow once** or **Deny** for a request, or select **Stop** to cancel the turn.
+## If it does not connect
 
-In a wide desktop workspace, use **Ctrl+P** to find files, **Ctrl+1** to switch to projects, **Ctrl+2** for chat and **Ctrl+S** to save the active file. **Alt+Left** returns to this computer. Type `@` and part of a filename in chat to insert a host-relative reference. The model picker uses the Agent's cached provider models at hosting startup. Without a cached list, the provider uses its default.
+| What you see | What to do |
+| --- | --- |
+| **Needs the relay key** | Enter the key of the relay that you use now, or have its operator add the computer ID. A relay with a new key needs the new one. |
+| **Reconnecting…** | Check the relay address and the internet connection. ce-ade keeps trying. |
+| **Another ce-ade with this computer's identity is already connected** | A copy of the state folder is in use somewhere else. Turn off remote access there. |
+| The code is not accepted | It is older than five minutes, was used, or a newer one replaced it. Choose **Pair a device** again. Both sides need the same relay address. |
+| The computer is offline | It sleeps, is off, or remote access is turned off there |
+| No agent to choose | Install a provider CLI on the Agent and sign in as the user who runs ce-ade |
 
-**Ask** and **Plan** run read-only. Read the proposed plan in the conversation, then select **Build** to describe the changes you want. Build requires an editable managed workspace or an explicitly enabled non-Git folder.
+## How long the daemon runs
 
-Open a saved file to see its symbols. With language access, request diagnostics or a formatting preview. Install the corresponding language server on the host's PATH. Accepting a preview edits the draft. Choose **Save on host** to write it.
+- With remote access on, it runs until you turn remote access off or the computer restarts. This is also true if **Keep agents running after closing ce-ade** is off.
+- Without it, it ends 60 seconds after the last window closes and the last turn ends. **Settings → Agents → Agent runtime** shows its state.
+- **Kill daemon** in its tray icon ends it with every agent. Remote access returns with the next start of ce-ade.
+- The installed app and a debug build have separate daemons, chats and pairings. In a source checkout, the **Run Daemon** task starts the debug one.
 
-### Continue on a phone
+## Saved data
 
-Issue a separate token for the phone. Open Companion on the same relay, choose **Open host workspaces** on the pairing screen and paste that token. Select the same workspace and chat. Closing a client leaves its turn running. A decision already answered elsewhere may disappear while you review it.
+`connect/connect.json` in the state folder has the relay, shared projects and paired devices. `connect/identity.json` has the private key of this computer. On Windows the folder is `%LOCALAPPDATA%\ce-ade\state\connect`. Do not share it, sync it or copy it to another computer. If you delete it, pair every device again.
 
-Open **Needs attention and recent results** for requests across saved hosts. Enable alerts on the phone if the relay supports push notifications. The phone needs its own permission to answer approvals. When another device has control of a terminal, transfer control before typing into it.
-
-With file access, **Files** opens UTF-8 source files up to 160 KiB. **Changes** shows Git changes on the host. Reopen **Files** on the same device to recover unsaved edits. If a file changed, compare the original, your edit and the latest host copy. **Keep my edit** prepares a new save. **Use host copy** drops your edit.
-
-Drafts include the original text and your edits in plain text in this device’s local app storage. Use **Save on host** or **Discard draft** to clear a draft. If storage is unavailable, keep the editor open until you save.
-
-The live editor does not import files into a Controller checkout. Keep autonomous projects outside MEGA and other synced folders if you want edits to stay on the host. Git worktrees share repository metadata and are not process sandboxes. File transfers and reviewed imports still use **Desktop sharing & phones** with the Agent desktop open.
-
-## Reconnect or revoke access
-
-On the **Controller**, choose **Disconnect** to pause the connection and **Reconnect** to return without a new token. Choose **Add computer** to pair another host. Switch between saved hosts in Projects, Connect or Companion. The short ID beside each name distinguishes computers with the same name. **Forget** removes the selected shortcut on this device. The Agent still controls which devices have access.
-
-If an invitation expires, run the token command again on the Agent. Pair again after changing the shared folders, edit permission, profile or relay. For a saved connection, choose **Disconnect** and then **Use a new token**.
-
-On the **Agent**, list paired Controllers while the host is running.
-
-```powershell
-ce-ade daemon devices
-```
-
-To withdraw access, replace `DEVICE_ID` with the ID from that list. Use `ce-ade daemon revoke all` to remove every Controller. Revoking access also cancels any unused invitation.
-
-```powershell
-ce-ade daemon revoke DEVICE_ID
-```
-
-Press **Ctrl+C** in the first terminal to end remote access. Paired devices stay registered. Use **Stop** in the chat first if you also want to cancel the running turn.
-
-## Local and remote daemons
-
-- **Local desktop.** Check **Settings → Agents → Agent runtime**. A local daemon normally exits after 60 seconds without a window or active work. In a development checkout, **Run Daemon** (`node scripts/run-daemon.mjs`) starts the local debug service only. It cannot issue remote tokens.
-- **Remote host.** The `serve` command keeps the daemon available while idle. You can open and close the Agent desktop alongside it. To see the same chats, use the same OS account and ce-ade profile. Debug and installed builds have separate histories.
-- **Host identity.** Keep the private `~/.ce-ade-remote` folder outside shared projects. If you choose a different folder with `--state PATH`, pass it to every command, including `id` and `token`.
+An earlier version used a separate Node.js host and server tokens. ce-ade takes over its identity, relay registration, projects and worktrees once and leaves remote access off. Turn it on and pair your devices again. Node.js is no longer needed for it.

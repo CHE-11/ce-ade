@@ -37,7 +37,7 @@ import { useSettings } from "@/lib/stores/settings";
 import { CodeEditor } from "./CodeEditor";
 import { DiffEditorTab } from "./DiffEditorTab";
 import { BinaryNotice, DiskChangedBar, DocumentLoading } from "./DocumentNotices";
-import { ChatEditorTab } from "../Panels/ChatPanel/ChatPanel";
+import { ChatEditorTab } from "../ChatMode/ChatWorkspaceContext";
 import { EditorTabs } from "./EditorTabs";
 import { GraphTabView, PullRequestsTabView, StashTabView } from "./GitTabs";
 import { ImagePreview } from "./ImagePreview";

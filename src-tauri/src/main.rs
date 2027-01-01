@@ -3,10 +3,7 @@
 
 fn main() {
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "daemon") {
-        std::process::exit(ce_ade_lib::daemon_cli::run().unwrap_or_else(|error| {
-            eprintln!("ce-ade daemon: {error}");
-            1
-        }));
+        std::process::exit(ce_ade_lib::command_line());
     }
     if ce_ade_lib::headless() { return; }
     ce_ade_lib::run()

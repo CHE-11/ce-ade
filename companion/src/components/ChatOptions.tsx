@@ -1,4 +1,4 @@
-import { Brain, Boxes, Cpu } from "lucide-react";
+import { Brain, Boxes, Cpu, Route } from "lucide-react";
 import type { Catalog, Inference, Provider, QueueAction, QueuedMessage } from "../lib/catalog";
 import { Combobox } from "./Combobox";
 import { QueueDrawer, visibleQueue } from "./QueueDrawer";
@@ -80,7 +80,7 @@ export function ChatOptions({
                 disabled={disabled}
                 fallback="Model unavailable"
                 icon={<Cpu size={15} />}
-                onChange={(model) => change({ model, thinking: null })}
+                onChange={(model) => change({ ...selected, model, thinking: null })}
                 options={[
                   {
                     value: "",
@@ -98,6 +98,16 @@ export function ChatOptions({
                   })),
                 ]}
               />
+              {!!catalog.modes?.length && (
+                <Combobox
+                  label="Mode"
+                  value={selected.mode ?? catalog.modes[0].id}
+                  disabled={disabled}
+                  icon={<Route size={15} />}
+                  onChange={(mode) => change({ ...selected, mode })}
+                  options={catalog.modes.map((m) => ({ value: m.id, label: m.label }))}
+                />
+              )}
               {!!levels.length && (
                 <Combobox
                   label="Thinking"

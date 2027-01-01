@@ -1,6 +1,5 @@
 import { expect, it } from "vitest";
 import { refreshBuffer, workspaceDrafts } from "../../src/lib/workspace-drafts";
-import { workspaceHosts } from "../../src/lib/workspace-hosts";
 
 function memory(): Storage {
   const entries = new Map<string, string>();
@@ -14,28 +13,6 @@ function memory(): Storage {
   };
 }
 const dirty = { path: "src/main.ts", base: { text: "original", revision: "1" }, draft: "mine" };
-
-it("retains old pairings, separates same-name hosts and forgets only the selected computer", () => {
-  const storage = memory();
-  const desktop = workspaceHosts(false);
-  const phone = workspaceHosts(true);
-  const host = (id: string) => ({
-    origin: "https://example.org", auto: false,
-    computer: { owner: id.repeat(64), key: "B" + id.repeat(86) + "=", name: "Office" },
-  });
-  const first = host("a"), second = host("b");
-  storage.setItem("daemon.remote.v1", JSON.stringify(first));
-  expect(desktop.load(storage).current).toEqual(first);
-  phone.save(storage, first);
-  const invitation = { ...second, token: "do not persist" };
-  desktop.save(storage, invitation);
-  expect(desktop.load(storage)).toEqual({ current: second, hosts: [second, first] });
-  expect(storage.getItem("daemon.remote.v1")).not.toContain(invitation.token);
-  desktop.save(storage, first);
-  desktop.forget(storage, first.computer.owner);
-  expect(desktop.load(storage)).toEqual({ current: undefined, hosts: [second] });
-  expect(phone.load(storage)).toEqual({ current: first, hosts: [first] });
-});
 
 it("recovers only unsaved edits for this host, device and workspace", () => {
   const storage = memory();

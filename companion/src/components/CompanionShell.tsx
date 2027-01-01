@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMobileViewport } from "../hooks/useMobileViewport";
 import { Archive, ArrowLeft, FolderPlus, LogOut, Plus, Monitor, Square, Trash2, X } from "lucide-react";
 import { Combobox } from "./Combobox";
@@ -6,16 +6,31 @@ import { ChatOptions, availableChoice } from "./ChatOptions";
 import { visibleQueue } from "./QueueDrawer";
 import { CatalogList, DesktopField, useListing } from "./CatalogList";
 import { blank, keyOf, projectList, type Desktop, type Entry } from "../lib/list-filters";
-import type { MobileProps } from "./Hosted";
 import { BottomNavigation, tabs } from "./BottomNavigation";
 import { SettingsView } from "./SettingsView";
+import { UpdateBanner } from "./CompanionUpdates";
 import { useConfirm } from "./ConfirmDialog";
 import { ChatComposer, Timeline } from "./ConversationView";
 import { needsAttention, type Catalog, type Chat, type Inference, type Request } from "../lib/catalog";
-import type { Feed } from "../lib/hosted";
+import type { Feed, MobileClient } from "../lib/feed";
 import { watchAppBadge } from "../lib/push";
 
 type Project = Catalog["projects"][number];
+type Props = {
+  client: MobileClient;
+  feed: Feed;
+  error: string;
+  disconnect: (desktopId: string) => Promise<void>;
+  forget?: (desktopId: string) => void | Promise<void>;
+  reconnect?: (desktopId: string) => void | Promise<void>;
+  leave?: () => void | Promise<void>;
+  picker?: DesktopPicker;
+  onAddDesktop?: () => void;
+  openChat?: string;
+  onOpenChat?: () => void;
+  /** The workspaces of the selected computer. Without them there is no such tab. */
+  files?: ReactNode;
+};
 function resolveLocation(selectedProject: Project | undefined, location: string, branch: string) {
   const repo = selectedProject?.repos?.find(r => location === "new:" + r.id);
   const checkout = selectedProject?.worktrees?.find(w => w.id === location);
@@ -276,14 +291,9 @@ export function DesktopRows({
   );
 }
 
-export function CompanionShell({ client, feed, error, disconnect, forget, reconnect, leave, picker: relay, onAddDesktop, openChat, onOpenChat }: MobileProps & {
-  picker?: DesktopPicker;
-  onAddDesktop?: () => void;
-  openChat?: string;
-  onOpenChat?: () => void;
-}) {
+export function CompanionShell({ client, feed, error, disconnect, forget, reconnect, leave, picker: relay, onAddDesktop, openChat, onOpenChat, files }: Props) {
   const [currentTab, select] = useState(0);
-  const tab = openChat === undefined ? currentTab : 0;
+  const tab = openChat !== undefined || (currentTab === 4 && !files) ? 0 : currentTab;
   const viewKey = "companion.views." + feed.me;
   const [savedViews, setViews] = useState<Record<number, string>>(() => {
     try {
@@ -584,6 +594,8 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
         delete next[key];
         return next;
       });
+      // A plan is built once. The next message is an ordinary one again.
+      if (accepted && p.request.inference?.mode === "build") resetSelection(key);
       track(old => old[key] !== p ? old : { ...old, [key]: {
         ...p, ...(accepted && { draft: undefined }), ...(changed && { source: undefined }),
       } });
@@ -985,6 +997,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
   const canLeave = feed.me.length === 64 && problems.some(item => item.id === chosen || !relay);
   return (
     <div id="companion-shell" className="shell" ref={shell}>
+      <UpdateBanner />
       {problems.length > 0 && (
         <ConnectionNotice
           key={JSON.stringify(problems)}
@@ -1063,6 +1076,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
             {n === 2 && (
               <SettingsView me={feed.me} />
             )}
+            {n === 4 && files}
           </div>
           {views[n] && conversation(n)}
         </section>
@@ -1159,6 +1173,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
       </dialog>
       <BottomNavigation
         tab={tab}
+        files={!!files}
         connectionProblem={problems.length > 0}
         count={urgent.length}
         onTab={(n) => {

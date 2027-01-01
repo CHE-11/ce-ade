@@ -1,4 +1,4 @@
-import { FileInput, FolderGit2, FolderPlus, GitBranchPlus, Sparkles } from "lucide-react";
+import { FileInput, FolderGit2, FolderPlus, GitBranchPlus, Monitor, Sparkles } from "lucide-react";
 import type { Project } from "../../../types/git";
 import { cn } from "../lib/cn";
 import { shortcutLabel } from "../lib/shortcuts";
@@ -12,7 +12,7 @@ import { AppLogo } from "./AppLogo";
 import { Button } from "./Button";
 import { chooseFile } from "../lib/standalone";
 import { FileIcon } from "./Editor/FileIcon";
-import { RemoteWorkspaceButton } from "./Panels/ConnectPanel/RemoteWorkbench";
+import { useLayout } from "../lib/stores/layout";
 
 const SHORTCUTS: [string, string][] = [
   ["Go to file", "quick-open"],
@@ -75,7 +75,10 @@ export function WelcomeView({ project, onOpenProject, onAddProject, onCloneProje
             <FileInput id="welcome-open-file-icon" size={16} />
             Open file…
           </Button>
-          {!project ? <RemoteWorkspaceButton id="welcome-connect" className="h-11 gap-2"/> : <Button
+          {!project ? <Button id="welcome-connect" className="h-11 gap-2" onClick={() => useLayout.getState().showTool("connect")}>
+            <Monitor id="welcome-connect-icon" size={16} />
+            Connect to computer
+          </Button> : <Button
             id="welcome-new-agent"
             variant={newAgentDisabled ? "secondary" : "primary"}
             disabled={newAgentDisabled}

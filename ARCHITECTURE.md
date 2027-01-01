@@ -15,7 +15,9 @@ flowchart TD
 
   Rust --> GW["Vercel AI Gateway: AI Chat, completions"]
   Rust --> OS["git, files, terminals, tasks, language servers"]
-  UI <-->|"encrypted WebSocket"| Relay["Companion relay"] <--> Phone["Phone"]
+  Daemon <-->|"encrypted WebSocket"| Relay["Relay"]
+  Relay <--> Phone["Phone"]
+  Relay <--> Other["Daemon on another computer"]
 ```
 
 ## 1. Terms
@@ -27,6 +29,8 @@ flowchart TD
 | **Driver** | Daemon code that speaks one provider protocol and turns it into chat events. | Codex `app-server`, Claude stream-json, ACP |
 | **Work mode** | How ce-ade instructs or orchestrates a turn. | Agent, Plan, Swarm |
 | **Permission mode** | What a turn may do without asking. | Read only, read and edit, full access |
+| **Agent computer** | The computer that shares its projects through the relay and runs the work. | A desktop at home, a server |
+| **Controller** | A phone or another computer that uses an Agent computer. | Companion on a phone, ce-ade on a laptop |
 
 ## 2. Frontend (`frontend/`)
 
@@ -58,6 +62,7 @@ Settings and detached browser tabs open in their own windows. Each window has a 
 | Startup and windows | `lib.rs`, `windows.rs`, `cli.rs` | Plugins, commands, window ownership, launch arguments, shutdown, `--daemon` |
 | Agents | `agents.rs`, `agents/` | Sessions, turns, runtimes, Cheap, Swarm |
 | Agent daemon | `daemon/` | Process lifetime, named pipe or socket, one thread per turn |
+| Remote access | `connect/`, `agents/sharing.rs`, `agents/sharing/` | Pairing, relay connection, access levels, and what a paired device can ask for |
 | Provider drivers | `agents/drivers/` | Codex, Claude, Pi, and ACP for Copilot, OpenCode, Antigravity and Grok Build |
 | Agent rules and access | `agent_rules.rs`, `agent_ignore.rs`, `agent_permissions.rs`, `agents/access.rs`, `agents/host.rs` | Project rules, hidden files, remembered approvals |
 | AI Chat | `ai_chat.rs`, `chat_mode.rs` | Gateway requests, attachments, chat history |
@@ -89,7 +94,7 @@ The daemon implements `AgentBackend` (`agents/backend.rs`): `start`, `send`, `ca
 - An older chat that still has messages is copied into `state/chats/` the next time it is opened. The first new turn includes that transcript as context.
 - The daemon is the same program with `--daemon` and an absolute `--daemon-home`. `--daemon-launch` starts that process detached so closing the window cannot take it down.
 - Windows talks to the daemon over a named pipe that only this user can open. Other systems use a socket in the daemon folder.
-- **Keep agents running after closing ce-ade** is on by default. Off stops every agent with the window. After the last window leaves and the last turn ends, an idle daemon stops after 60 seconds. An unused provider process stays open for 15 minutes.
+- **Keep agents running after closing ce-ade** is on by default. Off stops every agent with the window. After the last window leaves and the last turn ends, an idle daemon stops after 60 seconds, unless remote access is on. An unused provider process stays open for 15 minutes.
 - A rebuilt app replaces an idle daemon from the previous build. A busy daemon from another build stays until it is idle or stopped from **Settings → Agents**.
 - While the daemon is running it shows a tray icon titled **ce-ade daemon**. Right-click **Kill daemon** to stop the daemon and every agent in it, including after the window has crashed.
 - The daemon handles all Codex chat turns. The model picker uses a short-lived `codex app-server` connection without opening a thread. Older desktop Codex transcripts remain readable and searchable through `agent_cache/legacy_codex.rs`.
@@ -212,6 +217,7 @@ The separate `ce-ade` server (`mcp/dev-server.mjs`) lets an agent inspect a debu
 | Provider logins | Managed by each provider's CLI |
 | Daemon chats | `state/chats/*.json` (`state-dev/chats/` in a debug build) |
 | Daemon process | `state/daemon/`: copied executable, `daemon.json`, scratch files (`state-dev/daemon/` in a debug build) |
+| Remote access | `state/connect/`: `connect.json`, `identity.json` and receipts (`state-dev/connect/` in a debug build) |
 | Older leftover chats | Copied into `state/chats/` when opened. |
 | AI Chat and Chat Mode | JSON files. Syncing through the settings folder is optional. |
 | Code graph, chat page cache | App cache folder. Can be rebuilt. |
@@ -219,13 +225,44 @@ The separate `ce-ade` server (`mcp/dev-server.mjs`) lets an agent inspect a debu
 
 On Windows, app data is `%LOCALAPPDATA%\ce-ade`. Debug builds use `ce-ade-dev`. Older daemon chat files may still use an earlier name for the `link` field. Load reads that field as `link` and writes `link` on the next save.
 
-## 10. Companion (`companion/`)
+## 10. Remote access (`connect/`, `companion/`)
 
-A Next.js phone app and WebSocket relay, deployed separately.
+One computer or phone works on another computer through a relay. The daemon does this for both sides, so there is no extra process, and it goes on without a window.
 
-- The desktop and phone both connect out to the relay. Message contents are encrypted between them.
-- The phone can view shared project chats and, if allowed, send prompts, answer approvals and stop turns.
-- Agents, files and keys stay on the desktop, which must be running.
+```mermaid
+flowchart LR
+  subgraph C["Controller computer"]
+    Panel["Connect, Projects and agent tabs"] --> CD["Daemon: connect/control.rs"]
+  end
+  Phone["Phone: Companion page"]
+  subgraph A["Agent computer"]
+    AD["Daemon: connect/host.rs"] --> Sharing["agents/sharing"] --> Work["Chats, worktrees, files, runs"]
+  end
+  CD <--> Relay["Relay: companion/server/pairing.mjs"]
+  Phone <--> Relay
+  Relay <--> AD
+```
+
+| Part | Code | Does |
+| --- | --- | --- |
+| Settings and state | `connect/mod.rs` | `connect.json`: name, relay, shared projects and devices. One view of it goes to the window and the command line. |
+| Identity and encryption | `connect/wire.rs` | One key pair per computer (`identity.json`), the pairing link and the match code |
+| Relay connection | `connect/relay.rs` | Keeps the socket open and reconnects |
+| Agent side | `connect/host.rs` | Codes, approval, access levels, queued messages, receipts, notifications |
+| Controller side | `connect/control.rs` | Joins an Agent computer and passes requests of the window on |
+| Window and terminal | `connect/desktop.rs` | The `connect` command, starting at login, `ce-ade daemon` |
+| What a device can do | `agents/sharing.rs` | Every request with the access it needs, in `Request::needs` |
+| Pairing | `components/Panels/ConnectPanel/`, `lib/stores/connect.ts` | Pairing, devices and computer selection |
+| Shared projects | `ProjectsPanel/host-projects.ts`, `ConnectPanel/RemoteWorkspace.tsx` | The Agent catalog feeds Projects, EditorTabs, AgentChat and AgentTranscript. Chat and file commands stay on the paired connection. |
+| Phone | `companion/src/lib/{relay,daemon,feed}.ts` | The same protocol in the browser. The desktop uses `daemon.ts` too. |
+| Relay | `companion/server/` | Forwards encrypted frames on `/api/v3/relay`. Serves the phone page. Stores nothing. |
+
+- **Pairing.** The Agent makes an offer that works once, for five minutes. The link contains the Agent's identity, so it pairs at once. The nine digits do not, so both screens show a match code and a person allows the device.
+- **Registration.** The relay only accepts Agent computers that it knows: a proof made from `COMPANION_ENROLLMENT_KEY`, or an ID in `COMPANION_DESKTOP_IDS`. Controllers do not register.
+- **Access.** Each device has one level: `chat`, `edit` or `full`. Each level includes the ones before it. The Agent checks every request, whatever the Controller shows.
+- **Worktrees.** A chat that a device starts in a Git repository gets a managed worktree. The original folder needs `full`. A folder without Git has no worktrees, so agents only read it unless the device has `full`.
+- **Changes run once.** A change has an operation ID and a receipt that is written before it runs. After a lost connection the Controller asks for the receipt and never repeats the change by itself.
+- **Lifetime.** The daemon does not stop while remote access is on. Turning it off ends the terminals and tasks that devices started.
 
 ## 11. Build and release
 

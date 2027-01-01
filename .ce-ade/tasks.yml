@@ -43,7 +43,7 @@
 
   "Run Dev Pair":
     command: "node scripts/run-dev-pair.mjs"
-    detail: "Launch isolated Controller and Agent desktops with the local Companion relay. Reuse the running debug server."
+    detail: "Launch isolated Controller and Agent desktops, paired through a local relay. Reuse the running debug server."
     group: Companion
     isBackground: true
     readyPattern: "Dev pair ready"
@@ -51,7 +51,7 @@
 
   "Run Dev Pair Manual":
     command: "node scripts/run-dev-pair.mjs --manual"
-    detail: "Use the local relay with manual invitation and approval. Run only one pair at a time."
+    detail: "Use the local relay and pair both desktops yourself in Connect. Run only one pair at a time."
     group: Companion
     showInStatusBar: false
     isBackground: true
@@ -59,7 +59,7 @@
 
   "Run Dev Pair Hosted":
     command: "node scripts/run-dev-pair.mjs --hosted"
-    detail: "Use the configured HTTPS Companion relay and manual pairing. Run only one pair at a time."
+    detail: "Use an HTTPS relay (CE_ADE_PAIR_ORIGIN or Connect) and pair them yourself. Run only one pair at a time."
     group: Companion
     showInStatusBar: false
     isBackground: true
@@ -67,19 +67,19 @@
 
   "Dev Pair Tests":
     command: "node --test scripts/dev-pair.test.mjs mcp/dev-server.test.mjs"
-    detail: "Test isolated checkouts, the loopback relay, manual pairing, reconnect and transfer interruptions."
+    detail: "Test isolated checkouts, startup, pairing two daemons and their reconnect. Needs the debug build."
     group: Tests
     showInStatusBar: false
 
-  "Workspace Host Tests":
-    command: "node --test scripts/ce-ade-daemon.test.mjs"
-    detail: "Check the debug executable, offline hosting, phone handoff, isolated Git worktrees and host permissions in disposable profiles."
+  "Connect Tests":
+    command: "node --test scripts/connect.test.mjs"
+    detail: "Pair phones and computers with real daemons and the production relay. Check access levels, shared chats, Git review and the command line. Needs the debug build."
     group: Tests
     showInStatusBar: false
 
   "Dev Pair UI Tests":
     command: "node frontend/tests/dev-pair.mjs"
-    detail: "Exercise two hidden Windows WebViews, the Connect controls and a Git round trip in disposable profiles."
+    detail: "Pair two hidden Windows WebViews in Connect, then chat and edit a file on the Agent from the Controller."
     group: Tests
     showInStatusBar: false
 

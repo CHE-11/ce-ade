@@ -4,6 +4,17 @@ import type { Action, ApprovalAsk, Request } from "../lib/catalog";
 import { ApprovalAskDialog } from "./ApprovalAskDialog";
 import { useConfirm } from "./ConfirmDialog";
 type Decision = Extract<Request, { kind: "decide" }>;
+type Choice = { choice: NonNullable<Action["choices"]>[number]; part: string; label: string; className?: string };
+const approvalRows: Choice[][] = [
+  [{ choice: "never", part: "never", label: "Never Allow", className: "approvalNever" },
+    { choice: "deny", part: "deny", label: "Deny", className: "primary" }],
+  [{ choice: "allowTurn", part: "turn", label: "Allow in this Turn" },
+    { choice: "once", part: "once", label: "Allow Once", className: "approvalOnce" }],
+  [{ choice: "allowChat", part: "chat", label: "Allow All in this Chat" },
+    { choice: "alwaysProject", part: "project", label: "Always Allow in Project" },
+    { choice: "alwaysAny", part: "any", label: "Always Allow in All Projects" }],
+];
+const cnRow = (count: number) => "approvalRow" + (count === 2 ? " approvalRowPair" : count === 3 ? " approvalRowTriple" : "");
 export function AttentionActions({
   action,
   id,
@@ -74,14 +85,14 @@ export function AttentionActions({
       {action.kind === "approval" ? (
         <div id={"approval-head-" + approvalKey} className="approvalHeader">
           <strong>{action.title}</strong>
-          <button
+          {approvalAsk && <button
             id={"approval-ask-ai-" + approvalKey}
             type="button"
             className="plain approvalAskTop"
             onClick={() => setAskOpen(true)}
           >
             Ask AI
-          </button>
+          </button>}
         </div>
       ) : (
         <strong>{action.title}</strong>
@@ -139,64 +150,18 @@ export function AttentionActions({
         )}
         {action.kind === "approval" && (
           <div id={"approval-choices-" + approvalKey} className="approvalChoices" role="group" aria-label="Approval choices">
-            <div id={"approval-row-deny-" + approvalKey} className="approvalRow approvalRowPair">
-              <button
-                id={"approval-never-" + approvalKey}
-                type="button"
-                className="approvalNever"
-                onClick={() => choose("never")}
-              >
-                Never Allow
-              </button>
-              <button
-                id={"approval-deny-" + approvalKey}
-                type="button"
-                className="primary"
-                onClick={() => choose("deny")}
-              >
-                Deny
-              </button>
-            </div>
-            <div id={"approval-row-allow-" + approvalKey} className="approvalRow approvalRowPair">
-              <button
-                id={"approval-turn-" + approvalKey}
-                type="button"
-                onClick={() => choose("allowTurn")}
-              >
-                Allow in this Turn
-              </button>
-              <button
-                id={"approval-once-" + approvalKey}
-                type="button"
-                className="approvalOnce"
-                onClick={() => choose("once")}
-              >
-                Allow Once
-              </button>
-            </div>
-            <div id={"approval-row-always-" + approvalKey} className="approvalRow approvalRowTriple">
-              <button
-                id={"approval-chat-" + approvalKey}
-                type="button"
-                onClick={() => choose("allowChat")}
-              >
-                Allow All in this Chat
-              </button>
-              <button
-                id={"approval-project-" + approvalKey}
-                type="button"
-                onClick={() => choose("alwaysProject")}
-              >
-                Always Allow in Project
-              </button>
-              <button
-                id={"approval-any-" + approvalKey}
-                type="button"
-                onClick={() => choose("alwaysAny")}
-              >
-                Always Allow in All Projects
-              </button>
-            </div>
+            {approvalRows.map(row => row.filter(({ choice }) => !action.choices || action.choices.includes(choice)))
+              .filter(row => row.length).map(row => (
+                <div key={row[0].part} id={"approval-row-" + row[0].part + "-" + approvalKey}
+                  className={cnRow(row.length)}>
+                  {row.map(({ choice, part, label, className }) => (
+                    <button key={part} id={"approval-" + part + "-" + approvalKey} type="button" className={className}
+                      onClick={() => choose(choice)}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              ))}
           </div>
         )}
         {action.kind === "plan" && (
@@ -223,7 +188,7 @@ export function AttentionActions({
         )}
       </fieldset>
       {!allowed && <small>Decisions unavailable. Check desktop permissions and connection.</small>}
-      {action.kind === "approval" && (
+      {action.kind === "approval" && approvalAsk && (
         <ApprovalAskDialog
           open={askOpen}
           command={action.body}

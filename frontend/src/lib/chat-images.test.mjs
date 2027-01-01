@@ -4,9 +4,25 @@ import test from "node:test";
 
 registerHooks({ resolve: (specifier, context, next) => next(/^\.\/[\w-]+$/.test(specifier) ? specifier + ".ts" : specifier, context) });
 const { groupTranscript } = await import("./agent-transcript-rows.ts");
-const { chatImageFile, chatImageSources, runImages } = await import("./chat-images.ts");
+const { chatImageFile, chatImagePng, chatImageSources, runImages } = await import("./chat-images.ts");
 
 const SHOT = "file:///C:/Users/Me%20(work)/chat-attachments/ab12.png";
+
+test("clipboard PNG uses the original screenshot dimensions and reports encoding failures", async () => {
+  const png = new Blob(["pixels"], { type: "image/png" });
+  const canvas = {
+    getContext: () => ({ drawImage: (...args) => assert.deepEqual(args, [image, 0, 0]) }),
+    toBlob: (done, type) => { assert.equal(type, "image/png"); done(png); },
+  };
+  const image = {
+    width: 176, height: 99, naturalWidth: 1920, naturalHeight: 1080,
+    ownerDocument: { createElement: () => canvas },
+  };
+  assert.equal(await chatImagePng(image), png);
+  assert.deepEqual([canvas.width, canvas.height], [1920, 1080]);
+  canvas.toBlob = done => done(null);
+  await assert.rejects(chatImagePng(image), /PNG/);
+});
 
 test("a saved screenshot is read from the folder it is in", () => {
   assert.deepEqual(chatImageFile(SHOT, null, true), { root: "C:/Users/Me (work)/chat-attachments/", path: "ab12.png", name: "ab12.png" });

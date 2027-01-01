@@ -1,11 +1,5 @@
 import { useWriter, WriterNotice } from "@/components/ConversationWriter";
 import { captureEdit, editHasSelection, restoreEdit, type SavedEdit } from "@/lib/composer-edit";
-import { ConnectedChat, transcriptItems } from "./ConnectedChat";
-import {useComposerExecution} from "./useComposerExecution";
-import {configurationIssue} from "@/lib/remote/capabilities";
-import {changeSelection} from "@/lib/remote/selection";
-import { ownerKey } from "@/lib/remote/protocol";
-import { exchange, useComputers } from "@/lib/stores/remote-computers";
 import { projectKey } from "../../lib/paths";
 import { openTaskConfiguration } from "../../lib/open-task-configuration";
 import { watchTaskConfig } from "../../lib/runtime/task-config";
@@ -25,7 +19,7 @@ import { useEditor } from "../../lib/stores/editor";
 import { useAgentCatalog } from "../../lib/stores/agent-catalog";
 import { thinkingLevelColor } from "../ThinkingLevelIcon";
 import { visibleModes } from "../../lib/agent-modes";
-import { presetChoices, THINKING_LEVELS } from "../../lib/agent-models";
+import { builtinAgentLabel, presetChoices, THINKING_LEVELS } from "../../lib/agent-models";
 import { applyAgentPreset, openNewAgentChat, switchAgentProvider } from "../../lib/reuse-editor-tab";
 import { capturedFileDiff, turnProjectPath, useTurns } from "../../lib/turn-changes";
 import { saveAgentDefaults, useSettings } from "../../lib/stores/settings";
@@ -41,7 +35,7 @@ import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "../ContextMe
 import { useTasks } from "../../lib/stores/tasks";
 import { useWorkspace } from "../../lib/stores/workspace";
 import { useProjectDiagnostics } from "../../lib/agent/diagnostics-store";
-import { AgentComposer, type ComposerActions } from "./AgentComposer";
+import { AgentComposer, type ComposerActions, type ControlledComposer } from "./AgentComposer";
 import { contextMentionToken } from "../../lib/agent-mentions";
 import { attachmentAt, copyDraft, hasInput, readDraftClipboard, type ComposerTransfer } from "../../lib/composer-transfer";
 import { AgentQuestionCard } from "./AgentQuestionCard";
@@ -119,7 +113,110 @@ async function openRules(project: string | null) {
 
 const pickerButtonClass = "inline-flex size-6 shrink-0 items-center justify-center rounded text-zinc-300 hover:bg-zinc-800 aria-expanded:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-sky-400";
 
-export const AgentChat = memo(function AgentChat({ project, repos, agent, sessionName, focusNonce, scope = "", groupId, visible = true, onOpenDiff, onOpenSettings }: Props) {
+type RemoteChatProps = {
+  remote: import("../../lib/stores/agents").SessionState;
+  notices: React.ReactNode;
+  earlier?: () => void;
+  children: React.ReactNode;
+  providers: string[];
+  switchProvider: (agent: string) => void;
+  providerDisabled: boolean;
+  composer: ControlledComposer;
+};
+
+function ChatPanel({ sid, children, menus, input, ...events }: {
+  sid: (id: string) => string; children: React.ReactNode; menus?: React.ReactNode; input?: React.ReactNode;
+} & React.HTMLAttributes<HTMLElement>) {
+  return <section id={sid("agent-panel")} data-text-find="" className="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-900" {...events}>
+    {input}
+    <div id={sid("agent-body")} className="mx-auto flex min-h-0 w-full max-w-full flex-1 flex-col" style={{ maxWidth: "min(100%, var(--chat-width))" }}>
+      {children}
+    </div>
+    {menus}
+  </section>;
+}
+
+function ProviderPicker({ sid, agent, agents, running, labelOf, menu, open, dismiss, pick, onDefault, disabled, newChatMenu, children }: {
+  sid: (id: string) => string; agent: string; agents: string[]; running: boolean; labelOf: (agent: string) => string;
+  menu: { x: number; y: number } | null; open: (event: ReactMouseEvent) => void; dismiss: () => void;
+  pick: (agent: string) => void; onDefault?: (event: ReactMouseEvent, agent: string) => void;
+  disabled?: boolean; newChatMenu?: boolean; children?: React.ReactNode;
+}) {
+  return <>
+    <button id={sid("agent-picker")} type="button" aria-haspopup="menu" aria-expanded={!!menu}
+      aria-label={(newChatMenu ? "New chat provider, " : "Harness, ") + labelOf(agent)} title={(newChatMenu ? "New chat provider · " : "Harness · ") + labelOf(agent)}
+      disabled={disabled} onClick={open}
+      onContextMenu={event => onDefault?.(event, agent)}
+      className={cn(pickerButtonClass, newChatMenu && "w-4 text-zinc-400")}>
+      {newChatMenu ? <ChevronDown id={sid("agent-picker-chevron")} size={13}/> : hasAgentBrand(agent) ? (
+        <AgentBrandIcon id={sid("agent-picker-brand")} agent={agent} className={cn(running && "agent-pulse")} />
+      ) : (
+        <Sparkles id={sid("agent-picker-brand")} size={14} className={cn("shrink-0 text-violet-300", running && "agent-pulse")} />
+      )}
+    </button>
+    {menu ? (
+      <ContextMenu id={sid("agent-picker-menu")} label="Harnesses" x={menu.x} y={menu.y} retainOnNested onClose={dismiss}>
+        {agents.length === 0 ? (
+          <ContextMenuItem id={sid("agent-picker-empty")} icon={<Sparkles />} label="No harnesses enabled" disabled onClick={dismiss} />
+        ) : (
+          agents.map((name) => (
+            <ContextMenuItem
+              id={domId(sid("agent-picker-item"), name)}
+              key={name}
+              icon={
+                hasAgentBrand(name) ? (
+                  <AgentBrandIcon id={domId(sid("agent-picker-icon"), name)} agent={name} />
+                ) : name === agent ? (
+                  <Check />
+                ) : (
+                  <Sparkles />
+                )
+              }
+              trailing={hasAgentBrand(name) && name === agent ? <Check id={domId(sid("agent-picker-check"), name)} className="size-3.5 text-zinc-300" /> : null}
+              label={labelOf(name)}
+              onClick={() => pick(name)}
+              onContextMenu={(event) => onDefault?.(event, name)}
+            />
+          ))
+        )}
+        {children}
+      </ContextMenu>
+    ) : null}
+  </>;
+}
+
+const remoteId = (id: string) => "daemon-" + id;
+
+export function HostProviderPicker({ agent, providers, disabled, running = false, newChat = false, onChange }: {
+  agent: string; providers: string[]; disabled: boolean; running?: boolean; newChat?: boolean; onChange: (provider: string) => void;
+}) {
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  return <ProviderPicker sid={newChat ? id => "daemon-new-" + id : remoteId} newChatMenu={newChat}
+    agent={agent} agents={providers} labelOf={builtinAgentLabel} running={running} menu={menu} disabled={disabled}
+    open={event => {
+      const rect = event.currentTarget.getBoundingClientRect();
+      setMenu(menu ? null : { x: rect.left, y: rect.bottom + 4 });
+    }}
+    dismiss={() => setMenu(null)} pick={name => {
+      setMenu(null);
+      if (!disabled && name !== agent) onChange(name);
+    }}/>;
+}
+
+export const AgentChat = memo(function AgentChat(props: Props | RemoteChatProps) {
+  if (!("remote" in props)) return <LocalAgentChat {...props}/>;
+  const { remote, notices, earlier, children, providers, switchProvider, providerDisabled, composer } = props;
+  const picker = <HostProviderPicker agent={remote.agent} providers={providers} running={!!remote.running}
+    disabled={providerDisabled} onChange={switchProvider}/>;
+  return <ChatPanel sid={remoteId}>
+    {notices}
+    <AgentTranscript key={remote.key} remote onLoadEarlier={earlier} scope="daemon" session={remote} project={null} onRetry={() => {}} onOpenDiff={() => {}} />
+    {children}
+    <AgentComposer controlled={composer} providerPicker={picker}/>
+  </ChatPanel>;
+});
+
+const LocalAgentChat = memo(function LocalAgentChat({ project, repos, agent, sessionName, focusNonce, scope = "", groupId, visible = true, onOpenDiff, onOpenSettings }: Props) {
   useViewMetrics("agent", visible);
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const sessions = useAgents((state) => state.sessions);
@@ -135,8 +232,6 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
       };
     }),
   );
-  const owner = ownerKey(project ?? "",agent,sessionName,header.recordId);
-  const computer = useComputers(s => s.targets[owner]);
   const [menu, setMenu] = useState<{ kind: "provider" | "preset"; x: number; y: number } | null>(null);
   const presetButton = useRef<HTMLButtonElement>(null);
   const presetSettings = useSettings(state => menu?.kind === "preset" ? state.agents : null);
@@ -144,10 +239,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
   const catalog = useAgentCatalog(state => menu?.kind === "preset" ? state.catalog : null);
   const advertised = useAgentCatalog(state => menu?.kind === "preset" ? state.advertised : null);
   const [defaultMenu, setDefaultMenu] = useState<{ provider: string; x: number; y: number } | null>(null);
-  const { agents:localAgents, labelOf } = useChatProviders();
-  const execution=useComposerExecution(owner,computer);
-  const chosen=execution?.config.provider??agent;
-  const agents=execution?execution.catalog.providers.map(p=>p.agent):localAgents;
+  const { agents, labelOf } = useChatProviders();
   const composer = useRef<ComposerActions>(null);
   const savedEdit = useRef<SavedEdit | null>(null);
   const [chatMenu, setChatMenu] = useState<{
@@ -204,9 +296,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
     const element = event.target instanceof Element ? event.target : null;
     const userId = element?.closest<HTMLElement>("[data-chat-user]")?.dataset.chatUser ?? null;
     const messageId = userId ?? element?.closest<HTMLElement>("[data-chat-reply]")?.dataset.chatReply;
-    const message = messageId && (computer
-      ? transcriptItems(exchange.history.filter(i=>i.owner===owner && i.peer===computer))
-      : useAgents.getState().states[sessionKey(agent, sessionName)]?.items)?.find(item => item.id === messageId);
+    const message = messageId && useAgents.getState().states[sessionKey(agent, sessionName)]?.items.find(item => item.id === messageId);
     const messageText = message && (message.kind === "user" || message.kind === "message") ? message.text : "";
     const messageDraft = message && message.kind === "user" && (message.context.length > 0 || message.media.length > 0)
       ? { text: message.text, context: message.context, media: message.media }
@@ -260,7 +350,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
     void navigator.clipboard.writeText(text).catch((caught: unknown) => useAgents.getState().showNotice(messageOf(caught)));
   };
 
-  const copyEntireChat = () => copyText(transcriptPlain(computer ? transcriptItems(exchange.history.filter(i => i.owner === owner && i.peer === computer)) : useAgents.getState().states[sessionKey(agent, sessionName)]?.items ?? []));
+  const copyEntireChat = () => copyText(transcriptPlain(useAgents.getState().states[sessionKey(agent, sessionName)]?.items ?? []));
 
   const openPicker = (event: ReactMouseEvent, kind: "provider" | "preset") => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -272,7 +362,6 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
   const pick = (nextAgent: string) => {
     setMenu(null);
     setDefaultMenu(null);
-    if(execution){execution.update({provider:nextAgent});return;}
     if (project) switchAgentProvider(project, target, nextAgent, groupId, header.workMode === "simple");
   };
 
@@ -280,7 +369,6 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
     event.preventDefault();
     event.stopPropagation();
     setChatMenu(null);
-    if(execution)return;
     setDefaultMenu({ provider, x: event.clientX, y: event.clientY });
   };
 
@@ -295,61 +383,14 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
   const createChat = () => openNewAgentChat(agent, groupId, header.workMode === "simple");
 
   return (
-    <section
-      id={sid("agent-panel")}
-      data-text-find=""
-      className="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-900"
+    <ChatPanel sid={sid} input={input}
       onContextMenu={openChatMenu}
       onPointerDownCapture={(event) => {
         // The transcript and panel background don't necessarily take DOM focus.
         if (event.button === 0) selectPanel();
       }}
       onFocusCapture={selectPanel}
-    >
-      {input}
-      <div id={sid("agent-body")} className="mx-auto flex min-h-0 w-full max-w-full flex-1 flex-col" style={{ maxWidth: "min(100%, var(--chat-width))" }}>
-        {!project ? (
-          <p id={sid("agent-no-project")} className="m-auto px-6 text-center text-xs text-zinc-500">
-            Open a project to talk to an agent. Sessions are kept per project folder.
-          </p>
-        ) : (
-          <ChatBody
-            providerPicker={
-              <>
-                <button id={sid("agent-preset-picker")} ref={presetButton} type="button" aria-haspopup="menu"
-                  aria-expanded={menu?.kind === "preset"} aria-label="Presets" title="Presets"
-                  onClick={event => openPicker(event, "preset")}
-                  className={pickerButtonClass}>
-                  <Bookmark id={sid("agent-preset-icon")} size={14} />
-                </button>
-                <button id={sid("agent-picker")} type="button" aria-haspopup="menu" aria-expanded={menu?.kind === "provider"}
-                  aria-label={"Harness: " + labelOf(chosen)} title={"Harness: " + labelOf(chosen)}
-                  onClick={event => openPicker(event, "provider")}
-                  onContextMenu={event => openProviderDefaultMenu(event, chosen)}
-                  className={pickerButtonClass}>
-                  {hasAgentBrand(chosen) ? (
-                    <AgentBrandIcon id={sid("agent-picker-brand")} agent={chosen} className={cn(header.running && "agent-pulse")} />
-                  ) : (
-                    <Sparkles id={sid("agent-picker-brand")} size={14} className={cn("shrink-0 text-violet-300", header.running && "agent-pulse")} />
-                  )}
-                </button>
-              </>
-            }
-            composer={composer}
-            scope={scope}
-            project={project}
-            repos={repos}
-            agent={agent}
-            sessionName={sessionName}
-            visible={visible}
-            focusNonce={focusNonce}
-            groupId={groupId}
-            onOpenDiff={onOpenDiff}
-            onRetry={(text, policyOverride, context, media) => useAgents.getState().send(text, { policyOverride, context, media, agent, session: sessionName })}
-          />
-        )}
-      </div>
-
+      menus={<>
       {chatMenu ? (
         <ContextMenu id={sid("agent-chat-menu")} label="Chat" x={chatMenu.x} y={chatMenu.y} onClose={closeChatMenu}>
           {chatMenu.attachment && (
@@ -378,7 +419,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
                 id={sid("agent-chat-menu-copy-prompt")}
                 icon={<Copy />}
                 label="Copy prompt from log"
-                disabled={!!computer || !loggedPrompt}
+                disabled={!loggedPrompt}
                 title={loggedPrompt ? "Includes instructions sent to the agent. Long prompts may be truncated and image data omitted." : "This prompt is unavailable in the runtime log."}
                 onClick={() => copyText(loggedPrompt)}
               />
@@ -386,8 +427,8 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
                 id={sid("agent-chat-menu-edit")}
                 icon={<Pencil />}
                 label="Edit message"
-                disabled={!!computer || header.running}
-                title={computer ? "Remote history is read only" : "Change this message and continue from here"}
+                disabled={header.running}
+                title="Change this message and continue from here"
                 onClick={() => {
                   const userId = chatMenu.userId;
                   closeChatMenu();
@@ -398,8 +439,8 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
                 id={sid("agent-chat-menu-revert")}
                 icon={<Undo2 />}
                 label="Revert to here"
-                disabled={!!computer || header.running}
-                title={computer ? "Remote history is read only" : "Drop the reply and everything after this message"}
+                disabled={header.running}
+                title="Drop the reply and everything after this message"
                 onClick={() => {
                   const userId = chatMenu.userId;
                   closeChatMenu();
@@ -443,7 +484,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
               onClick={() => copyInput(chatMenu.messageDraft)}
             />
           )}
-          <ContextMenuItem id={sid("agent-chat-menu-copy-entire-chat")} icon={<Copy />} label="Copy Entire Chat" disabled={!!computer || !header.hasSession || header.itemCount === 0} onClick={copyEntireChat} />
+          <ContextMenuItem id={sid("agent-chat-menu-copy-entire-chat")} icon={<Copy />} label="Copy Entire Chat" disabled={!header.hasSession || header.itemCount === 0} onClick={copyEntireChat} />
           <ContextMenuSeparator id={sid("agent-chat-menu-separator-actions")} />
           <ContextMenuItem id={sid("agent-chat-menu-new")} icon={<MessageSquarePlus />} label="New chat" onClick={() => { closeChatMenu(); createChat(); }} />
           <ContextMenuItem id={sid("agent-chat-menu-rename")} icon={<Pencil />} label="Rename" disabled={!project || !recordId} title={recordId ? "Rename this chat" : "This chat is not saved yet"} onClick={() => { closeChatMenu(); startRename(); }} />
@@ -451,7 +492,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
             id={sid("agent-chat-menu-clear")}
             icon={<Eraser />}
             label="Clear transcript"
-            disabled={!!computer || !header.hasSession || header.itemCount === 0}
+            disabled={!header.hasSession || header.itemCount === 0}
             onClick={() => {
               closeChatMenu();
               useAgents.getState().clearTranscript(target);
@@ -461,7 +502,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
             id={sid("agent-chat-menu-validate")}
             icon={<ShieldCheck />}
             label="Run validation checks"
-            disabled={!!computer || !project}
+            disabled={!project}
             onClick={() => {
               closeChatMenu();
               if (project) void useWorkspace.getState().runChecks(project, sessionKey(agent, sessionName));
@@ -488,7 +529,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
             }}
           />
           <ContextMenuSeparator id={sid("agent-chat-menu-separator-session")} />
-          {!computer && header.running ? (
+          {header.running ? (
             <ContextMenuItem
               id={sid("agent-chat-menu-stop")}
               icon={<Square />}
@@ -528,8 +569,6 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
             const id = sid("agent-preset-item-" + index);
             const mode = presetModes.find(item => item.id === preset.mode);
             const problem = preset.mode && !mode ? "Mode unavailable. Edit this preset to choose another mode."
-              : execution ? configurationIssue(changeSelection(execution.config,{provider:preset.provider,model:preset.model,thinking:preset.thinking,
-                workMode:(preset.mode??execution.config.workMode) as typeof execution.config.workMode}),execution.catalog)
               : agents.includes(preset.provider) ? presetChoices(preset, presetSettings, catalog, advertised).problem
               : "Harness disabled or unavailable.";
             const thinking = THINKING_LEVELS.find(level => level.id === preset.thinking)?.label ?? "Default";
@@ -546,9 +585,7 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
                 title={[preset.name, detail, problem].filter(Boolean).join(" · ")}
                 onClick={() => {
                   setMenu(null);
-                  if(execution) execution.update({provider:preset.provider,model:preset.model,thinking:preset.thinking,
-                    workMode:(preset.mode??execution.config.workMode) as typeof execution.config.workMode});
-                  else applyAgentPreset(project, target, preset, groupId);
+                  applyAgentPreset(project, target, preset, groupId);
                 }} />
             );
           })}
@@ -561,53 +598,6 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
             }} />
         </ContextMenu>
       )}
-      {menu?.kind === "provider" ? (
-        <ContextMenu id={sid("agent-picker-menu")} label="Harnesses" x={menu.x} y={menu.y} retainOnNested onClose={() => setMenu(null)}>
-          {agents.length === 0 ? (
-            <ContextMenuItem id={sid("agent-picker-empty")} icon={<Sparkles />} label="No harnesses enabled" disabled onClick={() => setMenu(null)} />
-          ) : (
-            agents.map((name) => (
-              <ContextMenuItem
-                id={domId(sid("agent-picker-item"), name)}
-                key={name}
-                icon={
-                  hasAgentBrand(name) ? (
-                    <AgentBrandIcon id={domId(sid("agent-picker-icon"), name)} agent={name} />
-                  ) : name === agent ? (
-                    <Check />
-                  ) : (
-                    <Sparkles />
-                  )
-                }
-                trailing={hasAgentBrand(name) && name === chosen ? <Check id={domId(sid("agent-picker-check"), name)} className="size-3.5 text-zinc-300" /> : null}
-                label={labelOf(name)}
-                onClick={() => pick(name)}
-                onContextMenu={(event) => openProviderDefaultMenu(event, name)}
-              />
-            ))
-          )}
-          <ContextMenuSeparator id={sid("agent-picker-separator")} />
-          <ContextMenuItem
-            disabled={!!execution}
-            id={sid("agent-picker-default")}
-            icon={<Check className={useSettings.getState().agents.defaultAgent === agent ? "text-sky-400" : "opacity-0"} />}
-            label={`Use ${labelOf(agent)} by default`}
-            onClick={() => {
-              setMenu(null);
-              saveDefaultProvider(agent);
-            }}
-          />
-          <ContextMenuItem
-            id={sid("agent-picker-settings")}
-            icon={<Sparkles />}
-            label="Add a custom agent…"
-            onClick={() => {
-              setMenu(null);
-              onOpenSettings();
-            }}
-          />
-        </ContextMenu>
-      ) : null}
       {defaultMenu ? (
         <ContextMenu id={sid("agent-picker-default-menu")} label="Harness default" x={defaultMenu.x} y={defaultMenu.y} nested className="z-[60] max-w-96" onClose={() => setDefaultMenu(null)}>
           <ContextMenuItem
@@ -620,7 +610,60 @@ export const AgentChat = memo(function AgentChat({ project, repos, agent, sessio
           />
         </ContextMenu>
       ) : null}
-    </section>
+      </>}>
+        {!project ? (
+          <p id={sid("agent-no-project")} className="m-auto px-6 text-center text-xs text-zinc-500">
+            Open a project to talk to an agent. Sessions are kept per project folder.
+          </p>
+        ) : (
+          <ChatBody
+            providerPicker={
+              <>
+                <button id={sid("agent-preset-picker")} ref={presetButton} type="button" aria-haspopup="menu"
+                  aria-expanded={menu?.kind === "preset"} aria-label="Presets" title="Presets"
+                  onClick={event => openPicker(event, "preset")}
+                  className={pickerButtonClass}>
+                  <Bookmark id={sid("agent-preset-icon")} size={14} />
+                </button>
+                <ProviderPicker sid={sid} agent={agent} agents={agents} labelOf={labelOf} running={header.running}
+                  menu={menu?.kind === "provider" ? menu : null} open={event => openPicker(event, "provider")}
+                  dismiss={() => setMenu(null)} onDefault={openProviderDefaultMenu} pick={pick}>
+                  <ContextMenuSeparator id={sid("agent-picker-separator")} />
+                  <ContextMenuItem
+                    id={sid("agent-picker-default")}
+                    icon={<Check className={useSettings.getState().agents.defaultAgent === agent ? "text-sky-400" : "opacity-0"} />}
+                    label={`Use ${labelOf(agent)} by default`}
+                    onClick={() => {
+                      setMenu(null);
+                      saveDefaultProvider(agent);
+                    }}
+                  />
+                  <ContextMenuItem
+                    id={sid("agent-picker-settings")}
+                    icon={<Sparkles />}
+                    label="Add a custom agent…"
+                    onClick={() => {
+                      setMenu(null);
+                      onOpenSettings();
+                    }}
+                  />
+                </ProviderPicker>
+              </>
+            }
+            composer={composer}
+            scope={scope}
+            project={project}
+            repos={repos}
+            agent={agent}
+            sessionName={sessionName}
+            visible={visible}
+            focusNonce={focusNonce}
+            groupId={groupId}
+            onOpenDiff={onOpenDiff}
+            onRetry={(text, policyOverride, context, media) => useAgents.getState().send(text, { policyOverride, context, media, agent, session: sessionName })}
+          />
+        )}
+    </ChatPanel>
   );
 });
 
@@ -818,10 +861,6 @@ const ChatBody = memo(function ChatBody({
   });
   const retry = useCallback<typeof onRetry>((...args) => retryRef.current(...args), []);
   const openDiff = useCallback((path: string) => openDiffRef.current(path), []);
-  const owner = ownerKey(project, agent, sessionName, session?.recordId);
-  const peer = useComputers(s => s.targets[owner]);
-  if (peer && session) return <ConnectedChat providerPicker={providerPicker} key={owner+peer} {...{peer,owner,session,scope,project,repos,visible,focusNonce,composer}}
-    disabled={!access.writable} onDirty={setDraftDirty} />;
   return (
     <>
       {session?.continuedContext ? (
@@ -1074,7 +1113,6 @@ const ChatBody = memo(function ChatBody({
       ) : null}
       <WriterNotice id={sid("agent-writer")} access={access} />
       <AgentComposer
-        repos={repos}
         providerPicker={providerPicker}
         onDirty={setDraftDirty}
         actions={composer}

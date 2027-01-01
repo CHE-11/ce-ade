@@ -1,89 +1,29 @@
 "use client";
 import Image from "next/image";
-import {Activity,useEffect,useEffectEvent,useRef,useState} from "react";
+import { Activity, useEffect, useEffectEvent, useRef, useState } from "react";
 import { useConfirm } from "../components/ConfirmDialog";
 import { PairScanner } from "../components/PairScanner";
-import { DaemonPanel } from "../components/DaemonPanel";
-import { hostToken } from "../lib/host-invite";
-import { workspaceHosts } from "../lib/workspace-hosts";
-import { invitation } from "../lib/invitation";
-import {Hosted} from "../components/Hosted";
-import {CompanionShell} from "../components/CompanionShell";
+import { CompanionShell } from "../components/CompanionShell";
+import { WorkspacePane } from "../components/WorkspacePane";
+import { openComputer, type MobileClient, type View } from "../lib/feed";
 import { useInstalledMobileApp } from "../hooks/useInstalledMobileApp";
-import {identity,relayClient,type Computer} from "../lib/relay";
-import {linkPush, unlinkPush, setPush, showChatNotification, takeNotificationTarget, updateAppBadge} from "../lib/push";
-import {showTestNotification} from "../lib/notifications";
-import { watchBuild } from "../lib/updates";
-import type {Feed,MobileClient} from "../lib/hosted";
+import { identity, invitation, pair, validComputer, type Computer, type Invitation } from "../lib/relay";
+import { linkPush, unlinkPush, setPush, takeNotificationTarget, updateAppBadge } from "../lib/push";
+import { watchBuild, type UpdateState } from "../lib/updates";
+import { UpdateBanner, UpdateContext } from "../components/CompanionUpdates";
 
-const storage="relay.computers.v3",last="relay.last.v3";
-function computers():Computer[]{
-  try{return JSON.parse(localStorage.getItem(storage)??"[]");}catch{return [];}
+const storage = "computers.v4", last = "computers.last.v4";
+function computers(): Computer[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(storage) ?? "[]");
+    return Array.isArray(saved) ? saved.filter(validComputer) : [];
+  } catch { return []; }
 }
-function session(options:{computer?:Computer;code:string;name:string},update:(feed:Feed)=>void,status:(s:string)=>void,remember:(pc:Computer)=>void){
-  let feed:Feed={kind:"mobile",online:false,me:options.computer?.owner ?? "",threads:[],commands:[],peers:[]};
-  let device=options.computer?.name || "Desktop";
-  let stop:(()=>void)|undefined,closed=false;
-  const pending=new Map<string,{thread:string;timer:ReturnType<typeof setTimeout>}>();
-  function finish(id:string,result:Feed["commands"][number]["status"]){
-    const item=pending.get(id);
-    if(!item)return;
-    clearTimeout(item.timer);pending.delete(id);
-    feed.commands=[{id,status:result,device,thread:item.thread},...feed.commands.slice(0,127)];
-    update({...feed});
-  }
-  let relay:ReturnType<typeof relayClient>|undefined;
-  void identity("phone").then(self=>{
-    if(closed)return;
-    const transport=relay=relayClient({...options,origin:location.origin,self,
-      notify:showTestNotification, notifyChat:showChatNotification, onPushKey:linkPush,
-      remember(pc){
-        if(closed)return;
-        device=pc.name || "Desktop";
-        remember(pc);
-      },
-      update(){
-        if(closed)return;
-        const s=transport.state;
-        status(s.match?"Match "+s.match+" and approve this phone in Connect.":s.status);
-        if(!s.ready){
-          if(feed.me)unlinkPush(feed.me);
-          feed={...feed,online:false,threads:[],peers:[]};
-          for(const id of pending.keys())finish(id,"uncertain");
-          update({...feed});
-        }
-      }});
-    transport.listen(text=>{
-      if(closed)return;
-      const f=JSON.parse(text);
-      if(f.type==="ready")feed={...feed,online:true,me:f.device,peers:[{device,session:f.device}]};
-      if(f.type==="snapshot")feed.threads=f.chat?[{...f.chat,thread:f.thread,device}]:[];
-      if(f.type==="ack")finish(f.id,f.status);
-      update({...feed});
-    });
-    stop=transport.start();
-  }).catch(()=>{if(!closed)status("Use HTTPS and enable browser storage for this website.");});
-  const client:MobileClient={async prepare({thread},value){
-    const id=crypto.randomUUID();
-    let sent=false;
-    return Object.assign(async()=>{
-      if(sent)return;
-      if(closed||!relay||!feed.online||!feed.threads.some(x=>x.thread===thread))throw Error("Desktop offline.");
-      sent=true;
-      pending.set(id,{thread,timer:setTimeout(()=>finish(id,"uncertain"),20000)});
-      try{await relay.submit({id,thread,value});}
-      catch{finish(id,"uncertain");}
-    },{id});
-  }};
-  return {client,feed,stop(){closed=true;if(feed.me)unlinkPush(feed.me);stop?.();for(const item of pending.values())clearTimeout(item.timer);pending.clear();}};
-}
+type Link = { client: MobileClient; view?: View };
+type Pairing = { status: string; match?: string; failed: boolean };
 
 export default function Page(){
   const { active: mobile, installed } = useInstalledMobileApp();
-  const [legacy,showLegacy]=useState(false);
-  const [workspace,showWorkspace]=useState(false);
-  const [hostInvite, setHostInvite] = useState("");
-  const [hostNotice, setHostNotice] = useState<{ owner: string; chat: string }>();
   const [saved,setSaved]=useState<Computer[]>([]);
   const confirm=useConfirm();
   function requestForget(id:string){
@@ -96,23 +36,33 @@ export default function Page(){
     }).then(ok=>{if(ok)forget(id);});
   }
   const [code,setCode]=useState("");
+  // Someone opened a link from a computer. Nothing connects before they agree.
+  const [invite, setInvite] = useState<Invitation>();
+  const [pairing, setPairing] = useState<Pairing>();
+  const cancelPairing = useRef<(() => void) | undefined>(undefined);
   const [name,setName]=useState("My phone");
   const [current,select]=useState("");
   const [returnTo,setReturnTo]=useState("");
   const [openChat,setOpenChat]=useState<{owner:string;chat:string}>();
-  const [links,setLinks]=useState<Record<string,{feed:Feed;client:MobileClient;message:string}>>({});
-  const sessions=useRef(new Map<string,ReturnType<typeof session>>());
+  const [links, setLinks] = useState<Record<string, Link>>({});
+  const sessions = useRef(new Map<string, ReturnType<typeof openComputer>>());
   // Drafts can live in inactive desktops and chats with no mounted input.
   const edited = useRef(false);
   const deferUpdateUntil = useRef(0);
-  const approveUpdate = useEffectEvent(async () => {
-    if (code || current === "pair" || Date.now() < deferUpdateUntil.current ||
-        document.querySelector("dialog:modal, video") ||
-        document.activeElement?.matches("input, textarea, select")) return false;
-    if (!legacy && !edited.current) return true;
+  const watcher = useRef<ReturnType<typeof watchBuild> | null>(null);
+  const [update, setUpdate] = useState<UpdateState>();
+  const [dismissed, setDismissed] = useState<string>();
+  const approveUpdate = useEffectEvent(async (manual: boolean) => {
+    if (document.querySelector("dialog:modal")) return false;
+    const busy = !!code || !!invite || (!!pairing && !pairing.failed) || !!document.querySelector("video");
+    const needsConfirmation = busy || edited.current;
+    if (!manual) return !needsConfirmation && Date.now() >= deferUpdateUntil.current &&
+      !document.activeElement?.matches("input, textarea, select");
+    if (!needsConfirmation) return true;
     const ok = await confirm({
       title: "Update Companion?",
-      description: "Reloading clears unsent drafts on this device.",
+      description: busy ? "Reloading interrupts pairing and clears unsent drafts on this device."
+        : "Reloading clears unsent drafts on this device.",
       confirmLabel: "Reload",
       cancelLabel: "Later",
       danger: true,
@@ -122,17 +72,21 @@ export default function Page(){
   });
   useEffect(() => {
     const build = document.documentElement.dataset.build;
-    if (build) return watchBuild(build, () => approveUpdate());
+    if (!build) return;
+    const active = watchBuild(build, manual => approveUpdate(manual), setUpdate);
+    watcher.current = active;
+    return () => { active.stop(); watcher.current = null; };
   }, []);
-  function remove(id:string){
-    if (id === current && id !== "pair") void updateAppBadge(0);
+  function remove(id: string) {
+    if (id === current) void updateAppBadge(0);
     sessions.current.get(id)?.stop();
     sessions.current.delete(id);
-    setLinks(old=>{const next={...old};delete next[id];return next;});
+    unlinkPush(id);
+    setLinks(old => { const next = { ...old }; delete next[id]; return next; });
   }
   function forget(id:string){
     if(!id){
-      if (!current || current === "pair") void updateAppBadge(0);
+      if (!current) void updateAppBadge(0);
       for(const pc of computers()){
         void setPush(pc.owner,false).catch(()=>{});
         remove(pc.owner);
@@ -153,58 +107,65 @@ export default function Page(){
     if(current===id)select("");
     if(returnTo===id)setReturnTo("");
   }
-  function connect(options:Parameters<typeof session>[0]){
-    let id=options.computer?.owner ?? "pair";
+  function connect(computer: Computer) {
+    const id = computer.owner;
     select(id);
-    if(options.computer)localStorage.setItem(last,id);
-    if(sessions.current.has(id))return;
-    const connection=session(options,feed=>{
-      const key=id;
-      setLinks(old=>({...old,[key]:{...old[key],feed}}));
-    },message=>{
-      const key=id;
-      setLinks(old=>({...old,[key]:{...old[key],message}}));
-    },pc=>{
-      const previous=computers();
-      const list=previous.some(x=>x.owner===pc.owner)
-        ? previous.map(x=>x.owner===pc.owner?pc:x) : [pc,...previous];
-      localStorage.setItem(storage,JSON.stringify(list));
-      setSaved(list);
-      // Only a new pairing may change selection. Background reconnects never do.
-      if(id!=="pair")return;
-      remove(pc.owner);
-      sessions.current.delete(id);
-      id=pc.owner;
-      sessions.current.set(id,connection);
-      setLinks(old=>{
-        const next={...old,[pc.owner]:old.pair};
-        delete next.pair;
-        return next;
-      });
-      localStorage.setItem(last,id);
-      select(id);
-      setReturnTo("");
-      setCode("");
-    });
-    sessions.current.set(id,connection);
-    const key=id;
-    setLinks(old=>({...old,[key]:{client:connection.client,feed:connection.feed,message:"Connecting…"}}));
+    localStorage.setItem(last, id);
+    if (sessions.current.has(id)) return;
+    let alerts = false;
+    const session = openComputer({ computer, name: name.trim() || "My phone", update(view) {
+      if (sessions.current.get(id) !== session) return;
+      setLinks(old => ({ ...old, [id]: { client: session.client, view } }));
+      const { online } = view.feed, key = view.shared?.pushKey;
+      if (online && key && !alerts) {
+        alerts = true;
+        linkPush(id, key, async subscription => { await view.session?.client.call("notifications", { subscription }); });
+      } else if (!online && alerts) {
+        alerts = false;
+        unlinkPush(id);
+      }
+    } });
+    sessions.current.set(id, session);
+    setLinks(old => ({ ...old, [id]: { client: session.client } }));
   }
-  const resume=useEffectEvent((computer:Computer)=>connect({computer,name:"My phone",code:""}));
+  function stopPairing() {
+    cancelPairing.current?.();
+    cancelPairing.current = undefined;
+    setPairing(undefined);
+  }
+  function join(invitation: Invitation) {
+    stopPairing();
+    setInvite(undefined);
+    setPairing({ status: "Connecting…", failed: false });
+    let active = true;
+    let cancel: (() => void) | undefined;
+    cancelPairing.current = () => { active = false; cancel?.(); };
+    void identity().then(self => {
+      if (!active) return;
+      cancel = pair({ self, name: name.trim() || "My phone", origin: location.origin, invitation,
+        update: state => { if (active) setPairing(state); },
+        paired(computer) {
+          if (!active) return;
+          const list = [computer, ...computers().filter(other => other.owner !== computer.owner)];
+          localStorage.setItem(storage, JSON.stringify(list));
+          setSaved(list);
+          stopPairing();
+          setCode("");
+          setReturnTo("");
+          remove(computer.owner);
+          connect(computer);
+        } });
+    }).catch(() => {
+      if (active) setPairing({ status: "Use HTTPS and allow this website to store data on the device.", failed: true });
+    });
+  }
+  const resume = useEffectEvent((computer: Computer) => connect(computer));
   useEffect(()=>{
     let active = true;
     let notices = 0;
     function openNotice(owner: string, chat: unknown) {
       notices++;
       deferUpdateUntil.current = Math.max(deferUpdateUntil.current, Date.now() + 60_000);
-      if (typeof chat === "string" && chat.startsWith("chat-") && chat.length <= 128
-        && workspaceHosts(true).load(localStorage).hosts.some(host => host.computer.owner === owner)) {
-        select("");
-        setHostInvite("");
-        setHostNotice({ owner, chat });
-        showWorkspace(true);
-        return;
-      }
       const pc = computers().find(x => x.owner === owner);
       if (!pc) {
         setOpenChat(undefined);
@@ -216,32 +177,22 @@ export default function Page(){
     }
     queueMicrotask(async () => {
       if (!active) return;
-      if (location.hash.startsWith("#host=")) {
-        const hash = location.hash;
-        history.replaceState(null, "", "/");
-        try { setHostInvite(hostToken(location.origin, hash)); }
-        catch { setHostInvite("invalid"); }
-        setSaved(computers());
-        showWorkspace(true);
-        return;
-      }
-      const invite = invitation(location.href, location.origin);
-      if (invite) {
-        history.replaceState(null, "", "/");
-        setCode(invite);
-      }
+      const link = invitation(location.href, location.origin);
+      if (location.hash) history.replaceState(null, "", "/");
+      if (link) setInvite(link);
+      // Earlier versions kept two separate lists. Those computers have to be paired again.
+      for (const key of ["relay.computers.v3", "relay.last.v3"]) localStorage.removeItem(key);
       const list = computers();
       setSaved(list);
       const params = new URLSearchParams(location.search);
       const target = params.get("desktop");
       if (target) history.replaceState(history.state, "", "/");
       const pending = await takeNotificationTarget();
-      if (!active || notices || invite) return;
+      if (!active || notices || link) return;
       if (target) return openNotice(target, params.get("chat"));
       if (pending) return openNotice(pending.owner, pending.chat);
       const pc = list.find(x => x.owner === localStorage.getItem(last));
       if (pc) resume(pc);
-      else if (!list.length && location.hash) showLegacy(true);
     });
     const onNotice = (event: MessageEvent) => {
       const data = event.data;
@@ -263,78 +214,94 @@ export default function Page(){
       active = false;
       document.removeEventListener("visibilitychange", onVisible);
       navigator.serviceWorker?.removeEventListener("message", onNotice);
-      for(const connection of pool.values())connection.stop();
+      for (const connection of pool.values()) connection.stop();
       pool.clear();
+      cancelPairing.current?.();
     };
   },[]);
-  async function leave(){
-    remove(current);
-    if(current&&current!=="pair")localStorage.removeItem(last);
-    select(returnTo);setReturnTo("");setCode("");
+  function home() {
+    stopPairing();
+    setInvite(undefined);
+    setCode("");
   }
-  async function disconnect(id?:string){
-    if(id===""){
-      for(const key of [...sessions.current.keys()])if(key!=="pair")remove(key);
+  async function leave() {
+    remove(current);
+    localStorage.removeItem(last);
+    select(returnTo);
+    setReturnTo("");
+    home();
+  }
+  async function disconnect(id: string) {
+    if (!id) {
+      for (const key of [...sessions.current.keys()]) remove(key);
       localStorage.removeItem(last);
-      select("");setReturnTo("");setCode("");
+      select("");
       return;
     }
-    const target=typeof id==="string"&&id?id:current;
-    const others=[...sessions.current.keys()].filter(key=>key!==target&&key!=="pair");
-    remove(target);
-    if(target&&target!=="pair"&&localStorage.getItem(last)===target)localStorage.removeItem(last);
-    if(current===target||current==="pair"){
-      select(others[0] ?? (returnTo && returnTo !== target ? returnTo : ""));
-      setReturnTo("");setCode("");
-    }
+    remove(id);
+    if (localStorage.getItem(last) === id) localStorage.removeItem(last);
+    if (current === id) select([...sessions.current.keys()][0] ?? "");
   }
-  const link=links[current];
+  const link = links[current];
   const items=saved.map(pc=>({id:pc.owner,name:pc.name || "Desktop",
-    status:links[pc.owner]?.feed.online?"Connected":links[pc.owner]?.message || "Connect"}));
-  return <div className="companion" data-mobile={mobile} data-installed={installed}
+    status: !links[pc.owner] ? "Connect" : links[pc.owner].view?.feed.online ? "Connected" : links[pc.owner].view?.status ?? "Connecting…" }));
+  return <UpdateContext.Provider value={update ? {
+    ...update,
+    check: () => { setDismissed(undefined); void watcher.current?.check(); },
+    apply: () => void watcher.current?.apply(),
+    dismissed: dismissed === update.available?.build,
+    dismiss: () => {
+      setDismissed(update.available?.build);
+      deferUpdateUntil.current = Date.now() + 30 * 60_000;
+    },
+  } : null}>
+  <div className="companion" data-mobile={mobile} data-installed={installed}
     onClickCapture={() => { deferUpdateUntil.current = Math.max(deferUpdateUntil.current, Date.now() + 20_000); }}
     onInputCapture={() => { edited.current = true; }}>
-    {Object.entries(links).map(([owner,connection])=>owner!=="pair" &&
-      <Activity key={owner} mode={owner===current?"visible":"hidden"}>
-        <CompanionShell client={connection.client} feed={connection.feed}
-          error={connection.feed.online?"":connection.message} disconnect={disconnect}
+    {!link && <UpdateBanner />}
+    {Object.entries(links).map(([owner, { client, view }]) => {
+      const feed = view?.feed ?? { me: owner, online: false, peers: [], threads: [], commands: [] };
+      return <Activity key={owner} mode={owner === current ? "visible" : "hidden"}>
+        <CompanionShell client={client} feed={feed} error={feed.online ? "" : view?.status ?? "Connecting…"} disconnect={disconnect}
           forget={forget} leave={leave}
-          openChat={openChat?.owner===owner?openChat.chat:undefined}
-          onOpenChat={()=>setOpenChat(latest=>latest===openChat?undefined:latest)}
-          onAddDesktop={()=>{setReturnTo(owner);setCode("");select("");}}
-          picker={{
-            owner,current,items,
-            choose:id=>connect({computer:saved.find(pc=>pc.owner===id)!,name,code:""}),
-          }}/>
-      </Activity>)}
-    {workspace && !current ? <main id="companion-workspaces">
-      <button id="back-to-computers" className="secondary" onClick={()=>{setHostInvite("");setHostNotice(undefined);showWorkspace(false);}}>My computers</button>
-      <DaemonPanel name={name.trim() || "My phone"} initialToken={hostInvite} notice={hostNotice}/>
-    </main> : legacy?<><button onClick={()=>showLegacy(false)}>My computers</button><Hosted mobile={CompanionShell}/></> :
-      link && current!=="pair"?null :
-      <section className="welcome computers">
-        <header className="grid justify-items-center gap-2 text-center mb-0">
-          <Image src="/icons/192.png" alt="" width={64} height={64} className="rounded-xl" unoptimized />
-        </header>
-        {returnTo && <h1>Add desktop</h1>}
-        {link?<><p role="status">{link.message}</p><button onClick={()=>void disconnect()}>{returnTo?"Cancel":"Back to computers"}</button></>:<>
-          {!returnTo && saved.map(pc=><div key={pc.owner}>
-            <button onClick={()=>connect({computer:pc,name,code:""})}>{pc.name} · {links[pc.owner]?.feed.online?"Resume":"Relay · Connect"}</button>{" "}
-            <button aria-haspopup="dialog" onClick={()=>requestForget(pc.owner)}>Forget</button>
-          </div>)}
-          <label>Phone name <input maxLength={40} value={name} onChange={e=>setName(e.target.value)}/></label>
-          <button id="open-workspaces" className="secondary" onClick={()=>showWorkspace(true)}>Open host workspaces</button>
-          {code.length===36 ? (
-            <div><p>QR invitation received</p><button className="scan" onClick={()=>setCode("")}>Clear</button></div>
-          ):(
-            <PairScanner accept={setCode}>
-              <label className="grid-cols-1">Pairing code <input className="min-w-0 min-h-11" inputMode="numeric" maxLength={9} value={code} onChange={e=>setCode(e.target.value.trim())}/></label>
-            </PairScanner>
-            )}
-            <button disabled={!name.trim()||!/^([0-9]{9}|[a-f0-9-]{36})$/.test(code)} onClick={()=>connect({name,code})}>Request approval</button>
-            {returnTo && <button className="scan" onClick={()=>{select(returnTo);setReturnTo("");setCode("");}}>Cancel</button>}
-          </>
-        }
-      </section>}
-  </div>;
+          files={view?.shared && <WorkspacePane owner={owner} view={view} />}
+          openChat={openChat?.owner === owner ? openChat.chat : undefined}
+          onOpenChat={() => setOpenChat(latest => latest === openChat ? undefined : latest)}
+          onAddDesktop={() => { setReturnTo(owner); select(""); }}
+          picker={{ owner, current, items, choose: id => connect(saved.find(pc => pc.owner === id)!) }} />
+      </Activity>;
+    })}
+    {!link && <section id="companion-computers" className="welcome computers">
+      <header id="companion-welcome" className="grid justify-items-center gap-2 text-center mb-0">
+        <Image id="companion-logo" src="/icons/192.png" alt="" width={64} height={64} className="rounded-xl" unoptimized />
+        <h1 id="companion-welcome-title">{returnTo || !saved.length ? "Add a computer" : "My computers"}</h1>
+      </header>
+      {pairing && !pairing.failed ? <>
+        <p id="pairing-status" role="status">{pairing.status}</p>
+        {pairing.match && <strong id="pairing-match" className="text-center font-mono text-2xl tracking-widest">{pairing.match}</strong>}
+        <button id="pairing-cancel" onClick={stopPairing}>Cancel</button>
+      </> : <>
+        {!returnTo && saved.map(pc => <div id={"computer-" + pc.owner} key={pc.owner}>
+          <button id={"computer-open-" + pc.owner} onClick={() => connect(pc)}>{pc.name}</button>{" "}
+          <button id={"computer-forget-" + pc.owner} aria-haspopup="dialog" onClick={() => requestForget(pc.owner)}>Forget</button>
+        </div>)}
+        {pairing && <p id="pairing-error" role="alert">{pairing.status}</p>}
+        <label id="phone-name-label">Phone name <input id="phone-name" maxLength={40} value={name} onChange={e => setName(e.target.value)} /></label>
+        {invite ? <>
+          <p id="invitation-status">A computer invited this phone. Connect only if the link or QR code came from your own computer.</p>
+          <button id="invitation-connect" className="primary" disabled={!name.trim()} onClick={() => join(invite)}>Connect</button>
+          <button id="invitation-clear" className="scan" onClick={() => setInvite(undefined)}>Not now</button>
+        </> : <>
+          <PairScanner accept={join}>
+            <label id="pairing-code-label" className="grid-cols-1">Pairing code <input id="pairing-code" className="min-w-0 min-h-11" inputMode="numeric" autoComplete="off"
+              maxLength={11} value={code} onChange={e => setCode(e.target.value)} /></label>
+          </PairScanner>
+          <button id="pairing-start" disabled={!name.trim() || !invitation(code)} onClick={() => join(invitation(code)!)}>Connect</button>
+          <p id="pairing-help">On the computer, open <strong id="pairing-help-panel">Connect</strong> and choose <strong id="pairing-help-action">Pair a device</strong>. Scan its QR code or type its nine digits.</p>
+        </>}
+        {returnTo && <button id="add-computer-cancel" className="scan" onClick={() => { select(returnTo); setReturnTo(""); home(); }}>Cancel</button>}
+      </>}
+    </section>}
+  </div>
+  </UpdateContext.Provider>;
 }

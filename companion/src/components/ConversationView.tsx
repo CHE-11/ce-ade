@@ -121,7 +121,7 @@ export function Timeline({
         </article>
       ))}
       {chat.error && <p id="conversation-error" role="alert">{chat.error}</p>}
-      {chat.status === "running" && <p id="conversation-working" role="status">Working…</p>}
+      {chat.status === "running" && !chat.actions.length && <p id="conversation-working" role="status">Working…</p>}
       {chat.actions.map((action) => (
         <AttentionActions
           key={action.id}

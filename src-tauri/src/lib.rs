@@ -11,7 +11,6 @@ mod ignore_files;
 mod agent_models;
 mod agent_rules;
 mod agents;
-mod remote_computers;
 mod agent_cache;
 mod ai;
 mod ai_chat;
@@ -31,9 +30,8 @@ mod browser_mcp;
 mod cli;
 mod computer;
 mod computer_mcp;
+mod connect;
 mod daemon;
-pub mod daemon_cli;
-mod workspace_host;
 mod dev_feedback;
 mod dev_pair;
 mod editor;
@@ -76,6 +74,7 @@ use tauri::{Emitter, Manager};
 
 use dev_feedback::{dev_feedback_probe, dev_feedback_push};
 
+pub use connect::desktop::command_line;
 pub use agent_questions::MCP_FLAG as QUESTION_MCP_FLAG;
 pub use agent_questions_mcp::serve as serve_question_mcp;
 pub use project_reader::{MCP_FLAG as PROJECT_READER_FLAG, serve as serve_project_reader};
@@ -88,12 +87,7 @@ pub use computer_mcp::serve as serve_computer_mcp;
 
 /// Runs this process as the daemon or one of its MCP helpers. False for a normal start.
 pub fn headless() -> bool {
-    if workspace_host::headless() { return true; }
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--daemon-stdio") {
-        if let Err(error) = agents::sharing::serve() {
-            eprintln!("{error}");
-            std::process::exit(1);
-        }
+    if connect::desktop::headless() {
         return true;
     }
     if code_mode_headless() {
@@ -2849,7 +2843,7 @@ pub fn run() {
     }
 
     let main_mode = cli::accept_current("main");
-    let mut builder = tauri::Builder::default().manage(dev_pair::PairLaunch::read());
+    let mut builder = tauri::Builder::default();
     // Registered first so a second launch exits before the other plugins start.
     // Its folder arguments are delivered to this window.
     builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
@@ -2937,6 +2931,7 @@ pub fn run() {
             {
                 app.manage(Arc::new(dev_feedback::DevFeedback::disabled()));
             }
+            connect::desktop::resume();
             if let Err(error) = task_bridge::start(app.handle().clone()) {
                 eprintln!("ce-ade tasks MCP did not start: {error}");
             }
@@ -3178,7 +3173,7 @@ pub fn run() {
             plugins::memory::plugin_memory,
             plugins::retention::plugin_retention,
             plugins::compression::plugin_compress,
-            workspace_host::workspace_host,
+            connect::desktop::connect,
             skills_list,
             skill_body,
             skill_move,
@@ -3229,23 +3224,6 @@ pub fn run() {
             swarm_active,
             swarm_wait,
             agent_prompt,
-            remote_computers::computer_prepare,
-            remote_computers::computer_read,
-            remote_computers::computer_receive,
-            remote_computers::computer_access,
-            remote_computers::computer_reuse,
-            remote_computers::computer_write,
-            remote_computers::computer_finish,
-            remote_computers::computer_abort,
-            remote_computers::computer_run,
-            remote_computers::computer_decide,
-            remote_computers::changes::computer_change,
-            remote_computers::computer_resume,
-            remote_computers::workspace::computer_workspace,
-            remote_computers::workflow::computer_base,
-            remote_computers::workflow::computer_checks,
-            remote_computers::workflow::computer_review,
-            remote_computers::computer_save,
             cheap_prompt,
             pipeline_prompt,
             cheap_active,

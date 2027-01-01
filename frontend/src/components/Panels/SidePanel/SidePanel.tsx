@@ -1,7 +1,6 @@
 import { ErrorsPanel } from "../ErrorsPanel/ErrorsPanel";
 import { LogsPanel } from "../LogsPanel/LogsPanel";
 import { TerminalPanel } from "../TerminalPanel/TerminalPanel";
-import { ChatPanel } from "../ChatPanel/ChatPanel";
 import { SidekickPanel } from "../SidekickPanel/SidekickPanel";
 import { EndpointerPanel } from "../EndpointerPanel/EndpointerPanel";
 import { memo, useCallback, useMemo, useState } from "react";
@@ -9,7 +8,7 @@ import { cn } from "../../../lib/cn";
 import { useLayout, type SideId } from "../../../lib/stores/layout";
 import { useProjects } from "../../../lib/stores/projects";
 import type { GitUi, Workspace } from "../../../lib/use-git-ui";
-import { AgentHistoryPanel } from "../AgentHistoryPanel/AgentHistoryPanel";
+import { AIHistoryPanel } from "../AIHistoryPanel/AIHistoryPanel";
 import { ConnectPanel } from "../ConnectPanel/ConnectPanel";
 import { ExplorerPanel } from "../ExplorerPanel/ExplorerPanel";
 import { MultiRootExplorerPanel } from "../MultiRootExplorerPanel/MultiRootExplorerPanel";
@@ -65,7 +64,6 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
       )}
       {sideVisible && view === "logs" && <LogsPanel project={project} />}
       {sideVisible && view === "errors" && <ErrorsPanel project={project} />}
-      {sideVisible && view === "chat" && <ChatPanel />}
       {sideVisible && view === "connect" && <ConnectPanel />}
       {order.includes("endpointer") && (
         <div id={`side-view-endpointer-${side}`} className={cn("min-h-0 min-w-0 flex-1 flex-col", view === "endpointer" ? "flex" : "hidden")}>
@@ -86,7 +84,7 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
       {order.includes("projects") ? (
         <div id={side === "left" ? "side-view-projects" : "side-view-projects-right"} className={cn("min-h-0 min-w-0 flex-1 flex-col", view === "projects" ? "flex" : "hidden")}>
           <div id={side === "left" ? "projects-pane" : "projects-pane-right"} className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <ProjectsPanel visible={projectsVisible} explorerHost={explorerFocus ? explorerHost : null} onAddProject={onAddProject} />
+            <ProjectsPanel sidebar visible={projectsVisible} explorerHost={explorerFocus ? explorerHost : null} onAddProject={onAddProject} />
           </div>
         </div>
       ) : null}
@@ -124,7 +122,7 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
       ) : null}
       {order.includes("history") ? (
         <div id={side === "left" ? "side-view-history" : "side-view-history-right"} className={cn("min-h-0 flex-1 flex-col", view === "history" ? "flex" : "hidden")}>
-          <AgentHistoryPanel project={project} active={sideVisible && view === "history"} />
+          <AIHistoryPanel project={project} active={sideVisible && view === "history"} />
         </div>
       ) : null}
       {order.includes("sidekick") && <SidekickPanel visible={sideVisible && view === "sidekick"} view={sidekickView} project={project} scope={side + "-sidekick"} />}

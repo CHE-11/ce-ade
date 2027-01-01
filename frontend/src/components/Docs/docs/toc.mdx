@@ -40,15 +40,15 @@ The bottom panel holds terminals. A task from the Tasks panel opens its own term
 
 ## AI Chat
 
-Open **Chat** on the right rail in **Agent**, then select a conversation or choose **New chat** to open an editor tab. Search history, reopen drafts, or switch to **Chat files** to attach a file. You can also type `@` in the composer. In Ask mode the model answers questions. In Agent mode it can propose edits to attached text files for you to review.
+Open **AI History Panel** on the right rail in **Agent**. API chats have a chat bubble icon. The current project’s agent sessions show their provider icons. Choose **New API chat** or **New agent chat** to start a conversation. Search history, reopen drafts, or switch to **Chat files** to attach a file. You can also type `@` in the composer. In Ask mode the model answers questions. In Agent mode it can propose edits to attached text files for you to review.
 
-Both modes stream replies through Vercel AI Gateway. Set up your key in **Settings → AI Chat**. Keys stay in the operating system's credential manager. Conversation history follows App Config. For local coding agent sessions, open **Agent History**.
+Both modes stream replies through Vercel AI Gateway. Set up your key in **Settings → AI Chat**. Keys stay in the operating system's credential manager. Conversation history follows App Config.
 
 ## Agents
 
 The agent panel sends prompts to ce-ade's background agent service, which starts the selected agent's CLI. Each project keeps its own named session per agent, so a conversation picks up where you left it. Replies, thinking, plans, and tool calls stream into the transcript. Files an agent changes are marked in the explorer and open as a diff. An older chat that still has messages is copied into the service the next time it is opened.
 
-**Settings → Agents → Agent runtime** shows whether the service is ready. **Keep agents running after closing ce-ade** lets a turn finish after the window closes. Off stops every agent with the window. After the last window closes and no turn is running, an unused service stops after 60 seconds. While the service is running it shows a tray icon titled **ce-ade daemon**. Right-click **Kill daemon** to stop it if the window is gone.
+**Settings → Agents → Agent runtime** shows whether the service is ready. **Keep agents running after closing ce-ade** lets a turn finish after the window closes. Off stops every agent with the window. After the last window closes and no turn is running, an unused service stops after 60 seconds. While the service is running it shows a tray icon titled **ce-ade daemon**. Right-click **Kill daemon** to stop it if the window is gone. The same service lets a phone or another computer work on this one. See [Daemon](daemon.mdx).
 
 Type `@` in the composer to attach a file, or press `Ctrl+L` to add the current selection. The chips under the composer pick the agent, model, work mode, and permission mode.
 
@@ -127,5 +127,5 @@ Older builds kept `skills` and `plugins` directly in App Config. ce-ade moves bo
 
 ce-ade copies older history and plugin files when safe and leaves originals in place. For conflicts, review the paths under **Settings → App** and choose which version to keep. You can keep both versions of a chat. If storage is unavailable, reconnect it and choose **Retry migration**. Open chat history again to recover queued replies. Keep the `ai/chats/deleted` folder to prevent deleted conversations from reappearing.
 
-In **Settings ➜ App ➜ App Config**, enable **Sync chats through App Config**. Choose whether to include existing chats. Open a synced conversation from Projects or Agent History. The first reply includes the visible conversation as quoted context for a local session. Provider permissions and live processes stay on their original computer. Right-click a synced row for sharing details.
+In **Settings ➜ App ➜ App Config**, enable **Sync chats through App Config**. Choose whether to include existing chats. Open a synced conversation from Projects or the AI History Panel. The first reply includes the visible conversation as quoted context for a local session. Provider permissions and live processes stay on their original computer. Right-click a synced row for sharing details.
 

@@ -16,7 +16,7 @@ import { applyStatusBarMetrics, readStatusBarMetrics } from "./lib/status-bar-me
 import { applyTerminalMetrics, readTerminalMetrics } from "./lib/terminal-metrics";
 import { applyZoom, readBaseFont, readZoom } from "./lib/zoom";
 import { devPairLaunch, takeCliOpen } from "./lib/git-client";
-import { installDevPair } from "./lib/dev-pair-runtime";
+import { installDevPair } from "./lib/dev-pair";
 import { DaemonCloseHost } from "./components/Dialogs/DaemonCloseDialog";
 import "./index.css";
 
@@ -93,8 +93,7 @@ async function startWindow() {
     import("./components/Editor/BrowserWindow"),
   ]);
   if (import.meta.env.DEV && label === "main") {
-    const launch = await devPairLaunch();
-    if (launch) installDevPair(await (await import("./lib/dev-pair")).startPair(launch));
+    installDevPair(await devPairLaunch());
   }
   const launches = await takeCliOpen();
   installAgentAlertAudio();

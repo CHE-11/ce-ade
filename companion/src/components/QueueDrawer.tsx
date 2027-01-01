@@ -117,7 +117,8 @@ export function QueueDrawer({
                       >
                         Cancel
                       </button>
-                      <button
+                      {/* A computer that names no provider here can only cancel. */}
+                      {item.provider !== undefined && <button
                         id={"queued-message-send-" + id}
                         type="button"
                         className="queuedSend"
@@ -126,7 +127,7 @@ export function QueueDrawer({
                         onClick={() => act(item.id, { action: "send" })}
                       >
                         Send now
-                      </button>
+                      </button>}
                     </div>
                   )}
                   <p id={"queued-message-text-" + id}>{item.text}</p>

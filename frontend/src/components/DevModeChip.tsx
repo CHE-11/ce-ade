@@ -1,4 +1,4 @@
-import { devPair } from "@/lib/dev-pair-runtime";
+import { devPair } from "@/lib/dev-pair";
 
 export function DevModeChip({ id }: { id: string }) {
   if (!import.meta.env.DEV) return null;

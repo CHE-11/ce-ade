@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useComputerViewAvailable } from "./useProjectsTreeView";
 import { cn } from "../../../lib/cn";
 import { usePrompts } from "../../../lib/editor-actions";
 import { patchAppSettings } from "../../../lib/git-client";
@@ -27,6 +28,7 @@ type Props = {
 };
 
 export function ProjectsTreeSettings({ triggerId = "projects-tree-settings", anchor, view, singleOpen, onClose, onView, onSingleOpen }: Props) {
+  const available = useComputerViewAvailable();
   const panelRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [point, setPoint] = useState(() => clampMenuToViewport(anchor.x - panelWidth / 2, anchor.y, panelWidth, 420));
@@ -87,6 +89,29 @@ export function ProjectsTreeSettings({ triggerId = "projects-tree-settings", anc
       onContextMenu={(event) => event.preventDefault()}
     >
       <div id="projects-tree-settings-layouts">
+        <Choice
+          expanded={expanded}
+          onExpand={setExpanded}
+          id="projects-tree-settings-computer"
+          label="Computer view"
+          disabled={!available}
+          disabledHint="Set up a relay and pair another computer in Connect."
+          value={available ? view.computerView : "selector"}
+          options={[
+            { id: "selector", label: "Selector" },
+            { id: "flat", label: "Flat list" },
+            { id: "grouped", label: "Group by computer" },
+          ]}
+          onChange={(computerView) => {
+            onView({ computerView });
+            onClose();
+            // Switching between trees may replace the trigger. Only restore
+            // focus if the user hasn't already moved on to another control.
+            requestAnimationFrame(() => {
+              if (document.activeElement === document.body) document.getElementById(triggerId)?.focus();
+            });
+          }}
+        />
         <Choice
           expanded={expanded}
           onExpand={setExpanded}
@@ -260,6 +285,7 @@ function Choice<T extends string>({
   expanded,
   onExpand,
   disabled,
+  disabledHint,
   onChange,
 }: {
   id: string;
@@ -269,6 +295,7 @@ function Choice<T extends string>({
   onExpand: (id: string | null) => void;
   options: { id: T; label: string; title?: string }[];
   disabled?: boolean;
+  disabledHint?: string;
   onChange: (value: T) => void;
 }) {
   const open = !disabled && expanded === id;
@@ -280,6 +307,7 @@ function Choice<T extends string>({
         ref={trigger}
         type="button"
         disabled={disabled}
+        title={disabled ? disabledHint : undefined}
         aria-expanded={open}
         aria-controls={open ? `${id}-options` : undefined}
         className={cn(rowClass, open && "bg-zinc-800")}

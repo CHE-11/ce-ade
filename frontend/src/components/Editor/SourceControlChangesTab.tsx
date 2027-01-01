@@ -46,13 +46,7 @@ function useGit(project:string, roots:string, token:string, active:boolean) {
   return { data: state?.roots===roots && state.project===project ? state : undefined, busy, refresh:()=>reload(n=>n+1) };
 }
 
-import {WorkspaceDocument,WorkspacePicker} from "../Agent/LinkedWorkspace";
-
-export function SourceControlChangesTab(props:{project:string;tab:ChangesTab;workspace:Workspace;gitToken:string}){
-  if(props.tab.mode==="workspace")return <WorkspaceDocument key={props.tab.slot} tab={props.tab}/>;
-  return <LocalChangesEditor {...props}/>;
-}
-function LocalChangesEditor({project,tab,workspace,gitToken}:{
+export function SourceControlChangesTab({project,tab,workspace,gitToken}:{
   project:string; tab:ChangesTab; workspace:Workspace; gitToken:string;
 }) {
   const turns=useTurns(state=>state.turns);
@@ -88,7 +82,6 @@ function LocalChangesEditor({project,tab,workspace,gitToken}:{
     <div className="flex flex-wrap items-center gap-1 border-b border-zinc-800 px-2 py-1">
       <button className={button} aria-label="Toggle file tree" title="Toggle file tree" aria-pressed={tree}
         onClick={()=>narrow?setOverlay(!overlay):setPrefs({...prefs,tree:!prefs.tree})}><PanelLeft size={14}/></button>
-      <WorkspacePicker repo={repo} />
       <button className={button} aria-pressed={tab.mode==="turn"} onClick={()=>open({mode:"turn",turn:selectedTurn?.revision})}>Turn changes</button>
       <button className={button} aria-pressed={tab.mode==="git"} onClick={()=>open({mode:"git"})}>Git changes</button>
       {tab.mode==="turn" ? <>

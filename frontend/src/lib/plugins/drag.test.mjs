@@ -66,8 +66,9 @@ test("Skills drag reaches a rail child outside the nav and a panel on the opposi
   };
   layout.right={order:["skills"],topCount:1};
   const exports = {};
+  const frames = [];
   runInNewContext(outputText,{
-    requestAnimationFrame:()=>{}, exports, require:()=>new Proxy(bindings,{get:(obj,key)=>obj[key]??(()=>undefined)}),
+    requestAnimationFrame:callback=>frames.push(callback), exports, require:()=>new Proxy(bindings,{get:(obj,key)=>obj[key]??(()=>undefined)}),
     document:{body:{classList:{add(){},remove(){}}},getElementById:id=>nodes[id],
       elementFromPoint:()=>({closest:selector=>selector === "#bottom-panel-tabs" ? nodes.strip :
         selector.startsWith("#bottom-panel") ? nodes.bottom : hit})},
@@ -116,7 +117,7 @@ test("Skills drag reaches a rail child outside the nav and a panel on the opposi
   rail.props.onContextMenu({preventDefault(){}, clientX:90, clientY:60});
   const popup = find(exports.ActivityRail({side:"right",changedFiles:0}), "rail-menu-right");
   assert.equal(popup.x, 90);
-  const options = popup.children.at(-1).type();
+  const options = popup.children.find(child => child?.type?.name === "RailOptions").type();
   layout.toggleRailEntry = id => moves.push(id);
   find(options, "rail-option-skills").onClick();
   assert.equal(moves.pop(), "skills");
@@ -126,7 +127,17 @@ test("Skills drag reaches a rail child outside the nav and a panel on the opposi
   hit = {dataset:{railGroup:"3"},querySelectorAll:()=>[]};
   find(options, "rail-grip-settings").onPointerUp({currentTarget:{hasPointerCapture:()=>true}});
   assert.deepEqual(moves.pop(), ["settings","right",0,"top"]);
-  menu = null;
+  let resets = 0;
+  layout.resetRailOrder = () => resets++;
+  let focused = false;
+  nodes["activity-rail-right"].focus = () => { focused = true; };
+  const reset = popup.children.at(-1).props;
+  assert.equal(reset.label, "Reset to default");
+  reset.onClick();
+  assert.equal(resets, 1);
+  assert.equal(menu, null);
+  frames.pop()();
+  assert.equal(focused, true);
   nodes["activity-rail-right-spacer"] = element(968,1000);
   for (const [id, tool] of [["rail-dashboard", "dashboard"], ["rail-help", "help"], ["rail-shortcuts", "shortcuts"], ["rail-settings", "settings"]]) {
     const launcher = find(exports.ActivityRail({side:"left", changedFiles:0, onOpenDashboard() {}, onOpenDocs() {}, onOpenSettings() {}}), id);

@@ -59,6 +59,8 @@ function MessageIncludes({ id, kind, names }: { id: string; kind: "rule" | "skil
 
 type Props = {
   session: SessionState;
+  remote?: boolean;
+  onLoadEarlier?: () => void;
   project: string | null;
   onRetry: (text: string, policyOverride: string | null, context: Extract<TranscriptItem, { kind: "user" }>["context"], media: AgentAttachment[]) => void;
   onOpenDiff: (path: string) => void;
@@ -218,7 +220,7 @@ const views = new Map<string, ViewState>();
 /** The conversation for one session. Follows new output while the user is scrolled to the bottom. */
 import { TurnChangesSummary } from "./TurnChangesSummary";
 
-export const AgentTranscript = memo(function AgentTranscript({ session, project, onRetry, onOpenDiff, scope = "", visible = true }: Props) {
+export const AgentTranscript = memo(function AgentTranscript({ session, project, remote = false, onLoadEarlier, onRetry, onOpenDiff, scope = "", visible = true }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const scrollRef = useRef<HTMLDivElement>(null);
   const anchor = useRef<{ key: string; y: number; items: TranscriptItem[] } | null>(null);
@@ -294,8 +296,9 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
     previous.current = index;
   }, [index, search]);
   const rows = index.rows;
+  const hasEarlier = remote ? Boolean(onLoadEarlier) : Boolean(session.older);
   const loadEarlier = () => {
-    if (!session.older || session.readingOlder || session.running || session.rewind || session.queue.length) return;
+    if (!hasEarlier || session.readingOlder || session.running || session.rewind || session.queue.length) return;
     const scroller = scrollRef.current;
     if (!scroller) return;
     const top = scroller.getBoundingClientRect().top;
@@ -306,7 +309,8 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
       anchor.current = { key: row.key, y: node.getBoundingClientRect().top - top, items };
       stickRef.current = false;
     }
-    void useAgents.getState().loadOlder(session.agent, session.name);
+    if (remote) onLoadEarlier?.();
+    else void useAgents.getState().loadOlder(session.agent, session.name);
   };
   const virtual = rows.length > VIRTUAL_ROWS;
   const dirty = useRef(new Set<number>());
@@ -462,18 +466,18 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
               </div>
             ) : null}
             {item.text ? (
-              <AgentMarkdown id={`${id}-text`} source={item.text} project={project} user copyCodeBlocks renderMermaid />
+              <AgentMarkdown id={`${id}-text`} source={item.text} project={project} remote={remote} user copyCodeBlocks renderMermaid />
             ) : null}
             <MessageIncludes id={id + "-rules"} kind="rule" names={item.rules} />
             <MessageIncludes id={id + "-skills"} kind="skill" names={item.skills} />
           </div>
-          <SwarmRunCard project={project} id={id+"-swarm"} turn={item.swarmId??item.turnId} />
+          {!remote && <SwarmRunCard project={project} id={id+"-swarm"} turn={item.swarmId??item.turnId} />}
           {item.cheapId && <CheapRunCard project={project} id={id + "-cheap"} turn={item.cheapId} />}
           </div>
         );
       }
       case "message": {
-        const report = parseReport(item.text);
+        const report = !remote && parseReport(item.text);
         if (report) return <SecurityTestReport key={item.id} id={id} report={report} project={project}
           retry={report.retry && project && !session.running ? () => {
             const store = useAgents.getState();
@@ -487,6 +491,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
               id={`${id}-body`}
               source={planReply(item.text, item.turnId === runningTurn) || (item.turnId === runningTurn ? "Updating plan…" : "Plan update")}
               project={project}
+              remote={remote}
               streaming={item.turnId === runningTurn}
               copyCodeBlocks
               renderMermaid
@@ -620,7 +625,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
   // jumping to the last page would parse two sets of Markdown before paint.
   const pending = anchor.current;
   const anchoredRow = pending && pending.items !== items && items.length > pending.items.length &&
-    items.at(-1) === pending.items.at(-1) ? rows.findIndex(row => row.key === pending.key) : -1;
+    (remote ? items.at(-1)?.id === pending.items.at(-1)?.id : items.at(-1) === pending.items.at(-1)) ? rows.findIndex(row => row.key === pending.key) : -1;
   const offset = anchoredRow >= 0 ? rowOffset(layout, anchoredRow) : virtual && stickRef.current
     ? Math.max(0, rowOffset(layout, rows.length) - viewport)
     : scrollTop;
@@ -760,8 +765,8 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
         }}
         className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
       >
-        {session.older && !session.running ? (
-          <div className="mb-2 text-center text-xs text-zinc-400">
+        {hasEarlier && !session.running ? (
+          <div id={sid("agent-history-controls")} className="mb-2 text-center text-xs text-zinc-400">
             <button id={sid("agent-history-earlier")} type="button" className="rounded px-2 py-1 hover:bg-zinc-800 hover:text-zinc-200 focus-visible:outline-2 disabled:opacity-60"
               disabled={Boolean(session.readingOlder || session.rewind || session.queue.length)} onClick={loadEarlier}>
               {session.readingOlder ? "Loading earlier messages…" : session.olderError ? "Retry earlier messages" : "Load earlier messages"}

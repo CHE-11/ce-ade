@@ -14,7 +14,6 @@
     "dev": "node server.mjs --dev",
     "build": "next build",
     "start": "node server.mjs",
-    "enroll": "node scripts/enroll.mjs",
     "lint": "eslint .",
     "type-check": "next typegen && tsc --noEmit",
     "test": "vitest run tests/unit tests/integration",

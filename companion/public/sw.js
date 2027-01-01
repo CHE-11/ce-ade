@@ -78,12 +78,6 @@ self.addEventListener("push", event => {
   event.waitUntil(showAlert(payload));
 });
 
-self.addEventListener("message", event => {
-  const port = event.ports[0];
-  if (!port || event.data?.kind !== "chat-alert") return;
-  event.waitUntil(showAlert(event.data).then(ok => port.postMessage(ok), () => port.postMessage(false)));
-});
-
 self.addEventListener("notificationclick", event => {
   event.notification.close();
   const owner = event.notification.data?.owner;

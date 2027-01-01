@@ -19,11 +19,13 @@ type Props<T extends string | number> = {
   className?: string;
   size?: "compact" | "default";
   iconFor?: (value: string) => ReactNode;
+  renderValue?: (value: string, label: string) => ReactNode;
+  renderOption?: (value: string, label: string) => ReactNode;
 };
 
 export function Combobox<T extends string | number>({
   id, value, name, children, className, disabled, title, placeholder = "Select…", size = "compact",
-  searchable, onValueChange, iconFor, ...labels
+  searchable, onValueChange, iconFor, renderValue, renderOption, ...labels
 }: Props<T>) {
   const uid = useId();
   const base = id ?? "choice-" + uid;
@@ -177,14 +179,15 @@ export function Combobox<T extends string | number>({
   const owner = (expanded || closing) && (trigger.current?.closest('[popover],dialog[open],[role="dialog"]') ?? document.body);
   return <>
     {name && <input type="hidden" name={name} value={selected?.value ?? ""} disabled={disabled} />}
-    <button type="button" role="combobox" id={base} ref={trigger} disabled={disabled} {...labels}
+    <button id={base} type="button" role="combobox" ref={trigger} disabled={disabled} {...labels}
       title={title ?? label} aria-expanded={expanded} aria-controls={expanded ? listId : undefined}
       aria-activedescendant={expanded && !search ? active?.id : undefined}
       onClick={() => expanded ? close() : show()} onKeyDown={keyDown}
       className={cn("combobox-trigger inline-flex min-w-0 max-w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-zinc-700 bg-zinc-900 text-left font-medium text-zinc-100 normal-case tracking-normal motion-safe:transition-colors enabled:hover:border-zinc-600 enabled:hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-500 disabled:cursor-not-allowed disabled:opacity-50",
         size === "compact" ? "h-7 px-2 text-xs" : "h-9 px-3 text-sm", expanded && "border-sky-500", className)}>
       {selected && iconFor?.(selected.value)}
-      <span className={cn("min-w-0 flex-1 truncate", !selected && "text-zinc-400")}>{label}</span>
+      {selected && renderValue ? renderValue(selected.value, label) :
+        <span id={base + "-label"} className={cn("min-w-0 flex-1 truncate", !selected && "text-zinc-400")}>{label}</span>}
       <ChevronDown aria-hidden size={14} className={cn("shrink-0 text-zinc-400 motion-safe:transition-transform motion-safe:duration-120", expanded && "rotate-180")} />
     </button>
     {owner && createPortal(
@@ -211,7 +214,8 @@ export function Combobox<T extends string | number>({
                     row === active && "bg-zinc-800 text-zinc-50 forced-colors:outline forced-colors:-outline-offset-1",
                     row === selected && "font-medium")}>
                   {iconFor?.(row.value)}
-                  <span className="min-w-0 flex-1 wrap-anywhere">{row.label}</span>
+                  {renderOption ? renderOption(row.value, row.label) :
+                    <span id={row.id + "-label"} className="min-w-0 flex-1 wrap-anywhere">{row.label}</span>}
                   <Check size={14} aria-hidden className={cn("shrink-0 text-sky-400", row !== selected && "invisible")} />
                 </div>
               ))}

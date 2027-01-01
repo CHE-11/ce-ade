@@ -335,6 +335,7 @@ pub struct AppSettings {
     /// How project tasks appear on the status bar: `all` or `popover`.
     pub status_bar_tasks_view: String,
     pub hidden_status_bar_items: Vec<String>,
+    pub status_bar_item_order: Vec<String>,
     pub status_bar_ai_usage: StatusBarAiUsage,
     /// Text size of agent chat messages, in pixels.
     pub chat_text_size: u32,
@@ -1125,6 +1126,7 @@ pub struct AppSettingsPatch {
     pub tab_style: Option<TabStyle>,
     pub status_bar_tasks_view: Option<String>,
     pub hidden_status_bar_items: Option<Vec<String>>,
+    pub status_bar_item_order: Option<Vec<String>>,
     pub status_bar_ai_usage: Option<StatusBarAiUsage>,
     pub backup_time_zone: Option<String>,
     pub default_projects_folder: Option<String>,
@@ -1161,6 +1163,7 @@ impl Default for AppSettingsPatch {
             tab_style: None,
             status_bar_tasks_view: None,
             hidden_status_bar_items: None,
+            status_bar_item_order: None,
             status_bar_ai_usage: None,
             backup_time_zone: None,
             default_projects_folder: None,
@@ -1237,8 +1240,10 @@ struct PortableFile {
     status_bar_task_gap: u32,
     #[serde(deserialize_with = "read_status_bar_tasks_view")]
     status_bar_tasks_view: String,
-    #[serde(deserialize_with = "read_hidden_status_bar_items")]
+    #[serde(deserialize_with = "read_status_bar_items")]
     hidden_status_bar_items: Vec<String>,
+    #[serde(deserialize_with = "read_status_bar_items")]
+    status_bar_item_order: Vec<String>,
     #[serde(deserialize_with = "read_status_bar_ai_usage")]
     status_bar_ai_usage: StatusBarAiUsage,
     chat_text_size: u32,
@@ -1306,6 +1311,7 @@ impl Default for PortableFile {
             status_bar_task_gap: 0,
             status_bar_tasks_view: "all".into(),
             hidden_status_bar_items: Vec::new(),
+            status_bar_item_order: Vec::new(),
             status_bar_ai_usage: StatusBarAiUsage::default(),
             chat_text_size: DEFAULT_CHAT_TEXT_SIZE,
             chat_line_height: DEFAULT_CHAT_LINE_HEIGHT,
@@ -1667,6 +1673,9 @@ pub fn patch_app_settings(app: &AppHandle, patch: AppSettingsPatch) -> Result<()
         if let Some(items) = patch.hidden_status_bar_items {
             file.hidden_status_bar_items = items;
         }
+        if let Some(order) = patch.status_bar_item_order {
+            file.status_bar_item_order = order;
+        }
         if let Some(ai_usage) = patch.status_bar_ai_usage {
             file.status_bar_ai_usage = ai_usage.normalized();
         }
@@ -1986,6 +1995,7 @@ fn view_of(loaded: &Loaded) -> AppSettings {
         status_bar_task_gap: file.status_bar_task_gap,
         status_bar_tasks_view: file.status_bar_tasks_view.clone(),
         hidden_status_bar_items: file.hidden_status_bar_items.clone(),
+        status_bar_item_order: file.status_bar_item_order.clone(),
         status_bar_ai_usage: file.status_bar_ai_usage.clone(),
         chat_text_size: file.chat_text_size,
         chat_line_height: file.chat_line_height,
@@ -2642,7 +2652,7 @@ impl PortableFile {
     }
 }
 
-fn read_hidden_status_bar_items<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+fn read_status_bar_items<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     let value = serde_json::Value::deserialize(d)?;
     Ok(value.as_array().into_iter().flatten()
         .filter_map(|item| item.as_str().map(str::to_owned))
@@ -4003,6 +4013,11 @@ mod tests {
 
     #[test]
     fn malformed_status_bar_preferences_keep_other_settings() {
+        let loaded: PortableFile = serde_json::from_str(
+            r#"{"fontZoom":130,"statusBarItemOrder":["branch",42,"tasks"]}"#,
+        ).unwrap();
+        assert_eq!(loaded.font_zoom, 130);
+        assert_eq!(loaded.status_bar_item_order, ["branch", "tasks"]);
         for (raw, expected) in [
             (r#"{"fontZoom":130,"hiddenStatusBarItems":false}"#, vec![]),
             (r#"{"fontZoom":130,"hiddenStatusBarItems":["zoom",42]}"#, vec!["zoom"]),
@@ -4063,6 +4078,7 @@ mod tests {
         assert_eq!(loaded.status_bar_task_gap, 0);
         assert_eq!(loaded.status_bar_tasks_view, "all");
         assert!(loaded.hidden_status_bar_items.is_empty());
+        assert!(loaded.status_bar_item_order.is_empty());
         assert_eq!(loaded.chat_text_size, 12);
         assert_eq!(loaded.chat_line_height, 160);
         assert_eq!(loaded.chat_message_gap, 12);
@@ -4102,6 +4118,7 @@ mod tests {
         next.status_bar_task_gap = 8;
         next.status_bar_tasks_view = "popover".into();
         next.hidden_status_bar_items = vec!["zoom".into(), "cursor".into()];
+        next.status_bar_item_order = vec!["cursor".into(), "zoom".into()];
         next.chat_text_size = 99;
         next.chat_line_height = 50;
         next.chat_message_gap = 99;
@@ -4140,6 +4157,7 @@ mod tests {
         assert_eq!(saved.status_bar_task_gap, 8);
         assert_eq!(saved.status_bar_tasks_view, "popover");
         assert_eq!(saved.hidden_status_bar_items, ["zoom", "cursor"]);
+        assert_eq!(saved.status_bar_item_order, ["cursor", "zoom"]);
         assert_eq!(saved.chat_text_size, 20);
         assert_eq!(saved.chat_line_height, 120);
         assert_eq!(saved.chat_message_gap, 32);

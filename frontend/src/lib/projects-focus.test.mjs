@@ -22,31 +22,7 @@ async function load(file, imports = {}) {
 const { focusCandidates, focusChatStatus, focusTerminalStatus, focusPrompt, focusRows, focusDelay, scheduleFocus } =
   await load("./projects-focus.ts");
 
-test("pending questions and approvals keep priority over an acknowledged follow-up",async()=>{
-  const {activeConnectedJob,connectedActivity}=await load("./agent-activity.ts");
-  const newest={name:"Studio",incoming:false,state:"running"};
-  for(const request of [{id:"one",prompt:"Edit file?"},{id:"two",questions:[{}]}]){
-    const original={...newest,pending:[request]};
-    assert.equal(activeConnectedJob([newest,original]),original);
-    assert.equal(connectedActivity(original,true).label,"Waiting for you");
-    assert.equal(connectedActivity(original,false).label,"Reconnect to answer");
-    assert.equal(connectedActivity({...original,state:"cancelled"},true).kind,"cancelled");
-    assert.equal(activeConnectedJob([newest,{...original,state:"done"}]),newest);
-  }
-});
-
-test("connected activity distinguishes running, disconnected and review-ready jobs",async()=>{
-  const {connectedActivity}=await load("./agent-activity.ts");
-  const row={name:"Studio",incoming:true,state:"running",stages:["Read file","cargo test"]};
-  assert.equal(connectedActivity(row,true).label,"cargo test");
-  assert.equal(connectedActivity(row,false).label,"Disconnected");
-  assert.equal(connectedActivity(row,true).detail,"From Studio");
-  const done={...row,state:"done",report:{ready:true}};
-  assert.equal(connectedActivity(done,true).kind,"attention");
-  assert.equal(connectedActivity({...done,decision:"merged"},true).kind,"done");
-});
-
-test("Projects uses the same chat layout with a trailing computer only for remote execution", async () => {
+test("Projects keeps long chat titles readable with and without details", async () => {
   const cn = { cn: (...classes) => classes.filter(Boolean).join(" ") };
   const brand = await load("../components/Agent/AgentBrandIcon.tsx", {
     "react/jsx-runtime": runtime, "../../lib/cn": cn,
@@ -56,27 +32,15 @@ test("Projects uses the same chat layout with a trailing computer only for remot
     "../../../lib/cn": cn, "../../Agent/AgentBrandIcon": brand,
     "../../../lib/tree": { domId: prefix => prefix },
   });
-  const { connectedChatProps } = await load("../components/Panels/ProjectsPanel/ConnectedJobs.tsx", {
-    "@/lib/stores/remote-computers": { exchange: { device: () => ({ provider: "claude" }) } },
-  });
   const label = "Are you working? ".repeat(12).trim();
-  const job = { prompt: label + "\r\nMore details", name: "Studio", confirmedConfig: { provider: "codex" } };
   const render = (props, chatDetails = false) => renderToStaticMarkup(React.createElement(ProjectChatRow, {
     id: "row", focused: true, view: { chatDetails, alternatingRows: true },
     status: React.createElement("span", { id: "status" }, "Done"), ...props,
   }));
   const local = render({ chatKey: "chat", label, agent: "codex" });
-  const remote = render(connectedChatProps({ ...job, incoming: false }));
-  const incoming = render(connectedChatProps({ ...job, incoming: true }));
-  const visible = html => html.replace(/<[^>]*>/g, "");
-  assert.equal(visible(remote), visible(local));
-  assert.equal(visible(remote), "OpenAI" + label + "Done");
-  assert.doesNotMatch(local + incoming, /lucide-monitor/);
-  assert.match(remote, /id="row-computer"[^>]*aria-label="On Studio"[^>]*text-emerald-400/);
-  assert.match(remote, /row-label[^>]*truncate.*lucide-monitor.*row-status-slot.*id="status"/);
-  assert.equal(remote.match(/class="[^"]+"/)[0], local.match(/class="[^"]+"/)[0]);
-  assert.match(render(connectedChatProps(job), true), /break-all whitespace-normal/);
-  assert.equal(connectedChatProps({ ...job, confirmedConfig: undefined }).agent, "claude");
+  assert.equal(local.replace(/<[^>]*>/g, ""), "OpenAI" + label + "Done");
+  assert.match(local, /project-chat-name[^>]*truncate.*project-chat-status-slot.*id="status"/);
+  assert.match(render({ chatKey: "chat", label, agent: "codex" }, true), /break-all whitespace-normal/);
 });
 
 test("Explorer tabs show Focus only when active and outside the Projects split", async () => {

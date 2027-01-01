@@ -13,6 +13,12 @@ use std::time::{Duration, Instant};
 const FRAME: u64 = 256 * 1024 * 1024;
 const HELLO_WAIT: Duration = Duration::from_secs(5);
 pub const GONE: &str = "The connection to ce-ade's agents was lost.";
+const LATE: &str = "ce-ade's agents did not answer in time.";
+
+/// True when nobody knows whether the request was carried out.
+pub fn unanswered(error: &str) -> bool {
+    matches!(error, GONE | LATE)
+}
 
 type Calls = Arc<Mutex<Option<HashMap<u64, Sender<Result<Value, String>>>>>>;
 
@@ -118,7 +124,7 @@ impl Client {
                 if let Some(calls) = self.calls.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                     calls.remove(&id);
                 }
-                Err("ce-ade's agents did not answer in time.".into())
+                Err(LATE.into())
             }
         }
     }

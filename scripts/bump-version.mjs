@@ -41,10 +41,8 @@ const newline = source.endsWith("\n") ? "\n" : "";
 writeFileSync(packagePath, `${JSON.stringify(pkg, null, 2)}${newline}`);
 setJsonVersion(join(root, "src-tauri", "tauri.conf.json"), next);
 setCargoPackageVersion(join(root, "src-tauri", "Cargo.toml"), next);
-// Companion deploys from its own directory. Record the local release day with the version.
-const today = new Date();
-const releaseDate = [today.getFullYear(), today.getMonth() + 1, today.getDate()]
-  .map((part) => String(part).padStart(2, "0")).join("-");
+// Companion deploys from its own directory. Record the release instant with the version.
+const releaseDate = new Date().toISOString();
 writeFileSync(
   join(root, "companion", "src", "release.json"),
   JSON.stringify({ version: next, releaseDate }, null, 2) + "\n",

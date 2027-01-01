@@ -14,6 +14,8 @@ export type Action = {
   body: string;
   questions?: Question[];
   build?: boolean;
+  /** The answers this device may give. Missing when it may give any. */
+  choices?: ("once" | "deny" | "never" | "alwaysAny" | "alwaysProject" | "allowTurn" | "allowChat")[];
   /** Why the desktop asked, such as Always Ask, Custom Rule, or Custom Policy. */
   reason?: string;
 };
@@ -28,7 +30,7 @@ export type Message = { role: string; text: string };
 // Missing on older desktops. Null follows the previous queued provider.
 export type QueuedMessage = { id: string; text: string; provider?: string | null };
 export type QueueAction = { action: "send" | "cancel" } | { action: "provider"; provider: string | null };
-export type Inference = { model: string; thinking: string | null };
+export type Inference = { model: string; thinking: string | null; mode?: string };
 export type Provider = {
   id: string;
   label: string;
@@ -70,6 +72,8 @@ export type Catalog = {
   version: 2;
   providers?: Provider[];
   thinkingLevels?: { id: string; label: string }[];
+  /** How the agent works on a message. The first one is the default. */
+  modes?: { id: string; label: string }[];
   canCreateProject?: boolean;
   canQueue?: boolean;
   access: Access;

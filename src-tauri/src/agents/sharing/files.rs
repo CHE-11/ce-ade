@@ -1,15 +1,96 @@
 //! Plain data only. A relative name is resolved afresh for each operation.
 use super::*;
-use crate::remote_computers::files::{plain, safe_name};
 use sha2::{Digest, Sha256};
-
-#[derive(Deserialize, Serialize, Clone, Copy, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub(super) enum Access { None, Read, Write }
 
 const LIMIT: u64 = 160 * 1024;
 const BLOCKED: &str = "File unavailable or protected.";
 const CONFLICT: &str = "File changed or was replaced. Compare the host copy before saving.";
+
+/// Names that never travel: credentials, tool settings, generated folders and
+/// anything Windows would resolve to something else.
+pub(super) fn safe_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 480 || crate::agents::protection::sensitive(Path::new(name)) {
+        return false;
+    }
+    name.split('/').all(|part| {
+        let lower = part.to_lowercase();
+        let base = lower.split('.').next().unwrap_or("").trim_end();
+        !part.is_empty()
+            && part.len() <= 200
+            && !part.ends_with([' ', '.'])
+            && !part.chars().any(|c| {
+                c.is_control()
+                    || r#"<>:"\|?*"#.contains(c)
+                    || matches!(c,'\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
+            && !matches!(base, "aux" | "nul" | "prn" | "con" | "conin$" | "conout$")
+            && !["com", "lpt"].iter().any(|p| {
+                base.strip_prefix(p)
+                    .is_some_and(|s| s.chars().count() == 1 && s.chars().all(char::is_numeric))
+            })
+            && !matches!(
+                lower.as_str(),
+                ".git"
+                    | ".hg"
+                    | ".svn"
+                    | ".ce-ade"
+                    | ".ce-ade-vault"
+                    | ".agent_ignore"
+                    | ".gitconfig"
+                    | ".git-credentials"
+                    | ".npm"
+                    | ".pnpm-store"
+                    | ".socket"
+                    | ".partial"
+                    | ".claude"
+                    | ".codex"
+                    | ".agents"
+                    | ".cursor"
+                    | ".idea"
+                    | ".vscode"
+                    | ".mcp.json"
+                    | "mcp.json"
+                    | ".agentignore"
+                    | ".gitignore"
+                    | "agents.md"
+                    | "claude.md"
+                    | "ce-ade.json"
+                    | "openai.json"
+                    | "settings.json"
+                    | "node_modules"
+                    | ".venv"
+                    | "venv"
+                    | ".next"
+                    | "target"
+                    | "build"
+                    | "dist"
+                    | "coverage"
+                    | ".cache"
+                    | "__pycache__"
+                    | ".ds_store"
+                    | ".envrc"
+                    | ".pypirc"
+                    | ".yarnrc.yml"
+                    | ".config"
+                    | ".local"
+                    | ".github"
+                    | ".gitmodules"
+            )
+    })
+}
+
+/// Regular files and folders only. A link could point outside the workspace.
+pub(super) fn plain(path: &Path) -> Result<std::fs::Metadata, String> {
+    let meta = path.symlink_metadata().map_err(|error| error.to_string())?;
+    #[cfg(windows)]
+    if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+        return Err("Links are not available remotely.".into());
+    }
+    if !meta.is_dir() && !meta.is_file() {
+        return Err("Links are not available remotely.".into());
+    }
+    Ok(meta)
+}
 
 // Watch only recently browsed directories. Send an invalidation with no
 // filenames. A client still has to make an authorized read to see content.
@@ -17,7 +98,7 @@ const CONFLICT: &str = "File changed or was replaced. Compare the host copy befo
 pub(super) struct Watches(Mutex<std::collections::VecDeque<(Uuid, PathBuf, notify::RecommendedWatcher)>>);
 
 impl Watches {
-    pub fn observe(&self, audience: Identity, root: &Path, path: &str) {
+    pub fn observe(&self, audience: Identity, root: &Path, path: &str, changed: Changed) {
         use notify::{EventKind, RecursiveMode, Watcher};
         let folder = if path.is_empty() { root.to_owned() } else {
             let Ok(path) = resolve(root, path, false) else { return };
@@ -34,7 +115,7 @@ impl Watches {
             if let Ok(event) = event
                 && matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_))
                 && event.paths.iter().any(|p| p.file_name().and_then(|s| s.to_str()).is_some_and(safe_name)) {
-                output(json!({"changed":id, "audience":audience, "files":true}));
+                changed(json!({"changed":id, "audience":audience, "files":true}));
             }
         }) else { return };
         if watcher.watch(&folder, RecursiveMode::NonRecursive).is_ok() {
@@ -113,7 +194,7 @@ pub(super) fn open(root: &Path, path: &str) -> Result<Value, String> {
 
 pub(super) fn save(root: &Path, path: &str, revision: &str, text: &str) -> Result<Value, String> {
     if text.len() as u64 > LIMIT || text.contains('\0') { return Err("Expected UTF-8 text up to 160 KiB.".into()); }
-    // Stdio serves requests serially. Recheck after writing the temporary file to
+    // Requests that write run one at a time. Recheck after writing the temporary file to
     // catch an agent or editor changing the original during a slow write.
     let full = verified(root, path, revision)?;
     let temp = full.with_file_name(format!(".ce-ade-{}.tmp", Uuid::new_v4()));

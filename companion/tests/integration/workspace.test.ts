@@ -1,94 +1,119 @@
 import { expect, it, vi } from "vitest";
-import type { ComputerChannel, ComputerLink, Identity } from "../../src/lib/relay";
 import { connectDaemon } from "../../src/lib/daemon";
+import type { Link, LinkEvents } from "../../src/lib/relay";
 
-const transport = vi.hoisted(() => ({ channels: [] as ComputerChannel[] }));
-vi.mock("../../src/lib/relay", () => ({
-  relayClient({ computers }: { computers: ComputerChannel }) {
-    transport.channels.push(computers);
-    return { start: () => () => {} };
-  },
-}));
+/** A computer that answers only when the test says so. */
+function computer() {
+  let events: LinkEvents | undefined;
+  const link = { start: (listener: LinkEvents) => { events = listener; return () => { events = undefined; }; }, send: vi.fn(async () => {}) };
+  return {
+    link: link as Link, send: link.send as ReturnType<typeof vi.fn<(packet: unknown) => Promise<void>>>,
+    open: () => events!.status("Connected", true), close: () => events!.status("Offline", false),
+    receive: (value: unknown) => events!.packet(value),
+  };
+}
 
-it("delivers an approval during a slow file response and drops incomplete and replayed data", async () => {
-  const changed = vi.fn();
-  const client = connectDaemon({ origin: "https://example.org", computer: { owner: "office", name: "Office", key: "key" } },
-    {} as Identity, "Phone", { status: vi.fn(), paired: vi.fn(), changed });
-  const channel = transport.channels.at(-1)!;
-  const first: ComputerLink = { key: "phone", send: vi.fn(async () => {}), close() {} };
-  channel.open(first);
+it("delivers an approval during a slow file response and drops incomplete data", async () => {
+  const changed = vi.fn(), office = computer();
+  const client = connectDaemon(office.link, "office", { status: vi.fn(), changed });
+  client.start();
+  office.open();
   const file = { workspace: "only", path: "x.ts" };
   const read = client.call("openFile", file);
   const document = { text: "a".repeat(32758) + "😀", revision: "abc" };
   const body = JSON.stringify(document);
   const token = crypto.randomUUID();
   const part = { token, offset: 0, text: body.slice(0, 32768), more: true };
-  channel.receive(first, { id: 1, part });
-  expect(first.send).toHaveBeenLastCalledWith({ id: 1, request: { op: "nextPart", token, offset: 32768 } }, expect.any(Function));
+  office.receive({ id: 1, part });
+  expect(office.send).toHaveBeenLastCalledWith({ id: 1, request: { op: "nextPart", token, offset: 32768 } });
   const event = { changed: "approval", history: false, list: true };
-  channel.receive(first, { changes: [event] });
+  office.receive({ changes: [event] });
   expect(changed).toHaveBeenCalledWith([event]);
   const last = { token, offset: 32768, text: body.slice(32768), more: false };
-  channel.receive(first, { id: 1, part: last });
+  office.receive({ id: 1, part: last });
   await expect(read).resolves.toEqual(document);
   const dropped = client.call("openFile", file);
-  channel.receive(first, { id: 2, part });
-  channel.closed(first);
+  office.receive({ id: 2, part });
+  office.close();
   await expect(dropped).rejects.toThrow("Connection lost");
-  const second = { ...first };
-  channel.open(second);
+  office.open();
   const replay = client.call("openFile", file);
-  channel.receive(first, { id: 3, part });
-  channel.receive(second, { id: 3, part: last });
+  office.receive({ id: 3, part: last });
   await expect(replay).rejects.toThrow("Invalid host response");
 });
 
 it("reconciles an unacknowledged phone decision and recovers changes on reconnect", async () => {
-  const changes = vi.fn();
-  const client = connectDaemon({ origin: "https://example.org", computer: { owner: "host", name: "Office", key: "key" } },
-    {} as Identity, "Phone", { status: vi.fn(), paired: vi.fn(), changed: changes });
-  const channel = transport.channels.at(-1)!;
-  const send = vi.fn(async () => {});
-  const first: ComputerLink = { key: "laptop", send, close() {} };
-  channel.open(first);
+  const changes = vi.fn(), office = computer();
+  const client = connectDaemon(office.link, "host", { status: vi.fn(), changed: changes });
+  client.start();
+  office.open();
   const list = client.call("list", {});
-  channel.receive(first, { id: 1, result: { protocol: 1, instance: "office", sequence: 7 } });
+  office.receive({ id: 1, result: { protocol: 1, instance: "office", sequence: 7 } });
   await list;
   const answer = client.call("permission", { chat: "session", turn: "turn", request: "request", choice: "once" });
-  const sent = vi.mocked(first.send).mock.calls[1][0];
+  const sent = office.send.mock.calls[1][0];
   expect(sent).toMatchObject({ request: { version: 1, op: "mutation", operation: expect.any(String) } });
-  channel.closed(first);
-  const second: ComputerLink = { key: "phone", send: vi.fn(async () => {}), close() {} };
-  channel.open(second);
-  expect(vi.mocked(second.send).mock.calls[0][0]).toEqual(sent);
-  expect(vi.mocked(second.send).mock.calls[1][0]).toMatchObject({ request: { op: "resume", instance: "office", sequence: 7 } });
-  channel.receive(first, { id: 2, error: "stale link" });
-  channel.receive(second, { id: 2, result: { applied: true } });
+  office.close();
+  office.send.mockClear();
+  office.open();
+  expect(office.send.mock.calls[0][0]).toEqual(sent);
+  expect(office.send.mock.calls[1][0]).toMatchObject({ request: { op: "resume", instance: "office", sequence: 7 } });
+  office.receive({ id: 2, result: { applied: true } });
   const event = { instance: "office", sequence: 8, changes: [{ changed: "session", list: true, history: true }] };
-  channel.receive(second, { id: 3, result: { events: [event], reset: false } });
+  office.receive({ id: 3, result: { events: [event], reset: false } });
   await expect(answer).resolves.toEqual({ applied: true });
-  channel.receive(second, event);
+  office.receive(event);
   expect(changes).toHaveBeenCalledExactlyOnceWith(event.changes);
-  channel.receive(second, { ...event, sequence: 10 });
+  office.receive({ ...event, sequence: 10 });
   expect(changes).toHaveBeenCalledWith([expect.objectContaining({ reset: true })]);
-  channel.closed(second);
+  office.close();
   await expect(client.call("read", { chat: "session" })).rejects.toThrow("Reconnect");
 });
 
+it("sends a change again when the connection was already gone, and reports any other failure", async () => {
+  vi.useFakeTimers();
+  try {
+    const office = computer();
+    const client = connectDaemon(office.link, "office", { status: vi.fn(), changed: vi.fn() });
+    client.start();
+    office.open();
+    const list = client.call("list", {});
+    office.receive({ id: 1, result: { protocol: 1, instance: "office", sequence: 7 } });
+    await list;
+    const message = { chat: "session", text: "Hello", turn: crypto.randomUUID() };
+    office.send.mockRejectedValueOnce(Error("Reconnect to the computer first."));
+    const sent = client.call("send", message);
+    await vi.advanceTimersByTimeAsync(500);
+    office.close();
+    office.open();
+    const packets = office.send.mock.calls.map(([packet]) => packet as { id: number }).filter(packet => packet.id === 2);
+    expect(packets).toHaveLength(2);
+    expect(packets[1]).toEqual(packets[0]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    office.receive({ id: 2, result: { started: true } });
+    await expect(sent).resolves.toEqual({ started: true });
+
+    office.send.mockRejectedValueOnce(Error("Message too large."));
+    const large = expect(client.call("send", message)).rejects.toThrow("too large");
+    await vi.advanceTimersByTimeAsync(5000);
+    await large;
+    office.send.mockRejectedValueOnce(Error("Reconnect to the computer first."));
+    await expect(client.call("read", { chat: "session" })).rejects.toThrow("Reconnect");
+  } finally { vi.useRealTimers(); }
+});
+
 it("keeps the workspace readable and blocks untracked mutations when storage is denied", async () => {
-  const client = connectDaemon({ origin: "https://example.org", computer: { owner: "office", name: "Office", key: "key" } },
-    { id: "phone" } as Identity, "Phone", { status: vi.fn(), paired: vi.fn(), changed: vi.fn() });
-  const channel = transport.channels.at(-1)!;
-  const link: ComputerLink = { key: "phone", send: vi.fn(async () => {}), close() {} };
+  const office = computer();
+  const client = connectDaemon(office.link, "office", { status: vi.fn(), changed: vi.fn() });
   const stop = client.start();
-  channel.open(link);
+  office.open();
   vi.stubGlobal("localStorage", { get length() { throw Error("Access denied"); } });
   try {
     const list = client.call("list", {});
-    channel.receive(link, { id: 1, result: { protocol: 1, receipts: true, instance: "one", sequence: 0 } });
+    office.receive({ id: 1, result: { protocol: 1, receipts: true, instance: "one", sequence: 0 } });
     await expect(list).resolves.toMatchObject({ instance: "one" });
     await expect(client.call("launch", { workspace: "main" })).rejects.toThrow("Enable device storage");
-    expect(link.send).toHaveBeenCalledTimes(1);
+    expect(office.send).toHaveBeenCalledTimes(1);
   } finally {
     stop();
     vi.unstubAllGlobals();
@@ -106,16 +131,14 @@ it("recovers a lost task acknowledgement after restart without resending the tas
   });
   const recovery = vi.fn();
   async function attach(owner: string) {
-    const client = connectDaemon({ origin: "https://example.org", computer: { owner, name: "Office", key: "key" } },
-      { id: "mobile" } as Identity, "Phone", { status: vi.fn(), paired: vi.fn(), changed: vi.fn(), recovery });
-    const channel = transport.channels.at(-1)!;
-    const link: ComputerLink = { key: "phone", send: vi.fn(async () => {}), close() {} };
+    const other = computer();
+    const client = connectDaemon(other.link, owner, { status: vi.fn(), changed: vi.fn(), recovery });
     const stop = client.start();
-    channel.open(link);
+    other.open();
     const list = client.call("list", {});
-    channel.receive(link, { id: 1, result: { protocol: 1, receipts: true, instance: "one", sequence: 0 } });
+    other.receive({ id: 1, result: { protocol: 1, receipts: true, instance: "one", sequence: 0 } });
     await list;
-    return { client, link, channel, stop };
+    return { ...other, client, stop };
   }
   try {
     const operation = crypto.randomUUID();
@@ -126,16 +149,16 @@ it("recovers a lost task acknowledgement after restart without resending the tas
     before.stop();
     await expect(sent).rejects.toThrow("Disconnected");
     const other = await attach("home");
-    expect(other.link.send).toHaveBeenCalledTimes(1);
+    expect(other.send).toHaveBeenCalledTimes(1);
     other.stop();
     const after = await attach("office");
-    expect(after.link.send).toHaveBeenCalledTimes(2);
-    expect(vi.mocked(after.link.send).mock.calls[1][0]).toEqual({ id: 2, request: { op: "receipt", operation } });
-    after.channel.receive(after.link, { id: 2, result: { status: "completed" } });
+    expect(after.send).toHaveBeenCalledTimes(2);
+    expect(after.send.mock.calls[1][0]).toEqual({ id: 2, request: { op: "receipt", operation } });
+    after.receive({ id: 2, result: { status: "completed" } });
     await Promise.resolve();
     expect(recovery).toHaveBeenLastCalledWith([{ operation, action: "launch", status: "completed" }]);
     await expect(after.client.call("launch", start)).rejects.toThrow("Review");
-    expect(after.link.send).toHaveBeenCalledTimes(2);
+    expect(after.send).toHaveBeenCalledTimes(2);
     after.client.acknowledge(operation);
     expect(storage.size).toBe(0);
     after.stop();

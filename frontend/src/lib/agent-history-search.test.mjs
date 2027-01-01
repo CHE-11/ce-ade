@@ -10,7 +10,7 @@ const hooks = registerHooks({
     return next(["./paths", "./tree", "./agent-summary", "./explorer-view"].includes(name) ? name + ".ts" : name, context);
   },
 });
-const { historyChatScore, compareHistoryStamp } = await import("./agent-history-search.ts");
+const { historyChatScore, compareHistoryStamp, historyTimeline } = await import("./agent-history-search.ts");
 hooks.deregister();
 
 const chat = (title, extra = {}) => ({ title, name: extra.name ?? "chat-1", requestSummary: extra.requestSummary ?? null, transcript: extra.transcript });
@@ -33,4 +33,16 @@ test("date sort keeps unknown stamps last in both directions", () => {
   assert.ok(compareHistoryStamp("2026-12-26T10:00:00Z", "2026-12-25T10:00:00Z", true) > 0);
   assert.ok(compareHistoryStamp(null, "2026-12-25T10:00:00Z", false) > 0);
   assert.ok(compareHistoryStamp(null, "2026-12-25T10:00:00Z", true) > 0);
+});
+
+test("API chats and agents share chronological order, including offset timestamps and unknown dates", () => {
+  const groups = [{ name: "codex", sessions: [
+    { name: "before", lastUsedAt: "2026-12-25T11:00:00+02:00" },
+    { name: "after", lastUsedAt: "2026-12-25T11:00:00Z" },
+  ] }];
+  const api = [{ id: "before", updatedAt: Date.parse("2026-12-25T10:00:00Z") }, { id: "unknown", updatedAt: 0 }];
+  const order = oldest => historyTimeline(groups, api, oldest).map(row =>
+    row.kind === "chat" ? "chat:" + row.chat.id : row.session.name);
+  assert.deepEqual(order(false), ["after", "chat:before", "before", "chat:unknown"]);
+  assert.deepEqual(order(true), ["before", "chat:before", "after", "chat:unknown"]);
 });

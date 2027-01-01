@@ -70,7 +70,7 @@ fn run_profile(prefix: &str, timeout: u64) {
             app_storage::transcript_settings, agent_transcripts::agent_transcripts,
             ai_chat_list, ai_chat_save, ai_chat_load, ai_chat_delete,
             folders_present, project_identity::resolve_project_identity,
-            project_identity::bind_project_identity, remote_computers::workspace::computer_workspace,
+            project_identity::bind_project_identity,
             relink_finished
         ])
         .setup(move |app| {

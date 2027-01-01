@@ -4,6 +4,19 @@ import type { TranscriptItem } from "./stores/agents";
 /** `path` is read inside `root`. */
 export type ChatImageFile = { root: string; path: string; name: string };
 
+/** Clipboard images use PNG at the source resolution, independent of the thumbnail size. */
+export function chatImagePng(image: HTMLImageElement) {
+  return new Promise<Blob>((resolve, reject) => {
+    const canvas = image.ownerDocument.createElement("canvas");
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Cannot draw image");
+    context.drawImage(image, 0, 0);
+    canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("Cannot encode PNG")), "image/png");
+  });
+}
+
 /**
  * The file on this computer an image in a reply points to. `null` for a web address and for
  * anything that is not a local image. Saved screenshots can use `file:///C:/….png`.

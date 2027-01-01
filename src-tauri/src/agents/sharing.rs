@@ -1,12 +1,13 @@
-//! Local stdio adapter for the headless relay host. The CLI chooses the roots once.
-//! Only explicitly granted workspace operations accept root-relative file names.
+//! What a paired device can see and do in the projects that this computer shares.
+//! Every operation names a workspace by its ID and a file by its path inside that workspace.
 use super::*;
-use crate::daemon::{self, client::Client};
+use crate::connect::Access;
+use crate::daemon::client::Client;
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
-mod access;
 mod files;
 mod language;
 mod integration;
@@ -19,24 +20,12 @@ const DENIED: &str = "That chat is unavailable in the shared projects.";
 const STALE: &str = "That turn is no longer active. Refresh the chat.";
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Settings {
-    projects: Vec<PathBuf>,
-    edit: bool,
-    directory: PathBuf,
-    identities: Vec<Identity>,
-    files: files::Access,
-    #[serde(default)]
-    execution: processes::Grant,
-    #[serde(default)]
-    git: integration::Grant,
-}
-
-#[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum Request {
     List { offset: Option<usize> },
-    Create { project: usize, provider: String, workspace: Option<Uuid> },
+    Attention,
+    Models { provider: String },
+    Create { project: usize, provider: String, workspace: Option<Uuid>, source: Option<String> },
     Entries { workspace: Uuid, path: String },
     OpenFile { workspace: Uuid, path: String },
     RefreshFile { workspace: Uuid, path: String, revision: String },
@@ -55,27 +44,77 @@ enum Request {
     Search { workspace: Uuid, query: String, content: bool },
     Read { chat: String, before: Option<usize> },
     Live { chat: String, turn: String, offset: usize },
-    Send { chat: String, text: String, turn: Uuid, mode: Option<String>, model: Option<String>, queue: Option<bool>, workspace: Option<Uuid> },
+    Send { chat: String, text: String, turn: Uuid, mode: Option<String>, model: Option<String>, thinking: Option<String>, queue: Option<bool>, workspace: Option<Uuid> },
     Cancel { chat: String, turn: String },
     Permission { chat: String, turn: String, request: String, choice: String },
     Question { chat: String, turn: String, request: String, answers: Vec<Option<String>> },
 }
 
-struct Share {
-    roots: Vec<PathBuf>,
-    spaces: Mutex<Vec<Workspace>>,
-    directory: PathBuf,
-    files: files::Access,
-    processes: processes::Pool,
-    watches: files::Watches,
-    git: integration::Grant,
+impl Request {
+    /// The one place that decides what a device needs. A managed workspace is a worktree that
+    /// ce-ade made for an agent. The others are the user's own folders.
+    fn needs(&self, managed: impl Fn(&Uuid) -> bool) -> Access {
+        use Request::*;
+        match self {
+            Save { workspace, .. } | NewFile { workspace, .. } | MoveFile { workspace, .. } | RemoveFile { workspace, .. } =>
+                if managed(workspace) { Access::Edit } else { Access::Full },
+            Integrate { action: integration::Action::Merge | integration::Action::Publish, .. } => Access::Full,
+            Integrate { .. } => Access::Edit,
+            Inspect { tool: language::Tool::Outline, .. } => Access::Chat,
+            // These run programs that the project chooses.
+            Inspect { .. } | Runs { .. } | Launch { .. } | Control { .. } => Access::Full,
+            Attention | List { .. } | Models { .. } | Create { .. } | Read { .. } | Live { .. } | Send { .. } | Cancel { .. } | Permission { .. } | Question { .. }
+            | Entries { .. } | OpenFile { .. } | RefreshFile { .. } | Changes { .. } | Diff { .. } | Review { .. } | Search { .. } => Access::Chat,
+        }
+    }
+}
+
+type Changed = Arc<dyn Fn(Value) + Send + Sync>;
+
+/// The providers on this computer and their models, as last looked up.
+struct Installed {
+    at: Instant,
     providers: Vec<String>,
     models: std::collections::BTreeMap<String, Vec<String>>,
-    edit: bool,
+    efforts: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<String>>>,
+}
+
+impl Installed {
+    fn find() -> Self {
+        let providers: Vec<String> = if fake() { vec!["fake".into()] } else {
+            host::AGENTS.iter().filter(|provider| remote::driver_cli_found(provider)).map(|name| name.to_string()).collect()
+        };
+        let mut efforts = std::collections::BTreeMap::new();
+        let models = providers.iter().map(|name| {
+            let rows = cached_models(name);
+            efforts.insert(name.clone(), rows.iter().filter_map(|(id, levels)| Some((id.clone(), levels.clone()?))).collect());
+            (name.clone(), rows.into_iter().map(|(id, _)| id).collect())
+        }).collect();
+        Self { at: Instant::now(), models, efforts, providers }
+    }
+}
+
+struct Share {
+    spaces: Mutex<Vec<Workspace>>,
+    directory: PathBuf,
+    processes: processes::Pool,
+    watches: files::Watches,
+    installed: Mutex<Arc<Installed>>,
+    changed: Changed,
 }
 
 fn canonical(path: &Path) -> Option<PathBuf> {
     (path.is_absolute() && path.is_dir()).then(|| path.canonicalize().ok()).flatten()
+}
+
+/// What a turn waits for, as a device with this access sees it.
+fn answerable(requests: &[Value], access: Access) -> Vec<Value> {
+    requests.iter().cloned().map(|mut request| {
+        if let Some(full) = request.as_object_mut().and_then(|request| request.remove("fullCanAllow")) && access >= Access::Full {
+            request["canAllow"] = full;
+        }
+        request
+    }).collect()
 }
 
 fn clipped(text: &str, limit: usize) -> String {
@@ -89,11 +128,11 @@ fn fake() -> bool {
 
 // Only providers discovered on this host can supply model IDs. Never turn
 // a list request into a provider launch or pass a client-supplied CLI flag.
-fn cached_models(provider: &str) -> Vec<String> {
-    if fake() && provider == "fake" { return vec!["fixture".into()]; }
+fn cached_models(provider: &str) -> Vec<(String, Option<Vec<String>>)> {
+    if fake() && provider == "fake" { return vec![("fixture".into(), Some(vec!["high".into()]))]; }
     read_cli_models_cache(&cli_models_cache_path(provider)).unwrap_or_default()
-        .into_iter().map(|model| model.id)
-        .filter(|id| !id.starts_with('-') && id.len() <= 128 &&
+        .into_iter().map(|model| (model.id, model.efforts))
+        .filter(|(id, _)| !id.starts_with('-') && id.len() <= 128 &&
             id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./:@+".contains(&b)))
         .take(96).collect()
 }
@@ -101,7 +140,7 @@ fn cached_models(provider: &str) -> Vec<String> {
 // Resolve skills from the actual host checkout. Project metadata never expands
 // the remotely accessible roots, imports the Controller's library or starts MCPs.
 fn project_skills(root: &Path) -> String {
-    use crate::remote_computers::files::plain;
+    use files::plain;
     use crate::skills::{SkillScope, list_root};
     let ade = root.join(".ce-ade");
     let folder = ade.join("skills");
@@ -145,39 +184,52 @@ fn host_skill_catalog_stays_in_the_selected_checkout_and_out_of_history() {
 }
 
 impl Share {
-    fn new(settings: Settings) -> Result<Self, String> {
-        if !(1..=32).contains(&settings.projects.len()) {
-            return Err("Share between one and 32 project directories.".into());
-        }
-        let mut roots = Vec::new();
-        for path in settings.projects {
-            let root = canonical(&path).ok_or("A shared project directory does not exist.")?;
-            if root.parent().is_none() || roots.contains(&root) {
-                return Err("Use distinct project folders, not a drive root.".into());
+    /// Shares exactly these projects. Whatever runs in the others stops.
+    fn share(&self, projects: &[(Uuid, PathBuf)]) -> Result<(), String> {
+        let mut spaces = self.spaces.lock().map_err(|_| DENIED)?;
+        let mut gone = Vec::new();
+        for space in spaces.iter_mut().filter(|space| !space.retired) {
+            if !projects.iter().any(|(id, path)| *id == space.identity.project && (space.managed || *path == space.path)) {
+                space.retired = true;
+                gone.push(space.identity.id);
             }
-            roots.push(root);
         }
-        let providers = if fake() { vec!["fake".to_owned()] } else {
-            host::AGENTS.iter().filter(|provider| remote::driver_cli_found(provider)).map(|s| s.to_string()).collect()
-        };
-        let spaces = workspaces::load(&settings.directory, &roots, settings.identities, settings.edit)?;
-        let models = providers.iter().map(|p| (p.clone(), cached_models(p))).collect();
-        Ok(Self { roots, providers, models, edit: settings.edit, files: settings.files, git: settings.git,
-            spaces: Mutex::new(spaces), directory: settings.directory,
-            watches: files::Watches::default(),
-            processes: processes::Pool::new(settings.execution) })
+        for (id, path) in projects {
+            if !spaces.iter().any(|space| !space.retired && space.identity.project == *id) {
+                workspaces::load(&self.directory, &mut spaces, *id, path);
+            }
+        }
+        drop(spaces);
+        for id in gone {
+            self.processes.stop(id);
+            self.watches.forget(id);
+        }
+        Ok(())
+    }
+
+    fn installed(&self) -> Arc<Installed> {
+        let mut installed = self.installed.lock().unwrap_or_else(|e| e.into_inner());
+        if installed.at.elapsed() > Duration::from_secs(60) {
+            *installed = Arc::new(Installed::find());
+        }
+        installed.clone()
     }
 
     fn project(&self, cwd: &str) -> Option<usize> {
         let path = canonical(Path::new(cwd))?;
-        let index = self.spaces.lock().ok()?.iter().position(|space| space.path == path)?;
+        let index = self.spaces.lock().ok()?.iter().position(|space| !space.retired && space.path == path)?;
         self.root(index).ok()?;
         Some(index)
     }
 
     fn root(&self, index: usize) -> Result<String, String> {
-        let space = self.spaces.lock().map_err(|_| DENIED)?.get(index).cloned().ok_or(DENIED)?;
-        space.validate(&self.roots)
+        let (space, main) = {
+            let spaces = self.spaces.lock().map_err(|_| DENIED)?;
+            let space = spaces.get(index).cloned().ok_or(DENIED)?;
+            let main = spaces.get(space.main).ok_or(DENIED)?.path.clone();
+            (space, main)
+        };
+        space.validate(&main)
     }
 
     fn chat(&self, id: &str, mut listing: Option<&mut HashMap<String, Option<usize>>>) -> Option<Chat> {
@@ -206,10 +258,10 @@ impl Share {
         })
     }
 
-    fn list(&self, state: &State, offset: usize, access: access::Access<'_>) -> Result<Value, String> {
+    fn list(&self, state: &State, offset: usize, access: Access) -> Result<Value, String> {
         let dir = chats::Owner::Daemon.dir();
         let mut rows = Vec::new();
-        if access.allows("agents") && dir.is_dir() {
+        if dir.is_dir() {
             let mut directories = HashMap::new();
             for entry in fs::read_dir(dir).map_err(|_| "Cannot read the saved chats.")?.flatten() {
                 let path = entry.path();
@@ -223,42 +275,50 @@ impl Share {
         rows.sort_by(|a,b| b.updated.cmp(&a.updated).then(a.id.cmp(&b.id)));
         let state = state.lock().unwrap_or_else(|e| e.into_inner());
         let spaces = self.spaces.lock().map_err(|_| DENIED)?;
-        let visible: Vec<_> = spaces.iter().enumerate().filter(|(_, s)| access.visible(s)).collect();
+        let visible: Vec<_> = spaces.iter().enumerate().filter(|(_, s)| !s.retired).collect();
         let indices: HashMap<_, _> = visible.iter().enumerate().map(|(i, (index, _))| (*index, i)).collect();
         rows.retain(|row| indices.contains_key(&row.project));
         let count = rows.len();
-        let chats: Vec<_> = rows.iter().skip(offset).take(100).map(|c| json!({
-            "id":c.id, "title":c.title, "provider":c.provider, "project":indices[&c.project],
-            "workspace":spaces[c.project].identity.id,
-            "running":state.active.contains_key(&c.id),
-            "waiting":state.active.get(&c.id).is_some_and(|t| !t.requests.is_empty()),
-            "outcome":state.outcomes.get(&c.id).and_then(|v| v["status"].as_str()),
-        })).collect();
+        let chats: Vec<_> = rows.iter().skip(offset).take(100).map(|c| {
+            let active = state.active.get(&c.id);
+            // A phone answers from its list, so what a chat waits for comes along.
+            let requests = active.map(|turn| answerable(&turn.requests, access)).unwrap_or_default();
+            json!({
+                "id":c.id, "title":c.title, "provider":c.provider, "project":indices[&c.project],
+                "workspace":spaces[c.project].identity.id, "updated":c.updated,
+                "running":active.is_some(), "turn":active.map(|turn| &turn.turn),
+                "waiting":!requests.is_empty(), "requests":requests,
+                "outcome":state.outcomes.get(&c.id).and_then(|v| v["status"].as_str()),
+            })
+        }).collect();
         let workspaces: Vec<_> = visible.iter().map(|(index, space)| json!({
             "id":space.identity.id, "project":space.identity.project, "name":space.name,
             "git":space.git, "managed":space.managed,
             "main":indices.get(&space.main).unwrap_or(&indices[index]),
-            "writable":access.files(self.files, space.managed) == files::Access::Write,
+            "writable":access >= if space.managed { Access::Edit } else { Access::Full },
         })).collect();
-        let agents = access.allows("agents");
-        let tasks = &self.processes.grant;
-        Ok(json!({"chats":chats, "count":count, "providers":if agents { &self.providers[..] } else { &[] },
-            "edit":self.edit && agents, "agents":agents, "approve":access.allows("approve"),
-            "modes":agents, "models":agents.then_some(&self.models), "refreshFile":true,
-            "outline":true, "language":tasks.terminal && access.0.is_some() && access.allows("language"),
-            "workspaces":workspaces, "files":access.files(self.files,true),
-            "execution":{"terminal":tasks.terminal && access.run(false),
-                "tasks":if access.run(true) { &tasks.tasks[..] } else { &[] }},
-            "git":{"commit":self.git.commit && access.allows("commit"),
-                "sync":self.git.sync && access.allows("sync"), "discard":self.git.discard && access.allows("discard"),
-                "merge":self.git.merge && access.allows("merge"), "publish":self.git.publish && access.allows("publish")},
+        let (edit, full) = (access >= Access::Edit, access >= Access::Full);
+        let installed = self.installed();
+        Ok(json!({"chats":chats, "count":count, "providers":installed.providers, "models":installed.models,
+            "efforts":installed.efforts, "continueChat":true, "refreshModels":true,
+            "edit":true, "agents":true, "approve":true, "modes":true, "refreshFile":true, "outline":true, "language":full,
+            "workspaces":workspaces, "files":if edit { "write" } else { "read" },
+            "execution":{"terminal":full, "tasks":if full { &["*"][..] } else { &[] }},
+            "git":{"commit":edit, "sync":edit, "discard":edit, "merge":full, "publish":full},
             "projects":visible.iter().map(|(_, s)| crate::files::display_path(&s.path)).collect::<Vec<_>>()}))
     }
 
-    fn send(&self, client: &Client, chat: Chat, text: String, turn: Uuid, mode: Option<String>, model: Option<String>, queue: Option<&State>) -> Result<Value, String> {
-        if !self.providers.contains(&chat.provider) { return Err("Install this provider on the server first.".into()); }
-        if model.as_ref().is_some_and(|id| !self.models.get(&chat.provider).is_some_and(|ids| ids.contains(id))) {
+    fn send(&self, client: &Client, chat: Chat, text: String, turn: Uuid, mode: Option<String>, model: Option<String>, thinking: Option<String>, queue: Option<&State>, access: Access) -> Result<Value, String> {
+        let installed = self.installed();
+        if !installed.providers.contains(&chat.provider) { return Err("Install this provider on the server first.".into()); }
+        if model.as_ref().is_some_and(|id| !installed.models.get(&chat.provider).is_some_and(|ids| ids.contains(id))) {
             return Err("Choose a model available on this host.".into());
+        }
+        if let Some(level) = &thinking {
+            let levels = model.as_ref().and_then(|id| installed.efforts.get(&chat.provider)?.get(id));
+            if normalize_effort(level) != Some(level.as_str()) || levels.is_some_and(|values| !values.contains(level)) {
+                return Err("Choose a thinking level available for this model.".into());
+            }
         }
         if text.trim().is_empty() || text.len() > 64 * 1024 { return Err("Enter a message up to 64 KiB.".into()); }
         let project = self.root(chat.project)?;
@@ -267,9 +327,9 @@ impl Share {
             "agent" => "",
             "ask" => "Answer the question from this workspace. Read only.",
             "plan" => "Investigate read only. Return a Markdown implementation plan with a title and checklist. Ask clarifying questions when needed.",
-            "build" if self.mode(chat.project) == "edit-project-ask" =>
+            "build" if self.mode(chat.project, access) == "edit-project-ask" =>
                 "Implement the plan reviewed in this conversation within the current workspace. Verify the result and report what remains.",
-            "build" => return Err("Build requires a host workspace with agent edits enabled.".into()),
+            "build" => return Err("Agents can only read this folder. Build needs a worktree or Full control.".into()),
             _ => return Err("Unknown host agent mode.".into()),
         };
         // Validate a follow-up with the same permissions and options as a normal send.
@@ -285,9 +345,9 @@ impl Share {
         let summary = clip_summary(&text);
         let mut req = PromptRequest {
             project, agent: chat.provider, session: chat.name, record_id: Some(chat.id.clone()),
-            turn_id: turn.to_string(), prompt: text, model,
+            turn_id: turn.to_string(), prompt: text, model, thinking,
             work_mode: Some(if mode == "build" { "agent" } else { mode }.into()),
-            permission_mode: self.mode(chat.project).into(),
+            permission_mode: self.mode(chat.project, access).into(),
             always_ask: vec!["edit".into(), "write".into()],
             ..Default::default()
         };
@@ -317,12 +377,16 @@ impl Share {
         Ok(json!({"turn":turn}))
     }
 
-    fn request(&self, mut request: Request, state: &State, client: &Client, device: &str, access: access::Access<'_>) -> Result<Value, String> {
+    fn managed(&self, workspace: &Uuid) -> bool {
+        self.spaces.lock().is_ok_and(|spaces| spaces.iter().any(|space| space.identity.id == *workspace && space.managed && !space.retired))
+    }
+
+    fn request(&self, request: Request, state: &State, client: &Client, device: &str, access: Access) -> Result<Value, String> {
         use Request::*;
-        access.authorize(self, &mut request)?;
-        let owned = |id: &str| self.chat(id, None).filter(|chat| {
-            self.spaces.lock().is_ok_and(|s| s.get(chat.project).is_some_and(|space| access.visible(space)))
-        }).ok_or_else(|| DENIED.to_owned());
+        if access < request.needs(|workspace| self.managed(workspace)) {
+            return Err("This device's access does not include that. Change it on the computer that shares the project.".into());
+        }
+        let owned = |id: &str| self.chat(id, None).ok_or_else(|| DENIED.to_owned());
         let current = |chat: &str, turn: &str, request: Option<&str>| -> Result<(), String> {
             let row = owned(chat)?;
             let state = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -335,12 +399,20 @@ impl Share {
         };
         match request {
             List { offset } => self.list(state, offset.unwrap_or_default(), access),
+            Attention => {
+                // Count requests across all pages without sending chat titles or prompts.
+                // Recheck visibility since a workspace can disappear during a turn.
+                let waiting: Vec<_> = state.lock().map_err(|_| DENIED)?.active.iter()
+                    .filter(|(_, turn)| !turn.requests.is_empty())
+                    .map(|(id, turn)| (id.clone(), turn.project, turn.requests.len()))
+                    .collect();
+                let count: usize = waiting.into_iter()
+                    .filter(|(id, project, _)| self.chat(id, None).is_some_and(|row| row.project == *project))
+                    .map(|(_, _, n)| n).sum();
+                Ok(json!({"count":count}))
+            }
             Inspect { workspace, path, revision, tool } => {
-                if tool != language::Tool::Outline &&
-                    (!self.processes.grant.terminal || access.0.is_none() || !access.allows("language")) {
-                    return Err("Language tools require separate host permission.".into());
-                }
-                language::inspect(&self.folder(workspace, false)?, &path, &revision, tool)
+                language::inspect(&self.folder(workspace)?, &path, &revision, tool)
             }
             Review { workspace } => self.review(workspace, None, access),
             Integrate { workspace, revision, action } => {
@@ -350,26 +422,55 @@ impl Share {
                 }
                 self.review(workspace, Some((revision, action)), access)
             }
-            Runs { workspace } => self.processes.list(self, workspace, device, access),
+            Runs { workspace } => self.processes.list(self, workspace, device),
             Launch { workspace, task, revision } => self.processes.launch(self, workspace, device, task, revision),
-            Control { workspace, run, action } => self.processes.control(self, workspace, device, run, action, access),
-            Create { project, provider, workspace } => {
-                if !self.providers.contains(&provider) { return Err("Choose an installed agent.".into()); }
+            Control { workspace, run, action } => self.processes.control(self, workspace, device, run, action),
+            Models { provider } => {
+                if !self.installed().providers.contains(&provider) { return Err("Choose an installed agent.".into()); }
+                if !fake() {
+                    remote::models_with_client(client, &provider).map_err(|_| "Could not refresh models. Check the provider sign-in on that computer.")?;
+                }
+                let next = Arc::new(Installed::find());
+                let refreshed = next.models.get(&provider).is_some_and(|ids| !ids.is_empty());
+                *self.installed.lock().map_err(|_| DENIED)? = next;
+                Ok(json!({"refreshed":refreshed}))
+            }
+            Create { project, provider, workspace, source } => {
+                if !self.installed().providers.contains(&provider) { return Err("Choose an installed agent.".into()); }
+                // A device counts only the workspaces that it can see.
+                let project = self.spaces.lock().map_err(|_| DENIED)?.iter().enumerate().filter(|(_, space)| !space.retired)
+                    .nth(project).ok_or(workspaces::UNAVAILABLE)?.0;
+                // Carry only the visible conversation. Provider handles, tools and private
+                // instructions belong to the original session and must never be replayed.
+                let previous = if let Some(chat) = source {
+                    if owned(&chat)?.project != project || workspace.is_none() { return Err(DENIED.into()); }
+                    let page = self.request(Read { chat, before: None }, state, client, device, access)?;
+                    if !page["turn"].is_null() { return Err("Wait for this turn to finish first.".into()); }
+                    let messages: Vec<_> = page["history"].as_array().ok_or(DENIED)?.iter().map(|row| {
+                        let role = if row["user"] == true { "User" } else { "Agent" };
+                        json!({(role):{"id":Uuid::new_v4(), "content":[{"Text":row["text"]}]}})
+                    }).collect();
+                    Some(json!({"messages":messages}))
+                } else { None };
                 let project = self.chat_workspace(project, workspace)?;
                 let root = self.root(project)?;
                 let name = format!("remote-{}", Uuid::new_v4());
-                let chat = chats::create(chats::Owner::Daemon, &chats::Owner::Daemon.dir(), &root, &provider, &name)?;
+                let chat = if let Some(previous) = previous {
+                    chats::adopt(&root, &provider, &name, &previous)?
+                } else {
+                    chats::create(chats::Owner::Daemon, &chats::Owner::Daemon.dir(), &root, &provider, &name)?
+                };
                 crate::project_identity::remember_chat(&root, &chat.record_id)?;
                 let audience = self.spaces.lock().map_err(|_| DENIED)?[project].identity.clone();
-                output(json!({"changed":chat.record_id,"audience":audience,"list":true,"history":true}));
+                (self.changed)(json!({"changed":chat.record_id,"audience":audience,"list":true,"history":true}));
                 Ok(json!({"chat":chat.record_id}))
             }
             Entries { workspace, ref path } | OpenFile { workspace, ref path }
             | RefreshFile { workspace, ref path, .. } => {
-                let root = self.folder(workspace, false)?;
+                let root = self.folder(workspace)?;
                 let audience = self.spaces.lock().map_err(|_| DENIED)?.iter()
                     .find(|s| s.identity.id == workspace).ok_or(DENIED)?.identity.clone();
-                self.watches.observe(audience, &root, path);
+                self.watches.observe(audience, &root, path, self.changed.clone());
                 if matches!(request, Entries { .. }) { return files::entries(&root, path); }
                 let file = files::open(&root, path)?;
                 if let RefreshFile { revision, .. } = request && file["revision"] == revision {
@@ -377,13 +478,13 @@ impl Share {
                 }
                 Ok(file)
             }
-            Save { workspace, path, revision, text } => files::save(&self.folder(workspace, true)?, &path, &revision, &text),
-            NewFile { workspace, path } => files::create(&self.folder(workspace, true)?, &path),
-            MoveFile { workspace, path, revision, destination } => files::rename(&self.folder(workspace, true)?, &path, &revision, &destination),
-            RemoveFile { workspace, path, revision } => files::remove(&self.folder(workspace, true)?, &path, &revision),
-            Changes { workspace } => files::changes(&self.folder(workspace, false)?),
-            Diff { workspace, path } => files::diff(&self.folder(workspace, false)?, &path),
-            Search { workspace, query, content } => files::search(&self.folder(workspace, false)?, &query, content),
+            Save { workspace, path, revision, text } => files::save(&self.folder(workspace)?, &path, &revision, &text),
+            NewFile { workspace, path } => files::create(&self.folder(workspace)?, &path),
+            MoveFile { workspace, path, revision, destination } => files::rename(&self.folder(workspace)?, &path, &revision, &destination),
+            RemoveFile { workspace, path, revision } => files::remove(&self.folder(workspace)?, &path, &revision),
+            Changes { workspace } => files::changes(&self.folder(workspace)?),
+            Diff { workspace, path } => files::diff(&self.folder(workspace)?, &path),
+            Search { workspace, query, content } => files::search(&self.folder(workspace)?, &query, content),
             Read { chat, before } => {
                 let row = owned(&chat)?;
                 let file = session_file(&row.provider, &chat)?;
@@ -422,20 +523,15 @@ impl Share {
                     else { return Ok(Value::Null) };
                 let text = a.text.get(offset..).ok_or(STALE)?;
                 let text = &text[..text.floor_char_boundary(48_000)];
-                let requests: Vec<_> = a.requests.iter().map(|r| {
-                    if r["kind"] == "permission" && !access.allows("approve") {
-                        json!({"kind":"permission", "canAllow":false, "id":"","title":"Approval required","preview":""})
-                    } else { r.clone() }
-                }).collect();
-                Ok(json!({"turn":turn, "prompt":if offset == 0 { a.prompt.as_str() } else { "" }, "requests":requests, "tool":a.tool,
+                Ok(json!({"turn":turn, "prompt":if offset == 0 { a.prompt.as_str() } else { "" }, "requests":answerable(&a.requests, access), "tool":a.tool,
                     "text":text, "offset":offset+text.len(), "more":offset+text.len()<a.text.len()}))
             }
-            Send { chat, text, turn, mode, model, queue, workspace } => {
+            Send { chat, text, turn, mode, model, thinking, queue, workspace } => {
                 let row = owned(&chat)?;
                 if let Some(id) = workspace && self.spaces.lock().map_err(|_| DENIED)?[row.project].identity.id != id {
                     return Err(DENIED.into());
                 }
-                self.send(client, row, text, turn, mode, model, queue.unwrap_or(false).then_some(state))
+                self.send(client, row, text, turn, mode, model, thinking, queue.unwrap_or(false).then_some(state), access)
             }
             Cancel { chat, turn } => {
                 current(&chat, &turn, None)?;
@@ -445,7 +541,7 @@ impl Share {
                 current(&chat, &turn, Some(&request))?;
                 if !matches!(choice.as_str(), "once" | "deny") { return Err("Choose Allow once or Deny.".into()); }
                 if choice == "once" && !state.lock().unwrap_or_else(|e| e.into_inner()).active.get(&chat)
-                    .is_some_and(|a| a.turn == turn && a.requests.iter().any(|r| r["id"] == request && r["canAllow"] == true)) {
+                    .is_some_and(|a| a.turn == turn && answerable(&a.requests, access).iter().any(|r| r["id"] == request && r["canAllow"] == true)) {
                     return Err("Approve this operation on the server desktop.".into());
                 }
                 client.call(json!({"op":"permission","turn":turn,"request":request,"choice":choice}), WAIT)
@@ -489,15 +585,8 @@ struct Turns {
 }
 type State = Arc<Mutex<Turns>>;
 
-fn output(frame: Value) {
-    let mut out = std::io::stdout().lock();
-    if writeln!(out, "{frame}").and_then(|_| out.flush()).is_err() {
-        std::process::exit(1);
-    }
-}
-
 // Build only the public view. Raw daemon events include private rules and provider metadata.
-fn observe(share: &Share, state: &State, frame: Value) -> Option<()> {
+fn observe(share: &Share, state: &State, frame: Value) -> Option<Value> {
     let chat = frame["chat"].as_str()?;
     if !chat.starts_with("chat-") { return None; }
     let turn = frame["turn"].as_str()?;
@@ -536,13 +625,17 @@ fn observe(share: &Share, state: &State, frame: Value) -> Option<()> {
             },
             "permission" => {
                 // A locally started turn can have broader rights than the remote grant.
-                let limit = PromptRequest {
-                    project: share.root(a.project).ok()?,
-                    permission_mode: if a.read_only { "read-project-strict" } else { share.mode(a.project) }.into(),
-                    ..Default::default()
+                let root = share.root(a.project).ok()?;
+                let can_allow = |access| {
+                    let limit = PromptRequest {
+                        project: root.clone(),
+                        permission_mode: if a.read_only { "read-project-strict" } else { share.mode(a.project, access) }.into(),
+                        ..Default::default()
+                    };
+                    protection::block(&limit, Some(&data["call"])).is_none()
                 };
-                let can_allow = protection::block(&limit, Some(&data["call"])).is_none();
-                a.requests.push(json!({"kind":kind,"id":data["id"],"canAllow":can_allow,
+                let (can_allow, full) = (can_allow(Access::Chat), can_allow(Access::Full));
+                a.requests.push(json!({"kind":kind,"id":data["id"],"canAllow":can_allow,"fullCanAllow":full,
                     "title":clipped(data["call"]["title"].as_str().unwrap_or("Tool request"), 1024),
                     "preview":clipped(data["preview"].as_str().unwrap_or_default(), 4096)}));
             }
@@ -581,85 +674,85 @@ fn observe(share: &Share, state: &State, frame: Value) -> Option<()> {
         }),
         _ => None,
     };
-    output(json!({"changed":chat, "audience":audience, "notice":notice,
-        "list":kind != "update", "history":matches!(kind, "started" | "finished")}));
-    Some(())
+    Some(json!({"changed":chat, "audience":audience, "notice":notice,
+        "list":kind != "update", "history":matches!(kind, "started" | "finished")}))
 }
 
-pub(crate) fn serve() -> Result<(), String> {
-    let mut input = std::io::stdin().lock();
-    let read = |r: &mut std::io::StdinLock<'_>| daemon::read_frame(r, 512 * 1024).map_err(|_| "Invalid host input.");
-    let settings = serde_json::from_value(read(&mut input)?.ok_or("Missing host settings.")?)
-        .map_err(|_| "Invalid host settings. Check that the CLI and --exe support the same workspace capabilities.")?;
-    let share = Arc::new(Share::new(settings)?);
-    let state = State::default();
-    let (view, turns) = (share.clone(), state.clone());
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let client = daemon::launch::ensure(&remote::home(), &exe, move |event| {
-        let Some(frame) = event else { std::process::exit(1) };
-        observe(&view, &turns, frame);
-    })?;
-    client.call(json!({"op":"host"}), WAIT).map_err(|_| "Stop the old daemon or update it in Settings, then retry.")?;
-    client.call(json!({"op":"subscribe"}), WAIT)?;
-    output(json!({"ready":true, "protocol":1, "deviceAccess":true, "queue":true, "projects":share.roots, "edit":share.edit, "files":share.files,
-        "execution":share.processes.grant, "git":share.git, "home":remote::home()}));
-    // Keep slow reads off the mutation and approval path. Bound concurrent
-    // work and reject excess load instead of queuing requests after revocation.
-    let client = Arc::new(client);
-    let workers = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let language_busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    while let Some(mut frame) = read(&mut input)? {
-        let Some(id) = frame["id"].as_u64() else { continue; };
-        let policy = serde_json::from_value::<Option<access::Policy>>(frame["policy"].take());
-        let workspace = frame["request"]["workspace"].as_str().and_then(|id| Uuid::parse_str(id).ok());
-        let files = matches!(frame["request"]["op"].as_str(), Some("save" | "newFile" | "moveFile" | "removeFile" | "integrate"));
-        let language = frame["request"]["op"] == "inspect";
-        if language || matches!(frame["request"]["op"].as_str(), Some("search" | "changes" | "diff" | "review")) {
-            use std::sync::atomic::Ordering::SeqCst;
-            if workers.load(SeqCst) >= 3 || (language && language_busy.swap(true, SeqCst)) {
-                reply(id, Err("The host is busy. Try again.".into()));
-                continue;
-            }
-            let (share, state, client, workers, busy) =
-                (share.clone(), state.clone(), client.clone(), workers.clone(), language_busy.clone());
-            workers.fetch_add(1, SeqCst);
-            std::thread::spawn(move || {
-                let result = serde_json::from_value(frame["request"].take())
-                    .map_err(|_| "Invalid workspace read.".to_owned())
-                    .and_then(|req| {
-                        let policy = policy.map_err(|_| "Invalid device access settings.")?;
-                        share.request(req, &state, &client, frame["device"].as_str().unwrap_or_default(), access::Access(policy.as_ref()))
-                    });
-                if language { busy.store(false, SeqCst); }
-                workers.fetch_sub(1, SeqCst);
-                reply(id, result);
-            });
-            continue;
+/// The shared projects, with a connection to the daemon that runs their agents.
+pub(crate) struct Hosting {
+    share: Arc<Share>,
+    turns: Mutex<State>,
+    agents: PathBuf,
+    client: Mutex<Option<Arc<Client>>>,
+    /// The newest event that was reported. After a reconnect the earlier ones only rebuild the state.
+    seen: Arc<AtomicU64>,
+    inspecting: AtomicBool,
+}
+
+impl Hosting {
+    /// `changed` runs on the thread that reads the daemon's events, so it must not wait for the daemon.
+    pub fn new(agents: &Path, directory: &Path, changed: impl Fn(Value) + Send + Sync + 'static) -> Self {
+        Self {
+            share: Arc::new(Share {
+                spaces: Mutex::default(), directory: directory.to_owned(), processes: processes::Pool::default(),
+                watches: files::Watches::default(), installed: Mutex::new(Arc::new(Installed::find())), changed: Arc::new(changed),
+            }),
+            turns: Mutex::default(), agents: agents.to_owned(), client: Mutex::default(), seen: Arc::default(), inspecting: AtomicBool::new(false),
         }
-        let result = serde_json::from_value(frame["request"].take())
-            .map_err(|_| "Invalid remote chat request.".to_string())
-            .and_then(|request| {
-                let policy = policy.map_err(|_| "Invalid device access settings.")?;
-                share.request(request, &state, &client, frame["device"].as_str().unwrap_or_default(), access::Access(policy.as_ref()))
-            });
-        if files && result.is_ok() && let Some(id) = workspace
-            && let Ok(spaces) = share.spaces.lock() && let Some(space) = spaces.iter().find(|s| s.identity.id == id) {
-            output(json!({"changed":id,"audience":space.identity,"files":true,"list":space.retired}));
-        }
-        reply(id, result);
     }
-    crate::lsp::stop_all();
-    Ok(())
-}
 
-fn reply(id: u64, result: Result<Value, String>) {
-    let reply = match result {
-        Ok(value) => json!({"id":id, "result":value}),
-        Err(error) => json!({"id":id, "error":clipped(&error, 600)}),
-    };
-    if reply.to_string().len() > 1_200_000 {
-        output(json!({"id":id, "error":"This response is too large. Open it locally."}));
-    } else {
-        output(reply);
+    pub fn share(&self, projects: &[(Uuid, PathBuf)]) -> Result<(), String> {
+        self.share.share(projects)?;
+        // Chats that already run in a new project become visible with a fresh look at the events.
+        self.client.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.connect().map(drop)
+    }
+
+    /// The daemon hangs up on a reader that fell behind. Connecting again also keeps it running.
+    pub fn connect(&self) -> Result<Arc<Client>, String> {
+        let mut current = self.client.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(client) = current.as_ref().filter(|client| client.alive()) {
+            return Ok(client.clone());
+        }
+        let turns = State::default();
+        let (share, state, seen) = (self.share.clone(), turns.clone(), self.seen.clone());
+        let client = Client::connect(&self.agents, move |event| {
+            let Some(frame) = event else { return };
+            let number = frame["seq"].as_u64().unwrap_or_default();
+            if let Some(event) = observe(&share, &state, frame) && seen.fetch_max(number, Ordering::SeqCst) < number {
+                (share.changed)(event);
+            }
+        })?;
+        client.call(json!({"op":"subscribe"}), WAIT)?;
+        // This answer comes after the replayed events, so the state is complete.
+        client.call(json!({"op":"host"}), WAIT)?;
+        *self.turns.lock().unwrap_or_else(|e| e.into_inner()) = turns;
+        Ok(current.insert(Arc::new(client)).clone())
+    }
+
+    pub fn request(&self, request: Value, device: &str, access: Access) -> Result<Value, String> {
+        let client = self.connect()?;
+        let inspect = request["op"] == "inspect";
+        let changed = matches!(request["op"].as_str(), Some("save" | "newFile" | "moveFile" | "removeFile" | "integrate"))
+            .then(|| request["workspace"].as_str().and_then(|id| Uuid::parse_str(id).ok())).flatten();
+        let request = serde_json::from_value(request)
+            .map_err(|_| "The other computer does not know this request. Update ce-ade on both.")?;
+        // A language server can take all the memory there is. One at a time.
+        if inspect && self.inspecting.swap(true, Ordering::SeqCst) {
+            return Err("The host is busy. Try again.".into());
+        }
+        let turns = self.turns.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let result = self.share.request(request, &turns, &client, device, access);
+        if inspect {
+            self.inspecting.store(false, Ordering::SeqCst);
+        }
+        let result = result?;
+        if let Some(id) = changed && let Ok(spaces) = self.share.spaces.lock()
+            && let Some(space) = spaces.iter().rev().find(|space| space.identity.id == id) {
+            let event = json!({"changed":id,"audience":space.identity,"files":true,"list":space.retired});
+            drop(spaces);
+            (self.share.changed)(event);
+        }
+        Ok(result)
     }
 }

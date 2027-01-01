@@ -1,6 +1,6 @@
 import { sessionSummary } from "../lib/agent/session-summary";
 import { useWaitingCount } from "../lib/agent/waiting-requests";
-import { AppWindow, ArrowLeftRight, Check, GitBranch, GripVertical, CircleHelp, Keyboard, LayoutDashboard, PanelBottom, Settings, Workflow, type LucideIcon } from "lucide-react";
+import { AppWindow, ArrowLeftRight, Check, GitBranch, GripVertical, CircleHelp, Keyboard, LayoutDashboard, PanelBottom, RotateCcw, Settings, Workflow, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { cn } from "../lib/cn";
 import { keybindingLabel } from "../lib/commands";
@@ -34,7 +34,6 @@ const BINDING_IDS: Partial<Record<ToolId, string>> = {
   pullRequests: "show-pull-requests",
   issues: "show-issues",
   skills: "show-skills",
-  chat: "show-chat",
   history: "show-history",
   sidekick: "show-sidekick",
   logs: "show-logs",
@@ -567,6 +566,11 @@ export function ActivityRail({ side, changedFiles, onOpenDashboard, onOpenSettin
   };
 
   const selected = menu?.tool;
+  function focusMenuTrigger() {
+    const trigger = selected && document.getElementById(`rail-${selected}`);
+    (trigger ?? document.getElementById(RAIL_ID[side]))?.focus();
+  }
+
   return (
     <nav
       id={RAIL_ID[side]}
@@ -620,7 +624,7 @@ export function ActivityRail({ side, changedFiles, onOpenDashboard, onOpenSettin
           className="max-h-[calc(100vh-16px)] w-64 max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain"
           onClose={() => {
             setMenu(null);
-            (document.getElementById(`rail-${selected}`) ?? document.getElementById(RAIL_ID[side]))?.focus();
+            focusMenuTrigger();
           }}>
           {selected && <>
             {isEditorTool(selected) && <>
@@ -660,6 +664,18 @@ export function ActivityRail({ side, changedFiles, onOpenDashboard, onOpenSettin
             ) : null}
           </>}
           <RailOptions />
+          <ContextMenuSeparator id="rail-menu-reset-separator" />
+          <ContextMenuItem
+            id="rail-menu-reset"
+            icon={<RotateCcw />}
+            label="Reset to default"
+            title="Restore tool positions on both activity rails and the bottom panel"
+            onClick={() => {
+              setMenu(null);
+              useLayout.getState().resetRailOrder();
+              requestAnimationFrame(focusMenuTrigger);
+            }}
+          />
         </ContextMenu>
       ) : null}
     </nav>

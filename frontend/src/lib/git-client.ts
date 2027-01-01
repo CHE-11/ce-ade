@@ -1,7 +1,12 @@
 import type { AppSettingsPatch, ConversationKey, DecisionKeyRequest, DecisionProvider, WriterAction } from "../../../types/git";
 
-export function workspaceHost(request: import("../../../types/git").WorkspaceHostRequest) {
-  return invoke<import("../../../types/git").WorkspaceHostStatus>("workspace_host", { request });
+/** The daemon answers `state` with `after` once something changed, or after twenty seconds. */
+export function connect(request: import("../../../types/git").ConnectRequest) {
+  return invoke<import("../../../types/git").ConnectView | null>("connect", { request });
+}
+/** Requests on an open connection. Only `daemonLink` uses them. */
+export function connectChannel(request: Record<string, unknown>) {
+  return invoke<unknown>("connect", { request });
 }
 
 export function devPairLaunch() {
@@ -61,48 +66,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import type { SwarmOptions, SwarmAction } from "../../../types/git";
 import type { PromptRequest as SwarmRequest, TurnResult as SwarmResult } from "../../../types/agents";
 import { invoke } from "./performance/ipc";
-import { Channel } from "@tauri-apps/api/core";
-import type { ComputerBase, ComputerDiff, ComputerEvent, ComputerReport, ComputerSession, ExchangeFile, ComputerSelection, ComputerResult } from "../../../types/git";
 
-export const computerRepository = {
-  inspect: (project: string, branch?: string) => invoke<ComputerBase>("computer_base", { project, branch }),
-  checks: (project: string) => invoke<{ name: string; id: string; command: string }[]>("computer_checks", { project }),
-  review: (project: string, base: ComputerBase, report: ComputerReport, merge = false, fileIndex = 0, page = 0) =>
-    invoke<ComputerDiff>("computer_review", { project, base, report, merge, fileIndex, page }),
-};
-export const computerFiles = {
-  workspace: (context: import("../../../types/git").WorkspaceContext, action: import("../../../types/git").WorkspaceAction) =>
-    invoke<unknown>("computer_workspace", {context,action}),
-  change:(project:string,source:string|undefined,before:ExchangeFile|undefined,after:ExchangeFile|undefined,apply=false)=>
-    invoke<import("../../../types/git").ComputerChange|null>("computer_change",{project,source,before,after,apply}),
-  decide: (workspace:string,turn:string,request:string,choice:string,answers?:Array<string|null>) =>
-    invoke<void>("computer_decide",{workspace,turn,request,choice,answers}),
-  models: (provider: string) => probeAgentModels(provider),
-  access: (provider: string) => invoke<{ available: boolean; edit: boolean }>("computer_access", { provider }),
-  reuse: (token: string, source: string) => invoke<number[]>("computer_reuse", {token, source}),
-  resume(turn:string,workspace:string,update:(event:ComputerEvent)=>void) {
-    const reply = new Channel<ComputerEvent>();
-    reply.onmessage = update;
-    return invoke<void>("computer_resume",{turn,workspace,reply});
-  },
-  prepare: (project: string | null, selections: string[]) =>
-    invoke<ComputerSelection>("computer_prepare", { project, selections }),
-  read: (token: string, index: number, offset: number) =>
-    invoke<string>("computer_read", { token, index, offset }),
-  receive: (inbox: string, peer: string, files: ExchangeFile[], limit: number, count: number) =>
-    invoke<string>("computer_receive", { inbox, peer, files, limit, count }),
-  write: (token: string, index: number, offset: number, data: string) =>
-    invoke<void>("computer_write", { token, index, offset, data }),
-  finish: (token: string) => invoke<string>("computer_finish", { token }),
-  abort: (token: string) => invoke<void>("computer_abort", { token }),
-  save: (source: string, destination: string, files: ExchangeFile[]) =>
-    invoke<string>("computer_save", { source, destination, files }),
-  run(token: string, project: string | null, provider: string, edit: boolean, prompt: string, update: (event: ComputerEvent) => void, session?: ComputerSession) {
-    const reply = new Channel<ComputerEvent>();
-    reply.onmessage = update;
-    return invoke<ComputerResult>("computer_run", { token, project, provider, edit, prompt, reply, session });
-  },
-};
 import type { SuggestionIgnoreRequest } from "../../../types/git";
 import type { ExplorerIgnoreEntry, ExplorerIgnoreMark, RevealInExplorerOptions } from "../../../types/git";
 import type { ManagedPlugin, PluginPreview, PluginConfig, PluginCompression } from "../../../types/git";

@@ -1,12 +1,13 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ScanQrCode, X } from "lucide-react";
-import { invitation, readConnectFrame } from "../lib/invitation";
+import { readConnectFrame } from "../lib/invitation";
+import { invitation, type Invitation } from "../lib/relay";
 
 type Detector = new (options: { formats: string[] }) => {
   detect(source: HTMLVideoElement): Promise<{ rawValue: string }[]>;
 };
 
-export function PairScanner({ accept, children }: { accept: (token: string) => void; children: ReactNode }) {
+export function PairScanner({ accept, children }: { accept: (invitation: Invitation) => void; children: ReactNode }) {
   const video = useRef<HTMLVideoElement>(null);
   const [open, show] = useState(false);
   const [error, report] = useState("");
@@ -59,13 +60,13 @@ export function PairScanner({ accept, children }: { accept: (token: string) => v
           }
         }
         if (raw) {
-          const token = invitation(raw, location.origin);
-          if (token) {
+          const found = invitation(raw, location.origin);
+          if (found) {
             cancel();
-            accept(token);
+            accept(found);
             return;
           }
-          report("Scan the Connect invitation for this relay.");
+          report("Scan the code from Connect on a computer that uses this relay.");
         }
         await new Promise<void>(resolve => { timer = window.setTimeout(resolve, 180); });
       }

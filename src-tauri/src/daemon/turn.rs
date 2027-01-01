@@ -91,15 +91,6 @@ impl<'a> Turn<'a> {
         self.publish("update", update);
     }
 
-    fn supervised(&self) -> bool {
-        self.spec.unattended && self.spec.rules["computer"] == true
-            && self.spec.rules["supervised"] == true && self.spec.chat.starts_with("once-computer-")
-    }
-
-    fn unattended(&self) -> bool {
-        self.spec.unattended && !self.supervised()
-    }
-
     fn permission(&mut self, driver: &mut dyn Driver, provider: String, call: Value, preview: String) -> Result<(), String> {
         match self.host.decide(&self.spec, &call, &preview) {
             Decision::Allow => driver.allow(&provider, true),
@@ -109,7 +100,7 @@ impl<'a> Turn<'a> {
                 }
                 driver.allow(&provider, false)
             }
-            Decision::Ask { .. } if self.unattended() => driver.allow(&provider, false),
+            Decision::Ask { .. } if self.spec.unattended => driver.allow(&provider, false),
             Decision::Ask { rule, reason } => {
                 self.waiting.push_back(Waiting { provider, call, preview, rule, reason });
                 self.show_next(driver)
@@ -137,10 +128,6 @@ impl<'a> Turn<'a> {
 
     fn decided(&mut self, driver: &mut dyn Driver, id: &str, choice: &str) -> Result<(), String> {
         const EXPIRED: &str = "That permission request is no longer active.";
-        // A Controller may answer this request only. It cannot update local policy.
-        if self.supervised() && !matches!(choice, "once" | "deny") {
-            return Err("Choose Allow once or Deny for a remote request.".into());
-        }
         let allow = match choice {
             "once" | "alwaysProject" | "alwaysAny" | "allowTurn" | "allowChat" => true,
             "deny" | "never" => false,
@@ -203,7 +190,7 @@ impl<'a> Turn<'a> {
         match event {
             Event::Update(update) => self.update(update),
             Event::Permission { id, call, preview } => self.permission(driver, id, call, preview)?,
-            Event::Question { id, .. } if self.unattended() => driver.answer(&id, None)?,
+            Event::Question { id, .. } if self.spec.unattended => driver.answer(&id, None)?,
             Event::Question { id, body } => self.ask(Asker::Provider(id), body),
             Event::Resolved(id) => self.resolved(driver, &id)?,
             Event::Done(outcome) => return Ok(Some(outcome)),
@@ -231,7 +218,7 @@ impl<'a> Turn<'a> {
                     Control::Question { id, answers, reply } => {
                         let _ = reply.send(self.answered(driver, &id, answers));
                     }
-                    Control::Ask { reply, .. } if self.unattended() || stop.is_some() || stopping.is_some() => {
+                    Control::Ask { reply, .. } if self.spec.unattended || stop.is_some() || stopping.is_some() => {
                         let _ = reply.send(None);
                     }
                     Control::Ask { body, reply } => self.ask(Asker::Tool(reply), body),
@@ -336,25 +323,14 @@ mod tests {
         fn alive(&mut self) -> bool { true }
     }
 
-    fn computer() -> Spec {
-        Spec {
-            chat: "once-computer-test".into(),
-            unattended: true,
-            rules: json!({"computer":true,"supervised":true}),
-            ..Default::default()
-        }
-    }
-
     #[test]
-    fn computer_limits_decisions_to_one_pending_request() {
+    fn one_answer_settles_one_pending_request() {
         let log = Log::default();
-        let mut turn = Turn::new(&FakeHost, &log, computer());
+        let mut turn = Turn::new(&FakeHost, &log, Spec::default());
         let mut driver = Provider::default();
         turn.permission(&mut driver, "write".into(), json!({}), "Edit".into()).unwrap();
         let id = turn.asked.as_ref().unwrap().shown.clone();
-        for choice in ["alwaysProject", "alwaysAny", "allowChat", "allowTurn", "never"] {
-            assert!(turn.decided(&mut driver, &id, choice).is_err());
-        }
+        assert!(turn.decided(&mut driver, &id, "whenever").is_err());
         assert!(turn.decided(&mut driver, "stale", "once").is_err());
         turn.decided(&mut driver, &id, "once").unwrap();
         assert!(turn.decided(&mut driver, &id, "once").is_err());
@@ -367,9 +343,9 @@ mod tests {
     }
 
     #[test]
-    fn computer_stop_withdraws_before_late_approval_in_same_batch() {
+    fn stop_withdraws_before_late_approval_in_same_batch() {
         let log = Log::default();
-        let mut turn = Turn::new(&FakeHost, &log, computer());
+        let mut turn = Turn::new(&FakeHost, &log, Spec::default());
         let mut driver = Provider::default();
         turn.permission(&mut driver, "write".into(), json!({}), "Edit".into()).unwrap();
         let id = turn.asked.as_ref().unwrap().shown.clone();
@@ -383,16 +359,14 @@ mod tests {
     }
 
     #[test]
-    fn computer_supervision_does_not_extend_to_unattended_jobs() {
+    fn unattended_jobs_never_wait_for_an_answer() {
         let log = Log::default();
-        for rules in [json!({}), json!({"computer":true}), json!({"supervised":true})] {
-            let mut turn = Turn::new(&FakeHost, &log, Spec { rules, ..computer() });
-            let mut driver = Provider::default();
-            turn.permission(&mut driver, "write".into(), json!({}), "Edit".into()).unwrap();
-            turn.event(&mut driver, Event::Question { id: "q".into(), body: json!({}) }).unwrap();
-            assert_eq!(driver.permissions, [false]);
-            assert_eq!(driver.answers, [None]);
-            assert!(turn.asked.is_none() && turn.questions.is_empty());
-        }
+        let mut turn = Turn::new(&FakeHost, &log, Spec { unattended: true, ..Default::default() });
+        let mut driver = Provider::default();
+        turn.permission(&mut driver, "write".into(), json!({}), "Edit".into()).unwrap();
+        turn.event(&mut driver, Event::Question { id: "q".into(), body: json!({}) }).unwrap();
+        assert_eq!(driver.permissions, [false]);
+        assert_eq!(driver.answers, [None]);
+        assert!(turn.asked.is_none() && turn.questions.is_empty());
     }
 }

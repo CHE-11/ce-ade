@@ -91,10 +91,10 @@ function CopyableCodeBlock({ node: _node, children, className, diagram, ...props
   );
 }
 
-function buildComponents(id: string, project: string | null, copyCodeBlocks: boolean, renderMermaid: boolean): Components {
+function buildComponents(id: string, project: string | null, copyCodeBlocks: boolean, renderMermaid: boolean, remote: boolean): Components {
   return {
     ...(copyCodeBlocks ? { pre: renderMermaid ? TranscriptCodeBlock : CopyableCodeBlock } : {}),
-    img: ({ node: _node, src, ...props }) => typeof src === "string" && (/^file:/i.test(src) || chatImageFile(src, project))
+    img: ({ node: _node, src, ...props }) => remote ? (props.alt || "[Image on remote computer]") : typeof src === "string" && (/^file:/i.test(src) || chatImageFile(src, project))
       ? <ChatImage src={src} alt={props.alt} project={project} />
       : <img {...props} src={src} loading="lazy" decoding="async" />,
     span: ({ node, children, ...props }) => {
@@ -125,7 +125,7 @@ function buildComponents(id: string, project: string | null, copyCodeBlocks: boo
     code: ({ node: _node, className, children, ...props }) => {
       const text = String(children ?? "");
       const inline = !className && !text.includes("\n");
-      if (inline && FILE_REFERENCE.test(text.trim()) && text.includes(".")) {
+      if (project && inline && FILE_REFERENCE.test(text.trim()) && text.includes(".")) {
         return (
           <code
             {...props}
@@ -179,10 +179,10 @@ function rehypeChatMentions() {
   };
 }
 
-type Props = { id: string; source: string; project: string | null; user?: boolean; streaming?: boolean; copyCodeBlocks?: boolean; renderMermaid?: boolean };
+type Props = { id: string; source: string; remote?: boolean; project: string | null; user?: boolean; streaming?: boolean; copyCodeBlocks?: boolean; renderMermaid?: boolean };
 
-export const AgentMarkdown = memo(function AgentMarkdown({ id, source, project, user = false, streaming = false, copyCodeBlocks = false, renderMermaid = false }: Props) {
-  const components = useMemo(() => buildComponents(id, project, copyCodeBlocks, renderMermaid && !streaming), [id, project, copyCodeBlocks, renderMermaid, streaming]);
+export const AgentMarkdown = memo(function AgentMarkdown({ id, source, project, remote = false, user = false, streaming = false, copyCodeBlocks = false, renderMermaid = false }: Props) {
+  const components = useMemo(() => buildComponents(id, project, copyCodeBlocks, renderMermaid && !streaming, remote), [id, project, copyCodeBlocks, renderMermaid, streaming, remote]);
   return (
     <div
       id={id}

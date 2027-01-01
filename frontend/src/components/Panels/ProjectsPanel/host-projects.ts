@@ -1,0 +1,157 @@
+import { useConnect } from "@/lib/stores/connect";
+import { useComputerLink, type Computer } from "@/lib/connect/computers";
+import { create } from "zustand";
+import type { Catalog, Chat } from "../../../../../companion/src/lib/daemon";
+import type { Project } from "../../../../../types/git";
+import { activityKey, type AgentActivity, type TurnRecord } from "@/lib/agent-activity";
+import { NEW_AGENT_CONVERSATION } from "@/lib/agent-summary";
+import { fileName, projectKey } from "@/lib/paths";
+import { orderProjectChats } from "./project-chat-order";
+import type { ProjectsTreeView } from "./projects-tree-view";
+import type { useProjectChats } from "./useProjectChats";
+
+type Tree = ReturnType<typeof useProjectChats>;
+
+// The editor owns the live session. Projects gets only its public catalog and
+// scoped commands. A late update from another computer cannot become local data.
+export type HostProjects = {
+  host: string;
+  catalog?: Catalog;
+  workspace?: string;
+  selected: string;
+  tabs: string[];
+  files: boolean;
+  canCreate: boolean;
+  browsing: boolean;
+  loading: boolean;
+  offset: number;
+  page: (offset: number) => void;
+  refresh: () => void;
+  activate: (workspace: string, files?: boolean) => void;
+  start: (workspace: string, agent?: string) => void;
+  open: (chat: Chat) => void;
+};
+
+type Navigation = { host: string; session: Computer["session"]; run: (source: HostProjects) => void };
+export const useHostProjects = create<{ source?: HostProjects; pending?: Navigation }>(() => ({}));
+
+// Mounting the destination editor can take a render. Only that editor may
+// handle this click, and only while its original connection is still live.
+useConnect.subscribe(state => {
+  const pending = useHostProjects.getState().pending;
+  if (pending && pending.host !== state.remote) useHostProjects.setState({ pending: undefined });
+});
+
+export function WatchProjects({ host }: { host: string }) {
+  useComputerLink(host, true);
+  return null;
+}
+
+export function backgroundProjects(host: string, computer?: Computer): HostProjects {
+  const { catalog, session } = computer ?? {};
+  function navigate(run: Navigation["run"]) {
+    if (!session?.online) return;
+    useHostProjects.setState({ pending: { host, session, run } });
+    useConnect.setState({ remote: host });
+  }
+  return {
+    host, catalog, selected: "", tabs: [], browsing: false,
+    files: catalog?.files === "read" || catalog?.files === "write",
+    canCreate: !!session?.online && !!catalog?.providers.length,
+    loading: !!computer?.loading, offset: computer?.offset ?? 0,
+    page: offset => computer?.page(offset), refresh: () => computer?.refresh(),
+    activate: (id, files) => navigate(source => source.activate(id, files)),
+    start: (id, agent) => navigate(source => source.start(id, agent)),
+    open: row => navigate(source => source.open(row)),
+  };
+}
+
+export function hostActivity(chat: Chat): AgentActivity | null {
+  if (chat.waiting) return { kind: "attention", label: "Needs attention", detail: null };
+  if (chat.running) return { kind: "running", label: "Running", detail: null };
+  if (chat.outcome === "failed") return { kind: "failure", label: "Failed", detail: null };
+  if (chat.outcome === "cancelled") return { kind: "cancelled", label: "Cancelled", detail: null };
+  return null;
+}
+
+export function hostChatTitle(title: string) {
+  return !title.trim() || title === "New chat" ? NEW_AGENT_CONVERSATION : title;
+}
+
+/** Feed the normal tree, including its ordering, provider groups and Focus
+ * list. Use opaque keys instead of passing Agent paths to Controller services. */
+export function hostProjectTree(host: string, source: HostProjects | undefined, view: ProjectsTreeView, compare: Tree["compareProjects"]) {
+  const catalog = source?.catalog;
+  const spaces = catalog?.workspaces ?? [];
+  const ordered: Project[] = [];
+  const chats: Tree["chats"] = {};
+  const activity: Record<string, TurnRecord> = {};
+  const approvals: string[] = [], questions: string[] = [];
+  const attentionIds = view.needsAttentionOnly ? new Set<string>() : null;
+  const worktrees = new Map<string, string>();
+  const paths = new Map<string, string>();
+  const rows = new Map(catalog?.chats.map(row => [row.id, row]));
+  const active = spaces.find(space => space.id === source?.workspace);
+  const projectId = (id: string) => `host/${host}/${id}`;
+  const mainId = active && spaces[active.main]?.id;
+  const activeId = mainId ? projectId(mainId) : null;
+  const workspaceIds = new Map<string, string>();
+  const tabs = (source?.tabs ?? []).flatMap(session => {
+    const agent = rows.get(session)?.provider;
+    return agent ? [{ agent, session }] : [];
+  });
+
+  spaces.forEach((space, index) => {
+    if (space.main !== index) return;
+    const path = projectId(space.id);
+    workspaceIds.set(path, space.id);
+    const label = catalog?.projects[index] ?? space.name;
+    paths.set(path, label);
+    ordered.push({ id: path, path, name: fileName(label) || space.name, paths: [], localPath: false, pinned: false, lastOpenedAt: 0 });
+    chats[projectKey(path)] = { agents: [], loading: false, error: null };
+  });
+  const byId = new Map(ordered.map(project => [project.id, project]));
+  for (const row of rows.values()) {
+    const space = spaces[row.project];
+    const main = space && spaces[space.main];
+    if (!main || (row.workspace && row.workspace !== space.id)) continue;
+    const project = byId.get(projectId(main.id));
+    if (!project) continue;
+    const path = project.path;
+    project.lastOpenedAt = Math.max(project.lastOpenedAt, Date.parse(row.updated) || 0);
+    const entry = chats[projectKey(path)];
+    if (!entry) continue;
+    let group = entry.agents.find(item => item.name === row.provider);
+    if (!group) {
+      group = { name: row.provider, sessions: [], error: null };
+      entry.agents.push(group);
+    }
+    group.sessions.push({ name: row.id, recordId: row.id, cwd: space.id, title: hostChatTitle(row.title),
+      lastUsedAt: row.updated, closed: false, requestSummary: null });
+    if (space.managed) worktrees.set(row.id, space.name);
+    const key = activityKey(path, row.provider, row.id);
+    const status = hostActivity(row);
+    if (status) activity[key] = { activity: status, seen: true };
+    if (row.requests.some(request => request.kind === "permission")) approvals.push(key);
+    if (row.requests.some(request => request.kind === "question")) questions.push(key);
+    if (row.running || row.waiting || status?.kind === "failure") attentionIds?.add(project.id);
+  }
+  ordered.sort(compare);
+  const statusFor: Tree["statusFor"] = (path, agent, session) =>
+    activity[activityKey(path, agent, session.name)]?.activity ?? null;
+  const displayedChats: Tree["displayedChats"] = project => orderProjectChats(
+    chats[projectKey(project.path)].agents.map(group => ({ ...group, sessions: [...group.sessions] })), view,
+    (agent, session) => statusFor(project.path, agent, session)?.kind === "running" ? 0 : 1, tabs);
+  const openChat: Tree["openChat"] = async (_project, _agent, id) => {
+    const chat = rows.get(id);
+    if (!chat || !source) return;
+    source.open(chat);
+    return true as const;
+  };
+  return {
+    workspaceIds, paths, worktrees, projects: ordered, ordered, chats, activeId, activity, approvals, questions, attentionIds,
+    visibleProjects: attentionIds ? ordered.filter(project => attentionIds.has(project.id)) : ordered,
+    statusFor, displayedChats, openChat, plans: new Set<string>(), turns: {}, liveRunning: new Set<string>(),
+    liveProject: null, agentNames: catalog?.providers ?? [],
+  };
+}

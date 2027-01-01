@@ -1,6 +1,6 @@
 import { startupState } from "@/lib/window-state";
 import { secondaryWindow } from "@/lib/workspace-state";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
@@ -8,7 +8,7 @@ import { activeTabOf, useEditor } from "@/lib/stores/editor";
 import { toolIsShowing, useLayout } from "@/lib/stores/layout";
 import { closeTabsGuarded } from "@/lib/editor-actions";
 import { closeAgentFile } from "@/lib/standalone";
-import { ChatWorkspaceContext, LOCAL_CHAT, openLocalChat } from "../Panels/ChatPanel/ChatPanel";
+import { ChatWorkspaceContext, LOCAL_CHAT, openLocalChat } from "./ChatWorkspaceContext";
 import type { AiChatSummary, ChatFileEdit, ChatModeState, ChatModeTab, ChatProject } from "../../../../types/git";
 import { chatModeRequest } from "@/lib/git-client";
 import { aiChatDelete, aiChatList, aiChatLoad, aiChatRename, listenChatModeChanged } from "@/lib/chat-client";
@@ -23,7 +23,8 @@ import { ChatModeResources, ChatModeSession } from "./Conversation/ChatModeSessi
 import { useNewChat } from "./useNewChat";
 import { useChatArena } from "./useChatArena";
 import { usePublishChatQuestions } from "./useChatQuestions";
-import { ChatModeSidebar, type Action } from "./ChatModeSidebar";
+import type { Action, ApiHistoryProps } from "./useApiHistory";
+import { readHistoryNamesOnly } from "@/lib/agent-history-search";
 import { ChatModeLocalWorkspace } from "./ChatModeLocalWorkspace";
 import { ChatModeEditReview } from "./ChatModeEditReview";
 
@@ -78,8 +79,13 @@ export function ChatWorkspace({ explorerChat, onShowChat, visible: agentVisible,
     node.className = "flex min-h-0 min-w-0 flex-1";
     return node;
   });
-  const panelOpen = useLayout(s => !s.zen && (toolIsShowing(s.left, "chat") || toolIsShowing(s.right, "chat") ||
-    (s.bottomOpen && !s.bottomCollapsed && s.bottomTab === "chat")));
+  const historyDock = useLayout(s => !s.zen && (toolIsShowing(s.left, "history") || toolIsShowing(s.right, "history") ||
+    (s.bottomOpen && !s.bottomCollapsed && s.bottomTab === "history")));
+  const historyTab = useEditor(s => s.groups.some(group => {
+    const tab = group.active && s.tabs[group.active];
+    return tab && tab.kind === "view" && tab.tool === "history";
+  }));
+  const panelOpen = historyDock || historyTab;
   const focused = useEditor(s => {
     const tab = activeTabOf(s);
     return tab?.kind === "apiChat" ? tab.key : undefined;
@@ -121,7 +127,8 @@ export function ChatWorkspace({ explorerChat, onShowChat, visible: agentVisible,
   }
   const [history, setHistory] = useState<Record<string, AiChatSummary[]>>({});
   const [query, setQuery] = useState("");
-  const [matches, setMatches] = useState<string[]>();
+  const [namesOnly, setNamesOnly] = useState(readHistoryNamesOnly);
+  const [matches, setMatches] = useState<{ search: string; ids: string[] }>();
   const search = query.trim().toLowerCase();
   const [files, setFiles] = useState<Record<string, string[]>>({});
   const [revision, refresh] = useState(0);
@@ -330,17 +337,17 @@ export function ChatWorkspace({ explorerChat, onShowChat, visible: agentVisible,
 
   useEffect(() => {
     setMatches(undefined);
-    if (!visible || sidebar !== "chats" || !search) return;
+    if (!visible || !panelOpen || namesOnly || sidebar !== "chats" || !search) return;
     let stale = false;
     const timer = setTimeout(() => {
       void chatModeRequest(folder, { kind: "searchChats", query: search }).then(ids => {
-        if (!stale) setMatches(ids);
-      }).catch(e => { if (!stale) { fail(e); setMatches([]); } });
+        if (!stale) setMatches({ search, ids });
+      }).catch(e => { if (!stale) { fail(e); setMatches({ search, ids: [] }); } });
     }, 200);
     return () => { stale = true; clearTimeout(timer); };
-  }, [folder, search, visible, sidebar, history]);
+  }, [folder, search, visible, panelOpen, namesOnly, sidebar, history]);
 
-  const rows = chatRows(state, history);
+  const rows = useMemo(() => chatRows(state, history), [state, history]);
   useLayoutEffect(() => {
     const editor = useEditor.getState();
     const titles = new Map(rows.map(chat => [chat.id, chat.title]));
@@ -514,16 +521,17 @@ export function ChatWorkspace({ explorerChat, onShowChat, visible: agentVisible,
   const loading = <p id="chat-loading" className="m-auto p-3 text-xs text-zinc-400" role="status">
     {folder ? "Loading chats…" : "Settings folder unavailable."}
   </p>;
-  const historyView = !loaded ? loading :
-    <ChatModeSidebar key={folder} visible={visible && panelOpen} history={rows} active={active}
-      state={{ ...state, tabs: openChats }}
-      query={query} search={setQuery} matches={matches} files={documents.tabs}
-      tools={{ tabs: [], active: documents.active?.id ?? null, select: openDocument, close: documents.close }}
-      act={begin} newChat={active ? () => replaceChat(active.key) : newChat} newChatInTab={newChat} close={key => {
-        const tab = editorTab(key);
-        if (tab) void closeTabsGuarded([tab.id]);
-      }} attach={ready ? attachChat : undefined}
-      openMany={select} select={chat => select([chat])} />;
+  const apiHistory: ApiHistoryProps = {
+    visible: visible && panelOpen && sidebar === "chats", history: loaded ? rows : [], active,
+    state: { ...state, tabs: openChats }, query, search: setQuery, matches: matches?.search === search ? matches.ids : undefined, files: documents.tabs,
+    tools: { tabs: [], active: documents.active?.id ?? null, select: openDocument, close: documents.close },
+    act: begin, newChat: active ? () => replaceChat(active.key) : newChat, newChatInTab: newChat,
+    close: key => {
+      const tab = editorTab(key);
+      if (tab) void closeTabsGuarded([tab.id]);
+    },
+    attach: ready ? attachChat : undefined, openMany: select, select: chat => select([chat]),
+  };
   const filesView = !loaded ? loading :
     <ChatModeFiles files={documents} workspace={workspace} visible={visible && panelOpen}
       error={setError} terminal={cwd => useEditor.getState().openTerminal(cwd)}
@@ -557,7 +565,8 @@ export function ChatWorkspace({ explorerChat, onShowChat, visible: agentVisible,
     </div>;
   }
 
-  return <ChatWorkspaceContext.Provider value={{ history: historyView, files: filesView, local, settings, renderTab, newChat,
+  return <ChatWorkspaceContext.Provider value={{ history: apiHistory, loading: loaded ? null : loading,
+    refresh: () => refresh(n => n + 1), namesOnly, setNamesOnly, files: filesView, local, settings, renderTab, newChat,
     showFiles: sidebar === "files", toggleFiles: () => showSidebar(sidebar === "files" ? "chats" : "files") }}>
     {children}
     {local && createPortal(<ChatModeLocalWorkspace focused={focused === LOCAL_CHAT} explorerChat={explorerChat} visible={agentVisible && shown.includes(LOCAL_CHAT)}

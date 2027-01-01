@@ -1,10 +1,12 @@
-import { devPair } from "@/lib/dev-pair-runtime";
-import { ConnectRuntime } from "../components/Panels/ConnectPanel/ConnectPanel";
+import { devPair } from "@/lib/dev-pair";
+import { useConnect } from "@/lib/stores/connect";
+import { RemoteWorkbench } from "../components/Panels/ConnectPanel/RemoteWorkbench";
+import { ConnectRuntime } from "../components/Panels/ConnectPanel/ConnectRuntime";
 import { initialMode, useWorkspaceMode } from "../lib/window-state";
 import { LocalFileEditor } from "../components/ChatMode/LocalFileEditor";
 import type { ExplorerChat } from "@/lib/explorer-selection";
 import { ChatWorkspace } from "../components/ChatMode/ChatMode";
-import { LOCAL_CHAT, openLocalChat } from "../components/Panels/ChatPanel/ChatPanel";
+import { LOCAL_CHAT, openLocalChat } from "../components/ChatMode/ChatWorkspaceContext";
 import { CommandViewer } from "../components/Agent/CommandViewer";
 import { taskConfigChanged } from "../lib/runtime/task-config";
 import { listen } from "@tauri-apps/api/event";
@@ -247,9 +249,13 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   const launchMode = launches[0]?.mode ?? initialMode(getCurrentWindow().label);
   const { mode, modeRef, showWorkspace } = useWorkspaceMode(launchMode);
   useEffect(() => {
-    if (boot.ready && launchMode === "chat") useLayout.getState().showTool("chat");
+    if (boot.ready && launchMode === "chat") useLayout.getState().showTool("history");
   }, [boot.ready, launchMode]);
   const agentMode = mode === "agent";
+  const remote = useConnect(state => state.view?.devices.find(device => device.id === state.remote && device.role === "agent"));
+  useEffect(() => {
+    if (remote) showWorkspace("agent");
+  }, [remote?.id, showWorkspace]);
   const dashboardMode = mode === "dashboard";
   const chatKey = useEditor(state => {
     const tab = activeTabOf(state);
@@ -419,7 +425,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
           if (errors.length) workspaceRef.current.reportError(errors.join(" "));
           if (mode && !folders.length && !files.length) {
             showWorkspace(mode === "chat" ? "agent" : mode);
-            if (mode === "chat") useLayout.getState().showTool("chat");
+            if (mode === "chat") useLayout.getState().showTool("history");
             continue;
           }
           if (folders.length && mode !== "chat") {
@@ -943,8 +949,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
       plugins.setPanelView("all");
       layout.showTool("skills");
     } },
-    { id: "show-chat", label: "Show Chat", group: "View", keywords: "api gateway chat history conversations", run: () => useLayout.getState().toggleTool("chat") },
-    { id: "show-history", label: "Show Agent History", group: "View", keywords: "chats sessions conversations", run: () => useLayout.getState().toggleTool("history") },
+    { id: "show-history", label: "Show AI History Panel", group: "View", keywords: "agent chats sessions conversations api gateway history", run: () => useLayout.getState().toggleTool("history") },
     { id: "show-commands", label: "Show Commands", group: "View", keywords: "running agent shell terminal output", run: () => { const layout = useLayout.getState(); layout.update({ sidekickView: "Commands" }); layout.showTool("sidekick"); } },
     { id: "show-code-graph", label: "Show Code Graph", group: "View", keywords: "symbols dependencies references callers", run: () => useLayout.getState().showTool("codeGraph") },
     { id: "show-sidekick", label: "Show Sidekick", group: "View", keywords: "agent sessions workspace rename", run: () => useLayout.getState().toggleTool("sidekick") },
@@ -979,9 +984,6 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     } },
 
     { id: "refresh", label: "Refresh repositories", group: "Git", keywords: "scan reload fetch", disabled: busy || !hasSingleProject, run: () => void workspace.refresh() },
-    { id: "agent-workspaces", label: "Review Agent workspace", group: "Git", keybinding: "Mod+Alt+W", keywords: "workspace handoff computer incoming remote changes", disabled: !hasActive, run: () => {
-      if (workspace.activePath) useEditor.getState().openChanges({ mode:"workspace", repo:workspace.activePath, slot:"choose" });
-    } },
     { id: "pull-active", label: "Pull", group: "Git", disabled: busy || !hasActive || !online, run: () => workspace.requestPullActive() },
     { id: "push-active", label: "Push", group: "Git", disabled: busy || !hasActive || !online, run: () => workspace.requestPushActive() },
     { id: "pull-all", label: "Pull all repositories", group: "Git", disabled: busy || !hasRepos || !online, run: () => workspace.requestPullAll() },
@@ -1061,7 +1063,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   }));
 
   commandsRef.current = agentMode ? commands : [];
-  useKeybindings(agentMode ? commands : commands.filter(c => c.id === "new-window"), boot.ready);
+  useKeybindings(agentMode ? commands : commands.filter(c => c.id === "new-window"), boot.ready && !(agentMode && remote));
 
   const reportErrorRef = useRef(workspace.reportError);
   reportErrorRef.current = workspace.reportError;
@@ -1131,15 +1133,15 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     },
   });
 
-  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "codeGraph" || tool === "projects" || tool === "search" || tool === "skills" || tool === "chat" || tool === "history" || tool === "sidekick" || tool === "logs" || tool === "usage" || tool === "models" || tool === "runaway" || tool === "connect";
+  const showsWithoutProject = (tool: typeof leftPane.active) => tool === "codeGraph" || tool === "projects" || tool === "search" || tool === "skills" || tool === "history" || tool === "sidekick" || tool === "logs" || tool === "usage" || tool === "models" || tool === "runaway" || tool === "connect";
   const showLeft = leftPane.open && !zen && leftPane.count > 0 && (hasProject || showsWithoutProject(leftPane.active));
   const showRight = rightPane.open && rightPane.count > 0 && !zen && (hasProject || showsWithoutProject(rightPane.active));
   const hasProjectsExplorerTarget = useMemo(
     () => resolveProjectsExplorerTarget(projectsExplorerProjectId, projects, groups) !== null,
     [projectsExplorerProjectId, projects, groups],
   );
-  const showLeftProjectsExplorer = showLeft && leftPane.active === "projects" && hasProjectsExplorerTarget;
-  const showRightProjectsExplorer = showRight && rightPane.active === "projects" && hasProjectsExplorerTarget;
+  const showLeftProjectsExplorer = !remote && showLeft && leftPane.active === "projects" && hasProjectsExplorerTarget;
+  const showRightProjectsExplorer = !remote && showRight && rightPane.active === "projects" && hasProjectsExplorerTarget;
   const showBottom = bottomOpen && !zen;
   const bottomExpanded = showBottom && !bottomCollapsed;
   const fillCenter = bottomExpanded && maximized;
@@ -1276,7 +1278,8 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
         ) : null}
 
         <main id="center-column" className={cn("relative flex min-h-0 min-w-0 flex-1", dockLeft ? "flex-row-reverse" : !bottomInRail && "flex-col")}>
-          <div id="center-editor-content" className={fillCenter ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
+          {remote && <RemoteWorkbench computer={remote} visible={agentMode}/>}
+          <div id="center-editor-content" inert={!!remote} className={fillCenter || remote ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
           {agentPath ? (
             <LocalFileEditor agentMode key={agentPath} path={agentPath} close={closeAgentFile} />
           ) : showEditor && projectPath ? (

@@ -168,6 +168,7 @@ type SettingsStore = {
   iconOnlyTabs: boolean;
   showIconNamesOnHover: boolean;
   toggleStatusBarItem: (id: string) => Promise<void>;
+  saveStatusBarItemOrder: (order: string[]) => Promise<void>;
   statusBarTasksView: StatusBarTasksView;
   saveStatusBarTasksView: (view: StatusBarTasksView) => Promise<void>;
   statusBarAiUsage: StatusBarAiUsageSettings;
@@ -242,9 +243,33 @@ function normalizeStatusBarAiUsage(value: Partial<StatusBarAiUsageSettings> | nu
 }
 
 let savingTabs = false;
-let savingStatusBar = false;
+type StatusBarList = "hiddenStatusBarItems" | "statusBarItemOrder";
+const savingStatusBar = new Set<StatusBarList>();
 let savingStatusBarTasksView = false;
 let savingStatusBarAiUsage = false;
+
+// Coalesce rapid changes independently so a failed reorder never rolls back a toggle.
+async function saveStatusBarList(key: StatusBarList, items: string[]) {
+  const { getState, setState } = useSettings;
+  const settings = getState().settings;
+  if (!settings) return;
+  let saved = settings[key] ?? [];
+  setState({ settings: { ...settings, [key]: items } });
+  if (savingStatusBar.has(key)) return;
+  savingStatusBar.add(key);
+  try {
+    while (saved !== getState().settings![key]) {
+      const next = getState().settings![key];
+      await patchAppSettings({ [key]: next });
+      saved = next;
+    }
+  } catch (error) {
+    setState(state => ({ settings: state.settings && { ...state.settings, [key]: saved } }));
+    throw error;
+  } finally {
+    savingStatusBar.delete(key);
+  }
+}
 
 export const useSettings = create<SettingsStore>((set, get) => ({
   settings: null,
@@ -268,10 +293,13 @@ export const useSettings = create<SettingsStore>((set, get) => ({
     return settings;
   },
   apply: (settings) => {
+    const current = get().settings;
+    if (current && savingStatusBar.size) {
+      settings = { ...settings };
+      for (const key of savingStatusBar) settings[key] = current[key];
+    }
     set({
-      settings: savingStatusBar && get().settings
-        ? { ...settings, hiddenStatusBarItems: get().settings!.hiddenStatusBarItems }
-        : settings,
+      settings,
       editor: { ...DEFAULT_EDITOR_SETTINGS, ...settings.editor },
       codeRunner: normalizeCodeRunner(settings.codeRunner),
       agents: {
@@ -347,27 +375,10 @@ export const useSettings = create<SettingsStore>((set, get) => ({
     await get().load();
   },
   toggleStatusBarItem: async (id) => {
-    const settings = get().settings;
-    if (!settings) return;
-    let saved = settings.hiddenStatusBarItems ?? [];
-    const hiddenStatusBarItems = saved.includes(id) ? saved.filter(item => item !== id) : [...saved, id];
-    set({ settings: { ...settings, hiddenStatusBarItems } });
-    // Keep rapid menu toggles in order while a previous patch is in flight.
-    if (savingStatusBar) return;
-    savingStatusBar = true;
-    try {
-      while (saved !== get().settings!.hiddenStatusBarItems) {
-        const next = get().settings!.hiddenStatusBarItems;
-        await patchAppSettings({ hiddenStatusBarItems: next });
-        saved = next;
-      }
-    } catch (error) {
-      set(state => ({ settings: state.settings && { ...state.settings, hiddenStatusBarItems: saved } }));
-      throw error;
-    } finally {
-      savingStatusBar = false;
-    }
+    const hidden = get().settings?.hiddenStatusBarItems ?? [];
+    return saveStatusBarList("hiddenStatusBarItems", hidden.includes(id) ? hidden.filter(item => item !== id) : [...hidden, id]);
   },
+  saveStatusBarItemOrder: order => saveStatusBarList("statusBarItemOrder", order),
   saveStatusBarTasksView: async (view) => {
     let saved = get().statusBarTasksView;
     const next = normalizeStatusBarTasksView(view);

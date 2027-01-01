@@ -21,7 +21,7 @@ hooks.deregister();
 
 test("Logs replaces the three bottom tools and follows an explicit move", () => {
   const fresh = savedLayout();
-  assert.deepEqual(fresh.right.order.slice(fresh.right.topCount), ["logs"]);
+  assert.deepEqual(fresh.right.order.slice(fresh.right.topCount + fresh.right.centerCount), ["endpointer", "codeGraph", "logs"]);
   assert.deepEqual(fresh.bottomTools, ["terminal", "errors"]);
   assert.equal(isEditorTool("logs"), true);
   assert.equal(TOOL_LABELS.logs, "Logs");
@@ -31,7 +31,7 @@ test("Logs replaces the three bottom tools and follows an explicit move", () => 
   });
   useLayout.getState().hydrate();
   const layout = useLayout.getState();
-  assert.deepEqual(layout.right.order.slice(layout.right.topCount), ["logs"]);
+  assert.deepEqual(layout.right.order.slice(layout.right.topCount + layout.right.centerCount), ["endpointer", "codeGraph", "logs"]);
   assert.equal(layout.logsTab, "focus");
   assert.equal(layout.right.active, "logs");
   assert.equal(layout.right.open, true);
@@ -45,7 +45,7 @@ test("Logs replaces the three bottom tools and follows an explicit move", () => 
   assert.equal(moved.right.order.includes("logs"), false);
   layout.moveTool("logs", "left", 0, "bottom");
   const left = savedLayout();
-  assert.equal(left.left.order[left.left.topCount], "logs");
+  assert.equal(left.left.order[left.left.topCount + left.left.centerCount], "logs");
   assert.equal(left.bottomTools.includes("logs"), false);
   assert.equal(left.right.order.includes("logs"), false);
 });
@@ -57,7 +57,7 @@ test("old log rail placements merge once and preserve the active view", () => {
     bottomTools: ["agent", "terminal", "errors"], bottomTab: "agent",
   });
   const layout = savedLayout();
-  assert.deepEqual(layout.left.order.slice(layout.left.topCount), ["logs", "connect"]);
+  assert.deepEqual(layout.left.order.slice(layout.left.topCount + layout.left.centerCount), ["logs", "connect"]);
   assert.equal(layout.left.active, "logs");
   assert.equal(layout.logsTab, "focus");
   assert.ok(!layout.right.order.includes("logs"));
@@ -75,7 +75,7 @@ test("an open legacy agent log retains the original sidebar settings", () => {
   assert.equal(layout.right.width, 420);
   assert.equal(layout.right.active, "logs");
   assert.equal(layout.logsTab, "daemon");
-  assert.deepEqual(layout.right.order.slice(layout.right.topCount), ["logs"]);
+  assert.deepEqual(layout.right.order.slice(layout.right.topCount + layout.right.centerCount), ["endpointer", "codeGraph", "logs"]);
   writeState("layout", layout);
   assert.deepEqual(savedLayout(), layout);
 });

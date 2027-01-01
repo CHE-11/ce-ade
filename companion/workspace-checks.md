@@ -1,33 +1,38 @@
-# Verify a live workspace on three devices
+# Check remote access with real devices
 
-Use disposable projects and a relay you administer. Keep the Agent awake and on a different network from the laptop. Use cellular data on the phone. Record the app versions, operating systems, relay version and any failed step. Keep tokens, chat contents and source code out of reports.
+The automated tests use one computer. This list covers what they cannot: separate networks, a phone, sleep and real providers. Use a disposable project and a relay that you administer. Write down the versions, operating systems and any step that fails. Keep links, chat contents and source code out of reports.
 
-## Set up on the Agent
+You need an **Agent** (a computer with a signed-in provider), a **laptop** with ce-ade on another network and a **phone** on mobile data.
 
-Use builds from the same revision on both desktops and the hosted Companion. Check that Node.js 24 is on the Agent's PATH and that a signed-in provider can complete a local test turn under the hosting account.
+## Set up
 
-1. Make a small Git repository with a first commit outside MEGA or other sync folders. Include a UTF-8 text file, a source file with symbols and a simple test task you trust. Note the commit ID and clean status.
-2. In Connect, open **Host workspaces on this computer**. Use an HTTPS relay and register the displayed public ID with its operator. Add just that repository. Enable agent editing, file editing, the named task and stage/commit access. Start hosting.
-3. Select the **Project** entry so its future worktrees are visible. Grant **Control agents**, **Approve actions**, **Read files and diffs**, **Edit worktrees**, **Run named tasks** and **Stage and commit**. Leave **Edit original folder**, merge, publishing and shell access off.
-4. Create one invitation. On a laptop with no checkout, choose **Connect to computer** on the welcome screen or **Projects → Add computer**. Paste the token within five minutes. Confirm the host ID and connection before creating another invitation. A new token replaces any unused one.
-5. Try the used laptop invitation on the phone and check that it fails. Generate a second invitation with the same grants. Scan the QR code or open **Open host workspaces** in Companion on the same relay and paste the second token. Confirm the same host ID and two devices on the Agent.
-6. Close the Agent desktop. Leave managed hosting running.
+1. Deploy the relay and install the same version of ce-ade on both computers.
+2. On the Agent, make a small Git repository with one commit outside of synced folders. Add a text file, a source file and a harmless task. Note the commit.
+3. In **Connect** on the Agent, enter the relay, turn on **Remote access to this computer**, register it and share only that repository. The status is **Ready**.
+4. Choose **Pair a device** with **Chats and edits**. Type the nine digits on the laptop. Both screens show the same eight characters. Choose **Allow**.
+5. Try the same digits on the phone. They must not work. Make a new code with **Chats and edits**, scan it with the phone and confirm.
+6. **Connect** on the Agent lists both devices. Close ce-ade on the Agent.
 
 ## Continue a turn
 
-- [ ] On the laptop start a chat from Main. Confirm it gets a new worktree. Ask for a small edit requiring approval and a follow-up question. Close the laptop while the turn is active.
-- [ ] On the phone, use **Needs attention and recent results** to find that conversation. If alerts are enabled, also check the notification link. Decide once, answer the question and send a follow-up.
-- [ ] Reopen the laptop. Confirm the same chat, prompts, decisions, answer, changes and worktree are present exactly once. With a second request, respond simultaneously from both devices. Only one response should take effect.
-- [ ] Draft a change on the laptop and save a different edit from the phone. Check that the laptop preserves its draft, shows the original and the new host text and requires review before saving. Repeat with a phone network drop during a save. Check the operation outcome before retrying.
-- [ ] On a clean file in the managed worktree, open **Delete** on the laptop. Before confirming, save a change on the phone. Once the laptop receives the update, verify the old confirmation is disabled. Cancel it and check the phone's edit is intact.
+- [ ] On the laptop, start a chat in the original folder. It gets a new worktree. Ask for a small edit and a question back. Close the laptop while the agent works.
+- [ ] On the phone, find the chat in **Needs Attention**, also through a notification with the app closed. Approve once, answer the question and send another message.
+- [ ] Open the laptop again. The chat has every message, decision and change once. Answer the next request on both devices at the same time. Only one answer counts.
+- [ ] Change a file on the laptop without saving. Save another change to it on the phone. The laptop keeps its text, shows both versions and asks before it saves.
+- [ ] Turn off the phone's network during a save. The app reports the outcome or offers **Check again**. The file was changed at most once.
 
-## Verify execution and access
+## Check the limits
 
-- [ ] Run the named test task. Disconnect during startup, reconnect on the other device and check the run ID and output. Confirm only one process ran. Repeat across a controlled relay restart. Existing pairings should reconnect.
-- [ ] Stage and commit on the managed branch. Confirm the Agent's Main checkout still has its original commit and contents. Confirm the Controller never added a checkout, opened a local terminal or ran a host task locally.
-- [ ] For terminal testing, use a disposable OS account. Explicitly grant shell access on the Agent and pair both devices with new invitations. Start a long-running process. Close both desktops, take control on the phone and confirm the previous controller cannot send input until it takes control again.
-- [ ] Revoke the phone on the Agent with the phone connected. Confirm subsequent reads, actions, alerts and live updates stop. Confirm the laptop still works. Stop hosting, reconnect and check that the host is unavailable.
+- [ ] Stage and commit in the worktree from the laptop. The Agent's original folder keeps its commit and its files.
+- [ ] With **Chats and edits**, neither device can run tasks, open a terminal, edit the original folder, merge or publish.
+- [ ] Set the laptop to **Chats** on the Agent. Files become read-only on the laptop at once.
+- [ ] Set the laptop to **Full control**. Run the task, drop the connection and reconnect. The task ran once and shows its output.
+- [ ] With **Full control** on both devices, start a long command in a terminal on the laptop. Take control on the phone. The laptop cannot type until it takes control back.
+- [ ] Restart the relay. Both devices return without a new pairing.
+- [ ] Choose **Remove access** for the phone while it is connected. It loses the connection and gets no more alerts. The laptop still works.
+- [ ] Turn off remote access. The laptop shows the Agent as offline. Turn it on again. The laptop reconnects.
+- [ ] Check **Start when I log in** and restart the Agent. After the login, the laptop connects without anyone opening ce-ade.
 
-Stop the trial if an operation runs twice, a revoked device still has live access, or anything runs in the Controller checkout. For a missing or interrupted receipt, use **Check again** and inspect the host file, run or commit before repeating the action.
+Stop if a change happens twice, a removed device still gets data, or anything runs in a folder of the laptop.
 
-A worktree shares Git resources. A shell, task or language server can run code as the host user. Keep production credentials and synced workspaces out of these checks. Drafts and their original text stay in plain text on the editing device until saved or discarded. Closing a desktop window leaves managed hosting active. Stopping the host or losing its process can interrupt work.
+A worktree is not a sandbox. Tasks, terminals and language servers run as your user on the Agent and can reach other files. Keep production credentials away from these checks.

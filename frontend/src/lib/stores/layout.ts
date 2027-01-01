@@ -2,7 +2,7 @@ import { migrateSidekick, type SidekickView } from "../sidekick-navigation";
 import { create } from "zustand";
 import { flushWorkspaceState, readState, writeState } from "../workspace-state";
 
-export type ToolId = EditorToolId | "chat" | typeof BOTTOM_DEFAULT[number];
+export type ToolId = EditorToolId | typeof BOTTOM_DEFAULT[number];
 export type EditorToolId = "codeGraph" | "projects" | "explorer" | "search" | "pullRequests" | "issues" | "tasks" | "skills" | "history" | "sidekick" | "logs" | "usage" | "models" | "runaway" | "endpointer" | "connect";
 export type LogsTab = "completion" | "focus" | "worktree" | "daemon" | "daemonTest" | "sessions" | "usage" | "processes";
 export type SideId = "left" | "right";
@@ -70,12 +70,14 @@ export type LayoutState = {
 const KEY = "layout";
 /** Activity-rail captions. Stored beside the shared layout. */
 const RAIL_LABELS_KEY = "railLabels";
-const LEFT_TOP: ToolId[] = ["projects", "explorer", "search", "codeGraph", "pullRequests", "issues", "tasks", "endpointer"];
+const LEFT_TOP: ToolId[] = ["projects", "explorer", "tasks"];
+const LEFT_CENTER: ToolId[] = ["pullRequests", "issues"];
 const LEFT_BOTTOM: ToolId[] = ["connect"];
-const LEFT_DEFAULT = [...LEFT_TOP, ...LEFT_BOTTOM];
-const RIGHT_TOP: ToolId[] = ["skills", "chat", "history", "sidekick", "usage", "models", "runaway"];
-const RIGHT_BOTTOM: ToolId[] = ["logs"];
-const RIGHT_DEFAULT = [...RIGHT_TOP, ...RIGHT_BOTTOM];
+const LEFT_DEFAULT = [...LEFT_TOP, ...LEFT_CENTER, ...LEFT_BOTTOM];
+const RIGHT_TOP: ToolId[] = ["search"];
+const RIGHT_CENTER: ToolId[] = ["history", "skills", "usage", "sidekick", "models", "runaway"];
+const RIGHT_BOTTOM: ToolId[] = ["endpointer", "codeGraph", "logs"];
+const RIGHT_DEFAULT = [...RIGHT_TOP, ...RIGHT_CENTER, ...RIGHT_BOTTOM];
 const BOTTOM_DEFAULT = ["terminal", "errors"] as const;
 const RAIL_DEFAULT = [...LEFT_DEFAULT, ...RIGHT_DEFAULT];
 const TOOLS = [...RAIL_DEFAULT, ...BOTTOM_DEFAULT];
@@ -92,8 +94,7 @@ export const TOOL_LABELS: Record<ToolId, string> = {
   issues: "Issues",
   tasks: "Tasks",
   skills: "Skills & Plugins",
-  chat: "Chat",
-  history: "Agent History",
+  history: "AI History Panel",
   connect: "Connect",
   sidekick: "Sidekick",
   usage: "AI Usage",
@@ -111,17 +112,17 @@ export const LAYOUT_LIMITS = {
 
 const DEFAULTS: LayoutState = {
   logsTab: "completion",
-  left: { open: true, width: LAYOUT_LIMITS.side.initial, active: "explorer", order: [...LEFT_DEFAULT], topCount: LEFT_TOP.length, centerCount: 0 },
-  right: { open: false, width: LAYOUT_LIMITS.right.initial, active: "skills", order: [...RIGHT_DEFAULT], topCount: RIGHT_TOP.length, centerCount: 0 },
+  left: { open: true, width: LAYOUT_LIMITS.side.initial, active: "explorer", order: [...LEFT_DEFAULT], topCount: LEFT_TOP.length, centerCount: LEFT_CENTER.length },
+  right: { open: false, width: LAYOUT_LIMITS.right.initial, active: "skills", order: [...RIGHT_DEFAULT], topCount: RIGHT_TOP.length, centerCount: RIGHT_CENTER.length },
   projectsExplorerProjectId: null,
   projectsExplorerWidth: LAYOUT_LIMITS.side.initial,
   projectsExplorerSync: false,
   bottomOpen: false,
   bottomInRail: false,
   bottomDock: { side: "right", band: "bottom", index: 0 },
-  modesDock: { side: "right", band: "top", index: RIGHT_TOP.length },
-  scmDock: { side: "left", band: "top", index: 4 },
-  dashboardDock: { side: "left", band: "center", index: 0 },
+  modesDock: { side: "right", band: "center", index: RIGHT_CENTER.indexOf("runaway") },
+  scmDock: { side: "left", band: "center", index: 0 },
+  dashboardDock: { side: "left", band: "top", index: 0 },
   shortcutsDock: { side: "left", band: "bottom", index: LEFT_BOTTOM.length },
   helpDock: { side: "left", band: "bottom", index: LEFT_BOTTOM.length + 1 },
   settingsDock: { side: "left", band: "bottom", index: LEFT_BOTTOM.length + 2 },
@@ -146,7 +147,7 @@ function isTool(value: unknown): value is ToolId {
 }
 
 export function isEditorTool(value: unknown): value is EditorToolId {
-  return isTool(value) && value !== "chat" && RAIL_DEFAULT.includes(value);
+  return isTool(value) && RAIL_DEFAULT.includes(value);
 }
 
 export function isRailLauncher(value: unknown): value is RailLauncher {
@@ -157,20 +158,20 @@ export function isToolId(value: unknown): value is ToolId {
   return isTool(value);
 }
 
-function readOrder(raw: RawSide | undefined, fallback: ToolId[]) {
-  const value = Array.isArray(raw?.order) ? raw.order : fallback;
-  const topBoundary = clampTopCount(raw?.topCount, value.length);
-  const centerBoundary = topBoundary + clampCenterCount(raw?.centerCount, value.length - topBoundary);
-  let topCount = 0;
-  let centerCount = 0;
-  const order: ToolId[] = [];
-  for (const [index, item] of value.entries()) {
-    if (!isTool(item) || order.includes(item)) continue;
-    order.push(item);
-    if (index < topBoundary) topCount++;
-    else if (index < centerBoundary) centerCount++;
-  }
-  return { order, topCount, centerCount };
+function readOrder(raw: RawSide | undefined, seen: Set<ToolId>) {
+  const value = Array.isArray(raw?.order) ? raw.order : [];
+  const top = clampTopCount(raw?.topCount, value.length);
+  const center = clampCenterCount(raw?.centerCount, value.length - top);
+  const keep = (item: unknown): item is ToolId => {
+    if (!isTool(item) || seen.has(item)) return false;
+    seen.add(item);
+    return true;
+  };
+  return {
+    top: value.slice(0, top).filter(keep),
+    center: value.slice(top, top + center).filter(keep),
+    bottom: value.slice(top + center).filter(keep),
+  };
 }
 
 /** Keeps `topCount` inside the order. A missing or bad value means every icon is at the top. */
@@ -190,40 +191,24 @@ function sameTools(left: ToolId[], right: ToolId[]) {
 }
 
 /** Each tool lives on one side. Missing tools join their default rail band. */
-function assignTools(leftOrder: ToolId[], rightOrder: ToolId[], leftTop: number, rightTop: number, leftCenter = 0, rightCenter = 0) {
+function assignTools(raw: RawLayout) {
   const seen = new Set<ToolId>();
-  const left: ToolId[] = [];
-  const right: ToolId[] = [];
-  for (const tool of leftOrder) {
-    if (seen.has(tool)) continue;
-    seen.add(tool);
-    left.push(tool);
-  }
-  for (const tool of rightOrder) {
-    if (seen.has(tool)) continue;
-    seen.add(tool);
-    right.push(tool);
-  }
-  const extrasLeft: ToolId[] = [];
-  const extrasRight: ToolId[] = [];
-  for (const tool of RAIL_DEFAULT) {
-    if (seen.has(tool)) continue;
-    if (LEFT_BOTTOM.includes(tool)) left.push(tool);
-    else if (LEFT_TOP.includes(tool)) extrasLeft.push(tool);
-    else if (RIGHT_BOTTOM.includes(tool)) right.push(tool);
-    else extrasRight.push(tool);
-  }
-  const lt = clampTopCount(leftTop, left.length);
-  const rt = clampTopCount(rightTop, right.length);
-  const lc = clampCenterCount(leftCenter, left.length - lt);
-  const rc = clampCenterCount(rightCenter, right.length - rt);
+  const left = readOrder(raw.left, seen);
+  const right = readOrder(raw.right, seen);
+  const missing = (tool: ToolId) => !seen.has(tool);
+  left.top.push(...LEFT_TOP.filter(missing));
+  left.center.push(...LEFT_CENTER.filter(missing));
+  left.bottom.push(...LEFT_BOTTOM.filter(missing));
+  right.top.push(...RIGHT_TOP.filter(missing));
+  right.center.push(...RIGHT_CENTER.filter(missing));
+  right.bottom.push(...RIGHT_BOTTOM.filter(missing));
   return {
-    left: [...left.slice(0, lt), ...extrasLeft, ...left.slice(lt)],
-    right: [...right.slice(0, rt), ...extrasRight, ...right.slice(rt)],
-    leftTop: lt + extrasLeft.length,
-    rightTop: rt + extrasRight.length,
-    leftCenter: lc,
-    rightCenter: rc,
+    left: [...left.top, ...left.center, ...left.bottom],
+    right: [...right.top, ...right.center, ...right.bottom],
+    leftTop: left.top.length,
+    rightTop: right.top.length,
+    leftCenter: left.center.length,
+    rightCenter: right.center.length,
   };
 }
 
@@ -374,8 +359,34 @@ function readDock(raw: Partial<RailDock> | undefined, fallback: RailDock): RailD
 }
 
 /** Reads the shared layout. Older files that stored one side and a separate agent panel are mapped onto the two sides. Per-project copies are left in the file and ignored. */
+// Keep the existing History dock unless the old Chat panel was in use.
+function migrateChatPanel(raw: RawLayout) {
+  const sides = [raw.left, raw.right];
+  if (!sides.some(side => side?.active === "chat" || (Array.isArray(side?.order) && side.order.includes("chat"))) &&
+      raw.bottomTab !== "chat" && !(Array.isArray(raw.bottomTools) && raw.bottomTools.includes("chat"))) return;
+  const openChat = sides.find(side => side?.open && side.active === "chat");
+  const bottomChat = raw.bottomOpen && !raw.bottomCollapsed && raw.bottomTab === "chat";
+  const bottom = Array.isArray(raw.bottomTools) ? raw.bottomTools : [];
+  const hasHistory = bottom.includes("history") || sides.some(side => Array.isArray(side?.order) && side.order.includes("history"));
+  const replace = (value: unknown) => value === "chat" ? "history" : value;
+  const dropHistory = (value: unknown) => value === "history" ? null : value;
+  for (const side of sides) {
+    if (!side) continue;
+    const useChat = side === openChat || (!hasHistory && !openChat && !bottomChat);
+    if (Array.isArray(side.order)) {
+      if (useChat) side.order = side.order.map(replace);
+      else if (openChat || bottomChat) side.order = side.order.map(dropHistory);
+    }
+    side.active = replace(side.active);
+  }
+  if (bottomChat || (!hasHistory && !openChat)) raw.bottomTools = bottom.map(replace);
+  else if (openChat) raw.bottomTools = bottom.map(dropHistory);
+  raw.bottomTab = replace(raw.bottomTab);
+}
+
 export function savedLayout(): LayoutState {
   const raw: RawLayout = migrateSidekick(readState<RawLayout | null>(KEY, null) ?? {});
+  migrateChatPanel(raw);
   migratePlugins(raw);
   const migratedModesDock = raw.modesDock ? null : legacyLauncherDock(raw, "modes");
   if (raw.left === undefined && raw.right === undefined) {
@@ -387,9 +398,7 @@ export function savedLayout(): LayoutState {
     if (side?.active === "acpx" || side?.active === "paseo") side.active = "logs";
   }
   if (raw.bottomTab === "acpx" || raw.bottomTab === "paseo") raw.bottomTab = "logs";
-  const leftOrder = readOrder(raw.left, LEFT_TOP);
-  const rightOrder = readOrder(raw.right, RIGHT_TOP);
-  const orders = assignTools(leftOrder.order, rightOrder.order, leftOrder.topCount, rightOrder.topCount, leftOrder.centerCount, rightOrder.centerCount);
+  const orders = assignTools(raw);
   // Older layouts only saved extra bottom tabs. Restore built-ins unless explicitly moved.
   const saved = Array.isArray(raw.bottomTools) ? raw.bottomTools.filter(isTool) : [];
   const missing = BOTTOM_DEFAULT.filter(id => !orders.left.includes(id) && !orders.right.includes(id) && !saved.includes(id));
@@ -412,9 +421,11 @@ export function savedLayout(): LayoutState {
       : dock;
   const savedBottomDock = readDock(raw.bottomDock, DEFAULTS.bottomDock);
   const bottomDock = bottomInRail ? withDashboard(savedBottomDock) : savedBottomDock;
-  const modesDock = raw.modesDock ? withDashboard(readDock(raw.modesDock, DEFAULTS.modesDock)) : (migratedModesDock ?? { ...DEFAULTS.modesDock });
-  const existingForScm = [...(bottomInRail ? [bottomDock] : []), ...(raw.modesDock ? [modesDock] : []), ...(raw.dashboardDock ? [dashboardDock] : [])];
-  const scmDock = raw.scmDock ? withDashboard(readDock(raw.scmDock, DEFAULTS.scmDock)) : (legacyLauncherDock(raw, "scm", existingForScm) ?? { ...DEFAULTS.scmDock });
+  const savedModesDock = readDock(raw.modesDock ?? migratedModesDock ?? undefined, DEFAULTS.modesDock);
+  const modesDock = withDashboard(savedModesDock);
+  const existingForScm = [...(bottomInRail ? [savedBottomDock] : []), ...(raw.modesDock ? [savedModesDock] : []), ...(raw.dashboardDock ? [dashboardDock] : [])];
+  const savedScmDock = raw.scmDock ?? legacyLauncherDock(raw, "scm", existingForScm);
+  const scmDock = withDashboard(readDock(savedScmDock ?? undefined, DEFAULTS.scmDock));
   const rawPrefs = readState<Partial<RailPreferences>>("railPreferences", {});
   const legacyActions: unknown[] = Array.isArray(rawPrefs?.actions) ? rawPrefs.actions : [];
   const legacyActionOrder = (["shortcuts", "help", "settings"] as const)
@@ -484,6 +495,7 @@ type LayoutStore = LayoutState & {
   /** Small captions under activity-rail icons. */
   railLabels: boolean;
   railPreferences: RailPreferences;
+  resetRailOrder: () => void;
   toggleRailEntry: (id: RailEntry) => void;
   moveRailAction: (id: RailAction, index: number) => void;
   /** Loads the shared layout once. Switching projects does not change it. */
@@ -624,6 +636,32 @@ export const useLayout = create<LayoutStore>((set, get) => {
     right: { ...DEFAULTS.right, order: [...DEFAULTS.right.order] },
     railLabels: false,
     railPreferences: { hidden: [], actions: [...RAIL_ACTIONS] },
+    resetRailOrder: () => {
+      const state = get();
+      const resetSide = (side: SideId): SideState => {
+        const defaults = DEFAULTS[side];
+        const { active, open, width } = state[side];
+        return {
+          ...defaults, order: [...defaults.order], open, width,
+          active: active && defaults.order.includes(active) ? active : defaults.active,
+        };
+      };
+      update({
+        left: resetSide("left"),
+        right: resetSide("right"),
+        dashboardDock: DEFAULTS.dashboardDock,
+        scmDock: DEFAULTS.scmDock,
+        modesDock: DEFAULTS.modesDock,
+        shortcutsDock: DEFAULTS.shortcutsDock,
+        helpDock: DEFAULTS.helpDock,
+        settingsDock: DEFAULTS.settingsDock,
+        bottomDock: DEFAULTS.bottomDock,
+        bottomInRail: DEFAULTS.bottomInRail,
+        bottomTools: [...DEFAULTS.bottomTools],
+        bottomTab: activeOf(DEFAULTS.bottomTools, state.bottomTab),
+      });
+      void flushWorkspaceState();
+    },
     toggleRailEntry: (id) => {
       const { hidden, actions } = get().railPreferences;
       saveRailPreferences({ actions, hidden: hidden.includes(id) ? hidden.filter(item => item !== id) : [...hidden, id] });

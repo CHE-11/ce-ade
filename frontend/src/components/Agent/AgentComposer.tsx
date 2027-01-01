@@ -30,10 +30,7 @@ import { readState, writeState } from "../../lib/workspace-state";
 import { AgentComposerAttachments } from "./AgentComposerAttachments";
 import { MentionPopover, SlashPopover, useAgentMentionItems, type MentionItem } from "./AgentComposerSuggestions";
 import { ChatProjects } from "./ChatProjects";
-import { ownerKey } from "@/lib/remote/protocol";
-import { selectComputer, connectedDraftKey, changedConnectedDraft, sendingConnectedDraft } from "@/lib/stores/remote-computers";
-import { ExecutionComputerPicker } from "./RemoteConversation";
-import { AgentComposerToolbar } from "./AgentComposerToolbar";
+import { AgentComposerToolbar, AgentSelectors, ComposerToolbarRow } from "./AgentComposerToolbar";
 import { componentPrompt, pickComponent } from "../../lib/component-picker";
 import { pickDevComponent, pickWindowElement } from "../../lib/git-client";
 import { browserPick, browserPickCancel } from "../../lib/browser-client";
@@ -54,8 +51,6 @@ export type ComposerActions = {
 
 
 type Props = {
-  repos?: string[];
-  remote?: { plan?: React.ReactNode; queue?: React.ReactNode; execution?:import("./useComposerExecution").Execution; progress?: (path: string) => number | undefined; peer:string; owner:string; running:boolean; stop:()=>void; send:(draft:ComposerTransfer)=>Promise<boolean>; controls:React.ReactNode };
   onDirty?: (dirty: boolean) => void;
   actions?: Ref<ComposerActions>;
   project: string | null;
@@ -76,12 +71,12 @@ function readDraft(key: string) {
   return typeof value === "string" ? value : "";
 }
 
-function dropRemovedMentionContext(previous: string, next: string, target?: { agent: string; session: string; attachmentSlot?: string }) {
+function dropRemovedMentionContext(previous: string, next: string, target?: { agent: string; session: string }) {
   if (!previous.includes("@") || previous === next) return;
   const leftover = new Set(mentionSpans(next).map((span) => span.token));
   const removed = new Set(mentionSpans(previous).map((span) => span.token).filter((token) => !leftover.has(token)));
   if (!removed.size) return;
-  const key = target ? target.attachmentSlot ?? sessionKey(target.agent, target.session) : sessionKey(useAgents.getState().active.agent, useAgents.getState().active.name);
+  const key = target ? sessionKey(target.agent, target.session) : sessionKey(useAgents.getState().active.agent, useAgents.getState().active.name);
   const draft = useAgents.getState().attachments[key];
   for (const item of draft?.context ?? []) {
     if (removed.has(contextMentionToken(item) ?? "")) useAgents.getState().removeContext(item.id, target);
@@ -91,7 +86,56 @@ function dropRemovedMentionContext(previous: string, next: string, target?: { ag
   }
 }
 
-export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirty, actions, project, sessionId, disabled, providerPicker, onSummarize, focusNonce, scope = "", visible = true }: Props) {
+function ComposerFrame({ sid, rootRef, highlighted, skillProject, onDragOver, onDragLeave, onDrop, above, children }: {
+  sid: (id: string) => string; rootRef?: Ref<HTMLDivElement>; highlighted?: boolean; skillProject?: string;
+  above: React.ReactNode; children: React.ReactNode;
+} & Pick<React.HTMLAttributes<HTMLDivElement>, "onDragOver" | "onDragLeave" | "onDrop">) {
+  return (
+    <div
+      id={sid("agent-composer")}
+      ref={rootRef}
+      data-skill-composer={skillProject}
+      data-agent-composer=""
+      className="relative z-20 shrink-0 border-t border-zinc-800 p-2 data-[project-over]:ring-1 data-[project-over]:ring-inset data-[project-over]:ring-sky-500 data-[skill-over]:ring-1 data-[skill-over]:ring-inset data-[skill-over]:ring-sky-500"
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
+      {above}
+      <div id={sid("agent-composer-box")} className={cn("relative rounded-lg border border-zinc-700 focus-within:border-zinc-500", highlighted && "border-sky-500 bg-sky-500/5")}>
+          {children}
+      </div>
+    </div>
+  );
+}
+
+export type ControlledComposer = {
+  sid: (id: string) => string;
+  projects: React.ReactNode;
+  row: Omit<React.ComponentProps<typeof ComposerRow>, "sid" | "children">;
+  input: React.ComponentPropsWithRef<typeof ComposerInput>;
+  suggestions?: React.ReactNode;
+  selectors: Omit<React.ComponentProps<typeof AgentSelectors>, "sid" | "providerPicker">;
+  tools?: React.ReactNode;
+};
+
+export const AgentComposer = memo(function AgentComposer(props: Props | { controlled: ControlledComposer; providerPicker: React.ReactNode }) {
+  if (!("controlled" in props)) return <LocalComposer {...props}/>;
+  const { sid, projects, row, input, suggestions, selectors, tools } = props.controlled;
+  return <ComposerFrame sid={sid} above={projects}>
+    <ComposerRow sid={sid} {...row}>
+      <ComposerInput {...input}/>
+    </ComposerRow>
+    {suggestions}
+    <ComposerToolbarRow sid={sid}>
+      <AgentSelectors sid={sid} providerPicker={props.providerPicker} {...selectors}/>
+      <div id={sid("agent-toolbar-spacer")} className="flex-1"/>
+      {tools}
+    </ComposerToolbarRow>
+  </ComposerFrame>;
+});
+
+const LocalComposer = memo(function LocalComposer({ onDirty, actions, project, sessionId, disabled, providerPicker, onSummarize, focusNonce, scope = "", visible = true }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const session = useSessionSlice(
     sessionId,
@@ -116,8 +160,7 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
       };
     }),
   );
-  const remoteSlot = remote && connectedDraftKey(remote.owner, remote.peer);
-  const draftId = remoteSlot ?? (project && session ? composerDraftKey(project, session.agent, session.name) : null);
+  const draftId = project && session ? composerDraftKey(project, session.agent, session.name) : null;
   const [text, setTextState] = useState(() => (draftId ? readDraft(draftId) : ""));
   const textRef = useRef(text);
   const draftIdRef = useRef(draftId);
@@ -132,8 +175,7 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
     if (key && readDraft(key) !== textRef.current) writeState(key, textRef.current);
   };
   const setDraftText = (value: string) => {
-    if (remoteSlot && value !== textRef.current) changedConnectedDraft(remoteSlot);
-    if (!remote && session && textRef.current && !value.trim()) useAgents.getState().clearRewind(session.key);
+    if (session && textRef.current && !value.trim()) useAgents.getState().clearRewind(session.key);
     const presenceChanged = Boolean(textRef.current.trim()) !== Boolean(value.trim());
     textRef.current = value;
     // Make the first and last characters visible to the tree without publishing every edit.
@@ -216,8 +258,8 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
     }
   };
   const mentionRef = useRef<ParsedMention | null>(null);
-  const target = useMemo(() => (session ? { agent: session.agent, session: session.name, attachmentSlot: remoteSlot } : undefined), [session?.agent, session?.name, remoteSlot]);
-  const attachments = useAgents((state) => session ? state.attachments[remoteSlot ?? session.key] : undefined);
+  const target = useMemo(() => (session ? { agent: session.agent, session: session.name } : undefined), [session?.agent, session?.name]);
+  const attachments = useAgents((state) => session ? state.attachments[session.key] : undefined);
   const dirty = !!text || !!attachments?.context.length || !!attachments?.media.length;
   useEffect(() => onDirty?.(dirty), [onDirty, dirty]);
   const context = attachments?.context ?? EMPTY_CONTEXT;
@@ -273,7 +315,7 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
     if (!session || disabled) return;
     const entry = history.current.step(redo);
     if (!entry) return;
-    const key = remoteSlot ?? session.key;
+    const { key } = session;
     for (const item of media) {
       if (!entry.media.some((saved) => saved.id === item.id)) releasePreview(item.previewUrl);
     }
@@ -291,13 +333,12 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
   const sharedNotice = useAgents((state) => state.notice);
   const notice = session?.rewindNotice ?? sharedNotice;
   const activeAgent = useAgents((state) => state.active.agent);
-  const execution=remote?.execution;
-  const agent = execution?.config.provider ?? session?.agent ?? activeAgent;
+  const agent = session?.agent ?? activeAgent;
   const chatSettings = useSettings((state) => state.chat);
   const submitHint = chatSettings.sendKey === "ctrl-enter" ? "Ctrl+Enter" : "Enter";
-  const running = remote?.running ?? Boolean(session?.running);
-  const workMode = remote ? execution?.config.workMode??"simple" : session?.workMode ?? "agent";
-  const choices = useAgentComposerModels(agent,execution);
+  const running = Boolean(session?.running);
+  const workMode = session?.workMode ?? "agent";
+  const choices = useAgentComposerModels(agent);
   const modes = useSettings(state => state.agents.workModes);
   const mode = useMemo(() => modeOf(workMode, modes), [workMode, modes]);
   const enabled = useSettings(state => state.agents.enabledAgents);
@@ -306,15 +347,14 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
   const scopeError = security && (media.length || context.length || session?.worktreeIntent)
     ? "Remove attachments or pending worktree creation to review this checkout." : null;
   const override = !mode.provider || mode.provider.trim().toLowerCase() === agent.trim().toLowerCase() ? mode.model : null;
-  const model = execution ? execution.config.model : override || choices.resolve(session?.model ?? "");
-  const noImages = (!remote || !!execution) && rejectsImages(model, choices.catalog);
+  const model = override || choices.resolve(session?.model ?? "");
+  const noImages = rejectsImages(model, choices.catalog);
   const imageBlocked = noImages && media.some(item => item.kind === "image");
   const skills = useSkills((state) => state.skills);
   const plugins = usePlugins(state=>state.items);
   const allSlashCommands = useMemo(() => {
-    if (remote) return execution ? slashCommands([]).filter(c => c.kind === "mode" && (c.id === "ask" || c.id === "plan")) : [];
     return workMode === "simple" ? [] : [...slashCommands(skills), ...pluginCommands(plugins,project,session?.agent??activeAgent)];
-  }, [!!remote,!!execution,workMode,skills,plugins,project,session?.agent,activeAgent]);
+  }, [workMode,skills,plugins,project,session?.agent,activeAgent]);
   const slashQuery = slash?.query ?? null;
   const slashHits = useMemo(() => (slashQuery == null ? [] : filterSlashCommands(allSlashCommands, slashQuery)), [allSlashCommands, slashQuery]);
   const { mentionItems, mentionIndexing, mentionLocal, hits, indexForProject, multiProject } = useAgentMentionItems(project, mention, visible, allSlashCommands);
@@ -399,7 +439,7 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
   const composerDraft = useAgents((state) => state.composerDraft);
   const appliedDraft = useRef(0);
   useEffect(() => {
-    if (remote || !composerDraft || !session || composerDraft.key !== session.key || composerDraft.nonce === appliedDraft.current) return;
+    if (!composerDraft || !session || composerDraft.key !== session.key || composerDraft.nonce === appliedDraft.current) return;
     appliedDraft.current = composerDraft.nonce;
     if (composerDraft.recover && (textRef.current || draftIdRef.current !== draftId)) return;
     setDraftText(composerDraft.text);
@@ -430,15 +470,6 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
   const pickSlash = (command: SlashCommand) => {
     if (!slash) return;
     const value = textRef.current;
-    if (execution && (command.id === "ask" || command.id === "plan")) {
-      execution.update({workMode:command.id});
-      const end = inputRef.current?.caret() ?? value.length;
-      inputRef.current?.placeCaret(slash.start);
-      setDraftText(value.slice(0, slash.start) + value.slice(end));
-      setSlash(null);
-      inputRef.current?.focusAtLastCaret();
-      return;
-    }
     const caret = inputRef.current?.caret() ?? value.length;
     const next = `${value.slice(0, slash.start)}/${command.id} ${value.slice(caret)}`;
     inputRef.current?.placeCaret(slash.start + command.id.length + 2);
@@ -507,25 +538,10 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
   };
 
   const send = () => {
-    if (disabled || imageBlocked || execution?.issue || (!remote && (configuration || scopeError || imageBlocked)) || (!security && !text.trim() && media.length === 0 && (!remote || !context.length))) return;
+    if (disabled || imageBlocked || configuration || scopeError || (!security && !text.trim() && media.length === 0)) return;
     const store = useAgents.getState();
     if (!session || store.project !== project) return;
     const chat = store.states[session.key];
-    if (remote && chat) {
-      const current = draft();
-      flushDraft();
-      if (!draftId) return;
-      const claim = sendingConnectedDraft(draftId);
-      void remote.send(current).then(ok => {
-        if (!claim() || !ok || !project) return;
-        window.dispatchEvent(new Event(AGENT_FLUSH_DRAFT_EVENT));
-        if (readDraft(draftId) !== current.text ||
-            !useAgents.getState().acknowledgeAttachments(project, draftId, attachments)) return;
-        writeState(draftId, "");
-        window.dispatchEvent(new CustomEvent(AGENT_MOVE_DRAFT_EVENT, { detail: [draftId] }));
-      }, claim);
-      return;
-    }
     if (!chat || (chat.worktreeIntent && (chat.running || chat.queue.some(item => item.worktree) || !text.trim()))) return;
     store.send(security && !text.trim() ? "/security-test" : text, { ...target, fromComposer: true });
     clearDraft();
@@ -535,7 +551,7 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
   const paste = (value: ComposerTransfer) => {
     if (!session || !visible || disabled || !inputRef.current || draftId !== draftIdRef.current) return;
     if (value.text) inputRef.current.insertText(value.text);
-    useAgents.getState().pasteAttachments(session.key, value, remoteSlot);
+    useAgents.getState().pasteAttachments(session.key, value);
   };
   useImperativeHandle(actions, () => ({ draft, paste }));
 
@@ -552,41 +568,20 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
     applyComposerEdit(edit);
   };
 
-  const computerPicker = project && session ? (
-    <ExecutionComputerPicker id={sid("execution-computer")} project={project} repos={repos}
-      agent={session.agent} session={session.name} recordId={session.recordId} value={remote?.peer}
-      onSwitch={next => {
-        const owner = ownerKey(project,session.agent,session.name,session.recordId);
-        if ((remote?.peer ?? "") === next) return;
-        flushDraft();
-        const nextKey=next?connectedDraftKey(owner,next):composerDraftKey(project,session.agent,session.name);
-        if(textRef.current && !readDraft(nextKey) && !context.length && !media.length){
-          writeState(nextKey,textRef.current);
-          changedConnectedDraft(nextKey);
-        }
-        selectComputer(owner,next,project);
-      }} />
-  ) : null;
   const queue = session?.queue ?? [];
-  const sendDisabled = remote ? disabled || !!execution?.issue || imageBlocked || (!text.trim() && !media.length && !context.length) : disabled || !!configuration || !!scopeError || imageBlocked || (!security && !text.trim() && (media.length === 0 || !!session?.worktreeIntent)) ||
+  const sendDisabled = disabled || !!configuration || !!scopeError || imageBlocked || (!security && !text.trim() && (media.length === 0 || !!session?.worktreeIntent)) ||
     (!!session?.worktreeIntent && (running || queue.some(turn => turn.worktree)));
 
   return (
-    <div
-      id={rootId}
-      ref={rootRef}
-      data-skill-composer={!remote && visible && !disabled && workMode !== "simple" ? project ?? "" : undefined}
-      data-agent-composer=""
-      className="relative z-20 shrink-0 border-t border-zinc-800 p-2 data-[project-over]:ring-1 data-[project-over]:ring-inset data-[project-over]:ring-sky-500 data-[skill-over]:ring-1 data-[skill-over]:ring-inset data-[skill-over]:ring-sky-500"
-      onDragOver={onDragOver}
-      onDragLeave={onDragLeave}
-      onDrop={onDrop}
-    >
+    <ComposerFrame sid={sid} rootRef={rootRef} highlighted={dropTarget === rootId}
+      skillProject={visible && !disabled && workMode !== "simple" ? project ?? "" : undefined}
+      onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}
+      above={<>
       {security && <div className="flex flex-wrap items-center gap-2 px-1 pb-2 text-[11px] text-zinc-400">
         <span>Read only · {scopeError || configuration || modeProviders(mode).join(" · ")}</span>
         <button type="button" className="text-sky-400 hover:underline" onClick={() => useEditor.getState().openModes(mode.id)}>Configure agents</button>
       </div>}
-      {remote ? remote.plan : session?.plan && target && (
+      {session?.plan && target && (
         <AgentPlan
           key={session.plan.turnId}
           building={Boolean(session.running?.buildPlan)}
@@ -603,20 +598,20 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
           onBuild={() => useAgents.getState().usePlan(session.key, session.plan!.turnId, true)}
         />
       )}
-      {remote ? remote.queue : queue.length > 0 && session && target ? (
+      {queue.length > 0 && session && target ? (
         <AgentQueue id={sid("agent-queue")} queue={queue} target={target} project={project} multiProject={multiProject} dropTarget={dropTarget} />
       ) : null}
       {project && session && (
         <div id={sid("agent-projects")} className="grid grid-cols-[1fr_clamp(6rem,100%_-_22rem,50%)_1fr] items-center gap-1 px-2 pb-2 text-xs">
-          {computerPicker}
-          {!remote && !multiProject && (
+          <span id={sid("agent-projects-spacer")}/>
+          {!multiProject && (
             <ChatProjects getDraft={getDraft} readOnly={security || workMode === "plan" || workMode === "ask"} id={sid("agent-projects")} project={project}
               agent={session.agent} session={session.name} recordId={session.recordId} running={running} />
           )}
         </div>
       )}
-      <div id={sid("agent-composer-box")} className={cn("relative rounded-lg border border-zinc-700 focus-within:border-zinc-500", dropTarget === rootId && "border-sky-500 bg-sky-500/5")}>
-        {session?.worktreeIntent && !running && (session.worktreeIntent.failed || (!text.trim() && media.length > 0)) && (
+      </>}>
+      {session?.worktreeIntent && !running && (session.worktreeIntent.failed || (!text.trim() && media.length > 0)) && (
           <p id={sid("agent-worktree-retry")} role="status" className="px-2.5 pt-2 text-xs text-amber-300">
             {!text.trim() && media.length ? "Enter a prompt to name the worktree."
               : session.worktreeIntent.path ? "Worktree created. Send again to reconnect or choose a directory."
@@ -640,7 +635,6 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
           project={project}
           context={visibleContext}
           media={visibleMedia}
-          progress={remote?.progress}
           onRemoveContext={(id) => {
             useAgents.getState().removeContext(id, target);
             inputRef.current?.focusAtLastCaret();
@@ -650,8 +644,11 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
             inputRef.current?.focusAtLastCaret();
           }}
         />
-        <div id={sid("agent-composer-input-row")} className="flex items-start">
-          <div id={sid("agent-composer-input-slot")} className="min-w-0 flex-1">
+        <ComposerRow sid={sid} running={!!running} sendDisabled={sendDisabled} submitHint={submitHint} send={send}
+          stop={() => {
+            void useAgents.getState().cancel(target);
+            inputRef.current?.focusAtLastCaret();
+          }}>
             <ComposerInput
               id={sid("agent-input")}
               ref={inputRef}
@@ -659,7 +656,7 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
               disabled={disabled}
               spellCheck={chatSettings.spellCheck}
               placeholder={
-                disabled ? remote ? "Waiting for the Agent" : "This chat is open for editing in another window"
+                disabled ? "This chat is open for editing in another window"
                   : running ? "Queue a follow-up"
                   : security ? "Optional focus for the branch review…"
                   : workMode === "simple" ? "Describe a quick edit, @ a file, or paste a screenshot..."
@@ -736,7 +733,6 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
                   setMention(null);
                   return;
                 }
-                if (remote?.running && event.key==="Escape") {event.preventDefault(); event.stopPropagation();remote.stop();return;}
                 if (event.nativeEvent.isComposing) return;
                 const caret = inputRef.current?.caret() ?? textRef.current.length;
                 if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
@@ -759,10 +755,7 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
                     }
                   }
                   event.preventDefault();
-                  if(execution){
-                    const modes=["agent","ask","plan","simple"] as const;
-                    execution.update({workMode:modes[(modes.indexOf(execution.config.workMode)+1)%modes.length]});
-                  } else if (!remote) useAgents.getState().setWorkMode(nextWorkMode(workMode).id, target);
+                  useAgents.getState().setWorkMode(nextWorkMode(workMode).id, target);
                   return;
                 }
                 if (event.key === "Backspace" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
@@ -779,11 +772,7 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
                   }
                 }
                 if (event.key === "Enter") {
-                  const isSubmit =
-                    chatSettings.sendKey === "ctrl-enter"
-                      ? (event.ctrlKey || event.metaKey) && !event.altKey
-                      : !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
-                  if (isSubmit) {
+                  if (isComposerSubmit(event, chatSettings.sendKey === "ctrl-enter")) {
                     event.preventDefault();
                     send();
                     return;
@@ -809,36 +798,7 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
                 return true;
               }}
             />
-          </div>
-          <div id={sid("agent-composer-send-actions")} className="flex shrink-0 items-center gap-0.5 pt-1.5 pr-1.5">
-            {running ? (
-              <button
-                id={sid("agent-stop")}
-                type="button"
-                title="Stop (Esc)"
-                aria-label="Stop the agent"
-                onClick={() => {
-                  if (remote) remote.stop(); else void useAgents.getState().cancel(target);
-                  inputRef.current?.focusAtLastCaret();
-                }}
-                className="flex size-7 items-center justify-center rounded-md bg-zinc-700 text-zinc-100 hover:bg-zinc-600"
-              >
-                <Square id={sid("agent-stop-icon")} size={11} fill="currentColor" />
-              </button>
-            ) : null}
-            <button
-              id={sid("agent-send")}
-              type="button"
-              title={running ? `Queue (${submitHint})` : `Send (${submitHint})`}
-              aria-label="Send"
-              disabled={sendDisabled}
-              onClick={send}
-              className="flex size-7 items-center justify-center rounded-md bg-sky-600 text-white hover:bg-sky-500 disabled:bg-zinc-800 disabled:text-zinc-600"
-            >
-              {running ? <ListPlus id={sid("agent-send-icon")} size={14} /> : <ArrowUp id={sid("agent-send-icon")} size={14} />}
-            </button>
-          </div>
-        </div>
+        </ComposerRow>
         {mention && (mentionItems.length > 0 || mentionIndexing || mentionLocal) ? (
           <MentionPopover
             id={sid("agent-mentions")}
@@ -853,16 +813,12 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
         {slash && slashHits.length > 0 && !mention ? (
           <SlashPopover id={sid("agent-slash")} commands={slashHits} selected={selected} onPick={pickSlash} onHover={setSelected} />
         ) : null}
-        {remote && <div id={sid("execution-options")} className="flex flex-wrap items-center gap-2 px-2 text-xs text-zinc-400">
-          {!execution && <button id={sid("connected-attach")} type="button" onClick={pickMedia}>+ Attach</button>}
-          {remote.controls}
-        </div>}
-        {(!remote || execution) && <AgentComposerToolbar execution={execution}
+        <AgentComposerToolbar
           choices={choices}
           sid={sid}
           project={project}
           multiProject={multiProject}
-          session={execution && session ? {...session,...execution.config,computerUse:false} : session}
+          session={session}
           target={target}
           inputRef={inputRef}
           agent={agent}
@@ -871,11 +827,54 @@ export const AgentComposer = memo(function AgentComposer({ remote, repos, onDirt
           providerPicker={providerPicker}
           onSummarize={disabled || running || queue.length ? undefined : onSummarize}
           pickMedia={pickMedia}
-          pickComponent={!remote && draftId && !disabled ? startPick : undefined}
+          pickComponent={draftId && !disabled ? startPick : undefined}
           picking={picking}
           toggleList={toggleList}
-        />}
+        />
+    </ComposerFrame>
+  );
+});
+
+export function isComposerSubmit(event: React.KeyboardEvent, ctrlEnter: boolean) {
+  return !event.altKey && (ctrlEnter
+    ? event.ctrlKey || event.metaKey
+    : !event.shiftKey && !event.ctrlKey && !event.metaKey);
+}
+
+export function ComposerRow({ sid, children, running, sendDisabled, submitHint, send, stop, stopDisabled, stopTitle }: {
+  sid: (id: string) => string; children: React.ReactNode; running: boolean;
+  sendDisabled: boolean; submitHint: string; send: () => void; stop: () => void; stopDisabled?: boolean; stopTitle?: string;
+}) {
+  return (
+    <div id={sid("agent-composer-input-row")} className="flex items-start">
+      <div id={sid("agent-composer-input-slot")} className="min-w-0 flex-1">
+        {children}
+      </div>
+      <div id={sid("agent-composer-send-actions")} className="flex shrink-0 items-center gap-0.5 pt-1.5 pr-1.5">
+        {running ? (
+          <button
+            id={sid("agent-stop")}
+            type="button"
+            title={stopTitle ?? "Stop (Esc)"} disabled={stopDisabled}
+            aria-label={stopTitle ?? "Stop the agent"}
+            onClick={stop}
+            className="flex size-7 items-center justify-center rounded-md bg-zinc-700 text-zinc-100 hover:bg-zinc-600"
+          >
+            <Square id={sid("agent-stop-icon")} size={11} fill="currentColor" />
+          </button>
+        ) : null}
+        <button
+          id={sid("agent-send")}
+          type="button"
+          title={running ? `Queue (${submitHint})` : `Send (${submitHint})`}
+          aria-label="Send"
+          disabled={sendDisabled}
+          onClick={send}
+          className="flex size-7 items-center justify-center rounded-md bg-sky-600 text-white hover:bg-sky-500 disabled:bg-zinc-800 disabled:text-zinc-600"
+        >
+          {running ? <ListPlus id={sid("agent-send-icon")} size={14} /> : <ArrowUp id={sid("agent-send-icon")} size={14} />}
+        </button>
       </div>
     </div>
   );
-});
+}

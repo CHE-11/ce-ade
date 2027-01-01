@@ -59,7 +59,7 @@ export function WorkspaceFiles({ session, host, workspace, writable, visible, ch
   const [content, setContent] = useState(false);
   const [search, setSearch] = useState<{query: string; content: boolean}>();
   const [partial, setPartial] = useState(false);
-  const [drafts] = useState(() => workspaceDrafts(host, client.deviceId, workspace));
+  const [drafts] = useState(() => workspaceDrafts(host, client.peer, workspace));
   const [initial] = useState(() => {
     try { return { tabs: writable ? drafts.load(localStorage) : [], failed: false }; }
     catch { return { tabs: [], failed: true }; }

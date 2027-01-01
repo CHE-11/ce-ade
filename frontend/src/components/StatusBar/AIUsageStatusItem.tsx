@@ -197,20 +197,14 @@ export function AIUsageStatusItem() {
           aria-expanded={Boolean(anchor)}
           aria-controls="status-ai-usage-popover"
           onClick={event => togglePopover(event.currentTarget)}
-          className={cn(
-            "flex h-full shrink-0 items-center gap-1 px-1.5 whitespace-nowrap tabular-nums hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-sky-500",
-            severityClass(combined.severity),
-          )}
+          className="flex h-full shrink-0 items-center gap-1 px-1.5 whitespace-nowrap hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-sky-500"
         >
           {combined.loading && !combined.highlightProvider ? (
             <Loader2 id="status-ai-usage-spinner" className="size-[1.1em] motion-safe:animate-spin" aria-hidden="true" />
           ) : (
             <Gauge id="status-ai-usage-icon" className="size-[1.1em]" aria-hidden="true" />
           )}
-          {combined.highlightProvider && hasAgentBrand(combined.highlightProvider) && (
-            <AgentBrandIcon id="status-ai-usage-brand" agent={combined.highlightProvider} className="size-[1em]" />
-          )}
-          <span id="status-ai-usage-label">{combined.text}</span>
+          <span id="status-ai-usage-label">AI Usage</span>
         </button>
       )}
 

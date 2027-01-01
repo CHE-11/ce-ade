@@ -1,7 +1,7 @@
 import { createPortal } from "react-dom";
-import { RemoteWorkbench } from "../ConnectPanel/RemoteWorkbench";
-import { ChatWorkspaceContext } from "../ChatPanel/ChatPanel";
-import { HostOptions, useWorkspaceHosts } from "../../../../../companion/src/components/WorkspaceHosts";
+import { ComputerSelector } from "./ComputerSelector";
+import { useAgentComputers } from "../ConnectPanel/RemoteWorkbench";
+import { ChatWorkspaceContext } from "../../ChatMode/ChatWorkspaceContext";
 import { SavedChatRow, useSyncedChat } from "../../Agent/SavedChatRow";
 import { AgentApprovalIcon } from "../../Agent/AgentApprovalIcon";
 import { AgentQuestionIcon } from "../../Agent/AgentQuestionIcon";
@@ -9,6 +9,7 @@ import { AgentPlanIcon } from "../../Agent/AgentPlanIcon";
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
 import {
   Archive,
+  Monitor,
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
@@ -54,11 +55,11 @@ import {
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { AgentSession } from "../../../../../types/agents";
 import type { LinkedWorktreeNames, Project, ProjectGroup } from "../../../../../types/git";
-import { connectedChatProps, JobMirror, jobTarget, useConnectedJobs } from "./ConnectedJobs";
 import { chatBackground, ProjectChatRow } from "./ProjectChatRow";
-import { exchange, selectComputer, useComputers } from "@/lib/stores/remote-computers";
-import type { Item as ConnectedItem } from "@/lib/remote/exchange";
-import { connectedActivity, activityKey, projectChatActivity, rollupActivity, type AgentActivity, type AgentActivityKind } from "../../../lib/agent-activity";
+import { useComputers } from "@/lib/connect/computers";
+import { backgroundProjects, hostProjectTree, useHostProjects, WatchProjects, type HostProjects } from "./host-projects";
+import { useConnect } from "@/lib/stores/connect";
+import { activityKey, projectChatActivity, rollupActivity, type AgentActivity, type AgentActivityKind } from "../../../lib/agent-activity";
 import { chatLabel } from "../../../lib/agent-summary";
 import { formatDuration } from "../../../lib/chat-stats";
 import { lastRunDuration } from "../../../lib/stores/chat-stats";
@@ -100,11 +101,12 @@ import { beginComposerDrag } from "../../../lib/composer-drag";
 import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, PROJECT_DROP_EVENT, projectFolders, projectTabDrop, type ProjectDrop } from "../../../lib/agent-context";
 import { openNewAgentChat } from "../../../lib/reuse-editor-tab";
 import { writeProjectsTreeView as patchView } from "./projects-tree-view";
-import { useProjectsTreeView } from "./useProjectsTreeView";
+import { useComputerViewAvailable, useProjectsTreeView } from "./useProjectsTreeView";
 
 type DragKind = "project" | "group" | "chat" | "tab" | "all";
 
 type Props = {
+  sidebar?: boolean;
   visible?: boolean;
   explorerHost?: HTMLElement | null;
   focusOnly?: boolean;
@@ -233,31 +235,19 @@ function tabOpenIcon(tab: Tab) {
 export const ProjectFocusVisible = createContext(true);
 
 export const ProjectsPanel = memo(function ProjectsPanel(props: Props) {
-  const [remote, selectRemote] = useState(false);
-  const selection = useWorkspaceHosts(false);
-  if (props.focusOnly) return <LocalProjects {...props}/>;
+  const computers = useAgentComputers();
+  const remote = useConnect(state => state.remote);
+  const view = useProjectsTreeView();
+  const combined = useComputerViewAvailable() && view.computerView !== "selector";
+  const host = !combined && (props.sidebar || props.focusOnly) && computers.some(device => device.id === remote) ? remote : "";
   return <>
-    <select id="projects-host" hidden={props.visible === false} aria-label="Workspace host" value="local"
-      className="mx-2 my-1 h-7 min-w-0 shrink-0 rounded border border-zinc-800 bg-zinc-900 px-1 text-xs text-zinc-200 focus-visible:outline-sky-500"
-      onFocus={selection.refresh}
-      onChange={event => {
-        const next = event.target.value !== "local";
-        if (next) {
-          selection.select(event.target.value);
-        }
-        selectRemote(next);
-      }}>
-      <option id="projects-local" value="local">This computer</option>
-      <HostOptions selection={selection} prefix="projects-remote-"/>
-    </select>
-    <div id="projects-local-tree" className={cn("flex min-h-0 flex-1 flex-col", remote && "hidden")}>
-      <LocalProjects {...props} visible={props.visible !== false && !remote}/>
-    </div>
-    {remote && createPortal(<RemoteWorkbench selection={selection} close={() => selectRemote(false)}/>, document.body)}
+    {combined && props.visible !== false && computers.map(device => <WatchProjects key={device.id} host={device.id}/>)}
+    {!combined && !!computers.length && props.visible !== false && !props.focusOnly && <ComputerSelector computers={computers} value={host}/>}
+    <ProjectsTree key={combined ? "combined" : host} {...props} host={host} combined={combined} computers={computers}/>
   </>;
 });
 
-const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost, focusOnly = false, onFocusOpen, onAddProject }: Props) {
+const ProjectsTree = memo(function ProjectsTree({ host, combined, computers, visible = true, explorerHost, focusOnly = false, onFocusOpen, onAddProject }: Props & { host: string; combined: boolean; computers: ReturnType<typeof useAgentComputers> }) {
   useProjectScopeRevision();
   const chatWorkspace = useContext(ChatWorkspaceContext);
   const view = useProjectsTreeView();
@@ -268,16 +258,43 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
   const focusVisible = useContext(ProjectFocusVisible) && view.showFocus && (visible || Boolean(explorerHost));
   const treeVisible = visible && !focusOnly;
   const activityVisible = treeVisible || (focusVisible && view.focusEnabled);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>(() => readState<Record<string, boolean>>(TREE_KEY, {}));
+  const treeKey = combined ? TREE_KEY + ":computers" : host ? TREE_KEY + ":" + host : TREE_KEY;
+  const [expanded, setExpanded] = useState<Record<string, boolean>>(() => readState<Record<string, boolean>>(treeKey, {}));
+  const remote = useConnect(state => combined ? state.remote : host);
+  const source = useHostProjects(state => state.source?.host === remote ? state.source : undefined);
+  const links = useComputers(state => combined ? state : undefined);
+  const local = useProjectChats({ visible: !host && visible, treeVisible: !host && treeVisible, activityVisible: !host && activityVisible, expanded });
+  const hosts = useMemo(() => computers.flatMap(device => {
+    if (!combined && device.id !== host) return [];
+    const link = links?.[device.id];
+    const active = source?.host === device.id;
+    const commands = active ? source : backgroundProjects(device.id, link);
+    const tree = hostProjectTree(device.id, commands, view, local.compareProjects);
+    return [{ device, link, source: commands, tree }];
+  }), [combined, computers, host, links, source, view, local.compareProjects]);
+  const owners = useMemo(() => new Map(hosts.flatMap(owner =>
+    owner.tree.ordered.map(project => [project.id, owner] as const))), [hosts]);
+  const paired = host ? hosts[0]?.tree : undefined;
+  const grouped = combined && view.computerView === "grouped";
+  const showLocal = () => {
+    if (combined && useConnect.getState().remote) useConnect.setState({ remote: "" });
+  };
   const {
-    projects, activeId, runtime, liveProject, questions, approvals, activity, liveRunning, turns,
-    agentNames, chats, setChats, chatsRef, turnsRef, closing, pendingOpens, onDisk, setOnDisk, gitStatuses,
-    editorProject, tabStamp, savedRevision, compareProjects, ordered, plans, attentionIds, dirtyProjectIds,
-    visibleProjects, loadProject, statusFor, hiddenChats, changeHidden, hideChat, displayedChats,
-    openTab, openChat,
-  } = useProjectChats({ visible, treeVisible, activityVisible, expanded });
-  const groups = useProjects((state) => state.groups);
-  const filesProjectId = useLayout((state) => state.projectsExplorerProjectId);
+    projects, activeId, liveProject, questions, approvals, activity, liveRunning, turns, agentNames, chats,
+    ordered, plans, attentionIds, visibleProjects, statusFor, displayedChats, openChat,
+  } = paired ?? local;
+  const {
+    runtime, setChats, chatsRef, turnsRef, closing, pendingOpens, onDisk, setOnDisk, gitStatuses,
+    editorProject, tabStamp, savedRevision, compareProjects, dirtyProjectIds, loadProject,
+    hiddenChats, changeHidden, hideChat, openTab,
+  } = local;
+  const allOrdered = useMemo(() => combined
+    ? [...ordered, ...hosts.flatMap(owner => owner.tree.ordered)].sort(compareProjects)
+    : ordered, [combined, ordered, hosts, compareProjects]);
+  const localGroups = useProjects(state => state.groups);
+  const groups = useMemo(() => host || combined ? [] : localGroups, [host, combined, localGroups]);
+  const localFiles = useLayout(state => state.projectsExplorerProjectId);
+  const filesProjectId = host ? (source?.browsing ? activeId : null) : localFiles;
   const singleOpen = useSettings((state) => state.singleProjectOpen);
   const [collapsedAgents, setCollapsedAgents] = useState<Record<string, boolean>>({});
   const [focusedGroupId, setFocusedGroupId] = useState<string | null>(null);
@@ -287,7 +304,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
   const [projectQuery, setProjectQuery] = useState("");
   const [worktrees, setWorktrees] = useState<LinkedWorktreeNames>({});
   const chatDirectories = useMemo(() => {
-    if (!treeVisible) return "";
+    if (host || !treeVisible) return "";
     const paths = new Set<string>();
     for (const project of projects) {
       if (!project.localPath) continue;
@@ -317,7 +334,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
   const [missingPrompt, setMissingPrompt] = useState<Project | null>(null);
   const [confirmCloseAll, setConfirmCloseAll] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
-  const { dragOver, dropHandlers } = useProjectDrop(rootRef, !focusOnly);
+  const { dragOver, dropHandlers } = useProjectDrop(rootRef, !focusOnly && !host);
   const scrollRef = usePanelScroll(null);
   const projectDragApi = useRef({
     hit: (_x: number, _y: number, _kind: "project" | "group", _id: string): string | null => null,
@@ -338,9 +355,9 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
       .join("\0"),
   );
   const focusActive = focusVisible && view.focusEnabled && !view.focusCollapsed;
-  const panelTerminals = useTerminals((state) => focusActive || (treeVisible && !view.hideTerminals) ? state.terminals : null);
+  const panelTerminals = useTerminals((state) => !host && (focusActive || (treeVisible && !view.hideTerminals)) ? state.terminals : null);
   const focusedKey = useEditor((state) => {
-    if (!treeVisible) return "";
+    if (!treeVisible || remote) return "";
     const tab = activeTabOf(state);
     if (!state.project || !tab) return "";
     const root = projectKey(state.project);
@@ -349,7 +366,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
   });
   const lastTabsByProjectRef = useRef(new Map<string, ReturnType<typeof listedTabs>>());
   const tabsByProject = useMemo(() => {
-    if (!activityVisible) return lastTabsByProjectRef.current;
+    if (host || !activityVisible) return lastTabsByProjectRef.current;
     const map = new Map<string, ReturnType<typeof listedTabs>>();
     for (const project of ordered) map.set(project.id, listedTabs(project.path));
     lastTabsByProjectRef.current = map;
@@ -396,16 +413,17 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
         if (open) next[key] = true;
         else delete next[key];
       }
-      writeState(TREE_KEY, next);
+      writeState(treeKey, next);
       return next;
     });
   };
 
+  // A catalog refresh or a background turn must leave the user's folders alone.
+  const currentId = remote ? hosts.find(owner => owner.device.id === remote)?.tree.activeId : activeId;
+  const activePath = allOrdered.find(project => project.id === currentId)?.path;
   useEffect(() => {
-    if (focusOnly) return;
-    const selected = ordered.find((project) => project.id === activeId);
-    if (!selected) return;
-    const key = projectKey(selected.path);
+    if (focusOnly || !activePath) return;
+    const key = projectKey(activePath);
     const collapsedOnSelect = leaveClosed.current === key;
     leaveClosed.current = null;
     setExpanded((current) => {
@@ -421,16 +439,16 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
         if (!singleOpen) delete next[key];
         const unchanged = Object.keys(current).length === Object.keys(next).length && Object.keys(next).every((item) => current[item] === next[item]);
         if (unchanged) return current;
-        writeState(TREE_KEY, next);
+        writeState(treeKey, next);
         return next;
       }
       const onlyThis = Object.keys(current).filter((item) => !item.startsWith("group:")).every((item) => item === key);
       if (current[key] && (!singleOpen || onlyThis)) return current;
       const next = singleOpen ? keepGroups({ [key]: true }) : { ...current, [key]: true };
-      writeState(TREE_KEY, next);
+      writeState(treeKey, next);
       return next;
     });
-  }, [activeId, ordered, singleOpen, focusOnly]);
+  }, [activePath, singleOpen, focusOnly, treeKey]);
 
   const activeGroupId = groups.find((group) => activeId !== null && group.projectIds.includes(activeId))?.id ?? null;
   useEffect(() => {
@@ -441,7 +459,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
       if (current[key] !== false) return current;
       const next = { ...current };
       delete next[key];
-      writeState(TREE_KEY, next);
+      writeState(treeKey, next);
       return next;
     });
   }, [activeGroupId, focusOnly]);
@@ -453,11 +471,15 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
   const projectActivity = (project: Project, rows: ReturnType<typeof displayedChats>["flatChats"]) => {
     const sessions = rows.filter(row => !row.session.transcript)
       .map(({ agentName, session }) => ({ agent: agentName, session: session.name, recordId: session.recordId }));
-    return projectChatActivity(project.path, sessions, activity, turns, liveProject, liveRunning, { approvals, questions, plans });
+    const tree = owners.get(project.id)?.tree ?? local;
+    return projectChatActivity(project.path, sessions, tree.activity, tree.turns, tree.liveProject, tree.liveRunning, tree);
   };
 
   const projectNeedle = searchOpen ? projectQuery.trim().toLowerCase() : "";
-  const visibleById = useMemo(() => new Map(visibleProjects.map(project => [project.id, project])), [visibleProjects]);
+  // Git status is only available on this computer. Keep that filter scoped
+  // to Selector and leave its saved value intact while viewing all computers.
+  const localRows = combined && !view.needsAttentionOnly ? ordered : visibleProjects;
+  const visibleById = useMemo(() => new Map(localRows.map(project => [project.id, project])), [localRows]);
 
   const toggleProjectSearch = () => {
     if (searchOpen) {
@@ -479,7 +501,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
   useEffect(() => {
     const previous = lastExpanded.current;
     lastExpanded.current = expanded;
-    if (!activityVisible) return;
+    if (host || !activityVisible) return;
     const refresh = () => {
       for (const project of ordered) {
         if (project.id === activeId || expanded[projectKey(project.path)]) loadProject(project);
@@ -506,67 +528,12 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
     return true;
   };
 
-  const connected = useConnectedJobs();
-  const targets = useComputers(state => state.targets);
-  const focusedJob = connected.find(job => {
-    if (job.incoming || targets[job.owner] !== job.peer) return false;
-    const [path, agent, name] = jobTarget(job);
-    return focusedKey === `agent\0${projectKey(path)}\0${agent}\0${name}`;
-  });
-  const [mirror, setMirror] = useState<ConnectedItem>();
-  const openConnected = async (job:ConnectedItem) => {
-    const [path,agent,name] = jobTarget(job);
-    const project = ordered.find(p => sameProject(p.path,path));
-    if (!job.incoming && project) {
-      selectComputer(job.owner,job.peer,path);
-      if (await openChat(project,agent,name)) {onFocusOpen?.(); return;}
-    }
-    setMirror(job);
-  };
-  const connectedRow = (job: ConnectedItem, depth: number) => {
-    const id = "project-job-" + job.peer + job.id;
-    const online = exchange.links.has(job.peer);
-    const status = connectedActivity(job, online);
-    const pending = job.state === "running" && online && job.pending?.[0];
-    const canStop = status.kind === "running" && (job.incoming || online);
-    return (
-      <ProjectChatRow
-        id={id}
-        key={id}
-        {...connectedChatProps(job)}
-        focused={job === focusedJob || job === mirror}
-        view={view}
-        style={projectsRowStyle(depth, view.chatDetails)}
-        onOpen={() => void openConnected(job)}
-        status={
-          <StatusMark
-            id={id + (canStop ? "-stop" : "-progress")}
-            status={status}
-            hasApproval={Boolean(pending && !pending.questions)}
-            hasQuestion={Boolean(pending && pending.questions)}
-            hasPlan={false}
-            stopLabel="Stop connected job"
-            stopping={job.state === "stopping"}
-            onStop={canStop ? () => exchange.cancel(job) : undefined}
-          />
-        }
-      >
-        {view.chatDetails && job.state === "running" && <RunTime id={id + "-time"} startedAt={job.at} />}
-      </ProjectChatRow>
-    );
-  };
-  const unmatched = connected.filter(i=>!ordered.some(p=>sameProject(p.path,jobTarget(i)[0])));
   const focusItems = useMemo(() => {
     if (!focusActive) return [];
     const items: FocusItem[] = [];
-    for (const job of connected) {
-      const status=connectedActivity(job,exchange.links.has(job.peer));
-      if (status.kind==="failure" || status.kind==="attention") items.push({
-        key:"connected:"+job.peer+job.id,project:job.name,title:status.label,kind:"chat",
-        status:status.kind,open:()=>openConnected(job),
-      });
-    }
-    for (const project of ordered) {
+    for (const project of allOrdered) {
+      const owner = owners.get(project.id);
+      const { chats, approvals, questions, statusFor, activity, plans, openChat } = owner?.tree ?? local;
       const path = projectKey(project.path);
       const name = project.name || fileName(project.path);
       for (const agent of chats[path]?.agents ?? []) {
@@ -579,6 +546,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
             key, project: name, title: session.title?.trim() || session.name, kind: "chat", status,
             displayTitle: chatLabel(session),
             open: async () => {
+              if (!owner) showLocal();
               if (await openChat(project, agent.name, session.name)) onFocusOpen?.();
             },
           });
@@ -591,7 +559,8 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
         items.push({
           key, project: name, title: tab.task || (tab.command ? "Terminal" : tab.title), kind: "terminal", status,
           open: async () => {
-            if (!await openPanelTerminal(project, tab)) return;
+            showLocal();
+          if (!await openPanelTerminal(project, tab)) return;
             if (status === "complete") setReviewed(previous => new Set(previous).add(key));
             onFocusOpen?.();
           },
@@ -608,6 +577,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
           open: async () => {
             const current = useEditor.getState().tabs[tab.id];
             if (current?.kind !== "terminal" || current.key !== tab.key) return;
+            showLocal();
             if (!await openSavedProjectTab(project, current)) return;
             if (status === "complete") setReviewed(previous => new Set(previous).add(key));
             onFocusOpen?.();
@@ -616,7 +586,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
       }
     }
     return items;
-  }, [connected, focusActive, ordered, chats, approvals, questions, plans, activity, turns, liveProject, liveRunning,
+  }, [focusActive, allOrdered, owners, chats, approvals, questions, plans, activity, turns, liveProject, liveRunning,
     terminalsByProject, editorProject, tabsByProject, reviewed, onFocusOpen]);
 
   const stopChats = (project: Project, agent: string, sessions: string[]) => {
@@ -657,6 +627,9 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
   };
 
   const startAgentChat = (project: Project, agent: string) => {
+    const owner = owners.get(project.id);
+    if (owner) return owner.source.start(owner.tree.workspaceIds.get(project.id)!, agent);
+    showLocal();
     void (async () => {
       if (!(await openSavedProject(project.id))) return;
       if (openNewAgentChat(agent)) setOpen(projectKey(project.path), true);
@@ -679,7 +652,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
     })().catch(caught => notice(messageOf(caught)));
   };
 
-  const folderAbsent = (project: Project) => project.id !== ALL_PROJECTS_ID && (!project.localPath || onDisk[projectKey(project.path)] === false);
+  const folderAbsent = (project: Project) => !owners.has(project.id) && project.id !== ALL_PROJECTS_ID && (!project.localPath || onDisk[projectKey(project.path)] === false);
 
   /** Missing folders cannot be opened. Ask whether to drop them from the list. */
   const offerRemoveMissing = (project: Project) => {
@@ -712,17 +685,21 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
 
   const expandAll = () => {
     const next: Record<string, boolean> = {};
-    for (const project of ordered) next[projectKey(project.path)] = true;
+    for (const project of allOrdered) next[projectKey(project.path)] = true;
     setExpanded(next);
-    writeState(TREE_KEY, next);
+    writeState(treeKey, next);
     setCollapsedAgents({});
   };
 
   const collapseAll = () => {
     const next: Record<string, boolean> = {};
+    if (grouped) {
+      next["group:computer:local"] = false;
+      for (const { device } of hosts) next["group:computer:" + device.id] = false;
+    }
     for (const group of groups) next[`group:${group.id}`] = false;
     setExpanded(next);
-    writeState(TREE_KEY, next);
+    writeState(treeKey, next);
   };
 
   const notice = (text: string) => usePrompts.getState().setNotice(text);
@@ -818,6 +795,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
   useEffect(() => () => stopProjectDrag.current?.(), []);
 
   projectDragApi.current.hit = (x, y, kind, id) => {
+    if (combined) return null;
     const node = document.elementFromPoint(x, y);
     if (!(node instanceof Element) || !rootRef.current?.contains(node)) return null;
     if (kind === "group") {
@@ -864,6 +842,9 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
   };
 
   const toggleFiles = (project: Project) => {
+    const owner = owners.get(project.id);
+    if (owner) return owner.source.activate(owner.tree.workspaceIds.get(project.id)!, true);
+    showLocal();
     useLayout.getState().toggleProjectsExplorer(project.id);
   };
 
@@ -977,7 +958,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
   };
 
   const taken = new Set(groups.flatMap((group) => group.projectIds));
-  const ungrouped = focusedGroupId ? [] : visibleProjects.filter((project) => !taken.has(project.id) && projectMatchesQuery(project, projectNeedle));
+  const ungrouped = focusedGroupId ? [] : localRows.filter((project) => !taken.has(project.id) && projectMatchesQuery(project, projectNeedle));
   const visibleGroups = groups.flatMap((group) => {
     if (focusedGroupId && group.id !== focusedGroupId) return [];
     const members = group.projectIds
@@ -1009,7 +990,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
     if (selection && selectedIds.length !== selection.size) setSelection(selectedIds.length ? new Set(selectedIds) : null);
   }, [selection, selectedIds]);
 
-  const focus = <>{mirror && <JobMirror job={mirror} close={()=>setMirror(undefined)}/>}<FocusPanelView visible={focusVisible} items={focusItems} planCount={plans.size} view={view} onView={patchView} /></>;
+  const focus = <FocusPanelView visible={focusVisible} items={focusItems} planCount={plans.size} view={view} onView={patchView} />;
   if (focusOnly) return focus;
 
   const selectRow = (event: MouseEvent, id: string) => {
@@ -1029,10 +1010,16 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
   };
 
   const showMenu = (event: MouseEvent, next: TreeMenu) => {
+    if (host || ("project" in next && owners.has(next.project.id))) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     const target = event.target;
     if (target instanceof Element && target.closest("input, textarea")) return;
     event.preventDefault();
     event.stopPropagation();
+    if ("project" in next) showLocal();
     const bulk = next.kind === "project" && selectedIds.length > 1 && selection?.has(next.project.id);
     if (next.kind === "project" && !bulk) {
       anchor.current = next.project.id;
@@ -1045,7 +1032,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
   const openedMenu = () => {
     if (!menu) return null;
     const close = () => setMenu(null);
-    const closeAllProjects = (
+    const closeAllProjects = !combined && (
       <ContextMenuItem
         id="projects-menu-close-all"
         icon={<XCircle />}
@@ -1235,7 +1222,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
                     ) : null}
                   </div>
                 ) : null}
-                <ContextMenuItem
+                {!combined && <ContextMenuItem
                   id={domId("project-menu-new-group", project.id)}
                   icon={<Group />}
                   label="New group"
@@ -1245,7 +1232,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
                     setSelection(null);
                     addGroup(ids);
                   }}
-                />
+                />}
                 {ids.some(id => groupIdOf(groups, id)) ? (
                   <ContextMenuItem
                     id={domId("project-menu-ungroup", project.id)}
@@ -1688,7 +1675,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
                 onAddProject();
               }}
             />
-            <ContextMenuItem
+            {!combined && <ContextMenuItem
               id="projects-panel-menu-group"
               icon={<Group />}
               label="New group"
@@ -1697,7 +1684,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
                 close();
                 addGroup();
               }}
-            />
+            />}
             {chatWorkspace && (
               <ContextMenuItem
                 id="projects-panel-menu-new-api-chat"
@@ -1730,7 +1717,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
                 collapseAll();
               }}
             />
-            <ContextMenuSeparator id="projects-panel-menu-close-separator" />
+            {!combined && <ContextMenuSeparator id="projects-panel-menu-close-separator" />}
             {closeAllProjects}
           </ContextMenu>
         );
@@ -1742,7 +1729,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
       id="projects-tree"
       data-text-find=""
       ref={rootRef}
-      {...dropHandlers}
+      {...(host ? {} : dropHandlers)}
       onClickCapture={(event) => {
         if (!suppressProjectClick.current) return;
         suppressProjectClick.current = false;
@@ -1751,7 +1738,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
       }}
       onContextMenu={(event) => {
         const target = event.target;
-        if (event.defaultPrevented || (target instanceof Element && target.closest("input, textarea"))) return;
+        if (host || event.defaultPrevented || (target instanceof Element && target.closest("input, textarea"))) return;
         event.preventDefault();
         setMenu({ kind: "panel", x: event.clientX, y: event.clientY });
       }}
@@ -1760,7 +1747,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
         dragOver && "bg-sky-500/10 ring-1 ring-sky-500 ring-inset",
       )}
     >
-      {conversation.dialog}
+      {!host && conversation.dialog}
       <div id="projects-header" className="flex h-8 shrink-0 items-center justify-center gap-1 px-1">
         <HeaderButton
           id="projects-search-toggle"
@@ -1772,14 +1759,23 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
         >
           <Search id="projects-search-toggle-icon" size={14} />
         </HeaderButton>
-        <HeaderButton
+        {combined && remote && (
+          <HeaderButton id="projects-return-local" label="Return to this computer (Alt+Left)" onClick={showLocal}>
+            <Monitor id="projects-return-local-icon" size={14} />
+          </HeaderButton>
+        )}
+        {host || combined ? (
+          <HeaderButton id="daemon-refresh" label="Refresh shared projects and chats" onClick={() => hosts.forEach(owner => owner.source.refresh())}>
+            <RotateCcw id="daemon-refresh-icon" size={14} className={cn(hosts.some(owner => owner.source.loading) && "motion-safe:animate-spin")} />
+          </HeaderButton>
+        ) : <HeaderButton
           id="projects-show-edited"
           label={view.editedProjectsOnly ? "Show All Projects" : "Show Edited Projects"}
           pressed={view.editedProjectsOnly}
           onClick={() => patchView({ editedProjectsOnly: !view.editedProjectsOnly, needsAttentionOnly: false })}
         >
           <GitBranch id="projects-show-edited-icon" size={14} />
-        </HeaderButton>
+        </HeaderButton>}
         <HeaderButton
           id="projects-needs-attention"
           label="Needs Attention"
@@ -1796,12 +1792,14 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
         <HeaderButton id="projects-collapse-all" label="Collapse all" onClick={collapseAll}>
           <ChevronsDownUp id="projects-collapse-all-icon" size={14} />
         </HeaderButton>
-        <HeaderButton id="projects-new-project" label="New project" onClick={() => useNewProjectDialog.getState().openDialog()}>
-          <FolderPlus id="projects-new-project-icon" size={14} />
-        </HeaderButton>
-        <HeaderButton id="projects-add-group" label="New group" onClick={() => addGroup()}>
-          <Group id="projects-add-group-icon" size={14} />
-        </HeaderButton>
+        {!host && <>
+          <HeaderButton id="projects-new-project" label="New project" onClick={() => { showLocal(); useNewProjectDialog.getState().openDialog(); }}>
+            <FolderPlus id="projects-new-project-icon" size={14} />
+          </HeaderButton>
+          {!combined && <HeaderButton id="projects-add-group" label="New group" onClick={() => addGroup()}>
+            <Group id="projects-add-group-icon" size={14} />
+          </HeaderButton>}
+        </>}
         <button
           id="projects-tree-settings"
           type="button"
@@ -1821,13 +1819,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
           <SlidersHorizontal id="projects-tree-settings-icon" size={15} strokeWidth={1.6} />
         </button>
       </div>
-      <RecentFiles />
-      {!!unmatched.length && <section id="unmatched-connected-jobs" className="max-h-40 overflow-auto">
-        <h3 id="unmatched-connected-title" className="px-3 text-xs text-zinc-400">Connected jobs</h3>
-        <div id="unmatched-connected-tree" role="tree" aria-labelledby="unmatched-connected-title">
-          {unmatched.map(job => connectedRow(job, 1))}
-        </div>
-      </section>}
+      {!remote && <RecentFiles />}
       {focusedGroupId ? (
         <button
           id="projects-unfocus-group"
@@ -1847,7 +1839,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
         >
           <X id="projects-unfocus-project-icon" size={13} />
           <span>Unfocus {(() => {
-            const focused = ordered.find((project) => project.id === focusedProjectId);
+            const focused = allOrdered.find((project) => project.id === focusedProjectId);
             return focused ? (focused.name || fileName(focused.path)) : "project";
           })()}</span>
         </button>
@@ -1856,21 +1848,30 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
         <ProjectSearchField id="projects-search" query={projectQuery} onQuery={setProjectQuery} onClose={() => setSearchOpen(false)} />
       ) : null}
       {visible && <div id="projects-list" ref={scrollRef} data-panel-scroll="" role="tree" aria-multiselectable="true" aria-label="Projects" className={cn("min-h-0 min-w-0 flex-1 overflow-auto pb-4", dropTarget === "root" && "bg-amber-500/10")}>
-        {ordered.length === 0 && groups.length === 0 ? (
+        {!combined && ordered.length === 0 && groups.length === 0 ? (
           <p id="projects-empty" className="px-3 py-2 text-xs text-zinc-600">
-            Add a folder, or drop one here. Groups organize those folders in the list and are not folders on disk.
+            {host ? source?.catalog ? "No shared projects. Share a project in Connect on the other computer." : "Loading shared projects…"
+              : "Add a folder, or drop one here. Groups organize those folders in the list and are not folders on disk."}
           </p>
         ) : (
           (() => {
             const renderProject = (project: Project, depth: number) => {
+              const owner = owners.get(project.id);
+              const source = owner?.source;
+              const host = source?.host;
+              const paired = owner?.tree;
+              const workspace = paired?.workspaceIds.get(project.id);
+              const { chats, displayedChats, statusFor, approvals, questions, plans, openChat, liveProject } = paired ?? local;
+              const filesProjectId = source ? (source.browsing ? paired?.activeId : null) : localFiles;
+              const computerName = combined && !grouped ? owner?.device.name : undefined;
               const key = projectKey(project.path);
               const absent = folderAbsent(project);
               const open = Boolean(expanded[key]);
               const cache = chats[key];
-              const current = activeId === project.id;
+              const current = currentId === project.id;
               const live = current && liveProject === project.path && !absent;
               const { shown, flatChats } = displayedChats(project, cache?.saved);
-              const selected = selection?.has(project.id) ?? current;
+              const selected = !host && !remote && selection ? selection.has(project.id) : current;
               const { statuses, hasApproval, hasQuestion, hasPlan } = projectActivity(project, flatChats);
               const summary = rollupActivity(statuses);
               const listed = tabsByProject.get(project.id) ?? [];
@@ -1880,8 +1881,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
               const terminals = projectTerminals?.panel ?? [];
               const showTabs = !view.agentsOnly && tabs.length > 0;
               const showTerminals = !view.hideTerminals && (editorTerminals.length > 0 || terminals.length > 0);
-              const jobs=connected.filter(i=>sameProject(project.path,jobTarget(i)[0]));
-              const hasChildren = jobs.length>0 || showTabs || showTerminals || flatChats.length > 0
+              const hasChildren = showTabs || showTerminals || flatChats.length > 0
                 || Boolean(cache?.error && !absent)
                 || shown.some(agent => agent.error && (view.agents === "provider" || !absent));
               const terminalSummary = projectTerminals && summarizeTerminals(projectTerminals.statuses);
@@ -1905,10 +1905,10 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
                     title={tab.kind === "terminal" ? tab.cwd : tabTitle(tab)}
                     onPointerDown={(event) => beginPointerDrag(event, "tab", tabKey, tabTitle(tab),
                       () => projectTabDrop(tab, tabLocations(project.path, tab).reveal, tabTitle(tab)))}
-                    onClick={() => void openTab(project, tab)}
+                    onClick={() => { showLocal(); void openTab(project, tab); }}
                     onContextMenu={(event) => showMenu(event, { kind: "tab", project, tab, x: event.clientX, y: event.clientY })}
                     onKeyDown={(event) => {
-                      if (event.key === "Enter" && event.target === event.currentTarget) void openTab(project, tab);
+                      if (event.key === "Enter" && event.target === event.currentTarget) { showLocal(); void openTab(project, tab); }
                     }}
                     className={cn(
                       "group flex w-full cursor-pointer items-center gap-1 text-left hover:bg-zinc-800/60",
@@ -1976,10 +1976,10 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
                 );
                 const agentKey = `${project.id}:${agentName}`;
                 const chatKey = `${agentKey}:${session.name}`;
-                const extras = chatProjects(scopeKey(project.path, agentName, session.name));
-                const worktree = project.localPath && worktrees[session.cwd || project.path];
+                const extras = host ? [] : chatProjects(scopeKey(project.path, agentName, session.name));
+                const worktree = paired ? paired.worktrees.get(session.name) : project.localPath && worktrees[session.cwd || project.path];
                 const editing = renaming?.key === chatKey;
-                const focused = !focusedJob && focusedKey === `agent\0${key}\0${agentName}\0${session.name}`;
+                const focused = host ? host === remote && source?.selected === session.name : focusedKey === `agent\0${key}\0${agentName}\0${session.name}`;
                 const status = statusFor(project.path, agentName, session);
                 const hasApproval = approvals.includes(activityKey(project.path, agentName, session.name));
                 const hasQuestion = questions.includes(activityKey(project.path, agentName, session.name));
@@ -1996,14 +1996,17 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
                     view={view}
                     style={projectsRowStyle(depth, view.chatDetails)}
                     onPointerDown={(event) => {
-                      if (!editing && session.recordId) beginPointerDrag(event, "chat", chatKey, chatLabel(session), () => ({
+                      if (!host && !editing && session.recordId) beginPointerDrag(event, "chat", chatKey, chatLabel(session), () => ({
                         kind: "chat",
                         chat: { project: project.path, agent: agentName, session: session.name, recordId: session.recordId, title: chatLabel(session) },
                       }));
                     }}
-                    onOpen={() => void openChat(project, agentName, session.name)}
+                    onOpen={() => {
+                      if (!host) showLocal();
+                      void openChat(project, agentName, session.name);
+                    }}
                     onContextMenu={(event) => showMenu(event, { kind: "chat", project, agent: agentName, session, x: event.clientX, y: event.clientY })}
-                    actions={
+                    actions={!host &&
                       <div id={domId("project-chat-actions", chatKey)}
                         className="pointer-events-none flex gap-1 opacity-0 group-hover/chat:pointer-events-auto group-hover/chat:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
                         {editing ? null : (
@@ -2031,7 +2034,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
                         status={status}
                         stopLabel="Stop this chat"
                         stopping={Boolean(stopping[activityKey(project.path, agentName, session.name)])}
-                        onStop={() => stopChats(project, agentName, [session.name])}
+                        onStop={host ? undefined : () => stopChats(project, agentName, [session.name])}
                       />
                     )}
                   >
@@ -2074,7 +2077,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
                         className="min-w-0 flex-1 bg-transparent text-zinc-100 outline-none select-text"
                       />
                     )}
-                    {view.chatDetails && !editing && !session.draft && (
+                    {!host && view.chatDetails && !editing && !session.draft && (
                       <ChatRunTime id={domId("project-chat-time", chatKey)} project={project.path} agent={agentName} name={session.name} />
                     )}
                     {session.draft && !editing && (
@@ -2102,14 +2105,32 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
                     aria-expanded={hasChildren ? open : undefined}
                     aria-selected={selected}
                     aria-current={current || undefined}
-                    onClickCapture={event => selectRow(event, project.id)}
-                    title={absent ? `${project.path} — this folder is not on this computer` : project.path}
+                    onClickCapture={event => { if (!host) selectRow(event, project.id); }}
+                    title={computerName ? `${computerName} · ${paired?.paths.get(project.id)}` : paired?.paths.get(project.id) ?? (absent ? `${project.path} — this folder is not on this computer` : project.path)}
+                    tabIndex={host ? 0 : undefined}
+                    onKeyDown={event => {
+                      if (!host || event.currentTarget !== event.target) return;
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        if (workspace) source?.activate(workspace);
+                        setOpen(key, true);
+                      } else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+                        event.preventDefault();
+                        setOpen(key, event.key === "ArrowRight");
+                      }
+                    }}
                     onClick={(event) => {
                       if (suppressProjectClick.current) return;
                       const target = event.target;
                       const button = target instanceof Element ? target.closest("button") : null;
                       if (button?.id.startsWith("project-files") || button?.id.startsWith("project-focus") || button?.id.startsWith("project-chevron")) return;
                       if (offerRemoveMissing(project)) return;
+                      if (host) {
+                        if (!current && workspace) source?.activate(workspace);
+                        if (!open) setOpen(key, true);
+                        return;
+                      }
+                      showLocal();
                       closeAgentFile();
                       if (!current) {
                         if (!open) setOpen(key, true);
@@ -2121,6 +2142,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
                     }}
                     onPointerDown={(event) => {
                       if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+                      if (host) return;
                       const all = project.id === ALL_PROJECTS_ID;
                       beginPointerDrag(event, all ? "all" : "project", project.id, project.name || fileName(project.path),
                         () => all ? projectFolders(projects) : projectFolders(projects, selection?.has(project.id) ? selectedIds : [project.id]));
@@ -2130,7 +2152,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
                       selected ? "row-selected text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/60",
                       dropTarget === `project:${project.id}` && "bg-amber-500/15",
                     )}
-                    style={projectsRowStyle(depth)}
+                    style={projectsRowStyle(depth, !!computerName)}
                   >
                     {hasChildren ? (
                       <Chevron
@@ -2156,6 +2178,12 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
                         event.stopPropagation();
                         if (suppressProjectClick.current) return;
                         if (offerRemoveMissing(project)) return;
+                        if (host) {
+                          if (!current && workspace) source?.activate(workspace);
+                          setOpen(key, !current || !open);
+                          return;
+                        }
+                        showLocal();
                         closeAgentFile();
                         if (current) {
                           if (hasChildren) setOpen(key, !open);
@@ -2166,7 +2194,15 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
                       }}
                       className={cn("min-w-0 flex-1 truncate", absent && "text-red-400")}
                     >
-                      {project.name || fileName(project.path)}
+                      {computerName ? (
+                        <span id={domId("project-label", project.id)} className="flex flex-col py-1 leading-tight">
+                          <span id={domId("project-title", project.id)} className="truncate">{project.name || fileName(project.path)}</span>
+                          <span id={domId("project-computer", project.id)} className="mt-0.5 flex items-center gap-1 text-[0.85em] text-zinc-400">
+                            <Monitor id={domId("project-computer-icon", project.id)} size="1em" className="shrink-0" aria-hidden />
+                            <span id={domId("project-computer-name", project.id)} className="truncate">{computerName}</span>
+                          </span>
+                        </span>
+                      ) : project.name || fileName(project.path)}
                     </span>
                     {open && cache?.loading ? <Loader2 id={domId("project-loading", project.id)} size="0.92em" className="shrink-0 animate-spin text-zinc-500" /> : null}
                     {terminalSummary && <TerminalStatusIcon id={domId("project-terminal-summary", project.id)} {...terminalSummary} />}
@@ -2176,7 +2212,13 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
                           hasApproval={hasApproval} hasQuestion={hasQuestion} hasPlan={hasPlan} />
                       </span>
                       <span id={domId("project-badge-slot", project.id)} className="grid place-items-center">
-                        {gitStatuses[key]?.dirty ? <GitBranch id={domId("project-git-dirty", project.id)} size="0.92em" className="shrink-0 text-red-400" aria-label="Uncommitted Git changes" /> : null}
+                        {host ? source?.canCreate && (
+                          <RowAction id={domId("project-new-chat", project.id)} label="New agent chat"
+                            className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                            onClick={() => workspace && source?.start(workspace)}>
+                            <MessageSquarePlus id={domId("project-new-chat-icon", project.id)} size="1em" />
+                          </RowAction>
+                        ) : gitStatuses[key]?.dirty ? <GitBranch id={domId("project-git-dirty", project.id)} size="0.92em" className="shrink-0 text-red-400" aria-label="Uncommitted Git changes" /> : null}
                       </span>
                       <button
                         id={domId("project-focus", project.id)}
@@ -2198,7 +2240,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
                       >
                         <Focus id={domId("project-focus-icon", project.id)} size="0.92em" />
                       </button>
-                      <button
+                      {(!host || source?.files) && <button
                         id={domId("project-files", project.id)}
                         type="button"
                         aria-pressed={filesProjectId === project.id}
@@ -2219,12 +2261,11 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
                         )}
                       >
                         <Files id={domId("project-files-icon", project.id)} size="1em" />
-                      </button>
+                      </button>}
                     </RowIcons>
                   </div>
                   {hasChildren && open ? (
                     <div id={domId("project-children", project.id)} role="group">
-                      {jobs.map(job => connectedRow(job, depth + 1))}
                       {showTabs && view.tabs === "split" ? (
                         <div id={domId("project-tabs", project.id)} role="none">
                           <div
@@ -2340,7 +2381,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
                               aria-expanded={agentOpen}
                               title={agent.name}
                               onClick={() => {
-                                if (!agentOpen) loadProject(project);
+                                if (!host && !agentOpen) loadProject(project);
                                 setCollapsedAgents((current) => ({ ...current, [agentKey]: agentOpen }));
                               }}
                               onContextMenu={(event) => showMenu(event, { kind: "agent", project, agent: agent.name, x: event.clientX, y: event.clientY })}
@@ -2375,7 +2416,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
                                       count={agentSummary?.count}
                                       stopLabel={agentSummary && agentSummary.count > 1 ? `Stop ${agentSummary.count} running ${agent.name} chats` : `Stop running ${agent.name} chat`}
                                       stopping={agent.sessions.some((session) => stopping[activityKey(project.path, agent.name, session.name)])}
-                                      onStop={() => stopChats(project, agent.name, runningChats(project, agent))}
+                                      onStop={host ? undefined : () => stopChats(project, agent.name, runningChats(project, agent))}
                                     />
                                   ) : null}
                                 </span>
@@ -2440,7 +2481,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
               const rows: ReactNode[] = [];
               let start = 0;
               for (let i = 0; i <= list.length; i++) {
-                if (i < list.length && !expanded[projectKey(list[i].path)]) continue;
+                if (i < list.length && !expanded[projectKey(list[i].path)] && !(combined && !grouped && owners.has(list[i].id))) continue;
                 if (i > start) {
                   const run = list.slice(start, i);
                   rows.push(
@@ -2455,6 +2496,65 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
               }
               return rows;
             };
+            if (combined) {
+              const sections = [
+                { id: "local", name: "This computer", projects: localRows, owner: undefined },
+                ...hosts.map(owner => ({
+                  id: owner.device.id, name: owner.device.name, projects: owner.tree.visibleProjects, owner,
+                })),
+              ].map(section => {
+                const matchComputer = section.name.toLowerCase().includes(projectNeedle);
+                const members = section.projects.filter(project =>
+                  (!focusedProjectId || project.id === focusedProjectId) &&
+                  (matchComputer || projectMatchesQuery(project, projectNeedle)));
+                return { ...section, members };
+              });
+              const filtered = !!projectNeedle || !!focusedProjectId || view.needsAttentionOnly;
+              const rows = sections.flatMap(section => section.members).sort(compareProjects);
+              return <>
+                {!grouped && renderProjects(rows, 0)}
+                {sections.map(({ id, name, owner, members }) => {
+                  const key = "group:computer:" + id;
+                  const open = !!projectNeedle || !!focusedProjectId || expanded[key] !== false;
+                  const link = owner?.link;
+                  const commands = owner?.source;
+                  const status = !owner ? "" : !link?.session?.online ? link?.status ?? "Connecting…"
+                    : link.error || (!commands?.catalog ? "Loading projects…" : "");
+                  const pages = commands?.catalog && commands.catalog.count > 100;
+                  if (!grouped && !status && !pages) return null;
+                  if (filtered && !members.length && !status && !pages) return null;
+                  const prefix = "projects-computer-" + id;
+                  return <div id={prefix} key={id} role="none">
+                    {grouped && (
+                      <button id={prefix + "-toggle"} type="button" role="treeitem" aria-expanded={open}
+                        title={name} onClick={() => setOpen(key, !open)}
+                        onKeyDown={event => {
+                          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                          event.preventDefault();
+                          setOpen(key, event.key === "ArrowRight");
+                        }}
+                        style={projectsRowStyle(0)}
+                        className="flex w-full items-center gap-1 text-left font-medium text-zinc-200 hover:bg-zinc-800/60 focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-sky-500">
+                        <ChevronRight id={prefix + "-chevron"} size="1em" aria-hidden className={cn("shrink-0 text-zinc-400", open && "rotate-90")} />
+                        <Monitor id={prefix + "-icon"} size="1.08em" aria-hidden className="shrink-0 text-zinc-400" />
+                        <span id={prefix + "-name"} className="min-w-0 flex-1 truncate">{name}</span>
+                        <span id={prefix + "-count"} className="pr-1 text-xs font-normal tabular-nums text-zinc-400">{members.length}</span>
+                      </button>
+                    )}
+                    {(!grouped || open) && <div id={prefix + "-projects"} role={grouped ? "group" : undefined} aria-label={name}>
+                      {grouped && renderProjects(members, 1)}
+                      {(status || (grouped && !members.length)) && (
+                        <p id={prefix + "-status"} role="status" className="break-words px-3 py-1 text-xs text-zinc-400">
+                          {!grouped && name + " · "}{status || (owner ? "No shared projects" : "No local projects")}
+                        </p>
+                      )}
+                      {commands && <ChatPages id={prefix} source={commands} name={grouped ? undefined : name} />}
+                    </div>}
+                  </div>;
+                })}
+                {filtered && !rows.length && <p id="projects-search-empty" className="px-3 py-2 text-xs text-zinc-400">No matching projects.</p>}
+              </>;
+            }
             if (focusedProjectId) {
               const focused = ordered.find((project) => project.id === focusedProjectId) ?? null;
               if (!focused || (attentionIds && !attentionIds.has(focused.id)) || !projectMatchesQuery(focused, projectNeedle)) {
@@ -2645,6 +2745,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
           })()
         )}
       </div>}
+      {!combined && source && <ChatPages id="daemon" source={source} />}
       {explorerHost ? createPortal(focus, explorerHost) : focus}
       {settingsMenu ? (
         <ProjectsTreeSettings
@@ -2665,7 +2766,7 @@ const LocalProjects = memo(function LocalProjects({ visible = true, explorerHost
           <span id="project-drag-ghost-label" className="truncate">{projectDrag.label}</span>
         </div>
       ) : null}
-      {openedMenu()}
+      {!host && openedMenu()}
       <ActionConfirmDialog
         id="projects-remove-selected-dialog"
         title={pendingRemoval.length === 1 ? "Stop running agents and remove project?" : "Stop running agents and remove projects?"}
@@ -2867,6 +2968,16 @@ function RowAction({ id, label, danger, className, onClick, children }: { id: st
       {children}
     </button>
   );
+}
+
+function ChatPages({ id, source, name }: { id: string; source: HostProjects; name?: string }) {
+  const { catalog, offset, page } = source;
+  if (!catalog || catalog.count <= 100) return null;
+  return <div id={id + "-pages"} className="flex flex-wrap items-center justify-between gap-1 px-2 text-xs text-zinc-400">
+    {name && <span id={id + "-caption"} className="truncate" title={name}>{name}</span>}
+    <button id={id + "-previous"} type="button" disabled={!offset} className="p-1 hover:text-zinc-100 disabled:opacity-40" onClick={() => page(offset - 100)}>Previous chats</button>
+    <button id={id + "-next"} type="button" disabled={offset + 100 >= catalog.count} className="p-1 hover:text-zinc-100 disabled:opacity-40" onClick={() => page(offset + 100)}>Next chats</button>
+  </div>;
 }
 
 function projectsRowStyle(depth: number, wrap = false): CSSProperties {

@@ -1,14 +1,17 @@
-import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { watch, watchFile, unwatchFile } from "node:fs";
 import { copyFile, mkdir, readFile, stat, utimes } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+import { startRelay } from "./connect-fixture.mjs";
 import { checkouts } from "./dev-pair-checkouts.mjs";
 import { pairRuntime } from "./dev-pair-runtime.mjs";
-import { options, roles, startPairServer } from "./dev-pair-server.mjs";
+import { checkReconnect, daemonOf, localOrigin, options, pairDesktops, roles } from "./dev-pair-connect.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const native = join(root, "src-tauri"), target = join(native, "target");
@@ -16,20 +19,23 @@ const folder = join(target, "dev-pair"), frontend = join(root, "frontend");
 const filename = process.platform === "win32" ? "ce-ade.exe" : "ce-ade";
 const binary = join(target, "debug", filename);
 const config = options(process.argv.slice(2), process.env.CE_ADE_PAIR_ORIGIN);
-const keys = {}, children = new Map(), watchers = [];
-const projects = {};
-let hub, vite, cargo, stopping = false, debounce, deadline, scenarioDeadline, program;
+const children = new Map(), watchers = [], projects = {};
+const desktops = Object.fromEntries(roles.map(role => [role, daemonOf(join(process.platform === "win32"
+  ? join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "ce-ade-dev-" + role)
+  : join(homedir(), ".ce-ade-dev-" + role), "state-dev", "daemon"))]));
+const environment = role => ({ ...process.env, CE_ADE_DEV_HIDDEN: "0", CE_ADE_DEV_PAIR: role, CE_ADE_PAIR_PROJECT: projects[role].project });
+let relay, vite, cargo, stopping = false, debounce, program;
 let pending = Promise.resolve();
 
-async function usingDev() {
+/** What a debug window last published, or nothing while it is not running. */
+async function published(name, port, pid) {
   try {
-    const endpoint = JSON.parse(await readFile(join(target, "ce-ade-dev.json"), "utf8"));
-    if (endpoint.port !== 1422 || !endpoint.token) return false;
-    const response = await fetch("http://127.0.0.1:1422/feedback", {
+    const endpoint = JSON.parse(await readFile(join(target, name + ".json"), "utf8"));
+    if (endpoint.port !== port || !endpoint.token || (pid && endpoint.pid !== pid)) return false;
+    const response = await fetch(`http://127.0.0.1:${port}/feedback`, {
       headers: { Authorization: "Bearer " + endpoint.token }, redirect: "error", signal: AbortSignal.timeout(3000),
     });
-    await response.body?.cancel();
-    return response.ok;
+    return response.ok && { body: await response.json() };
   } catch (error) {
     if (error.code === "ENOENT" || ["ECONNREFUSED", "ECONNRESET"].includes(error.cause?.code)
         || error.name === "TimeoutError" || error instanceof SyntaxError) return false;
@@ -41,7 +47,6 @@ async function stop(role) {
   const child = children.get(role);
   if (!child) return;
   children.delete(role);
-  delete keys[role];
   if (child.exitCode === null && child.signalCode === null) {
     const exited = once(child, "exit");
     child.kill();
@@ -52,14 +57,15 @@ async function stop(role) {
 async function shutdown(code) {
   if (stopping) return;
   stopping = true;
-  clearTimeout(deadline);
-  clearTimeout(scenarioDeadline);
   clearTimeout(debounce);
   unwatchFile(binary);
   for (const watcher of watchers) watcher.close();
   cargo?.kill();
-  hub?.close();
   await Promise.all(roles.map(stop));
+  // Without a relay nobody can reach the Agent, so its daemon ends as the Controller's does.
+  if (relay) await desktops.agent.request({ action: "configure", hosting: false }).catch(() => {});
+  for (const desktop of Object.values(desktops)) desktop.close();
+  relay?.close();
   await vite?.close();
   process.exitCode = code;
 }
@@ -73,22 +79,17 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => v
 
 function launch(role) {
   if (stopping) return;
-  keys[role] = randomBytes(32).toString("hex");
   const child = spawn(program, ["--", projects[role].project], {
-    cwd: native, stdio: ["pipe", "inherit", "inherit"],
-    env: { ...process.env, CE_ADE_DEV_HIDDEN: "0", CE_ADE_DEV_PAIR: role, CE_ADE_PAIR_PIPE: "1" },
+    cwd: native, stdio: ["ignore", "inherit", "inherit"], env: environment(role),
   });
   children.set(role, child);
   child.on("error", fail);
-  child.stdin.on("error", fail);
-  child.stdin.end(keys[role]);
   console.log("Starting dev", role, child.pid, projects[role].project);
   child.on("exit", code => {
     if (children.get(role) !== child) return;
     children.delete(role);
-    delete keys[role];
     console.log("Closed", role, code);
-    if (!children.size || deadline) void shutdown(code || (deadline ? 1 : 0));
+    if (!children.size) void shutdown(code || 0);
   });
 }
 
@@ -110,9 +111,30 @@ async function reload() {
   await copyFile(binary, copy);
   await utimes(copy, source.atime, source.mtime);
   program = copy;
-  clearTimeout(deadline);
-  deadline = setTimeout(() => fail(Error("Both native desktops must register within 90 seconds.")), 90000);
+  // The command line starts each daemon the way a window does. The windows then find them paired.
+  await Promise.all(roles.map(role => promisify(execFile)(program, ["daemon", "status"], {
+    cwd: folder, env: environment(role), windowsHide: true, timeout: 60_000,
+  })));
+  // After a rebuild that replaced both daemons.
+  for (const desktop of Object.values(desktops)) desktop.close();
+  const outcome = await pairDesktops(desktops, { ...config, project: projects.agent.project });
   for (const role of roles) launch(role);
+  const end = Date.now() + 90_000;
+  // A window can be open while its page is still loading.
+  while (!(await Promise.all([["controller", 1424], ["agent", 1423]].map(async ([role, port]) =>
+    (await published("ce-ade-dev-" + role, port, children.get(role)?.pid))?.body?.workspace))).every(Boolean)) {
+    if (stopping) return;
+    if (children.size < roles.length) throw Error("A test desktop closed while it was starting.");
+    if (Date.now() > end) throw Error("Both desktops must finish loading within 90 seconds.");
+    await delay(500);
+  }
+  console.log("Dev pair ready (" + (config.local ? "local" : "hosted") + " relay)");
+  console.log({ paired: "Paired the Controller with the Agent.", saved: "Reused the saved pairing.",
+    manual: "Pair them in Connect. Choose Pair a device in the Agent window." }[outcome]);
+  if (!config.scenario) return;
+  await checkReconnect(desktops, relay.drop);
+  console.log("Scenario passed: both desktops returned to the relay and the Agent's project.");
+  await shutdown(0);
 }
 
 function schedule(rebuild) {
@@ -129,30 +151,14 @@ function schedule(rebuild) {
 }
 
 async function start() {
-  hub = await startPairServer({
-    config, keys, folders: projects,
-    restart(role) {
-      pending = pending.then(async () => { await stop(role); launch(role); }).catch(fail);
-    },
-    ready(event) {
-      if (event === "windows") {
-        clearTimeout(deadline);
-        deadline = undefined;
-        console.log("Dev pair ready (" + (config.local ? "local" : "hosted") + " relay)");
-      } else if (event === "paired") console.log("Both desktops confirmed the encrypted link.");
-      else if (event === "scenario") {
-        console.log("Scenario passed: disconnected and reconnected both desktops.");
-        void shutdown(0);
-      }
-    },
-  });
+  if (config.local) relay = await startRelay(Number(new URL(localOrigin).port));
   await mkdir(folder, { recursive: true });
   const fixtures = process.env.CE_ADE_PAIR_ROOT || join(folder, "workspaces");
   Object.assign(projects, await checkouts(resolve(fixtures)));
   vite = await pairRuntime({
     connected: async () => {
       if (stopping) return true;
-      return usingDev();
+      return !!await published("ce-ade-dev", 1422);
     },
     create: async () => {
       const require = createRequire(join(frontend, "package.json"));
@@ -175,9 +181,6 @@ async function start() {
     for (const file of ["Cargo.toml", "Cargo.lock", "build.rs", "tauri.conf.json"]) {
       watchers.push(watch(join(native, file), () => schedule(true)));
     }
-  }
-  if (config.scenario) {
-    scenarioDeadline = setTimeout(() => fail(Error("Reconnect test timed out. Check saved pairing and device permissions.")), 120000);
   }
   await reload();
 }

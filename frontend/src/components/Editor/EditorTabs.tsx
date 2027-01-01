@@ -1,5 +1,5 @@
 import { Archive, UnfoldHorizontal, ArrowLeftToLine, ArrowRightToLine, Check, FileCheck, FileX, MessageSquare, MessageSquareX, CircleAlert, CircleCheck, CircleDashed, CircleHelp, CircleSlash, CircleX, Columns2, Copy, FolderSearch, GitCompare, GitGraph, GitPullRequest, Globe, Keyboard, Layers, Loader2, MessageSquarePlus, Monitor, Pin, PinOff, Settings, Sparkles, SquareTerminal, Type, X, XCircle } from "lucide-react";
-import { ChatWorkspaceContext, LOCAL_CHAT } from "../Panels/ChatPanel/ChatPanel";
+import { ChatWorkspaceContext, LOCAL_CHAT } from "../ChatMode/ChatWorkspaceContext";
 import { memo, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { TOOL_ICONS } from "../tool-icons";
@@ -220,36 +220,13 @@ type TabItemProps = {
   archiveIds: string[];
 };
 
-const EditorTabItem = memo(function EditorTabItem({
-  iconOnly,
-  revealNamesOnHover,
-  tabStyle,
-  title,
-  hasApproval,
-  hasQuestion,
-  hasPlan,
-  tab,
-  groupId,
-  active,
-  selected,
-  project,
-  dropBefore,
-  dropAfter,
-  dragging,
-  onSelectTab,
-  onOpenMenu,
-  onRequestClose,
-  onRequestCloseAndArchive,
-  archiveIds,
-}: TabItemProps) {
+const EditorTabItem = memo(function EditorTabItem(props: TabItemProps) {
+  const { tab, project, title, iconOnly } = props;
   const path = tabPath(tab, project);
   const external = tab.kind === "file" && isExternalFile(project, tab.path);
   const tooltip = external ? `${path}\nOutside this project. This tab will not reopen with the project.` : tabHoverTitle(tab, title, path, iconOnly);
   const errorCount = useFileErrors(files => tab.kind === "file" ? files[project + "\0" + tab.path]?.errors.length : 0);
   const mark = useDocumentSlice(path, doc => doc?.deleted ? "deleted" : doc?.dirty ? "dirty" : undefined);
-  const dirty = mark === "dirty";
-  const preview = (tab.kind === "file" || tab.kind === "diff") && tab.preview;
-  const pinned = Boolean(tab.pinned);
   const byAgent = useAgents((state) => (tab.kind === "file" ? Boolean(state.changed[tab.path]) : false));
   const agentProject = useAgents((state) => (tab.kind === "agent" ? state.project : null));
   const agentRecord = useAgents((state) =>
@@ -262,9 +239,32 @@ const EditorTabItem = memo(function EditorTabItem({
   const computerActive = useAgents((state) =>
     tab.kind === "agent" && state.project ? computerUseInAction(state.states[sessionKey(tab.agent, tab.session)]) : false,
   );
+  return <TabItemView {...props} local={props} tooltip={tooltip} external={external} errorCount={errorCount}
+    mark={mark} byAgent={byAgent} status={status} computerActive={computerActive}/>;
+});
+
+type TabViewProps = Pick<TabItemProps, "iconOnly" | "revealNamesOnHover" | "tabStyle" | "title" | "hasApproval" |
+  "hasQuestion" | "tab" | "active" | "onRequestClose"> & {
+  local?: TabItemProps;
+  onActivate?: () => void;
+  tooltip: string;
+  external?: boolean;
+  errorCount?: number;
+  mark?: "deleted" | "dirty";
+  byAgent?: boolean;
+  status: ReturnType<typeof chatStatus>;
+  computerActive?: boolean;
+};
+
+function TabItemView({ local, tab, active, iconOnly, revealNamesOnHover, tabStyle, title, hasApproval, hasQuestion,
+  onRequestClose, onActivate, tooltip, external, errorCount, mark, byAgent, status, computerActive }: TabViewProps) {
+  const { selected, dropBefore, dropAfter, dragging, hasPlan } = local ?? {};
+  const dirty = mark === "dirty";
+  const preview = (tab.kind === "file" || tab.kind === "diff") && tab.preview;
+  const pinned = Boolean(tab.pinned);
   const showPlan = hasPlan && status?.kind !== "running";
   const showBrand = tab.kind === "agent" && Boolean(hasApproval || hasQuestion || showPlan || status);
-  const canArchive = tab.kind === "agent" && !pinned;
+  const canArchive = local && tab.kind === "agent" && !pinned;
   const brandIcon = showBrand ? <TabIcon tab={tab} /> : null;
   const markIcon = hasApproval ? <AgentApprovalIcon id={domId("editor-tab-approval", tab.id)} size={13} /> :
     hasQuestion ? <AgentQuestionIcon id={domId("editor-tab-question", tab.id)} size={13} /> :
@@ -285,9 +285,20 @@ const EditorTabItem = memo(function EditorTabItem({
         paddingRight: iconOnly ? tabStyle.padding : Math.max(0, tabStyle.padding - 8),
       }}
       aria-selected={active || selected}
-      data-tab-id={tab.id}
+      data-tab-id={local ? tab.id : undefined}
+      tabIndex={onActivate ? 0 : undefined}
+      onClick={onActivate}
+      onKeyDown={event => {
+        if (!onActivate || event.target !== event.currentTarget) return;
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onActivate();
+        } else if (event.key === "Delete") onRequestClose([tab.id]);
+      }}
       title={tooltip}
       onPointerDown={(event) => {
+        if (!local) return;
+        const { groupId, project, onSelectTab } = local;
         const onButton = event.target instanceof Element && event.target.closest("button");
         if (event.button === 0 && !onButton) {
           const multi = event.ctrlKey || event.metaKey || event.shiftKey;
@@ -312,11 +323,11 @@ const EditorTabItem = memo(function EditorTabItem({
       }}
       onDoubleClick={(event) => {
         if (event.target instanceof Element && event.target.closest("button")) return;
-        useEditor.getState().keepOpen(tab.id);
+        if (local) useEditor.getState().keepOpen(tab.id);
       }}
       onContextMenu={(event) => {
         event.preventDefault();
-        onOpenMenu(tab.id, event.clientX, event.clientY);
+        local?.onOpenMenu(tab.id, event.clientX, event.clientY);
       }}
       className={cn(
         "editor-tab group relative flex max-w-56 min-w-0 shrink-0 cursor-pointer items-center border-r border-zinc-800/80 text-xs select-none",
@@ -342,7 +353,7 @@ const EditorTabItem = memo(function EditorTabItem({
           onMouseDown={(event) => event.stopPropagation()}
           onClick={(event) => {
             event.stopPropagation();
-            onRequestCloseAndArchive(archiveIds);
+            local.onRequestCloseAndArchive(local.archiveIds);
           }}
           className="absolute top-0 left-0 z-10 flex size-3 items-center justify-center rounded-br text-zinc-500 opacity-0 pointer-events-none hover:bg-zinc-700/80 hover:text-zinc-100 group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100"
         >
@@ -423,7 +434,7 @@ const EditorTabItem = memo(function EditorTabItem({
       )}
     </div>
   );
-});
+}
 
 async function createTabFile(project: string, group: string, root: string | undefined, extension: "txt" | "md") {
   const current = () => {
@@ -459,7 +470,51 @@ async function createTabFile(project: string, group: string, root: string | unde
   }
 }
 
-export const EditorTabs = memo(function EditorTabs({ group, focused, project, onReveal }: Props) {
+type ControlledTabs = {
+  entries: Array<Pick<TabViewProps, "title" | "hasApproval" | "hasQuestion" | "status" | "tooltip"> & {
+    tab: Extract<Tab, { kind: "agent" }>;
+  }>;
+  selected: string;
+  activate: (id: string) => void;
+  close: (id: string) => void;
+  actions: React.ReactNode;
+};
+
+function TabStrip({ id, focused, padding, children, local }: {
+  id: string; focused: boolean; padding: number; children: React.ReactNode; local?: boolean;
+}) {
+  return <div
+    id={`editor-tabs-${id}`}
+    data-tab-strip={local ? id : undefined}
+    role="tablist"
+    style={{ height: `calc(2.25rem + ${2 * padding}px)` }}
+    className={cn("editor-tabs relative flex shrink-0 items-stretch border-b border-zinc-800 bg-zinc-950", focused && "editor-tabs-focused")}
+  >{children}</div>;
+}
+
+export const EditorTabs = memo(function EditorTabs(props: Props | ControlledTabs) {
+  return "entries" in props ? <ControlledEditorTabs {...props}/> : <LocalEditorTabs {...props}/>;
+});
+
+function ControlledEditorTabs({ entries, selected, activate, close, actions }: ControlledTabs) {
+  const style = useSettings(state => state.tabStyle);
+  const icons = useSettings(state => state.iconOnlyTabs);
+  const hover = useSettings(state => state.showIconNamesOnHover);
+  const scroll = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    scroll.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [selected, entries.length]);
+  return <TabStrip id="daemon" focused padding={style.verticalPadding}>
+    <div id="editor-tabs-scroll-daemon" ref={scroll} className="editor-tabs-scroll flex min-w-0 flex-1 items-stretch overflow-x-auto overflow-y-hidden">
+      {entries.map(entry => <TabItemView key={entry.tab.id} {...entry}
+        active={selected === entry.tab.id} tabStyle={style} iconOnly={!style.showTitle || icons} revealNamesOnHover={hover}
+        onActivate={() => activate(entry.tab.id)} onRequestClose={() => close(entry.tab.id)}/>)}
+    </div>
+    <div id="editor-tab-new-plate-daemon" className="flex shrink-0 items-center gap-0.5 px-1">{actions}</div>
+  </TabStrip>;
+}
+
+const LocalEditorTabs = memo(function LocalEditorTabs({ group, focused, project, onReveal }: Props) {
   const root = useActiveProject()?.path;
   const iconOnlyTabs = useSettings(state => state.iconOnlyTabs);
   const showIconNamesOnHover = useSettings(state => state.showIconNamesOnHover);
@@ -698,13 +753,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
   }, []);
 
   return (
-    <div
-      id={`editor-tabs-${group.id}`}
-      data-tab-strip={group.id}
-      role="tablist"
-      style={{ height: `calc(2.25rem + ${2 * tabStyle.verticalPadding}px)` }}
-      className={cn("editor-tabs relative flex shrink-0 items-stretch border-b border-zinc-800 bg-zinc-950", focused && "editor-tabs-focused")}
-    >
+    <TabStrip id={group.id} focused={focused} padding={tabStyle.verticalPadding} local>
       <div id={`editor-tabs-scroll-${group.id}`} ref={scrollRef} className="editor-tabs-scroll flex min-w-0 flex-1 items-stretch overflow-x-auto overflow-y-hidden">
         {group.tabs.map((tabId, index) => {
           const tab = tabs[tabId];
@@ -957,7 +1006,7 @@ export const EditorTabs = memo(function EditorTabs({ group, focused, project, on
           )}
         </div>
       </Dialog>
-    </div>
+    </TabStrip>
   );
 });
 

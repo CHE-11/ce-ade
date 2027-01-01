@@ -28,7 +28,7 @@ test("the merged Skills & Plugins tool replaces saved Plugins placements, moves 
     assert.deepEqual(railBandItems(before, "right", "top").slice(0, 3), ["dashboard", "skills", "modes"]);
     assert.ok(![...before.left.order, ...before.right.order].includes("aichat"));
     assert.equal(before.right.active, "skills");
-    assert.deepEqual(before.right.order.slice(before.right.topCount), ["history", "logs"]);
+    assert.deepEqual(railBandItems(before, "right", "bottom"), ["history", "endpointer", "codeGraph", "logs"]);
     assert.equal(before.left.open, false);
     assert.equal(before.right.open, true);
     assert.equal(before.left.active, "tasks");
@@ -38,7 +38,7 @@ test("the merged Skills & Plugins tool replaces saved Plugins placements, moves 
       assert.equal(sideOf(state, "skills"), side);
       assert.equal(state[side].active, "skills");
       assert.equal(state[side].open, true);
-      assert.equal(state[side].order[state[side].topCount], "skills");
+      assert.equal(railBandItems(state, side, "bottom")[0], "skills");
       assert.equal([...state.left.order,...state.right.order].filter(id=>id==="skills").length, 1);
       for (const rail of ["left","right"]) {
         assert.deepEqual(state[rail].order.filter(id=>id!=="skills"), before[rail].order.filter(id=>id!=="skills"));

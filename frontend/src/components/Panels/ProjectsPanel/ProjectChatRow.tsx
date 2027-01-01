@@ -1,4 +1,4 @@
-import { Monitor, Sparkles } from "lucide-react";
+import { Sparkles } from "lucide-react";
 import type { CSSProperties, HTMLAttributes, ReactNode } from "react";
 import { cn } from "../../../lib/cn";
 import { domId } from "../../../lib/tree";
@@ -15,7 +15,6 @@ type Props = Pick<HTMLAttributes<HTMLDivElement>, "onPointerDown" | "onContextMe
   editing?: boolean;
   view: Pick<ProjectsTreeView, "chatDetails" | "alternatingRows">;
   style: CSSProperties;
-  computer?: string;
   onOpen: () => void;
   children?: ReactNode;
   actions?: ReactNode;
@@ -29,7 +28,7 @@ export function chatBackground(alternating: boolean) {
 }
 
 export function ProjectChatRow({
-  id, chatKey, agent, label, title, focused, editing, view, style, computer,
+  id, chatKey, agent, label, title, focused, editing, view, style,
   onOpen, onPointerDown, onContextMenu, children, actions, status,
 }: Props) {
   const part = (name: string) => chatKey ? domId(`project-chat-${name}`, chatKey) : `${id}-${name}`;
@@ -72,12 +71,6 @@ export function ProjectChatRow({
       {children}
       <div id={part("icons")} className="flex shrink-0 items-center gap-1">
         {actions}
-        {computer && (
-          <span id={part("computer")} role="img" aria-label={computer} title={computer}
-            className="grid size-(--projects-icon-slot) place-items-center text-emerald-400">
-            <Monitor id={part("computer-icon")} size="0.92em" aria-hidden="true" />
-          </span>
-        )}
         <span id={part("status-slot")} className="grid size-(--projects-icon-slot) place-items-center">
           {status}
         </span>

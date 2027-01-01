@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { needsAttention, permitted, type Chat } from "../../src/lib/catalog";
 import { desktops } from "../../src/components/CompanionShell";
 import { blank, projectList } from "../../src/lib/list-filters";
-import type { Feed } from "../../src/lib/hosted";
+import type { Feed } from "../../src/lib/feed";
 
 it("keeps unfinished chats and counts a conversation with two actions once", () => {
   const chats = ["done", "idle", "cancelled", "running", "attention", "failure"].map(

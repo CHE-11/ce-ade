@@ -1,17 +1,11 @@
 //! Host-owned PTYs. Clients see bounded text snapshots, never terminal escape actions.
-//! The authenticated device ID arrives separately from the untrusted request.
+//! The paired device's ID arrives separately from its request.
 use super::*;
 use portable_pty::{MasterPty, PtySize, native_pty_system};
 use sha2::{Digest, Sha256};
 
 const DENY: &str = "Execution access denied by the host.";
 const GONE: &str = "This host run ended or is unavailable.";
-
-#[derive(Default, Serialize, Deserialize)]
-pub(super) struct Grant {
-    pub terminal: bool,
-    pub tasks: Vec<String>,
-}
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
@@ -57,18 +51,20 @@ impl Drop for Run {
     fn drop(&mut self) { self.stop(); }
 }
 
-pub(super) struct Pool {
-    pub grant: Grant,
-    runs: Mutex<Vec<Run>>,
-}
+#[derive(Default)]
+pub(super) struct Pool(Mutex<Vec<Run>>);
 
 fn size(rows: u16, cols: u16) -> PtySize {
     PtySize { rows: rows.clamp(5, 120), cols: cols.clamp(20, 300), pixel_width: 0, pixel_height: 0 }
 }
 
+fn workspace_root(share: &Share, workspace: Uuid) -> Result<String, String> {
+    share.folder(workspace)?.into_os_string().into_string().map_err(|_| DENY.into())
+}
+
 impl Pool {
     pub fn require_idle(&self, workspace: Uuid) -> Result<(), String> {
-        let mut runs = self.runs.lock().map_err(|_| GONE)?;
+        let mut runs = self.0.lock().map_err(|_| GONE)?;
         for run in runs.iter_mut().filter(|r| r.workspace == workspace) {
             run.poll();
             if run.exit.is_none() { return Err("Stop active tasks and terminals in this workspace first.".into()); }
@@ -76,28 +72,21 @@ impl Pool {
         Ok(())
     }
 
-    pub fn new(grant: Grant) -> Self { Self { grant, runs: Mutex::default() } }
-
-    fn root(&self, share: &Share, workspace: Uuid, device: &str) -> Result<String, String> {
-        if device.is_empty() || (!self.grant.terminal && self.grant.tasks.is_empty()) {
-            return Err(DENY.into());
-        }
-        let index = share.spaces.lock().map_err(|_| DENY)?.iter()
-            .position(|s| s.identity.id == workspace).ok_or(DENY)?;
-        share.root(index)
+    /// Ends whatever runs in a workspace that is no longer shared.
+    pub fn stop(&self, workspace: Uuid) {
+        if let Ok(mut runs) = self.0.lock() { runs.retain(|run| run.workspace != workspace); }
     }
 
-    fn tasks(&self, root: &str) -> Vec<(String, String, String)> {
-        if self.grant.tasks.is_empty() { return vec![]; }
+    fn tasks(root: &str) -> Vec<(String, String, String)> {
         let path = Path::new(root);
         let folder = path.join(".ce-ade");
-        if !crate::remote_computers::files::plain(&folder).is_ok_and(|m| m.is_dir()) { return vec![]; }
+        if !super::files::plain(&folder).is_ok_and(|m| m.is_dir()) { return vec![]; }
         let Some(file) = ["tasks.yml", "tasks.yaml"].iter().map(|name| folder.join(name))
-            .find(|f| crate::remote_computers::files::plain(f).is_ok_and(|m| m.is_file() && m.len() < 512 * 1024))
+            .find(|f| super::files::plain(f).is_ok_and(|m| m.is_file() && m.len() < 512 * 1024))
             else { return vec![] };
         let Ok(source) = fs::read_to_string(file) else { return vec![] };
         let Ok(parsed) = crate::project_ade::parse_tasks(&source, path) else { return vec![] };
-        parsed.tasks.into_iter().filter(|task| self.grant.tasks.contains(&task.name) && !task.command.is_empty()
+        parsed.tasks.into_iter().filter(|task| !task.command.is_empty()
             && task.depends_on.is_empty() && task.env.is_empty() && canonical(Path::new(&task.cwd)) == canonical(path))
             .map(|t| {
                 let revision = format!("{:x}", Sha256::digest(t.command.as_bytes()));
@@ -105,13 +94,13 @@ impl Pool {
             }).collect()
     }
 
-    pub fn list(&self, share: &Share, workspace: Uuid, device: &str, access: access::Access<'_>) -> Result<Value, String> {
-        let root = self.root(share, workspace, device)?;
-        let tasks: Vec<_> = self.tasks(&root).into_iter().filter(|_| access.run(true)).map(|(name, command, revision)|
+    pub fn list(&self, share: &Share, workspace: Uuid, device: &str) -> Result<Value, String> {
+        let root = workspace_root(share, workspace)?;
+        let tasks: Vec<_> = Self::tasks(&root).into_iter().map(|(name, command, revision)|
             json!({"name":name,"command":command,"revision":revision})).collect();
-        let mut pool = self.runs.lock().map_err(|_| GONE)?;
+        let mut pool = self.0.lock().map_err(|_| GONE)?;
         let mut runs = Vec::new();
-        for run in pool.iter_mut().filter(|r| r.workspace == workspace && access.run(r.task.is_some())) {
+        for run in pool.iter_mut().filter(|r| r.workspace == workspace) {
             run.poll();
             let text = run.output.lock().map_err(|_| GONE)?;
             runs.push(json!({"id":run.id,"task":run.task,"mine":run.owner==device,"exit":run.exit,"text":text.as_str()}));
@@ -120,15 +109,14 @@ impl Pool {
     }
 
     pub fn launch(&self, share: &Share, workspace: Uuid, device: &str, task: Option<String>, revision: Option<String>) -> Result<Value, String> {
-        let root = self.root(share, workspace, device)?;
+        let root = workspace_root(share, workspace)?;
         let command = match &task {
-            Some(name) => Some(self.tasks(&root).into_iter()
+            Some(name) => Some(Self::tasks(&root).into_iter()
                 .find(|(task, _, hash)| task == name && Some(hash) == revision.as_ref())
                 .ok_or("Host task unavailable or changed. Review its command again.")?.1),
-            None if self.grant.terminal => None,
-            None => return Err(DENY.into()),
+            None => None,
         };
-        let mut runs = self.runs.lock().map_err(|_| GONE)?;
+        let mut runs = self.0.lock().map_err(|_| GONE)?;
         for run in &mut *runs { run.poll(); }
         if task.is_some() && runs.iter().any(|r| r.workspace == workspace && r.task == task && r.exit.is_none()) {
             return Err("This task is already running.".into());
@@ -186,10 +174,10 @@ impl Pool {
         Ok(json!({"id":id}))
     }
 
-    pub fn control(&self, share: &Share, workspace: Uuid, device: &str, id: Uuid, action: Action, access: access::Access<'_>) -> Result<Value, String> {
-        self.root(share, workspace, device)?;
-        let mut runs = self.runs.lock().map_err(|_| GONE)?;
-        let run = runs.iter_mut().find(|r| r.id == id && r.workspace == workspace && access.run(r.task.is_some())).ok_or(GONE)?;
+    pub fn control(&self, share: &Share, workspace: Uuid, device: &str, id: Uuid, action: Action) -> Result<Value, String> {
+        workspace_root(share, workspace)?;
+        let mut runs = self.0.lock().map_err(|_| GONE)?;
+        let run = runs.iter_mut().find(|r| r.id == id && r.workspace == workspace).ok_or(GONE)?;
         run.poll();
         if run.exit.is_some() { return Err(GONE.into()); }
         match action {
@@ -198,7 +186,7 @@ impl Pool {
             Action::Stop => run.stop(),
             Action::Interrupt => run.write(&[3])?,
             Action::Resize { rows, cols } => run.master.resize(size(rows, cols)).map_err(|_| GONE)?,
-            Action::Input { text } if self.grant.terminal && run.task.is_none() && text.len() <= 4096 =>
+            Action::Input { text } if run.task.is_none() && text.len() <= 4096 =>
                 run.write(text.as_bytes())?,
             _ => return Err(DENY.into()),
         }

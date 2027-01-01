@@ -1,15 +1,21 @@
-import { relayClient, type Computer, type ComputerLink, type Identity, type TestTransport } from "./relay";
+// Requests to an Agent, over whichever link this device has. Both the phone and the desktop use it,
+// so they share the replay after a lost connection and the check for unfinished changes.
+import type { Link } from "./relay";
 
-export type Server = { origin: string; computer: Computer };
-export type Invitation = Server & { token: string };
+/** Where the computer sends notifications for this device. */
+export type Subscription = { endpoint: string; keys: { auth: string; p256dh: string } };
 export type Workspace = { id: string; project: string; main: number; name: string; git: boolean; managed: boolean; writable?: boolean };
 export type HostMode = "agent" | "ask" | "plan" | "build";
-export type Chat = { id: string; title: string; project: number; workspace?: string; provider: string; running: boolean; waiting: boolean; outcome?: string };
+export type Chat = { id: string; title: string; project: number; workspace?: string; provider: string; running: boolean; waiting: boolean;
+  outcome?: string; updated: string; turn: string | null; requests: Decision[] };
 export type Catalog = {
   receipts?: boolean;
   agents?: boolean;
   modes?: boolean;
   models?: Record<string, string[]>;
+  efforts?: Record<string, Record<string, string[]>>;
+  continueChat?: boolean;
+  refreshModels?: boolean;
   refreshFile?: boolean;
   outline?: boolean;
   language?: boolean;
@@ -19,6 +25,7 @@ export type Catalog = {
   protocol?: number; instance?: string; sequence?: number; workspaces?: Workspace[]; files?: "none" | "read" | "write";
   execution?: { terminal: boolean; tasks: string[] };
   git?: { commit: boolean; merge: boolean; publish: boolean; sync?: boolean; discard?: boolean };
+  access?: "chat" | "edit" | "full";
 };
 export type Integration = { kind: "stage"; path: string; revision: string } | { kind: "unstage" | "stageDeletion"; path: string }
   | { kind: "commit"; message: string } | { kind: "merge" | "publish" | "fetch" | "pull" | "discard" };
@@ -44,7 +51,7 @@ export type History = {
   queue?: { turn: string; text: string; failed?: boolean }[];
   outcome?: { status: string; message: string } | null;
 };
-type Decision = { id: string; kind: "permission"; canAllow: boolean; title: string; preview: string }
+export type Decision = { id: string; kind: "permission"; canAllow: boolean; title: string; preview: string }
   | { id: string; kind: "question"; questions: { question: string; options?: string[]; multiSelect?: boolean }[] };
 export type Live = {
   turn: string; prompt: string; tool: string; text: string; offset: number; more: boolean; requests: Decision[];
@@ -57,7 +64,7 @@ export type Recovery = { operation: string; action: string; status: ReceiptStatu
 export type Session = { client: Daemon; listeners: Set<(changes: Change[]) => void>; online: boolean };
 type Actions = {
   receipt: [{ operation: string }, { status: ReceiptStatus }];
-  notifications: [{ subscription: import("./web-push").Subscription | null }, unknown];
+  notifications: [{ subscription: Subscription | null }, unknown];
   review: [{ workspace: string }, Review];
   integrate: [{ workspace: string; revision: string; action: Integration }, unknown];
   runs: [{ workspace: string }, Runs];
@@ -75,46 +82,28 @@ type Actions = {
   search: [{ workspace: string; query: string; content: boolean }, { matches: Entry[]; truncated: boolean }];
   changes: [{ workspace: string }, Entry[]];
   diff: [FileName, string];
+  attention: [Record<string, never>, { count: number }];
   list: [{ offset?: number }, Catalog];
-  create: [{ project: number; provider: string; workspace?: string }, { chat: string }];
+  models: [{ provider: string }, { refreshed: boolean }];
+  create: [{ project: number; provider: string; workspace?: string; source?: string }, { chat: string }];
   read: [{ chat: string; before?: number }, History];
   live: [{ chat: string; turn: string; offset: number }, Live | null];
-  send: [{ chat: string; text: string; turn: string; mode?: HostMode; model?: string; queue?: boolean }, { turn: string; queued?: boolean }];
+  send: [{ chat: string; text: string; turn: string; mode?: HostMode; model?: string; thinking?: string; queue?: boolean }, { turn: string; queued?: boolean }];
   cancel: [{ chat: string; turn: string; queued?: boolean }, { stopped: boolean }];
   permission: [{ chat: string; turn: string; request: string; choice: "once" | "deny" }, unknown];
   question: [{ chat: string; turn: string; request: string; answers: (string | null)[] }, unknown];
 };
 
-export function validServer(server: Server, development?: TestTransport): boolean {
-  const { origin, computer } = server;
-  const local = origin === "http://127.0.0.1:1425" && !!development?.loopback;
-  return (local || (typeof origin === "string" && origin.startsWith("https://") && new URL(origin).origin === origin))
-    && typeof computer?.owner === "string" && /^[a-f0-9]{64}$/.test(computer.owner)
-    && typeof computer.key === "string" && /^B[A-Za-z0-9+/]{86}=$/.test(computer.key)
-    && typeof computer.name === "string";
-}
+/** Nobody knows whether the computer ran this. Never repeat it without asking. */
+export class Unanswered extends Error {}
 
-export function invitation(value: string, development?: TestTransport): Invitation {
-  try {
-    const input = value.trim();
-    if (input.length <= 1200 && input.startsWith("ce-ade-v1.")) {
-      const [origin, owner, key, token] = JSON.parse(atob(input.slice(10).replaceAll("-", "+").replaceAll("_", "/")));
-      const server = { origin, computer: { owner, key, name: "Server" } };
-      if (validServer(server, development) && typeof token === "string" && /^[\w-]{43}$/.test(token)) {
-        return { ...server, token };
-      }
-    }
-  } catch { /* Never echo a token in an error. */ }
-  throw Error("Paste the full token printed by the server.");
-}
-
+/** `peer` names the two devices. Unfinished changes are remembered under it. */
 export function connectDaemon(
-  server: Server | Invitation, self: Identity, name: string,
-  events: { status: (label: string, connected: boolean) => void; paired: (server: Server) => void; changed: (changes: Change[]) => void;
-    recovery?: (rows: Recovery[]) => void },
-  development?: TestTransport,
+  link: Link, peer: string,
+  events: { status: (label: string, connected: boolean) => void; changed: (changes: Change[]) => void; recovery?: (rows: Recovery[]) => void },
 ) {
-  let connection: ComputerLink | undefined;
+  // A new object for every connection, so late answers to an earlier one are ignored.
+  let connection: object | undefined;
   let counter = 0;
   let cursor: Cursor | undefined;
   let stopped = false;
@@ -122,10 +111,10 @@ export function connectDaemon(
   const calls = new Map<number, {
     resolve: (value: unknown) => void;
     reject: (error: Error, answered?: boolean) => void;
-    retry?: (link: ComputerLink) => void;
+    retry?: () => void;
     transfer?: { token: string; content: string };
   }>();
-  const journal = "ce-ade.pending." + server.computer.owner + "." + self.id + ".";
+  const journal = "ce-ade.pending." + peer + ".";
   const unresolved = new Map<string, Recovery>();
   let receipts = false;
   let restored = false;
@@ -140,18 +129,18 @@ export function connectDaemon(
     return true;
   }
   async function reconcile() {
-    const link = connection;
-    if (!link || !receipts || stopped) return;
+    const current = connection;
+    if (!current || !receipts || stopped) return;
     for (const [operation, row] of unresolved) {
-      if (connection !== link || stopped) return;
+      if (connection !== current || stopped) return;
       if (row.status === "completed" || row.status === "rejected") continue;
       try {
         const { status } = await call("receipt", { operation });
-        if (link !== connection || stopped || unresolved.get(operation) !== row) continue;
+        if (connection !== current || stopped || unresolved.get(operation) !== row) continue;
         row.status = ["pending", "completed", "rejected", "interrupted", "missing"].includes(status) ? status : "unavailable";
         if (status === "completed") reset();
       } catch {
-        if (link !== connection || stopped) return;
+        if (connection !== current || stopped) return;
         row.status = "unavailable";
       }
       notify();
@@ -185,66 +174,54 @@ export function connectDaemon(
     }
     events.changed(event.changes);
   }
-  const { origin, computer } = server;
-  const relay = relayClient({
-    self, name, development, origin, computer,
-    daemonToken: "token" in server ? server.token : undefined,
-    remember: peer => events.paired({ origin, computer: peer }),
-    update: () => events.status(relay.state.status, !!connection),
-    computers: {
-      known: () => false,
-      paired: () => { throw Error("Unexpected pairing request."); },
-      open(link) {
-        connection = link;
-        if (restored) void reconcile();
-        for (const pending of calls.values()) pending.retry?.(link);
-        if (cursor) void call("resume", cursor).then(reply => {
-          if (connection !== link) return;
-          if (reply.reset) {
-            cursor = { instance: reply.instance, sequence: reply.sequence };
-            reset();
-          } else reply.events.forEach(batch);
-        }).catch(() => { if (connection === link) reset(); });
-      },
-      closed(link) {
-        if (connection !== link) return;
-        connection = undefined;
-        for (const pending of calls.values()) if (!pending.retry || stopped)
-          pending.reject(Error("Connection lost. Review the workspace before retrying."));
-      },
-      receive(link, value) {
-        if (link !== connection || !value || typeof value !== "object") return;
-        const packet = value as { id: number; result?: unknown; error?: string; part?: Part } & Batch;
-        if (Array.isArray(packet.changes)) return batch(packet);
-        const call = calls.get(packet.id);
-        if (!call) return;
-        if (typeof packet.error === "string") return call.reject(Error(packet.error), true);
-        if (packet.part) {
-          const { token, offset, text, more } = packet.part;
-          const prior = call.transfer?.content ?? "";
-          if (call.retry || typeof token !== "string" || token.length !== 36 ||
-              (call.transfer && call.transfer.token !== token) || prior.length !== offset ||
-              typeof more !== "boolean" || typeof text !== "string" || !text.length ||
-              text.length > 32768 || (more && text.length !== 32768) || offset + text.length > 1048576)
-            return call.reject(Error("Invalid host response. Refresh the workspace."));
-          const content = prior + text;
-          if (!more) {
-            try { call.resolve(JSON.parse(content)); }
-            catch { call.reject(Error("Incomplete host response. Refresh the workspace.")); }
-            return;
-          }
-          call.transfer = { token, content };
-          const request = { op: "nextPart", token, offset: content.length };
-          void link.send({ id: packet.id, request }, () => connection === link && calls.has(packet.id))
-            .catch(() => { if (connection === link && calls.has(packet.id)) call.reject(Error("Transfer interrupted.")); });
-        } else if (call.transfer) call.reject(Error("Transfer interrupted. Refresh the workspace."));
-        else call.resolve(packet.result);
-      },
-    },
-  });
+  function opened() {
+    const current = connection = {};
+    if (restored) void reconcile();
+    for (const pending of calls.values()) pending.retry?.();
+    if (cursor) void call("resume", cursor).then(reply => {
+      if (connection !== current) return;
+      if (reply.reset) {
+        cursor = { instance: reply.instance, sequence: reply.sequence };
+        reset();
+      } else reply.events.forEach(batch);
+    }).catch(() => { if (connection === current) reset(); });
+  }
+  function closed() {
+    connection = undefined;
+    for (const pending of calls.values()) if (!pending.retry || stopped)
+      pending.reject(Error("Connection lost. Review the workspace before retrying."));
+  }
+  function receive(value: unknown) {
+    const current = connection;
+    if (!current || !value || typeof value !== "object") return;
+    const packet = value as { id: number; result?: unknown; error?: string; part?: Part } & Batch;
+    if (Array.isArray(packet.changes)) return batch(packet);
+    const call = calls.get(packet.id);
+    if (!call) return;
+    if (typeof packet.error === "string") return call.reject(Error(packet.error), true);
+    if (packet.part) {
+      const { token, offset, text, more } = packet.part;
+      const prior = call.transfer?.content ?? "";
+      if (call.retry || typeof token !== "string" || token.length !== 36 ||
+          (call.transfer && call.transfer.token !== token) || prior.length !== offset ||
+          typeof more !== "boolean" || typeof text !== "string" || !text.length ||
+          text.length > 32768 || (more && text.length !== 32768) || offset + text.length > 1048576)
+        return call.reject(Error("Invalid host response. Refresh the workspace."));
+      const content = prior + text;
+      if (!more) {
+        try { call.resolve(JSON.parse(content)); }
+        catch { call.reject(Error("Incomplete host response. Refresh the workspace.")); }
+        return;
+      }
+      call.transfer = { token, content };
+      const request = { op: "nextPart", token, offset: content.length };
+      void link.send({ id: packet.id, request })
+        .catch(() => { if (connection === current && calls.has(packet.id)) call.reject(Error("Transfer interrupted.")); });
+    } else if (call.transfer) call.reject(Error("Transfer interrupted. Refresh the workspace."));
+    else call.resolve(packet.result);
+  }
   function call<K extends keyof Actions>(op: K, params: Actions[K][0], operation?: string): Promise<Actions[K][1]> {
-      const link = connection;
-      if (!link) return Promise.reject(Error("Reconnect to the server first."));
+      if (!connection) return Promise.reject(Error("Reconnect to the computer first."));
       if (calls.size >= 32) return Promise.reject(Error("Connection busy. Retry in a moment."));
       const id = ++counter;
       const mutation = !!cursor && ["create","send","cancel","permission","question","save","newFile","moveFile","removeFile","launch","control","integrate"].includes(op);
@@ -274,11 +251,21 @@ export function connectDaemon(
             void reconcile();
           }
         };
-        const fail = (error: Error, answered = false) => { finish(answered); reject(error); };
-        const send = (peer: ComputerLink) => {
+        const fail = (error: Error, answered = false) => {
+          finish(answered);
+          reject(answered || !mutation ? error : new Unanswered(error.message));
+        };
+        const send = () => {
+          const current = connection;
           const bulk = ["list", "read", "live", "entries", "openFile", "refreshFile", "search", "inspect", "changes", "diff", "review", "runs"].includes(op);
-          void peer.send({ id, request, ...(bulk && { parts: 1 }) }, () => connection === peer && calls.has(id)).catch(error => {
-            if (connection === peer) fail(error);
+          const failed = (error: unknown) => {
+            if (connection === current && calls.has(id)) fail(error instanceof Error ? error : Error(String(error)));
+          };
+          void link.send({ id, request, ...(bulk && { parts: 1 }) }).catch(error => {
+            // A connection can be gone a moment before its status says so. The computer runs each
+            // operation once, so a change waits for the next connection, which sends it again.
+            if (mutation) setTimeout(failed, 5000, error);
+            else failed(error);
           });
         };
         calls.set(id, { resolve: value => {
@@ -301,19 +288,25 @@ export function connectDaemon(
           }
           resolve(value as Actions[K][1]);
         }, reject: fail, retry: mutation ? send : undefined });
-        send(link);
+        send();
       });
   }
   function start() {
     stopped = false;
-    const stop = relay.start();
+    const stop = link.start({
+      status(label, connected) {
+        if (connected !== !!connection) (connected ? opened : closed)();
+        events.status(label, connected);
+      },
+      packet: receive,
+    });
     return () => {
       stopped = true;
       stop();
       for (const pending of calls.values()) pending.reject(Error("Disconnected."));
     };
   }
-  return { start, call, acknowledge, reconcile, deviceId: self.id };
+  return { start, call, acknowledge, reconcile, peer };
 }
 
 export type Daemon = ReturnType<typeof connectDaemon>;

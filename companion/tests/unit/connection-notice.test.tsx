@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { CompanionShell } from "../../src/components/CompanionShell";
 import { ConfirmProvider } from "../../src/components/ConfirmDialog";
-import type { Feed } from "../../src/lib/hosted";
+import type { Feed } from "../../src/lib/feed";
 
 vi.mock("../../src/components/SettingsView", () => ({ SettingsView: () => null }));
 
@@ -13,7 +13,7 @@ function renderShell(status: string, background = "Connect", threads: Feed["thre
     <ConfirmProvider>
       <CompanionShell
         client={{ async prepare() { throw Error("Unexpected command"); } }}
-        feed={{ kind: "mobile", me: owner, online, threads, peers: [], commands: [] }}
+        feed={{ me: owner, online, threads, peers: [], commands: [] }}
         openChat={openChat}
         error={online ? "" : status}
         disconnect={async () => {}}

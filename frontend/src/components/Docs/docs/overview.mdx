@@ -9,7 +9,7 @@ ce-ade is a desktop editor for the folders you work in. Open a project and you g
 
 ce-ade does not talk to model providers itself. Every agent turn goes through ce-ade's background agent service, which starts the agent's own CLI in the project folder, keeps the conversation, and streams the reply back. Codex, Claude, Copilot, OpenCode, Pi, Antigravity, Grok Build, and custom ACP agents go through that same path. Each agent signs in through its own CLI and keeps its own keys. ce-ade never stores them.
 
-The service ships with the app. **Settings → Agents → Agent runtime** shows whether it is ready. **Keep agents running after closing ce-ade** lets a turn finish after the window closes. While the service is running it shows a tray icon titled **ce-ade daemon**.
+The service ships with the app. **Settings → Agents → Agent runtime** shows whether it is ready. **Keep agents running after closing ce-ade** lets a turn finish after the window closes. While the service is running it shows a tray icon titled **ce-ade daemon**. The same service lets a phone or another computer work on this one. See [Daemon](daemon.mdx).
 
 ## What a turn does
 

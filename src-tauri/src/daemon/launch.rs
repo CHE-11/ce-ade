@@ -55,7 +55,7 @@ fn detached(program: &Path, flag: &str, home: &Path) -> Command {
     let mut command = Command::new(program);
     command.arg(flag).arg(HOME_FLAG).arg(home).current_dir(home).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     // Set for the window's own test runs. It means nothing to the daemon.
-    command.env_remove("CE_ADE_DEV_HIDDEN").env_remove("CE_ADE_PAIR_PIPE");
+    command.env_remove("CE_ADE_DEV_HIDDEN");
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -82,14 +82,6 @@ fn start(mut command: Command) -> std::io::Result<std::process::Child> {
 pub fn relay(home: &Path) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     start(detached(&exe, FLAG, home)).map(drop).map_err(|error| error.to_string())
-}
-
-pub(crate) fn workspace_host(home: &Path) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let program = install(home, &exe, &build_id(&exe)?)?;
-    let child = start(detached(&program, "--workspace-host", home)).map_err(|e| e.to_string())?;
-    std::thread::spawn(move || { let mut child = child; let _ = child.wait(); });
-    Ok(())
 }
 
 /// Connects to the profile's daemon, starting one when none runs. The caller compares

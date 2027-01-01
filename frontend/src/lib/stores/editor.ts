@@ -20,7 +20,7 @@ import { planFileName } from "../agent-plan";
 /** Pinned tabs sit first in their group and survive Close Others, Close All, and Ctrl+W. */
 type TabBase = { id: string; pinned?: boolean };
 export type FileTab = TabBase & { kind: "file"; path: string; preview: boolean };
-export type ChangesTab = TabBase & { kind: "changes"; mode: "git" | "turn" | "workspace"; slot?:string; repo?: string; turn?: string; target?: string; nonce: number };
+export type ChangesTab = TabBase & { kind: "changes"; mode: "git" | "turn"; repo?: string; turn?: string; target?: string; nonce: number };
 export type DiffTab = TabBase & {
   kind: "diff";
   /** Repository folder. `path` is relative to it. */
@@ -145,7 +145,7 @@ type EditorStore = {
   cursor: CursorInfo | null;
   setProject: (project: string | null, initialDocs?: Record<string, DocState>) => void;
   openFile: (path: string, options?: OpenOptions) => string;
-  openChanges: (input: Pick<ChangesTab, "mode" | "slot" | "repo" | "turn" | "target">, group?: string) => string;
+  openChanges: (input: Pick<ChangesTab, "mode" | "repo" | "turn" | "target">, group?: string) => string;
   openDiff: (repo: string, file: { path: string; previousPath?: string | null; status: string }, options?: OpenOptions) => string;
   openGraph: (repo: string) => string;
   openPrs: (repo: string, focus: number | null) => string;
@@ -215,7 +215,7 @@ export function tabIdentity(tab: TabDraft | Tab) {
   switch (tab.kind) {
     case "file":
       return `file:${tab.path}`;
-    case "changes": return tab.mode==="workspace" ? JSON.stringify(["workspace",tab.repo,tab.slot]) : "changes";
+    case "changes": return "changes";
     case "diff":
       return `diff:${projectKey(tab.repo)}:${tab.path}`;
     case "graph":
@@ -255,7 +255,7 @@ export function tabTitle(tab: Tab) {
   switch (tab.kind) {
     case "file":
       return fileName(tab.path);
-    case "changes": return tab.mode==="workspace" ? "Agent changes" : "Changes";
+    case "changes": return "Changes";
     case "diff":
       return `${fileName(tab.path)} (changes)`;
     case "graph":
@@ -552,7 +552,7 @@ function isSavedTab(value: unknown): value is TabDraft {
     case "file":
       return typeof tab.path === "string";
     case "changes":
-      return (tab.mode === "git" || tab.mode === "turn" || (tab.mode==="workspace" && typeof tab.slot==="string")) && typeof tab.nonce === "number" &&
+      return (tab.mode === "git" || tab.mode === "turn") && typeof tab.nonce === "number" &&
         [tab.turn, tab.repo, tab.target].every(v => v == null || typeof v === "string");
     case "diff":
       return typeof tab.repo === "string" && typeof tab.path === "string";

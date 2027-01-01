@@ -1,0 +1,163 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { openComputer, type View } from "../../src/lib/feed";
+import type { Request } from "../../src/lib/catalog";
+import type { LinkEvents } from "../../src/lib/relay";
+
+type Command = { op: string } & Record<string, unknown>;
+const workspaces = [
+  { id: "main", project: "p", main: 0, name: "Main", git: true, managed: false },
+  { id: "tree", project: "p", main: 0, name: "agent-1", git: true, managed: true, writable: true },
+];
+const row = { id: "chat-1", title: "Fix the menu", provider: "codex", project: 1, workspace: "tree", updated: "2026-01-02T03:04:05Z",
+  running: false, waiting: false, turn: null as string | null, requests: [] as unknown[], outcome: "done" };
+
+/** Answers like the daemon of a computer with one project and one chat. */
+function office() {
+  let events: LinkEvents | undefined, sequence = 0;
+  const calls: Command[] = [];
+  const answers: Record<string, (command: Command) => unknown> = {
+    list: () => ({ protocol: 1, receipts: true, instance: "one", sequence, count: 1, chats: [row], workspaces, providers: ["codex"],
+      models: { codex: ["fast"] }, projects: ["C:\\work\\site", "C:\\trees\\agent-1"], pushKey: "key" }),
+    read: () => ({ history: [{ user: true, text: "Hi" }, { user: false, text: "Hello" }], before: 0, turn: row.turn, queue: [] }),
+    receipt: () => ({ status: "completed" }),
+    resume: () => ({ instance: "one", sequence, reset: false, events: [] }),
+  };
+  const link = {
+    start(listener: LinkEvents) { events = listener; queueMicrotask(() => events?.status("Connected", true)); return () => { events = undefined; }; },
+    async send(packet: unknown) {
+      const { id, request } = packet as { id: number; request: Command & { request?: Command } };
+      const command = request.op === "mutation" ? request.request! : request;
+      calls.push(command);
+      const answer = answers[command.op];
+      queueMicrotask(() => {
+        try {
+          const result = answer ? answer(command) : {};
+          if (result !== "silence") events?.packet({ id, result });
+        } catch (error) { events?.packet({ id, error: (error as Error).message }); }
+      });
+    },
+  };
+  return {
+    link, calls, answers,
+    status: (connected: boolean) => events?.status(connected ? "Connected" : "Offline", connected),
+    change: (change: object) => events?.packet({ instance: "one", sequence: ++sequence, changes: [change] }),
+  };
+}
+
+let computer: ReturnType<typeof office>, session: ReturnType<typeof openComputer>, view: View;
+const catalog = () => view.feed.threads[0].catalog!;
+const chat = (id = "chat-1") => catalog().chats.find(chat => chat.id === id)!;
+async function command(value: Request) {
+  const send = await session.client.prepare({ device: "Office", thread: "workspace" }, value);
+  await send();
+  return send.id;
+}
+const outcome = (id: string) => vi.waitFor(() => {
+  const found = view.feed.commands.find(command => command.id === id);
+  expect(found).toBeDefined();
+  return found!.status;
+});
+
+beforeEach(async () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    get length() { return storage.size; }, key: (index: number) => [...storage.keys()][index] ?? null,
+    getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+  });
+  Object.assign(row, { turn: null, running: false, requests: [], outcome: "done" });
+  computer = office();
+  session = openComputer({
+    computer: { origin: "https://relay.test", owner: "a".repeat(64), key: "key", name: "Office" }, name: "Phone",
+    link: computer.link, update: next => { view = next; },
+  });
+  await vi.waitFor(() => expect(view.feed.threads).toHaveLength(1));
+});
+afterEach(() => { session.stop(); vi.unstubAllGlobals(); });
+
+it("lists projects without their worktrees and puts each chat under its project", async () => {
+  expect(view.feed.online).toBe(true);
+  expect(catalog().projects).toEqual([{ id: "main", name: "site", agents: ["codex"] }]);
+  expect(chat()).toMatchObject({ project: "main", worktree: "agent-1", status: "done", updated: Date.parse(row.updated), actions: [] });
+  expect(chat().messages).toBeUndefined();
+  await command({ kind: "read", id: "chat-1", limit: 60 });
+  expect(chat().messages!.map(message => message.text)).toEqual(["Hi", "Hello"]);
+  expect(chat().more).toBe(false);
+});
+
+it("follows the text of a running turn and returns to the saved chat when it ends", async () => {
+  await command({ kind: "read", id: "chat-1", limit: 60 });
+  Object.assign(row, { turn: "turn-1", running: true });
+  let answer = { text: "Work", offset: 4 };
+  computer.answers.live = ({ offset }) => ({ turn: "turn-1", prompt: offset ? "" : "Go", tool: "", requests: [], more: false, ...answer });
+  computer.change({ changed: "chat-1", list: true, history: true });
+  await vi.waitFor(() => expect(chat().messages!.map(message => message.text)).toEqual(["Hi", "Hello", "Go", "Work"]));
+  expect(chat()).toMatchObject({ status: "running", stopTurn: "turn-1" });
+  answer = { text: "ing", offset: 7 };
+  computer.change({ changed: "chat-1", list: false, history: false });
+  await vi.waitFor(() => expect(chat().messages!.at(-1)!.text).toBe("Working"));
+  Object.assign(row, { turn: null, running: false, outcome: "error" });
+  computer.answers.read = () => ({ history: [{ user: false, text: "Working on it" }], before: 0, turn: null, queue: [] });
+  computer.change({ changed: "chat-1", list: true, history: true });
+  await vi.waitFor(() => expect(chat()).toMatchObject({ status: "failure", messages: [{ text: "Working on it" }] }));
+});
+
+it("sends with the chosen model and mode, and queues behind a running turn", async () => {
+  expect(await outcome(await command({ kind: "send", id: "chat-1", text: "Next", inference: { model: "fast", thinking: null, mode: "plan" } }))).toBe("submitted");
+  expect(computer.calls.find(call => call.op === "send")).toMatchObject({ chat: "chat-1", text: "Next", model: "fast", mode: "plan" });
+  expect(computer.calls.find(call => call.op === "send")).not.toHaveProperty("queue");
+  Object.assign(row, { turn: "turn-1", running: true });
+  computer.change({ changed: "chat-1", list: true, history: true });
+  await vi.waitFor(() => expect(chat().status).toBe("running"));
+  await outcome(await command({ kind: "send", id: "chat-1", text: "Later" }));
+  expect(computer.calls.findLast(call => call.op === "send")).toMatchObject({ text: "Later", queue: true, mode: "agent" });
+});
+
+it("starts a chat in the chosen project and gives the text back when it was not sent", async () => {
+  computer.answers.create = () => {
+    computer.answers.list = () => ({ protocol: 1, receipts: true, instance: "one", sequence: 0, count: 2, workspaces, providers: ["codex"],
+      projects: ["/work/site", "/trees/agent-1"], chats: [row, { ...row, id: "chat-2", outcome: undefined }] });
+    return { chat: "chat-2" };
+  };
+  computer.answers.send = () => { throw Error("Install this provider first."); };
+  const id = await command({ kind: "create", project: "main", agent: "codex", text: "Start" });
+  await outcome(id);
+  expect(catalog().results[id]).toBe("chat-2");
+  expect(computer.calls.find(call => call.op === "create")).toMatchObject({ project: 0, workspace: "main", provider: "codex" });
+  await vi.waitFor(() => expect(chat("chat-2")).toMatchObject({ draft: "Start", error: expect.stringContaining("Install this provider") }));
+});
+
+it("offers only the answers that the computer takes from this device", async () => {
+  Object.assign(row, { turn: "turn-1", running: true, requests: [
+    { kind: "permission", id: "p", title: "Run", preview: "rm x", canAllow: false },
+    { kind: "question", id: "q", questions: [{ question: "Which?", options: ["A", "B"], multiSelect: true }, { question: "Why?" }] },
+  ] });
+  computer.change({ changed: "chat-1", list: true, history: false });
+  await vi.waitFor(() => expect(chat().actions).toHaveLength(2));
+  expect(chat().actions[0]).toMatchObject({ kind: "approval", choices: ["deny"] });
+  await outcome(await command({ kind: "decide", id: "chat-1", action: "q", choice: "answer", answers: [{ id: "0", selected: ["A", "B"], other: "C" }] }));
+  expect(computer.calls.find(call => call.op === "question")).toMatchObject({ turn: "turn-1", request: "q", answers: ["A, B, C", null] });
+  const refused = await command({ kind: "decide", id: "chat-1", action: "p", choice: "alwaysAny" });
+  expect(await outcome(refused)).toBe("rejected");
+  expect(computer.calls.some(call => call.op === "permission")).toBe(false);
+});
+
+it("asks what became of a message whose answer was lost, and never sends it twice", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    computer.answers.send = () => "silence";
+    const id = await command({ kind: "send", id: "chat-1", text: "Once" });
+    await vi.advanceTimersByTimeAsync(25_000);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(computer.calls.filter(call => call.op === "send")).toHaveLength(1);
+    expect(computer.calls.find(call => call.op === "receipt")).toMatchObject({ operation: id });
+    expect(view.feed.commands.find(command => command.id === id)!.status).toBe("submitted");
+    expect(view.recovery).toEqual([]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("keeps what it showed while the computer is away and refuses commands", async () => {
+  computer.status(false);
+  expect(view.feed).toMatchObject({ online: false, threads: [{ device: "Office" }] });
+  await expect(command({ kind: "send", id: "chat-1", text: "Hello?" })).rejects.toThrow("offline");
+});

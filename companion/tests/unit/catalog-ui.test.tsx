@@ -169,6 +169,18 @@ it("separates missing, mixed, read-only and optional desktop grants", () => {
   expect(permissions({ ...data.access, stop: undefined })).not.toContain("Stop running agents");
   expect(permissions(data.access)).toContain("Stop running agents");
 });
+it("offers only the approval choices that the computer accepts", () => {
+  const { choices, ...action } = data.chats.find((item) => item.actions[0]?.kind === "approval")!.actions[0];
+  expect(choices).toBeUndefined();
+  const html = renderToStaticMarkup(
+    <ConfirmProvider>
+      <AttentionActions action={{ ...action, choices: ["deny", "once"] }} id="chat" submit={() => {}} allowed canSend />
+    </ConfirmProvider>,
+  );
+  expect(html).toContain(">Deny<");
+  expect(html).toContain("Allow Once");
+  for (const missing of ["Ask AI", "Never Allow", "Allow in this Turn", "Allow All in this Chat", "Always Allow"]) expect(html).not.toContain(missing);
+});
 it("shows approval choices in three rows", () => {
   const chat = data.chats.find((item) => item.actions[0]?.kind === "approval")!;
   const html = renderToStaticMarkup(
@@ -179,6 +191,7 @@ it("shows approval choices in three rows", () => {
         submit={() => {}}
         allowed
         canSend
+        approvalAsk={{ model: "m", thinking: "low", models: [], ready: true }}
       />
     </ConfirmProvider>,
   );

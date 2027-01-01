@@ -1,5 +1,5 @@
 import { needsAttention, type Chat, type Catalog } from "./catalog";
-import type { Feed } from "./hosted";
+import type { Feed } from "./feed";
 
 type Row = Feed["threads"][number] & { storageDevice?: string };
 export type Desktop = Row & { data: Catalog };

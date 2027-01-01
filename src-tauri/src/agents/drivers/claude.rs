@@ -42,9 +42,7 @@ fn permissions(spec: &Spec) -> Option<Value> {
     if !matches!(spec.access.as_str(), "edit" | "policy") {
         deny.extend(WRITES.map(str::to_owned));
     }
-    let mut ask = ASK.to_vec();
-    if spec.rules["computer"] == true { ask.push("Read"); }
-    Some(json!({"permissions": {"ask": ask, "deny": deny}}))
+    Some(json!({"permissions": {"ask": ASK, "deny": deny}}))
 }
 
 fn server_config(servers: &[Value]) -> Value {
@@ -67,9 +65,6 @@ pub(in crate::agents) fn open(spec: &Spec, handle: Option<&Value>, folder: &Path
     }
     if spec.rules["securityTest"] == true {
         args.extend(["--strict-mcp-config".into(), "--tools".into(), String::new(), "--disable-slash-commands".into()]);
-    } else if spec.rules["computer"] == true {
-        let tools = if spec.access == "edit" { "Read,Edit,Write" } else { "Read" };
-        args.extend(["--strict-mcp-config".into(), "--tools".into(), tools.into()]);
     } else if spec.access == "none" {
         // Only Claude's own tools. The servers below stay.
         args.extend(["--tools".into(), String::new()]);

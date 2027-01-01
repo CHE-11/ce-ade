@@ -1,0 +1,526 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { basename, join } from "node:path";
+import { after, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
+import { exe, profile, relayKey, startDaemon, startRelay, target, until } from "./connect-fixture.mjs";
+
+const hook = registerHooks({
+  resolve: (name, context, next) => next(/^\.\/\w+$/.test(name) && context.parentURL?.includes("/companion/src/lib/") ? name + ".ts" : name, context),
+});
+const { connectDaemon } = await import("../companion/src/lib/daemon.ts");
+const { invitation, pair, relayLink } = await import("../companion/src/lib/relay.ts");
+const { daemonLink } = await import("../frontend/src/lib/connect/link.ts");
+hook.deregister();
+const execute = promisify(execFile);
+const roots = [];
+function folder(name) {
+  const root = mkdtempSync(join(target, name));
+  roots.push(root);
+  return root;
+}
+after(() => {
+  for (const root of roots) {
+    try { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+    catch { /* A process that is still ending can hold a file. */ }
+  }
+});
+const development = { socket: origin => new WebSocket(origin.replace("http", "ws") + "/api/v3/relay") };
+
+async function phoneKey() {
+  const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveKey"]);
+  return { box: pair.privateKey, key: Buffer.from(await crypto.subtle.exportKey("raw", pair.publicKey)).toString("base64") };
+}
+
+/** Follows one connection the way a screen does. */
+async function open(t, link, peer = crypto.randomUUID()) {
+  const session = { connected: false, status: "", changes: [] };
+  const client = connectDaemon(link, peer, {
+    status(status, connected) { Object.assign(session, { status, connected }); },
+    changed(changes) { session.changes.push(...changes); },
+  });
+  session.stop = client.start();
+  t.after(session.stop);
+  await until(() => session.connected || /no longer/.test(session.status));
+  return Object.assign(session, client);
+}
+
+async function pairPhone(agent, access, name = "Phone", code) {
+  const self = await phoneKey();
+  const text = code ?? (await agent.invite(access)).link;
+  const outcome = Promise.withResolvers();
+  let match;
+  const cancel = pair({
+    self, name, origin: agent.origin, invitation: invitation(text), paired: outcome.resolve,
+    update(state) {
+      match = state.match ?? match;
+      if (state.failed) outcome.reject(Error(state.status));
+    },
+  }, development);
+  outcome.promise.catch(() => {});
+  return { self, name, computer: outcome.promise, cancel, match: () => until(() => match) };
+}
+
+const connectPhone = async (t, phone) => open(t, relayLink(phone.self, phone.name, await phone.computer, development));
+
+async function setup(t, { git = false } = {}) {
+  const root = folder("connect-");
+  const relay = await startRelay();
+  t.after(relay.close);
+  const project = join(root, "shared");
+  mkdirSync(project);
+  const run = (...args) => execute("git", args, { cwd: project, windowsHide: true });
+  if (git) {
+    await run("init", "-q", "-b", "main");
+    await run("config", "user.email", "host@example.org");
+    await run("config", "user.name", "Host");
+    await run("config", "core.autocrlf", "false");
+    writeFileSync(join(project, "note.txt"), "original");
+    mkdirSync(join(project, ".ce-ade"));
+    writeFileSync(join(project, ".ce-ade", "tasks.yml"), "Tasks:\n  Verify:\n    command: git rev-parse HEAD\n");
+    await run("add", ".");
+    await run("commit", "-qm", "base");
+  }
+  const agent = Object.assign(await startDaemon(join(root, "agent")), { origin: relay.origin });
+  t.after(agent.stop);
+  const view = await agent.configure({ name: "Office", relay: relay.origin, relayKey, projects: [project], hosting: true });
+  assert.equal(view.status, "online");
+  return { root, relay, project, agent, view, git: run };
+}
+
+test("a computer registers with the relay's key and hosting ends when it is turned off", { timeout: 60_000 }, async t => {
+  const { agent, project, relay, view } = await setup(t);
+  assert.match(view.id, /^[a-f0-9]{64}$/);
+  assert.equal(basename(view.projects[0]), "shared");
+  const saved = readFileSync(join(agent.state, "connect", "connect.json"), "utf8");
+  assert.ok(!saved.includes(relayKey) && !JSON.stringify(view).includes(JSON.parse(saved).credential));
+  const phone = await connectPhone(t, await pairPhone(agent, "chat"));
+  assert.equal((await agent.request({ action: "configure", hosting: false })).status, "off");
+  await until(() => !phone.connected);
+  assert.match(phone.status, /offline/);
+  await assert.rejects(agent.request({ action: "pair", access: "chat" }), /Turn on/);
+  assert.equal((await agent.configure({ hosting: true })).status, "online");
+  await until(() => phone.connected);
+  assert.equal((await phone.call("list", {})).projects.length, 1);
+  assert.equal((await agent.configure({ relayKey: "another-key-with-at-least-32-characters" })).status, "unregistered");
+  assert.equal((await agent.configure({ relayKey })).status, "online");
+  await assert.rejects(agent.request({ action: "configure", projects: [join(project, "missing")] }), /existing project/);
+  relay.drop();
+  await until(async () => (await agent.view()).status !== "online");
+  await until(async () => (await agent.view()).status === "online");
+  await until(() => phone.connected);
+});
+
+test("a link pairs at once, a code needs both screens, and each works a single time", { timeout: 60_000 }, async t => {
+  const { agent, relay } = await setup(t);
+  const { link, code } = await agent.invite("chat");
+  assert.match(code, /^\d{9}$/);
+  assert.equal(new URL(link).origin, relay.origin);
+  const first = await pairPhone(agent, "", "First", link);
+  assert.equal((await first.computer).name, "Office");
+  assert.equal((await agent.view()).request, null);
+  await assert.rejects((await pairPhone(agent, "", "Late", link)).computer, /expired or/);
+  await assert.rejects((await pairPhone(agent, "", "Late", code)).computer, /expired or/);
+
+  const typed = await pairPhone(agent, "", "Typed", (await agent.invite("edit")).code);
+  const match = await typed.match();
+  const request = await until(async () => (await agent.view()).request);
+  assert.deepEqual(request, { name: "Typed", match });
+  await assert.rejects(agent.request({ action: "approve", match: "00000000" }), /ended/);
+  assert.equal((await agent.view()).devices.length, 1);
+  await agent.request({ action: "approve", match });
+  await typed.computer;
+  assert.deepEqual((await agent.view()).devices.map(d => [d.name, d.role, d.access]), [["First", "controller", "chat"], ["Typed", "controller", "edit"]]);
+
+  const declined = await pairPhone(agent, "", "Stranger", (await agent.invite("full")).code);
+  await declined.match();
+  await until(async () => (await agent.view()).request);
+  await agent.request({ action: "cancelPairing" });
+  await assert.rejects(declined.computer, /declined/);
+  const replaced = await agent.invite("full");
+  await agent.invite("full");
+  await assert.rejects((await pairPhone(agent, "", "Stranger", replaced.link)).computer, /expired or/);
+  assert.equal((await agent.view()).devices.length, 2);
+});
+
+test("another computer pairs by code and by link, and works through its own daemon", { timeout: 90_000 }, async t => {
+  const { root, relay, agent } = await setup(t);
+  const laptop = await startDaemon(join(root, "laptop"));
+  t.after(laptop.stop);
+  const { code, link } = await agent.invite("edit");
+  await assert.rejects(laptop.request({ action: "join", code }), /relay's address/);
+  await assert.rejects(laptop.request({ action: "join", code: "12345" }), /9-digit/);
+  await assert.rejects(agent.request({ action: "join", code: link }), /this computer/);
+  // A Controller only needs the address. It never registers with the relay.
+  await laptop.request({ action: "configure", name: "Laptop", relay: relay.origin });
+  await laptop.request({ action: "join", code: code.replace(/(...)(...)/, "$1 $2-") });
+  const request = await until(async () => (await agent.view()).request);
+  await until(async () => (await laptop.view()).joining.match === request.match);
+  await agent.request({ action: "approve", match: request.match });
+  const joined = await until(async () => {
+    const { joining } = await laptop.view();
+    return joining.closed && joining;
+  });
+  const [device] = (await laptop.view()).devices;
+  assert.deepEqual([device.id, device.name, device.role, device.access], [joined.device, "Office", "agent", null]);
+  assert.equal((await laptop.view()).status, "off");
+
+  const session = await open(t, daemonLink(laptop.request, device.id));
+  const list = await session.call("list", {});
+  assert.deepEqual([list.providers, list.access], [["fake"], "edit"]);
+  assert.equal((await laptop.view()).devices[0].online, true);
+  const { chat } = await session.call("create", { project: 0, provider: "fake" });
+  const turn = crypto.randomUUID();
+  await session.call("send", { chat, turn, text: "say Hello from the office" });
+  await until(async () => (await session.call("read", { chat })).outcome?.status === "done");
+  await until(() => session.changes.some(change => change.changed === chat && change.history));
+  relay.drop();
+  await until(() => !session.connected);
+  await until(() => session.connected);
+  assert.match((await session.call("read", { chat })).history.at(-1).text, /Hello from the office/);
+
+  await agent.request({ action: "forget", device: (await agent.view()).devices[0].id });
+  await until(() => /no longer has access/.test(session.status));
+  // The same computer can pair again, and a link needs no comparison.
+  await laptop.request({ action: "join", code: (await agent.invite("chat")).link });
+  await until(async () => (await laptop.view()).joining.device === device.id);
+  assert.equal((await laptop.view()).devices.length, 1);
+  const again = await open(t, daemonLink(laptop.request, device.id));
+  assert.equal((await again.call("list", {})).access, "chat");
+  again.stop();
+  await until(async () => !(await laptop.view()).devices[0].online);
+});
+
+test("two devices share turns, questions, approvals and the queue without a window", { timeout: 90_000 }, async t => {
+  const { root, agent, project } = await setup(t, { git: true });
+  const alice = await pairPhone(agent, "chat", "Alice");
+  const a = await connectPhone(t, alice);
+  const b = await connectPhone(t, await pairPhone(agent, "chat", "Bob"));
+  const list = await a.call("list", {});
+  await b.call("list", {});
+  const workspace = list.workspaces[0].id;
+  await assert.rejects(a.call("create", { project: 1, provider: "fake" }), /unavailable/);
+  await assert.rejects(a.call("create", { project: 0, provider: "shell" }), /installed/);
+  await assert.rejects(a.call("shutdown", {}), /does not know/);
+  await assert.rejects(a.call("launch", { workspace }), /access/);
+  const operation = crypto.randomUUID();
+  const create = { project: 0, provider: "fake" };
+  const { chat } = await a.call("create", create, operation);
+  assert.deepEqual(await a.call("create", create, operation), { chat });
+  await assert.rejects(a.call("create", { ...create, project: 1 }, operation), /different request/);
+
+  // A chat of a project that is not shared stays invisible.
+  const chats = join(agent.state, "chats"), hidden = "chat-" + crypto.randomUUID(), other = join(root, "private");
+  mkdirSync(other);
+  const record = JSON.parse(readFileSync(join(chats, chat + ".json"), "utf8"));
+  writeFileSync(join(chats, hidden + ".json"), JSON.stringify({ ...record, record_id: hidden, cwd: other }));
+  assert.deepEqual((await a.call("list", {})).chats.map(c => c.id), [chat]);
+  await assert.rejects(a.call("read", { chat: hidden }), /unavailable/);
+  await assert.rejects(a.call("send", { chat: hidden, text: "say private", turn: crypto.randomUUID() }), /unavailable/);
+
+  const turn = crypto.randomUUID();
+  await assert.rejects(a.call("send", { chat, mode: "full-access", turn: crypto.randomUUID(), text: "say skipped" }), /Unknown host agent mode/);
+  await assert.rejects(a.call("send", { chat, turn: crypto.randomUUID(), model: "--flag", text: "say skipped" }), /model available/);
+  assert.deepEqual(list.efforts.fake.fixture, ["high"]);
+  assert.deepEqual(await a.call("models", { provider: "fake" }), { refreshed: true });
+  await assert.rejects(a.call("models", { provider: "shell" }), /installed/);
+  await assert.rejects(a.call("send", { chat, turn: crypto.randomUUID(), model: "fixture", thinking: "low", text: "say skipped" }), /thinking level/);
+  await a.call("send", { chat, turn, mode: "plan", model: "fixture", thinking: "high", text: "say Hello\nquestion Continue?\nsay Done" });
+  const waiting = await until(async () => {
+    const live = await a.call("live", { chat, turn, offset: 0 });
+    return live?.requests.length && live;
+  });
+  assert.equal(waiting.text, "Hello");
+  assert.deepEqual(await b.call("attention", {}), { count: 1 });
+  const request = waiting.requests[0].id;
+  await assert.rejects(a.call("question", { chat, turn: "stale", request, answers: ["No"] }), /no longer active/);
+  await assert.rejects(a.call("permission", { chat, turn, request, choice: "allowChat" }), /Allow once/);
+  a.stop();
+  await b.call("question", { chat, turn, request, answers: ["Yes"] });
+  await until(async () => (await b.call("read", { chat })).outcome?.status === "done");
+  assert.match((await b.call("read", { chat })).history.at(-1).text, /Hello.*Yes.*Done/s);
+  assert.deepEqual(await b.call("attention", {}), { count: 0 });
+  await assert.rejects(b.call("send", { chat, turn, text: "say Replay" }), /already sent/);
+
+  const back = await connectPhone(t, alice);
+  await back.call("list", {});
+  const ran = { workspace: (await b.call("list", {})).chats[0].workspace, path: "ran.txt" };
+  const spaces = (await b.call("list", {})).workspaces;
+  const continuation = { provider: "fake", project: spaces.findIndex(s => s.id === ran.workspace), workspace: ran.workspace, source: chat };
+  await assert.rejects(b.call("create", { ...continuation, source: hidden }), /unavailable/);
+  await assert.rejects(b.call("create", { ...continuation, project: 0, workspace }), /unavailable/);
+  const copy = await b.call("create", continuation);
+  assert.deepEqual((await b.call("read", copy)).history, (await b.call("read", { chat })).history);
+  for (const choice of ["deny", "once"]) {
+    const turn = crypto.randomUUID();
+    await b.call("send", { chat, turn, text: "ask edit ran.txt" });
+    const pending = await until(async () => (await b.call("live", { chat, turn, offset: 0 }))?.requests[0]);
+    assert.deepEqual([pending.kind, pending.canAllow], ["permission", true]);
+    assert.deepEqual(await back.call("attention", {}), { count: 1 });
+    const decisions = await Promise.allSettled([b, back].map(client => client.call("permission", { chat, turn, request: pending.id, choice })));
+    assert.equal(decisions.filter(d => d.status === "fulfilled").length, 1);
+    await until(async () => !(await b.call("read", { chat })).turn);
+    if (choice === "deny") await assert.rejects(b.call("openFile", ran));
+  }
+  assert.equal((await b.call("openFile", ran)).text.trim(), "edit ran.txt");
+  assert.ok(!existsSync(join(project, "ran.txt")), "the agent works in its own worktree");
+
+  const hold = crypto.randomUUID();
+  await b.call("send", { chat, turn: hold, text: "question Ready?" });
+  const question = await until(async () => (await b.call("live", { chat, turn: hold, offset: 0 }))?.requests[0]);
+  const queued = ["First", "Remove", "Last"].map(text => ({ chat, text: "say " + text, turn: crypto.randomUUID(), queue: true, mode: "ask", model: "fixture" }));
+  await assert.rejects(b.call("send", { ...queued[0], model: "--flag" }), /model available/);
+  for (const item of queued) await back.call("send", item);
+  await assert.rejects(b.call("send", queued[0]), /already/);
+  assert.deepEqual((await b.call("read", { chat })).queue.map(q => q.text), queued.map(q => q.text));
+  await b.call("cancel", { chat, turn: queued[1].turn, queued: true });
+  back.stop();
+  // The rest of the queue runs although the device that sent it is gone.
+  await b.call("question", { chat, turn: hold, request: question.id, answers: ["Yes"] });
+  await until(async () => {
+    const page = await b.call("read", { chat });
+    return !page.turn && !page.queue.length && page.history.at(-1)?.text.includes("Last");
+  });
+  assert.deepEqual((await b.call("read", { chat })).history.filter(m => m.user).slice(-2).map(m => m.text), ["say First", "say Last"]);
+  const running = crypto.randomUUID();
+  await b.call("send", { chat, turn: running, text: "stream 2000" });
+  await until(async () => (await b.call("live", { chat, turn: running, offset: 0 }))?.text);
+  await b.call("send", { ...queued[0], turn: crypto.randomUUID(), text: "say Should not run" });
+  await b.call("cancel", { chat, turn: running });
+  await until(async () => (await b.call("read", { chat })).outcome?.status === "cancelled");
+  assert.deepEqual((await b.call("read", { chat })).queue, []);
+  await sleep(400);
+  assert.equal((await b.call("read", { chat })).turn, null);
+});
+
+test("access levels limit files, Git and programs, and a change applies at once", { timeout: 90_000 }, async t => {
+  const { agent } = await setup(t, { git: true });
+  const phone = await connectPhone(t, await pairPhone(agent, "chat"));
+  const list = await phone.call("list", {});
+  const main = list.workspaces[0].id;
+  const { chat } = await phone.call("create", { project: 0, provider: "fake" });
+  const catalog = await phone.call("list", {});
+  const workspace = catalog.chats.find(row => row.id === chat).workspace;
+  assert.notEqual(workspace, main);
+  const { id: device } = (await agent.view()).devices[0];
+  const level = async access => {
+    await agent.request({ action: "update", device, access });
+    return phone.call("list", {});
+  };
+  const save = async (space, text) => {
+    const file = { workspace: space, path: "note.txt" };
+    return phone.call("save", { ...file, revision: (await phone.call("openFile", file)).revision, text });
+  };
+  assert.deepEqual([catalog.files, catalog.git.commit, catalog.execution.terminal], ["read", false, false]);
+  await assert.rejects(save(workspace, "no"), /access does not include/);
+  const { revision } = await phone.call("review", { workspace });
+  await assert.rejects(phone.call("integrate", { workspace, revision, action: { kind: "discard" } }), /access does not include/);
+  const edit = await level("edit");
+  assert.deepEqual([edit.files, edit.git.commit, edit.git.merge, edit.workspaces.map(s => s.writable)], ["write", true, false, [false, true]]);
+  await save(workspace, "worktree");
+  await assert.rejects(save(main, "no"), /access does not include/);
+  await assert.rejects(phone.call("integrate", { workspace, revision, action: { kind: "merge" } }), /access does not include/);
+  await assert.rejects(phone.call("launch", { workspace }), /access does not include/);
+  await assert.rejects(phone.call("runs", { workspace }), /access does not include/);
+  const full = await level("full");
+  assert.deepEqual([full.git.merge, full.execution.terminal, full.language], [true, true, true]);
+  await save(main, "main");
+  await until(() => phone.changes.some(change => change.changed === main && change.files));
+  assert.equal((await phone.call("runs", { workspace })).tasks[0].name, "Verify");
+});
+
+test("agents only read a folder without Git, unless the device has full control", { timeout: 60_000 }, async t => {
+  const { agent, project } = await setup(t);
+  const owner = await connectPhone(t, await pairPhone(agent, "full", "Owner"));
+  const guest = await connectPhone(t, await pairPhone(agent, "edit", "Guest"));
+  const guestId = (await agent.view()).devices.find(device => device.name === "Guest").id;
+  const { chat } = await guest.call("create", { project: 0, provider: "fake" });
+  const file = join(project, "ran.txt");
+  const send = async (client, values) => {
+    const turn = crypto.randomUUID();
+    await client.call("send", { chat, turn, ...values });
+    return turn;
+  };
+  const ended = () => until(async () => !(await owner.call("read", { chat })).turn);
+  for (const access of ["edit", "chat"]) {
+    await agent.request({ action: "update", device: guestId, access });
+    // A provider that never asks gets the same limit, because the whole turn is read-only.
+    await send(guest, { text: "ask edit ran.txt" });
+    await ended();
+    assert.ok(!existsSync(file), access);
+    await assert.rejects(send(guest, { mode: "build", text: "say no" }), /Full control/);
+  }
+  const turn = await send(owner, { text: "ask edit ran.txt" });
+  const request = client => until(async () => (await client.call("live", { chat, turn, offset: 0 }))?.requests[0]);
+  const seen = await request(guest);
+  assert.deepEqual([seen.canAllow, (await request(owner)).canAllow, "fullCanAllow" in seen], [false, true, false]);
+  assert.equal((await guest.call("list", {})).chats[0].requests[0].canAllow, false);
+  await assert.rejects(guest.call("permission", { chat, turn, request: seen.id, choice: "once" }));
+  assert.ok(!existsSync(file));
+  await owner.call("permission", { chat, turn, request: seen.id, choice: "once" });
+  await ended();
+  assert.equal(readFileSync(file, "utf8").trim(), "edit ran.txt");
+});
+
+test("reviewed changes merge, publish and retire without touching anything else", { timeout: 120_000 }, async t => {
+  const { root, agent, project, git } = await setup(t, { git: true });
+  const desktop = await connectPhone(t, await pairPhone(agent, "full", "Desktop"));
+  const mobile = await connectPhone(t, await pairPhone(agent, "full", "Phone"));
+  const main = (await desktop.call("list", {})).workspaces[0];
+  const { chat } = await desktop.call("create", { project: 0, workspace: main.id, provider: "fake" });
+  const catalog = await mobile.call("list", {});
+  const workspace = catalog.chats.find(row => row.id === chat).workspace;
+  const review = () => desktop.call("review", { workspace });
+  const apply = (client, revision, action) => client.call("integrate", { workspace, revision, action });
+
+  // Characters outside the BMP cross the boundaries of the pieces.
+  const large = { workspace, path: "large.txt" }, contents = "a😀".repeat(31500);
+  await desktop.call("newFile", large);
+  const written = await desktop.call("save", { ...large, revision: (await desktop.call("openFile", large)).revision, text: contents });
+  assert.equal((await mobile.call("openFile", large)).text, contents);
+  await desktop.call("removeFile", { ...large, revision: written.revision });
+
+  const file = { workspace, path: "note.txt" };
+  const original = await desktop.call("openFile", file);
+  const args = { ...file, revision: original.revision, text: "laptop" }, operation = crypto.randomUUID();
+  const saved = await desktop.call("save", args, operation);
+  assert.deepEqual(await desktop.call("save", args, operation), saved);
+  assert.deepEqual(await desktop.call("receipt", { operation }), { status: "completed" });
+  assert.deepEqual(await mobile.call("receipt", { operation }), { status: "missing" });
+  assert.equal(await mobile.call("refreshFile", { ...file, revision: saved.revision }), null);
+  await assert.rejects(mobile.call("save", { ...args, text: "stale" }), /changed/);
+  assert.match(await mobile.call("diff", file), /\+laptop/);
+  assert.equal((await desktop.call("search", { workspace, query: "laptop", content: true })).matches[0].path, file.path);
+  await assert.rejects(mobile.call("openFile", { workspace, path: "../note.txt" }), /protected/);
+  await assert.rejects(mobile.call("newFile", { workspace, path: ".ce-ade/tasks.yml" }), /protected/);
+  assert.equal((await git("status", "--porcelain")).stdout, "");
+  const resume = await desktop.call("resume", { instance: catalog.instance, sequence: 0 });
+  assert.ok(!resume.reset && resume.events.some(batch => batch.changes.some(item => item.changed === workspace)));
+  assert.equal((await mobile.call("resume", { instance: "old", sequence: 0 })).reset, true);
+
+  const stage = await review();
+  await apply(desktop, stage.revision, { kind: "stage", path: file.path, revision: saved.revision });
+  const commit = { kind: "commit", message: "Host change" };
+  await assert.rejects(apply(mobile, stage.revision, commit), /changed/);
+  await apply(mobile, (await review()).revision, commit);
+  const ready = await review();
+  assert.match(ready.committed, /\+laptop/);
+  writeFileSync(join(project, "note.txt"), "local edit");
+  await assert.rejects(apply(desktop, ready.revision, { kind: "merge" }), /changed/);
+  writeFileSync(join(project, "note.txt"), "original");
+
+  const remote = join(root, "origin.git");
+  await git("init", "-q", "--bare", remote);
+  await git("remote", "add", "origin", remote);
+  await apply(desktop, (await review()).revision, { kind: "publish" });
+  assert.equal((await git("--git-dir", remote, "show", ready.branch + ":note.txt")).stdout, "laptop");
+  await apply(desktop, (await review()).revision, { kind: "merge" });
+  assert.equal(readFileSync(join(project, "note.txt"), "utf8"), "laptop");
+
+  const [task] = (await desktop.call("runs", { workspace })).tasks;
+  await assert.rejects(mobile.call("launch", { workspace, task: task.name, revision: "stale" }), /changed/);
+  await desktop.call("launch", { workspace, task: task.name, revision: task.revision });
+  const head = (await git("rev-parse", "HEAD")).stdout.trim();
+  await until(async () => (await mobile.call("runs", { workspace })).runs[0].text.includes(head));
+  const { id: run } = await desktop.call("launch", { workspace });
+  const send = { workspace, run, action: { kind: "input", text: "git rev-parse HEAD\r" } };
+  await assert.rejects(mobile.call("control", send), /Take control/);
+  await mobile.call("control", { workspace, run, action: { kind: "take" } });
+  await mobile.call("control", send);
+  await until(async () => (await desktop.call("runs", { workspace })).runs[1].text.includes(head));
+  await mobile.call("control", { workspace, run, action: { kind: "stop" } });
+  await until(async () => (await desktop.call("runs", { workspace })).runs[1].exit !== null);
+  const clean = await review();
+  assert.equal(clean.discard, true);
+  await apply(desktop, clean.revision, { kind: "discard" });
+  assert.ok(!(await desktop.call("list", {})).workspaces.some(row => row.id === workspace));
+});
+
+test("turning remote access off ends the terminals that a device opened", { timeout: 60_000 }, async t => {
+  const { root, agent, project } = await setup(t);
+  const beat = join(root, "beat.txt");
+  writeFileSync(join(project, "beat.mjs"), `import { writeFileSync } from "node:fs";
+setInterval(() => writeFileSync(${JSON.stringify(beat)}, String(Date.now())), 50);
+setTimeout(() => process.exit(), 40_000);`);
+  const phone = await connectPhone(t, await pairPhone(agent, "full"));
+  const workspace = (await phone.call("list", {})).workspaces[0].id;
+  const { id: run } = await phone.call("launch", { workspace });
+  await phone.call("control", { workspace, run, action: { kind: "input", text: "node beat.mjs\r" } });
+  await until(() => existsSync(beat));
+  await agent.request({ action: "configure", hosting: false });
+  // The program writes every 50 ms while it lives.
+  await until(async () => {
+    const last = readFileSync(beat, "utf8");
+    await sleep(500);
+    return last && readFileSync(beat, "utf8") === last;
+  });
+});
+
+test("projects can change while work continues, and a restarted daemon hosts again", { timeout: 90_000 }, async t => {
+  const { root, agent, project } = await setup(t);
+  const phone = await pairPhone(agent, "chat");
+  const session = await connectPhone(t, phone);
+  await session.call("list", {});
+  const { chat } = await session.call("create", { project: 0, provider: "fake" });
+  const turn = crypto.randomUUID();
+  await session.call("send", { chat, turn, text: "question Wait?" });
+  await until(async () => (await session.call("live", { chat, turn, offset: 0 }))?.requests.length);
+  await session.call("send", { chat, turn: crypto.randomUUID(), text: "say Queued", queue: true });
+  const second = join(root, "second");
+  mkdirSync(second);
+  await agent.request({ action: "configure", projects: [project, second] });
+  assert.equal((await session.call("list", {})).projects.length, 2);
+  const live = await session.call("live", { chat, turn, offset: 0 });
+  assert.equal((await session.call("read", { chat })).queue.length, 1);
+  await agent.request({ action: "configure", projects: [second] });
+  assert.equal((await session.call("list", {})).chats.length, 0);
+  await assert.rejects(session.call("question", { chat, turn, request: live.requests[0].id, answers: ["Yes"] }), /unavailable/);
+  await agent.request({ action: "configure", projects: [project] });
+  await session.call("question", { chat, turn, request: live.requests[0].id, answers: ["Yes"] });
+  await until(async () => (await session.call("read", { chat })).history.at(-1)?.text.includes("Queued"));
+
+  await agent.stop();
+  await until(() => !session.connected);
+  const restarted = await startDaemon(join(root, "agent"));
+  t.after(restarted.stop);
+  await until(async () => (await restarted.view()).status === "online");
+  await until(() => session.connected);
+  assert.equal((await session.call("list", {})).chats[0].id, chat);
+});
+
+test("the command line hosts, pairs and stops outside the checkout", { timeout: 90_000 }, async t => {
+  const root = folder("connect cli-");
+  const relay = await startRelay();
+  t.after(relay.close);
+  const { env, home } = profile(root);
+  mkdirSync(join(root, "shared"));
+  const cli = async (args, extra) => (await execute(exe, ["daemon", ...args], { cwd: root, env: { ...env, ...extra }, windowsHide: true, timeout: 40_000 })).stdout.trim();
+  assert.match(await cli(["--help"]), /Usage: ce-ade daemon/);
+  await assert.rejects(cli(["start", "--shell"]), /Unknown option/);
+  const start = await cli(["start", "--relay", relay.origin, "--project", "shared", "--name", "Server"], { CE_ADE_RELAY_KEY: relayKey });
+  const { control } = await import("./connect-fixture.mjs");
+  const daemon = await control(home);
+  t.after(async () => {
+    await daemon.call({ op: "shutdown", force: true }).catch(() => {});
+    daemon.close();
+  });
+  assert.match(start, /Server: Connected to/);
+  assert.match(await cli(["id"]), /^[a-f0-9]{64}$/);
+  // Closing a window asks for the same shutdown.
+  await assert.rejects(daemon.call({ op: "shutdown", force: true, automatic: true }), /remote computers/);
+  await daemon.request({ action: "pair", access: "chat" });
+  const { link } = await until(async () => (await daemon.request({ action: "state" })).invite);
+  await (await pairPhone({ origin: relay.origin }, "", "Phone", link)).computer;
+  const devices = await cli(["devices"]);
+  assert.match(devices, /controller\s+chat\s+Phone/);
+  const id = devices.slice(0, 16);
+  await cli(["access", id, "full"]);
+  assert.match(await cli(["devices"]), /full/);
+  await cli(["forget", id]);
+  assert.equal(await cli(["devices"]), "");
+  await cli(["stop"]);
+  assert.match(await cli(["status"]), /Remote access is off/);
+});

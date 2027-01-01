@@ -8,7 +8,7 @@ import { agentFast, supportsFast } from "../../lib/fast-mode";
 import { SwarmControls } from "./SwarmControls";
 import { Check, CheckSquare, FileText, List, ListOrdered, Paperclip, Shield, Star } from "lucide-react";
 import { memo, useCallback, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
-import type { AgentPermissionMode, ThinkingMode } from "../../../../types/git";
+import type { AgentModelQuote, AgentPermissionMode, ThinkingMode } from "../../../../types/git";
 import { agentSettingsWithDefaultModel, agentSettingsWithModelThinking, agentSettingsWithProviderThinking, defaultChoiceMenuLabel, defaultThinkingMenuLabel } from "../../lib/agent-defaults";
 import { antigravityBaseModel, antigravityEffort, clampThinking, defaultThinking, offeredThinking, THINKING_LEVELS } from "../../lib/agent-models";
 import { AGENT_PERMISSIONS } from "../../lib/agent-security";
@@ -23,12 +23,19 @@ import type { ComposerInputHandle } from "./ComposerInput";
 import type { useAgentComposerModels } from "./useAgentComposerModels";
 import { WorkModePicker } from "./WorkModePicker";
 
+type DefaultMenu =
+    | { kind: "model"; model: string; x: number; y: number }
+    | { kind: "thinking"; level: ThinkingMode | null; x: number; y: number };
+
 const MemoModelCombobox = memo(ModelCombobox);
 
+export function ComposerToolbarRow({ sid, children }: { sid: (id: string) => string; children: ReactNode }) {
+  return <div id={sid("agent-toolbar")} className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">{children}</div>;
+}
+
 export function AgentComposerToolbar({
-  execution, sid, project, multiProject, session, choices, target, inputRef, agent, workMode, providerPicker, onSummarize, pickMedia, pickComponent, picking, toggleList,
+  sid, project, multiProject, session, choices, target, inputRef, agent, workMode, providerPicker, onSummarize, pickMedia, pickComponent, picking, toggleList,
 }: {
-  execution?:import("./useComposerExecution").Execution;
   choices: ReturnType<typeof useAgentComposerModels>;
   sid: (id: string) => string;
   project: string | null;
@@ -46,12 +53,8 @@ export function AgentComposerToolbar({
   picking: boolean;
   toggleList: (kind: "bullet" | "number" | "checklist") => void;
 }) {
-  const [menu, setMenu] = useState<{ kind: "permission" | "thinking" | "list" | "pick"; x: number; y: number; right: number } | null>(null);
-  const [defaultMenu, setDefaultMenu] = useState<
-    | { kind: "model"; model: string; x: number; y: number }
-    | { kind: "thinking"; level: ThinkingMode | null; x: number; y: number }
-    | null
-  >(null);
+  const [menu, setMenu] = useState<{ kind: "permission" | "list" | "pick"; x: number; y: number; right: number } | null>(null);
+  const [defaultMenu, setDefaultMenu] = useState<DefaultMenu | null>(null);
   const windows = navigator.platform.startsWith("Win");
   const dev = import.meta.env.DEV || /(?:^|[\\/])ce-ade[\\/]?$/i.test(project ?? "");
   const choosePick = (source: PickSource, full = false) => {
@@ -62,25 +65,23 @@ export function AgentComposerToolbar({
   const browsers = editor?.groups.map(group => group.active ? editor.tabs[group.active] : null)
     .filter((tab): tab is BrowserEditorTab => tab?.kind === "browser" && !!tab.url) ?? [];
   const setModel = useCallback((next: string) => {
-    if(execution)execution.update({model:next}); else void useAgents.getState().setModel(next, target);
+    void useAgents.getState().setModel(next, target);
     inputRef.current?.focusAtLastCaret();
-  }, [target, inputRef, execution]);
+  }, [target, inputRef]);
   const agentSettings = useSettings((state) => state.agents);
-  const permission = AGENT_PERMISSIONS.find((item) => item.mode === (workMode === "security-test" ? "read-project-strict" : execution?.config.permissionMode??agentSettings.permissionMode)) ?? AGENT_PERMISSIONS.find(item => item.mode === "read-project-strict")!;
+  const permission = AGENT_PERMISSIONS.find((item) => item.mode === (workMode === "security-test" ? "read-project-strict" : agentSettings.permissionMode)) ?? AGENT_PERMISSIONS.find(item => item.mode === "read-project-strict")!;
   const { accessible, catalog, modelsLoading, modelsError, resolve } = choices;
   const requested = session?.model ?? agentSettings.models[agent] ?? "";
   const model = resolve(requested);
   const modelUnavailable = Boolean(model && accessible && !accessible.some(item => item.id === model));
-  const advertised = useAgentCatalog(state => execution?.catalog.providers??state.advertised);
+  const advertised = useAgentCatalog(state => state.advertised);
   const canFast = supportsFast(advertised, agent, model);
   const offered = offeredThinking(advertised, agent, model);
   const remapped = Boolean(model && requested && model !== requested && antigravityBaseModel(requested) === model);
-  const savedThinking = execution?null:defaultThinking(agentSettings, agent, model);
+  const savedThinking = defaultThinking(agentSettings, agent, model);
   const thinkingOverride = model === requested || remapped ? session?.thinking ?? null : null;
   const thinkingValue = clampThinking(thinkingOverride ?? (remapped ? antigravityEffort(requested) : null) ?? savedThinking, offered);
-  const thinking = thinkingValue ? THINKING_LEVELS.find((level) => level.id === thinkingValue) : undefined;
   const savedThinkingShown = clampThinking(savedThinking, offered);
-  const savedThinkingLevel = savedThinkingShown ? THINKING_LEVELS.find((level) => level.id === savedThinkingShown) : undefined;
 
   const closeMenu = () => {
     setMenu(null);
@@ -89,9 +90,8 @@ export function AgentComposerToolbar({
   };
   const openDefaultMenu = (event: MouseEvent<HTMLElement>, next: NonNullable<typeof defaultMenu>) => {
     event.preventDefault();
-    if(execution)return;
     event.stopPropagation();
-    if (next.kind !== "thinking" || menu?.kind !== "thinking") setMenu(null);
+    setMenu(null);
     setDefaultMenu(next);
   };
   const persistDefaults = (update: Parameters<typeof saveAgentDefaults>[0], fail: string) => {
@@ -109,10 +109,6 @@ export function AgentComposerToolbar({
   };
 
   const setPermission = (mode: AgentPermissionMode) => {
-    if(execution){
-      if(mode==="read-project-strict" || mode==="edit-project-ask")execution.update({permissionMode:mode});
-      closeMenu();return;
-    }
     void saveAgentPermission(mode).catch((error) => {
       useAgents.getState().showNotice(`Could not change permissions. ${String(error)}`);
     });
@@ -121,7 +117,7 @@ export function AgentComposerToolbar({
 
   const setThinking = (level: ThinkingMode | null) => {
     if (level && offered && !offered.includes(level)) return;
-    if(execution)execution.update({thinking:level});else useAgents.getState().setThinking(level, target);
+    useAgents.getState().setThinking(level, target);
     closeMenu();
   };
 
@@ -133,58 +129,18 @@ export function AgentComposerToolbar({
   return (
     <>
       <SwarmControls id={sid("agent-swarm-options")} project={project} scope={JSON.stringify([project,agent,session?.name])} agent={agent} active={workMode==="swarm"} multiProject={multiProject} models={catalog} />
-      <div id={sid("agent-toolbar")} className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">
-        {providerPicker}
-        {workMode === "cheap" && (
-          <span id={sid("agent-cheap-limit")} className="text-[10px] text-zinc-400"
-            title={`Maximum for this run · ${model || "Harness default"} · ${thinking?.label ?? "Default thinking"}`}>Max</span>
-        )}
-        <MemoModelCombobox
-            id={sid("agent-model")}
-            value={model}
-            models={catalog}
-            loading={modelsLoading}
-            disabled={false}
-            compact
-            allowCustom={false}
-            title={modelsError ?? (modelUnavailable ? `${model} is not available for ${agent}` : accessible ? "Models this agent can use" : "Model for this agent")}
-            onChange={setModel}
-            onDefaultMenu={(event, next) => openDefaultMenu(event, { kind: "model", model: next, x: event.clientX, y: event.clientY })}
-          />
-        <div id={sid("agent-toolbar-mode-thinking")} className="inline-flex shrink-0 items-center gap-0.5">
-          <button
-            id={sid("agent-thinking")}
-            type="button"
-            aria-label={`Thinking level: ${thinking?.label ?? "Default"}`}
-            aria-haspopup="menu"
-            aria-expanded={menu?.kind === "thinking"}
-            title={
-              thinkingOverride
-                ? `${thinking?.label} thinking for this chat. Changing the model resets it.`
-                : thinking
-                  ? `${thinking.label} thinking, the saved default for this model`
-                  : `Default thinking is left to ${agent}`
-            }
-            onClick={(event) => {
-              const rect = event.currentTarget.getBoundingClientRect();
-              setDefaultMenu(null);
-              setMenu({ kind: "thinking", x: rect.left, y: rect.top, right: rect.right });
-            }}
-            onContextMenu={(event) => openDefaultMenu(event, { kind: "thinking", level: thinkingValue, x: event.clientX, y: event.clientY })}
-            className={cn("inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-sky-400", thinkingLevelColor(thinking?.id))}
-          >
-            <ThinkingLevelIcon id={sid("agent-thinking-icon")} level={thinking?.id} size={14} />
-            <span id={sid("agent-thinking-label")}>{thinking?.label ?? "Default"}</span>
-          </button>
-          <WorkModePicker remote={!!execution} id={sid("agent-work-mode")} value={workMode}
-            onChange={mode => execution ? execution.update({workMode:mode as typeof execution.config.workMode}):useAgents.getState().setWorkMode(mode, target)}
-            onEdit={mode => useEditor.getState().openModes(mode)}
-            onDismiss={closeMenu} />
-        </div>
-        {(execution || workMode !== "simple") && canFast && !modelUnavailable && (
+      <ComposerToolbarRow sid={sid}>
+        <AgentSelectors sid={sid} agent={agent} providerPicker={providerPicker} workMode={workMode}
+          model={model} catalog={catalog} modelsLoading={modelsLoading} setModel={setModel}
+          modelTitle={modelsError ?? (modelUnavailable ? `${model} is not available for ${agent}` : accessible ? "Models this agent can use" : "Model for this agent")}
+          thinkingValue={thinkingValue} thinkingOverride={thinkingOverride} savedThinkingShown={savedThinkingShown}
+          offered={offered} setThinking={setThinking} openDefaultMenu={openDefaultMenu}
+          setWorkMode={mode => useAgents.getState().setWorkMode(mode, target)}
+          editMode={mode => useEditor.getState().openModes(mode)} closeMenu={closeMenu} />
+        {workMode !== "simple" && canFast && !modelUnavailable && (
           <FastToggle id={sid("agent-fast")} active={agentFast(agentSettings, agent, model, model === requested ? session?.fast : null)}
             onChange={fast => {
-              if(execution)execution.update({fast});else useAgents.getState().setFast(fast, target);
+              useAgents.getState().setFast(fast, target);
               inputRef.current?.focusAtLastCaret();
             }} />
         )}
@@ -208,8 +164,8 @@ export function AgentComposerToolbar({
           type="button"
           aria-label="Computer use"
           aria-pressed={session?.computerUse === true}
-          disabled={!!execution || !session || agentSettings.computerUse === false}
-          title={execution?"Desktop control is unavailable on a remote workspace.":agentSettings.computerUse === false
+          disabled={!session || agentSettings.computerUse === false}
+          title={agentSettings.computerUse === false
             ? "Computer use is turned off in Agent settings."
             : session?.computerUse
               ? "Computer use is on for this chat. Applies on the next turn."
@@ -259,12 +215,12 @@ export function AgentComposerToolbar({
         }}>
           <Paperclip size={13} />
         </ToolbarButton>
-        {(execution || workMode !== "simple") && (
+        {workMode !== "simple" && (
           <button
             id={sid("agent-permission")}
             type="button"
             title={`${workMode === "ask" || workMode === "plan" ? "This work mode uses Read Only. Saved protection: " : ""}${permission.label}. ${permission.hint} Changes apply on the next turn.`}
-            disabled={workMode === "security-test" || !!execution && ["ask","plan"].includes(workMode)}
+            disabled={workMode === "security-test"}
             aria-label={permission.label}
             onClick={(event) => {
               const rect = event.currentTarget.getBoundingClientRect();
@@ -275,12 +231,12 @@ export function AgentComposerToolbar({
             <Shield id={sid("agent-permission-icon")} size={13} />
           </button>
         )}
-      </div>
+      </ComposerToolbarRow>
         {menu?.kind === "permission" ? (
           <ContextMenu id={sid("agent-permission-menu")} label="Permission mode" x={menu.x} y={menu.y} anchorRight={menu.right} above className="max-w-md" {...menuDismiss}>
             {AGENT_PERMISSIONS.map((item) => {
               const selected = item.mode === permission.mode;
-              const locked = execution ? item.mode!=="read-project-strict" && !(item.mode==="edit-project-ask" && execution.catalog.edit) : item.mode === "policy" && !agentSettings.policyJson.trim();
+              const locked = item.mode === "policy" && !agentSettings.policyJson.trim();
               return (
                 <ContextMenuItem
                   id={sid(`agent-permission-${item.mode}`)}
@@ -293,37 +249,6 @@ export function AgentComposerToolbar({
                   trailing={selected ? <Check id={sid(`agent-permission-${item.mode}-check`)} className="size-3.5 text-zinc-300" /> : null}
                   onClick={() => setPermission(item.mode)}
                 />
-              );
-            })}
-          </ContextMenu>
-        ) : null}
-        {menu?.kind === "thinking" ? (
-          <ContextMenu id={sid("agent-thinking-menu")} label="Thinking" x={menu.x} y={menu.y} anchorRight={menu.right} above retainOnNested {...menuDismiss}>
-            <ContextMenuItem
-              id={sid("agent-thinking-default")}
-              icon={<ThinkingLevelIcon id={sid("agent-thinking-default-glyph")} level={savedThinkingLevel?.id} />}
-              labelClassName={thinkingLevelColor(savedThinkingLevel?.id)}
-              trailing={!thinkingOverride ? <Check id={sid("agent-thinking-default-check")} className="text-zinc-300" /> : null}
-              label={savedThinkingLevel ? `Default (${savedThinkingLevel.label})` : "Default"}
-              title={savedThinkingLevel ? `Use ${savedThinkingLevel.label}, the saved default for this model.` : "Leave the thinking level to the agent."}
-              onClick={() => setThinking(null)}
-              onContextMenu={(event) => openDefaultMenu(event, { kind: "thinking", level: savedThinkingShown, x: event.clientX, y: event.clientY })}
-            />
-            {THINKING_LEVELS.map((level) => {
-              const unavailable = offered != null && !offered.includes(level.id);
-              return (
-              <ContextMenuItem
-                id={sid(`agent-thinking-${level.id}`)}
-                key={level.id}
-                icon={<ThinkingLevelIcon id={sid(`agent-thinking-${level.id}-glyph`)} level={level.id} />}
-                labelClassName={thinkingLevelColor(level.id)}
-                trailing={level.id === thinkingOverride && !unavailable ? <Check id={sid(`agent-thinking-${level.id}-check`)} className="text-zinc-300" /> : null}
-                label={level.label}
-                disabled={unavailable}
-                title={unavailable ? `${level.label} is not available for this model.` : undefined}
-                onClick={() => setThinking(level.id)}
-                onContextMenu={unavailable ? undefined : (event) => openDefaultMenu(event, { kind: "thinking", level: level.id, x: event.clientX, y: event.clientY })}
-              />
               );
             })}
           </ContextMenu>
@@ -377,4 +302,108 @@ function ToolbarButton({ id, label, onClick, children }: { id: string; label: st
       {children}
     </button>
   );
+}
+
+/** Controlled by the current session. Remote choices never change local agent defaults. */
+export function AgentSelectors({ sid, agent, providerPicker, model, catalog, modelsLoading, setModel, modelTitle,
+  thinkingValue, thinkingOverride, savedThinkingShown = null, offered, setThinking, openDefaultMenu,
+  workMode, setWorkMode, options, editMode, closeMenu, disabled = false, allowThinking = true }: {
+  sid: (id: string) => string; agent: string; providerPicker: ReactNode;
+  model: string; catalog: AgentModelQuote[]; modelsLoading: boolean; modelTitle: string;
+  setModel: (model: string) => void; thinkingValue: ThinkingMode | null; thinkingOverride: ThinkingMode | null;
+  savedThinkingShown?: ThinkingMode | null; offered?: readonly string[] | null;
+  setThinking: (level: ThinkingMode | null) => void;
+  openDefaultMenu?: (event: MouseEvent<HTMLElement>, next: DefaultMenu) => void;
+  workMode: string; setWorkMode: (mode: string) => void; editMode?: (mode: string) => void;
+  options?: { id: string; label: string; hint: string }[];
+  closeMenu: () => void; disabled?: boolean; allowThinking?: boolean;
+}) {
+  const [menu, setMenu] = useState<{ x: number; y: number; right: number } | null>(null);
+  const dismiss = () => { setMenu(null); closeMenu(); };
+  const chooseThinking = (value: ThinkingMode | null) => { setMenu(null); setThinking(value); };
+  const thinking = thinkingValue ? THINKING_LEVELS.find((level) => level.id === thinkingValue) : undefined;
+  const savedThinkingLevel = savedThinkingShown ? THINKING_LEVELS.find((level) => level.id === savedThinkingShown) : undefined;
+
+
+  return <>
+    {providerPicker}
+    {workMode === "cheap" && (
+      <span id={sid("agent-cheap-limit")} className="text-[10px] text-zinc-400"
+        title={`Maximum for this run · ${model || "Harness default"} · ${thinking?.label ?? "Default thinking"}`}>Max</span>
+    )}
+    <MemoModelCombobox
+        id={sid("agent-model")}
+        value={model}
+        models={catalog}
+        loading={modelsLoading}
+        disabled={disabled}
+        compact
+        allowCustom={false}
+        title={modelTitle}
+        onChange={setModel}
+        onDefaultMenu={openDefaultMenu && ((event, next) => openDefaultMenu?.(event, { kind: "model", model: next, x: event.clientX, y: event.clientY }))}
+      />
+    <div id={sid("agent-toolbar-mode-thinking")} className="inline-flex shrink-0 items-center gap-0.5">
+      <button
+        id={sid("agent-thinking")}
+        type="button"
+        disabled={disabled || !allowThinking}
+        aria-label={`Thinking level: ${thinking?.label ?? "Default"}`}
+        aria-haspopup="menu"
+        aria-expanded={!!menu}
+        title={
+          thinkingOverride
+            ? `${thinking?.label} thinking for this chat. Changing the model resets it.`
+            : thinking
+              ? `${thinking.label} thinking, the saved default for this model`
+              : `Default thinking is left to ${agent}`
+        }
+        onClick={(event) => {
+          const rect = event.currentTarget.getBoundingClientRect();
+
+          setMenu({ x: rect.left, y: rect.top, right: rect.right });
+        }}
+        onContextMenu={(event) => openDefaultMenu?.(event, { kind: "thinking", level: thinkingValue, x: event.clientX, y: event.clientY })}
+        className={cn("inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-sky-400", thinkingLevelColor(thinking?.id))}
+      >
+        <ThinkingLevelIcon id={sid("agent-thinking-icon")} level={thinking?.id} size={14} />
+        <span id={sid("agent-thinking-label")}>{thinking?.label ?? "Default"}</span>
+      </button>
+      <WorkModePicker id={sid("agent-work-mode")} value={workMode}
+        options={options} disabled={disabled} onChange={setWorkMode}
+        onEdit={editMode}
+        onDismiss={closeMenu} />
+    </div>
+    {menu ? (
+      <ContextMenu id={sid("agent-thinking-menu")} label="Thinking" x={menu.x} y={menu.y} anchorRight={menu.right} above retainOnNested onClose={() => setMenu(null)} onEscape={() => { dismiss(); return true; }}>
+        <ContextMenuItem
+          id={sid("agent-thinking-default")}
+          icon={<ThinkingLevelIcon id={sid("agent-thinking-default-glyph")} level={savedThinkingLevel?.id} />}
+          labelClassName={thinkingLevelColor(savedThinkingLevel?.id)}
+          trailing={!thinkingOverride ? <Check id={sid("agent-thinking-default-check")} className="text-zinc-300" /> : null}
+          label={savedThinkingLevel ? `Default (${savedThinkingLevel.label})` : "Default"}
+          title={savedThinkingLevel ? `Use ${savedThinkingLevel.label}, the saved default for this model.` : "Leave the thinking level to the agent."}
+          onClick={() => chooseThinking(null)}
+          onContextMenu={(event) => openDefaultMenu?.(event, { kind: "thinking", level: savedThinkingShown, x: event.clientX, y: event.clientY })}
+        />
+        {THINKING_LEVELS.map((level) => {
+          const unavailable = offered != null && !offered.includes(level.id);
+          return (
+          <ContextMenuItem
+            id={sid(`agent-thinking-${level.id}`)}
+            key={level.id}
+            icon={<ThinkingLevelIcon id={sid(`agent-thinking-${level.id}-glyph`)} level={level.id} />}
+            labelClassName={thinkingLevelColor(level.id)}
+            trailing={level.id === thinkingOverride && !unavailable ? <Check id={sid(`agent-thinking-${level.id}-check`)} className="text-zinc-300" /> : null}
+            label={level.label}
+            disabled={unavailable}
+            title={unavailable ? `${level.label} is not available for this model.` : undefined}
+            onClick={() => chooseThinking(level.id)}
+            onContextMenu={unavailable ? undefined : (event) => openDefaultMenu?.(event, { kind: "thinking", level: level.id, x: event.clientX, y: event.clientY })}
+          />
+          );
+        })}
+      </ContextMenu>
+    ) : null}
+  </>;
 }

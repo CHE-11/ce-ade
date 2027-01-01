@@ -6,16 +6,16 @@ import { useSettings } from "../../lib/stores/settings";
 import { ContextMenu, ContextMenuItem } from "../ContextMenu";
 import { WorkModeIcon, workModeColor } from "./WorkModeIcon";
 
-type Props = { remote?:boolean; id: string; disabled?: boolean } & (
+type Props = { id: string; disabled?: boolean; options?: { id: string; label: string; hint: string }[] } & (
   | { optional: true; value?: WorkModeId; onChange: (mode?: WorkModeId) => void }
   | { optional?: false; value: WorkModeId; onChange: (mode: WorkModeId) => void;
-      onEdit: (mode: WorkModeId) => void; onDismiss: () => void }
+      onEdit?: (mode: WorkModeId) => void; onDismiss: () => void }
 );
 
 export function WorkModePicker(props: Props) {
   const { id, value, disabled } = props;
   const saved = useSettings(state => state.agents.workModes);
-  const modes = useMemo(() => catalogWorkModes(), [saved]);
+  const modes = useMemo(() => props.options ?? catalogWorkModes(), [saved, props.options]);
   const selected = modes.find(mode => mode.id === value) ?? (props.optional ? undefined : workModeOf(value));
   const label = selected?.label ?? (value ? "Mode unavailable" : "Keep current mode");
   const trigger = useRef<HTMLButtonElement>(null);
@@ -63,13 +63,12 @@ export function WorkModePicker(props: Props) {
               icon={<WorkModeIcon id={id + "-" + item.id + "-glyph"} mode={item.id} className={workModeColor(item.id)} />}
               label={item.label} title={item.hint} labelClassName={workModeColor(item.id)}
               trailing={item.id === selected?.id && <Check id={id + "-" + item.id + "-check"} className="size-3.5 text-zinc-300" />}
-              disabled={!!props.remote && !["simple","agent","ask","plan"].includes(item.id)}
               onClick={() => { props.onChange(item.id); dismiss(); }} />
           ))}
-          {!props.optional && (
+          {!props.optional && props.onEdit && (
             <ContextMenuItem id={id + "-edit"} icon={<ListTree id={id + "-edit-glyph"} size={12} />}
               label="Edit modes" title="Open the Modes builder"
-              onClick={() => { props.onEdit(props.value); dismiss(); }} />
+              onClick={() => { props.onEdit?.(props.value); dismiss(); }} />
           )}
         </ContextMenu>
       )}

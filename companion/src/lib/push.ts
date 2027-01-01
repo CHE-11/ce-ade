@@ -1,5 +1,7 @@
-import { base64url, type Subscription } from "./web-push";
-import type { NotificationResult } from "./relay";
+import type { Subscription } from "./daemon";
+
+const base64url = (data: Uint8Array) => btoa(String.fromCharCode(...data))
+  .replaceAll("/", "_").replaceAll("+", "-").replace(/=+$/, "");
 
 type Link = { key: string; save: (subscription: Subscription | null) => Promise<void> };
 const links = new Map<string, Link>();
@@ -52,25 +54,6 @@ export function pushSettings(owner: string) {
   return { enabled: localStorage.getItem(preference(owner)) === "on", connected: links.has(owner) };
 }
 
-export async function showChatNotification(owner: string, event: string, id: string, chat?: string): Promise<NotificationResult> {
-  if (!pushSettings(owner).enabled || Notification.permission !== "granted") return "blocked";
-  if (document.visibilityState !== "visible") return "unsupported";
-  const reg = await navigator.serviceWorker.getRegistration(scope(owner));
-  if (!reg?.active || new URL(reg.scope).pathname !== scope(owner)) return "failed";
-  const worker = reg.active;
-  const { port1, port2 } = new MessageChannel();
-  return new Promise(resolve => {
-    const timer = setTimeout(() => finish(false), 1500);
-    function finish(ok: boolean) {
-      clearTimeout(timer);
-      port1.close();
-      resolve(ok ? "accepted" : "failed");
-    }
-    port1.onmessage = reply => finish(reply.data === true);
-    worker.postMessage({ kind: "chat-alert", event, id, chat }, [port2]);
-  });
-}
-
 export function unlinkPush(owner: string) {
   links.delete(owner);
   refresh();
@@ -96,7 +79,7 @@ export function linkPush(owner: string, key: string, save: Link["save"]) {
 export async function setPush(owner: string, enabled: boolean, restoring = false) {
   const link = links.get(owner);
   if (!enabled) {
-    // A root worker for test alerts may also match this URL.
+    // A root worker from an earlier version may also match this URL.
     const reg = await navigator.serviceWorker?.getRegistration(scope(owner));
     if (reg && new URL(reg.scope).pathname === scope(owner)) {
       const sub = await reg.pushManager.getSubscription();

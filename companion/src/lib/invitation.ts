@@ -1,14 +1,3 @@
-export function invitation(value: string, origin: string) {
-  try {
-    const url = new URL(value);
-    if (url.origin !== origin || url.pathname !== "/" || url.search || url.username || url.password) return "";
-    const token = new URLSearchParams(url.hash.slice(1)).get("pair") ?? "";
-    return /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(token) ? token : "";
-  } catch {
-    return "";
-  }
-}
-
 // Fallback for cameras without BarcodeDetector. Connect draws a black, upright
 // version 6-L or 9-L symbol with mask zero and two equal interleaved blocks.
 // Keep the white margin inside the guide so we can measure the module grid.
@@ -55,7 +44,7 @@ export function readConnectFrame({ width, height, data }: ImageData) {
     if (words[0] >> 4 !== 4 || count > words.length - 2) continue;
     const bytes = Uint8Array.from({ length: count }, (_, n) => (words[n + 1] << 4) | (words[n + 2] >> 4));
     const url = new TextDecoder().decode(bytes);
-    if (/^https?:\/\/.+\/#pair=/.test(url)) return url;
+    if (/^https?:\/\/.+\/#host=/.test(url)) return url;
   }
   return "";
 }

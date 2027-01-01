@@ -54,39 +54,20 @@ impl Role {
     }
 }
 
-#[derive(Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(serde::Serialize)]
 pub struct Launch {
     role: &'static str,
-    key: String,
+    project: String,
 }
 
-pub struct PairLaunch(Option<Launch>);
-
-impl PairLaunch {
-    pub fn read() -> Self {
-        // Only the launcher pipes a per-process control key. Never forward it to
-        // terminals, provider CLIs or the detached daemon in their environment.
-        #[cfg(debug_assertions)]
-        if let Some(role) = role()
-            && std::env::var("CE_ADE_PAIR_PIPE").as_deref() == Ok("1")
-        {
-            use std::io::Read;
-            let mut key = String::new();
-            if std::io::stdin().take(65).read_to_string(&mut key).is_ok()
-                && key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())
-            {
-                return Self(Some(Launch { role: role.name(), key }));
-            }
-        }
-        Self(None)
-    }
-}
-
+/// Which test desktop this is, and the checkout it opens.
 #[tauri::command]
-pub fn dev_pair_launch(window: tauri::Webview, launch: tauri::State<'_, PairLaunch>) -> Result<Option<Launch>, String> {
-    if window.label() != "main" {
-        return Ok(None);
-    }
-    Ok(launch.inner().0.clone())
+pub fn dev_pair_launch() -> Option<Launch> {
+    #[cfg(debug_assertions)]
+    return role().map(|role| Launch {
+        role: role.name(),
+        project: std::env::var("CE_ADE_PAIR_PROJECT").unwrap_or_default(),
+    });
+    #[cfg(not(debug_assertions))]
+    None
 }

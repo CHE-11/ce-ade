@@ -5,7 +5,7 @@ import { useMemo } from "react";
 import { TOOL_LABELS, useLayout, type EditorToolId } from "../../lib/stores/layout";
 import { useAllProjectsActive, useProjects } from "../../lib/stores/projects";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
-import { AgentHistoryPanel } from "../Panels/AgentHistoryPanel/AgentHistoryPanel";
+import { AIHistoryPanel } from "../Panels/AIHistoryPanel/AIHistoryPanel";
 import { ConnectPanel } from "../Panels/ConnectPanel/ConnectPanel";
 import { LogsPanel } from "../Panels/LogsPanel/LogsPanel";
 import { ExplorerPanel } from "../Panels/ExplorerPanel/ExplorerPanel";
@@ -126,7 +126,7 @@ export function ViewTab({ id, tabId, sidekickView, tool, project, projectName, w
       body = <SkillsAndPlugingsPanel project={allProjects ? null : root} instance={id} />;
       break;
     case "history":
-      body = <AgentHistoryPanel project={root} active={active} />;
+      body = <AIHistoryPanel project={root} active={active} />;
       break;
     case "sidekick":
       body = <SidekickPanel project={root} scope={id} visible={active} tabId={tabId} view={sidekickView} />;

@@ -133,4 +133,10 @@ pub trait Host: Send + Sync + 'static {
     }
     /// Called once at startup, for turns that a crash left open.
     fn recover(&self) {}
+    /// Called once the daemon accepts connections.
+    fn serving(&self) {}
+    /// Requests from this computer's own window about other computers.
+    fn connect(&self, _request: Value) -> Result<Value, String> {
+        Err("This daemon cannot connect to other computers.".into())
+    }
 }

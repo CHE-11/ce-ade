@@ -81,8 +81,6 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
     "./stores/agents": agents, "./stores/editor": editor, "./stores/settings": { useSettings },
   }, globals);
   const { openNewAgentChat, switchAgentProvider, applyAgentPreset } = await loadHelper("reuse-editor-tab", {
-    "./stores/remote-computers": {useComputers:{getState:()=>({targets:{}})}},
-    "./remote/protocol": await loadHelper("remote/protocol",{"./capabilities":await import("./remote/capabilities.ts")}),
     "./agent-summary": await loadHelper("agent-summary"),
     "./chat-projects": { chatProjects: () => [], scopeKey: (...parts) => parts.join("/") },
     "./agent-models": await import("./agent-models.ts"),
@@ -207,10 +205,7 @@ test("Editor tab actions move only matching, untouched tabs in the requested pan
   };
   let draft = " ";
   const input = { value: "query" };
-  const targets = {};
   const { reuseEditorTab } = await loadHelper("reuse-editor-tab", {
-    "./stores/remote-computers": {useComputers:{getState:()=>({targets})}},
-    "./remote/protocol": await loadHelper("remote/protocol",{"./capabilities":await import("./remote/capabilities.ts")}),
     "./chat-projects": { chatProjects: () => [], scopeKey: (...parts) => parts.join("/") },
     "./paths": { sameProject: (a, b) => a === b },
     "./stores/editor": { useEditor: { getState: () => editor } },
@@ -222,10 +217,6 @@ test("Editor tab actions move only matching, untouched tabs in the requested pan
   const browser = { kind: "browser" };
   assert.equal(reuseEditorTab("g", chat), undefined);
   draft = "";
-  const owner=JSON.stringify(["p","a","chat","new"]);
-  targets[owner]="peer";
-  assert.equal(reuseEditorTab("g", chat), undefined);
-  delete targets[owner];
   agents.attachments.chat = { media: [{}], context: [] };
   assert.equal(reuseEditorTab("g", chat), undefined);
   delete agents.attachments.chat;
@@ -800,22 +791,24 @@ test("New agent chat requests focus once for the created tab and cancels on a sw
   assert.equal(render("created").focusOnReady, undefined);
 });
 
-test("ChatPanel shows history by default and hands conversation keys to the editor", async () => {
+test("AI History tools toggle files and hand conversation keys to the editor", async () => {
   const element = (type, props) => ({ type, ...props });
   const chat = {
-    history: "searchable history", files: "chat files", showFiles: false,
+    showFiles: false,
     toggleFiles() { chat.showFiles = !chat.showFiles; },
     renderTab: key => "conversation " + key,
   };
-  const { ChatPanel, ChatEditorTab } = await loadHelper("../components/Panels/ChatPanel/ChatPanel", {
+  const { ChatHistoryTools, ChatEditorTab } = await loadHelper("../components/ChatMode/ChatWorkspaceContext", {
     react: { createContext: () => ({}), useContext: () => chat },
     "lucide-react": {},
     "react/jsx-runtime": { jsx: element, jsxs: element },
   }, {}, ".tsx");
-  const panel = ChatPanel();
-  assert.equal(panel.children[1], chat.history);
-  panel.children[0].children.find(node => node?.id === "chat-toggle-files").onClick();
-  assert.equal(ChatPanel().children[1], chat.files);
+  const toggle = () => ChatHistoryTools().children.find(node => node?.id === "chat-toggle-files");
+  assert.equal(toggle().title, "Show chat files");
+  toggle().onClick();
+  assert.equal(toggle().title, "Show AI History Panel");
+  toggle().onClick();
+  assert.equal(chat.showFiles, false);
   assert.equal(ChatEditorTab({ chatKey: "one" }), "conversation one");
 });
 
@@ -837,7 +830,7 @@ test("one searchable chat list includes formerly collapsed chats and has no proj
     effects[i] = { deps, cleanup: run() };
   }
   const settings = { backupTimeZone: "America/Denver" };
-  const { ChatModeSidebar } = await loadHelper("../components/ChatMode/ChatModeSidebar", {
+  const { useApiHistory } = await loadHelper("../components/ChatMode/useApiHistory", {
     "./ChatModeTabs": await loadHelper("../components/ChatMode/ChatModeTabs", {
       react: {}, "../ContextMenu": {}, "react/jsx-runtime": {}, "@/lib/cn": {}, "../Editor/TabStripActions": {},
       "lucide-react": { Globe: "globe", FileText: "file", SquareTerminal: "terminal" },
@@ -848,7 +841,7 @@ test("one searchable chat list includes formerly collapsed chats and has no proj
     "../ContextMenu": {},
     "@/lib/stores/chat-mode": { UNFILED },
     "react/jsx-runtime": { jsx: render, jsxs: render },
-    "lucide-react": {},
+    "lucide-react": { MessageSquare: "chat-icon" },
     "@/lib/cn": { cn: (...classes) => classes.filter(Boolean).join(" ") },
   }, { window: keyboard, HTMLInputElement: class {}, document: { elementFromPoint: x => x > 100 ? { closest: selector => selector === "#chat-column" } : null } }, ".tsx");
   let state = selectChat(restoreTabs([UNFILED, "a"]), "a", "one");
@@ -865,7 +858,7 @@ test("one searchable chat list includes formerly collapsed chats and has no proj
     tail: ["web", state.active, "shell", "doc"],
     select: id => { toolSelected = id; }, close: id => { toolClosed = id; },
   };
-  function sidebar(query = "") {
+  function sidebar(query = "", namesOnly = false, matches) {
     effectIndex = 0;
     index = 0;
     const nodes = new Map();
@@ -876,13 +869,15 @@ test("one searchable chat list includes formerly collapsed chats and has no proj
         visit(node.children);
       }
     }
-    visit(ChatModeSidebar({
+    const api = useApiHistory({
       tools, files: [{ id: "doc", kind: "file", title: "notes.md", dirty: true }], search: () => {},
       visible: true, act: next => { action = next; }, select: chat => { selected = chat; },
-      history, query, state, newChat: () => { created = true; }, newChatInTab: () => { createdInTab = true; },
+      history, query, state, matches, newChat: () => { created = true; }, newChatInTab: () => { createdInTab = true; },
       active: state.tabs.find(tab => tab.key === state.active), attach: id => { attached = id; },
       close: key => { state = closeChat(state, key); },
-    }));
+    }, namesOnly);
+    visit([api.actions, api.controls, api.overlay, api.openOnly ? api.openTabsView : api.results.map(api.chatRow)]);
+    nodes.set("agent-history-list", { onContextMenu: api.onContextMenu });
     return nodes;
   }
   const withChats = state;
@@ -895,8 +890,10 @@ test("one searchable chat list includes formerly collapsed chats and has no proj
   created = false;
   state = withChats;
   const view = sidebar();
-  assert.deepEqual(Array.from(view.get("chat-new-actions").children, button => button.children.at(-1)),
-    ["New Chat", "Chat in New Tab"]);
+  assert.equal(view.get("chat-new").children.at(-1), "New API chat");
+  assert.equal(view.get("chat-new-tab")["aria-label"], "API chat in new tab");
+  assert.equal(view.get("chat-icon-two").type, "chat-icon");
+  assert.equal(view.get("history-open-two")["aria-label"], "API chat: Two");
   assert.equal(view.get("chat-new-tab").disabled, false);
   view.get("chat-new-tab").onClick();
   assert.equal(createdInTab, true);
@@ -949,6 +946,9 @@ test("one searchable chat list includes formerly collapsed chats and has no proj
   assert.equal(selected.project, "a");
   assert.equal(sidebar("ONE").has("history-open-two"), false);
   assert.equal(sidebar("ONE").has("history-open-one"), true);
+  assert.equal(sidebar("message body", false, ["two"]).has("history-open-two"), true);
+  assert.equal(sidebar("message body", true, ["two"]).has("history-open-two"), false);
+  assert.equal(sidebar("two", true).has("history-open-two"), true);
   function runMenu(target, item) {
     const event = { target: {}, clientX: 12, clientY: 34,
       preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; } };
@@ -969,7 +969,7 @@ test("one searchable chat list includes formerly collapsed chats and has no proj
   assert.equal(action, undefined);
   runMenu("history-row-one", "rename-chat");
   assert.equal(action.id, "one");
-  runMenu("chat-sidebar", "new-chat");
+  runMenu("agent-history-list", "new-api-chat");
   assert.equal(created, true);
   assert.equal(view.has("history-details-one"), false);
   sidebar().get("chat-details-toggle").onClick();

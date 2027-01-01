@@ -54,7 +54,32 @@ test("rapid status bar changes survive a settings refresh and roll back only the
   assert.equal(state().settings.fontZoom, 130);
 });
 
-test("right-clicking an empty chat status bar restores a shared item and keeps workbench preferences", async () => {
+test("rapid reorders survive refresh and roll back independently of visibility", async () => {
+  const pending = Promise.withResolvers();
+  const writes = [];
+  const state = await settingsStore(async patch => {
+    writes.push(structuredClone(patch));
+    if (patch.statusBarItemOrder?.[0] === "zoom") return pending.promise;
+    if (patch.statusBarItemOrder) throw new Error("write failed");
+  });
+  const save = state().saveStatusBarItemOrder(["zoom", "branch"]);
+  await state().toggleStatusBarItem("branch");
+  await state().saveStatusBarItemOrder(["branch", "zoom"]);
+  state().apply({ agents: {}, chat: {}, hiddenStatusBarItems: ["branch"], fontZoom: 130 });
+  assert.deepEqual(state().settings.statusBarItemOrder, ["branch", "zoom"]);
+  pending.resolve();
+  await assert.rejects(save, /write failed/);
+  assert.deepEqual(writes, [
+    { statusBarItemOrder: ["zoom", "branch"] },
+    { hiddenStatusBarItems: ["branch"] },
+    { statusBarItemOrder: ["branch", "zoom"] },
+  ]);
+  assert.deepEqual(state().settings.statusBarItemOrder, ["zoom", "branch"]);
+  assert.deepEqual(state().settings.hiddenStatusBarItems, ["branch"]);
+  assert.equal(state().settings.fontZoom, 130);
+});
+
+async function statusBars() {
   const saved = { agents: {}, chat: {}, hiddenStatusBarItems: ["branch"] };
   const state = await settingsStore(patch => Object.assign(saved, structuredClone(patch)));
   state().apply(saved);
@@ -64,8 +89,13 @@ test("right-clicking an empty chat status bar restores a shared item and keeps w
     contains() { return true; }
     getBoundingClientRect() { return { top: 500 }; }
   }
+  const drag = await load("../components/StatusBar/useStatusBarDrag.ts", {
+    react: { useRef: current => ({ current }), useEffect() {}, useState: () => [null, () => {}] },
+    "../../lib/cn": { cn: () => "" },
+  }, { Element });
   const { ChatModeStatusBar, WorkbenchStatusBar } = await load("../components/StatusBar/WorkbenchStatusBar.tsx", {
     "react/jsx-runtime": jsx,
+    "./useStatusBarDrag": drag,
     react: { useRef: () => ({}), useEffect() {}, useState: () => [menu, value => { menu = value; }] },
     "../../lib/stores/settings": { useSettings: Object.assign(select => select(state()), { getState: state }) },
     "../../lib/cn": { cn: () => "" },
@@ -75,44 +105,105 @@ test("right-clicking an empty chat status bar restores a shared item and keeps w
     "../../lib/stores/lsp": { useLsp() {} },
     "../../lib/use-online": { useOnlineState: () => ({ online: true }) },
     "../ContextMenu": { ContextMenu: "menu", ContextMenuItem: "button" },
-  }, { Element });
+  }, { Element, requestAnimationFrame() {} });
   let bar = ChatModeStatusBar({ updates: { availableVersion: "2" } });
   const render = () => bar.type(bar.props).props.children;
-  const controls = () => bar.props.children.type(bar.props.children.props).props.children.filter(Boolean);
+  const controls = () => render()[0].props.children.filter(Boolean);
+  const rows = () => render()[1].props.children.map(row => row.props.children);
   const target = new Element();
   const open = () => render()[0].props.onContextMenu({
     target, currentTarget: target, clientX: 100, preventDefault() {}, stopPropagation() {},
   });
+  function workbench() {
+    bar = WorkbenchStatusBar({ updates: { availableVersion: "2" }, workspace: { gitReady: true, activeStatus: { branch: "main" } } });
+  }
+  return { state, saved, render, rows, controls, target, open, workbench, close: () => { menu = null; } };
+}
+
+test("right-clicking an empty chat status bar restores a shared item and keeps workbench preferences", async () => {
+  const { state, saved, rows, controls, open, workbench, close } = await statusBars();
   assert.equal(controls().length, 5);
   open();
-  for (const row of render()[1].props.children) {
+  for (const row of rows()) {
     assert.equal(row.props.checked, true);
     row.props.onClick();
   }
   await new Promise(setImmediate);
-  menu = null;
+  close();
   state().apply(saved);
   assert.equal(controls().length, 0);
   open();
-  const zoom = render()[1].props.children.find(row => row.props.label === "Font zoom");
+  const zoom = rows().find(row => row.props.label === "Font zoom");
   assert.equal(zoom.props.checked, false);
   zoom.props.onClick();
   await new Promise(setImmediate);
-  assert.equal(controls()[0].props.id, "status-group-zoom");
+  assert.equal(controls()[0].props.children.props.id, "status-group-zoom");
   assert.ok(saved.hiddenStatusBarItems.includes("branch"));
   assert.ok(!saved.hiddenStatusBarItems.includes("zoom"));
 
-  const workbench = () => WorkbenchStatusBar({ workspace: { gitReady: true, activeStatus: { branch: "main" } } });
-  bar = workbench();
+  workbench();
   open();
-  const rows = render()[1].props.children;
-  assert.equal(rows.find(row => row.props.label === "Font zoom").props.checked, true);
-  const branch = rows.find(row => row.props.label === "Git branch");
+  assert.equal(rows().find(row => row.props.label === "Font zoom").props.checked, true);
+  const branch = rows().find(row => row.props.label === "Git branch");
   assert.equal(branch.props.checked, false);
   branch.props.onClick();
   await new Promise(setImmediate);
   assert.ok(!saved.hiddenStatusBarItems.includes("branch"));
   assert.ok(saved.hiddenStatusBarItems.includes("completion"));
+});
+
+function dragItem(element, source, target, vertical, end) {
+  const bounds = { left: 0, top: 0, right: 100, bottom: 100 };
+  const container = {
+    getBoundingClientRect: () => bounds,
+    querySelectorAll: () => [{
+      dataset: { statusItem: target },
+      getBoundingClientRect: () => ({ left: 20, top: 20, width: 60, height: 60 }),
+    }],
+  };
+  const event = {
+    target: element,
+    currentTarget: { contains: () => true, closest: () => container, setPointerCapture() {} },
+    button: 0, isPrimary: true, pointerId: 1, clientX: 10, clientY: 10,
+  };
+  source.props.onPointerDown(event);
+  if (vertical) event.clientY = end;
+  else event.clientX = end;
+  source.props.onPointerMove(event);
+  source.props.onPointerUp(event);
+  let prevented = false;
+  source.props.onClickCapture({ detail: 1, preventDefault() { prevented = true; }, stopPropagation() {} });
+  return prevented;
+}
+
+test("horizontal drags and menu moves share the saved order without toggling items", async () => {
+  const { state, saved, controls, target, open, render, workbench } = await statusBars();
+  const keys = rows => Array.from(rows, row => row.props["data-status-item"]);
+  const drag = (row, ...args) => dragItem(target, row, ...args);
+  const first = controls()[0];
+  assert.equal(drag(first, "zoom", false, 12), false);
+  assert.equal(drag(first, "zoom", false, 120), true);
+  assert.equal(saved.statusBarItemOrder, undefined);
+  assert.equal(drag(first, "zoom", false, 70), true);
+  await new Promise(setImmediate);
+  assert.deepEqual(keys(controls()), ["keepAwake", "completion", "zoom", "aiUsage", "version"]);
+  workbench();
+  const spacer = render()[0].props.children.props.children[1];
+  assert.equal(drag(spacer, "zoom", false, 70), false);
+  open();
+  const rows = () => render()[1].props.children;
+  assert.deepEqual(keys(rows()), saved.statusBarItemOrder);
+  assert.equal(drag(rows()[1], "version", true, 70), true);
+  await new Promise(setImmediate);
+  assert.equal(saved.statusBarItemOrder.at(-1), "branch");
+  assert.deepEqual(saved.hiddenStatusBarItems, ["branch"]);
+  rows().at(-1).props.onKeyDown({ altKey: true, key: "ArrowUp", preventDefault() {}, stopPropagation() {} });
+  await new Promise(setImmediate);
+  state().apply(saved);
+  assert.deepEqual(keys(rows()).slice(-2), ["branch", "version"]);
+  await state().toggleStatusBarItem("branch");
+  const right = render()[0].props.children.props.children[2];
+  assert.deepEqual(keys(right.props.children.filter(Boolean)).slice(-2), ["branch", "version"]);
 });
 
 test("statusBarAiUsage saves coalesced updates and rolls back on failure", async () => {

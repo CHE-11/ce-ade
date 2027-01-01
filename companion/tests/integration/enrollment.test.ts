@@ -4,8 +4,6 @@ import { once } from "node:events";
 import { expect, it } from "vitest";
 import { pairing } from "../../server/pairing.mjs";
 import { issueEnrollment } from "../../server/enroll.mjs";
-import { hostLink, hostToken } from "../../src/lib/host-invite";
-import { invitation } from "../../src/lib/daemon";
 
 function device() {
   const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
@@ -13,20 +11,6 @@ function device() {
   return { privateKey, id: createHash("sha256").update(der).digest("hex"), publicKey: der.toString("base64"),
     key: der.subarray(-65).toString("base64") };
 }
-
-it("compresses a full invitation to a fragment while pinning both host keys", () => {
-  const host = device();
-  const origin = "https://relay.example.org";
-  const tuple = [origin, host.id, host.key, randomBytes(32).toString("base64url")];
-  const token = "ce-ade-v1." + Buffer.from(JSON.stringify(tuple)).toString("base64url");
-  const link = new URL(hostLink(token));
-  expect(link.href.length).toBeLessThanOrEqual(230);
-  expect(link.search).toBe("");
-  expect(link.pathname).toBe("/");
-  expect(invitation(hostToken(origin, link.hash))).toEqual(invitation(token));
-  expect(() => hostToken(origin, link.hash.slice(1))).toThrow();
-  expect(() => hostToken("http://relay.example.org", link.hash)).toThrow();
-});
 
 it("enrolls only the signed host, limits failed registrations and preserves static registrations", async () => {
   const existing = device(), host = device(), other = device();

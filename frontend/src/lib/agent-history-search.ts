@@ -1,3 +1,4 @@
+import type { ChatRow } from "./stores/chat-mode";
 import { chatLabel } from "./agent-summary";
 import { explorerSearchScore } from "./explorer-view";
 
@@ -53,10 +54,24 @@ export function historyChatScore(session: HistorySearchChat, provider: string, q
 }
 
 export function compareHistoryStamp(left: string | null | undefined, right: string | null | undefined, oldest: boolean) {
-  const leftStamp = left?.trim() ?? "";
-  const rightStamp = right?.trim() ?? "";
-  if (!leftStamp && !rightStamp) return 0;
-  if (!leftStamp) return 1;
-  if (!rightStamp) return -1;
-  return oldest ? leftStamp.localeCompare(rightStamp) : rightStamp.localeCompare(leftStamp);
+  const a = Date.parse(left ?? "");
+  const b = Date.parse(right ?? "");
+  if (!Number.isFinite(a)) return Number.isFinite(b) ? 1 : 0;
+  if (!Number.isFinite(b)) return -1;
+  return oldest ? a - b : b - a;
+}
+
+export function historyTimeline<T extends { lastUsedAt: string | null }>(
+  groups: { name: string; sessions: T[] }[], chats: ChatRow[], oldest: boolean,
+) {
+  const rows = [
+    ...groups.flatMap(group => group.sessions.map(session => ({
+      kind: "agent" as const, agent: group.name, session, stamp: session.lastUsedAt,
+    }))),
+    ...chats.map(chat => {
+      const date = new Date(chat.updatedAt);
+      return { kind: "chat" as const, chat, stamp: chat.updatedAt && Number.isFinite(date.getTime()) ? date.toISOString() : null };
+    }),
+  ];
+  return rows.sort((a, b) => compareHistoryStamp(a.stamp, b.stamp, oldest));
 }

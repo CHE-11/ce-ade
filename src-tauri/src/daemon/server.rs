@@ -118,6 +118,7 @@ pub fn serve(home: PathBuf, build: String, host: Arc<dyn Host>, limits: Limits) 
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
     });
+    daemon.host.serving();
     let tray = if std::env::var_os("CE_ADE_HEADLESS").is_some() { None } else { super::tray::attach() };
     let mut sleep = super::keep_awake::Inhibitor::default();
     let mut ticked = Instant::now();
@@ -167,7 +168,10 @@ impl Daemon {
             .collect();
         ended.extend(old.iter().filter_map(|chat| chats.idle.remove(chat)));
         old.iter().for_each(|chat| drop(chats.tokens.remove(chat)));
-        let alone = self.windows().is_empty();
+        // Remote access has a connection of its own. The test desktops lose their relay with the
+        // task that started them, so there it must not keep a daemon behind.
+        let hosting = if crate::dev_pair::role().is_some() { chats.remote_hosts } else { 0 };
+        let alone = self.windows().len() <= hosting;
         {
             let mut since = self.alone_since.lock().unwrap_or_else(|e| e.into_inner());
             *since = since.filter(|_| alone).or(alone.then(Instant::now));
@@ -215,7 +219,8 @@ impl Daemon {
     fn connection(self: Arc<Self>, stream: Stream) {
         let (Ok(input), Ok(mut output), Ok(kept)) = (stream.try_clone(), stream.try_clone(), stream.try_clone()) else { return };
         // An agent runs as the same user, so the pipe's own access list cannot tell it apart.
-        if stream.peer(false).map_or(true, |pid| self.group.holds(pid)) {
+        // The daemon also uses its own pipe, for the devices that are connected.
+        if stream.peer(false).map_or(true, |pid| pid != std::process::id() && self.group.holds(pid)) {
             let _ = output.write_all(b"{\"error\":\"Agents cannot control ce-ade.\"}\n");
             return;
         }
@@ -247,7 +252,7 @@ impl Daemon {
                 outbox.send(json!({"id": id, "error": "This version of ce-ade cannot use the running daemon."}).to_string().into());
                 continue;
             }
-            // The local CLI keeps this connection open even while the relay reconnects.
+            // Remote access keeps the daemon running, even while the relay reconnects.
             if op == "host" {
                 let mut chats = self.chats();
                 let reply = if chats.closing {
@@ -268,8 +273,9 @@ impl Daemon {
                 self.log.subscribe(&outbox, after, |last, reset| json!({"id": id, "result": {"last": last, "reset": reset}}));
                 continue;
             }
-            // Listing models starts a process, and an answer waits for its turn.
-            if matches!(op.as_str(), "models" | "permission" | "question") {
+            // Listing models starts a process, an answer waits for its turn, and another computer
+            // answers when it can.
+            if matches!(op.as_str(), "models" | "permission" | "question" | "connect") {
                 let (daemon, outbox) = (self.clone(), outbox.clone());
                 std::thread::spawn(move || daemon.reply(&outbox, id, &op, message));
             } else {
@@ -340,9 +346,11 @@ impl Daemon {
                 let launch = message["launch"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
                 self.host.models(&text(&message, "provider")?, &launch)
             }
+            "connect" => self.host.connect(message["request"].take()),
             "shutdown" => {
                 let mut chats = self.chats();
-                if chats.remote_hosts > 0 && message["automatic"] == true {
+                // A newer build that replaces this daemon hosts again right away.
+                if chats.remote_hosts > 0 && message["automatic"] == true && message["replace"] != true {
                     return Err("The daemon is serving remote computers.".into());
                 }
                 if !chats.active.is_empty() && message["force"] != true {

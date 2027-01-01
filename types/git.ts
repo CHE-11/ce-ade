@@ -1,21 +1,36 @@
-export type DevPairLaunch = { role: "controller" | "agent"; key: string };
+/** The test desktop that this window belongs to, and the project it opens. */
+export type DevPairLaunch = { role: "controller" | "agent"; project: string };
 
-export type WorkspaceHostSettings = {
-  name: string; origin: string; projects: string[]; edit: boolean; files: "none" | "read" | "write";
-  execution: { tasks: string[]; terminal: boolean };
-  git: { commit: boolean; merge: boolean; publish: boolean; sync?: boolean; discard?: boolean };
+/** What a paired device may do. Each level includes the ones before it. */
+export type ConnectAccess = "chat" | "edit" | "full";
+export type ConnectDevice = {
+  id: string; name: string; online: boolean;
+  /** A controller uses this computer. An agent is a computer that this one uses. */
+  role: "controller" | "agent"; access: ConnectAccess | null;
 };
-export type WorkspaceHostRequest =
-  | { action: "status" | "stop" | "cancelInvitation" }
-  | { action: "start"; settings: WorkspaceHostSettings; enrollment?: string }
-  | { action: "revoke"; device: string }
-  | { action: "login"; enabled: boolean }
-  | { action: "invite"; projects: string[]; workspaces: string[]; allow: string[] };
-export type WorkspaceHostStatus = {
-  id: string; running: boolean; ready: boolean; status: string; error?: string; login: boolean;
-  settings?: WorkspaceHostSettings; enrolled: boolean; token?: string; invitationPending?: boolean;
-  workspaces: { id: string; name: string; project: string }[];
-  devices: { id: string; name: string; online: boolean; authorized: boolean; access: string }[];
+/** Everything Connect shows. `src-tauri/src/connect/mod.rs` saves it as connect.json. */
+export type ConnectView = {
+  revision: number; id: string; name: string; relay: string; login: boolean;
+  hosting: boolean; status: "off" | "connecting" | "online" | "offline" | "unregistered" | "failed"; error: string | null;
+  projects: string[]; devices: ConnectDevice[];
+  invite: { code: string; link: string; access: ConnectAccess; expires: number } | null;
+  /** A device that waits for someone to compare the code here. */
+  request: { name: string; match: string } | null;
+  /** This computer pairing with another one. It worked once `device` is set. */
+  joining: { status: string; match: string | null; closed: boolean; device: string | null } | null;
+};
+export type ConnectRequest =
+  | { action: "state"; after?: number; passive?: boolean; login?: boolean }
+  | { action: "configure"; name?: string; relay?: string; relayKey?: string; projects?: string[]; hosting?: boolean }
+  | { action: "pair"; access: ConnectAccess }
+  | { action: "cancelPairing" | "cancelJoin" }
+  | { action: "approve"; match: string }
+  | { action: "join"; code: string }
+  | { action: "update"; device: string; name?: string; access?: ConnectAccess }
+  | { action: "forget"; device: string };
+/** One long poll on an open connection to another computer. */
+export type ConnectReceived = {
+  revision: number; connection: number; status: string; connected: boolean; closed: boolean; packets: unknown[];
 };
 
 export type RunawayCombo = { model: string; thinking: string };
@@ -1609,6 +1624,7 @@ export interface AppSettingsPatch {
   tabStyle?: TabStyle;
   statusBarTasksView?: StatusBarTasksView;
   hiddenStatusBarItems?: string[];
+  statusBarItemOrder?: string[];
   statusBarAiUsage?: StatusBarAiUsageSettings;
   defaultProjectsFolder?: string;
   keepAwake?: KeepAwakeSettings;
@@ -1668,82 +1684,6 @@ export type TurnCapture = {
   partial: boolean;
   files: { repo: string; path: string; pair: ReviewPair | null; error: string | null }[];
 };
-
-export interface ExchangeFile { path: string; size: number; hash: string }
-export interface ComputerSelection { token: string; files: ExchangeFile[] }
-export type ComputerMode = "status" | "clone" | "pull" | "fresh" | "code" | "check" | "commit" | "publish";
-export interface ComputerBase { remote: string; github?: string; branch: string; head: string; dirty: boolean }
-export interface ComputerTask { mode: ComputerMode; base: ComputerBase; retry?: string }
-export interface ComputerReport {
-  head: string; branch: string; behind?: number; check?: string; review?: string; ready?: boolean; attempts?: number
-}
-export interface RemoteTurnConfiguration {
-  provider: string;
-  model: string;
-  thinking: ThinkingMode | null;
-  fast: boolean;
-  workMode: "simple" | "agent" | "ask" | "plan";
-  permissionMode: "read-project-strict" | "edit-project-ask";
-  capabilityRevision: number;
-  copy: boolean;
-}
-export type RemoteDecision = {id:string;prompt?:string;questions?:import("./agents").AgentQuestionItem[]};
-export interface ComputerEvent { decision?:RemoteDecision; withdraw?:string; overflow?:boolean; delta?: string; token?: string; text?: string; stage?: string; turn?: string; model?: string; edit?: boolean }
-export type WorkspacePackage = {
-  remote: string; branch: string; base: string; head: string; index: string; work: string;
-  size: number; hash: string; files: number; commits: number; excluded: number;
-};
-export type WorkspaceContext = { project: string; inbox: string; peer: string; slot: string; agent: boolean; limit: number; count: number };
-export type WorkspaceMethod = "apply" | "ff" | "merge" | "squash" | "pick";
-export type WorkspaceAction =
-  | { op:"info" } | { op:"status"; since?:string }
-  | { op:"list"; path:string; offset:number } | { op:"preview"; path:string; view:string }
-  | { op:"export"; transfer:string; base:string } | { op:"read"; transfer:string; offset:number }
-  | { op:"begin"; transfer:string; package:WorkspacePackage } | { op:"write"; transfer:string; offset:number; data:string }
-  | { op:"import"; transfer:string }
-  | { op:"review"; transfer:string; method:WorkspaceMethod; commit?:string; paths?:string[] }
-  | { op:"inspect"; transfer:string; token:string; path:string }
-  | { op:"resolve"; transfer:string; token:string; path:string; text:string|null }
-  | { op:"hunks"; transfer:string; token:string; path:string; selected:number[] }
-  | { op:"verify"; transfer:string; token:string; check:string }
-  | { op:"apply"; transfer:string; token:string };
-export type WorkspaceInfo = {remote:string; head:string; branch:string; history:string[]; format:string; origin?:string; ahead?:string; behind?:string};
-export type WorkspaceChange = {path:string; code:string; old?:string|null; stamp:string};
-export type WorkspaceStatus = Omit<WorkspaceInfo,"history"> & {revision:string; changes:WorkspaceChange[]; excluded:number; base?:string; committed?:string[]};
-export type WorkspacePage = {more:boolean; entries:{path:string; directory:boolean; size:number}[]};
-export type WorkspacePreview = {text:string|null; conflict?:boolean; base?:string|null; controller?:string|null; agent?:string|null};
-export type WorkspaceReview = {token:string; branch:string; target:string; head:string; tree?:string; method:WorkspaceMethod; paths:string[]; conflicts:string[]; folder:string};
-export type WorkspaceImport = {head:string; branch:string; paths:string[]; commits?:string[]; dirty?:boolean};
-export interface ComputerSession {
-  linked?: string;
-  config?: RemoteTurnConfiguration;
-  id: string;
-  model?: string;
-  workflow?: ComputerTask & { project: string; check?: string; additionalChecks?: string[]; reviewer?: string; remoteUrl?: string; githubOwners?: string[] };
-}
-export interface ComputerDiff { files: string[]; diff: string; commits: string; head: string; index: number; page: number; pages: number }
-export interface ComputerChange { before:string|null; after:string|null }
-export interface ComputerResult { deleted?:string[]; report?: ComputerReport; workspace: string; changed: ExchangeFile[]; conflicts: string[] }
-
-/** Keep the exchange protocol usable without loading the desktop Tauri client types. */
-export interface ExchangeNative {
-  workspace?(context:WorkspaceContext,action:WorkspaceAction):Promise<unknown>;
-  prepare(project:string|null, selections:string[]):Promise<ComputerSelection>;
-  decide?(workspace:string,turn:string,request:string,choice:"once"|"deny"|"answer",answers?:Array<string|null>):Promise<void>;
-  models?(provider:string):Promise<SessionModelCatalog>;
-  access?(provider: string): Promise<{ available: boolean; edit: boolean }>;
-  reuse?(token:string, source:string):Promise<number[]>;
-  resume?(turn:string,workspace:string,update:(event:ComputerEvent)=>void):Promise<void>;
-  read(token: string, index: number, offset: number): Promise<string>;
-  receive(inbox: string, peer: string, files: ExchangeFile[], limit: number, count: number): Promise<string>;
-  write(token: string, index: number, offset: number, data: string): Promise<void>;
-  finish(token: string): Promise<string>;
-  abort(token: string): Promise<void>;
-  run(
-    token: string, project: string | null, provider: string, edit: boolean,
-    prompt: string, update: (event: ComputerEvent) => void, session?: ComputerSession,
-  ): Promise<ComputerResult>;
-}
 
 export interface KeepAwakeSettings {
   enabled: boolean;
@@ -1837,6 +1777,7 @@ export interface AppSettings {
   /** How project tasks appear on the status bar: `all` or `popover`. */
   statusBarTasksView: StatusBarTasksView;
   hiddenStatusBarItems: string[];
+  statusBarItemOrder: string[];
   statusBarAiUsage: StatusBarAiUsageSettings;
   /** Text size of agent chat messages, in pixels. */
   chatTextSize: number;

@@ -3,7 +3,9 @@ import { applyFoldLevel, foldCommands, visibleLevels } from "../../lib/fold-leve
 import { focusedCodeEditor } from "../Editor/CodeEditor";
 import { onSecond } from "../../lib/runtime/shared-clock";
 import { listen } from "@tauri-apps/api/event";
-import { Braces, Check, CheckCircle2, Coffee, Database, GitBranch, Loader2, Minus, Plus, Sparkles, Timer, TriangleAlert, Unplug, WifiOff } from "lucide-react";
+import { Braces, Check, CheckCircle2, Coffee, Database, GitBranch, GripVertical, Loader2, Minus, Plus, Sparkles, Timer, TriangleAlert, Unplug, WifiOff } from "lucide-react";
+import { useStatusBarDrag } from "./useStatusBarDrag";
+import { useLayout } from "../../lib/stores/layout";
 import { agentServiceStatus } from "../../lib/agent-client";
 import type { AgentServiceStatus } from "../../../../types/agents";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -16,7 +18,7 @@ import { indexingLabel, useProjectIndex } from "../../lib/stores/project-index";
 import { useActiveProject, useProjects } from "../../lib/stores/projects";
 import { activeTabOf, useEditor } from "../../lib/stores/editor";
 import { lspKey, useLsp } from "../../lib/stores/lsp";
-import { useRelayStatus } from "../../lib/stores/relay-status";
+import { useConnect } from "../../lib/stores/connect";
 import { useSettings } from "../../lib/stores/settings";
 import { useFontZoom } from "../../lib/zoom";
 import type { GitUi, Workspace } from "../../lib/use-git-ui";
@@ -414,38 +416,80 @@ const sharedItems = [
 
 const workbenchItems = [
   ["offline", "Offline indicator"],
-  ["branch", "Git branch"],
-  ["gitMissing", "Git missing warning"],
+  ["branch", "Git branch", "git"],
+  ["gitMissing", "Git missing warning", "git"],
   ["index", "Project index"],
   ["tasks", "Project tasks"],
-  ["fold", "Fold levels"],
-  ["cursor", "Cursor position"],
-  ["indent", "Indentation"],
-  ["encoding", "File encoding"],
-  ["eol", "Line endings"],
-  ["lsp", "Language server"],
-  ["language", "Language"],
+  ["fold", "Fold levels", "editor"],
+  ["cursor", "Cursor position", "editor"],
+  ["indent", "Indentation", "editor"],
+  ["encoding", "File encoding", "editor"],
+  ["eol", "Line endings", "editor"],
+  ["lsp", "Language server", "editor"],
+  ["language", "Language", "editor"],
   ["relay", "Relay status"],
   ...sharedItems,
 ] as const;
 
-type StatusBarItem = typeof workbenchItems[number];
+type StatusKey = typeof workbenchItems[number][0];
+type StatusContent = Partial<Record<StatusKey, ReactNode>>;
 
-function useItemVisibility() {
+function StatusBar({ id, content }: { id: string; content: StatusContent }) {
   const hidden = useSettings(state => state.settings?.hiddenStatusBarItems);
-  return (key: StatusBarItem[0]) => !hidden?.includes(key);
-}
-
-function StatusBar({ id, items, className, children }: {
-  id: string;
-  items: readonly StatusBarItem[];
-  className: string;
-  children: ReactNode;
-}) {
-  const visible = useItemVisibility();
+  const saved = useSettings(state => state.settings?.statusBarItemOrder);
   const loaded = useSettings(state => !!state.settings);
   const bar = useRef<HTMLElement>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; trigger: HTMLElement } | null>(null);
+
+  // Unknown IDs have no match. Missing items keep their default relative order.
+  const rank = (key: string) => {
+    const index = saved?.indexOf(key) ?? -1;
+    return index < 0 ? (saved?.length ?? 0) : index;
+  };
+  const order = [...workbenchItems].sort(([a], [b]) => rank(a) - rank(b));
+  const items = order.filter(([key]) => key in content);
+  const split = items.findIndex(([key]) => key === "tasks");
+
+  function move(source: string, target: { key: string; after: boolean }) {
+    const keys = items.map(([key]) => key);
+    const from = keys.findIndex(key => key === source);
+    if (!loaded || from < 0 || source === target.key) return;
+    const [moved] = keys.splice(from, 1);
+    const to = keys.findIndex(key => key === target.key);
+    if (to < 0) return;
+    const index = to + Number(target.after);
+    if (index === from) return;
+    keys.splice(index, 0, moved);
+    // Chat mode only rearranges the shared slots in the full workbench order.
+    let slot = 0;
+    const next = order.map(([key]) => key in content ? keys[slot++] : key);
+    void useSettings.getState().saveStatusBarItemOrder(next).catch(() =>
+      toastError("Couldn’t save status bar order. Try again."));
+    if (menu) requestAnimationFrame(() => {
+      const row = document.getElementById(`${id}-toggle-${source}`);
+      row?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: "nearest" });
+    });
+  }
+
+  const drag = useStatusBarDrag(loaded, move);
+
+  function renderItems(entries: typeof items) {
+    // The group gap only separates groups, even when their items move independently.
+    let previousGroup: string | undefined;
+    return entries.map(([key, , group]) => {
+      const node = hidden?.includes(key) ? null : content[key];
+      if (!node) return null;
+      const adjacent = group && group === previousGroup;
+      previousGroup = group;
+      return (
+        <div id={`${id}-item-${key}`} key={key} {...drag(key, false,
+          cn("flex shrink-0 items-stretch empty:hidden", adjacent && "-ml-[var(--status-bar-group-gap)]"))}>
+          {node}
+        </div>
+      );
+    });
+  }
 
   return (
     <>
@@ -465,9 +509,22 @@ function StatusBar({ id, items, className, children }: {
           setMenu({ x: event.clientX || trigger.getBoundingClientRect().left, y: event.currentTarget.getBoundingClientRect().top, trigger });
         }}
         style={{ fontSize: "var(--status-bar-text-size)", minHeight: "max(1.5rem, calc(var(--status-bar-text-size) + 0.5rem))" }}
-        className={cn("flex min-h-6 shrink-0 items-stretch border-t border-zinc-800 bg-zinc-950 leading-none text-zinc-400 select-none focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-sky-500", className)}
+        className={cn("flex min-h-6 shrink-0 items-stretch border-t border-zinc-800 bg-zinc-950 leading-none text-zinc-400 select-none focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-sky-500",
+          split < 0 && "justify-end-safe gap-[var(--status-bar-group-gap)] overflow-x-auto [scrollbar-width:none]")}
       >
-        {children}
+        {split < 0 ? renderItems(items) : (
+          <>
+            <div id="status-left" className="flex min-w-0 items-stretch gap-[var(--status-bar-group-gap)] overflow-x-auto [scrollbar-width:none]">
+              {renderItems(items.slice(0, split))}
+            </div>
+            <div id={`${id}-item-tasks`} {...drag("tasks", false, "flex min-w-[4em] flex-1 items-stretch empty:min-w-0 has-[#status-tasks-popover-trigger]:min-w-max")}>
+              {!hidden?.includes("tasks") && content.tasks}
+            </div>
+            <div id="status-right" className="flex min-w-0 items-stretch gap-[var(--status-bar-group-gap)] overflow-x-auto [scrollbar-width:none]">
+              {renderItems(items.slice(split + 1))}
+            </div>
+          </>
+        )}
       </footer>
       {menu && (
         <ContextMenu id={`${id}-menu`} label="Status bar items" x={menu.x} y={menu.y} above
@@ -476,14 +533,26 @@ function StatusBar({ id, items, className, children }: {
             setMenu(null);
             (menu.trigger.isConnected && !menu.trigger.matches(":disabled") ? menu.trigger : bar.current)?.focus({ preventScroll: true });
           }}>
-          {items.map(([key, label]) => {
-            const checked = visible(key);
+          {items.map(([key, label], index) => {
+            const checked = !hidden?.includes(key);
             const itemId = `${id}-toggle-${key}`;
             return (
-              <ContextMenuItem key={key} id={itemId} label={label} checked={checked} disabled={!loaded}
-                icon={<Check id={`${itemId}-check`} aria-hidden="true" className={cn(!checked && "invisible")} />}
-                onClick={() => void useSettings.getState().toggleStatusBarItem(key).catch(() =>
-                  toastError("Couldn’t save status bar items. Try again."))} />
+              <div id={`${itemId}-row`} key={key} {...drag(key, true)}
+                onKeyDown={event => {
+                  if (!event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  const down = event.key === "ArrowDown";
+                  const neighbor = items[index + (down ? 1 : -1)];
+                  if (neighbor) move(key, { key: neighbor[0], after: down });
+                }}>
+                <ContextMenuItem id={itemId} label={label} checked={checked} disabled={!loaded}
+                  title="Toggle visibility. Drag or use Alt + Up/Down to move."
+                  icon={<Check id={`${itemId}-check`} aria-hidden="true" className={cn(!checked && "invisible")} />}
+                  trailing={<GripVertical id={`${itemId}-grip`} aria-hidden="true" className="shrink-0 cursor-grab touch-none text-zinc-500" />}
+                  onClick={() => void useSettings.getState().toggleStatusBarItem(key).catch(() =>
+                    toastError("Couldn’t save status bar items. Try again."))} />
+              </div>
             );
           })}
         </ContextMenu>
@@ -493,28 +562,26 @@ function StatusBar({ id, items, className, children }: {
 }
 
 const relayIndicators = {
-  setup: { label: "Set up relay", Icon: Unplug, color: "" },
-  stopped: { label: "Relay stopped", Icon: Unplug, color: "" },
-  connecting: { label: "Relay connecting…", Icon: Loader2, color: "motion-safe:animate-spin" },
-  reconnecting: { label: "Relay reconnecting…", Icon: Loader2, color: "motion-safe:animate-spin text-amber-400" },
-  connected: { label: "Relay connected", Icon: CheckCircle2, color: "text-emerald-400" },
-  controller: { label: "Controller only", Icon: TriangleAlert, color: "text-amber-400" },
-  failed: { label: "Relay failed", Icon: TriangleAlert, color: "text-amber-400" },
+  off: { label: "Remote access off", Icon: Unplug, color: "" },
+  connecting: { label: "Remote access connecting…", Icon: Loader2, color: "motion-safe:animate-spin" },
+  offline: { label: "Remote access reconnecting…", Icon: Loader2, color: "motion-safe:animate-spin text-amber-400" },
+  online: { label: "Remote access on", Icon: CheckCircle2, color: "text-emerald-400" },
+  unregistered: { label: "Remote access needs the relay key", Icon: TriangleAlert, color: "text-amber-400" },
+  failed: { label: "Remote access failed", Icon: TriangleAlert, color: "text-amber-400" },
 };
 
 function RelayStatusItem() {
-  const status = useRelayStatus();
+  const status = useConnect(state => state.view?.hosting ? state.view.status : undefined);
+  const error = useConnect(state => state.view?.error);
   if (!status) return null;
-  const { label, Icon, color } = relayIndicators[status.phase];
+  const { label, Icon, color } = relayIndicators[status];
   return (
-    <Item id="status-relay" title={`${status.detail || label} — Open Connect`}
+    <Item id="status-relay" title={`${error || label} — Open Connect`}
       onClick={() => useLayout.getState().showTool("connect")}
       className="focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-500">
       <Icon id="status-relay-icon" aria-hidden="true" className={cn("size-[1.1em]", color)} />
       <span id="status-relay-label" className="sr-only lg:not-sr-only">{label}</span>
-      {(status.phase === "failed" || status.phase === "controller") && status.detail && (
-        <span id="status-relay-reason" className="sr-only">. {status.detail.replace(/[.!]$/, "")}</span>
-      )}
+      {error && <span id="status-relay-reason" className="sr-only">. {error.replace(/[.!]$/, "")}</span>}
       <span id="status-relay-action" className="sr-only">. Open Connect</span>
     </Item>
   );
@@ -568,8 +635,7 @@ function KeepAwakeItem() {
 
 type StatusControlsProps = { updates: AppUpdates; onOpenEditorSettings: () => void };
 
-function StatusControls({ updates, onOpenEditorSettings }: StatusControlsProps) {
-  const visible = useItemVisibility();
+function useStatusControls({ updates, onOpenEditorSettings }: StatusControlsProps) {
   const zoom = useFontZoom();
   const [version, setVersion] = useState<string | null>(null);
 
@@ -579,12 +645,12 @@ function StatusControls({ updates, onOpenEditorSettings }: StatusControlsProps) 
       .catch(() => setVersion(null));
   }, []);
 
-  return (
-    <>
-      {visible("aiUsage") && <AIUsageStatusItem />}
-      {visible("keepAwake") && <KeepAwakeItem />}
-      {visible("completion") && <InlineCompletionItem onOpenEditorSettings={onOpenEditorSettings} />}
-      {visible("zoom") && <Group id="status-group-zoom">
+  return {
+    aiUsage: <AIUsageStatusItem />,
+    keepAwake: <KeepAwakeItem />,
+    completion: <InlineCompletionItem onOpenEditorSettings={onOpenEditorSettings} />,
+    zoom: (
+      <Group id="status-group-zoom">
         <span id="status-zoom" className="flex h-full items-center px-1">
           <button
             id="status-zoom-out"
@@ -618,30 +684,27 @@ function StatusControls({ updates, onOpenEditorSettings }: StatusControlsProps) 
             <Plus id="status-zoom-in-icon" className="size-[1em]" />
           </button>
         </span>
-      </Group>}
-      {visible("version") && (updates.availableVersion ? (
-        <Group id="status-group-version">
-          <Item id="status-update" onClick={updates.showPending} className="text-sky-300" title={`Update to v${updates.availableVersion}`}>
-            Update to v{updates.availableVersion}
-          </Item>
-        </Group>
-      ) : version ? (
-        <Group id="status-group-version">
-          <Item id="status-version" className="text-zinc-600" title={`ce-ade ${version}`}>
-            v{version}
-          </Item>
-        </Group>
-      ) : null)}
-    </>
-  );
+      </Group>
+    ),
+    version: updates.availableVersion ? (
+      <Group id="status-group-version">
+        <Item id="status-update" onClick={updates.showPending} className="text-sky-300" title={`Update to v${updates.availableVersion}`}>
+          Update to v{updates.availableVersion}
+        </Item>
+      </Group>
+    ) : version ? (
+      <Group id="status-group-version">
+        <Item id="status-version" className="text-zinc-600" title={`ce-ade ${version}`}>
+          v{version}
+        </Item>
+      </Group>
+    ) : null,
+  };
 }
 
 export function ChatModeStatusBar(props: StatusControlsProps) {
-  return (
-    <StatusBar id="chat-mode-status-bar" items={sharedItems} className="justify-end gap-[var(--status-bar-group-gap)]">
-      <StatusControls {...props} />
-    </StatusBar>
-  );
+  const content = useStatusControls(props);
+  return <StatusBar id="chat-mode-status-bar" content={content} />;
 }
 
 export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProjects }: Props) {
@@ -655,7 +718,7 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
   const project = useEditor((state) => state.project);
   const editorSettings = useSettings((state) => state.editor);
   const status = workspace.activeStatus;
-  const visible = useItemVisibility();
+  const controls = useStatusControls({ updates, onOpenEditorSettings: () => useEditor.getState().openSettings("editor") });
 
   const showDoc = tab?.kind === "file" && doc?.status === "ready";
   const languageServer =
@@ -666,106 +729,91 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
   const lspProblem = liveServer?.state === "notFound" || liveServer?.state === "crashed" || liveServer?.state === "error";
   const lspTitle = liveServer?.message ? `${languageServer?.label}: ${liveServer.message}` : `${languageServer?.label ?? ""} language server`;
 
-  return (
-    <StatusBar id="workbench-status-bar" items={workbenchItems} className="justify-between">
-      <div id="status-left" className="flex min-w-0 items-stretch gap-[var(--status-bar-group-gap)] overflow-hidden">
-        {visible("offline") && !online ? (
-          <Group id="status-group-offline">
-            <Item
-              id="status-offline"
-              className="text-amber-300"
-              title={checking ? "Checking connection…" : "Offline mode — click to check connection"}
-              onClick={() => void checkOnline()}
-            >
-              <WifiOff id="status-offline-icon" className="size-[1.1em]" />
-              <span id="status-offline-label">{checking ? "Checking…" : "Offline"}</span>
-            </Item>
-          </Group>
-        ) : null}
-        {!allProjects && (status || !workspace.gitReady) ? (
-          <Group id="status-group-git">
-            {visible("branch") && status ? (
-              <Item
-                id="status-branch"
-                title="Switch or create a branch"
-                onClick={workspace.activePath ? () => ui.openBranches(workspace.activePath as string) : undefined}
-                className="text-zinc-300"
-              >
-                <GitBranch id="status-branch-icon" className="size-[1.1em]" />
-                <span id="status-branch-label" className="flex">
-                  <span id="status-branch-name" className="max-w-40 truncate">
-                    {status.detached ? `(${status.branch.slice(0, 7)})` : status.branch}
-                  </span>
-                  <span id="status-branch-dirty" className={cn(!status.dirty && "invisible")}>*</span>
-                </span>
-              </Item>
-            ) : null}
-            {/* {status && (status.ahead > 0 || status.behind > 0) ? (
-              <Item id="status-sync" title="Pull or push" onClick={status.behind > 0 ? workspace.requestPullActive : workspace.requestPushActive}>
-                <ArrowDown id="status-sync-down" className="size-[1em]" />
-                <span id="status-sync-behind">{status.behind}</span>
-                <ArrowUp id="status-sync-up" className="size-[1em]" />
-                <span id="status-sync-ahead">{status.ahead}</span>
-              </Item>
-            ) : null} */}
-            {visible("gitMissing") && !workspace.gitReady ? (
-              <Item id="status-git-missing" className="text-amber-300" title="Install Git and make sure git is on PATH">
-                <TriangleAlert id="status-git-missing-icon" className="size-[1.1em]" />
-                Git missing
-              </Item>
-            ) : null}
-          </Group>
-        ) : null}
-        {visible("index") && hasProject && !allProjects ? (
-          <Group id="status-group-index">
-            <IndexStatusItem index={index} />
-          </Group>
-        ) : null}
-      </div>
-      {visible("tasks") && hasProject && !allProjects ? <TaskStatusItems /> : null}
-      <div id="status-right" className="flex shrink-0 items-stretch gap-[var(--status-bar-group-gap)]">
-        {showDoc ? (
-          <Group id="status-group-editor">
-            {visible("fold") && <div id="status-fold-levels" className="flex items-stretch tabular-nums">
-              {visibleLevels(editorSettings.foldLevels).map(level => (
-                <button id={`status-fold-${level}`} key={level} type="button" title={foldCommands[level].label}
-                  aria-label={foldCommands[level].label} className="min-w-4 px-1 hover:bg-zinc-800 hover:text-zinc-100"
-                  onMouseDown={event => event.preventDefault()}
-                  onClick={() => void applyFoldLevel(focusedCodeEditor(), level, editorSettings.foldSubLevels)}>
-                  {level || "∞"}
-                </button>
-              ))}
-            </div>}
-            {visible("cursor") && <CursorPosition />}
-            {visible("indent") && <Item id="status-indent">{editorSettings.insertSpaces ? `Spaces: ${editorSettings.tabSize}` : `Tab size: ${editorSettings.tabSize}`}</Item>}
-            {visible("encoding") && <Item id="status-encoding">{ENCODING_LABELS[doc.encoding] ?? doc.encoding}</Item>}
-            {visible("eol") && <Item id="status-eol">{doc.eol === "crlf" ? "CRLF" : "LF"}</Item>}
-            {visible("lsp") && languageServer ? (
-              <Item
-                id="status-lsp"
-                title={lspTitle}
-                onClick={() => useEditor.getState().openSettings("editor")}
-                className={lspProblem ? "text-amber-300" : undefined}
-              >
-                {liveServer?.state === "starting" || liveServer?.progress ? (
-                  <Loader2 id="status-lsp-spinner" className="size-[1em] animate-spin" />
-                ) : lspProblem ? (
-                  <TriangleAlert id="status-lsp-warning" className="size-[1em]" />
-                ) : (
-                  <Braces id="status-lsp-icon" className="size-[1em]" />
-                )}
-                <span id="status-lsp-label" className="max-w-48 truncate">
-                  {liveServer?.progress ?? (lspProblem ? `${languageServer.label}: ${liveServer?.state === "notFound" ? "not installed" : "stopped"}` : languageServer.label)}
-                </span>
-              </Item>
-            ) : null}
-            {visible("language") && <Item id="status-language" className="capitalize">{doc.language}</Item>}
-          </Group>
-        ) : null}
-        {visible("relay") && <RelayStatusItem />}
-        <StatusControls updates={updates} onOpenEditorSettings={() => useEditor.getState().openSettings("editor")} />
-      </div>
-    </StatusBar>
-  );
+  const content = {
+    offline: !online ? (
+      <Group id="status-group-offline">
+        <Item
+          id="status-offline"
+          className="text-amber-300"
+          title={checking ? "Checking connection…" : "Offline mode — click to check connection"}
+          onClick={() => void checkOnline()}
+        >
+          <WifiOff id="status-offline-icon" className="size-[1.1em]" />
+          <span id="status-offline-label">{checking ? "Checking…" : "Offline"}</span>
+        </Item>
+      </Group>
+    ) : null,
+    branch: !allProjects && status ? (
+      <Group id="status-group-git">
+        <Item
+          id="status-branch"
+          title="Switch or create a branch"
+          onClick={workspace.activePath ? () => ui.openBranches(workspace.activePath as string) : undefined}
+          className="text-zinc-300"
+        >
+          <GitBranch id="status-branch-icon" className="size-[1.1em]" />
+          <span id="status-branch-label" className="flex">
+            <span id="status-branch-name" className="max-w-40 truncate">
+              {status.detached ? `(${status.branch.slice(0, 7)})` : status.branch}
+            </span>
+            <span id="status-branch-dirty" className={cn(!status.dirty && "invisible")}>*</span>
+          </span>
+        </Item>
+      </Group>
+    ) : null,
+    gitMissing: !allProjects && !workspace.gitReady ? (
+      <Item id="status-git-missing" className="text-amber-300" title="Install Git and make sure git is on PATH">
+        <TriangleAlert id="status-git-missing-icon" className="size-[1.1em]" />
+        Git missing
+      </Item>
+    ) : null,
+    index: hasProject && !allProjects ? (
+      <Group id="status-group-index">
+        <IndexStatusItem index={index} />
+      </Group>
+    ) : null,
+    tasks: hasProject && !allProjects ? <TaskStatusItems /> : null,
+    fold: showDoc && (
+      <Group id="status-group-editor">
+        <div id="status-fold-levels" className="flex items-stretch tabular-nums">
+          {visibleLevels(editorSettings.foldLevels).map(level => (
+            <button id={`status-fold-${level}`} key={level} type="button" title={foldCommands[level].label}
+              aria-label={foldCommands[level].label} className="min-w-4 px-1 hover:bg-zinc-800 hover:text-zinc-100"
+              onMouseDown={event => event.preventDefault()}
+              onClick={() => void applyFoldLevel(focusedCodeEditor(), level, editorSettings.foldSubLevels)}>
+              {level || "∞"}
+            </button>
+          ))}
+        </div>
+      </Group>
+    ),
+    cursor: showDoc && <CursorPosition />,
+    indent: showDoc && <Item id="status-indent">{editorSettings.insertSpaces ? `Spaces: ${editorSettings.tabSize}` : `Tab size: ${editorSettings.tabSize}`}</Item>,
+    encoding: showDoc && <Item id="status-encoding">{ENCODING_LABELS[doc.encoding] ?? doc.encoding}</Item>,
+    eol: showDoc && <Item id="status-eol">{doc.eol === "crlf" ? "CRLF" : "LF"}</Item>,
+    lsp: showDoc && languageServer ? (
+      <Item
+        id="status-lsp"
+        title={lspTitle}
+        onClick={() => useEditor.getState().openSettings("editor")}
+        className={lspProblem ? "text-amber-300" : undefined}
+      >
+        {liveServer?.state === "starting" || liveServer?.progress ? (
+          <Loader2 id="status-lsp-spinner" className="size-[1em] animate-spin" />
+        ) : lspProblem ? (
+          <TriangleAlert id="status-lsp-warning" className="size-[1em]" />
+        ) : (
+          <Braces id="status-lsp-icon" className="size-[1em]" />
+        )}
+        <span id="status-lsp-label" className="max-w-48 truncate">
+          {liveServer?.progress ?? (lspProblem ? `${languageServer.label}: ${liveServer?.state === "notFound" ? "not installed" : "stopped"}` : languageServer.label)}
+        </span>
+      </Item>
+    ) : null,
+    language: showDoc && <Item id="status-language" className="capitalize">{doc.language}</Item>,
+    relay: <RelayStatusItem />,
+    ...controls,
+  } satisfies Record<StatusKey, ReactNode>;
+
+  return <StatusBar id="workbench-status-bar" content={content} />;
 }
-import { useLayout } from "../../lib/stores/layout";

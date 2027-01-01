@@ -114,7 +114,7 @@ fn received(epoch: &str, event: Option<Value>) {
 }
 
 /// Reads events from one connection. The epoch is known only after the greeting.
-fn connect(start: bool) -> Result<Client, String> {
+fn dial(start: bool) -> Result<Client, String> {
     let known: Arc<OnceLock<String>> = Arc::default();
     let name = known.clone();
     let on_event = move |event: Option<Value>| {
@@ -149,19 +149,19 @@ fn client(start: bool) -> Result<Arc<Client>, String> {
     if CLOSING.load(Ordering::SeqCst) {
         return Err("ce-ade is closing.".into());
     }
-    let mut client = connect(start)?;
+    let mut client = dial(start)?;
     let build = std::env::current_exe().map_err(|error| error.to_string()).and_then(|exe| launch::build_id(&exe))?;
     if start && client.hello().build != build
         && launch::build_version(&client.hello().build) == launch::build_version(&build)
     {
         // Refused while a turn runs. The old daemon then stays until the next idle connection.
-        if client.call(json!({"op": "shutdown", "automatic": true}), CALL_WAIT).is_ok() {
+        if client.call(json!({"op": "shutdown", "automatic": true, "replace": true}), CALL_WAIT).is_ok() {
             let end = Instant::now() + Duration::from_secs(25);
             while client.alive() && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(50));
             }
             drop(client);
-            client = connect(true)?;
+            client = dial(true)?;
         }
     }
     subscribe(client)
@@ -222,6 +222,11 @@ fn sync_keep_awake(client: &Client) {
 
 fn call(message: Value) -> Result<Value, String> {
     client(false)?.call(message, CALL_WAIT)
+}
+
+/// Asks the daemon about other computers. An answer can take as long as one long poll.
+pub(crate) fn connect(request: Value) -> Result<Value, String> {
+    client(true)?.call(json!({"op": "connect", "request": request}), Duration::from_secs(40))
 }
 
 /// Starts the daemon while the user is still typing.
@@ -308,7 +313,7 @@ pub fn update_service(epoch: &str) -> Result<ServiceStatus, String> {
     }
     // Another window may have already updated and subscribed to this build.
     if current_client().is_none() {
-        let next = connect(true)?;
+        let next = dial(true)?;
         if next.hello().build != build {
             return Err("A different daemon is running. Check its status before updating.".into());
         }
@@ -337,7 +342,7 @@ pub(crate) fn shutdown(keep: bool) {
     let keep = take_close_keep().unwrap_or(keep);
     CLOSING.store(true, Ordering::SeqCst);
     if !keep && let Some(client) = control_client() {
-        // A user-started remote host outlives the desktop, including its running turns.
+        // Remote access outlives the desktop, including its running turns.
         let _ = client.stop_on_close(CALL_WAIT);
     }
     with_link(|link| link.client.take());
@@ -482,25 +487,6 @@ fn clear_permission(app: &AppHandle, turn: &str, id: &Value) {
 }
 
 /// Follows one turn of the daemon.
-fn command_summary(command: Option<&str>) -> &'static str {
-    let mut words=command.unwrap_or_default().split_whitespace();
-    match (words.next(),words.next()) {
-        (Some("cargo"),Some("test")) => "cargo test",
-        (Some("cargo"),Some("check")) => "cargo check",
-        (Some("cargo"),Some("build")) => "cargo build",
-        (Some("git"),Some("status")) => "git status",
-        (Some("git"),Some("diff")) => "git diff",
-        (Some("git"),Some("log")) => "git log",
-        (Some("pnpm"),Some("ts:check")) => "pnpm ts:check",
-        (Some("pnpm"),Some("test")) => "pnpm test",
-        (Some("npm"),Some("test")) => "npm test",
-        (Some("node"),Some("--test")) => "node --test",
-        (Some("pytest"),_) => "pytest",
-        (Some("rg"),_) => "Search project",
-        _ => "Run command",
-    }
-}
-
 struct View<'a> {
     /// `None` keeps the turn out of the chat.
     app: Option<&'a AppHandle>,
@@ -570,10 +556,6 @@ impl View<'_> {
     }
 
     fn watch(&mut self) -> Result<Finished, String> {
-        self.watch_with(None)
-    }
-
-    fn watch_with(&mut self, computer: Option<(&AtomicBool, &tauri::ipc::Channel<Value>)>) -> Result<Finished, String> {
         let turn = self.source;
         let me = with_link(|link| {
             let stream = link.streams.entry(turn.to_owned()).or_default();
@@ -608,55 +590,7 @@ impl View<'_> {
                     let answered: HashSet<String> = events.iter()
                         .filter(|event| matches!(event["event"].as_str(), Some("permissionCleared" | "questionCleared")))
                         .filter_map(|event| event["data"]["id"].as_str().map(str::to_owned)).collect();
-                    let before = self.tracker.reply.len();
-                    let result = events.iter().find_map(|event| {
-                        if let Some((_, channel)) = computer {
-                            let data = &event["data"];
-                            let id=data["id"].as_str().unwrap_or_default();
-                            match event["event"].as_str() {
-                                Some("permissionCleared"|"questionCleared") => {let _=channel.send(json!({"withdraw":id}));}
-                                Some("permission") if !answered.contains(id) => {
-                                    let preview=data["preview"].as_str().unwrap_or_default().replace(&self.request.project,".");
-                                    if preview.is_empty() || preview.len()>4096 {
-                                        let _=permission(turn,id,"deny");
-                                    } else {
-                                        let _=channel.send(json!({"decision":{"id":id,"prompt":preview}}));
-                                    }
-                                }
-                                Some("question") if !answered.contains(id) => {
-                                    if let Ok((_,questions))=crate::agent_questions::normalize_questions(&data["body"]) {
-                                        let _=channel.send(json!({"decision":{"id":id,"questions":questions}}));
-                                    } else {
-                                        let _=call(json!({"op":"question","turn":turn,"request":id,"answers":null}));
-                                    }
-                                }
-                                _=>{}
-                            }
-                            if event["event"] == "update" && data["sessionUpdate"] == "tool_call" {
-                                // Never relay raw inputs, output, paths or provider-supplied titles.
-                                let label = match data["kind"].as_str() {
-                                    Some("read") => "Read file", Some("edit") => "Edit file",
-                                    Some("search") => "Search project", Some("execute") => command_summary(data["rawInput"]["command"].as_str()),
-                                    Some("delete") => "Delete file", _ => "Use tool",
-                                };
-                                let _ = channel.send(json!({"stage":label}));
-                            }
-                        }
-                        self.show(event, &answered)
-                    });
-                    if let Some((stop, reply)) = computer {
-                        if before != self.tracker.reply.len() && !stop.load(Ordering::Acquire) {
-                            if self.tracker.reply.len() > 256 * 1024 {
-                                stop.store(true,Ordering::Release);
-                                let _=reply.send(json!({"overflow":true}));
-                            } else if reply.send(if seen==events.len() || before==0 {
-                                json!({"text":self.tracker.reply})
-                            } else { json!({"delta":self.tracker.reply.get(before..).unwrap_or_default()}) }).is_err() {
-                                stop.store(true, Ordering::Release);
-                            }
-                        }
-                    }
-                    if let Some(finished) = result {
+                    if let Some(finished) = events.iter().find_map(|event| self.show(event, &answered)) {
                         break finished;
                     }
                 }
@@ -673,8 +607,7 @@ impl View<'_> {
                     std::thread::sleep(Duration::from_millis(100));
                 },
             }
-            let stop = || computer.is_some_and(|(stop, _)| stop.load(Ordering::Acquire))
-                || (security_test::requested(self.request) && pipeline::cancelled(&self.request.turn_id))
+            let stop = || (security_test::requested(self.request) && pipeline::cancelled(&self.request.turn_id))
                 || prompt_stop::stopped() || running_lock().get(&self.request.turn_id).is_some_and(|run| run.cancelled);
             if !stopped && stop() && !CLOSING.load(Ordering::SeqCst) {
                 stopped = call(json!({"op": "cancel", "turn": turn})).is_ok();
@@ -839,100 +772,6 @@ pub(super) fn temporary_chat() -> String {
     format!("{TEMPORARY}{}", uuid::Uuid::new_v4())
 }
 
-pub(crate) fn computer_decide(workspace:uuid::Uuid,turn:&str,id:&str,choice:&str,
-    answers:Option<Vec<Option<String>>>) -> Result<(),String> {
-    let (rules,chat,_) = started(turn).ok_or("Request expired.")?;
-    if chat!=format!("once-computer-{workspace}") || rules.request.turn_id!=turn || id.is_empty() || id.len()>128 {
-        return Err("Computer session changed.".into());
-    }
-    if answers.as_ref().is_some_and(|rows| choice != "answer" || rows.len() > crate::agent_questions::MAX_QUESTIONS ||
-        rows.iter().flatten().any(|answer| answer.encode_utf16().count() > 8000)) {
-        return Err("Invalid remote answer.".into());
-    }
-    match choice {
-        "once"|"deny"=>permission(turn,id,choice),
-        "answer"=>call(json!({"op":"question","turn":turn,"request":id,"answers":answers})).map(drop),
-        _=>Err("Unknown decision.".into()),
-    }
-}
-
-/// Attach only to the computer turn bound to this locally generated workspace.
-/// A reconnect never sends a second prompt to the provider.
-pub(crate) fn resume_computer(turn:&str, workspace:uuid::Uuid, stopped:&AtomicBool,
-    reply:&tauri::ipc::Channel<Value>) -> Result<(),String> {
-    client(false)?;
-    let end=Instant::now()+Duration::from_secs(3);
-    let (rules,chat,_) = loop {
-        if let Some(record)=started(turn) {break record;}
-        if Instant::now()>=end {return Err("Previous session is no longer available.".into());}
-        std::thread::sleep(Duration::from_millis(40));
-    };
-    if chat!=format!("once-computer-{workspace}") || rules.request.turn_id!=turn {
-        return Err("Computer session changed.".into());
-    }
-    let mut view=View{app:None, request:&rules.request,source:turn,tracker:Default::default()};
-    let finished=view.watch_with(Some((stopped,reply)))?;
-    match finished.status {
-        Status::Done=>Ok(()),
-        Status::Cancelled=>Err("Job cancelled.".into()),
-        Status::Timeout=>Err("Remote agent timed out.".into()),
-        _=>Err("Remote agent failed.".into()),
-    }
-}
-
-/// Private computer workspace with optional Agent-local provider continuity.
-pub(crate) fn computer_turn(
-    app: &AppHandle, request: &mut PromptRequest, stopped: &AtomicBool, reply: &tauri::ipc::Channel<Value>,
-    session: Option<uuid::Uuid>, supervised: bool,
-) -> Result<String, String> {
-    // Small explicit media selections also use the ordinary provider image blocks.
-    // Large project manifests stay on disk and are referenced by workspace path.
-    if request.rule_paths.len() <= 8 {
-        let mut budget = MAX_IMAGE_BYTES;
-        for name in &request.rule_paths {
-            let path = Path::new(&request.project).join(name);
-            let Some(kind) = media_kind(&path) else { continue };
-            let size = fs::metadata(&path).map_err(|e| e.to_string())?.len();
-            if size > budget { continue; }
-            budget -= size;
-            request.attachments.push(AgentAttachment {
-                name: name.clone(), mime: mime_for(&path, "", kind), kind: kind_name(kind).into(),
-                path: path.to_string_lossy().into_owned(),
-            });
-        }
-    }
-    protection::prepare(request)?;
-    request.prompt = prompt_payload(&simple::input(request)?, &request.attachments)?;
-    let chat = session.map_or_else(temporary_chat, |id| format!("once-computer-{id}"));
-    let mut tools=Vec::new();
-    if supervised && !request.simple_turn() {
-        let server=crate::agent_questions::agent_server(&request.project,&request.session)?;
-        tools=mcp_document(&[server])["mcpServers"].take().as_array().cloned().unwrap_or_default();
-        let guidance=match request.work_mode.as_deref() {
-            Some("ask")=>"Answer the question using the workspace. Read only.",
-            Some("plan")=>"Investigate read only. Return a Markdown implementation plan with a title and checklist. Ask clarifying questions when needed.",
-            _=>"Work within the isolated workspace. Use the question tool if clarification is required.",
-        };
-        request.prompt=format!("{guidance}\n{}",request.prompt);
-    }
-    let mut spec = spec(None, request, &chat, tools)?;
-    spec.rules["supervised"]=json!(supervised);
-    spec.rules["computer"] = json!(true);
-    spec.rules["memory"] = json!(Memory::of(Some(app)));
-    spec.temporary = session.is_none();
-    spec.unattended = true;
-    spec.launch.clear();
-    if stopped.load(Ordering::Acquire) { return Err("Job cancelled.".into()); }
-    begin(request, &spec)?;
-    let mut view = View { app: None, request, source: &spec.turn, tracker: Default::default() };
-    let finished = view.watch_with(Some((stopped, reply)))?;
-    match finished.status {
-        Status::Done => Ok(view.tracker.reply),
-        Status::Cancelled => Err("Job cancelled.".into()),
-        _ => Err(finished.message.unwrap_or_else(|| "Remote agent failed.".into())),
-    }
-}
-
 pub(super) fn temporary(id: &str) -> bool {
     id.starts_with(TEMPORARY)
 }
@@ -988,7 +827,11 @@ pub(super) struct Model {
 
 /// Asks the provider which models the account can use, and keeps the answer for the next start.
 pub(super) fn models(agent: &str) -> Result<Vec<Model>, String> {
-    let list = client(true)?.call(json!({"op": "models", "provider": agent, "launch": host::custom_launch(agent).unwrap_or_default()}), MODELS_WAIT)?;
+    models_with_client(client(true)?.as_ref(), agent)
+}
+
+pub(super) fn models_with_client(connection: &Client, agent: &str) -> Result<Vec<Model>, String> {
+    let list = connection.call(json!({"op": "models", "provider": agent, "launch": host::custom_launch(agent).unwrap_or_default()}), MODELS_WAIT)?;
     let mut models: Vec<Model> = serde_json::from_value(list).map_err(|error| format!("{agent} sent a model list that ce-ade cannot read: {error}"))?;
     models.retain(|model| !model.id.trim().is_empty());
     if models.is_empty() {

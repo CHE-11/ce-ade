@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { useInstalledMobileApp } from "../../hooks/useInstalledMobileApp";
 import type { Snapshot } from "../../lib/api";
 import type { Catalog, Chat, Request } from "../../lib/catalog";
-import type { Feed, MobileClient } from "../../lib/hosted";
+import type { Feed, MobileClient } from "../../lib/feed";
 
 // The connected shell reads device preferences and viewport state on mount.
 const CompanionShell = dynamic(
@@ -239,7 +239,7 @@ export function DemoShell({ snapshot }: { snapshot: Snapshot }) {
     if (!Object.keys(catalogs).length) router.replace("/");
   }, [catalogs, router]);
   const feed: Feed = {
-    kind: "mobile", me: "demo", online: true, commands,
+    me: "demo", online: true, commands,
     peers: Object.keys(catalogs).map(device => ({ device, session: device })),
     threads: Object.entries(catalogs).filter(([device]) => !disconnected.includes(device)).map(([device, catalog]) => ({
       device, thread: snapshot.desktop, surface: "Agent Chat", title: device, messages: [], catalog,
