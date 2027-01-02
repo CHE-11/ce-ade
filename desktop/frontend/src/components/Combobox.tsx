@@ -9,6 +9,7 @@ type Props<T extends string | number> = {
   name?: string;
   value?: T;
   onValueChange?: (value: string) => void;
+  onOpenChange?: (open: boolean) => void;
   children: ReactNode;
   disabled?: boolean;
   searchable?: boolean;
@@ -27,7 +28,7 @@ type Props<T extends string | number> = {
 
 export function Combobox<T extends string | number>({
   id, value, name, children, className, disabled, title, placeholder = "Select…", size = "compact",
-  searchable, searchLabel = "Search options", placeholderIcon, onValueChange, iconFor, renderValue, renderOption, ...labels
+  searchable, searchLabel = "Search options", placeholderIcon, onValueChange, onOpenChange, iconFor, renderValue, renderOption, ...labels
 }: Props<T>) {
   const uid = useId();
   const base = id ?? "choice-" + uid;
@@ -49,12 +50,14 @@ export function Combobox<T extends string | number>({
   const expanded = open && !disabled;
 
   function close() {
+    onOpenChange?.(false);
     setOpen(false);
     setClosing(!!menu.current && !window.matchMedia("(prefers-reduced-motion: reduce)").matches);
     buffer.current.text = "";
   }
 
   function show() {
+    onOpenChange?.(true);
     setClosing(false);
     setQuery("");
     setOpen(true);

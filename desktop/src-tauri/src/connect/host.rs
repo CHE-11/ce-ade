@@ -529,7 +529,7 @@ impl Host {
             return;
         }
         // Reading a large folder or a diff must not hold up an approval.
-        if matches!(packet["request"]["op"].as_str(), Some("models" | "pickerQuota" | "search" | "fileIndex" | "changes" | "diff" | "review" | "inspect")) {
+        if matches!(packet["request"]["op"].as_str(), Some("models" | "pickerQuota" | "search" | "fileIndex" | "worktrees" | "changes" | "diff" | "review" | "inspect")) {
             if self.slow.fetch_add(1, Ordering::SeqCst) >= SLOW {
                 self.slow.fetch_sub(1, Ordering::SeqCst);
                 return self.reply(&sid, &device, &packet, None, Err("The host is busy. Try again.".into()));
@@ -603,6 +603,7 @@ impl Host {
                 if op == "list" {
                     let events = self.events.lock().unwrap_or_else(|error| error.into_inner());
                     result["protocol"] = json!(1);
+                    result["daemonVersion"] = json!(env!("CARGO_PKG_VERSION"));
                     result["receipts"] = json!(true);
                     result["instance"] = json!(events.instance);
                     result["sequence"] = json!(events.sequence);

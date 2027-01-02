@@ -112,6 +112,9 @@ export function projectGitAccess(project: string) {
 export function listWorktrees(project:string, repo:string) {
   return invoke<Checkout[]>("list_worktrees",{project,repo});
 }
+export function worktreeReview(project: string, repo: string, row: Checkout) {
+  return invoke<import("../../../types/git").WorktreeReview>("worktree_review", { project, repo, row });
+}
 export function worktreeStatus(project:string, repo:string, row:Checkout) {
   return invoke<import("../../../types/git").CheckoutChange[]>("worktree_status",{project,repo,row});
 }

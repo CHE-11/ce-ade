@@ -202,6 +202,79 @@ pub fn status(project: &str, relative: &str, row: Checkout) -> Result<Vec<Checko
     super::diff::checkout_changes(&path)
 }
 
+/// Resolve local refs only. A worktree's upstream may be its own published branch,
+/// so upstream ahead/behind counts don't tell us whether main contains its work.
+pub(crate) fn comparison_target(path: &Path) -> Result<Option<(String, String)>, String> {
+    let refs = git(path, &["for-each-ref", "--format=%(refname) %(objectname)",
+        "refs/heads/main", "refs/remotes/origin/main", "refs/heads/master", "refs/remotes/origin/master",
+        "refs/remotes/origin/HEAD"])?;
+    for (name, label) in [("refs/heads/main", "main"), ("refs/remotes/origin/main", "origin/main"),
+        ("refs/heads/master", "master"), ("refs/remotes/origin/master", "origin/master"),
+        ("refs/remotes/origin/HEAD", "origin/HEAD")] {
+        if let Some(hash) = refs.lines().filter_map(|line| line.split_once(' '))
+            .find_map(|(key, hash)| (key == name).then_some(hash)) {
+            return Ok(Some((label.into(), hash.into())));
+        }
+    }
+    Ok(None)
+}
+
+/// Only show work introduced on this side of a fork. A behind-only checkout
+/// has HEAD as its merge base. Unrelated histories have no common base.
+pub(crate) fn comparison_base(path: &Path, target: &str, head: &str) -> Result<String, String> {
+    if target == head { return Ok(head.into()); }
+    let output = super::command::git_output(path, &["merge-base", target, head])?;
+    match output.status {
+        Some(0) => Ok(output.stdout.trim().into()),
+        Some(1) => Ok(target.into()),
+        _ => Err("Unable to compare the worktree with the main branch.".into()),
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeReview {
+    changes: String,
+    committed: String,
+    target: Option<String>,
+    truncated: bool,
+}
+
+pub fn review(project: &str, relative: &str, row: Checkout) -> Result<WorktreeReview, String> {
+    use super::diff::{UI_DIFF_LIMIT, truncate_text};
+    let path = authorized(project, relative, &row)?;
+    let diff = |refs: &[&str]| {
+        let mut args = vec!["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"];
+        args.extend_from_slice(refs);
+        args.push("--");
+        git(&path, &args)
+    };
+    let unborn = row.head.bytes().all(|c| c == b'0');
+    let mut changes = if unborn { diff(&["--cached"])? + &diff(&[])? } else { diff(&[&row.head])? };
+    let untracked = git(&path, &["ls-files", "-z", "--others", "--exclude-standard", "--", super::EXCLUDE_ATOMIC_WRITES])?;
+    for file in untracked.split_terminator('\0') {
+        if changes.len() > UI_DIFF_LIMIT * 4 { break; }
+        let label = file.replace(['\n', '\r'], " ");
+        changes.push_str(&format!("diff --git a/{label} b/{label}\nnew file\n"));
+        match super::review::disk(&path, file) {
+            Ok(Some(text)) => {
+                changes.push_str(&format!("@@ -0,0 +1,{} @@\n", text.lines().count()));
+                for line in text.lines() { changes.push('+'); changes.push_str(line); changes.push('\n'); }
+            }
+            _ => changes.push_str("Preview unavailable for this file.\n"),
+        }
+    }
+    let target = comparison_target(&path)?;
+    let mut committed = String::new();
+    if let Some((_, tip)) = &target && !unborn {
+        let base = comparison_base(&path, tip, &row.head)?;
+        if base != row.head { committed = diff(&[&base, &row.head])?; }
+    }
+    let (changes, cut) = truncate_text(&changes, UI_DIFF_LIMIT);
+    let (committed, other_cut) = truncate_text(&committed, UI_DIFF_LIMIT);
+    Ok(WorktreeReview { changes, committed, target: target.map(|(name, _)| name), truncated: cut || other_cut })
+}
+
 static MANAGEMENT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Only remove the reviewed managed checkout. Keep its branch and commits.
@@ -322,6 +395,7 @@ fn sidekick_checkout_lifecycle() {
     assert!(chat_directory(project, "../outside").is_err());
     let mut fake = row.clone();
     fake.head.clear();
+    assert!(review(project, ".", fake.clone()).is_err());
     assert!(change(project,".",fake,"remove","").is_err());
     change(project,".",row.clone(),"lock","test").unwrap();
     assert!(change(project,".",row.clone(),"remove","").is_err());
@@ -329,6 +403,11 @@ fn sidekick_checkout_lifecycle() {
     let dir = Path::new(&row.path);
     let main = chat_checkout(&repo).unwrap();
     assert_eq!((main.worktree, main.branch.as_str()), (None, "main"));
+    std::fs::write(dir.join("new.txt"), "checkout only\n").unwrap();
+    let preview = review(project, ".", linked()).unwrap();
+    assert!(preview.changes.contains("+checkout only") && preview.committed.is_empty());
+    assert_eq!(preview.target.as_deref(), Some("main"));
+    std::fs::remove_file(dir.join("new.txt")).unwrap();
     let own = chat_checkout(dir).unwrap();
     assert_eq!((own.worktree.as_deref(), own.branch.as_str()), (Some("test λ"), "topic"));
     std::fs::create_dir(dir.join("subfolder")).unwrap();

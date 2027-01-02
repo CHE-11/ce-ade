@@ -8,22 +8,6 @@ export function projectChatKey(projectId: string, agent: string, session: string
   return `${projectId}:${agent}:${session}`;
 }
 
-/** A move snapshots just these siblings. Keep the slots of hidden chats and other groups. */
-export function reorderChatKeys(saved: readonly string[], siblings: readonly string[], from: string, target: string, after: boolean) {
-  const start = siblings.indexOf(from);
-  const end = siblings.indexOf(target);
-  if (start < 0 || end < 0 || start === end) return null;
-  const insert = end + Number(after) - Number(start < end);
-  if (start === insert) return null;
-  const moved = [...siblings];
-  moved.splice(start, 1);
-  moved.splice(insert, 0, from);
-  const visible = new Set(siblings);
-  let index = 0;
-  const next = saved.map(key => visible.has(key) ? moved[index++] : key);
-  return next.concat(moved.slice(index));
-}
-
 export function manualPositions(view: ChatOrderView, projectId: string) {
   const order = view.chatSort === "manual" ? view.manualChatOrder?.[projectId] : undefined;
   return new Map(order?.map((key, index) => [key, index]));

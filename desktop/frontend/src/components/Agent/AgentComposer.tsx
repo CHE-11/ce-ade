@@ -35,6 +35,8 @@ import { QuotaContext, useQuotas, warnOnSend } from "./ComposerQuotas";
 import { chatProjects, scopeKey, useProjectScopeRevision } from "@/lib/chat-projects";
 import { backgroundProjects } from "../Panels/ProjectsPanel/host-projects";
 import type { RemoteDraft } from "@/lib/connect/host-composer";
+import { appVersion } from "@/lib/git-client";
+import { daemonVersionWarning } from "../../../../../companion/src/lib/daemon";
 import { selectedAgent, useConnect } from "@/lib/stores/connect";
 import { FastToggle } from "../FastToggle";
 import { AgentComposerToolbar, AgentSelectors, ComposerToolbarRow } from "./AgentComposerToolbar";
@@ -116,8 +118,18 @@ function ComposerFrame({ sid, rootRef, highlighted, skillProject, onDragOver, on
   );
 }
 
+function DaemonVersionNotice({ id, version }: { id: string; version?: string }) {
+  const [local, setLocal] = useState("");
+  useEffect(() => {
+    void appVersion().then(setLocal).catch(error => console.warn("Could not read the ce-ade version", error));
+  }, []);
+  const warning = daemonVersionWarning(version, local);
+  return warning && <p id={id} role="status" className="wrap-anywhere px-2 pb-2 text-xs text-amber-400">{warning}</p>;
+}
+
 export type ControlledComposer = {
   sid: (id: string) => string;
+  daemonVersion?: string;
   projects: React.ReactNode;
   row: Omit<React.ComponentProps<typeof ComposerRow>, "sid" | "children">;
   input: React.ComponentPropsWithRef<typeof ComposerInput>;
@@ -130,7 +142,10 @@ export type ControlledComposer = {
 export const AgentComposer = memo(function AgentComposer(props: Props | { controlled: ControlledComposer; providerPicker: React.ReactNode }) {
   if (!("controlled" in props)) return <LocalComposer {...props}/>;
   const { sid, projects, row, input, attachments, suggestions, selectors, tools } = props.controlled;
-  return <ComposerFrame sid={sid} above={projects}>
+  return <ComposerFrame sid={sid} above={<>
+    {projects}
+    <DaemonVersionNotice id={sid("agent-daemon-version-warning")} version={props.controlled.daemonVersion}/>
+  </>}>
     {attachments && <AgentComposerAttachments sid={sid} {...attachments} />}
     <ComposerRow sid={sid} {...row}>
       <ComposerInput {...input}/>
@@ -910,7 +925,7 @@ function RemoteDraftComposer({ sid, project, preferred, draft, change, text, inp
     });
   }
   return <QuotaContext.Provider value={quotas}><AgentComposer providerPicker={providerPicker} controlled={{
-    sid, projects,
+    sid, projects, daemonVersion: link.catalog?.daemonVersion,
     row: { running: false, sendDisabled, submitHint: ctrlEnter ? "Ctrl+Enter" : "Enter", send, stop() {} },
     input: {
       id: sid("agent-input"), ref: inputRef, value: text, disabled, spellCheck: chat.spellCheck,

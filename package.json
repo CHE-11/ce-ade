@@ -1,7 +1,7 @@
 {
   "name": "ce-ade",
   "private": true,
-  "version": "1.0.174",
+  "version": "1.0.175",
   "scripts": {
     "dev": "pnpm --dir desktop dev",
     "check:encoding": "pnpm --dir desktop check:encoding",

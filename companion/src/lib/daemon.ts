@@ -6,10 +6,15 @@ import type { Link } from "./relay";
 export type Subscription = { endpoint: string; keys: { auth: string; p256dh: string } };
 export type Workspace = { id: string; project: string; main: number; name: string; git: boolean; managed: boolean; writable?: boolean;
   branch?: string | null };
+export type SharedWorktree = {
+  id: string; project: string; branch: string; managed: boolean; dirty: boolean; ahead: boolean | null;
+};
 export type HostMode = "agent" | "ask" | "build";
 export type Chat = { id: string; title: string; project: number; workspace?: string; provider: string; running: boolean; waiting: boolean;
   outcome?: string; updated: string; turn: string | null; requests: Decision[] };
 export type Catalog = {
+  /** Release of the running daemon, not the protocol version. Absent on older Agents. */
+  daemonVersion?: string;
   receipts?: boolean;
   agents?: boolean;
   modes?: boolean;
@@ -33,9 +38,17 @@ export type Catalog = {
   projects: string[]; providers: string[]; edit: boolean; chats: Chat[]; count: number;
   protocol?: number; instance?: string; sequence?: number; workspaces?: Workspace[]; files?: "none" | "read" | "write";
   execution?: { terminal: boolean; tasks: string[] };
-  git?: { commit: boolean; merge: boolean; publish: boolean; sync?: boolean; discard?: boolean };
+  git?: { commit: boolean; merge: boolean; publish: boolean; sync?: boolean; discard?: boolean; worktrees?: boolean };
   access?: "phone" | "chat" | "edit" | "full";
 };
+
+export function daemonVersionWarning(daemon: string | undefined, local: string) {
+  const remote = typeof daemon === "string" && daemon.trim().replace(/^v/i, "");
+  const current = local.trim().replace(/^v/i, "");
+  if (!remote || !current || remote === current) return null;
+  return `Version mismatch: remote daemon v${remote}, this device v${current}. Some features may not work.`;
+}
+
 export type Integration = { kind: "stage"; path: string; revision: string } | { kind: "unstage" | "stageDeletion"; path: string }
   | { kind: "commit"; message: string } | { kind: "merge" | "publish" | "fetch" | "pull" | "discard" };
 export type Review = {
@@ -113,6 +126,7 @@ type Actions = {
   changes: [{ workspace: string }, Entry[]];
   diff: [FileName, string];
   attention: [Record<string, never>, { count: number }];
+  worktrees: [Record<string, never>, SharedWorktree[]];
   list: [{ offset?: number }, Catalog];
   models: [{ provider: string }, { refreshed: boolean }];
   pickerQuota: [{ provider: string }, {

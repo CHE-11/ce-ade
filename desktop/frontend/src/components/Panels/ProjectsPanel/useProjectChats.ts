@@ -14,7 +14,7 @@ import { usePrompts } from "../../../lib/editor-actions";
 import { repoStatuses } from "../../../lib/git-client";
 import { inputBusy } from "../../../lib/input-gate";
 import { openSavedProjectChat, openSavedProjectTab } from "../../../lib/open-project";
-import { fileName, projectKey, sameProject } from "../../../lib/paths";
+import { projectKey, sameProject } from "../../../lib/paths";
 import { failedChatStart, isUnusedChat, withDraftChats } from "../../../lib/project-chat-drafts";
 import { reconcile } from "../../../lib/runtime/background-jobs";
 import { sessionKey, useAgents } from "../../../lib/stores/agents";
@@ -30,6 +30,7 @@ import { foldersPresent } from "../../../lib/workbench-client";
 import { readState, writeState } from "../../../lib/workspace-state";
 import { loadSavedChats, watchSavedChats, withSavedChats } from "../../Agent/SavedTranscripts";
 import { orderProjectChats } from "./project-chat-order";
+import { projectComparator } from "./project-order";
 import { useProjectsTreeView } from "./useProjectsTreeView";
 
 function sameGitStatuses(left: Record<string, RepoStatus>, right: Record<string, RepoStatus>) {
@@ -182,10 +183,8 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
     for (const request of pendingOpens.current.values()) request.abort();
     pendingOpens.current.clear();
   }, []);
-  const compareProjects = useCallback((left: Project, right: Project) => {
-    if (view.recentFirst && left.lastOpenedAt !== right.lastOpenedAt) return right.lastOpenedAt - left.lastOpenedAt;
-    return (left.name || fileName(left.path)).localeCompare(right.name || fileName(right.path), undefined, { sensitivity: "base" });
-  }, [view.recentFirst]);
+  const compareProjects = useMemo(() => projectComparator(view.projectSort, view.manualProjectOrder),
+    [view.projectSort, view.manualProjectOrder]);
   const ordered = useMemo(() => [...projects].sort(compareProjects), [projects, compareProjects]);
   const projectPathStamp = projects.map((project) => `${project.localPath}:${project.path}`).join("\0");
   const activeProjectRef = useRef(activeId);

@@ -25,7 +25,8 @@ export type ProjectsTreeView = {
   focusIgnoredUntil: Record<string, number>;
   chatDetails: boolean;
   alternatingRows: boolean;
-  recentFirst: boolean;
+  projectSort: "alphabetical" | "recent" | "manual";
+  manualProjectOrder: string[];
   chatSort: ChatSort;
   manualChatOrder: Record<string, string[]>;
   runningFirst: boolean;
@@ -49,7 +50,8 @@ const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
   focusIgnoredUntil: {},
   chatDetails: false,
   alternatingRows: false,
-  recentFirst: false,
+  projectSort: "alphabetical",
+  manualProjectOrder: [],
   chatSort: "tab",
   manualChatOrder: {},
   runningFirst: false,
@@ -59,7 +61,7 @@ const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
 
 /** Older saves and unknown values fall back to the current tree. */
 export function projectsTreeSnapshot() {
-  return readState<Partial<ProjectsTreeView>>(PROJECTS_TREE_VIEW_KEY, DEFAULT_PROJECTS_TREE_VIEW);
+  return readState<Partial<ProjectsTreeView> & { recentFirst?: boolean }>(PROJECTS_TREE_VIEW_KEY, DEFAULT_PROJECTS_TREE_VIEW);
 }
 
 export function readProjectsTreeView(saved = projectsTreeSnapshot()): ProjectsTreeView {
@@ -85,7 +87,10 @@ export function readProjectsTreeView(saved = projectsTreeSnapshot()): ProjectsTr
       ? Math.max(72, saved.focusHeight) : DEFAULT_PROJECTS_TREE_VIEW.focusHeight,
     chatDetails: saved.chatDetails === true,
     alternatingRows: saved.alternatingRows === true,
-    recentFirst: saved.recentFirst === true,
+    projectSort: saved.projectSort === "manual" || saved.projectSort === "recent" ? saved.projectSort
+      : saved.projectSort === undefined && saved.recentFirst === true ? "recent" : DEFAULT_PROJECTS_TREE_VIEW.projectSort,
+    manualProjectOrder: Array.isArray(saved.manualProjectOrder)
+      ? [...new Set(saved.manualProjectOrder.filter(id => typeof id === "string"))] : [],
     chatSort: saved.chatSort === "recent" || saved.chatSort === "tab" || saved.chatSort === "manual"
       || saved.chatSort === "creation" || saved.chatSort === "name" || saved.chatSort === "nameDesc"
       ? saved.chatSort : DEFAULT_PROJECTS_TREE_VIEW.chatSort,
@@ -108,6 +113,8 @@ export function subscribeProjectsTreeView(listener: () => void) {
 export function writeProjectsTreeView(view: Partial<ProjectsTreeView>) {
   const saved = readState<Record<string, unknown>>(PROJECTS_TREE_VIEW_KEY, {});
   const next: Record<string, unknown> = { ...saved, ...view };
+  if (next.projectSort === undefined && next.recentFirst === true) next.projectSort = "recent";
+  delete next.recentFirst;
   delete next.chatAge;
   delete next.pinnedFirst;
   writeState(PROJECTS_TREE_VIEW_KEY, next);

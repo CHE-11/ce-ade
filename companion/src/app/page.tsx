@@ -5,7 +5,8 @@ import { useConfirm } from "../components/ConfirmDialog";
 import { PairScanner } from "../components/PairScanner";
 import { CompanionShell } from "../components/CompanionShell";
 import { WorkspacePane } from "../components/WorkspacePane";
-import { openComputer, type MobileClient, type View } from "../lib/feed";
+import { openComputer } from "../lib/feed";
+import { allComputers, combinedComputers, computerItems, type ComputerLink } from "../lib/computer-list";
 import { useInstalledMobileApp } from "../hooks/useInstalledMobileApp";
 import { identity, invitation, pair, relayOrigin, validComputer, type Computer, type Invitation } from "../lib/relay";
 import { linkPush, unlinkPush, setPush, takeNotificationTarget, updateAppBadge, forgetNotificationTarget } from "../lib/push";
@@ -20,7 +21,6 @@ function computers(): Computer[] {
     return Array.isArray(saved) ? saved.filter(validComputer) : [];
   } catch { return []; }
 }
-type Link = { client: MobileClient; view?: View };
 type Pairing = { status: string; match?: string; failed: boolean; confirm?: () => void };
 
 export default function Page(){
@@ -44,8 +44,8 @@ export default function Page(){
   const [name,setName]=useState("My phone");
   const [current,select]=useState("");
   const [returnTo,setReturnTo]=useState("");
-  const [openChat,setOpenChat]=useState<{owner:string;chat:string}>();
-  const [links, setLinks] = useState<Record<string, Link>>({});
+  const [openChat,setOpenChat]=useState<{owner:string;chat:string;tab?:number}>();
+  const [links, setLinks] = useState<Record<string, ComputerLink>>({});
   const sessions = useRef(new Map<string, ReturnType<typeof openComputer>>());
   // Drafts can live in inactive desktops and chats with no mounted input.
   const edited = useRef(false);
@@ -101,7 +101,10 @@ export default function Page(){
     if(localStorage.getItem(last)===id)localStorage.removeItem(last);
     release(id);
     setSaved(next);
-    if(current===id)select("");
+    if (current === allComputers && (next.length < 2 || !sessions.current.size)) {
+      select(sessions.current.keys().next().value ?? "");
+      if (!sessions.current.size) void updateAppBadge(0);
+    } else if (current === id) select("");
     if(returnTo===id)setReturnTo("");
   }
   // The desktop keeps a push subscription until this session tells it otherwise, so the
@@ -121,10 +124,26 @@ export default function Page(){
       void forgetNotificationTarget(id);
     });
   }
+  function chooseComputer(id: string, tab: number) {
+    if (!id) {
+      // Only this explicit choice starts all sessions. Never reconnect a computer
+      // just because a snapshot arrived after a manual disconnect.
+      for (const pc of saved) ensureConnected(pc);
+      select(allComputers);
+    } else {
+      const pc = saved.find(pc => pc.owner === id);
+      if (!pc) return;
+      connect(pc);
+    }
+    setOpenChat({ owner: id || allComputers, chat: "", tab });
+  }
   function connect(computer: Computer) {
+    select(computer.owner);
+    localStorage.setItem(last, computer.owner);
+    ensureConnected(computer);
+  }
+  function ensureConnected(computer: Computer) {
     const id = computer.owner;
-    select(id);
-    localStorage.setItem(last, id);
     if (sessions.current.has(id)) return;
     let alerts = false;
     const session = openComputer({ computer, name: name.trim() || "My phone", update(view) {
@@ -257,11 +276,17 @@ export default function Page(){
     }
     remove(id);
     if (localStorage.getItem(last) === id) localStorage.removeItem(last);
-    if (current === id) select([...sessions.current.keys()][0] ?? "");
+    if (current === allComputers && !sessions.current.size) {
+      void updateAppBadge(0);
+      select("");
+    } else if (current === id) select([...sessions.current.keys()][0] ?? "");
   }
-  const link = links[current];
-  const items=saved.map(pc=>({id:pc.owner,name:pc.name || "Desktop",
-    status: !links[pc.owner] ? "Connect" : links[pc.owner].view?.feed.online ? "Connected" : links[pc.owner].view?.status ?? "Connecting…" }));
+  const items = computerItems(saved, links);
+  // Retain drafts in the inactive scope without sorting every computer's chats in the background.
+  const combined = items.length > 1 && Object.keys(links).length
+    ? combinedComputers(current === allComputers ? items : [], links) : undefined;
+  const scopes: Record<string, ComputerLink> = combined ? { ...links, [allComputers]: combined } : links;
+  const link = scopes[current];
   return <UpdateContext.Provider value={update ? {
     ...update,
     check: () => { setDismissed(undefined); void watcher.current?.check(); },
@@ -276,16 +301,18 @@ export default function Page(){
     onClickCapture={() => { deferUpdateUntil.current = Math.max(deferUpdateUntil.current, Date.now() + 20_000); }}
     onInputCapture={() => { edited.current = true; }}>
     {!link && <UpdateBanner />}
-    {Object.entries(links).map(([owner, { client, view }]) => {
-      const feed = view?.feed ?? { me: owner, online: false, peers: [], threads: [], commands: [] };
+    {Object.entries(scopes).map(([owner, { client, view }]) => {
+      const aggregate = owner === allComputers ? combined : undefined;
+      const feed = aggregate?.feed ?? view?.feed ?? { me: owner, online: false, peers: [], threads: [], commands: [] };
       return <Activity key={owner} mode={owner === current ? "visible" : "hidden"}>
         <CompanionShell client={client} feed={feed} error={feed.online ? "" : view?.status ?? "Connecting…"} disconnect={disconnect}
           forget={forget} leave={leave}
           files={view?.shared && view.shared.files !== "none" && <WorkspacePane owner={owner} view={view} />}
           openChat={openChat?.owner === owner ? openChat.chat : undefined}
+          openTab={openChat?.owner === owner ? openChat.tab : undefined}
           onOpenChat={() => setOpenChat(latest => latest === openChat ? undefined : latest)}
           onAddDesktop={() => { setReturnTo(owner); select(""); }}
-          picker={{ owner, current, items, choose: id => connect(saved.find(pc => pc.owner === id)!) }} />
+          picker={{ owner, current, items, choose: chooseComputer, sources: aggregate?.sources }} />
       </Activity>;
     })}
     {!link && <section id="companion-computers" className="welcome computers">

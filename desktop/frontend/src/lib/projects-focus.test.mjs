@@ -224,7 +224,7 @@ test("older view preferences retain their values and Focus settings round trip",
   assert.equal(initial.showFocus, true);
   assert.equal(initial.chatDetails, false);
   assert.equal(initial.alternatingRows, false);
-  assert.equal(initial.recentFirst, false);
+  assert.equal(initial.projectSort, "alphabetical");
   assert.equal(initial.focusCollapsed, true);
   assert.equal(initial.focusEnabled, true);
   assert.equal(initial.focusHeight, 150);
@@ -252,7 +252,7 @@ test("Focus log follows model changes, unrelated preference edits and Automatic"
   const updates = [];
   const stop = view.subscribeProjectsTreeView(() => updates.push(render()));
   view.writeProjectsTreeView({ focusModel: "ranker" });
-  view.writeProjectsTreeView({ recentFirst: true });
+  view.writeProjectsTreeView({ projectSort: "recent" });
   view.writeProjectsTreeView({ focusModel: "" });
   stop();
   view.writeProjectsTreeView({ focusModel: "later" });

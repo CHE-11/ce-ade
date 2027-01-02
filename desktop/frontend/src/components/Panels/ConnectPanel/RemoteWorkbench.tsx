@@ -41,6 +41,6 @@ export function RemoteWorkbench({ computer, visible = true, covered = false }: {
     onKeyDown={event => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") event.preventDefault();
     }}>
-    <RemoteWorkspace key={computer.id} visible={visible} computer={computer} wide={wide}/>
+    <RemoteWorkspace key={computer.id} visible={visible} covered={covered} computer={computer} wide={wide}/>
   </div>;
 }

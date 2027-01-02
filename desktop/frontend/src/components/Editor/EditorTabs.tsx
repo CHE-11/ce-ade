@@ -15,7 +15,7 @@ import { openFiles } from "../../lib/standalone";
 import { createFile } from "../../lib/workbench-client";
 import { activityKey, chatStatus } from "../../lib/agent-activity";
 import { agentSessions } from "../../lib/agent-client";
-import { chatLabel } from "../../lib/agent-summary";
+import { chatLabel, NEW_AGENT_CONVERSATION } from "../../lib/agent-summary";
 import { useApprovalChats } from "../../lib/agent/use-approval-chats";
 import { AgentApprovalIcon } from "../Agent/AgentApprovalIcon";
 import { useQuestionChats } from "../../lib/agent/use-question-chats";
@@ -144,13 +144,22 @@ function addChat(group: Group) {
 function useChatLabels(project: string, tabs: Record<string, Tab>) {
   const activeAgent = useAgents(state => state.project && sameProject(state.project, project) ? state.active.agent : null);
   const sessions = useAgents(state => state.sessions);
+  const loading = useAgents(state => state.sessionsLoading);
   const stamp = useAgents(state => state.summaryStamp);
   // The store clears sessions on provider changes. Keep open titles through both reloads.
   const openKey = JSON.stringify(Object.values(tabs).filter(tab => tab.kind === "agent")
     .map(tab => [tab.agent, tab.session]).sort());
   const open = useMemo(() => JSON.parse(openKey) as [string, string][], [openKey]);
   const [cache, setCache] = useState<{ project: string; labels: Map<string, string> }>();
-  const live = useMemo(() => new Map(sessions.map(session => [session.name, chatLabel(session)])), [sessions]);
+  // A placeholder isn't a title: it must not mask or replace a saved label.
+  const live = useMemo(() => {
+    const labels = new Map<string, string>();
+    for (const session of sessions) {
+      const label = chatLabel(session);
+      if (label !== NEW_AGENT_CONVERSATION) labels.set(session.name, label);
+    }
+    return labels;
+  }, [sessions]);
   useEffect(() => {
     setCache(previous => {
       const labels = new Map<string, string>();
@@ -164,19 +173,26 @@ function useChatLabels(project: string, tabs: Record<string, Tab>) {
     });
   }, [project, open, activeAgent, live]);
 
+  // Restored tabs can be absent from the active provider's open-only list.
+  // Wait for that list, then resolve only missing titles from the same records as History.
+  const missingKey = JSON.stringify(open.filter(([agent, session]) =>
+    agent !== activeAgent || (!loading && !live.has(session))));
   useEffect(() => {
     if (!activeAgent) return;
+    const missing = JSON.parse(missingKey) as typeof open;
+    if (!missing.length) return;
     let cancelled = false;
-    const agents = new Set(open.map(([agent]) => agent));
-    agents.delete(activeAgent);
-    if (!agents.size) return;
-    const keys = new Set(open.map(([agent, session]) => sessionKey(agent, session)));
+    const agents = new Set(missing.map(([agent]) => agent));
+    const keys = new Set(missing.map(([agent, session]) => sessionKey(agent, session)));
     const labels = new Map<string, string>();
     void Promise.all([...agents].map(async agent => {
-      const listed = await agentSessions(project, agent).catch(() => []);
+      const listed = await agentSessions(project, agent, true).catch(() => []);
       for (const session of listed) {
         const key = sessionKey(agent, session.name);
-        if (keys.has(key)) labels.set(key, chatLabel(session));
+        if (!keys.has(key)) continue;
+        const label = chatLabel(session);
+        // A fresh empty record also confirms a name was cleared on a draft.
+        if (label !== NEW_AGENT_CONVERSATION || session.empty) labels.set(key, label);
       }
     })).then(() => {
       if (cancelled || !labels.size) return;
@@ -188,7 +204,7 @@ function useChatLabels(project: string, tabs: Record<string, Tab>) {
       });
     });
     return () => { cancelled = true; };
-  }, [project, activeAgent, open, stamp]);
+  }, [project, activeAgent, missingKey, stamp]);
 
   return (tab: Extract<Tab, { kind: "agent" }>) => {
     const label = tab.agent === activeAgent ? live.get(tab.session) : undefined;

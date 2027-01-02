@@ -225,7 +225,6 @@ body:has(#companion-shell) {
   text-align: center;
   white-space: normal;
 }
-.shell .chatRow[aria-pressed="true"] svg { color: var(--accent); }
 .shell .search input::-webkit-search-cancel-button {
   display: none;
 }
@@ -1255,22 +1254,6 @@ body:has(#companion-shell) {
 }
 .shell .desktopActions button:disabled {
   opacity: 0.4;
-}
-.shell .desktopSelect {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  min-width: 44px;
-  min-height: 44px;
-  margin: 0;
-  cursor: pointer;
-}
-.shell .desktopSelect input {
-  width: 18px;
-  height: 18px;
-  margin: 0;
-  accent-color: var(--accent);
 }
 .shell .disconnectDesktop {
   width: 100%;

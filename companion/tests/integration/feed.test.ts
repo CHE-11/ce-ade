@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openComputer, type View } from "../../src/lib/feed";
 import type { Request } from "../../src/lib/catalog";
+import { daemonVersionWarning } from "../../src/lib/daemon";
 import type { LinkEvents } from "../../src/lib/relay";
 
 type Command = { op: string } & Record<string, unknown>;
@@ -74,6 +75,24 @@ beforeEach(async () => {
   await vi.waitFor(() => expect(view.feed.threads).toHaveLength(1));
 });
 afterEach(() => { session.stop(); vi.unstubAllGlobals(); });
+
+it("warns about different daemon releases without blocking the composer and clears on refresh", async () => {
+  const warning = () => daemonVersionWarning(catalog().daemonVersion, "1.2.3");
+  expect(warning()).toBeNull(); // Older daemons omit the release.
+  const initial = view.shared!;
+  for (const daemonVersion of ["1.2.2", "1.2.4", "1.2.3"]) {
+    computer.answers.list = () => ({ ...initial, daemonVersion });
+    computer.change({ list: true });
+    await vi.waitFor(() => expect(catalog().daemonVersion).toBe(daemonVersion));
+    if (daemonVersion === "1.2.3") expect(warning()).toBeNull();
+    else {
+      expect(warning()).toContain(daemonVersion);
+      expect(warning()).toContain("1.2.3");
+    }
+    expect(catalog().access.send).toBe(true);
+    expect(catalog().canQueue).toBe(true);
+  }
+});
 
 it("discovers only the requested provider and reads its names and default from the next list", async () => {
   expect(view.feed.refreshModels).toBeUndefined();

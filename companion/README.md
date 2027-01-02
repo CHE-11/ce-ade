@@ -22,11 +22,13 @@ On an iPhone, add the Companion site to the Home Screen first, open it from ther
 
 | Tab | What it shows |
 | --- | --- |
-| **Desktops** | Paired computers. Select one, disconnect it or forget it. |
+| **Desktops** | Connection status and controls to add, disconnect or forget computers |
 | **Projects** | The projects and chats of the selected computers |
 | **Needs Attention** | Chats that wait for an approval or an answer |
 | **Files** | Files, changes and runs in each workspace |
 | **Settings** | Version, notifications and appearance |
+
+Use the desktop dropdown in **Projects** or **Needs Attention** to switch computers. With multiple computers paired, choose **All Computers** to connect to all of them and see their projects and attention items together. Both tabs use the same selection. Offline computers don’t block the others. Select one computer to use its files or change its notification settings.
 
 What you can do depends on the access that the computer gave this phone. **Forget** only removes the computer from the phone. To take the access away, choose **Remove access** on the computer.
 

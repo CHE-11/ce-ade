@@ -38,6 +38,45 @@ test("Projects counts active turns, not saved chats or a warm agent process", as
   assert.equal(summary({}, { [key]: { ...done, seen: false } }).activity.kind, "attention");
 });
 
+test("Controller rows and project summaries track each remote completion until viewed", async () => {
+  const paths = await load("./paths.ts", {});
+  const activity = await load("./agent-activity.ts", { "./paths": paths });
+  const { focusChatStatus } = await load("./projects-focus.ts", {});
+  const { useHostProjects, hostProjectTree, markHostSeen } = await load("../components/Panels/ProjectsPanel/host-projects.ts", {
+    zustand: { create: createStore },
+    "@/lib/stores/connect": { useConnect: createStore(() => ({})) },
+    "@/lib/agent-activity": activity,
+    "@/lib/chat-checkouts": await load("./chat-checkouts.ts", {}),
+    "@/lib/paths": paths,
+    "../../../../../../companion/src/lib/catalog": await load("../../../../companion/src/lib/catalog.ts", {}),
+  });
+  const chat = { id: "chat-1", provider: "codex", title: "Task", project: 0, requests: [], updated: "2026-01-01T00:00:00Z", outcome: "done" };
+  function checkRow(changes = {}, host = "agent") {
+    const row = { ...chat, ...changes };
+    const catalog = { chats: [row], workspaces: [{ id: "workspace", main: 0 }], projects: ["Project"] };
+    const tree = hostProjectTree(host, { catalog, tabs: [] }, { needsAttentionOnly: true }, () => 0, useHostProjects.getState().seen);
+    const { path } = tree.ordered[0];
+    const session = tree.chats[path].agents[0].sessions[0];
+    const key = activity.activityKey(path, row.provider, row.id);
+    const kind = tree.statusFor(path, row.provider, session)?.kind;
+    const summary = activity.projectChatActivity(path, [{ agent: row.provider, session: row.id, recordId: row.id }],
+      tree.activity, tree.turns, tree.liveProject, tree.liveRunning, tree);
+    assert.equal(summary.statuses[0]?.kind, kind);
+    return [kind, tree.visibleProjects.length, focusChatStatus(summary.hasApproval, summary.hasQuestion, kind, tree.activity[key]?.activity.kind === "done")];
+  }
+
+  assert.deepEqual(checkRow(), ["attention", 1, "complete"]);
+  markHostSeen("agent", chat);
+  assert.deepEqual(checkRow(), ["done", 0, null]);
+  assert.deepEqual(checkRow({}, "other"), ["attention", 1, "complete"]);
+  assert.deepEqual(checkRow({ updated: "2026-01-02T00:00:00Z" }), ["attention", 1, "complete"]);
+  assert.deepEqual(checkRow({ running: true }), ["running", 1, null]);
+  assert.deepEqual(checkRow({ running: true, waiting: true, requests: [{ kind: "question" }] }), ["attention", 1, "question"]);
+  for (const outcome of ["error", "timeout", "failed"]) assert.deepEqual(checkRow({ outcome }), ["failure", 1, "failure"]);
+  assert.deepEqual(checkRow({ outcome: "cancelled" }), ["cancelled", 0, null]);
+  assert.deepEqual(checkRow({ outcome: null }), [undefined, 0, null]);
+});
+
 test("archived chat activity cannot keep a project status visible or override an open chat", async () => {
   const paths = await load("./paths.ts", {});
   const { activityKey, projectChatActivity, rollupActivity } = await load("./agent-activity.ts", { "./paths": paths });
@@ -136,7 +175,8 @@ test("old chat age preferences retire on save without losing other tree settings
   assert.equal(view.readProjectsTreeView().chatSort, "tab");
   assert.equal("chatAge" in saved, false);
   assert.equal(saved.agents, "flat");
-  assert.equal(saved.recentFirst, true);
+  assert.equal(saved.projectSort, "recent");
+  assert.equal("recentFirst" in saved, false);
   const kept = view.readProjectsTreeView({
     agents: "provider", agentsOnly: false, hideTerminals: false, alternatingRows: true, chatSort: "recent",
   });
@@ -151,6 +191,36 @@ test("old chat age preferences retire on save without losing other tree settings
   view.writeProjectsTreeView({ chatSort: "name" });
   assert.deepEqual([...view.readProjectsTreeView().manualChatOrder.p], ["p:one:b", "p:one:a"]);
   assert.equal(view.readProjectsTreeView({ manualChatOrder: { p: 42 } }).manualChatOrder.p, undefined);
+});
+
+test("manual project order survives sort switches and preserves hidden siblings", async () => {
+  let saved = { recentFirst: true };
+  const { readProjectsTreeView: read, writeProjectsTreeView: write } = await load("../components/Panels/ProjectsPanel/projects-tree-view.ts", {
+    "../../../lib/workspace-state": { readState: () => saved, writeState: (_, value) => { saved = value; } },
+  });
+  assert.equal(read().projectSort, "recent");
+  assert.equal(read({ recentFirst: false }).projectSort, "alphabetical");
+  assert.equal(read({ projectSort: "unknown" }).projectSort, "alphabetical");
+  assert.deepEqual([...read({ manualProjectOrder: 42 }).manualProjectOrder], []);
+  const { projectComparator, reorderSiblingKeys } = await load("../components/Panels/ProjectsPanel/project-order.ts", {
+    "../../../lib/paths": await load("./paths.ts", {}),
+  });
+  const projects = ["a", "d", "c", "b"].map((id, index) => ({ id, name: id, lastOpenedAt: index }));
+  const order = () => {
+    const { projectSort, manualProjectOrder } = read();
+    return [...projects].sort(projectComparator(projectSort, manualProjectOrder)).map(row => row.id).join("");
+  };
+  assert.equal(order(), "bcda");
+  write({ projectSort: "manual", manualProjectOrder: ["a", "b", "a"] });
+  assert.equal(order(), "abcd");
+  const moved = reorderSiblingKeys(read().manualProjectOrder, ["a", "c"], "c", "a", false);
+  assert.deepEqual([...moved], ["c", "b", "a"]);
+  write({ manualProjectOrder: moved });
+  assert.equal(order(), "cbad");
+  write({ projectSort: "alphabetical" });
+  assert.equal(order(), "abcd");
+  write({ projectSort: "manual" });
+  assert.equal(order(), "cbad");
 });
 
 test("inside project sorting respects layout, visible labels, drafts and running chats", async () => {
@@ -202,7 +272,8 @@ test("tab order puts open tabs first, then sorts closed chats by visible label r
 });
 
 test("manual moves keep other groups and projects intact, then append unarranged chats oldest first", async () => {
-  const { orderProjectChats, reorderChatKeys } = await load("../components/Panels/ProjectsPanel/project-chat-order.ts", {
+  const { reorderSiblingKeys: reorderChatKeys } = await load("../components/Panels/ProjectsPanel/project-order.ts", {});
+  const { orderProjectChats } = await load("../components/Panels/ProjectsPanel/project-chat-order.ts", {
     "../../../lib/agent-summary": await load("./agent-summary.ts", {}),
   });
   const keys = ["p:pi:a", "p:pi:b", "p:pi:c"];

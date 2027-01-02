@@ -2305,6 +2305,11 @@ async fn list_worktrees(project:String, repo:String) -> Result<Vec<git::worktree
 }
 
 #[tauri::command]
+async fn worktree_review(project: String, repo: String, row: git::worktrees::Checkout) -> Result<git::worktrees::WorktreeReview, String> {
+    spawn_git(move || git::worktrees::review(&project, &repo, row)).await?
+}
+
+#[tauri::command]
 async fn worktree_status(project:String, repo:String, row:git::worktrees::Checkout) -> Result<Vec<git::worktrees::CheckoutChange>,String> {
     blocking(move || git::worktrees::status(&project,&repo,row)).await
 }
@@ -3229,7 +3234,7 @@ pub fn run() {
             swarm_cleanup,
             transfer::transfer_scan, transfer::transfer_digest, transfer::transfer_read, transfer::transfer_free_name,
             transfer::transfer_folder, transfer::transfer_write, transfer::transfer_finish, transfer::transfer_discard,
-            chat_checkouts, project_git_access, list_worktrees, worktree_status, create_worktree, lock_worktree, unlock_worktree, remove_worktree,
+            chat_checkouts, project_git_access, list_worktrees, worktree_status, worktree_review, create_worktree, lock_worktree, unlock_worktree, remove_worktree,
             swarm_worktree_tasks,
             swarm_control,
             swarm_recovery,

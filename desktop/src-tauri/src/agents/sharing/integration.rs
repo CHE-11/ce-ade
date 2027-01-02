@@ -1,7 +1,7 @@
 //! Host-only Git operations. A client can act only on a managed checkout and
 //! must return the reviewed branch, index and checkout revision unchanged.
 use super::*;
-use crate::git::command::git;
+use crate::git::{command::git, worktrees::{comparison_base, comparison_target}};
 use super::files::safe_name;
 use sha2::{Digest, Sha256};
 
@@ -91,12 +91,59 @@ fn patch(root: &Path, refs: &[&str]) -> Result<String, String> {
 }
 
 impl Share {
+    /// The Controller watches these even when another computer is open. No catalog,
+    /// chat data, absolute paths or patches, and never enumerate unshared Git worktrees.
+    pub(super) fn worktree_summaries(&self) -> Result<Value, String> {
+        let spaces = self.spaces.lock().map_err(|_| DENIED)?.clone();
+        let mut targets = HashMap::new();
+        let mut rows = Vec::new();
+        for (index, space) in spaces.iter().enumerate() {
+            if !space.git || space.retired { continue; }
+            let Ok(root) = self.root(index) else { continue };
+            let path = Path::new(&root);
+            if !path.join(".git").exists() { continue; }
+            let Ok(raw) = git(path, &["status", "--porcelain=v2", "--branch", "--no-ahead-behind",
+                "--no-renames", "-z", "-unormal"]) else { continue };
+            let mut records = raw.split_terminator('\0');
+            let Some(head) = records.clone().find_map(|s| s.strip_prefix("# branch.oid ")) else { continue };
+            let Some(branch) = records.clone().find_map(|s| s.strip_prefix("# branch.head ")) else { continue };
+            let dirty = records.any(|s| !s.starts_with("# "));
+            let target = targets.entry(space.main).or_insert_with(|| comparison_target(path).ok().flatten());
+            let ahead = target.as_ref().and_then(|(_, tip)| {
+                if head == "(initial)" { return Some(false); }
+                comparison_base(path, tip, head).ok().map(|base| base != head)
+            });
+            let project = spaces[space.main].path.file_name().unwrap_or_default().to_string_lossy();
+            let branch = if branch == "(detached)" { head.get(..8).unwrap_or(branch) } else { branch };
+            rows.push(json!({"id":space.identity.id, "project":project, "branch":branch,
+                "managed":space.managed, "dirty":dirty, "ahead":ahead}));
+        }
+        Ok(Value::Array(rows))
+    }
+
     pub(super) fn review(&self, id: Uuid, operation: Option<(String, Action)>, access: Access) -> Result<Value, String> {
         // `Request::needs` already checked the action. These only say what the device may offer.
         let (edit, full) = (access >= Access::Edit, access >= Access::Full);
         let path = self.folder(id)?;
         let space = self.spaces.lock().map_err(|_| DENIED)?.iter()
-            .find(|s| s.identity.id == id && s.managed && !s.retired).cloned().ok_or(BLOCKED)?;
+            .find(|s| s.identity.id == id && s.git && !s.retired).cloned().ok_or(BLOCKED)?;
+        if !space.managed {
+            // A shared project folder can itself be on a topic branch. Only a
+            // managed checkout can ever reach an integration action below.
+            if operation.is_some() || !path.join(".git").exists() { return Err(BLOCKED.into()); }
+            let current = snapshot(&path).map_err(|_| LOCAL)?;
+            let mut target = String::new();
+            let mut committed = String::new();
+            if let Some((name, tip)) = comparison_target(&path).map_err(|_| LOCAL)? {
+                let base = comparison_base(&path, &tip, &current.head).map_err(|_| LOCAL)?;
+                if base != current.head {
+                    target = name;
+                    committed = patch(&path, &[&base, &current.head])?;
+                }
+            }
+            return Ok(json!({"revision":"", "branch":current.branch, "target":target, "committed":committed,
+                "staged":"", "commit":false, "merge":false, "publish":false}));
+        }
         let main = PathBuf::from(self.root(space.main)?);
         let current = snapshot(&path)?;
         if current.branch != space.name || !space.name.starts_with("agent-") { return Err(STALE_REVIEW.into()); }
@@ -104,7 +151,8 @@ impl Share {
         let (branch, tip, status) = (&current.branch, &current.head, &current.changes);
         let (target, base, main_status) = (&primary.branch, &primary.head, &primary.changes);
         let staged = if current.staged { patch(&path, &["--cached", tip])? } else { String::new() };
-        let committed = if base == tip { String::new() } else { patch(&path, &[base, tip])? };
+        let fork = comparison_base(&path, base, tip).map_err(|_| LOCAL)?;
+        let committed = if &fork == tip { String::new() } else { patch(&path, &[&fork, tip])? };
         let ready = status.is_empty() && tip != base && !committed.is_empty()
             && git(&path, &["merge-base","--is-ancestor",base.trim(),tip.trim()]).is_ok();
         let tracking = format!("refs/remotes/origin/{}", space.name);

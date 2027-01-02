@@ -196,6 +196,7 @@ test("another computer pairs by code and by link, and works through its own daem
   const session = await open(t, daemonLink(laptop.request, device.id));
   const list = await session.call("list", {});
   assert.deepEqual([list.providers, list.access], [["fake"], "edit"]);
+  assert.equal(list.daemonVersion, JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version);
   assert.equal((await laptop.view()).devices[0].online, true);
   const { chat } = await session.call("create", { project: 0, provider: "fake" });
   const turn = crypto.randomUUID();
@@ -228,6 +229,7 @@ test("two devices share turns, questions, approvals and the queue without a wind
   await b.call("list", {});
   const workspace = list.workspaces[0].id;
   assert.equal(list.archive, true);
+  await assert.rejects(a.call("worktrees", {}), /access does not include/);
   assert.deepEqual([list.access, list.files, list.outline, list.execution.terminal, list.execution.tasks], ["phone", "none", false, false, []]);
   for (const [op, params] of [
     ["entries", { path: "" }], ["openFile", { path: "note.txt" }], ["changes", {}],
@@ -567,6 +569,35 @@ test("a phone answers what a chat in this computer's own window asks", { timeout
   assert.equal(ran().length, 5);
 });
 
+test("worktrees report shared changes against main, not the upstream or the selected chat", { timeout: 60_000 }, async t => {
+  const { root, agent, project, git } = await setup(t, { git: true });
+  const desktop = await connectPhone(t, await pairPhone(agent, "chat", "Controller"));
+  const [main] = (await desktop.call("list", {})).workspaces;
+  const rows = () => desktop.call("worktrees", {});
+  assert.deepEqual(await rows(), [{ id: main.id, managed: false, project: "shared", branch: "main", dirty: false, ahead: false }]);
+  await assert.rejects(desktop.call("worktrees", { path: project }), /does not know/);
+  await git("worktree", "add", "-q", "-b", "private", join(root, "unshared"));
+  writeFileSync(join(root, "unshared", "private.txt"), "not shared");
+  await desktop.call("create", { project: 0, workspace: main.id, provider: "fake" });
+  const worktrees = await rows();
+  assert.equal(worktrees.length, 2, "unshared checkouts must not appear");
+  const checkout = worktrees.find(row => row.managed);
+  assert.ok(checkout && !checkout.dirty && !checkout.ahead);
+  await git("commit", "-qm", "Advance main", "--allow-empty");
+  assert.equal((await rows()).find(row => row.managed).ahead, false, "behind only");
+  assert.equal((await desktop.call("review", { workspace: checkout.id })).committed, "");
+  await git("switch", "-qc", "topic");
+  writeFileSync(join(project, "new.txt"), "new work");
+  assert.equal((await rows())[0].dirty, true, "untracked");
+  await git("add", "new.txt");
+  assert.equal((await rows())[0].dirty, true, "staged");
+  await git("commit", "-qm", "On topic only");
+  assert.deepEqual((await rows()).map(row => [row.dirty, row.ahead]), [[false, true], [false, false]]);
+  const preview = await desktop.call("review", { workspace: main.id });
+  assert.match(preview.committed, /\+new work/);
+  assert.equal(preview.commit, false);
+});
+
 test("reviewed changes merge, publish and retire without touching anything else", { timeout: 120_000 }, async t => {
   const { root, agent, project, git } = await setup(t, { git: true });
   const desktop = await connectPhone(t, await pairPhone(agent, "full", "Desktop"));
@@ -610,6 +641,8 @@ test("reviewed changes merge, publish and retire without touching anything else"
   await apply(mobile, (await review()).revision, commit);
   const ready = await review();
   assert.match(ready.committed, /\+laptop/);
+  const summary = async () => (await desktop.call("worktrees", {})).find(row => row.id === workspace);
+  assert.equal((await summary()).ahead, true);
   writeFileSync(join(project, "note.txt"), "local edit");
   await assert.rejects(apply(desktop, ready.revision, { kind: "merge" }), /changed/);
   writeFileSync(join(project, "note.txt"), "original");
@@ -621,6 +654,7 @@ test("reviewed changes merge, publish and retire without touching anything else"
   assert.equal((await git("--git-dir", remote, "show", ready.branch + ":note.txt")).stdout, "laptop");
   await apply(desktop, (await review()).revision, { kind: "merge" });
   assert.equal(readFileSync(join(project, "note.txt"), "utf8"), "laptop");
+  assert.equal((await summary()).ahead, false);
 
   const [task] = (await desktop.call("runs", { workspace })).tasks;
   await assert.rejects(mobile.call("launch", { workspace, task: task.name, revision: "stale" }), /changed/);
@@ -639,6 +673,7 @@ test("reviewed changes merge, publish and retire without touching anything else"
   assert.equal(clean.discard, true);
   await apply(desktop, clean.revision, { kind: "discard" });
   assert.ok(!(await desktop.call("list", {})).workspaces.some(row => row.id === workspace));
+  assert.equal(await summary(), undefined);
 });
 
 test("turning remote access off ends the terminals that a device opened", { timeout: 60_000 }, async t => {

@@ -25,6 +25,7 @@ const STALE: &str = "That turn is no longer active. Refresh the chat.";
 enum Request {
     List { offset: Option<usize> },
     Attention,
+    Worktrees {},
     Models { provider: String },
     PickerQuota { provider: String },
     Create { project: usize, provider: String, workspace: Option<Uuid>, source: Option<String> },
@@ -80,7 +81,7 @@ impl Request {
             Upload { .. } | PickerQuota { .. } => Access::Chat,
             Send { images: Some(_), .. } => Access::Chat,
             Attention | List { .. } | Models { .. } | Create { .. } | Archive { .. } | Read { .. } | Live { .. } | Send { .. } | Cancel { .. } | Permission { .. } | Question { .. } => Access::Phone,
-            Entries { .. } | OpenFile { .. } | RefreshFile { .. } | Changes { .. } | Diff { .. } | Review { .. } | Search { .. }
+            Worktrees {} | Entries { .. } | OpenFile { .. } | RefreshFile { .. } | Changes { .. } | Diff { .. } | Review { .. } | Search { .. }
             | Stat { .. } | FileIndex { .. } | Download { .. } => Access::Chat,
         }
     }
@@ -443,7 +444,7 @@ impl Share {
             "edit":true, "agents":true, "approve":true, "modes":true, "refreshFile":files, "outline":files, "explorer":files, "images":files, "language":full,
             "workspaces":workspaces, "files":if edit { "write" } else if files { "read" } else { "none" },
             "execution":{"terminal":full, "tasks":if full { &["*"][..] } else { &[] }},
-            "git":{"commit":edit, "sync":edit, "discard":edit, "merge":full, "publish":full},
+            "git":{"commit":edit, "sync":edit, "discard":edit, "merge":full, "publish":full, "worktrees":files},
             "projects":visible.iter().map(|(_, s)| crate::files::display_path(&s.path)).collect::<Vec<_>>()}))
     }
 
@@ -561,6 +562,7 @@ impl Share {
             Inspect { workspace, path, revision, tool } => {
                 language::inspect(&self.folder(workspace)?, &path, &revision, tool)
             }
+            Worktrees {} => self.worktree_summaries(),
             Review { workspace } => self.review(workspace, None, access),
             Integrate { workspace, revision, action } => {
                 if state.lock().map_err(|_| DENIED)?.active.values().any(|a| self.spaces.lock().ok()

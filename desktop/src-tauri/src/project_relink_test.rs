@@ -70,6 +70,7 @@ fn run_profile(prefix: &str, timeout: u64) {
             app_storage::transcript_settings, agent_transcripts::agent_transcripts,
             ai_chat_list, ai_chat_save, ai_chat_load, ai_chat_delete,
             markdown_drop_path, read_binary_file,
+            discover_repos, list_worktrees, worktree_review,
             folders_present, project_identity::resolve_project_identity,
             project_identity::bind_project_identity,
             agent_plans::agent_plans_list, agent_plans::agent_plan_save, agent_plans::agent_plan_archive,

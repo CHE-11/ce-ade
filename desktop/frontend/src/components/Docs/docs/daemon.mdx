@@ -56,9 +56,13 @@ Choose **Open** next to the computer in **Connect**, or select it at the top of 
 
 With a relay and a paired Agent, open **Project tree settings** in **Projects** and choose **Computer view**.
 
-- **Selector** is the default. Choose one computer at a time.
+- **Selector** is the default. Choose one computer or **All Computers**.
 - **Flat list** shows all projects together. A monitor icon and computer name appear below each remote project.
 - **Group by computer** puts local projects under **This computer** and shared projects under each Agent. Collapse or expand each computer independently.
+
+In **Selector**, use the branch icon next to the computer name to search **Worktrees** by project, branch or computer. Choose a checkout to review its changes without switching Git branches or moving your chat. **All Computers** includes local projects and the Git checkouts shared by each Agent.
+
+A red branch icon beside an Agent means a shared checkout has uncommitted changes or commits not yet on that Agent’s `main`. A clean branch that is only behind `main` is not marked. This comparison does not fetch or push.
 
 In either combined view, opening a chat switches to its computer. Switch back to **Selector** to see your saved local project groups.
 
@@ -99,6 +103,16 @@ The **Explorer** in the side panel shows the files of the selected project or ch
 You can edit UTF-8 text files up to 160 KiB. If a file changed on the Agent since you opened it, ce-ade shows both versions and asks which one to keep. Text that you have not saved is kept as plain text on the device that you typed it on. Save or discard it to remove it from there.
 
 If a connection drops while you change something, the change may or may not have happened. ce-ade never repeats it by itself. Choose **Check again**, or look at the file or the commit before you repeat it.
+
+### Review changes from a Controller
+
+Open the chat that made the edits and choose **Changes** in the tab bar. The first file opens as a diff. Use the arrows or the file picker to switch files. No fetch is needed.
+
+1. Choose **Stage & next** for each file you want to include. **Unstage** keeps your edits but leaves the file out of the commit.
+2. Open **Staged** to check the exact changes, describe them and choose **Commit staged**. This saves a commit on the Agent, not on origin.
+3. Under **Committed**, check the target branch and choose one route with **Full control**:
+   - **Publish branch** pushes the worktree branch to origin. Open and merge a pull request on your Git host, then pull the target branch on your main computer. Publishing here supports one commit directly on top of the target.
+   - **Merge on Agent** updates the Agent’s original checkout only. Push the target branch from the Agent before pulling it elsewhere. Both checkouts must be clean and the merge must be a fast-forward.
 
 ### On a phone
 

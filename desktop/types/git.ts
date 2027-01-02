@@ -202,6 +202,13 @@ export interface ChatCheckout {
 
 export type ProjectGitAccess = "notRepository" | "localOnly" | "withRemote";
 
+export interface WorktreeReview {
+  changes: string;
+  committed: string;
+  target: string | null;
+  truncated: boolean;
+}
+
 export interface WorktreeCheckout {
   path: string;
   branch: string;

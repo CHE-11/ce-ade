@@ -41,7 +41,12 @@ if (!process.argv.includes("--ui")) for (const tests of ["connect::", "agents::s
 const root = await mkdtemp(join(cwd, "target", "dev-pair-ui-"));
 const folders = await checkouts(root);
 const project = folders.agent.project;
+// The disposable Agent has no global identity. Keep the review test local to this clone.
+for (const [name, value] of [["user.name", "ce-ade test"], ["user.email", "pair@example.invalid"], ["commit.gpgsign", "false"]]) {
+  execFileSync("git", ["-C", project, "config", "--local", name, value], { windowsHide: true });
+}
 const original = await readFile(join(project, "README.md"));
+await writeFile(join(folders.controller.project, "local.txt"), "Only in the Controller checkout\n");
 // Travels to the Agent and back. Its secret stays here.
 const transfer = { upload: join(root, "payload"), download: join(root, "downloads") };
 const payload = randomBytes(700_000);
@@ -65,7 +70,7 @@ async function answer(role, desktop, request) {
 
 async function exercise(role, port) {
   const profile = await mkdtemp(join(root, "dev-pair-ui-"));
-  const args = JSON.stringify({ role, port, key: keys[role], relay: relay.origin, project, transfer: role === "controller" ? transfer : undefined });
+  const args = JSON.stringify({ role, port, key: keys[role], relay: relay.origin, project: folders[role].project, transfer: role === "controller" ? transfer : undefined });
   const stage = `const finish = (error, timings) => window.__TAURI_INTERNALS__.invoke("relink_finished", { error, timings });
     try {
       document.head.appendChild(document.createElement("style")).textContent = ${JSON.stringify(css)};
@@ -136,7 +141,7 @@ try {
     throw Error("The transferred folder differs.");
   }
   if (!payload.equals(await readFile(join(worktree, "incoming", "payload", "deep", "data.bin")))) throw Error("The upload is missing in the chat's worktree.");
-  console.log("Both native windows passed pairing, access changes, a remote chat, a file edit, a folder upload and download, Agent terminals and tasks, and a reconnect in light and dark.");
+  console.log("Both native windows passed pairing, access changes, a remote chat, a file edit, diff review, staging and commit, a folder upload and download, Agent terminals and tasks, and a reconnect in light and dark.");
 } finally {
   for (const stop of stops) await stop();
 }

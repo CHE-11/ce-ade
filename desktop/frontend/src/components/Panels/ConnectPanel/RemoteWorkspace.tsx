@@ -1,6 +1,8 @@
 import { Combobox } from "../../Combobox";
+import { RemoteChanges } from "./RemoteChanges";
 import { EditorTabs } from "../../Editor/EditorTabs";
-import { draftsOf, hostActivity, hostArchive, hostChatTitle, selections, useHostProjects, type HostProjects, type OpenChat } from "../ProjectsPanel/host-projects";
+import { draftsOf, hostArchive, hostChatTitle, hostTurnRecord, markHostSeen, selections, useHostProjects, type HostProjects, type OpenChat } from "../ProjectsPanel/host-projects";
+import { chatStatus } from "@/lib/agent-activity";
 import { useLayout } from "@/lib/stores/layout";
 import { useKeybindings } from "@/lib/commands";
 import { shortcutBinding, shortcutLabel } from "@/lib/shortcuts";
@@ -125,7 +127,7 @@ function RemoteEditor(props: EditorProps) {
 const desktop = { Button, Editor: RemoteEditor, mobile: false };
 
 /** Projects, chats and files of a paired computer. This computer's own daemon holds the connection. */
-export function RemoteWorkspace({ computer, wide, visible }: { computer: ConnectDevice; wide: boolean; visible: boolean }) {
+export function RemoteWorkspace({ computer, wide, visible, covered }: { computer: ConnectDevice; wide: boolean; visible: boolean; covered: boolean }) {
   const { status, session, recovery } = useComputerLink(computer.id, true);
   const [error, setError] = useState("");
   return <WorkspaceUI.Provider value={{ ...desktop, wide }}>
@@ -151,24 +153,29 @@ export function RemoteWorkspace({ computer, wide, visible }: { computer: Connect
           </div>
         </div>;
       })}
-      {session && <Chats visible={visible} host={computer.id} name={computer.name} session={session} drafts={draftsOf(computer.id)} wide={wide}/>}
+      {session && <Chats visible={visible} covered={covered} host={computer.id} name={computer.name} session={session} drafts={draftsOf(computer.id)} wide={wide}/>}
     </section>
   </WorkspaceUI.Provider>;
 }
 
-function Chats({ host, name, session, drafts, wide, visible }: { visible: boolean; host: string; name: string; session: Session; drafts: Map<string, string>; wide: boolean }) {
+function Chats({ host, name, session, drafts, wide, visible, covered }: {
+  visible: boolean; covered: boolean; host: string; name: string; session: Session; drafts: Map<string, string>; wide: boolean;
+}) {
   const { client, online } = session;
-  const { catalog, loading, offset, page: setOffset, refresh, error: catalogError } = useComputers(state => state[host]);
+  const { catalog, loading, offset, page: setOffset, refresh, error: catalogError, worktrees } = useComputers(state => state[host]);
   const pending = useHostProjects(state => state.pending?.host === host ? state.pending : undefined);
   const firstVisit = useRef(!selections.has(host));
   const [tabs, setTabs] = useState<OpenChat[]>(selections.get(host)?.tabs ?? []);
   const [selected, setSelected] = useState(selections.get(host)?.chat ?? "");
   const [workspace, setWorkspace] = useState(selections.get(host)?.workspace ?? "");
   const [view, setView] = useState<"chats" | "files" | "changes">("chats");
+  const [reviewId, setReviewId] = useState<string>();
   const [explorerProject, setExplorerProject] = useState<string>();
   const closeProjectsExplorer = useCallback(() => setExplorerProject(undefined), []);
   const [visited, setVisited] = useState<string[]>([]);
+  const [commitDrafts] = useState(() => new Map<string, string>());
   const archiving = useHostProjects(state => state.archiving.has(JSON.stringify([host, selected])));
+  const seen = useHostProjects(state => state.seen);
   const listed = catalog?.chats.find(row => row.id === selected);
   // Catalog pages change as turns finish. Only use stable workspace IDs
   // for chats that are no longer on this page.
@@ -192,7 +199,10 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
     ? !selected && !displayed && catalog.workspaces.length ? 0 : catalog.workspaces.findIndex(s => s.id === displayed)
     : Number(workspace || 0);
   const space = catalog?.workspaces?.[project];
+  // A picker review must not retarget the chat, its open files or its terminal.
+  const reviewSpace = view === "changes" && reviewId ? catalog?.workspaces?.find(item => item.id === reviewId) : space;
   function browse(next: typeof view) {
+    if (next === "changes") setReviewId(undefined);
     if (space && (next === "files" || next === "changes")) setVisited(old => old.includes(space.id) ? old : [...old, space.id]);
     setView(next);
   }
@@ -293,8 +303,12 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
   const execution = catalog?.execution;
   const canRun = !!(execution?.terminal || execution?.tasks.length);
   useFollowAgentRuns(host, session, space?.id, visible && canRun);
-  const tool = !space || (view === "changes" && !space.git) || !files ? "chats" : view;
-  const split = wide && !!selected && tool !== "chats";
+  const tool = !files || (view === "changes" ? !reviewSpace?.git : !space) ? "chats" : view;
+  const split = wide && !!selected && tool === "files";
+  const showChat = split || tool === "chats";
+  useLayoutEffect(() => {
+    if (online && visible && !covered && showChat && !pending && listed) markHostSeen(host, listed);
+  }, [host, listed, online, visible, covered, showChat, pending]);
   const fileView = (tool === "files" || tool === "changes") && files;
   const activeId = space?.id;
   const mainWorkspace = catalog?.workspaces?.[space?.main ?? -1]?.id;
@@ -421,6 +435,16 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
     const source: HostProjects = {
       host, catalog, selected, tabs: tabs.map(tab => tab.id), workspace: space?.id,
       files, canActivate: online && !creating, canCreate, browsing: explorer ? projectsExplorerOpen : fileView, loading, offset, page: setOffset, refresh, activate, open,
+      review(id) {
+        if (creating || !online || !files || !catalog?.workspaces?.some(item => item.id === id && item.git)) {
+          setError("Worktree unavailable. Refresh the shared projects and select it again.");
+          refresh();
+          return;
+        }
+        setError("");
+        setReviewId(id);
+        setView("changes");
+      },
       start: (id, provider, first) => void create(provider, undefined, id, undefined, first),
       archive: creating ? undefined : hostArchive(host, session, catalog), closeArchived: close,
     };
@@ -453,7 +477,7 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
       title, tooltip: [title, available?.name].filter(Boolean).join(" · "),
       hasApproval: !!row?.requests.some(item => item.kind === "permission"),
       hasQuestion: !!row?.requests.some(item => item.kind === "question"),
-      status: row ? hostActivity(row) : null,
+      status: row ? chatStatus(hostTurnRecord(host, row, seen), undefined, false) : null,
     };
   });
   const entries = [...chatEntries, ...(opened?.tabs ?? []).map(({ path, dirty, preview }) => ({
@@ -462,25 +486,26 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
   }))];
   const controls = [
     { id: "files", label: explorer ? "Search in files" : "Files", icon: explorer ? TextSearch : Files, enabled: files },
-    { id: "changes", label: "Changes", icon: GitBranch, enabled: files && space?.git },
+    { id: "changes", label: "Changes", icon: GitBranch, enabled: files && reviewSpace?.git },
   ] as const;
   const unavailable = (provider: string) => catalog?.providers.includes(provider) ? undefined
     : "Not installed on " + name + ". Install its CLI there, then refresh.";
   const button = "flex size-6 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 aria-pressed:bg-zinc-800 aria-pressed:text-sky-400 focus-visible:ring-1 focus-visible:ring-sky-400 disabled:opacity-40";
-  return <ComposerQuotas providers={visible ? providers : []} remote={{ session, catalog }}>
+  return <ComposerQuotas providers={visible && showChat ? providers : []} remote={{ session, catalog }}>
     <EditorTabs entries={entries} selected={activeFile ? fileTab(activeFile) : selected} close={closeTab} activate={activateTab}
       actions={<>
         {space && files && explorer && <button id="daemon-explorer-tab" type="button" aria-label="Show files in Explorer"
           title="Show files in Explorer · Ctrl+P to find a file" className={button} onClick={showExplorer}>
           <FolderTree id="daemon-explorer-icon" size={14}/>
         </button>}
-        {space && controls.map(({ id, label, icon: Icon, enabled }) => enabled &&
+        {controls.map(({ id, label, icon: Icon, enabled }) => enabled && (space || id === "changes") &&
           <button id={"daemon-" + id + "-tab"} key={id} type="button" aria-label={label}
-            title={label} aria-pressed={tool === id && !(id === "files" && activeFile)} className={button} onClick={() => {
+            title={label} aria-pressed={tool === id && !(id === "files" && activeFile)}
+            className={cn(button, wide && id === "changes" && "w-auto gap-1 px-1.5 text-xs")} onClick={() => {
               if (id === "files" && explorer && (tool !== "files" || activeFile)) withFiles(handle => handle.select(""));
               else browse(tool === id ? "chats" : id);
             }}>
-            <Icon id={"daemon-" + id + "-icon"} size={14}/>
+            <Icon id={"daemon-" + id + "-icon"} size={14}/>{wide && id === "changes" && label}
           </button>)}
         {space && canRun && <button id="daemon-runs-tab" type="button" aria-label="Show Agent terminal"
           title={["Show Agent terminal", shortcutLabel("toggle-terminal", bindings)].filter(Boolean).join(" · ")}
@@ -499,17 +524,19 @@ function Chats({ host, name, session, drafts, wide, visible }: { visible: boolea
     </p>}
     {creating && <p id="daemon-creating" role="status" className="px-3 py-1 text-xs text-zinc-400">Creating chat…</p>}
     <div id="daemon-workspace" className={split ? "grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_minmax(20rem,44%)] grid-rows-[minmax(0,1fr)]" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
-      {visited.filter(id => files && catalog?.workspaces?.some(row => row.id === id)).map(id => <div id={"workspace-" + id} key={id} hidden={!fileView || space?.id !== id}
+      {tool === "changes" && reviewSpace && <RemoteChanges key={reviewSpace.id} space={reviewSpace} session={session} computer={name}
+        project={fileName(catalog?.projects[reviewSpace.main] ?? "")} summary={worktrees?.find(row => row.id === reviewSpace.id)}
+        git={catalog?.git} drafts={commitDrafts} visible={visible && !covered}/>}
+      {visited.filter(id => files && catalog?.workspaces?.some(row => row.id === id)).map(id => <div id={"workspace-" + id} key={id} hidden={tool !== "files" || space?.id !== id}
         className={cn("min-h-0 min-w-0 flex-1 overflow-auto text-xs", activeFile ? "px-2 pb-1" : "p-2")}>
         <WorkspaceFiles shell={explorer ? shell : undefined} host={host} session={session} workspace={id}
           conditional={catalog?.refreshFile}
           outline={catalog?.outline} language={catalog?.language}
           writable={catalog?.workspaces?.find(row => row.id === id)?.writable ?? (catalog?.files === "write")}
-          review={space?.id === id && space.managed && !!catalog?.git && Object.values(catalog.git).some(Boolean)}
-          visible={space?.id === id && fileView} changes={tool === "changes"}/>
+          review={false} visible={space?.id === id && tool === "files"} changes={false}/>
       </div>)}
       {selected && catalog && <div id="daemon-selected" inert={archiving} className={cn("min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
-        !split && tool !== "chats" ? "hidden" : "flex", split && "col-start-2 row-start-1 border-l border-zinc-800")}>
+        showChat ? "flex" : "hidden", split && "col-start-2 row-start-1 border-l border-zinc-800")}>
       <ChatSession key={selected} host={host} computer={name} attach={attach} providers={providers} unavailable={unavailable} session={session} chat={selected} drafts={drafts} workspace={files ? active?.id : undefined}
       catalog={catalog} agent={current?.provider ?? agent} creating={creating}
       switchProvider={(next, chosen) => create(next, selected, space?.id, chosen)} ready={!!current && !!active}
@@ -754,7 +781,7 @@ function ChatSession({ host, computer, attach, providers, unavailable, branch, s
       {installed && probe?.error && <p id="daemon-model-error" role="status" className="text-amber-400">{probe.error}</p>}
     </div>}
     composer={{
-      sid,
+      sid, daemonVersion: catalog.daemonVersion,
       projects: <div id={sid("agent-projects")} className="flex min-w-0 items-center justify-end gap-2 px-2 pb-2 text-xs">
         <ChatComputer id={sid("agent-computer")} host={host}/>
         {!managed && <span id="daemon-access" title={access} className="min-w-0 flex-1 truncate text-[11px] text-zinc-400">{access}</span>}

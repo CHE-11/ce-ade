@@ -1,5 +1,6 @@
 import { createPortal } from "react-dom";
 import { ALL_COMPUTERS_VALUE, ComputerSelector } from "./ComputerSelector";
+import { WorktreeSelector } from "./WorktreeSelector";
 import { useAgentComputers } from "../ConnectPanel/RemoteWorkbench";
 import { ChatWorkspaceContext } from "../../ChatMode/ChatWorkspaceContext";
 import { SavedChatRow, useSyncedChat } from "../../Agent/SavedChatRow";
@@ -106,18 +107,48 @@ import { beginComposerDrag } from "../../../lib/composer-drag";
 import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, PROJECT_DROP_EVENT, projectFolders, projectTabDrop, type ProjectDrop } from "../../../lib/agent-context";
 import { openNewAgentChat } from "../../../lib/reuse-editor-tab";
 import { readProjectsTreeView, writeProjectsTreeView as patchView } from "./projects-tree-view";
-import { projectChatKey, reorderChatKeys } from "./project-chat-order";
+import { projectChatKey } from "./project-chat-order";
+import { reorderSiblingKeys } from "./project-order";
 import { useComputerViewAvailable, useProjectsTreeView } from "./useProjectsTreeView";
 import { mergeProjectsByProject, orderMergedChats, type MergeProjectSource, type MergedProject } from "./merged-projects";
 
 type DragKind = "project" | "group" | "chat" | "tab" | "all";
-type ChatList = { projectId: string; keys: string[] };
+/** A null parent orders the projects themselves, otherwise the project's chats. */
+type ManualList = { projectId: string | null; keys: string[] };
 
-function moveChat({ projectId, keys }: ChatList, key: string, target: string, after: boolean) {
-  const { chatSort, manualChatOrder } = readProjectsTreeView();
-  if (chatSort !== "manual") return;
-  const next = reorderChatKeys(manualChatOrder[projectId] ?? [], keys, key, target, after);
-  if (next) patchView({ manualChatOrder: { ...manualChatOrder, [projectId]: next } });
+function moveRow({ projectId, keys }: ManualList, key: string, target: string, after: boolean) {
+  const view = readProjectsTreeView();
+  if (projectId === null) {
+    if (view.projectSort !== "manual") return;
+    const next = reorderSiblingKeys(view.manualProjectOrder, keys, key, target, after);
+    if (next) patchView({ manualProjectOrder: next });
+    return;
+  }
+  if (view.chatSort !== "manual") return;
+  const next = reorderSiblingKeys(view.manualChatOrder[projectId] ?? [], keys, key, target, after);
+  if (next) patchView({ manualChatOrder: { ...view.manualChatOrder, [projectId]: next } });
+}
+
+function moveRowByKey(event: ReactKeyboardEvent<HTMLElement>, list: ManualList, key: string) {
+  if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const down = event.key === "ArrowDown";
+  const target = list.keys[list.keys.indexOf(key) + (down ? 1 : -1)];
+  if (!target) return;
+  const row = event.currentTarget;
+  moveRow(list, key, target, down);
+  requestAnimationFrame(() => {
+    const current = row.isConnected ? row : document.getElementById(row.id);
+    if (document.activeElement === document.body) current?.focus({ preventScroll: true });
+    current?.scrollIntoView({ block: "nearest" });
+  });
+}
+
+function manualRowStyle(dropTarget: string | null, key: string) {
+  return cn("cursor-grab",
+    dropTarget === `before:${key}` && "shadow-[inset_0_2px_0_var(--color-sky-500)]",
+    dropTarget === `after:${key}` && "shadow-[inset_0_-2px_0_var(--color-sky-500)]");
 }
 
 type Props = {
@@ -261,18 +292,21 @@ export const ProjectsPanel = memo(function ProjectsPanel(props: Props) {
   return <>
     {combined && props.visible !== false && computers.map(device => <WatchProjects key={device.id} host={device.id}/>)}
     {!settingsCombined && !!computers.length && props.visible !== false && !props.focusOnly && (
-      <ComputerSelector
-        computers={computers}
-        value={allComputers ? ALL_COMPUTERS_VALUE : host}
-        onChange={next => {
-          if (next === ALL_COMPUTERS_VALUE) {
-            patchView({ allComputers: true });
-            return;
-          }
-          if (view.allComputers) patchView({ allComputers: false });
-          useConnect.setState({ remote: next });
-        }}
-      />
+      <div id="projects-selectors" className="@container mx-2 my-1 flex min-w-0 shrink-0 items-center gap-1">
+        <ComputerSelector
+          computers={computers}
+          value={allComputers ? ALL_COMPUTERS_VALUE : host}
+          onChange={next => {
+            if (next === ALL_COMPUTERS_VALUE) {
+              patchView({ allComputers: true });
+              return;
+            }
+            if (view.allComputers) patchView({ allComputers: false });
+            useConnect.setState({ remote: next });
+          }}
+        />
+        <WorktreeSelector key={allComputers ? ALL_COMPUTERS_VALUE : host} host={host} all={allComputers} computers={computers}/>
+      </div>
     )}
     <ProjectsTree key={allComputers ? "all-computers" : settingsCombined ? "combined" : host} {...props} host={host} combined={combined} mergeByProject={allComputers} computers={computers}/>
   </>;
@@ -295,6 +329,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
   const remote = useConnect(state => combined ? state.remote : host);
   const source = useHostProjects(state => state.source?.host === remote ? state.source : undefined);
   const archiving = useHostProjects(state => state.archiving);
+  const hostSeen = useHostProjects(state => state.seen);
   const links = useComputers(state => combined ? state : undefined);
   const local = useProjectChats({ visible: !host && visible, treeVisible: !host && treeVisible, activityVisible: !host && activityVisible, expanded });
   const hosts = useMemo(() => computers.flatMap(device => {
@@ -302,9 +337,9 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
     const link = links?.[device.id];
     const active = source?.host === device.id;
     const commands = active ? source : backgroundProjects(device.id, link);
-    const tree = hostProjectTree(device.id, commands, view, local.compareProjects);
+    const tree = hostProjectTree(device.id, commands, view, local.compareProjects, hostSeen);
     return [{ device, link, source: commands, tree }];
-  }), [combined, computers, host, links, source, view, local.compareProjects]);
+  }), [combined, computers, host, links, source, view, local.compareProjects, hostSeen]);
   type HostEntry = (typeof hosts)[number];
   type CombinedProjectSource = MergeProjectSource & { owner?: HostEntry };
   const owners = useMemo(() => new Map(hosts.flatMap(owner =>
@@ -804,9 +839,10 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
   };
 
   const notice = (text: string) => usePrompts.getState().setNotice(text);
-  const archiveAction = (source: HostProjects, chat: string, status: AgentActivity | null) => {
+  const archiveAction = ({ source, tree }: HostEntry, chat: string) => {
     const archive = source.archive;
-    if (!archive || status?.kind === "running" || status?.kind === "attention" || archiving.has(JSON.stringify([source.host, chat]))) return;
+    const row = tree.rows.get(chat);
+    if (!archive || !row || row.running || row.waiting || archiving.has(JSON.stringify([source.host, chat]))) return;
     return () => void archive(chat).catch(error => notice(messageOf(error)));
   };
 
@@ -858,16 +894,17 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
     void useProjects.getState().moveToGroup(projectId, groupId).catch((caught) => notice(messageOf(caught)));
   };
 
-  const beginPointerDrag = (event: ReactPointerEvent, kind: DragKind, id: string, label: string, payload: (() => ProjectDrop) | null, chats?: ChatList) => {
-    if (event.button !== 0 || stopProjectDrag.current || (!payload && !chats)) return;
+  const beginPointerDrag = (event: ReactPointerEvent, kind: DragKind, id: string, label: string, payload: (() => ProjectDrop) | null, order?: ManualList) => {
+    if (event.button !== 0 || stopProjectDrag.current || (!payload && !order)) return;
     const control = event.target instanceof Element && event.target.closest("button, input, textarea");
     if (control && control !== event.currentTarget) return;
     if (!(event.currentTarget instanceof HTMLElement)) return;
-    const chatTarget = (pointer: PointerEvent) => {
-      if (!chats) return null;
-      const row = document.elementFromPoint(pointer.clientX, pointer.clientY)?.closest<HTMLElement>("[data-chat-order]");
-      const key = row?.dataset.chatOrder;
-      if (!row || !key || key === id || !rootRef.current?.contains(row) || !chats.keys.includes(key)) return null;
+    const orderTarget = (pointer: PointerEvent) => {
+      if (!order) return null;
+      const attr = kind === "project" ? "data-project-id" : "data-chat-order";
+      const row = document.elementFromPoint(pointer.clientX, pointer.clientY)?.closest<HTMLElement>(`[${attr}]`);
+      const key = row?.getAttribute(attr);
+      if (!row || !key || key === id || !rootRef.current?.contains(row) || !order.keys.includes(key)) return null;
       const rect = row.getBoundingClientRect();
       return { key, after: pointer.clientY >= rect.top + rect.height / 2 };
     };
@@ -880,10 +917,10 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
           if (pointer.clientY < rect.top + 18) list.scrollTop -= 8;
           else if (pointer.clientY > rect.bottom - 18) list.scrollTop += 8;
         }
-        const dropAt = !overComposer && (kind === "project" || kind === "group")
-          ? projectDragApi.current.hit(pointer.clientX, pointer.clientY, kind, id) : null;
-        const chat = !overComposer && chatTarget(pointer);
-        setDropTarget(chat ? `${chat.after ? "after" : "before"}:${chat.key}` : dropAt);
+        const sibling = !overComposer && orderTarget(pointer);
+        setDropTarget(sibling ? `${sibling.after ? "after" : "before"}:${sibling.key}`
+          : !overComposer && (kind === "project" || kind === "group")
+            ? projectDragApi.current.hit(pointer.clientX, pointer.clientY, kind, id) : null);
         setProjectDrag({ kind, id, label, x: pointer.clientX, y: pointer.clientY });
       },
       stop() {
@@ -901,9 +938,11 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
             return;
           }
           destination.dispatchEvent(new CustomEvent<ProjectDrop>(PROJECT_DROP_EVENT, { detail }));
-        } else if (chats) {
-          const chat = chatTarget(pointer);
-          if (chat) moveChat(chats, id, chat.key, chat.after);
+          return;
+        }
+        const sibling = orderTarget(pointer);
+        if (order && sibling) {
+          moveRow(order, id, sibling.key, sibling.after);
         } else if (kind === "project" || kind === "group") {
           projectDragApi.current.drop(kind, id, projectDragApi.current.hit(pointer.clientX, pointer.clientY, kind, id));
         }
@@ -914,7 +953,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
   useEffect(() => () => stopProjectDrag.current?.(), []);
 
   projectDragApi.current.hit = (x, y, kind, id) => {
-    if (combined) return null;
+    if (combined || host) return null;
     const node = document.elementFromPoint(x, y);
     if (!(node instanceof Element) || !rootRef.current?.contains(node)) return null;
     if (kind === "group") {
@@ -1698,8 +1737,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
       case "hostChat": {
         const { project, agent, session } = menu;
         const owner = owners.get(project.id);
-        const archive = owner && owner.source.catalog?.chats.some(chat => chat.id === session.name)
-          ? archiveAction(owner.source, session.name, owner.tree.statusFor(project.path, agent, session)) : undefined;
+        const archive = owner && archiveAction(owner, session.name);
         const chatKey = `${project.id}:${agent}:${session.name}`;
         const dismiss = () => {
           close();
@@ -2131,7 +2169,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                 </div>
               );
             };
-            const renderChatRow = (project: Project, agentName: string, session: ProjectChat, depth: number, chatComputerName?: string, list?: ChatList) => {
+            const renderChatRow = (project: Project, agentName: string, session: ProjectChat, depth: number, chatComputerName?: string, list?: ManualList) => {
               const owner = owners.get(project.id);
               const source = owner?.source;
               const sourceHost = source?.host;
@@ -2144,22 +2182,8 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
               const wrap = view.chatDetails || Boolean(chatComputerName);
               const chatKey = projectChatKey(project.id, agentName, session.name);
               const editing = renaming?.key === chatKey;
-              const onMove = list && !editing ? (event: ReactKeyboardEvent<HTMLElement>) => {
-                if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
-                event.preventDefault();
-                event.stopPropagation();
-                const down = event.key === "ArrowDown";
-                const target = list.keys[list.keys.indexOf(chatKey) + (down ? 1 : -1)];
-                if (!target) return;
-                const row = event.currentTarget;
-                moveChat(list, chatKey, target, down);
-                requestAnimationFrame(() => {
-                  if (row.isConnected) row.scrollIntoView({ block: "nearest" });
-                });
-              } : undefined;
-              const orderStyle = onMove && cn("cursor-grab",
-                dropTarget === `before:${chatKey}` && "shadow-[inset_0_2px_0_var(--color-sky-500)]",
-                dropTarget === `after:${chatKey}` && "shadow-[inset_0_-2px_0_var(--color-sky-500)]");
+              const onMove = list && !editing ? (event: ReactKeyboardEvent<HTMLElement>) => moveRowByKey(event, list, chatKey) : undefined;
+              const orderStyle = onMove && manualRowStyle(dropTarget, chatKey);
               const item = session.transcript;
               if (item) return (
                 <div id={domId("project-saved-row", project.id + item.id)} key={project.id + ":" + item.id}
@@ -2191,7 +2215,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
               const hasApproval = approvals.includes(activityKey(project.path, agentName, session.name));
               const hasQuestion = questions.includes(activityKey(project.path, agentName, session.name));
               const hasPlan = plans.has(activityKey(project.path, agentName, session.name));
-              const archive = source && archiveAction(source, session.name, status);
+              const archive = owner && archiveAction(owner, session.name);
               const pendingArchive = source && archiving.has(JSON.stringify([source.host, session.name]));
               return (
                 <ProjectChatRow
@@ -2312,10 +2336,10 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
               const rowKey = (row: ChatRow) => projectChatKey(row.source?.project.id ?? project.id, row.agentName, row.session.name);
               // Use all siblings, not just the mounted window of PanelRows. Running-first
               // creates two independent ranges that cannot be dragged into each other.
-              const lists = new Map<ChatRow, ChatList>();
+              const lists = new Map<ChatRow, ManualList>();
               if (view.chatSort === "manual") {
-                const running: ChatList = { projectId: project.id, keys: [] };
-                const idle: ChatList = { projectId: project.id, keys: [] };
+                const running: ManualList = { projectId: project.id, keys: [] };
+                const idle: ManualList = { projectId: project.id, keys: [] };
                 for (const row of rows) {
                   const owner = row.source?.project ?? project;
                   const tree = owners.get(owner.id)?.tree ?? local;
@@ -2358,7 +2382,9 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                 </div>
               );
             };
-            const renderProject = (project: Project, depth: number) => {
+            const projectList = (rows: { id: string }[]): ManualList | undefined => view.projectSort === "manual"
+              ? { projectId: null, keys: rows.map(row => row.id) } : undefined;
+            const renderProject = (project: Project, depth: number, order?: ManualList) => {
               const owner = owners.get(project.id);
               const source = owner?.source;
               const host = source?.host;
@@ -2405,11 +2431,14 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                     aria-current={current || undefined}
                     onClickCapture={event => { if (!host) selectRow(event, project.id); }}
                     title={computerName ? `${computerName} · ${paired?.paths.get(project.id)}` : paired?.paths.get(project.id) ?? (absent ? `${project.path} — this folder is not on this computer` : project.path)}
-                    tabIndex={host ? 0 : undefined}
+                    tabIndex={host || order ? 0 : undefined}
+                    aria-keyshortcuts={order ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
                     onKeyDown={event => {
-                      if (!host || event.currentTarget !== event.target) return;
+                      if (event.currentTarget !== event.target) return;
+                      if (order) moveRowByKey(event, order, project.id);
                       if (event.key === "Enter" || event.key === " ") {
                         event.preventDefault();
+                        if (!host) return event.currentTarget.click();
                         if (workspace) source?.activate(workspace);
                         setOpen(key, true);
                       } else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
@@ -2443,15 +2472,16 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                     }}
                     onPointerDown={(event) => {
                       if (event.ctrlKey || event.metaKey || event.shiftKey) return;
-                      if (host) return;
                       const all = project.id === ALL_PROJECTS_ID;
                       beginPointerDrag(event, all ? "all" : "project", project.id, project.name || fileName(project.path),
-                        () => all ? projectFolders(projects) : projectFolders(projects, selection?.has(project.id) ? selectedIds : [project.id]));
+                        host ? null : () => all ? projectFolders(projects) : projectFolders(projects, selection?.has(project.id) ? selectedIds : [project.id]), order);
                     }}
                     className={cn(
                       "group relative flex cursor-pointer select-none items-center gap-1",
                       selected ? "row-selected text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/60",
                       dropTarget === `project:${project.id}` && "bg-amber-500/15",
+                      order && "focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-sky-500",
+                      order && manualRowStyle(dropTarget, project.id),
                     )}
                     style={projectsRowStyle(depth, !!computerName)}
                   >
@@ -2785,7 +2815,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                 </div>
               );
             };
-            const renderMergedProject = (group: MergedProject<CombinedProjectSource>, depth: number) => {
+            const renderMergedProject = (group: MergedProject<CombinedProjectSource>, depth: number, order?: ManualList) => {
               const localSource = group.localSource;
               const localAbsent = localSource ? folderAbsent(localSource.project) : false;
               const liveLocal = localSource && !localAbsent ? localSource : undefined;
@@ -2902,8 +2932,10 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                     onClickCapture={event => { if (liveLocal) selectRow(event, liveLocal.project.id); }}
                     title={rowTitle}
                     tabIndex={0}
+                    aria-keyshortcuts={order ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
                     onKeyDown={event => {
                       if (event.currentTarget !== event.target) return;
+                      if (order) moveRowByKey(event, order, group.id);
                       if (event.key === "Enter" || event.key === " ") {
                         event.preventDefault();
                         if (absent && localSource && offerRemoveMissing(localSource.project)) return;
@@ -2941,16 +2973,16 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                       event.stopPropagation();
                     }}
                     onPointerDown={(event) => {
-                      if (event.ctrlKey || event.metaKey || event.shiftKey || !liveLocal) return;
-                      const localProject = liveLocal.project;
-                      const all = localProject.id === ALL_PROJECTS_ID;
-                      beginPointerDrag(event, all ? "all" : "project", localProject.id, group.name,
-                        () => all ? projectFolders(projects) : projectFolders(projects, selection?.has(localProject.id) ? selectedIds : [localProject.id]));
+                      if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+                      const all = group.id === ALL_PROJECTS_ID;
+                      beginPointerDrag(event, all ? "all" : "project", group.id, group.name,
+                        !liveLocal ? null : () => all ? projectFolders(projects) : projectFolders(projects, selection?.has(group.id) ? selectedIds : [group.id]), order);
                     }}
                     className={cn(
                       "group relative flex cursor-pointer select-none items-center gap-1 focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-sky-500",
                       selected ? "row-selected text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/60",
                       dropTarget === `project:${group.id}` && "bg-amber-500/15",
+                      order && manualRowStyle(dropTarget, group.id),
                     )}
                     style={projectsRowStyle(depth)}
                   >
@@ -3299,7 +3331,9 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
             // Expanded projects can contain wrapped text and arbitrary child
             // heights. Window only the fixed-height runs on either side.
             const renderProjects = (list: Project[], depth: number) => {
-              if (list.length <= 80) return list.map(project => renderProject(project, depth));
+              const order = projectList(list);
+              const render = (project: Project) => renderProject(project, depth, order);
+              if (list.length <= 80) return list.map(render);
               const rows: ReactNode[] = [];
               let start = 0;
               for (let i = 0; i <= list.length; i++) {
@@ -3309,11 +3343,11 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                   rows.push(
                     <PanelRows key={`collapsed:${run[0].id}`} items={run} height="calc(var(--projects-row-height) + var(--projects-bottom-padding))"
                       pinned={projectDrag?.kind === "project" ? run.findIndex(item => item.id === projectDrag.id) : -1}>
-                      {project => renderProject(project, depth)}
+                      {render}
                     </PanelRows>,
                   );
                 }
-                if (i < list.length) rows.push(renderProject(list[i], depth));
+                if (i < list.length) rows.push(render(list[i]));
                 start = i + 1;
               }
               return rows;
@@ -3348,8 +3382,9 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                 if (!status && !pages) return [];
                 return [{ id: owner.device.id, name: owner.device.name, commands, status }];
               });
+              const order = projectList(mergedList);
               return <>
-                {mergedList.map(group => renderMergedProject(group, 0))}
+                {mergedList.map(group => renderMergedProject(group, 0, order))}
                 {hostNotices.map(({ id, name, commands, status }) => {
                   const prefix = "projects-computer-" + id;
                   return <div id={prefix} key={id} role="none">

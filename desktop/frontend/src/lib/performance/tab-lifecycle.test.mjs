@@ -51,7 +51,7 @@ test("named and icon-only tabs keep provider before status", async () => {
     return props;
   }
   const imports = {
-    memo: fn => fn, useMemo: fn => fn(), useCallback: fn => fn, useShallow: fn => fn,
+    memo: fn => fn, use: () => null, useMemo: fn => fn(), useCallback: fn => fn, useShallow: fn => fn,
     useState: initial => [initial, () => {}], useRef: current => ({ current }), useEffect() {}, useLayoutEffect() {},
     useActiveProject: () => ({ path: "repo" }),
     isExternalFile: () => false,
@@ -163,27 +163,93 @@ test("named and icon-only tabs keep provider before status", async () => {
   assert.equal(nodes.get("editor-tab-icon-apiChat").type, "MessageSquare");
 });
 
-test("chat titles survive provider switches in both directions while lists reload", async () => {
+async function chatLabels(tabs, state, agentSessions) {
   const source = await readFile(new URL("../../components/Editor/EditorTabs.tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source + "\nexport { useChatLabels };", {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   });
-  const tabs = ["codex", "claude"].map(agent => ({ kind: "agent", agent, session: "shared" }));
-  const state = { project: "repo", active: { agent: "codex" }, sessions: [{ name: "shared", title: "First" }] };
   let cache;
   const effects = [];
   const imports = {
     memo: fn => fn, useMemo: fn => fn(), useAgents: select => select(state),
     useState: () => [cache, update => { cache = update(cache); }],
     useEffect: fn => effects.push(fn), sameProject: (a, b) => a === b,
-    sessionKey: (agent, name) => agent + "/" + name, chatLabel: session => session.title ?? "New chat",
-    agentSessions: async () => [{ name: "shared", title: "Second" }],
+    sessionKey: (agent, name) => agent + "/" + name, agentSessions,
+    ...await import("../agent-summary.ts"),
   };
   const exports = {};
   vm.runInNewContext(outputText, { exports, require: () => imports });
   function render(project = "repo") {
     return tabs.map(exports.useChatLabels(project, tabs));
   }
+  return { render, effects };
+}
+
+test("restored tabs recover missing and placeholder titles together without selecting each chat", async () => {
+  const tabs = [1, 2, 3, 4].map(n => ({
+    kind: "agent", agent: "codex", session: `chat-4347e663-dcee-4343-9abd-1bdf250c108${n}`,
+  }));
+  const state = { project: "repo", active: { agent: "codex" }, sessions: [
+    { name: tabs[1].session, title: null, requestSummary: null },
+    { name: tabs[2].session, title: "Live rename" },
+    { name: tabs[3].session, empty: true },
+  ] };
+  const reads = [];
+  const { render, effects } = await chatLabels(tabs, state, async (project, agent, includeClosed) => {
+    reads.push([project, agent]);
+    return [
+      { name: tabs[0].session, title: "Markdown editing", requestSummary: "Original request", closed: true },
+      { name: tabs[1].session, requestSummary: "Link previews" },
+      { name: tabs[2].session, title: "Older name" },
+      { name: tabs[3].session, empty: true },
+    ].filter(row => includeClosed || !row.closed);
+  });
+  state.sessionsLoading = true;
+  render();
+  effects.splice(0).forEach(effect => effect());
+  assert.deepEqual(reads, []);
+  state.sessionsLoading = false;
+  render();
+  effects.splice(0).forEach(effect => effect());
+  await new Promise(resolve => setImmediate(resolve));
+  const expected = ["Markdown editing", "Link previews", "Live rename", "New Agent Conversation"];
+  assert.deepEqual(render(), expected);
+  assert.deepEqual(reads, [["repo", "codex"]]);
+  effects.splice(0).forEach(effect => effect()?.());
+  state.sessions = tabs.map(tab => ({ name: tab.session, title: null }));
+  assert.deepEqual(render(), expected);
+  assert.deepEqual(render("other"), tabs.map(() => "New Agent Conversation"));
+});
+
+test("a failed title lookup keeps the last name, but a confirmed empty draft can clear it", async () => {
+  const session = "chat-4347e663-dcee-4343-9abd-1bdf250c108a";
+  const tabs = [{ kind: "agent", agent: "codex", session }];
+  const state = { project: "repo", active: { agent: "codex" }, sessions: [{ name: session, title: "Notes" }] };
+  let reads = 0;
+  const { render, effects } = await chatLabels(tabs, state, async () => {
+    if (++reads === 1) throw new Error("List unavailable");
+    return [{ name: session, empty: true }];
+  });
+  async function refresh() {
+    render();
+    effects.splice(0).forEach(effect => effect());
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await refresh();
+  assert.equal(reads, 0);
+  state.sessions = [];
+  await refresh();
+  assert.deepEqual(render(), ["Notes"]);
+  effects.length = 0;
+  state.summaryStamp = "repo\0renamed";
+  await refresh();
+  assert.deepEqual(render(), ["New Agent Conversation"]);
+});
+
+test("chat titles survive provider switches in both directions while lists reload", async () => {
+  const tabs = ["codex", "claude"].map(agent => ({ kind: "agent", agent, session: "shared" }));
+  const state = { project: "repo", active: { agent: "codex" }, sessions: [{ name: "shared", title: "First" }] };
+  const { render, effects } = await chatLabels(tabs, state, async () => [{ name: "shared", title: "Second" }]);
   render();
   effects.splice(0).forEach(effect => effect());
   await new Promise(resolve => setImmediate(resolve));
@@ -199,7 +265,7 @@ test("chat titles survive provider switches in both directions while lists reloa
   state.active.agent = "codex";
   state.sessions = [];
   assert.deepEqual(render(), ["First", "Renamed"]);
-  assert.deepEqual(render("other"), ["New chat", "New chat"]);
+  assert.deepEqual(render("other"), ["shared", "shared"]);
 });
 
 // Exercise EditorGroup's JSX decisions without creating native WebViews or Monaco.

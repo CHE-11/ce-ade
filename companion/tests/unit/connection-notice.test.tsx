@@ -64,6 +64,20 @@ it("keeps normal connection attempts and idle saved desktops quiet", () => {
   }
 });
 
+it("offers All Computers only in the Projects and Needs Attention desktop pickers", () => {
+  const html = renderShell("Connected");
+  const sections = html.split('<section').slice(1);
+  const lists = sections.filter(section => section.includes('class="desktopField"'));
+  expect(lists).toHaveLength(2);
+  for (const list of lists) {
+    expect(list).toMatch(/id="companion-list-[01]"/);
+    expect(list).toMatch(/role="option"[^>]*>.*All Computers/);
+  }
+  const desktops = sections.find(section => section.includes('id="companion-list-3"'));
+  expect(desktops).toContain("Disconnect Studio");
+  expect(desktops).not.toMatch(/radio|combobox|aria-pressed|All Computers/);
+});
+
 it("keeps connection messages out of the closed desktop picker", () => {
   for (const status of ["Connecting…", "Relay offline. Reconnecting…"]) {
     const html = renderShell(status);

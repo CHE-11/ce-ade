@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMobileViewport } from "../hooks/useMobileViewport";
 import { Archive, ArrowLeft, FolderPlus, LogOut, Plus, Monitor, RefreshCw, Square, Trash2, X } from "lucide-react";
 import { Combobox } from "./Combobox";
@@ -12,7 +12,10 @@ import { UpdateBanner } from "./CompanionUpdates";
 import { useConfirm } from "./ConfirmDialog";
 import { ChatComposer, Timeline } from "./ConversationView";
 import { needsAttention, type Catalog, type Chat, type Inference, type Request } from "../lib/catalog";
+import { daemonVersionWarning } from "../lib/daemon";
+import { version } from "../release.json";
 import type { Feed, MobileClient } from "../lib/feed";
+import { allComputers } from "../lib/computer-list";
 import { watchAppBadge } from "../lib/push";
 
 type Project = Catalog["projects"][number];
@@ -27,6 +30,7 @@ type Props = {
   picker?: DesktopPicker;
   onAddDesktop?: () => void;
   openChat?: string;
+  openTab?: number;
   onOpenChat?: () => void;
   /** The workspaces of the selected computer. Without them there is no such tab. */
   files?: ReactNode;
@@ -147,7 +151,8 @@ export type DesktopPicker = {
   owner: string;
   current: string;
   items: { id: string; name: string; status: string }[];
-  choose: (id: string) => void;
+  choose: (id: string, tab: number) => void;
+  sources?: ReadonlyMap<string, { feed: Feed }>;
 };
 type DesktopRowItem = { id: string; name: string; status: string };
 function liveDesktop(status: string) {
@@ -209,29 +214,22 @@ export function DesktopModels({ feed }: { feed: Feed }) {
 }
 
 export function DesktopRows({
-  rows, selected, showAll, allStatus, onSelect, onForget, onDisconnect,
+  rows, showAll, allStatus, onForget, onDisconnect,
 }: {
   rows: DesktopRowItem[];
-  selected: string;
   showAll: boolean;
   allStatus: string;
-  onSelect: (id: string) => void;
   onForget: (item: DesktopRowItem | null) => void;
   onDisconnect: (item: DesktopRowItem | null) => void;
 }) {
   const anyLive = rows.some(row => liveDesktop(row.status));
   return (
-    <div id="companion-desktops" role="radiogroup" aria-label="Desktops">
+    <div id="companion-desktops" role="group" aria-label="Desktops">
       {showAll && (
         <div id="companion-desktop-all" className="desktopRow">
-          <button
-            id="companion-desktop-all-row"
-            className="chatRow min-w-0"
-            aria-pressed={selected === ""}
-            onClick={() => onSelect("")}
-          >
+          <div id="companion-desktop-all-row" className="chatRow">
             <Monitor size={18}/><span>All desktops<small>{allStatus}</small></span>
-          </button>
+          </div>
           <div id="companion-desktop-all-actions" className="desktopActions">
             <button
               id="companion-forget-all"
@@ -254,32 +252,15 @@ export function DesktopRows({
             >
               <LogOut size={18}/>
             </button>
-            <label id="companion-select-all-label" className="desktopSelect" title="Select all">
-              <input
-                id="companion-select-all"
-                type="radio"
-                name="companion-desktop"
-                checked={selected === ""}
-                aria-label="Select all desktops"
-                onChange={() => onSelect("")}
-              />
-            </label>
           </div>
         </div>
       )}
       {rows.map(item => {
-        const active = item.id === selected;
         return (
           <div key={item.id} id={"companion-desktop-" + item.id} className="desktopRow">
-            <button
-              id={"companion-desktop-row-" + item.id}
-              className="chatRow min-w-0"
-              aria-pressed={active}
-              title={item.name}
-              onClick={() => onSelect(item.id)}
-            >
-              <Monitor size={18}/><span>{item.name}<small>{item.status}</small></span>
-            </button>
+            <div id={"companion-desktop-row-" + item.id} className="chatRow" title={item.name}>
+              <Monitor size={18}/><span>{item.name}<small>{item.status === "Connect" ? "Disconnected" : item.status}</small></span>
+            </div>
             <div id={"companion-desktop-actions-" + item.id} className="desktopActions">
               <button
                 id={"companion-forget-" + item.id}
@@ -302,16 +283,6 @@ export function DesktopRows({
               >
                 <LogOut size={18}/>
               </button>
-              <label id={"companion-select-label-" + item.id} className="desktopSelect" title={"Select " + item.name}>
-                <input
-                  id={"companion-select-" + item.id}
-                  type="radio"
-                  name="companion-desktop"
-                  checked={active}
-                  aria-label={"Select " + item.name}
-                  onChange={() => onSelect(item.id)}
-                />
-              </label>
             </div>
           </div>
         );
@@ -320,19 +291,21 @@ export function DesktopRows({
   );
 }
 
-export function CompanionShell({ client, feed, error, disconnect, forget, reconnect, leave, picker: relay, onAddDesktop, openChat, onOpenChat, files }: Props) {
+export function CompanionShell({ client, feed, error, disconnect, forget, reconnect, leave, picker: relay, onAddDesktop, openChat, openTab = 0, onOpenChat, files }: Props) {
   const [currentTab, select] = useState(0);
-  const tab = openChat !== undefined || (currentTab === 4 && !files) ? 0 : currentTab;
-  const viewKey = "companion.views." + feed.me;
+  const tab = openChat !== undefined ? openTab : currentTab === 4 && !files ? 0 : currentTab;
+  // Keep combined chat IDs in memory, never in a different computer's saved view.
+  const combined = relay?.owner === allComputers;
+  const viewKey = combined ? "" : "companion.views." + feed.me;
   const [savedViews, setViews] = useState<Record<number, string>>(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem(viewKey) ?? "{}");
+      const saved = viewKey ? JSON.parse(localStorage.getItem(viewKey) ?? "{}") : {};
       // Only Projects and Needs Attention can restore a conversation.
       return { 0: saved[0] ?? "", 1: saved[1] ?? "" };
     } catch { return { 0: "", 1: "" }; }
   });
   useEffect(() => {
-    if (feed.me) try { localStorage.setItem(viewKey, JSON.stringify(savedViews)); } catch { /* Session only. */ }
+    if (feed.me && viewKey) try { localStorage.setItem(viewKey, JSON.stringify(savedViews)); } catch { /* Session only. */ }
   }, [feed.me, viewKey, savedViews]);
   const [device, filterDevice] = useState("");
   const projectView = useListing(feed.me,false);
@@ -389,18 +362,18 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
   const hosted = !!relay;
   const all = useMemo(()=>desktops({threads:feed.threads}).map(d =>
     hosted ? { ...d, storageDevice: "Desktop" } : d),[feed.threads,hosted]);
-  const hosts = [...new Set([...feed.peers.map(p => p.device), ...all.map(d => d.device)])];
+  const hosts = useMemo(() => [...new Set([...feed.peers.map(p => p.device), ...all.map(d => d.device)])],
+    [feed.peers, all]);
   const liveHosts = new Set(all.map(d => d.device));
   const items = relay?.items ?? hosts.map(id => ({
     id, name: id,
     status: !feed.online ? "Offline" : liveHosts.has(id) ? "Connected" : "Disconnected",
   }));
-  const multiple = !relay && !device && hosts.length>1;
-  const chosen = relay?.current ?? (device || (hosts.length===1 ? hosts[0] : ""));
-  const showAll = !relay && (items.length > 1 || !!device);
+  const chosen = combined ? "" : relay?.current ?? (device || (hosts.length === 1 ? hosts[0] : ""));
+  const multiple = !chosen && items.length > 1;
   const liveCount = items.filter(item => item.status === "Connected").length;
-  const desktopItems = showAll
-    ? [{id:"",name:"All desktops",status:feed.online ? liveCount+" connected" : "Offline"},...items] : items;
+  const desktopItems = items.length > 1
+    ? [{ id: "", name: "All Computers", status: liveCount + " connected" }, ...items] : items;
   useEffect(() => {
     if (relay) return;
     if (device && !hosts.includes(device)) filterDevice("");
@@ -420,7 +393,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
       }
       return changed ? next : old;
     });
-  }, [relay, device, hosts.join("\0")]);
+  }, [relay, device, hosts]);
   const access = multiple || !feed.online ? undefined : all.find(d=>relay || d.device===chosen)?.catalog?.access;
   const projectModel = useMemo(()=>
     projectList(all,device,projectView.filters,projectView.view.sort,false,now),
@@ -432,14 +405,18 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
   // Resolve before rendering or requesting history. A stale saved view must
   // never mark an unrelated conversation as read while the catalog catches up.
   const noticeKey = openChat && entries.find(e => e.chat.id === openChat || e.chat.segment === openChat)?.key;
-  const views: Record<number, string> = openChat === undefined ? savedViews : { ...savedViews, 0: noticeKey ?? "" };
+  const views = useMemo(() => openChat === undefined ? savedViews : { ...savedViews, [openTab]: noticeKey ?? "" },
+    [openChat, savedViews, openTab, noticeKey]);
   useEffect(() => {
     if (openChat === undefined) return;
-    select(0);
+    select(openTab);
     const key = noticeKey ?? "";
-    setViews(old => old[0] === key ? old : { ...old, 0: key });
+    setViews(old => old[openTab] === key ? old : { ...old, [openTab]: key });
+    if (!openChat) {
+      document.querySelector<HTMLElement>(`#companion-list-${openTab} .desktopField .pick`)?.focus({ preventScroll: true });
+    }
     if (!openChat || noticeKey) onOpenChat?.();
-  }, [openChat, noticeKey, onOpenChat]);
+  }, [openChat, openTab, noticeKey, onOpenChat]);
   const attention = entries.filter((e) => e.chat.project && needsAttention(e.chat));
   const badge = relay && relay.owner === relay.current && feed.online ? attention.length : undefined;
   useEffect(() => {
@@ -641,12 +618,14 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
     thread = selected?.desktop.thread,
     id = selected?.chat.id;
   const modern = !!selected?.desktop.catalog;
+  // A new aggregate snapshot changes the router, not the chat being watched.
+  const prepareRead = useEffectEvent((device: string, thread: string, id: string) =>
+    client.prepare({ device, thread }, { kind: "read", id, limit: 60 }));
   useEffect(() => {
     if (!modern || !id || !readDevice || !thread) return;
     let closed = false;
     const read = () =>
-      void client
-        .prepare({ device: readDevice, thread }, { kind: "read", id, limit: 60 })
+      void prepareRead(readDevice, thread, id)
         .then(async (send) => {
           if (!closed) {
             await send();
@@ -662,7 +641,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
       closed = true;
       clearInterval(timer);
     };
-  }, [client, readDevice, thread, id, modern]);
+  }, [readDevice, thread, id, modern]);
   function commandState(key: string, d?: Desktop, chat?: Chat) {
     const p = pending[key];
     if (!p) return { blocked: false };
@@ -758,6 +737,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
       (inference && !availableChoice(d.data, providerId, inference)));
     const busyChat = chat?.status === "running" || !!chat?.queue?.length;
     const queueing = busyChat && !!d?.data.canQueue && !switching;
+    const versionWarning = daemonVersionWarning(d?.data.daemonVersion, version);
     const disabled = offline ? "Desktop offline. Reconnect to send." : blocked
       ? "Waiting for delivery"
       : unavailable
@@ -911,7 +891,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
             </small>}
             {!created && (d.data.access.send || visibleQueue(chat?.queue).length > 0) && (
               <ChatOptions catalog={d.data} agent={providerId} agents={(owner ?? selectedProject)?.agents ?? []}
-                refreshModels={n === tab && !offline ? feed.refreshModels : undefined}
+                refreshModels={n === tab && !offline ? (relay?.sources?.get(d.thread)?.feed ?? feed).refreshModels : undefined}
                 value={inference ?? (switching ? undefined : chat?.inference)} existing={!!entry}
                 disabled={!!blocked || offline || chat?.status === "running"}
                 queue={chat?.queue}
@@ -944,6 +924,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
             {!!chat?.draftAttachments && !!draft && !submitted && base === remote && <small className="switchNotice">
               Includes {chat.draftAttachments} desktop {chat.draftAttachments === 1 ? "attachment" : "attachments"}
             </small>}
+            {!created && versionWarning && <small className="switchNotice" role="status">{versionWarning}</small>}
             {!created && (
               <ChatComposer
                 draft={submitted ? "" : draft}
@@ -966,16 +947,16 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
   function openDesktop(id: string) {
     if (relay) {
       if (openChat !== undefined) onOpenChat?.();
-      select(0);
-      relay.choose(id);
+      relay.choose(id, tab);
       return;
     }
-    if (id && items.find(item => item.id === id)?.status === "Disconnected") void reconnect?.(id);
+    for (const item of items) {
+      if ((!id || item.id === id) && item.status === "Disconnected") void reconnect?.(item.id);
+    }
     filterDevice(id);
     projectView.set(blank);
     attentionView.set(blank);
     setViews({});
-    if (tab===3) select(0);
   }
   function requestForget(item: DesktopRowItem | null) {
     const allRows = !item;
@@ -1025,9 +1006,9 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
     const remaining = items.filter((other) => other.id !== item.id && liveDesktop(other.status));
     const last = remaining.length === 0;
     void confirm(
-      feed.me.length === 64
+      relay || feed.me.length === 64
         ? {
-            title: last && item.id === (relay?.current ?? item.id)
+            title: last && (combined || item.id === (relay?.current ?? item.id))
               ? "Disconnect " + item.name + " and return to My computers?"
               : "Disconnect " + item.name + "?",
             description: "This ends the live session. Pairing stays on this device.",
@@ -1099,10 +1080,8 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
             {n === 3 && <>
               {!!items.length && <DesktopRows
                 rows={items}
-                selected={chosen}
-                showAll={showAll}
+                showAll={!relay && items.length > 1}
                 allStatus={feed.online ? liveCount + " connected" : "Offline"}
-                onSelect={openDesktop}
                 onForget={requestForget}
                 onDisconnect={requestDisconnect}
               />}

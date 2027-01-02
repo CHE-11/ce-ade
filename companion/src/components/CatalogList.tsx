@@ -18,6 +18,7 @@ import {
   MessageCircleQuestion,
   MessageSquarePlus,
   Monitor,
+  MonitorSmartphone,
   Plus,
   Search,
   Send,
@@ -97,7 +98,7 @@ export function DesktopField({
     value: i.id,
     label: i.name,
     detail: i.status,
-    icon: i.status === "Connected" ? <Monitor size={16} /> : <CloudOff size={16} />,
+    icon: !i.id ? <MonitorSmartphone size={16} /> : i.status === "Connected" ? <Monitor size={16} /> : <CloudOff size={16} />,
   }));
   return (
     <div className="desktopField">
@@ -106,6 +107,7 @@ export function DesktopField({
         value={value}
         options={options}
         onChange={choose}
+        allowReselect={items.some(i => (!value || i.id === value) && (i.status === "Connect" || i.status === "Disconnected"))}
         details={!value}
         fallback={value ? "Desktop disconnected" : "No desktops"}
       />

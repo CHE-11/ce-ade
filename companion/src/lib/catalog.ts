@@ -71,6 +71,7 @@ export type Project = {
 };
 export type Catalog = {
   version: 2;
+  daemonVersion?: string;
   providers?: Provider[];
   thinkingLevels?: { id: string; label: string }[];
   /** How the agent works on a message. The first one is the default. */

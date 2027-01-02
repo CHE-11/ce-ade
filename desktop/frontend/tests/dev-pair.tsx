@@ -254,7 +254,8 @@ async function projectMenu(row: HTMLElement, merged = false, filesLabel = "Show 
 async function checkLocalProjectExplorer(host: HTMLElement, projectPath: string) {
   const original = useProjects.getState().projects;
   const local = { id: "fixture-local-project", name: "Controller", path: projectPath, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 };
-  useProjects.setState({ projects: [local] });
+  const other = { ...local, id: "fixture-other-project", name: "Workspace with a long project name", path: projectPath + "/other" };
+  useProjects.setState({ projects: [local, other] });
   const pane = host.appendChild(document.createElement("aside"));
   pane.className = "flex min-h-0 flex-1 flex-col";
   const root = createRoot(pane);
@@ -272,10 +273,19 @@ async function checkLocalProjectExplorer(host: HTMLElement, projectPath: string)
     await until("the local project menu closes", () => !menu.isConnected);
   };
   const activeProject = useEditor.getState().project;
+  const rows = () => [...pane.querySelectorAll<HTMLElement>("[data-project-id]")];
+  await press("projects-tree-settings");
+  await press("projects-tree-settings-sort");
+  await press("projects-tree-settings-sort-manual");
+  await press("projects-tree-settings");
+  await until("manual project sorting", () => row.hasAttribute("aria-keyshortcuts") && rows().length === 2);
   for (const theme of ["light", "dark"] as const) {
     applyAppearance("zinc", theme);
     for (const width of [196, 420]) {
       pane.style.width = width + "px";
+      await checkManualMoves(rows, "project");
+      check(readProjectsTreeView().manualProjectOrder.join() === [local.id, other.id].join(), "Project order not saved");
+      check(rows().every(item => item.scrollWidth <= item.clientWidth + 1), "Project row clipped at " + width + " in " + theme);
       await selectExplorer("Open Explorer");
       check(useLayout.getState().projectsExplorerProjectId === local.id && useEditor.getState().project === activeProject,
         "Opening Explorer did not target the local project without switching the editor");
@@ -283,6 +293,7 @@ async function checkLocalProjectExplorer(host: HTMLElement, projectPath: string)
       check(useLayout.getState().projectsExplorerProjectId === null, "Close Explorer did not clear the target");
     }
   }
+  writeProjectsTreeView({ projectSort: "alphabetical", manualProjectOrder: [] });
   root.unmount();
   pane.remove();
   useProjects.setState({ projects: original });
@@ -315,11 +326,18 @@ async function checkChatOrdering(pane: HTMLElement, chat: string, other: string)
   toggle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
   const rows = () => [...section.querySelectorAll<HTMLElement>("[data-chat-order]")];
   await until("reopened manual chat list", () => rows().length >= 2);
+  await checkManualMoves(rows, "chat");
+  check(get("daemon-agent-input")?.textContent === "unsubmitted draft", "Reordering switched the active chat");
+  writeProjectsTreeView({ chatSort: "tab", agents: "flat" });
+  await until("restored flat tab order", () => get(chat)?.querySelector('[id^="project-chat-computer-name-"]'));
+}
+
+async function checkManualMoves(rows: () => HTMLElement[], kind: string) {
   const [first, second] = rows();
   first.focus();
   first.scrollIntoView({ block: "nearest", inline: "nearest" });
   first.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", altKey: true, bubbles: true, cancelable: true }));
-  await until("chat moved by keyboard", () => rows()[0] === second && rows()[1] === first);
+  await until(kind + " moved by keyboard", () => rows()[0] === second && rows()[1] === first);
   check(document.activeElement === first, "Reordering lost keyboard focus");
   const pointer = (type: string, row: HTMLElement) => {
     const rect = row.getBoundingClientRect();
@@ -329,10 +347,7 @@ async function checkChatOrdering(pane: HTMLElement, chat: string, other: string)
   pointer("pointerdown", first);
   pointer("pointermove", second);
   pointer("pointerup", second);
-  await until("chat moved by pointer", () => rows()[0] === first && rows()[1] === second);
-  check(get("daemon-agent-input")?.textContent === "unsubmitted draft", "Reordering switched the active chat");
-  writeProjectsTreeView({ chatSort: "tab", agents: "flat" });
-  await until("restored flat tab order", () => get(chat)?.querySelector('[id^="project-chat-computer-name-"]'));
+  await until(kind + " moved by pointer", () => rows()[0] === first && rows()[1] === second);
 }
 
 async function checkComputerViews(computer: string, chat: string, backgroundChat: string, projectPath: string) {
@@ -414,6 +429,23 @@ async function checkComputerViews(computer: string, chat: string, backgroundChat
   check(options[1]?.id === "projects-local", "This computer must follow All Computers");
   await press("projects-all");
   await until("All Computers view active", () => readProjectsTreeView().allComputers && get("projects-host-label")?.textContent === "All Computers" && localRow() && get(chat));
+  await press("projects-worktree");
+  const localChoice = await until("the Controller checkout", () => usable("projects-worktree-local-0"));
+  const primary = await until("the Agent checkout", () => useComputers.getState()[computer]?.worktrees?.find(row => !row.managed));
+  const agentChoice = await until("the Agent project in All Computers", () => usable(`projects-worktree-${computer}-${primary.id}`));
+  check(localChoice.textContent?.includes("Controller") && agentChoice.textContent?.includes("Office workstation"), "Worktrees lost their project or computer labels");
+  await fill("projects-worktree-search", "Controller");
+  await until("filtered to the local checkout", () => !get(agentChoice.id));
+  get("projects-worktree-search")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await until("a local diff in the correct checkout", () => get("local-worktree-diff")?.textContent?.includes("Only in the Controller checkout"));
+  check(useConnect.getState().remote === computer, "A local review changed the current computer");
+  await press("local-worktree-close");
+  await until("focus restored after local review", () => !get("local-worktree-review") && document.activeElement === get("projects-worktree"));
+  await press("projects-worktree");
+  await press(agentChoice.id);
+  await until("review the Agent project folder instead of the selected chat checkout", () => get("host-review-target")?.textContent?.includes("main") && get("host-diff-empty"));
+  await press("daemon-changes-tab");
+  await until("review kept the chat and draft", () => get("daemon-agent-input")?.textContent === "unsubmitted draft");
   const chatComputer = await until("computer name under chat title", () => get(chat)?.querySelector<HTMLElement>('[id^="project-chat-computer-name-"]'));
   check(chatComputer.textContent?.includes("Office workstation") && chatComputer.parentElement?.querySelector("svg"), "Missing computer name or icon under chat title");
   for (const theme of ["light", "dark"] as const) {
@@ -545,6 +577,33 @@ async function checkChatComputer(computer: string) {
   check(!usable("fixture-agent-send") && !get("projects-host-view"), "A nonmatching project must not be guessed or sent locally");
   await choose(projectId, shared.id);
   await until("a sendable remote draft", () => usable("fixture-agent-send"));
+  // Both test daemons share a binary. Vary just the release reported by the selected Agent.
+  async function checkMismatch(scope: string) {
+    const link = useComputers.getState()[computer];
+    const notice = scope + "-agent-daemon-version-warning";
+    check(link.catalog?.daemonVersion && !get(notice), "Matching releases should not warn");
+    const client = link.session!.client, call = client.call;
+    client.call = async (op, params, operation) => {
+      const result = await call(op, params, operation);
+      if (op === "list" && result && typeof result === "object") Object.assign(result, { daemonVersion: "0.0.1" });
+      return result;
+    };
+    try {
+      link.refresh();
+      await until("the simulated older release", () => useComputers.getState()[computer].catalog?.daemonVersion === "0.0.1");
+      const warning = await until(notice, () => usable(notice));
+      check(warning.textContent?.includes("0.0.1") && warning.textContent.includes(link.catalog.daemonVersion), "Missing release numbers");
+      if (scope === "fixture") {
+        check(usable("fixture-agent-send"), "The version warning blocked sending");
+        layout(pane, notice, [264, 720]);
+      }
+    } finally {
+      client.call = call;
+      link.refresh();
+    }
+    await until("the warning to clear after a matching release", () => !get(notice));
+  }
+  await checkMismatch("fixture");
   layout(pane, id, [264, 720]);
   await choose(id, "local");
   await until("the restored local draft", () => get(input)?.textContent === "say From the composer" && usable("fixture-agent-projects-toggle"));
@@ -561,6 +620,7 @@ async function checkChatComputer(computer: string) {
   await until("a reply to the first turn", () => dialog.querySelector('[data-chat-reply]')?.textContent === "From the composer");
   check(dialog.querySelectorAll("[data-chat-user]").length === 1 && !get(input)?.textContent && !useAgents.getState().states[key].items.length,
     "The first message must move to exactly one remote turn");
+  await checkMismatch("daemon");
   const destination = get("daemon-agent-computer");
   check(destination?.textContent?.includes("Office workstation") && !destination.matches('[role="combobox"]') && get(id)?.textContent === "This computer",
     "An established chat must stay on its computer and the next draft must default to This computer");
@@ -573,10 +633,42 @@ async function checkChatComputer(computer: string) {
   useAgents.setState(agents);
   useAgentCatalog.setState(catalog);
   useProjects.setState({ projects: original });
-  // Leave the editor tests with no open tabs.
-  const close = await until("the composer chat tab", () => dialog.querySelector<HTMLButtonElement>('.editor-tab[aria-selected=true] [id^="editor-tab-close"]'));
-  await press(close.id);
-  await until("the empty remote editor", () => !get("daemon-agent-panel") && usable("daemon-new"));
+  // The first turn finished in view. Finish another turn in the same fixture chat
+  // while its tab is closed, then review it from All Computers.
+  const closeChat = async () => {
+    const close = await until("the composer chat tab", () => dialog.querySelector<HTMLButtonElement>('.editor-tab[aria-selected=true] [id^="editor-tab-close"]'));
+    await press(close.id);
+    await until("the empty remote editor", () => !get("daemon-agent-panel") && usable("daemon-new"));
+  };
+  const row = await until("the composer chat in Projects", () => document.querySelector<HTMLElement>('#projects-list [id^="project-chat-"][role=treeitem][aria-selected=true]'));
+  const status = () => get(row.id)?.querySelector<HTMLElement>('[id^="project-chat-status-"][role=img]');
+  await until("the visible remote completion", () => status()?.getAttribute("aria-label") === "Done");
+  await closeChat();
+  await press("projects-host");
+  await press("projects-all");
+  await until("All Computers with the reviewed chat", () => get("projects-host-label")?.textContent === "All Computers" && status()?.getAttribute("aria-label") === "Done");
+  const link = useComputers.getState()[computer];
+  check(link.catalog?.chats.length === 1, "Expected just the fixture chat");
+  await link.session!.client.call("send", { chat: link.catalog.chats[0].id, turn: crypto.randomUUID(), text: "say Background reply" });
+  await until("the unopened remote reply", () => status()?.getAttribute("aria-label")?.includes("The agent finished this chat"));
+  const projects = get("fixture-projects")!;
+  for (const theme of ["light", "dark"] as const) {
+    applyAppearance("zinc", theme);
+    for (const width of [196, 420]) {
+      projects.style.width = width + "px";
+      await new Promise(requestAnimationFrame);
+      const bounds = status()!.getBoundingClientRect();
+      check(bounds.width > 0 && bounds.right <= projects.getBoundingClientRect().right + 1, `Remote status clipped at ${width} in ${theme}`);
+    }
+  }
+  projects.style.width = "";
+  get(row.id)!.focus();
+  get(row.id)!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await until("the reviewed remote reply", () => status()?.getAttribute("aria-label") === "Done" && dialog.textContent?.includes("Background reply"));
+  await closeChat();
+  await press("projects-host");
+  await press("projects-remote-" + computer);
+  await until("the reviewed chat in the single computer tree", () => !readProjectsTreeView().allComputers && status()?.getAttribute("aria-label") === "Done");
   return dialog;
 }
 
@@ -667,8 +759,8 @@ async function controller(host: HTMLElement, args: Args) {
   check(get("daemon-agent-model")?.textContent?.includes("fixture") &&
     get("daemon-agent-thinking-label")?.textContent === "High", "Refresh lost the selected model or thinking level");
   await press("daemon-agent-work-mode");
-  await press("daemon-agent-work-mode-plan");
-  await until("Plan mode", () => get("daemon-agent-work-mode-label")?.textContent === "Plan");
+  await press("daemon-agent-work-mode-ask");
+  await until("Ask mode", () => get("daemon-agent-work-mode-label")?.textContent === "Ask");
   await fill("daemon-agent-input", "unsubmitted draft");
   await until("the draft", () => usable("daemon-agent-send"));
   const shortcut = (key: string) => {
@@ -734,6 +826,9 @@ async function controller(host: HTMLElement, args: Args) {
     for (const width of [196, 420]) {
       projects.style.width = width + "px";
       await new Promise(requestAnimationFrame);
+      const worktree = get("projects-worktree")!;
+      check(worktree.getBoundingClientRect().left >= selector.getBoundingClientRect().right && worktree.getBoundingClientRect().right <= projects.getBoundingClientRect().right + 1,
+        "Worktree selector clipped at " + width + " in " + theme);
       check(selector.scrollWidth <= selector.clientWidth + 1 && list.scrollWidth <= list.clientWidth + 1,
         "Computer counts or names overflow at " + width + " in " + theme);
       check(get("projects-host-label")!.clientWidth > 0 && list.getBoundingClientRect().right <= innerWidth,
@@ -756,11 +851,11 @@ async function controller(host: HTMLElement, args: Args) {
   dialog = await until("the reopened computer", () => get("projects-host-view"));
   dialog.style.width = "720px";
   await until("the restored draft", () => get("daemon-agent-input")?.textContent === "unsubmitted draft" && usable("daemon-agent-send"));
-  check(get("daemon-agent-work-mode-label")?.textContent === "Plan" &&
+  check(get("daemon-agent-work-mode-label")?.textContent === "Ask" &&
     get("daemon-agent-thinking-label")?.textContent === "High" &&
     get("daemon-agent-model")?.textContent?.includes("fixture"), "Lost the chat controls on return");
   get("daemon-agent-input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
-  await until("keyboard mode cycling", () => get("daemon-agent-work-mode-label")?.textContent !== "Plan");
+  await until("keyboard mode cycling", () => get("daemon-agent-work-mode-label")?.textContent !== "Ask");
   await press("daemon-agent-work-mode");
   await press("daemon-agent-work-mode-agent");
   await fill("daemon-agent-input", "say Connected\nask edit ran.txt\nquestion Continue?\nactivity\nsay Finished");
@@ -805,6 +900,7 @@ async function controller(host: HTMLElement, args: Args) {
   check(toggle.getAttribute("aria-expanded") === "false", "The actions should collapse again");
 
   await until("the request count to clear", () => attention() === "0");
+  await until("the question icon replaced by Done", () => get(selectedRow.id)?.querySelector('[id^="project-chat-status-"][aria-label="Done"] svg'));
   dialog.style.width = "1080px";
   check(get("daemon-files-tab")?.getAttribute("aria-pressed") === "false", "Files should not replace or split the chat by default");
   const mark = await until("the chat's worktree in Projects", () => get(selectedRow.id)?.querySelector<HTMLElement>('[id^="project-chat-worktree-"][role=img]'));
@@ -898,6 +994,47 @@ async function controller(host: HTMLElement, args: Args) {
   (await until("a file to save", save)).click();
   await until("the saved file", () => dialog.textContent?.includes("README.md · Saved"));
 
+  await press("projects-host");
+  await until("the red Git icon for the Agent", () => usable("projects-remote-" + computer + "-git") && usable("projects-host-git"));
+  check(!get("projects-local-git"), "The Agent's changes marked this computer");
+  await press("projects-host");
+  await press("projects-worktree");
+  const changed = await until("a changed Agent checkout", () => useComputers.getState()[computer]?.worktrees?.find(row => row.managed && row.dirty));
+  check(!get("projects-worktree-local-0"), "The remote picker included a Controller checkout");
+  await press(`projects-worktree-${computer}-${changed.id}`);
+  await until("the first diff without a review click", () => get("host-diff")?.textContent?.includes("Edited from the Controller"));
+  check(get("host-diff")?.textContent?.includes("Pair workspace"), "Missing removed lines");
+  const changes = get("host-review")!;
+  layout(changes, "host-review-open", [264, 520, 960]);
+  changes.style.removeProperty("width");
+  const picker = get("host-file")!;
+  picker.focus();
+  const pickerKey = (key: string) => picker.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  pickerKey("Enter");
+  await until("the file picker", () => picker.getAttribute("aria-expanded") === "true");
+  pickerKey("Escape");
+  await until("focus back on the file picker", () => picker.getAttribute("aria-expanded") === "false" && document.activeElement === picker);
+  // The isolated Agent has no origin. This optional action must not break local review.
+  await press("host-more");
+  await press("host-fetch");
+  await until("guidance after a failed fetch", () => get("host-review-error")?.textContent?.includes("without fetching") && usable("host-stage"));
+  check(get("host-diff")?.textContent?.includes("Edited from the Controller"), "Fetch failure hid the patch");
+  await press("host-stage");
+  await until("the next file after staging", () => get("host-file")?.title === "incoming/payload/deep/data.bin" && usable("host-staged-tab"));
+  await press("host-staged-tab");
+  await until("the staged patch", () => get("host-diff")?.textContent?.includes("Edited from the Controller"));
+  check(!usable("host-commit"), "Blank commit enabled");
+  await fill("host-commit-message", "Update the README");
+  await until("the commit action", () => usable("host-commit"));
+  layout(changes, "host-review-open", [264, 720]);
+  changes.style.removeProperty("width");
+  await press("host-changes-tab");
+  await press("host-staged-tab");
+  check((get("host-commit-message") as HTMLInputElement).value === "Update the README", "Lost commit draft");
+  await press("host-commit");
+  await until("the committed patch", () => get("host-committed-tab")?.getAttribute("aria-pressed") === "true" && get("host-diff")?.textContent?.includes("Edited from the Controller"));
+  check(!get("host-merge") && !get("host-publish"), "Offered integration without Full control");
+  await press("daemon-changes-tab");
   share({ drop: true });
   await fill("daemon-agent-input", "say After the reconnect");
   await until("the reconnect", () => usable("daemon-agent-send"));

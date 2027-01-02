@@ -554,10 +554,19 @@ async function revealView(params: URLSearchParams, signal: AbortSignal) {
     throw Error("Cannot see " + target + ". Check the profile, panel, dialog and required data in workspace and ui_tree.");
   }
   await settle();
-  if (open) {
+  if (devPair?.role === "controller" && open === "daemon-changes-tab") {
+    // Only navigate the paired fixture. Never click a Git action or start a chat.
+    const { remote, view } = useConnect.getState();
+    const agents = view?.devices.filter(device => device.role === "agent" && device.online);
+    if (!remote && agents?.length === 1) useConnect.setState({ remote: agents[0].id });
+    const button = await reveal(open);
+    if (button.getAttribute("aria-pressed") !== "true") button.click();
+    else document.getElementById("host-review-open")?.click(); // Refresh a previously open diff.
+    await settle();
+  } else if (open) {
     const button = await reveal(open);
     const allowed = ["projects-host", "projects-tree-settings", "projects-tree-settings-agents",
-      "projects-tree-settings-chat-sort", "connect-settings-toggle", "connect-tab-settings-toggle"];
+      "projects-tree-settings-sort", "projects-tree-settings-chat-sort", "connect-settings-toggle", "connect-tab-settings-toggle"];
     const workModes = open.endsWith("-agent-work-mode") && button.getAttribute("aria-haspopup") === "menu" &&
       button.getAttribute("aria-label")?.startsWith("Work mode, ");
     if (!(button instanceof HTMLButtonElement) || button.disabled || button.getAttribute("aria-disabled") === "true" ||

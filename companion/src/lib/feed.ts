@@ -95,7 +95,7 @@ export function openComputer({ computer, name, update, link }: {
   function catalog(from: Shared): Catalog {
     const spaces = from.workspaces ?? [];
     return {
-      version: 2, seen: ++version, canQueue: true, modes, results,
+      version: 2, daemonVersion: from.daemonVersion, seen: ++version, canQueue: true, modes, results,
       access: { create: true, send: true, decide: true, stop: true, archive: from.archive === true },
       providers: from.providers.map(id => {
         const models = from.models?.[id] ?? [];

@@ -117,12 +117,13 @@ export function ProjectsTreeSettings({ triggerId = "projects-tree-settings", anc
           onExpand={setExpanded}
           id="projects-tree-settings-sort"
           label="Sort projects"
-          value={view.recentFirst ? "recent" : "alphabetical"}
+          value={view.projectSort}
           options={[
             { id: "recent", label: "Recent" },
             { id: "alphabetical", label: "A-Z" },
+            { id: "manual", label: "Manual", title: "Drag projects or use Alt + Up/Down to reorder. New projects follow in A-Z order." },
           ]}
-          onChange={(sort) => onView({ recentFirst: sort === "recent" })}
+          onChange={(projectSort) => onView({ projectSort })}
         />
         <Choice
           expanded={expanded}

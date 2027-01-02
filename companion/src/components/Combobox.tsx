@@ -26,6 +26,7 @@ export function Combobox({
   value,
   options,
   onChange,
+  allowReselect = false,
   disabled,
   icon,
   fallback,
@@ -35,6 +36,7 @@ export function Combobox({
   value: string;
   options: Option[];
   onChange: (id: string) => void;
+  allowReselect?: boolean;
   disabled?: boolean;
   icon?: ReactNode;
   fallback?: string;
@@ -61,7 +63,7 @@ export function Combobox({
   function choose(option?: Option) {
     if (!option || option.disabled || disabled) return;
     dialog.current?.close();
-    if (option.value !== value) onChange(option.value);
+    if (option.value !== value || allowReselect) onChange(option.value);
   }
   function launch(button: HTMLButtonElement, initial = "") {
     search(initial);
