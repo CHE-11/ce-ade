@@ -26,13 +26,30 @@ function pathItem(hit: MentionHit): MentionItem {
 
 export function useAgentMentionItems(project: string | null, mention: ParsedMention | null, visible: boolean, allSlashCommands: SlashCommand[]) {
   const { openMentions, openFiles, hits, searchKind, indexReady, indexForProject, multiProject } = useMentionSearch(project, mention, visible);
+  const mentionItems = useComposerMentionItems(mention, allSlashCommands, hits, { openMentions, openFiles });
+  const mentionIndexing = Boolean(mention && searchKind && !indexReady);
+  const mentionLocal = Boolean(mention && !searchKind);
+  return { mentionItems, mentionIndexing, mentionLocal, hits, indexForProject, multiProject };
+}
+
+/** Both composers rank the same rows. Only local chats can suggest the Controller's editor tabs and history. */
+export function useComposerMentionItems(
+  mention: ParsedMention | null,
+  allSlashCommands: SlashCommand[],
+  hits: MentionHit[],
+  local?: Pick<ReturnType<typeof useMentionSearch>, "openMentions" | "openFiles">,
+) {
+  const openMentions = local?.openMentions;
+  const openFiles = local?.openFiles;
   const mentionCommands = useMemo(() => skillMentionCommands(allSlashCommands), [allSlashCommands]);
   const skillFolders = useMemo(() => skillFolderMentions(mentionCommands), [mentionCommands]);
-  const mentionItems = useMemo<MentionItem[]>(() => {
+  return useMemo<MentionItem[]>(() => {
     if (!mention) return [];
-    const filters: MentionItem[] = mention.filter ? [] : suggestFilters(mention.query).map((filter) => ({ kind: "filter", key: `filter:${filter.id}`, filter }));
-    if (mention.filter === "open") return openMentions.map(openMentionItem);
-    if (mention.filter === "recent") return rankPaths(useEditor.getState().recent, mention.query, MENTION_LIMIT).map(pathItem);
+    const filters: MentionItem[] = mention.filter ? [] : suggestFilters(mention.query)
+      .filter(filter => !!openMentions || filter.id === "skill")
+      .map((filter) => ({ kind: "filter", key: `filter:${filter.id}`, filter }));
+    if (mention.filter === "open") return openMentions?.map(openMentionItem) ?? [];
+    if (mention.filter === "recent") return openMentions ? rankPaths(useEditor.getState().recent, mention.query, MENTION_LIMIT).map(pathItem) : [];
     const skills: MentionItem[] = [];
     const otherSkills: MentionItem[] = [];
     if (!mention.filter || mention.filter === "skill") {
@@ -68,14 +85,11 @@ export function useAgentMentionItems(project: string | null, mention: ParsedMent
       const folders = hits.filter((hit) => hit.folder).map(pathItem);
       return [...files, ...folders, ...filters];
     }
-    const openItems = openMentions.map(openMentionItem);
-    const files = hits.filter((hit) => !hit.folder && !openFiles.has(hit.path)).map(pathItem);
+    const openItems = openMentions?.map(openMentionItem) ?? [];
+    const files = hits.filter((hit) => !hit.folder && !openFiles?.has(hit.path)).map(pathItem);
     const folders = hits.filter((hit) => hit.folder).map(pathItem);
     return [...skills, ...openItems, ...files, ...folders, ...otherSkills, ...filters];
   }, [mention, hits, openMentions, openFiles, mentionCommands, skillFolders]);
-  const mentionIndexing = Boolean(mention && searchKind && !indexReady);
-  const mentionLocal = Boolean(mention && !searchKind);
-  return { mentionItems, mentionIndexing, mentionLocal, hits, indexForProject, multiProject };
 }
 
 const EMPTY_FILTER_LABEL: Partial<Record<MentionFilter["id"], string>> = {
@@ -86,7 +100,9 @@ const EMPTY_FILTER_LABEL: Partial<Record<MentionFilter["id"], string>> = {
 
 export function MentionPopover({
   id,
+  optionId,
   indexing,
+  error,
   filter,
   items,
   selected,
@@ -94,8 +110,10 @@ export function MentionPopover({
   onHover,
 }: {
   id: string;
+  optionId?: (index: number) => string;
   /** Shown below any filter suggestions while this project's file index is still walking. */
   indexing: string | null;
+  error?: string;
   filter: MentionFilter | null;
   items: MentionItem[];
   selected: number;
@@ -116,10 +134,11 @@ export function MentionPopover({
         </div>
       ) : null}
       {items.length > 0 ? (
-        <ul id={`${id}-list`} role="listbox" className="py-1">
+        <ul id={`${id}-list`} role="listbox" aria-label="Mentions" className="py-1">
           {items.map((item, index) => (
             <li
-              id={domId("agent-mention", item.key)}
+              id={optionId?.(index) ?? domId("agent-mention", item.key)}
+              title={item.kind === "path" ? item.hit.path : undefined}
               ref={index === selected ? selectedRef : null}
               key={item.key}
               role="option"
@@ -143,10 +162,11 @@ export function MentionPopover({
       ) : null}
       {indexing ? (
         <div id={`${id}-indexing`} className="flex items-center gap-2 px-2 py-2 text-xs text-zinc-400">
-          <Loader2 id={`${id}-indexing-icon`} size={12} className="shrink-0 animate-spin" />
+          <Loader2 id={`${id}-indexing-icon`} size={12} className="shrink-0 motion-safe:animate-spin" />
           <span id={`${id}-indexing-label`}>{indexing}</span>
         </div>
       ) : null}
+      {error && <div id={`${id}-error`} role="status" className="px-2 py-2 text-xs text-amber-400">{error}</div>}
       {!indexing && items.length === 0 && empty ? (
         <div id={`${id}-empty`} className="px-2 py-2 text-xs text-zinc-500">
           {empty}

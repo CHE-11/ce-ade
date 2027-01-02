@@ -72,9 +72,10 @@ export function SavedChatRow({ id, item, grouped, style, wrap, computerName, com
   onOpen: (details: boolean) => void;
   onMenu?: (x: number, y: number) => void;
 }) {
+  const iconClass = computerName ? "mr-0.5 size-[0.8em]" : "size-[0.92em]";
   const brand = hasAgentBrand(item.agent)
-    ? <AgentBrandIcon id={id + "-icon"} agent={item.agent} className="size-[0.92em]" />
-    : <Sparkles id={id + "-icon"} size="0.92em" className="shrink-0 text-violet-300" />;
+    ? <AgentBrandIcon id={id + "-icon"} agent={item.agent} className={iconClass} />
+    : <Sparkles id={id + "-icon"} className={cn("shrink-0 text-violet-300", iconClass)} />;
   const title = item.title.trim() || "Untitled chat";
   const hint = [title, "Synced", item.runningOn?.length && "Running on " + item.runningOn.join(", "), "Right-click for sharing details", item.sourceDevice, item.updatedAt && absoluteTime(item.updatedAt)].filter(Boolean).join(" · ");
   return (

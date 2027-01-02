@@ -134,14 +134,14 @@ export type ControlledComposer = {
   row: Omit<React.ComponentProps<typeof ComposerRow>, "sid" | "children">;
   input: React.ComponentPropsWithRef<typeof ComposerInput>;
   attachments?: Omit<React.ComponentProps<typeof AgentComposerAttachments>, "sid">;
-  suggestions?: React.ReactNode;
+  mentions?: React.ComponentProps<typeof MentionPopover>;
   selectors: Omit<React.ComponentProps<typeof AgentSelectors>, "sid" | "providerPicker">;
   tools?: React.ReactNode;
 };
 
 export const AgentComposer = memo(function AgentComposer(props: Props | { controlled: ControlledComposer; providerPicker: React.ReactNode }) {
   if (!("controlled" in props)) return <LocalComposer {...props}/>;
-  const { sid, projects, row, input, attachments, suggestions, selectors, tools } = props.controlled;
+  const { sid, projects, row, input, attachments, mentions, selectors, tools } = props.controlled;
   return <ComposerFrame sid={sid} above={<>
     {projects}
     <DaemonVersionNotice id={sid("agent-daemon-version-warning")} version={props.controlled.daemonVersion}/>
@@ -150,7 +150,7 @@ export const AgentComposer = memo(function AgentComposer(props: Props | { contro
     <ComposerRow sid={sid} {...row}>
       <ComposerInput {...input}/>
     </ComposerRow>
-    {suggestions}
+    {mentions && <MentionPopover {...mentions}/>}
     <ComposerToolbarRow sid={sid}>
       <AgentSelectors sid={sid} providerPicker={props.providerPicker} {...selectors}/>
       <div id={sid("agent-toolbar-spacer")} className="flex-1"/>

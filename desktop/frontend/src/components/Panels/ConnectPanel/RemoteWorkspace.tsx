@@ -15,6 +15,14 @@ import type { AgentPreset, ThinkingMode } from "../../../../../types/git";
 import { AgentChat, HostProviderPicker } from "../../Agent/AgentChat";
 import { ComposerQuotas, useQuotas, warnOnSend } from "../../Agent/ComposerQuotas";
 import { isComposerSubmit } from "../../Agent/AgentComposer";
+import { useComposerMentionItems, type MentionItem } from "../../Agent/AgentComposerSuggestions";
+import { mentionFilter, mentionSpans, parseMention, type ParsedMention } from "@/lib/agent-mentions";
+import { slashCommands } from "@/lib/agent-slash";
+import { useSkills } from "@/lib/stores/skills";
+import { readSkillBody } from "@/lib/workbench-client";
+import type { MentionHit } from "../../../../../types/workbench";
+import { MENTION_LIMIT } from "@/lib/use-mention-search";
+import { pickedLibrarySkills, remainingSkills, remoteMentionHits, remotePrompt, type RemoteDraft } from "@/lib/connect/remote-mentions";
 import type { ComposerInputHandle } from "../../Agent/ComposerInput";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Files, Folder, FolderTree, GitBranch, MessageSquarePlus, Paperclip, RefreshCw, SquareTerminal, TextSearch, TreePine } from "lucide-react";
@@ -44,6 +52,7 @@ type Listener = (changes: Change[]) => void;
 const settings = new Map<string, Settings>();
 const showExplorer = () => useLayout.getState().showTool("explorer");
 const sid = (id: string) => "daemon-" + id;
+const noHits: MentionHit[] = [];
 
 // Never register host files in local documents, language services, task stores
 // or the filesystem opener. Even the model URI has no local path.
@@ -159,7 +168,7 @@ export function RemoteWorkspace({ computer, wide, visible, covered }: { computer
 }
 
 function Chats({ host, name, session, drafts, wide, visible, covered }: {
-  visible: boolean; covered: boolean; host: string; name: string; session: Session; drafts: Map<string, string>; wide: boolean;
+  visible: boolean; covered: boolean; host: string; name: string; session: Session; drafts: Map<string, RemoteDraft>; wide: boolean;
 }) {
   const { client, online } = session;
   const { catalog, loading, offset, page: setOffset, refresh, error: catalogError, worktrees } = useComputers(state => state[host]);
@@ -271,7 +280,7 @@ function Chats({ host, name, session, drafts, wide, visible, covered }: {
       if (first) {
         // Move the draft only after creation succeeds. A failed send can then be retried in this same chat.
         settings.set(JSON.stringify([host, chat]), first.settings);
-        drafts.set(chat, first.text);
+        drafts.set(chat, { text: first.text, skills: [] });
         first.onCreated();
         try {
           if (useComputers.getState()[host]?.session !== session) throw Error("The computer disconnected.");
@@ -568,12 +577,13 @@ function ChatSession({ host, computer, attach, providers, unavailable, branch, s
   switchProvider: (next: string, chosen?: Settings) => void;
   workspace?: string;
   modes: boolean; build: boolean;
-  session: Session; chat: string; drafts: Map<string, string>;
+  session: Session; chat: string; drafts: Map<string, RemoteDraft>;
 }) {
   const { client, listeners, online } = session;
   const [history, setHistory] = useState<History>();
   const [live, setLive] = useState<Live>();
-  const [draft, setDraft] = useState(drafts.get(chat) ?? "");
+  const [currentDraft, setDraft] = useState<RemoteDraft>(() => drafts.get(chat) ?? { text: "", skills: [] });
+  const draft = currentDraft.text;
   const key = JSON.stringify([host, chat]);
   const [mode, setMode] = useState<HostMode>(settings.get(key)?.mode ?? "agent");
   const [model, setModel] = useState(settings.get(key)?.model ?? "");
@@ -594,40 +604,75 @@ function ChatSession({ host, computer, attach, providers, unavailable, branch, s
   const [busy, setBusy] = useState(false);
   const [revision, refresh] = useState(0);
   const input = useRef<ComposerInputHandle>(null);
-  const [mention, setMention] = useState<{ query: string; start: number; end: number }>();
-  const [choices, setChoices] = useState<string[]>([]);
-  const [choice, setChoice] = useState(0);
+  const skills = useSkills(state => state.skills);
+  const commands = useMemo(() => slashCommands(skills.filter(skill => skill.scope === "library")), [skills]);
+  const [mention, setMention] = useState<ParsedMention & { end: number }>();
+  const request = useMemo(() => mention && !mention.filter && workspace && online
+    ? { client, workspace, query: mention.query } : null, [client, mention, online, workspace]);
+  const [result, setResult] = useState<{ request: typeof request; hits: MentionHit[]; error?: string }>();
+  const current = request && result?.request === request ? result : undefined;
+  const searching = !!request && !current;
+  // Don't offer the first library skill as the default for a bare @ while waiting for the Agent.
+  const choices = useComposerMentionItems(searching && !mention?.query ? null : mention ?? null, commands, current?.hits ?? noHits);
+  // Keep the user's highlighted row when a slower file search adds results above it.
+  const [choiceKey, setChoiceKey] = useState<string>();
+  const choice = Math.max(0, choices.findIndex(item => item.key === choiceKey));
   useEffect(() => {
-    setChoices([]);
-    setChoice(0);
-    if (!mention || !workspace || !online) return;
+    if (!request) return;
     let active = true;
     const timer = window.setTimeout(() => {
-      void client.call("search", { workspace, query: mention.query, content: false }).then(result => {
-        if (active) setChoices(result.matches.slice(0, 6).map(entry => entry.path));
-      }).catch(() => { if (active) setChoices([]); });
-    }, 200);
+      void remoteMentionHits(request.client, request.workspace, request.query, MENTION_LIMIT).then(hits => {
+        if (active) setResult({ request, hits });
+      }).catch(() => {
+        if (active) setResult({ request, hits: noHits, error: "Could not load remote files. Edit the search to try again." });
+      });
+    }, request.query ? 200 : 0);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [client, mention, online, workspace]);
-  function write(text: string) {
-    drafts.set(chat, text);
-    setDraft(text);
-    setMention(undefined);
-    setChoices([]);
+  }, [request]);
+  function write(text: string, picked: string[] = []) {
+    const selected = picked.length ? [...currentDraft.skills, ...pickedLibrarySkills(commands, picked)] : currentDraft.skills;
+    const next = { text, skills: selected.length ? remainingSkills(selected, mentionSpans(text)) : [] };
+    drafts.set(chat, next);
+    setDraft(next);
   }
-  function insert(path: string) {
+  function openMention(next: ParsedMention, end: number) {
+    setChoiceKey(undefined);
+    setMention({ ...next, end });
+  }
+  function updateMention(value: string, end: number) {
+    const next = parseMention(value.slice(0, end));
+    if (!next || (next.filter && next.filter !== "skill") || next.query.length > 128 || input.current?.ownsMention(next.start, end)) {
+      setMention(undefined);
+      return;
+    }
+    if (mention?.start === next.start && mention.end === end && mention.query === next.query && mention.filter === next.filter) return;
+    openMention(next, end);
+  }
+  function insert(item: MentionItem, descendFolder = false) {
     if (!mention) return;
-    // Insert only a quoted host-relative reference. No file is opened or attached.
-    const prefix = draft.slice(0, mention.start) + "@" + JSON.stringify(path) + " ";
-    write(prefix + draft.slice(mention.end));
-    requestAnimationFrame(() => {
-      input.current?.focus();
-      input.current?.placeCaret(prefix.length);
-    });
+    const { start, end } = mention;
+    const tokens = item.kind === "skillFolder" ? item.tokens : item.kind === "skill" ? ["@skill:" + item.command.id] : [];
+    let replacement = tokens.join(" ") + " ";
+    let next: ParsedMention | undefined;
+    if (item.kind === "filter") {
+      replacement = "@" + item.filter.aliases[0] + ":";
+      next = { start, query: "", filter: item.filter.id };
+    } else if (item.kind === "path") {
+      // Completed file references stay quoted and host-relative.
+      const path = item.hit.path + (item.hit.folder ? "/" : "");
+      replacement = "@" + (descendFolder ? path : JSON.stringify(path) + " ");
+      if (descendFolder) next = { start, query: path, filter: null };
+    }
+    const prefix = draft.slice(0, start) + replacement;
+    input.current?.placeCaret(prefix.length);
+    write(prefix + draft.slice(end), tokens);
+    if (next) openMention(next, prefix.length);
+    else setMention(undefined);
   }
   useEffect(() => { input.current?.focus(); }, []);
   const mentionFile = useRef<(path: string) => void>(undefined);
   mentionFile.current = path => {
+    setMention(undefined);
     const next = draft + (draft && !/\s$/.test(draft) ? " " : "") + "@" + JSON.stringify(path) + " ";
     write(next);
     requestAnimationFrame(() => {
@@ -724,14 +769,16 @@ function ChatSession({ host, computer, attach, providers, unavailable, branch, s
     setMention(undefined);
     const sent = pictures ?? [];
     void perform(async () => {
-      await client.call("send", { ...hostTurn(chat, draft, { mode, model, thinking, fast: fast && canFast }, modes),
+      const text = await remotePrompt(currentDraft, readSkillBody);
+      if (drafts.get(chat) !== currentDraft) throw Error("Draft changed. Review the message and send it again.");
+      await client.call("send", { ...hostTurn(chat, text, { mode, model, thinking, fast: fast && canFast }, modes),
         ...(queueing && { queue: true }),
         ...(sent.length && { images: sent.map(picture => picture.upload!) }) });
       clearPictures(key, sent);
       if (mode === "build") setMode("agent");
-      if (drafts.get(chat) === draft) {
+      if (drafts.get(chat) === currentDraft) {
         drafts.delete(chat);
-        setDraft("");
+        setDraft({ text: "", skills: [] });
       }
       refresh(n => n + 1);
       input.current?.focus();
@@ -799,29 +846,29 @@ function ChatSession({ host, computer, attach, providers, unavailable, branch, s
       },
       input: {
         id: sid("agent-input"), ref: input, value: draft, disabled: creating, spellCheck: chatSettings.spellCheck,
-        placeholder: queueing ? "Queue a follow-up" : mode === "build" ? "Describe which parts of the plan to build…" : "Ask " + agent + (workspace ? " (@ for files)" : ""),
+        placeholder: queueing ? "Queue a follow-up" : mode === "build" ? "Describe which parts of the plan to build…" : "Ask " + agent + " (@ for mentions)",
         onPaste: event => {
           const files = clipboardMediaFiles(event.clipboardData);
           if (!files.length || !catalog.images) return false;
           event.preventDefault();
           addImages(files);
           return true;
-        }, onBlur: () => {}, onCaret: () => {},
+        }, onBlur: () => setMention(undefined), onCaret: end => updateMention(draft, end),
         onValue: (value, end) => {
           write(value);
-          const query = /(?:^|\s)@([^@\s]{1,128})$/u.exec(value.slice(0, end))?.[1];
-          if (query) setMention({ query, start: end - query.length - 1, end });
+          updateMention(value, end);
         },
         onKeyDown: e => {
           if (e.nativeEvent.isComposing) return;
           if (mention && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setMention(undefined); return; }
+          if (searching && !choices.length && !e.shiftKey && e.key === "Enter") { e.preventDefault(); return; }
           if (mention && choices.length && !e.shiftKey) {
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
-              setChoice(i => (i + (e.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length);
+              setChoiceKey(choices[(choice + (e.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length].key);
               return;
             }
-            if (e.key === "Enter") { e.preventDefault(); insert(choices[choice]); return; }
+            if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); insert(choices[choice]); return; }
           }
           if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) setMention(undefined);
           if (e.key === "Escape" && running) { e.preventDefault(); stop(); return; }
@@ -847,11 +894,12 @@ function ChatSession({ host, computer, attach, providers, unavailable, branch, s
           focus();
         },
       } : undefined,
-      suggestions: mention && choices.length > 0 && <div id="daemon-mentions" role="listbox" aria-label="Files" className="grid min-w-0 gap-1">
-          {choices.map((path, i) => <button id={"daemon-mention-" + i} type="button" role="option"
-            key={path} aria-selected={choice === i} title={path} onClick={() => insert(path)}
-            className="truncate rounded px-2 py-1 text-left hover:bg-zinc-800 aria-selected:bg-zinc-700 focus-visible:outline-sky-500">{path}</button>)}
-        </div>,
+      mentions: mention && (choices.length > 0 || mention.filter || searching || current?.error) ? {
+        id: "daemon-mentions", optionId: index => "daemon-mention-" + index,
+        items: choices, selected: choice, filter: mention.filter ? mentionFilter(mention.filter) : null,
+        indexing: searching ? "Searching remote files…" : null, error: current?.error,
+        onPick: insert, onHover: index => setChoiceKey(choices[index].key),
+      } : undefined,
       selectors: {
         agent, model, catalog: quotes, modelsLoading: !!probe?.loading,
         modelTitle: "Models on the selected computer · " + agent + (defaultModel ? " · Default " + defaultModel : ""),

@@ -48,6 +48,14 @@ test("both panels open directly and keep sharing details on right-click", async 
   }
 });
 
+test("synced chats show the small provider icon beside the computer", async () => {
+  const { SavedChatRow } = await component("SavedChatRow");
+  const row = renderToStaticMarkup(createElement(SavedChatRow, { id: "row", item, grouped: false, computerName: "Laptop" }));
+  const provider = row.slice(row.indexOf('id="row-computer"'), row.indexOf('id="row-computer-icon"'));
+  assert.match(provider, /id="row-icon"/);
+  assert.match(provider, /mr-0\.5 size-\[0\.8em\]/);
+});
+
 test("a closed continuation stays out of Projects along with its local ancestor", async () => {
   const { loadSavedChats, withSavedChats } = await component("SavedTranscripts", {
     "@/lib/git-client": { savedChats: (_, records, __, tree) => {

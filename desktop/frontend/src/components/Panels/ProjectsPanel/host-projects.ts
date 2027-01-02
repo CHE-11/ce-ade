@@ -2,6 +2,7 @@ import { useConnect } from "@/lib/stores/connect";
 import type { FirstTurn } from "@/lib/connect/host-composer";
 import { useComputerLink, useComputers, type Computer } from "@/lib/connect/computers";
 import { usePictures } from "@/lib/connect/pictures";
+import type { RemoteDraft } from "@/lib/connect/remote-mentions";
 import { create } from "zustand";
 import type { Catalog, Chat } from "../../../../../../companion/src/lib/daemon";
 import { attentionStatus } from "../../../../../../companion/src/lib/catalog";
@@ -58,9 +59,9 @@ export function markHostSeen(host: string, chat: Chat) {
 // A background computer has no mounted editor, but its tabs and drafts survive.
 export type OpenChat = Pick<Chat, "id" | "title" | "workspace" | "provider">;
 export const selections = new Map<string, { tabs: OpenChat[]; chat: string; workspace: string; provider: string }>();
-const unsent = new Map<string, Map<string, string>>();
+const unsent = new Map<string, Map<string, RemoteDraft>>();
 export function draftsOf(computer: string) {
-  const drafts = unsent.get(computer) ?? new Map<string, string>();
+  const drafts = unsent.get(computer) ?? new Map<string, RemoteDraft>();
   unsent.set(computer, drafts);
   return drafts;
 }
@@ -73,7 +74,7 @@ export function hostArchive(host: string, session: Computer["session"], catalog?
     if (computer?.session !== session || !computer.catalog?.archive || !row) throw Error("Refresh the shared chats and try again.");
     if (row.running || row.waiting) throw Error("Wait for the current turn to finish before archiving.");
     const key = JSON.stringify([host, chat]);
-    if (unsent.get(host)?.get(chat)?.trim() || usePictures.getState()[key]?.length) {
+    if (unsent.get(host)?.get(chat)?.text.trim() || usePictures.getState()[key]?.length) {
       throw Error("Send or clear the unsent message and attachments before archiving this chat.");
     }
     const { archiving } = useHostProjects.getState();

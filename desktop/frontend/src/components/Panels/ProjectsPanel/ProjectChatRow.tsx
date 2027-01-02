@@ -36,9 +36,11 @@ export function ProjectChatRow({
   onOpen, onPointerDown, onContextMenu, onKeyDown, className, children, actions, status,
 }: Props) {
   const part = (name: string) => chatKey ? domId(`project-chat-${name}`, chatKey) : `${id}-${name}`;
+  const showComputer = !!computerName && !editing;
+  const iconClass = showComputer ? "mr-0.5 size-[0.8em]" : "size-[0.92em]";
   const brand = hasAgentBrand(agent)
-    ? <AgentBrandIcon id={part("icon")} agent={agent} className="size-[0.92em] shrink-0" />
-    : <Sparkles id={part("icon")} size="0.92em" className="shrink-0 text-violet-300" />;
+    ? <AgentBrandIcon id={part("icon")} agent={agent} className={iconClass} />
+    : <Sparkles id={part("icon")} className={cn("shrink-0 text-violet-300", iconClass)} />;
   return (
     <div
       id={id}
@@ -67,7 +69,7 @@ export function ProjectChatRow({
       )}
       style={style}
     >
-      {(!computerName || editing) && brand}
+      {!showComputer && brand}
       {!editing && (computerName ? (
         <span id={part("text")} className="flex min-w-0 flex-1 flex-col leading-tight">
           <span

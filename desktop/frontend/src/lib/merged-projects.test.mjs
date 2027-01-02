@@ -145,6 +145,11 @@ test("Projects puts the agent logo and desktop icon together under the chat titl
   assert.match(html, /id="project-chat-text"/);
   assert.match(html, /id="project-chat-name"[^>]*>Fix login<\/span>/);
   assert.match(html, /id="project-chat-computer"[^>]*font-normal/);
+  assert.match(html, /id="project-chat-computer-icon"/);
+  const provider = html.slice(html.indexOf('id="project-chat-computer"'), html.indexOf('id="project-chat-computer-icon"'));
+  assert.match(provider, /id="project-chat-icon"/);
+  assert.match(provider, /mr-0\.5 size-\[0\.8em\]/);
+  assert.match(html, /id="project-chat-computer-name"[^>]*>Office workstation<\/span>/);
   assert.match(html, /title="Fix login · Office workstation"/);
 
   const { SavedChatRow } = await load("../components/Agent/SavedChatRow.tsx", {

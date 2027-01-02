@@ -28,6 +28,7 @@ import { useAgentFiles } from "@/lib/connect/agent-files";
 import { useComputers } from "@/lib/connect/computers";
 import { usePrompts } from "@/lib/editor-actions";
 import { useSettings } from "@/lib/stores/settings";
+import { useSkills } from "@/lib/stores/skills";
 import { openBridge, share, shared } from "./dev-pair-ipc";
 import "@/index.css";
 
@@ -64,12 +65,42 @@ async function fill(id: string, value: string) {
   if (input.isContentEditable) {
     input.focus();
     input.innerText = value;
+    document.getSelection()?.collapse(input, input.childNodes.length);
     input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
     return;
   }
   const kind = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement : HTMLInputElement;
   Object.getOwnPropertyDescriptor(kind.prototype, "value")!.set!.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+async function checkRemoteMentions() {
+  const saved = useSkills.getState().skills;
+  const skill = { name: "react", folder: "web/react", description: "Review hooks", path: "", enabled: false,
+    hasSkillFile: true, error: null, creator: null, importSource: null, userCreated: false };
+  useSkills.setState({ skills: [
+    { ...skill, id: "library/web/react", scope: "library" },
+    { ...skill, id: "project/private", scope: "project", name: "repo-private" },
+  ] });
+  const input = get("daemon-agent-input")!;
+  await fill(input.id, "@re");
+  const file = await until("the Agent's README", () =>
+    get("daemon-mentions")?.querySelector<HTMLElement>('[title="README.md"]'));
+  const popup = get("daemon-mentions")!;
+  check(popup.getBoundingClientRect().bottom <= get("daemon-agent-composer-box")!.getBoundingClientRect().top,
+    "Remote suggestions should float above the message box");
+  check(file.querySelector("svg") && file.querySelector("mark") && file.textContent === "README.mdREADME.md",
+    "File suggestions need an icon, highlighted filename and relative path");
+  const first = get("daemon-mention-0")!;
+  check(first.textContent?.includes("Every project/web/react") && first.textContent.includes("Review hooks") &&
+    !popup.textContent?.includes("repo-private"), "Only the Controller library belongs beside Agent files");
+  first.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+  await until("a skill picked with the mouse", () => input.querySelector('[data-mention-token="skill:react"]'));
+  await fill(input.id, "@README.md");
+  await until("the file selected with the keyboard", () => get("daemon-mention-0")?.title === "README.md");
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+  await until("a quoted host-relative chip", () => input.querySelector<HTMLElement>("[data-mention-token]")?.dataset.mentionToken === '"README.md"');
+  check(document.activeElement === input && !get("daemon-mentions"), "Picking a mention should keep focus and dismiss the list");
+  useSkills.setState({ skills: saved });
 }
 async function choose(id: string, value: string) {
   const trigger = await until(id, () => usable(id));
@@ -761,6 +792,7 @@ async function controller(host: HTMLElement, args: Args) {
   await press("daemon-agent-work-mode");
   await press("daemon-agent-work-mode-ask");
   await until("Ask mode", () => get("daemon-agent-work-mode-label")?.textContent === "Ask");
+  await checkRemoteMentions();
   await fill("daemon-agent-input", "unsubmitted draft");
   await until("the draft", () => usable("daemon-agent-send"));
   const shortcut = (key: string) => {
