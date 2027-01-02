@@ -20,6 +20,7 @@ export function AttachmentPreviewButton({ id, project, item }: {
 }) {
   const [open, setOpen] = useState(false);
   const original = item.path ?? "";
+  const text = "pasted" in item && item.pasted ? item.text : null;
   const media = "kind" in item ? item : mediaInfo(original);
   const previewUrl = "previewUrl" in item ? item.previewUrl : null;
   const basename = fileName(original);
@@ -27,7 +28,7 @@ export function AttachmentPreviewButton({ id, project, item }: {
   const absolute = isAbsolutePath(original);
   const root = absolute ? original.slice(0, -basename.length) : project;
   const path = absolute ? basename : original;
-  if (!previewUrl && (!root || !path || (!media?.kind && !isPdfPath(path)))) return null;
+  if (text == null && !previewUrl && (!root || !path || (!media?.kind && !isPdfPath(path)))) return null;
 
   return (
     <>
@@ -37,7 +38,7 @@ export function AttachmentPreviewButton({ id, project, item }: {
       </button>
       {open && createPortal(
         <PreviewDialog id={id + "-dialog"} name={name} onClose={() => setOpen(false)}>
-          {media ? (
+          {text != null ? <PastePreview id={id} text={text} /> : media ? (
             <MediaPreview id={id} name={name} project={root} path={path} kind={media.kind} mime={media.mime} previewUrl={previewUrl} />
           ) : root && (
             <PdfPreview id={id + "-pdf"} project={root} path={path} mtimeMs={0}
@@ -80,6 +81,28 @@ export function PreviewDialog({ id, name, onClose, children }: {
       </div>
     </dialog>
   );
+}
+
+/** Keep even a very long single line out of the WebView's layout and syntax highlighter. */
+function PastePreview({ id, text }: { id: string; text: string }) {
+  const [page, setPage] = useState(0);
+  const size = 16_384;
+  const pages = Math.ceil(text.length / size);
+  function boundary(index: number) {
+    const offset = index * size;
+    // Keep a surrogate pair or CRLF on the same page.
+    return offset && (/[\uDC00-\uDFFF]/.test(text[offset]) || (text[offset] === "\n" && text[offset - 1] === "\r")) ? offset - 1 : offset;
+  }
+  return <>
+    <pre id={id + "-text"} key={page} tabIndex={0} className="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs whitespace-pre-wrap wrap-anywhere select-text">
+      {text.slice(boundary(page), boundary(page + 1))}
+    </pre>
+    {pages > 1 && <div id={id + "-pages"} className="flex items-center justify-center gap-3 border-t border-zinc-800 p-2 text-xs">
+      <button id={id + "-previous"} type="button" disabled={!page} className={action} onClick={() => setPage(page - 1)}>Previous</button>
+      <span id={id + "-page"} role="status">{page + 1} of {pages}</span>
+      <button id={id + "-next"} type="button" disabled={page + 1 >= pages} className={action} onClick={() => setPage(page + 1)}>Next</button>
+    </div>}
+  </>;
 }
 
 function MediaPreview({ id, name, project, path, kind, mime, previewUrl }: {

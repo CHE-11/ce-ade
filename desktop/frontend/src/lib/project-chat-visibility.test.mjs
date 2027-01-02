@@ -38,7 +38,24 @@ test("Projects counts active turns, not saved chats or a warm agent process", as
   assert.equal(summary({}, { [key]: { ...done, seen: false } }).activity.kind, "attention");
 });
 
-test("Controller rows and project summaries track each remote completion until viewed", async () => {
+test("a collapsed team counts each live worker once and reports blocked integration after reload", async () => {
+  const paths = await load("./paths.ts", {});
+  const { activityKey, projectChatActivity, rollupActivity } = await load("./agent-activity.ts", { "./paths": paths });
+  const row = (session, phase) => ({ session, agent: "pi", recordId: session, phase });
+  const parent = row("parent", "running");
+  const worker = row("worker", "running");
+  const key = activityKey("project", "pi", "worker");
+  const requests = { approvals: [key], questions: [], plans: new Set() };
+  const result = projectChatActivity("project", [parent, worker, worker, row("old", "previous")], {}, { [key]: worker }, null, new Set(), requests);
+  assert.equal(result.hasApproval, true);
+  assert.equal(rollupActivity(result.statuses).count, 1);
+  assert.equal(rollupActivity(result.statuses).activity.kind, "running");
+  const restored = projectChatActivity("project", [row("parent", "blocked")], {}, {}, null, new Set(), requests);
+  assert.equal(restored.hasApproval, false);
+  assert.equal(rollupActivity(restored.statuses).activity.kind, "attention");
+});
+
+test("Pilot rows and project summaries track each remote completion until viewed", async () => {
   const paths = await load("./paths.ts", {});
   const activity = await load("./agent-activity.ts", { "./paths": paths });
   const { focusChatStatus } = await load("./projects-focus.ts", {});
@@ -51,7 +68,7 @@ test("Controller rows and project summaries track each remote completion until v
     "../../../../../../companion/src/lib/catalog": await load("../../../../companion/src/lib/catalog.ts", {}),
   });
   const chat = { id: "chat-1", provider: "codex", title: "Task", project: 0, requests: [], updated: "2026-01-01T00:00:00Z", outcome: "done" };
-  function checkRow(changes = {}, host = "agent") {
+  function checkRow(changes = {}, host = "host") {
     const row = { ...chat, ...changes };
     const catalog = { chats: [row], workspaces: [{ id: "workspace", main: 0 }], projects: ["Project"] };
     const tree = hostProjectTree(host, { catalog, tabs: [] }, { needsAttentionOnly: true }, () => 0, useHostProjects.getState().seen);
@@ -66,7 +83,7 @@ test("Controller rows and project summaries track each remote completion until v
   }
 
   assert.deepEqual(checkRow(), ["attention", 1, "complete"]);
-  markHostSeen("agent", chat);
+  markHostSeen("host", chat);
   assert.deepEqual(checkRow(), ["done", 0, null]);
   assert.deepEqual(checkRow({}, "other"), ["attention", 1, "complete"]);
   assert.deepEqual(checkRow({ updated: "2026-01-02T00:00:00Z" }), ["attention", 1, "complete"]);

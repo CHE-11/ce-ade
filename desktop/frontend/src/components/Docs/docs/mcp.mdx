@@ -92,7 +92,7 @@ To work on ce-ade from the installed app, open this repository and run **Run Dev
 - `screenshot` on Windows requires the exact `targetId` of the control in view. Use `wholeWindow: true` only for whole-window checks.
 - `console` returns recent warnings, errors, and unhandled exceptions.
 
-To open a panel in the native debug window, run `node desktop/mcp/dev-server.mjs view --panel connect --id connect-host-toggle` from the repository root. This separate command works with **Run Dev Hidden**. Check the exact ID in `ui_tree` before capturing the image. For **Run Dev Pair**, use `--profile agent` or `--profile controller` and set the same `profile` on the MCP calls.
+To open a panel in the native debug window, run `node desktop/mcp/dev-server.mjs view --panel connect --id connect-host-toggle` from the repository root. This separate command works with **Run Dev Hidden**. Check the exact ID in `ui_tree` before capturing the image. For **Run Dev Pair**, use `--profile host` or `--profile pilot` and set the same `profile` on the MCP calls.
 
 ### Connect
 

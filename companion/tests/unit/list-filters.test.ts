@@ -50,9 +50,17 @@ it("orders groups and counts each actionable conversation once", () => {
     "Waiting for you",
     "Waiting for you",
     "Failures",
-    "Running",
   ]);
   expect(model.groups[0].waiting).toBe(3);
+});
+it("filters unread completions separately from pending requests", () => {
+  const data = initialCatalog(demo());
+  data.chats.push({ ...data.chats[0], id: "finished", status: "attention", actions: [] });
+  const desktop = { device: "home", thread: "demo", data } as Desktop;
+  const ids = (status: string) => projectList([desktop], "", { ...blank, status }, "Priority", true, Date.now())
+    .matching.map(entry => entry.chat.id);
+  expect(ids("attention")).toEqual(["1", "3"]);
+  expect(ids("unread")).toEqual(["finished"]);
 });
 it("keeps chat order stable when updated times match", () => {
   const data = initialCatalog(demo());

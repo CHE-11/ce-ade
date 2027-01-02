@@ -1,9 +1,10 @@
 import { SwarmRunCard } from "./SwarmRunCard";
+import { assignmentText, decisionText } from "./Orchestrator/orchestrator-transcript";
 import { CheapRunCard } from "./CheapRunCard";
 import { buildLayout, layoutBlock, rowOffset, visibleRange, type TranscriptLayout } from "../../lib/transcript-layout";
 import { profiling, sample } from "../../lib/performance/profiler";
 import { markTurn } from "../../lib/performance/agent-timing";
-import { ArrowDown, Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Film, Loader2, MessageCircle, RotateCcw, ShieldAlert, TriangleAlert } from "lucide-react";
+import { ArrowDown, Brain, ChevronDown, ChevronRight, CircleCheck, CircleDashed, Clock, Film, Loader2, MessageCircle, Network, RotateCcw, ShieldAlert, TriangleAlert } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction, type ReactNode } from "react";
 import {
   estimateTranscriptHeight,
@@ -31,6 +32,7 @@ import { Button } from "../Button";
 import { parseReport } from "../../lib/security-test";
 import { SecurityTestReport } from "./SecurityTestReport";
 import { AgentMarkdown } from "./AgentMarkdown";
+import { AttachmentPreviewButton } from "./AttachmentPreviewButton";
 import { ChatImage } from "./ChatImage";
 import { ToolCallCard } from "./ToolCallCard";
 
@@ -62,6 +64,7 @@ type Props = {
   session: SessionState;
   remote?: boolean;
   onLoadEarlier?: () => void;
+  runSummary?: React.ReactElement;
   project: string | null;
   onRetry: (text: string, policyOverride: string | null, context: Extract<TranscriptItem, { kind: "user" }>["context"], media: AgentAttachment[]) => void;
   onOpenDiff: (path: string) => void;
@@ -221,7 +224,7 @@ const views = new Map<string, ViewState>();
 /** The conversation for one session. Follows new output while the user is scrolled to the bottom. */
 import { TurnChangesSummary } from "./TurnChangesSummary";
 
-export const AgentTranscript = memo(function AgentTranscript({ session, project, remote = false, onLoadEarlier, onRetry, onOpenDiff, scope = "", visible = true }: Props) {
+export const AgentTranscript = memo(function AgentTranscript({ session, project, remote = false, onLoadEarlier, onRetry, onOpenDiff, runSummary, scope = "", visible = true }: Props) {
   const sid = (id: string) => (scope ? `${scope}-${id}` : id);
   const scrollRef = useRef<HTMLDivElement>(null);
   const anchor = useRef<{ key: string; y: number; items: TranscriptItem[] } | null>(null);
@@ -360,10 +363,37 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
     });
   }, [index, rows, expandedRuns, expandedActivity, layout, search]);
 
+  const parent = !remote && /^orchestrator-[0-9a-f-]{36}$/.test(session.name);
+  const worker = !remote && /^assignment-[0-9a-f-]{36}$/.test(session.name);
+  const managed = parent || worker;
   const renderItem = (item: TranscriptItem, index: number, showCompletionNote = true) => {
     const id = `agent-item-${item.id.replace(/[^\w-]/g, "_")}`;
     switch (item.kind) {
       case "user": {
+        if (managed) {
+          const text = worker ? assignmentText(item.text) : item.text;
+          const review = parent && /^Review progress · (\d+ of \d+) assignments reviewed$/.exec(text);
+          // Older parents saved only the short goal, not the inclusion metadata.
+          const rules = parent && !item.skills && !item.rules?.length ? undefined : item.rules;
+          return <div id={id} key={item.id} data-chat-user={item.id} className={cn("min-w-0", review
+            ? "mt-1 flex flex-wrap items-start justify-between gap-x-3 gap-y-1 border-t border-zinc-800 pt-3 text-zinc-400"
+            : worker ? "space-y-2 border-b border-zinc-800 pb-3" : "ml-auto w-fit max-w-[90%] space-y-1")}>
+            {review ? <div className="flex min-w-0 items-center gap-2 py-0.5" title={text}>
+              <Clock aria-hidden size={14} className="shrink-0" />
+              <span>At review start · {review[1]} reviewed</span>
+            </div> : <>
+              {worker && <h3 className="flex items-center gap-2 font-semibold text-zinc-100"><Network size={15} aria-hidden className="text-sky-400"/>From Orchestrator</h3>}
+              <AgentMarkdown id={`${id}-text`} source={text} project={project} user={!worker} copyCodeBlocks renderMermaid />
+              {text !== item.text && <details className="text-zinc-400"><summary className="cursor-pointer">Original assignment</summary>
+                <pre className="max-h-48 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{item.text}</pre>
+              </details>}
+            </>}
+            <div className={cn("orchestrator-includes flex min-w-0 flex-wrap gap-x-2 [&>details]:ml-0 [&>span]:ml-0", !worker && !review && "justify-end")}>
+              <MessageIncludes id={id + "-rules"} kind="rule" names={rules} />
+              <MessageIncludes id={id + "-skills"} kind="skill" names={item.skills} />
+            </div>
+          </div>;
+        }
         if (item.planId && project) {
           const planId = item.planId;
           const active = session.plan?.turnId === planId;
@@ -446,9 +476,10 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
                   const range = context.startLine ? `:${context.startLine}${context.endLine && context.endLine !== context.startLine ? `-${context.endLine}` : ""}` : "";
                   const path = context.folder ? `${context.path.replace(/\/+$/, "")}/` : context.path;
                   const label = `${fileName(context.path)}${context.folder ? "/" : ""}${range}`;
-                  return context.folder ? (
-                    <span id={`${id}-context-${context.id}`} key={context.id} data-attachment-id={context.id} title={path} className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-sky-300">
+                  return context.folder || context.pasted ? (
+                    <span id={`${id}-context-${context.id}`} key={context.id} data-attachment-id={context.id} title={path} className="inline-flex items-center gap-1 rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-sky-300">
                       {label}
+                      {context.pasted && <AttachmentPreviewButton id={`${id}-preview-${context.id}`} project={project} item={context} />}
                     </span>
                   ) : (
                     <button
@@ -478,6 +509,13 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
         );
       }
       case "message": {
+        const update = parent && item.turnId !== runningTurn && decisionText(item.text);
+        if (update) return <div id={id} key={item.id} data-chat-reply={item.id} className="min-w-0 space-y-1">
+          <AgentMarkdown id={`${id}-body`} source={update} project={project} copyCodeBlocks renderMermaid />
+          <details className="text-zinc-400"><summary className="cursor-pointer">Coordination details</summary>
+            <pre className="max-h-48 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{item.text}</pre>
+          </details>
+        </div>;
         const report = !remote && parseReport(item.text);
         if (report) return <SecurityTestReport key={item.id} id={id} report={report} project={project}
           retry={report.retry && project && !session.running ? () => {
@@ -526,7 +564,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
                 <p>{note}</p>
               </div>
             ) : null}
-            <div id={`${id}-line`} className="flex items-center gap-2 text-[11px] text-zinc-500">
+            <div id={`${id}-line`} className={cn("flex items-center gap-2", managed ? "text-zinc-400" : "text-[11px] text-zinc-500")}>
               <span id={`${id}-rule-left`} className="h-px flex-1 bg-zinc-800" />
               {ok ? (
                 <CircleCheck id={`${id}-icon`} size={11} className="text-emerald-500" />
@@ -578,12 +616,26 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
     const result = items[row.lastIndex];
     const open = Boolean(expandedRuns[row.groupKey]);
     const runId = sid(`agent-run-${row.groupKey.replace(/[^\w-]/g, "_")}`);
+    const actions = row.detailCount > 0 && (
+      <button id={`${runId}-toggle`} type="button" aria-expanded={open} aria-controls={`${runId}-details`}
+        onClick={() => setExpandedRuns((current) => ({ ...current, [row.groupKey]: !current[row.groupKey] }))}
+        className={cn("flex items-center gap-1.5 text-zinc-400 hover:text-zinc-200", managed ? "rounded px-1 py-0.5 hover:bg-zinc-800" : "self-start text-xs")}>
+        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        {managed ? `${row.detailCount} action${row.detailCount === 1 ? "" : "s"}` : `${open ? "Hide" : "Show"} actions (${row.detailCount})`}
+      </button>
+    );
     return (
-      <div id={runId} className="flex min-w-0 w-full flex-col gap-2 overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900/30 px-3 py-2.5">
+      <div id={runId} className={cn("flex min-w-0 w-full flex-col gap-2", !managed && "overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900/30 px-3 py-2.5")}>
         <div id={`${runId}-summary`} className="flex min-w-0 flex-col gap-1.5 [&>*]:min-w-0">
-          <span id={`${runId}-heading`} className="text-[10px] font-medium tracking-wide text-zinc-500 uppercase">Run summary</span>
+          {managed ? <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <h3 id={`${runId}-heading`} className="flex items-center gap-2 font-semibold text-zinc-100">
+              {parent ? <Network size={15} aria-hidden className="shrink-0 text-sky-400" /> : <MessageCircle size={15} aria-hidden className="shrink-0 text-sky-400" />}
+              {parent ? "Orchestrator update" : "Assignment report"}
+            </h3>
+            {actions}
+          </div> : <span id={`${runId}-heading`} className="text-[10px] font-medium tracking-wide text-zinc-500 uppercase">Run summary</span>}
           {row.hasSummary ? renderItem(items[row.summaryIndex], row.summaryIndex) : (
-            <p id={`${runId}-fallback`} className="text-sm text-zinc-300">
+            <p id={`${runId}-fallback`} className={managed ? "text-zinc-300" : "text-sm text-zinc-300"}>
               {row.hasResult && result?.kind === "result" && result.result.status === "cancelled"
                 ? "This run was cancelled. Some work may be incomplete."
                 : row.hasResult && result?.kind === "result" && result.result.status !== "done"
@@ -598,17 +650,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
         </div>
         {row.detailCount > 0 ? (
           <>
-            <button
-              id={`${runId}-toggle`}
-              type="button"
-              aria-expanded={open}
-              aria-controls={`${runId}-details`}
-              onClick={() => setExpandedRuns((current) => ({ ...current, [row.groupKey]: !current[row.groupKey] }))}
-              className="flex items-center gap-1.5 self-start text-xs text-zinc-400 hover:text-zinc-200"
-            >
-              {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-              {open ? "Hide" : "Show"} actions ({row.detailCount})
-            </button>
+            {!managed && actions}
             {open ? (
               <div id={`${runId}-details`} className="flex flex-col gap-2 border-t border-zinc-800 pt-2">
                 {groupTranscript(items, row.userIndex + 1, row.hasResult ? row.lastIndex : row.endIndex).map(detail =>
@@ -707,7 +749,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
     if (virtual || anchoredNode) setScrollTop(scroller.scrollTop);
     if (scroller.clientHeight > 0) setViewport(scroller.clientHeight);
     if (changed) setHeightTick((tick) => tick + 1);
-  }, [visible, session.items, runningTurn, heightTick, expandedRuns, expandedLogs, expandedActivity, virtual, rows, gap, session.key, windowRange.start, windowRange.end, anchoredRow, pending]);
+  }, [visible, session.items, runningTurn, heightTick, expandedRuns, expandedLogs, expandedActivity, virtual, rows, gap, session.key, windowRange.start, windowRange.end, anchoredRow, pending, runSummary?.key]);
 
   useLayoutEffect(() => {
     if (!session.readingOlder && anchoredRow < 0) anchor.current = null;
@@ -764,7 +806,7 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
           setViewport(target.clientHeight);
           if (target.scrollTop < 64 && distance > 140 && !session.olderError && !anchor.current) loadEarlier();
         }}
-        className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
+        className={cn("min-h-0 flex-1 overflow-y-auto px-3 py-3", managed && "orchestrator-text")}
       >
         {hasEarlier && !session.running ? (
           <div id={sid("agent-history-controls")} className="mb-2 text-center text-xs text-zinc-400">
@@ -783,15 +825,16 @@ export const AgentTranscript = memo(function AgentTranscript({ session, project,
         >
           {renderedItems}
           {session.running ? (
-            <div id={sid("agent-working")} className="flex items-center gap-2 text-xs text-violet-300">
+            <div id={sid("agent-working")} className={cn("flex items-center gap-2 text-violet-300", !managed && "text-xs")}>
               <Loader2 id={sid("agent-working-icon")} size={12} className="animate-spin motion-reduce:animate-none" />
               <span id={sid("agent-working-label")}>{runningLabel}</span>
-              <span className="text-[11px] text-zinc-500 tabular-nums">
+              <span className={cn("tabular-nums", managed ? "text-zinc-400" : "text-[11px] text-zinc-500")}>
                 {formatDuration(Math.max(0, now - session.running.startedAt))}
               </span>
             </div>
           ) : null}
         </div>
+        {runSummary}
       </div>
       {awayFromBottom ? (
         <button

@@ -83,19 +83,19 @@ export function RemoteChanges({ session, space, computer, git, drafts, visible, 
     setMore(false);
   }
   const prompts = {
-    merge: `Merge ${branch} into ${target} on ${computer}? This updates the Agent only. It does not push to origin.`,
+    merge: `Merge ${branch} into ${target} on ${computer}? This updates the Host only. It does not push to origin.`,
     publish: `Push ${branch} to origin from ${computer}? This publishes the branch for review without changing ${target}.`,
     pull: `Bring the incoming changes from origin/${branch} into this worktree on ${computer}?`,
-    discard: `Remove the ${branch} worktree and detach its chats? The branch stays on the Agent. Unsaved drafts will lose their workspace.`,
+    discard: `Remove the ${branch} worktree and detach its chats? The branch stays on the Host. Unsaved drafts will lose their workspace.`,
   };
   const results = {
-    merge: `Merged on ${computer}. Push ${target} to origin from the Agent before pulling it on your main machine.`,
+    merge: `Merged on ${computer}. Push ${target} to origin from the Host before pulling it on your main machine.`,
     publish: `Published ${branch}. Open a pull request into ${target} on your Git host, then pull ${target} after it merges.`,
-    pull: `Updated ${branch} on ${computer}.`, discard: "Worktree removed. The branch is still on the Agent.",
+    pull: `Updated ${branch} on ${computer}.`, discard: "Worktree removed. The branch is still on the Host.",
   };
   const problem = !session.online ? `Waiting for ${computer} to reconnect…` : error || snapshot?.error;
   const editable = review?.commit && git?.commit;
-  return <section id="host-review" aria-label="Changes on Agent" className="@container flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-auto text-xs text-zinc-200">
+  return <section id="host-review" aria-label="Changes on Host" className="@container flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-auto text-xs text-zinc-200">
     <header className="flex shrink-0 items-center gap-2 border-b border-zinc-800 px-3 py-2">
       <GitBranch size={15} className="shrink-0 text-zinc-400"/>
       <div id="host-review-target" className="flex min-w-0 flex-1 items-center gap-2" aria-label={description} title={description}>
@@ -156,7 +156,7 @@ export function RemoteChanges({ session, space, computer, git, drafts, visible, 
           : problem ? "No preview available."
           : summary?.dirty ? `Git reports changes that aren’t available for preview. Review them directly on ${computer}.`
           : summary?.ahead ? `This checkout has commits not on main but no patch to display here. Review the history on ${computer}.`
-          : <><Check size={20} className="mx-auto text-emerald-400"/><span className="font-medium text-zinc-200">No pending changes</span>Saved edits on the Agent will appear here.</>}
+          : <><Check size={20} className="mx-auto text-emerald-400"/><span className="font-medium text-zinc-200">No pending changes</span>Saved edits on the Host will appear here.</>}
       </div>}
     <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t border-zinc-800 bg-zinc-900 px-3 py-3 text-zinc-400 [&_p]:min-w-32 [&_p]:flex-1 [&_p]:wrap-anywhere">
       {busy ? <p role="status">Updating Git on {computer}…</p> : confirm ? <>
@@ -165,7 +165,7 @@ export function RemoteChanges({ session, space, computer, git, drafts, visible, 
         <Button id={`host-${confirm}-confirm-action`} size="sm" variant={confirm === "discard" ? "destructive" : "primary"} disabled={disabled}
           onClick={() => run({ kind: confirm }, results[confirm])}>{confirmations[confirm]}</Button>
       </> : !space.managed ? <p>Open a chat’s worktree to stage and commit changes. This is the original project folder.</p>
-        : !git?.commit ? <p>Read only. Staging and committing require Chats and edits access on the Agent.</p>
+        : !git?.commit ? <p>Read only. Staging and committing require Chats and edits access on the Host.</p>
         : snapshot?.error ? <p>Refresh to try again, or review this worktree directly on {computer}.</p>
         : working ? <>
           <p>{entry ? inIndex ? "Unstage keeps your edits but leaves this file out of the commit." : "Stage the files you want to commit. Use the arrows to skip a file." : `Watching ${branch} on ${computer}.`}</p>
@@ -180,14 +180,14 @@ export function RemoteChanges({ session, space, computer, git, drafts, visible, 
             onChange={event => { setMessage(event.target.value); drafts.set(workspace, event.target.value); }}/>
           <Button id="host-commit" type="submit" size="sm" variant="primary" disabled={disabled || !message.trim()}><GitCommitHorizontal size={15}/>Commit staged</Button>
         </form> : view === "incoming" ? <><p>Update this worktree with the reviewed changes from origin.</p>
-          <Button id="host-pull" size="sm" disabled={disabled} onClick={() => ask("pull")}>Pull on Agent</Button></>
+          <Button id="host-pull" size="sm" disabled={disabled} onClick={() => ask("pull")}>Pull on Host</Button></>
         : <>
-          <p>{!git.merge && !git.publish ? "Merging and publishing require Full control on the Agent."
+          <p>{!git.merge && !git.publish ? "Merging and publishing require Full control on the Host."
             : entries.length ? "Commit any remaining changes before merging or publishing."
-            : !review?.merge ? `To merge, ${target} must be clean and able to fast-forward on the Agent.`
+            : !review?.merge ? `To merge, ${target} must be clean and able to fast-forward on the Host.`
             : `Merge locally into ${target} on ${computer}, or publish the worktree branch for a pull request.`}</p>
           {review?.publish && git.publish && <Button id="host-publish" size="sm" disabled={disabled} onClick={() => ask("publish")}><CloudUpload size={14}/>Publish branch</Button>}
-          {review?.merge && git.merge && <Button id="host-merge" size="sm" variant="primary" disabled={disabled} onClick={() => ask("merge")}><GitMerge size={14}/>Merge on Agent</Button>}
+          {review?.merge && git.merge && <Button id="host-merge" size="sm" variant="primary" disabled={disabled} onClick={() => ask("merge")}><GitMerge size={14}/>Merge on Host</Button>}
         </>}
     </footer>
   </section>;

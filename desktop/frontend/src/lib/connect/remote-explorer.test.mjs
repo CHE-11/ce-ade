@@ -17,7 +17,7 @@ const create = { create: init => {
     state = replace ? value : { ...state, ...value };
   } };
 } };
-const files = await load("./agent-files.ts", { zustand: create, "../paths": { fileName: path => path.split("/").at(-1) } });
+const files = await load("./host-files.ts", { zustand: create, "../paths": { fileName: path => path.split("/").at(-1) } });
 const transfers = await load("./transfers.ts", { zustand: create });
 const presets = await load("./host-presets.ts", { "../agent-models": {
   BUILTIN_AGENTS: ["claude", "codex", "gemini"],
@@ -52,7 +52,7 @@ test("a file travels in pieces, and a failed one is given up", async () => {
   const abort = new AbortController();
   calls.length = 0;
   await assert.rejects(transfers.stage(client, async offset => { if (offset) abort.abort(); return "x"; }, size, abort.signal));
-  assert.equal(calls.at(-1).data, undefined, "the Agent forgets a cancelled upload");
+  assert.equal(calls.at(-1).data, undefined, "the Host forgets a cancelled upload");
   const broken = { call: async (_op, { data }) => { if (data) throw Error("offline"); } };
   await assert.rejects(transfers.stage(broken, async () => "x", size, new AbortController().signal), /offline/);
 });

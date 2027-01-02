@@ -1,13 +1,13 @@
 import { useLayoutEffect } from "react";
 import { create } from "zustand";
 import type { Control, Runs, Session } from "../../../../../companion/src/lib/daemon";
-import { selectedAgent, useConnect } from "../stores/connect";
+import { selectedHost, useConnect } from "../stores/connect";
 import { useLayout, type LayoutState } from "../stores/layout";
 
 type Task = Runs["tasks"][number];
-export type AgentRun = Runs["runs"][number];
-export type RunList = Omit<AgentRun, "text">[];
-export type AgentRuns = {
+export type HostRun = Runs["runs"][number];
+export type RunList = Omit<HostRun, "text">[];
+export type HostRuns = {
   host: string;
   workspace: string;
   data?: Runs;
@@ -21,7 +21,7 @@ export type AgentRuns = {
   control: (run: string, action: Control) => Promise<boolean>;
 };
 
-export const useAgentRuns = create<{ current?: AgentRuns }>(() => ({}));
+export const useHostRuns = create<{ current?: HostRuns }>(() => ({}));
 
 function showing(layout: LayoutState) {
   const runs = (tool: string | null) => tool === "terminal" || tool === "tasks";
@@ -31,7 +31,7 @@ function showing(layout: LayoutState) {
 
 // One reader for the selected worktree. Keep remote IDs, task revisions and
 // output out of the local PTY store, whose entries actually start processes.
-export function useFollowAgentRuns(host: string, session: Session, workspace: string | undefined, enabled: boolean) {
+export function useFollowHostRuns(host: string, session: Session, workspace: string | undefined, enabled: boolean) {
   useLayoutEffect(() => {
     if (!enabled || !workspace || !session.online) return;
     const { client } = session;
@@ -39,11 +39,11 @@ export function useFollowAgentRuns(host: string, session: Session, workspace: st
     let live = true;
     let revision = 0;
     let timer: number | undefined;
-    const active = () => live && selectedAgent(useConnect.getState())?.id === host;
-    function publish(change: Partial<AgentRuns>) {
+    const active = () => live && selectedHost(useConnect.getState())?.id === host;
+    function publish(change: Partial<HostRuns>) {
       if (!active()) return;
       current = { ...current, ...change };
-      useAgentRuns.setState({ current });
+      useHostRuns.setState({ current });
     }
     async function refresh() {
       if (!active() || current.busy) return;
@@ -87,7 +87,7 @@ export function useFollowAgentRuns(host: string, session: Session, workspace: st
       publish({ selected: id });
       useLayout.getState().showTool("terminal");
     }
-    let current: AgentRuns = {
+    let current: HostRuns = {
       host, workspace, list: [], busy: false, error: "", show,
       refresh() { actionError = ""; void refresh(); },
       launch(task) {
@@ -102,7 +102,7 @@ export function useFollowAgentRuns(host: string, session: Session, workspace: st
         ? perform(() => client.call("control", { ...scope, run, action }))
         : Promise.resolve(false),
     };
-    useAgentRuns.setState({ current });
+    useHostRuns.setState({ current });
     void refresh();
     const unsubscribe = useLayout.subscribe((next, before) => {
       if (showing(next) && !showing(before)) void refresh();
@@ -111,7 +111,7 @@ export function useFollowAgentRuns(host: string, session: Session, workspace: st
       live = false;
       window.clearTimeout(timer);
       unsubscribe();
-      useAgentRuns.setState({ current: undefined });
+      useHostRuns.setState({ current: undefined });
     };
   }, [host, session, workspace, enabled]);
 }

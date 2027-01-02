@@ -14,8 +14,8 @@ type State = {
 export const useConnect = create<State>(() => ({ error: "", remote: "" }));
 
 /** Use the same computer for the editor and all of its execution controls. */
-export const selectedAgent = (state: State) =>
-  state.view?.devices.find(device => device.id === state.remote && device.role === "agent");
+export const selectedHost = (state: State) =>
+  state.view?.devices.find(device => device.id === state.remote && device.role === "host");
 
 const text = (error: unknown) => error instanceof Error ? error.message : String(error);
 let watching = 0;

@@ -43,6 +43,7 @@ export function openNewAgentChat(agent: string, groupId = useEditor.getState().a
 }
 
 function emptyChat(project: string, agent: string, name: string) {
+  if (/^(orchestrator|assignment)-[0-9a-f-]{36}$/.test(name)) return false;
   const session = useAgents.getState().states[sessionKey(agent, name)];
   return session?.historyLoaded && !session.items.length && !session.running && !session.queue.length &&
     !session.error && !session.plan && !session.rewind && !chatProjects(scopeKey(project, agent, name)).length;
@@ -72,6 +73,7 @@ export function switchAgentProvider(project: string, source: { agent: string; se
   groupId = useEditor.getState().activeGroup, simple = false) {
   const agents = useAgents.getState();
   const { agent, session } = source;
+  if (/^(orchestrator|assignment)-[0-9a-f-]{36}$/.test(session)) return;
   if (agent === nextAgent || !agents.project || !sameProject(project, agents.project)) return;
   const from = sessionKey(agent, session);
   const tab = agentTabFor(useEditor.getState().tabs, agent, session);

@@ -16,8 +16,8 @@ flowchart TD
   Rust --> GW["Vercel AI Gateway: AI Chat, completions"]
   Rust --> OS["git, files, terminals, tasks, language servers"]
   Daemon <-->|"encrypted WebSocket"| Relay["Relay"]
-  Relay <--> Phone["Phone"]
-  Relay <--> Other["Daemon on another computer"]
+  Relay <--> Phone["Pilot: Companion on a phone"]
+  Relay <--> Other["Pilot or Host: another desktop daemon"]
 ```
 
 ## 1. Terms
@@ -29,8 +29,8 @@ flowchart TD
 | **Driver** | Daemon code that speaks one provider protocol and turns it into chat events. | Codex `app-server`, Claude stream-json, ACP |
 | **Work mode** | How ce-ade instructs or orchestrates a turn. | Agent, Plan, Swarm |
 | **Permission mode** | What a turn may do without asking. | Read only, read and edit, full access |
-| **Agent computer** | The computer that shares its projects through the relay and runs the work. | A desktop at home, a server |
-| **Controller** | A phone or another computer that uses an Agent computer. | Companion on a phone, ce-ade on a laptop |
+| **Host** | The computer that shares its projects and runs coding agents, tasks and terminals. | A desktop at home, a server |
+| **Pilot** | The device you use to work on a Host’s projects. | Companion on a phone, ce-ade on a laptop |
 
 ## 2. Frontend (`desktop/frontend/`)
 
@@ -227,20 +227,20 @@ On Windows, app data is `%LOCALAPPDATA%\ce-ade`. Debug builds use `ce-ade-dev`. 
 
 ## 10. Remote access (`connect/`, `relay/`, `companion/`)
 
-One computer or phone works on another computer through a relay. The daemon does this for both sides, so there is no extra process, and it goes on without a window.
+A [Pilot connects to a Host](Pilot-Host-Architecture.md) through a relay. A desktop can act as both at once, even with its window closed. Its existing daemon handles both roles.
 
 ```mermaid
 flowchart LR
-  subgraph C["Controller computer"]
-    Panel["Connect, Projects and agent tabs"] --> CD["Daemon: connect/control.rs"]
+  subgraph P["Pilot: desktop"]
+    Panel["Connect, Projects and agent tabs"] --> PD["Daemon: connect/pilot.rs"]
   end
-  Phone["Phone: Companion page"]
-  subgraph A["Agent computer"]
-    AD["Daemon: connect/host.rs"] --> Sharing["agents/sharing"] --> Work["Chats, worktrees, files, runs"]
+  Phone["Pilot: Companion on a phone"]
+  subgraph H["Host"]
+    HD["Daemon: connect/host.rs"] --> Sharing["agents/sharing"] --> Work["Chats, worktrees, files, runs"]
   end
-  CD <--> Relay["Relay: relay/pairing.mjs"]
+  PD <--> Relay["Relay: relay/pairing.mjs"]
   Phone <--> Relay
-  Relay <--> AD
+  Relay <--> HD
 ```
 
 | Part | Code | Does |
@@ -248,31 +248,33 @@ flowchart LR
 | Settings and state | `connect/mod.rs` | `connect.json`: name, relay, trusted Companion origin, shared projects and devices. One view of it goes to the window and the command line. |
 | Identity and encryption | `connect/wire.rs` | Signing and agreement keys in `connect/wire/storage.rs`, the pairing link and the match code |
 | Relay connection | `connect/relay.rs` | Keeps the socket open and reconnects |
-| Agent side | `connect/host.rs` | Codes, approval, access levels, queued messages, receipts, notifications |
-| Controller side | `connect/control.rs` | Joins an Agent computer and passes requests of the window on |
+| Host | `connect/host.rs` | Codes, approval, access levels, queued messages, receipts, notifications |
+| Pilot | `connect/pilot.rs` | Joins a Host and forwards requests from the window |
 | Window and terminal | `connect/desktop.rs` | The `connect` command, starting at login, `ce-ade daemon` |
 | What a device can do | `agents/sharing.rs` | Every request with the access it needs, in `Request::needs` |
 | Pairing | `components/Panels/ConnectPanel/`, `lib/stores/connect.ts` | Pairing, devices and computer selection |
-| Shared projects | `ProjectsPanel/host-projects.ts`, `ConnectPanel/RemoteWorkspace.tsx` | The Agent catalog feeds Projects, EditorTabs, AgentChat and AgentTranscript. Chat and file commands stay on the paired connection. |
-| Remote files | `lib/connect/agent-files.ts`, `lib/connect/transfers.ts`, `transfer.rs`, `agents/sharing/transfer.rs` | The built-in `ExplorerPanel` takes the files of the selected worktree as its `host`. Transfers go in pieces of 256 KiB and never pass half a file to a project. |
+| Shared projects | `ProjectsPanel/host-projects.ts`, `ConnectPanel/RemoteWorkspace.tsx` | The Host catalog feeds Projects, EditorTabs, AgentChat and AgentTranscript. Chat and file commands stay on the paired connection. |
+| Remote files | `lib/connect/host-files.ts`, `lib/connect/transfers.ts`, `transfer.rs`, `agents/sharing/transfer.rs` | The built-in `ExplorerPanel` takes the files of the selected worktree as its `host`. Transfers go in pieces of 256 KiB and never pass half a file to a project. |
 | Phone | `companion/src/lib/{relay,daemon,feed}.ts` | The same protocol in the browser. The desktop uses `daemon.ts` too. |
 | Relay | `relay/` | Forwards encrypted frames on `/api/v5/relay`. Keeps routing state in memory. |
 | Static site | `companion/out/` | Serves the mobile client and its update manifest from a separate trusted origin. The build pins one relay. |
 
-Connect v5 requires fresh pairing. The desktop retains project settings and existing P-256 keys. The new computer ID fingerprints both the P-256 and ML-DSA-65 signing keys. V4 grants, push subscriptions, links, relay paths and phone connection lists cannot authorize v5 sessions. The user must allow each new Agent ID and pair again.
+Renaming the roles does not require pairing again. Connect reads existing v5 pairings and preserves device IDs and access levels. The next save uses `pilot`, `host` and `pilotPin`.
 
-The static P-256 ECDH channel carries only an offer and answer. The Agent signs its fresh P-256 and ML-KEM-768 public keys, the match commitment, session identifiers, identities and nonce with both signing keys. The Controller verifies the signatures and owner fingerprint, encapsulates to that ML-KEM key and signs the answer with ML-DSA-65. The answer binds the offer hash, both nonces, its ephemeral P-256 key, KEM ciphertext and Controller signing key. Each side uses HKDF-SHA-256 with the transcript hash as salt, the fixed-width P-256 and ML-KEM shared secrets as input, and the v5 label and ordered device keys as context. The resulting directional AES-256-GCM keys protect the Controller's finish message, including the invitation token and name. The Agent checks that message before granting access. Subsequent connections require the pinned Controller signing key as well as the P-256 device key.
+Upgrading from v4 to v5 requires fresh pairing. The desktop retains project settings and existing P-256 keys. The new computer ID fingerprints both the P-256 and ML-DSA-65 signing keys. V4 grants, push subscriptions, links, relay paths and phone connection lists cannot authorize v5 sessions. The user must allow each new Host ID and pair again.
+
+The static P-256 ECDH channel carries only an offer and answer. The Host signs its fresh P-256 and ML-KEM-768 public keys, the match commitment, session identifiers, identities and nonce with both signing keys. The Pilot verifies the signatures and owner fingerprint, encapsulates to that ML-KEM key and signs the answer with ML-DSA-65. The answer binds the offer hash, both nonces, its ephemeral P-256 key, KEM ciphertext and Pilot signing key. Each side uses HKDF-SHA-256 with the transcript hash as salt, the fixed-width P-256 and ML-KEM shared secrets as input, and the v5 label and ordered device keys as context. The resulting directional AES-256-GCM keys protect the Pilot's finish message, including the invitation token and name. The Host checks that message before granting access. Subsequent connections require the pinned Pilot signing key as well as the P-256 device key.
 
 The relay sees routing metadata and can disrupt service. Transport TLS, VAPID and browser Web Push have independent cryptography. The hybrid protocol is specific to Connect and needs independent review.
 
-- **Pairing.** The Agent makes an offer that works once, for five minutes. The link contains the Agent's identity, so it pairs at once. The nine digits do not, so both screens show a match code and the user confirms the match on both devices.
-- **Registration.** An Agent must have its computer ID in `COMPANION_DESKTOP_IDS` and sign a fresh challenge binding its ID and encryption key with both P-256 and ML-DSA-65. Controllers do not register.
-- **Access.** Each device has one level: `chat`, `edit` or `full`. Each level includes the ones before it. The Agent checks every request, whatever the Controller shows.
-- **Approvals.** A window marks its own turns with `rules.window`. Every paired device may answer what such a turn asks, because its rules already refused what nobody may allow. For a turn from a device, `observe` checks the request against the access of whoever answers. `choices` lists the answers that the Agent accepts.
+- **Pairing.** The Host makes an offer that works once, for five minutes. The link contains the Host's identity, so it pairs at once. The nine digits do not, so both screens show a match code and the user confirms the match on both devices.
+- **Registration.** A Host must have its computer ID in `COMPANION_DESKTOP_IDS` and sign a fresh challenge binding its ID and encryption key with both P-256 and ML-DSA-65. Pilots do not register.
+- **Access.** Each Pilot has one level: `phone`, `chat`, `edit` or `full`. Each level includes the ones before it. The Host checks every request, whatever the Pilot shows.
+- **Approvals.** A window marks its own turns with `rules.window`. Every paired device may answer what such a turn asks, because its rules already refused what nobody may allow. For a turn from a device, `observe` checks the request against the access of whoever answers. `choices` lists the answers that the Host accepts.
 - **Worktrees.** A chat that a device starts in a Git repository gets a managed worktree. The original folder needs `full`. A folder without Git has no worktrees, so agents only read it unless the device has `full`.
-- **Ownership.** A managed worktree belongs to the project that it was made from (`git::worktrees::managed_for`). That is how the Agent's own Projects panel lists chats that a device started.
+- **Ownership.** A managed worktree belongs to the project that it was made from (`git::worktrees::managed_for`). That is how the Host's own Projects panel lists chats that a device started.
 - **Transfers.** Uploaded pieces wait in `uploads/` of the daemon's state folder, apart for each device. `place` checks the size and SHA-256, then gives the finished file its name. Protected names such as `.env` and `.git` travel in neither direction. Images of a message use the same uploads.
-- **Changes run once.** A change has an operation ID and a receipt that is written before it runs. After a lost connection the Controller asks for the receipt and never repeats the change by itself.
+- **Changes run once.** A change has an operation ID and a receipt that is written before it runs. After a lost connection the Pilot asks for the receipt and never repeats the change by itself.
 - **Lifetime.** The daemon does not stop while remote access is on. Turning it off ends the terminals and tasks that devices started.
 
 ### Connect identity storage

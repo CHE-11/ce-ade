@@ -74,8 +74,8 @@ function Connect({ id }: { id: string }) {
     <Problem id={id + "-error"}>{error}</Problem>
     {(settings || !view.relay) && <Setup id={id + "-settings"} view={view} close={() => showSettings(false)}/>}
     {view.request && <Request id={id + "-request"} request={view.request} access={view.invite?.access}/>}
-    <Controller id={id + "-control"} view={view}/>
-    <Agent id={id + "-host"} view={view}/>
+    <Pilot id={id + "-pilot"} view={view}/>
+    <Host id={id + "-host"} view={view}/>
   </div>;
 }
 
@@ -84,7 +84,7 @@ function Setup({ id, view, close }: { id: string; view: ConnectView; close: () =
   const [name, setName] = useState(view.name);
   const [relay, setRelay] = useState(view.relay);
   const [companion, setCompanion] = useState(view.companion ?? "");
-  const pinned = view.devices.some(device => device.role === "controller") && relay.trim().replace(/\/$/, "") !== view.relay;
+  const pinned = view.devices.some(device => device.role === "pilot") && relay.trim().replace(/\/$/, "") !== view.relay;
   async function save(event: FormEvent) {
     event.preventDefault();
     if (await change({ action: "configure", name, relay, companion })) close();
@@ -104,7 +104,7 @@ function Setup({ id, view, close }: { id: string; view: ConnectView; close: () =
       <input id={id + "-name"} className={field} required maxLength={40} value={name} onChange={event => setName(event.target.value)}/>
     </label>
     <ComputerId id={id + "-copy"} value={view.id}/>
-    {pinned && <p id={id + "-moved"} className="text-amber-400">Devices that control this computer stay on the old relay until you pair them again.</p>}
+    {pinned && <p id={id + "-moved"} className="text-amber-400">Paired Pilots stay on the old relay until you pair them again.</p>}
     <Problem id={id + "-error"}>{error}</Problem>
     <div id={id + "-actions"} className="flex gap-2">
       <Button id={id + "-save"} type="submit" size="sm" variant="primary" disabled={busy || !relay.trim() || !name.trim()}>Save</Button>
@@ -113,11 +113,10 @@ function Setup({ id, view, close }: { id: string; view: ConnectView; close: () =
   </form>;
 }
 
-/** This computer as the controller. */
-function Controller({ id, view }: { id: string; view: ConnectView }) {
+function Pilot({ id, view }: { id: string; view: ConnectView }) {
   const { busy, error, change, setError } = useChange();
   const [code, setCode] = useState("");
-  const computers = view.devices.filter(device => device.role === "agent");
+  const computers = view.devices.filter(device => device.role === "host");
   const { joining } = view;
   const waiting = joining && !joining.closed;
   async function join(event: FormEvent) {
@@ -125,7 +124,7 @@ function Controller({ id, view }: { id: string; view: ConnectView }) {
     if (await change({ action: "join", code: code.trim() })) setCode("");
   }
   return <section id={id} aria-labelledby={id + "-title"} className={section}>
-    <h3 id={id + "-title"} className={title}>Control another computer</h3>
+    <h3 id={id + "-title"} className={title}>Pilot · Connect to a Host</h3>
     {computers.map(device => <DeviceRow key={device.id} id={id + "-" + device.id} device={device}/>)}
     {waiting ? <div id={id + "-joining"} className="grid gap-2">
       <p id={id + "-joining-status"} role="status">{joining.confirm ? "Continue only if you compared this code and approved it on the other computer." : joining.match ? "Allow this computer on the other one if it shows the same code." : joining.status}</p>
@@ -139,21 +138,20 @@ function Controller({ id, view }: { id: string; view: ConnectView }) {
       <Button id={id + "-join"} type="submit" size="sm" className="shrink-0" disabled={busy || !code.trim()}>Connect</Button>
     </form>}
     <Problem id={id + "-error"}>{error || (joining?.closed && !joining.device ? joining.status : "")}</Problem>
-    {!computers.length && !waiting && <p id={id + "-hint"} className={hint}>On that computer, turn on remote access and choose Pair a device.</p>}
+    {!computers.length && !waiting && <p id={id + "-hint"} className={hint}>On the Host, turn on remote access and choose Pair a device.</p>}
   </section>;
 }
 
-/** This computer as the agent: what it shares, and with whom. */
-function Agent({ id, view }: { id: string; view: ConnectView }) {
+function Host({ id, view }: { id: string; view: ConnectView }) {
   const { busy, error, change, setError } = useChange();
   const project = useEditor(state => state.project);
   const projects = useProjects(state => state.projects);
   const loaded = useProjects(state => state.loaded);
-  const devices = view.devices.filter(device => device.role === "controller");
+  const devices = view.devices.filter(device => device.role === "pilot");
   const pair = (access: ConnectAccess) => void change({ action: "pair", access });
   return <section id={id} aria-labelledby={id + "-title"} className={section}>
     <div id={id + "-heading"} className="flex min-w-0 items-center gap-2">
-      <h3 id={id + "-title"} className={cn("min-w-0 flex-1", title)}>Remote access to this computer</h3>
+      <h3 id={id + "-title"} className={cn("min-w-0 flex-1", title)}>Host · Allow remote access</h3>
       {view.hosting && <span id={id + "-status"} role="status" className={cn("flex shrink-0 items-center gap-1.5", hint)}>
         <span id={id + "-indicator"} className={cn("size-1.5 rounded-full", view.status === "online" ? "bg-emerald-400" : "bg-amber-400")}/>
         {statuses[view.status]}
@@ -175,8 +173,8 @@ function Agent({ id, view }: { id: string; view: ConnectView }) {
     {!view.hosting ? <p id={id + "-hint"} className={hint}>Work on this computer's projects from your phone or another computer.</p> : <>
       {view.status === "unregistered" && <Register id={id + "-register"} view={view}/>}
       <Projects id={id + "-projects"} view={view} busy={busy} change={change} report={setError}/>
-      <div id={id + "-controllers-heading"} className="mt-[10px] flex min-w-0 items-center justify-between gap-2">
-        <h4 id={id + "-controllers-title"} className="font-medium text-zinc-100">Connected Controllers</h4>
+      <div id={id + "-pilots-heading"} className="mt-[10px] flex min-w-0 items-center justify-between gap-2">
+        <h4 id={id + "-pilots-title"} className="font-medium text-zinc-100">Paired Pilots</h4>
         {!view.invite && <Button id={id + "-pair"} size="sm" variant="primary" className="shrink-0" disabled={busy || view.status !== "online" || !view.projects.length}
           title={!view.projects.length ? "Share a project first" : undefined} onClick={() => pair("phone")}>
           <QrCode id={id + "-pair-icon"} size={14}/>Pair a device

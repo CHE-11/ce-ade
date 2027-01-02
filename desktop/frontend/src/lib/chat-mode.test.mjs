@@ -1642,10 +1642,12 @@ test("the skill rail expands nested folders and restores browsing after search",
   assert.equal(view()[nested], undefined);
 });
 
-async function mountComposer(globals = {}) {
+async function mountComposer(globals = {}, props = {}) {
   class Element { dataset = {}; }
   class Break extends Element {}
   const { ComposerInput } = await loadHelper("../components/Agent/ComposerInput", {
+    "../../lib/agent-context": await loadHelper("agent-context"),
+    "../../lib/markdown-fences": await loadHelper("markdown-fences"),
     react: {
       forwardRef: render => render,
       useRef: current => ({ current }),
@@ -1655,10 +1657,37 @@ async function mountComposer(globals = {}) {
     "react/jsx-runtime": { jsx: (_, props) => props, jsxs: (_, props) => props },
   }, { HTMLElement: Element, HTMLBRElement: Break, Node: { TEXT_NODE: 3 }, ...globals }, ".tsx");
   const api = {};
-  const view = ComposerInput({ id: "test", value: "Re", onCaret: () => {} }, api);
+  const view = ComposerInput({ id: "test", value: "Re", onCaret: () => {}, ...props }, api);
   const input = view.children.find(child => child?.id === "test");
   return { api, input, Element, Break };
 }
+
+test("agent paste diverts large text before DOM insertion, including menu fallback, but leaves small text and media alone", async () => {
+  const inserted = [], attached = [];
+  const { api, input } = await mountComposer({
+    window: { getSelection: () => null },
+    document: { execCommand(command, _, text) { inserted.push([command, text.length]); return true; } },
+  }, {
+    onPaste: event => event.clipboardData.files.length > 0,
+    onLargePaste: (text, code) => attached.push({ text, code }),
+  });
+  input.ref.current = { focus() {} };
+  const paste = (text, files = []) => {
+    let cancelled = false;
+    input.onPaste({ clipboardData: { files, getData: () => text }, preventDefault() { cancelled = true; } });
+    if (!files.length) assert.equal(cancelled, true);
+  };
+  const log = "@src/file.ts\r\n".repeat(100_000);
+  paste("hello");
+  paste(log);
+  paste(log, [{}]);
+  api.current.insertText(log);
+  api.current.insertText(log, "code");
+  api.current.insertText("hello", "code");
+  assert.deepEqual(inserted, [["insertText", 5], ["insertText", "\n```\nhello\n```\n".length]]);
+  assert.deepEqual(attached.map(item => item.code), [false, false, true]);
+  assert.ok(attached.every(item => item.text === log));
+});
 
 test("composer menus use the last editing line, restore the caret and respect the next click", async () => {
   const { toggleListOnLine } = await loadHelper("composer-lists");

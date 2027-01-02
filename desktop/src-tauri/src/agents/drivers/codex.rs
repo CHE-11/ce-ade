@@ -174,8 +174,10 @@ impl<W: Wire> Codex<W> {
         let (profile, effective) = sandbox(spec);
         let config = |guarded: bool| -> Result<Map<String, Value>, String> {
             let mut config: Map<String, Value> = server_config(&spec.servers).into_iter().collect();
-            if spec.rules["securityTest"] == true {
+            if spec.rules["securityTest"] == true || spec.rules["managedTeam"] == true {
                 config.insert("features.multi_agent".into(), json!(false));
+            }
+            if spec.rules["securityTest"] == true {
                 config.insert("features.js_repl".into(), json!(false));
                 config.insert("mcp_servers".into(), json!({}));
                 config.insert("features.apps".into(), json!(false));

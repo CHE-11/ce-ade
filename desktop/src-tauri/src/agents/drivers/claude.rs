@@ -65,6 +65,8 @@ pub(in crate::agents) fn open(spec: &Spec, handle: Option<&Value>, folder: &Path
     }
     if spec.rules["securityTest"] == true {
         args.extend(["--strict-mcp-config".into(), "--tools".into(), String::new(), "--disable-slash-commands".into()]);
+    } else if spec.rules["managedTeam"] == true {
+        args.extend(["--strict-mcp-config".into(), "--disable-slash-commands".into(), "--disallowedTools".into(), "Agent,Task,TeamCreate".into()]);
     } else if spec.access == "none" {
         // Only Claude's own tools. The servers below stay.
         args.extend(["--tools".into(), String::new()]);

@@ -1312,6 +1312,38 @@ body.resizing-rows .monaco-editor {
   color: var(--app-zinc-400);
 }
 
+/* Reports, checkpoints and controls follow the same zoom and reading settings as chat. */
+.orchestrator-text {
+  font-size: var(--chat-text-size);
+  line-height: var(--chat-line-height);
+  overflow-wrap: anywhere;
+}
+
+.orchestrator-text .agent-markdown :where(h1, h2, h3, table, code),
+.orchestrator-includes :where(details, summary, span),
+.orchestrator-controls button {
+  font-size: inherit;
+  line-height: inherit;
+}
+
+/* Move short filenames to the next line intact; long paths can still break. */
+.orchestrator-text .agent-markdown :not(pre) > code {
+  display: inline-block;
+  max-width: 100%;
+  padding-block: 0;
+  vertical-align: top;
+}
+
+.orchestrator-controls button {
+  height: auto;
+  min-height: 2em;
+}
+
+.orchestrator-text :is(button, summary):focus-visible {
+  outline: 2px solid var(--app-sky-400);
+  outline-offset: -2px;
+}
+
 @keyframes ai-chat-caret {
   0%,
   45% {

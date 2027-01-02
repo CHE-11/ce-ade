@@ -43,7 +43,7 @@ type Props = {
   ui: GitUi;
   updates: AppUpdates;
   hasProject: boolean;
-  agentName?: string;
+  hostName?: string;
   allProjects: boolean;
   onFocusAgent: () => void;
 };
@@ -708,7 +708,7 @@ export function ChatModeStatusBar(props: StatusControlsProps) {
   return <StatusBar id="chat-mode-status-bar" content={content} />;
 }
 
-export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProjects, agentName }: Props) {
+export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProjects, hostName }: Props) {
   const index = useProjectIndex((state) => state.status);
   const { online, checking } = useOnlineState();
   const tab = useEditor((state) => activeTabOf(state));
@@ -721,7 +721,7 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
   const status = workspace.activeStatus;
   const controls = useStatusControls({ updates, onOpenEditorSettings: () => useEditor.getState().openSettings("editor") });
 
-  const showDoc = !agentName && tab?.kind === "file" && doc?.status === "ready";
+  const showDoc = !hostName && tab?.kind === "file" && doc?.status === "ready";
   const languageServer =
     showDoc && editorSettings.languageServersEnabled
       ? (editorSettings.languageServers.find((server) => server.enabled && server.languages.includes(doc?.language ?? "")) ?? null)
@@ -744,7 +744,7 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
         </Item>
       </Group>
     ) : null,
-    branch: !agentName && !allProjects && status ? (
+    branch: !hostName && !allProjects && status ? (
       <Group id="status-group-git">
         <Item
           id="status-branch"
@@ -762,20 +762,20 @@ export function WorkbenchStatusBar({ workspace, ui, updates, hasProject, allProj
         </Item>
       </Group>
     ) : null,
-    gitMissing: !agentName && !allProjects && !workspace.gitReady ? (
+    gitMissing: !hostName && !allProjects && !workspace.gitReady ? (
       <Item id="status-git-missing" className="text-amber-300" title="Install Git and make sure git is on PATH">
         <TriangleAlert id="status-git-missing-icon" className="size-[1.1em]" />
         Git missing
       </Item>
     ) : null,
-    index: !agentName && hasProject && !allProjects ? (
+    index: !hostName && hasProject && !allProjects ? (
       <Group id="status-group-index">
         <IndexStatusItem index={index} />
       </Group>
     ) : null,
-    tasks: agentName ? (
-      <Item id="status-agent-tasks" title={"Show tasks on " + agentName} onClick={() => useLayout.getState().showTool("tasks")}>
-        <span id="status-agent-tasks-label" className="max-w-44 truncate">Tasks · {agentName}</span>
+    tasks: hostName ? (
+      <Item id="status-host-tasks" title={"Show tasks on " + hostName} onClick={() => useLayout.getState().showTool("tasks")}>
+        <span id="status-host-tasks-label" className="max-w-44 truncate">Tasks · {hostName}</span>
       </Item>
     ) : hasProject && !allProjects ? <TaskStatusItems /> : null,
     fold: showDoc && (

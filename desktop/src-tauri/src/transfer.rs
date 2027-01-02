@@ -1,4 +1,4 @@
-//! The Controller's side of a transfer with a paired computer. The window moves the pieces. This
+//! The Pilot's side of a transfer with a paired computer. The window moves the pieces. This
 //! reads local files for an upload and stores a download, which appears only once it is complete.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Serialize;

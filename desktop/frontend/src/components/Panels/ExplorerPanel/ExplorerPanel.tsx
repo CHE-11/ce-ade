@@ -43,7 +43,7 @@ import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef,
 import type { DirEntry, Project } from "../../../../../types/git";
 import type { FsChanged, IndexStatus } from "../../../../../types/workbench";
 import { attachToAgent } from "../../../lib/agent-context";
-import type { ExplorerHost } from "../../../lib/connect/agent-files";
+import type { ExplorerHost } from "../../../lib/connect/host-files";
 import { useTransfers } from "../../../lib/connect/transfers";
 import { cn } from "../../../lib/cn";
 import { observeResize } from "../../../lib/observe-resize";
@@ -158,7 +158,7 @@ function writeExplorerCache(key: string, value: Record<string, DirEntry[]>) {
 
 export const ExplorerPanel = memo(function ExplorerPanel({ project, projectName, roots, workspace, chatFiles, host, reveal, visible = true, onOpenTerminal, onOpenFile, onClose, instance, inactiveProject = false, syncActive = false, onToggleSync }: Props) {
   const sid = (id: string) => (instance ? `${instance}-${id}` : id);
-  // The Agent may have both Explorers open; keep their tree IDs distinct.
+  // The Pilot may have both Explorers open; keep their tree IDs distinct.
   const domId = (id: string, path: string) => treeDomId(host ? sid(id) : id, path);
   const isMultiRoot = Boolean(roots);
   const rootMap = useMemo(() => new Map((roots ?? []).map((item) => [item.id, item])), [roots]);

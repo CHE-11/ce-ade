@@ -1,9 +1,9 @@
-//! The Agent's side. It decides who may connect, and answers each request with the access that
+//! The Host's side. It decides who may connect, and answers each request with the access that
 //! the device has at that moment.
 use super::relay::{self, End, Sender};
 use super::wire::{self, Channel};
 use super::{Access, DEVICES, Device, INVITE, Invite, Project, Push, Role, Service, State, Status, device_id, label};
-use crate::agents::sharing::{Hosting, controller_message};
+use crate::agents::sharing::{Hosting, pilot_message};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -212,15 +212,15 @@ fn add_device(service: &Service, state: &mut State, sid: &str) -> Result<(), Str
     let access = state.invite.as_ref().filter(|invite| invite.expires > Instant::now())
         .ok_or("That invitation expired. Show a new code.")?.access;
     let peer = state.peers.get(sid).ok_or("That device disconnected.")?;
-    let id = device_id(Role::Controller, &peer.channel.key);
+    let id = device_id(Role::Pilot, &peer.channel.key);
     let mut next = state.config.clone();
     next.devices.retain(|device| device.id != id);
-    if next.devices.iter().filter(|device| device.role == Role::Controller).count() >= DEVICES {
+    if next.devices.iter().filter(|device| device.role == Role::Pilot).count() >= DEVICES {
         return Err("Remove a device before pairing another one.".into());
     }
     next.devices.push(Device {
-        id: id.clone(), name: peer.name.clone(), role: Role::Controller, key: peer.channel.key.clone(), access,
-        controller_pin: peer.channel.controller_pin.clone(), push: None, owner: None, relay: None,
+        id: id.clone(), name: peer.name.clone(), role: Role::Pilot, key: peer.channel.key.clone(), access,
+        pilot_pin: peer.channel.pilot_pin.clone(), push: None, owner: None, relay: None,
     });
     service.save(state, next)?;
     cancel_invite(state);
@@ -293,7 +293,7 @@ impl Hub {
         }
         let invited = state.invite.as_ref().is_some_and(|invite| invite.expires > Instant::now()
             && (code.is_empty() || invite.code == code));
-        let known = state.config.devices.iter().any(|device| device.role == Role::Controller && device.key == key);
+        let known = state.config.devices.iter().any(|device| device.role == Role::Pilot && device.key == key);
         if state.peers.len() >= DEVICES || !(invited || (code.is_empty() && known)) {
             relay::close_peer(sender, "deny", sid);
             return None;
@@ -320,7 +320,7 @@ impl Hub {
         const REFUSED: &str = "refused";
         let config = state.config.clone();
         let peer = state.peers.get_mut(sid).ok_or(REFUSED)?;
-        if peer.finished || !peer.channel.established() || peer.channel.controller_pin.is_none()
+        if peer.finished || !peer.channel.established() || peer.channel.pilot_pin.is_none()
             || data["computer"] != 1 || data["code"].as_str().unwrap_or_default() != peer.code {
             return Err(REFUSED.into());
         }
@@ -346,8 +346,8 @@ impl Hub {
                 _ => Err(REFUSED.into()),
             };
         }
-        let device = config.devices.iter().find(|device| device.role == Role::Controller
-            && device.key == peer.channel.key && device.controller_pin == peer.channel.controller_pin).ok_or(REFUSED)?;
+        let device = config.devices.iter().find(|device| device.role == Role::Pilot
+            && device.key == peer.channel.key && device.pilot_pin == peer.channel.pilot_pin).ok_or(REFUSED)?;
         admit(&self.service, state, sid, device.id.clone())
     }
 }
@@ -624,7 +624,7 @@ impl Host {
                 let mut page = call(request.clone())?;
                 page["queue"] = queues.0.get(chat).into_iter().flatten().filter(|item| item.workspace["id"] == page["workspace"])
                     .map(|item| json!({"turn": item.request["turn"], "failed": item.failed,
-                        "text": controller_message(item.request["text"].as_str().unwrap_or_default()).1.chars().take(4000).collect::<String>()})).collect();
+                        "text": pilot_message(item.request["text"].as_str().unwrap_or_default()).1.chars().take(4000).collect::<String>()})).collect();
                 Ok(page)
             }
             "cancel" if request["queued"] == true => {

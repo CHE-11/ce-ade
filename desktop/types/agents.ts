@@ -1,5 +1,6 @@
 /** A turn in ce-ade's agent service that this window can show again. */
 export interface RunningAgentTurn {
+  coordinated?: boolean;
   turnId: string;
   project: string;
   agent: string;
@@ -163,10 +164,14 @@ export interface AgentRuntimeStatus {
   nodePath: string | null;
   nodeVersion: string | null;
   builtinAgents: string[];
+  orchestratorHarnesses?: string[];
   message: string | null;
 }
 
 export interface AgentSession {
+  /** Parent record ID. Equal to recordId on the Orchestrator itself. */
+  orchestratorId?: string;
+  orchestration?: { phase: string; reviewed: number; total: number };
   recordId: string;
   name: string;
   cwd: string;
@@ -317,7 +322,7 @@ export interface AcpPlanEntry {
 }
 
 export type AcpUpdate =
-  | { sessionUpdate: "ce_ade_rules"; rules: string[] }
+  | { sessionUpdate: "ce_ade_rules"; rules: string[]; skills?: string[] }
   | { sessionUpdate: "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk"; content: AcpContent }
   | {
       sessionUpdate: "tool_call" | "tool_call_update";
@@ -438,6 +443,19 @@ export interface AgentQuestionItem {
   options: AgentQuestionOption[];
   multiSelect: boolean;
 }
+
+export type AgentPermissionRequest = {
+  turnId: string | null;
+  requestId: string;
+  project?: string | null;
+  agent?: string | null;
+  session?: string | null;
+  source?: "acp" | "task";
+  toolCall: { toolCallId?: string; title?: string; kind?: string; rawInput?: unknown } | null;
+  prompt: string;
+  /** Why this call is waiting, such as Always Ask, Custom Rule, or Custom Policy. */
+  reason?: string;
+};
 
 export interface AgentQuestionRequest {
   requestId: string;

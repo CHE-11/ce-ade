@@ -1,5 +1,5 @@
-//! The Controller's side. A link joins one Agent. While pairing it only learns who the Agent is.
-//! Afterwards it carries a screen's requests there and the Agent's changes back.
+//! The Pilot's side. A link joins one Host. While pairing it only learns who the Host is.
+//! Afterwards it carries a screen's requests there and the Host's changes back.
 use super::relay::{self, End, Sender, Session};
 use super::wire::{self, Channel};
 use super::{Device, Joining, POLL, Role, Service, State, device_id, label};
@@ -229,8 +229,8 @@ impl Link {
                         progress.status = "Connected".into();
                         progress.revision += 1;
                         return Ok(Some(Device {
-                            id: device_id(Role::Agent, &key), name: name.unwrap_or_else(|| "Computer".into()), role: Role::Agent, key,
-                            controller_pin: None, access: Default::default(), push: None, owner: Some(progress.owner.clone()), relay: Some(self.origin.clone()),
+                            id: device_id(Role::Host, &key), name: name.unwrap_or_else(|| "Computer".into()), role: Role::Host, key,
+                            pilot_pin: None, access: Default::default(), push: None, owner: Some(progress.owner.clone()), relay: Some(self.origin.clone()),
                         }));
                     }
                     "update" if progress.connected && data["kind"] == "computer" && data["version"] == 1 => {

@@ -44,12 +44,18 @@ pub struct AgentRuntimeStatus {
     pub node_path: Option<String>,
     pub node_version: Option<String>,
     pub builtin_agents: Vec<String>,
+    pub orchestrator_harnesses: Vec<String>,
     pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSession {
+    /// Parent record ID, including on the parent itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestrator_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestration: Option<orchestrator::Progress>,
     pub record_id: String,
     pub name: String,
     pub cwd: String,
@@ -418,6 +424,9 @@ enum RunningChild {
 }
 
 struct PendingPermission {
+    managed: bool,
+    // Only kept in memory while the native follower is waiting for this answer.
+    managed_request: Option<Value>,
     request_id: String,
     reply: PermissionReply,
     project: String,
@@ -472,6 +481,7 @@ pub(crate) fn clear_allow_all_turn(turn_id: &str) {
 pub fn set_allow_all_chat(project: &str, agent: &str, session: &str, enabled: bool) -> Result<(), String> {
     validate_token(agent, "agent")?;
     validate_token(session, "session name")?;
+    if enabled && orchestrator::managed_name(session) { return Err("Managed chats require individual approvals.".into()); }
     let key = chat_allow_key(project, agent, session);
     let mut chats = allow_all_chats().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if enabled {
@@ -542,6 +552,9 @@ pub fn respond_permission(turn_id: Option<&str>, request_id: &str, allow: bool, 
     let request = pending.get(turn_id).ok_or("That permission request is no longer active.")?;
     if request.request_id != request_id {
         return Err("That permission request is no longer active.".into());
+    }
+    if request.managed && !matches!(decision.as_str(), "once" | "deny") {
+        return Err("Managed chats require individual approvals.".into());
     }
     if let PermissionReply::Daemon(source) = &request.reply {
         if !allowed_permission_decision(&decision) {
@@ -753,6 +766,8 @@ pub fn runtime_status() -> AgentRuntimeStatus {
         node_path: node.map(|path| path.display().to_string()),
         node_version,
         builtin_agents: BUILTIN_AGENTS.iter().map(|name| name.to_string()).collect(),
+        orchestrator_harnesses: ["pi", "claude", "codex"].into_iter()
+            .filter(|name| host::supports(name) && remote::driver_cli_found(name)).map(str::to_owned).collect(),
         message: None,
     }
 }
@@ -801,6 +816,7 @@ fn same_dir(left: &str, right: &str) -> bool {
 /// Saved-record fields the chat list needs. `messages` holds the transcript, so the reader stops there.
 #[derive(Clone)]
 struct SessionHeader {
+    orchestrator_id: Option<String>,
     record_id: String,
     name: String,
     cwd: String,
@@ -986,6 +1002,8 @@ fn local_sessions_with_closed(
         let request_summary =
             read_session_summary(dir, &header.record_id).or(header.request_summary);
         sessions.push(AgentSession {
+            orchestration: None,
+            orchestrator_id: header.orchestrator_id,
             record_id: header.record_id,
             name: header.name,
             cwd: header.cwd,
@@ -1334,6 +1352,7 @@ fn header_from_prefix(text: &str) -> Option<SessionHeader> {
         return None;
     }
     let mut header = SessionHeader {
+        orchestrator_id: None,
         record_id: String::new(),
         name: String::new(),
         cwd: String::new(),
@@ -1404,6 +1423,7 @@ fn header_from_prefix(text: &str) -> Option<SessionHeader> {
             "requestSummary" | "request_summary" => {
                 header.request_summary = Some(text).filter(|summary| !summary.is_empty());
             }
+            "orchestratorId" => header.orchestrator_id = Some(text),
             "agent_command" | "agentCommand" => header.agent_command = text,
             _ => {}
         }
@@ -1835,6 +1855,7 @@ fn write_chat_directory(file: &Path, name: &str, id: &str, cwd: &str) -> Result<
         return Err("This chat changed. Reopen it and try again.".into());
     }
     record["cwd"] = Value::String(cwd.to_owned());
+    if record.get("orchestratorId").is_some() { return chats::rewrite_managed(file, record); }
     for key in ["absoluteCwd", "absolute_cwd"] {
         if record.get(key).is_some() { record[key] = Value::String(cwd.to_owned()); }
     }
@@ -1966,6 +1987,7 @@ fn close_local_session_records(
 }
 
 pub fn delete_session(app: &AppHandle, project: &str, agent: &str, name: &str, record_id: &str) -> Result<(), String> {
+    let _idle = orchestrator::require_idle(project, agent, name)?;
     if running_lock().values().any(|turn| same_dir(&turn.project, project) && turn.agent == agent && turn.session == name) {
         return Err("Stop the running chat before deleting it.".into());
     }
@@ -2023,7 +2045,8 @@ pub fn discard_empty_session(project: &str, agent: &str, name: &str, record_id: 
     let cwd = record_project(project, agent)?;
     let mut removed = false;
     prompt_stop::while_idle(project, agent, name, || {
-        if is_empty_record(&read_session_file(&path)?, &cwd) {
+        let record = read_session_file(&path)?;
+        if record.get("orchestratorId").is_none() && is_empty_record(&record, &cwd) {
             remove_session_files(&path)?;
             removed = true;
         }
@@ -2785,7 +2808,11 @@ fn append_saved_message(entries: &mut Vec<Value>, message: &Value, _project: &st
         return;
     };
     if let Some(user) = object.get("User").or_else(|| object.get("user")) {
-        let (shown, rules, skills) = display_user_message(&joined_text(user.get("content")));
+        let (shown, mut rules, mut skills) = display_user_message(&joined_text(user.get("content")));
+        if let Some(labels) = user.get("managedIncludes") {
+            if let Ok(names) = serde_json::from_value(labels["rules"].clone()) { rules = names; }
+            if let Ok(names) = serde_json::from_value(labels["skills"].clone()) { skills = Some(names); }
+        }
         if shown.is_empty() {
             return;
         }
@@ -4252,6 +4279,7 @@ fn base64_value(byte: u8) -> Result<u8, String> {
 }
 
 pub mod swarm;
+pub(crate) mod orchestrator;
 pub mod runaway;
 pub mod cheap;
 pub mod modes;
@@ -4298,6 +4326,10 @@ pub(crate) fn fill_skill_roots(app: &AppHandle, request: &mut PromptRequest) {
 }
 
 fn prepare_prompt(app: &AppHandle, request: &mut PromptRequest) -> Result<Vec<String>, String> {
+    prepare_scoped_prompt(app, request, false)
+}
+
+fn prepare_scoped_prompt(app: &AppHandle, request: &mut PromptRequest, managed: bool) -> Result<Vec<String>, String> {
     fill_skill_roots(app, request);
     protection::prepare(request)?;
     validate_token(&request.agent, "agent")?;
@@ -4318,7 +4350,7 @@ fn prepare_prompt(app: &AppHandle, request: &mut PromptRequest) -> Result<Vec<St
     let (guided, rules) = if request.simple_turn() {
         (simple::input(request)?, Vec::new())
     } else {
-        let guided = crate::project_ade::wrap_task_guidance(&request.project, &request.prompt);
+        let guided = if managed { request.prompt.clone() } else { crate::project_ade::wrap_task_guidance(&request.project, &request.prompt) };
         crate::agent_rules::prepend(root, &guided, &request.rule_paths)
     };
     let extra = chat_projects::instructions(app, request)?;

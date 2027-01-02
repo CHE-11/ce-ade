@@ -1,8 +1,8 @@
 //! The two test desktops must never inherit the ordinary debug profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Role {
-    Controller,
-    Agent,
+    Pilot,
+    Host,
 }
 
 pub(crate) fn role() -> Option<Role> {
@@ -10,8 +10,8 @@ pub(crate) fn role() -> Option<Role> {
     *ROLE.get_or_init(|| {
         if !cfg!(debug_assertions) { return None; }
         match std::env::var("CE_ADE_DEV_PAIR").as_deref() {
-            Ok("controller") => Some(Role::Controller),
-            Ok("agent") => Some(Role::Agent),
+            Ok("pilot" | "controller") => Some(Role::Pilot),
+            Ok("host" | "agent") => Some(Role::Host),
             _ => None,
         }
     })
@@ -19,8 +19,9 @@ pub(crate) fn role() -> Option<Role> {
 
 pub(crate) fn profile() -> &'static str {
     match role() {
-        Some(Role::Controller) => "ce-ade-dev-controller",
-        Some(Role::Agent) => "ce-ade-dev-agent",
+        // Keep existing debug identities, pairings and feedback files in place.
+        Some(Role::Pilot) => "ce-ade-dev-controller",
+        Some(Role::Host) => "ce-ade-dev-agent",
         None if cfg!(debug_assertions) => "ce-ade-dev",
         None => "ce-ade",
     }
@@ -30,15 +31,15 @@ pub(crate) fn profile() -> &'static str {
 impl Role {
     pub fn name(self) -> &'static str {
         match self {
-            Self::Controller => "controller",
-            Self::Agent => "agent",
+            Self::Pilot => "pilot",
+            Self::Host => "host",
         }
     }
 
     pub fn feedback_port(self) -> u16 {
         match self {
-            Self::Controller => 1424,
-            Self::Agent => 1423,
+            Self::Pilot => 1424,
+            Self::Host => 1423,
         }
     }
 
@@ -48,7 +49,7 @@ impl Role {
         let Some(monitor) = window.current_monitor()? else { return Ok(()) };
         let area = monitor.work_area();
         let width = area.size.width / 2;
-        let offset = if self == Self::Agent { width as i32 } else { 0 };
+        let offset = if self == Self::Host { width as i32 } else { 0 };
         window.set_size(tauri::PhysicalSize::new(width, area.size.height))?;
         window.set_position(tauri::PhysicalPosition::new(area.position.x + offset, area.position.y))
     }

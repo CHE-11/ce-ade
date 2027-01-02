@@ -41,6 +41,7 @@ type Row = {
   trailing?: ReactNode;
   group?: string;
   folderPath?: string;
+  disabledReason?: string;
   run: (side: boolean) => void;
 };
 
@@ -233,7 +234,7 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
         .map((item) => ({ item, group: "Project" as const, score: fuzzyScore(`${item.name} ${item.path}`, query) }))
         .filter((entry) => entry.score > 0);
       const commandMatches = (palette ? commands : [])
-        .filter((command) => !command.disabled)
+        .filter((command) => !command.disabled || command.disabledReason)
         .map((command) => ({
           command,
           group: command.group,
@@ -268,6 +269,8 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
         return {
           id: command.id,
           label: command.label,
+          disabledReason: command.disabled ? command.disabledReason : undefined,
+          detail: command.disabled ? command.disabledReason : undefined,
           group: command.group,
           icon: <ArrowRight id={domId("quick-open-command-icon", command.id)} size={13} className="text-zinc-500" />,
           trailing: command.keybinding ? (
@@ -393,7 +396,7 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
 
   const accept = (index: number, side = false) => {
     const row = rows[index];
-    if (!row) return;
+    if (!row || row.disabledReason) return;
     if (row.folderPath) {
       setValue(row.folderPath + "/");
       inputRef.current?.focus();
@@ -474,10 +477,12 @@ export function QuickOpen({ open, initial, nonce, picker, project, commands, onC
                 key={row.id}
                 role="option"
                 aria-selected={index === selected}
+                aria-disabled={row.disabledReason ? true : undefined}
+                title={row.disabledReason}
                 onMouseMove={() => setSelected(index)}
                 onClick={(event) => accept(index, event.ctrlKey || event.metaKey)}
                 style={{ height: "var(--search-row-height)", fontSize: "var(--search-text-size)" }}
-                className={cn("flex cursor-pointer items-center gap-2 px-3", index === selected ? "bg-sky-500/20 text-zinc-100" : "text-zinc-300")}
+                className={cn("flex items-center gap-2 px-3", row.disabledReason ? "cursor-not-allowed opacity-75" : "cursor-pointer", index === selected ? "bg-sky-500/20 text-zinc-100" : "text-zinc-300")}
               >
                 <span id={`quick-open-row-icon-${index}`} className="flex w-4 shrink-0 justify-center">
                   {row.icon}

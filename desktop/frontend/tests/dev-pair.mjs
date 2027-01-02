@@ -40,14 +40,14 @@ if (!process.argv.includes("--ui")) for (const tests of ["connect::", "agents::s
 
 const root = await mkdtemp(join(cwd, "target", "dev-pair-ui-"));
 const folders = await checkouts(root);
-const project = folders.agent.project;
-// The disposable Agent has no global identity. Keep the review test local to this clone.
+const project = folders.host.project;
+// The disposable Host has no global identity. Keep the review test local to this clone.
 for (const [name, value] of [["user.name", "ce-ade test"], ["user.email", "pair@example.invalid"], ["commit.gpgsign", "false"]]) {
   execFileSync("git", ["-C", project, "config", "--local", name, value], { windowsHide: true });
 }
 const original = await readFile(join(project, "README.md"));
-await writeFile(join(folders.controller.project, "local.txt"), "Only in the Controller checkout\n");
-// Travels to the Agent and back. Its secret stays here.
+await writeFile(join(folders.pilot.project, "local.txt"), "Only in the Pilot checkout\n");
+// Travels to the Host and back. Its secret stays here.
 const transfer = { upload: join(root, "payload"), download: join(root, "downloads") };
 const payload = randomBytes(700_000);
 await mkdir(join(transfer.upload, "deep"), { recursive: true });
@@ -60,17 +60,17 @@ const relay = await startRelay();
 const windows = new Map(), stops = [relay.close];
 
 // The window's own command adds these two things to what the daemon answers.
-const login = { controller: false, agent: false };
+const login = { pilot: false, host: false };
 async function answer(role, desktop, request) {
   if (typeof request.login === "boolean") login[role] = request.login;
   const result = await desktop.request(request);
-  if (role === "agent" && result?.status === "unregistered") relay.allow(result.id);
+  if (role === "host" && result?.status === "unregistered") relay.allow(result.id);
   return result?.devices ? { ...result, login: login[role] } : result;
 }
 
 async function exercise(role, port) {
   const profile = await mkdtemp(join(root, "dev-pair-ui-"));
-  const args = JSON.stringify({ role, port, key: keys[role], relay: relay.origin, project: folders[role].project, transfer: role === "controller" ? transfer : undefined });
+  const args = JSON.stringify({ role, port, key: keys[role], relay: relay.origin, project: folders[role].project, transfer: role === "pilot" ? transfer : undefined });
   const stage = `const finish = (error, timings) => window.__TAURI_INTERNALS__.invoke("relink_finished", { error, timings });
     try {
       document.head.appendChild(document.createElement("style")).textContent = ${JSON.stringify(css)};
@@ -121,7 +121,7 @@ try {
           socket.send(JSON.stringify({ share: { worktree } }));
           const tasks = join(worktree, ".ce-ade");
           await mkdir(tasks, { recursive: true });
-          await writeFile(join(tasks, "tasks.yml"), "Tasks:\n  Agent checkout:\n    command: git rev-parse --show-toplevel\n", "utf8");
+          await writeFile(join(tasks, "tasks.yml"), "Tasks:\n  Host checkout:\n    command: git rev-parse --show-toplevel\n", "utf8");
         }
         for (const [other, window] of windows) if (other !== role) window.send(JSON.stringify(message));
         return;
@@ -134,14 +134,14 @@ try {
   const results = await Promise.allSettled(roles.map(role => exercise(role, bridge.address().port)));
   const failed = results.filter(result => result.status === "rejected");
   if (failed.length) throw AggregateError(failed.map(result => result.reason), failed.map(result => result.reason.message).join(" "));
-  if (!original.equals(await readFile(join(project, "README.md")))) throw Error("The Controller changed the Agent's original folder.");
-  if (await readFile(join(worktree, "README.md"), "utf8") !== "Edited from the Controller\n") throw Error("The edit is missing in the chat's worktree.");
+  if (!original.equals(await readFile(join(project, "README.md")))) throw Error("The Pilot changed the Host's original folder.");
+  if (await readFile(join(worktree, "README.md"), "utf8") !== "Edited from the Pilot\n") throw Error("The edit is missing in the chat's worktree.");
   const copy = join(transfer.download, "payload");
   if (!payload.equals(await readFile(join(copy, "deep", "data.bin"))) || (await readdir(copy)).sort().join() !== "deep,empty.txt") {
     throw Error("The transferred folder differs.");
   }
   if (!payload.equals(await readFile(join(worktree, "incoming", "payload", "deep", "data.bin")))) throw Error("The upload is missing in the chat's worktree.");
-  console.log("Both native windows passed pairing, access changes, a remote chat, a file edit, diff review, staging and commit, a folder upload and download, Agent terminals and tasks, and a reconnect in light and dark.");
+  console.log("Both native windows passed pairing, access changes, a remote chat, a file edit, diff review, staging and commit, a folder upload and download, Host terminals and tasks, and a reconnect in light and dark.");
 } finally {
   for (const stop of stops) await stop();
 }

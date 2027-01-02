@@ -5,7 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { TopBar } from "@/components/TopBar";
 import { useWriter, WriterNotice } from "@/components/ConversationWriter";
 import { installWindowClose, newWindowCommand } from "@/lib/window-lifecycle";
-import { windowActivity } from "@/lib/git-client";
+import { connect, windowActivity } from "@/lib/git-client";
 import { useKeybindings } from "@/lib/commands";
 import { shortcutBinding } from "@/lib/shortcuts";
 import { initialMode } from "@/lib/window-state";
@@ -56,6 +56,7 @@ function Fixture() {
         case "shared": case "independent": setId(action); break;
         case "publish": setValue("from-" + label); break;
         case "value": return value;
+        case "connect": return String(await connect({ action: "state", passive: true }).catch(String));
         case "busy": {
           const { busy } = await windowActivity();
           if (busy) {

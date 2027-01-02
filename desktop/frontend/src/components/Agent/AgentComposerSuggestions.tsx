@@ -32,7 +32,7 @@ export function useAgentMentionItems(project: string | null, mention: ParsedMent
   return { mentionItems, mentionIndexing, mentionLocal, hits, indexForProject, multiProject };
 }
 
-/** Both composers rank the same rows. Only local chats can suggest the Controller's editor tabs and history. */
+/** Both composers rank the same rows. Only local chats can suggest the Pilot's editor tabs and history. */
 export function useComposerMentionItems(
   mention: ParsedMention | null,
   allSlashCommands: SlashCommand[],

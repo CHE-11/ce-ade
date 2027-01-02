@@ -13,10 +13,10 @@ mod live;
 #[cfg(all(test, windows))]
 mod review_ui;
 mod workspace;
-mod worktree;
+pub(super) mod worktree;
 pub(crate) use worktree::cleanup as cleanup_worktree;
 mod integration;
-mod verification;
+pub(super) mod verification;
 pub(crate) use verification::choices as worktree_tasks;
 
 fn draft_path(project: &str, file: &str) -> Result<PathBuf, String> {
@@ -51,7 +51,7 @@ fn overlay(project: &str, task: &Task) -> Result<workspace::Overlay, String> {
         .map(|file| Ok((file.clone(), draft::read(&draft_path(project, file)?)?)))
         .collect()
 }
-mod routing;
+pub(super) mod routing;
 use checkpoint::{Checkpoint, SavedTask, recover_state};
 
 fn checkpoint_path(record: &str) -> Result<PathBuf, String> {

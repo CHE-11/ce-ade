@@ -8,7 +8,7 @@ export function forgetComputerData(storage: Storage, owner: string) {
     "ce-ade.pending." + owner + ".",
     "companion.list." + owner + ".",
   ];
-  const exact = ["companion.views." + owner, "relay.push." + owner];
+  const exact = ["companion.views." + owner, "companion.seen." + owner, "relay.push." + owner];
   const keys: string[] = [];
   for (let i = 0; i < storage.length; i++) {
     const key = storage.key(i);

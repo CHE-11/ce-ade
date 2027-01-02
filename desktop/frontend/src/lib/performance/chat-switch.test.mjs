@@ -5,6 +5,7 @@ import ts from "typescript";
 import { create } from "zustand";
 import * as retention from "./history-retention.ts";
 import * as agentPlan from "../agent-plan.ts";
+import * as agentContext from "../agent-context.ts";
 import * as models from "../agent-models.ts";
 import * as fast from "../fast-mode.ts";
 
@@ -44,9 +45,9 @@ function setup({ runningTurns = async () => [], text = name => "saved " + name, 
     "../agent-models": models,
     "../fast-mode": fast,
     "../agent-modes": { isSimpleMode: id => id === "simple", modeOf: id => ({ id }), engineOf: () => "turn", modeSpecOf: () => null },
-    "../agent-alerts": { alertAgentTurn: async () => {} },
+    "../agent-alerts": { alertAgentTurn: async () => {}, alertAgentApproval: async () => {}, alertAgentQuestion: async () => {} },
     "../chat-projects": { chatProjects: () => [], scopeKey: () => "", saveChatProjects() {} },
-    "../agent-context": { simpleAttachmentContext: () => ({ files: [], inline: [], content: "" }) },
+    "../agent-context": agentContext,
     "../agent-plan": agentPlan,
     "../agent-transcript-rows": { copyForTextBatch: items => [...items] },
     "../tree": { messageOf: String },
@@ -57,12 +58,13 @@ function setup({ runningTurns = async () => [], text = name => "saved " + name, 
     "../agent-activity": { activityKey: (...parts) => parts.join("\0"), outcomeOf: kind => ({ kind }) },
     "../agent-client": {
       runningAgentTurns: runningTurns,
+      isLegacyNoteSession: name => name === 'knowledge-vault' || name.startsWith('knowledge-vault-'),
       agentSessions: async () => [],
       listAgentPlans: async () => [],
       closeAgentSession: async () => {},
-      ...plans,
       agentSessionHistory: (project, agent, name, limit, recordId, known) => read(project, name, recordId, known),
       agentHistoryPage: (project, agent, name, recordId, cursor, known) => read(project, name, recordId, known),
+      ...plans,
     },
     "../git-client": { activeSwarm: async () => null, activeCheap: async () => null, readPlanSource: plans.readPlanSource, transcriptSettings: async () => ({}) },
   };
@@ -141,6 +143,24 @@ test("a switch waits for the previous chat's last debounced file edit before sav
   assert.deepEqual(writes, [["codex", "a", "roadmap.md", undefined], ["codex", "a", "roadmap.md", "original"], ["claude", "b", "roadmap.md", undefined]]);
   assert.equal(state().states[to].plan.markdown, "latest");
   assert.notEqual(state().states[to].plan, state().states[from].plan);
+});
+
+test("a large clipboard attachment stays with its original project and never needs a disk path", async () => {
+  const { api, state } = setup();
+  const chat = { agent: "codex", name: "chat" };
+  const key = api.sessionKey(chat.agent, chat.name);
+  state().setProject("work", chat);
+  const log = "line\n".repeat(50_000);
+  state().addContext(agentContext.pastedTextContext(log));
+  assert.equal(state().attachments[key].context[0].text, log);
+  state().setProject("other", chat);
+  assert.equal(state().attachments[key], undefined);
+  state().setProject("work", chat);
+  const [attachment] = state().attachments[key].context;
+  assert.equal(attachment.text, log);
+  state().removeContext(attachment.id);
+  assert.equal(state().attachments[key].context.length, 0);
+  await settle();
 });
 
 test("queued messages reread the original; a complete update writes before detaching", async () => {
@@ -332,6 +352,113 @@ test("workspace plans migrate only after a successful write, and archived files 
   await settle();
   assert.equal(state().states[api.sessionKey("codex", "chat")].plan, undefined);
   assert.equal(state().activePlanKeys.size, 0);
+});
+
+for (const cleared of [false, true]) test(`coordinated reload ${cleared ? 'rejects cleared' : 'restores pending'} requests without taking over the follower`, async () => {
+  const session = 'assignment-12345678-aaaa-bbbb-cccc-123456789abc';
+  const owner = {project: 'one', agent: 'codex', session, turnId: 'worker'};
+  const row = {...owner, coordinated: true, recordId: 'record', prompt: 'Investigate', startedAt: 1};
+  const question = {...owner, requestId: 'q', questions: [{question: 'Where?'}]};
+  const permission = {turnId: 'worker', requestId: 'p', prompt: 'Check file', toolCall: null};
+  let resolve, joins = 0, reads = 0;
+  const {api, state, texts} = setup({ runningTurns: async () => [row], plans: {
+    joinAgentTurn: async () => { joins++; },
+    orchestratorPending: turn => new Promise(done => { assert.equal(turn, 'worker'); reads++; resolve = done; }),
+  }});
+  state().setProject('one', {agent: 'codex', name: session, recordId: 'record'});
+  await settle();
+  try {
+    assert.equal(reads, 1);
+    assert.equal(joins, 0);
+    assert.deepEqual(texts(session), ['saved ' + session]);
+    state().managedTurn({...row, done: false, status: null});
+    assert.equal(reads, 1, 'a late start must not install a second owner');
+    if (cleared) { state().clearPermissionRequest('p'); state().clearQuestionRequest('q'); }
+    resolve({permission, questions: [question, {...question, turnId: 'other', requestId: 'wrong'}]});
+    await settle();
+    // No live event is needed to restore either control. A duplicate event
+    // must also leave the original restored request intact.
+    if (!cleared) {
+      assert.equal(state().pendingQuestions.q, question);
+      state().applyQuestionRequest({...question, title: 'duplicate'});
+      assert.equal(state().pendingQuestions.q, question);
+    }
+    assert.deepEqual(Object.keys(state().pendingQuestions), cleared ? [] : ['q']);
+    assert.deepEqual(Object.keys(state().pendingPermissions), cleared ? [] : ['p']);
+    state().applyPermissionRequest({...permission, prompt: 'late event'});
+    assert.equal(state().pendingPermissions.p?.prompt, cleared ? undefined : permission.prompt);
+    if (!cleared) assert.equal(state().pendingPermissions.p.session, session);
+  } finally {
+    state().managedTurn({...row, done: true, status: 'done'});
+  }
+  await settle();
+  assert.equal(state().states[api.sessionKey('codex', session)].running, null);
+  assert.deepEqual(state().pendingQuestions, {});
+  assert.deepEqual(state().pendingPermissions, {});
+  assert.equal(reads, 1);
+});
+
+test('a managed prompt racing a history read keeps one live reply and the saved guidance labels', async () => {
+  const session = 'orchestrator-12345678-aaaa-bbbb-cccc-123456789abc';
+  const row = {project: 'one', agent: 'codex', session, recordId: 'record', turnId: 'parent', prompt: 'Review', startedAt: 1};
+  const gate = Promise.withResolvers();
+  const {state, texts, api} = setup({plans: {
+    orchestratorPending: async () => ({permission: null, questions: []}),
+    agentSessionHistory: () => gate.promise,
+  }});
+  state().setProject('one', {agent: row.agent, name: session, recordId: row.recordId});
+  await settle();
+  state().managedTurn({...row, done: false, status: null});
+  try {
+    state().applyEvents([{turnId: row.turnId, message: {params: {update: {
+      sessionUpdate: 'agent_message_chunk', content: {text: 'answer'},
+    }}}}]);
+    gate.resolve({entries: [{kind: 'user', id: row.turnId, text: row.prompt, rules: ['UI'], skills: ['Review']},
+      {kind: 'message', id: 'saved', text: 'answer'}]});
+    await settle();
+    assert.deepEqual(texts(session), ['Review', 'answer']);
+    const [prompt] = state().states[api.sessionKey(row.agent, session)].items;
+    assert.deepEqual(prompt.rules, ['UI']);
+    assert.deepEqual(prompt.skills, ['Review']);
+  } finally {
+    state().managedTurn({...row, done: true, status: 'done'});
+  }
+});
+
+test('coordinated reload after background completion replaces the streamed tail exactly once', async () => {
+  const session = 'assignment-12345678-aaaa-bbbb-cccc-123456789abc';
+  const target = {agent: 'codex', name: session, recordId: 'record'};
+  const row = {project: 'one', agent: target.agent, session, recordId: target.recordId, turnId: 'worker', prompt: 'Investigate', startedAt: 1};
+  let saved = 'previous';
+  const {state, texts} = setup({text: name => name === session ? saved : 'unrelated', plans: {
+    orchestratorPending: async () => ({permission: null, questions: []}),
+  }});
+  state().setProject('one', target);
+  await settle();
+  state().managedTurn({...row, done: false, status: null});
+  try {
+    state().applyEvents([{turnId: row.turnId, message: {params: {update: {
+      sessionUpdate: 'ce_ade_rules', rules: ['base.mdc'], skills: ['Review'],
+    }}}}]);
+    assert.deepEqual(texts(session), ['previous', 'Investigate']);
+    const prompt = Object.values(state().projectSessions('one'))[0].items.at(-1);
+    assert.deepEqual(prompt.rules, ['base.mdc']);
+    assert.deepEqual(prompt.skills, ['Review']);
+    state().setProject('two', {agent: 'codex', name: 'other'});
+    await settle();
+    state().applyEvents([{turnId: row.turnId, message: {params: {update: {
+      sessionUpdate: 'agent_message_chunk', content: {text: 'answer'},
+    }}}}]);
+    assert.deepEqual(texts('other'), ['unrelated']);
+    assert.equal(Object.values(state().projectSessions('one'))[0].items.at(-1).text, 'answer');
+    saved = 'answer';
+  } finally {
+    state().managedTurn({...row, done: true, status: 'done'});
+  }
+  assert.equal(state().hasChatWork('one', 'codex', session), false);
+  state().setProject('one', target);
+  await settle();
+  assert.deepEqual(texts(session), ['answer']);
 });
 
 test("a project switch reads only the chat that was clicked, by its record", async () => {

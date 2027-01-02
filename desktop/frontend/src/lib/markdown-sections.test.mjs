@@ -95,6 +95,33 @@ function render(source, lines = [], offset = 0, continues = false) {
     createElement(PullRequestMarkdown, { id: "doc", source, editorSection: MarkdownSection })));
 }
 
+test("YAML front matter stays literal and out of the outline without shifting source lines", () => {
+  const yaml = "schema: ce-ade-plan/v1\n# Metadata\nagent: pi\nnote: |\n  **literal** <img src=x>\n\nstatus: pi";
+  const source = `---\n${yaml}\n---\n# Plan\nBody`;
+  const html = render(source);
+  const header = html.match(/<pre [^>]*>([\s\S]*?)<\/pre>/)?.[1];
+  assert.ok(header, "Expected one preformatted YAML block");
+  assert.equal(header.replace(/<[^>]*>/g, ""), yaml.replace("<img src=x>", "&lt;img src=x&gt;"));
+  assert.doesNotMatch(html, /<hr|<h2|<img|<strong/);
+  assert.match(html, /data-md-start="1" data-md-end="9"/);
+  assert.match(html, /id="test-section-10"/);
+  const model = { getValue: () => "\uFEFF" + source.replaceAll("\n", "\r\n") };
+  const toc = renderToStaticMarkup(createElement(MarkdownToc, { groupId: "g1", model }));
+  assert.match(toc, /id="markdown-g1-toc-10-jump"[^>]*>Plan</);
+  assert.doesNotMatch(toc, /Metadata|schema|status/);
+});
+
+test("the editor leaves ordinary rules, incomplete headers and fenced examples alone", () => {
+  for (const source of ["---\nIntroduction\n---", "---\nagent: pi", "Intro\n\n---\nagent: pi\n---"]) {
+    assert.match(render(source), /<hr/);
+  }
+  const source = "---\nagent: pi\n---";
+  assert.match(render("~~~yaml\n" + source + "\n~~~"), /<code[^>]*>---\nagent: pi\n---/);
+  const pr = renderToStaticMarkup(createElement(PullRequestMarkdown, { id: "pr", source }));
+  assert.match(pr, /<hr/);
+  assert.doesNotMatch(pr, /data-md-/);
+});
+
 test("wiki links and embeds keep literal paths without disabling surrounding Markdown", () => {
   const links = "[[_inbox_/connor.md]] ![[_inbox_/image.png]]";
   const html = render(`${links} _outside_ [note](_inbox_/connor.md)`);

@@ -14,7 +14,7 @@ export function remoteTranscript(history: History | undefined, live: Live | unde
   const items: TranscriptItem[] = [];
   history?.history.forEach((row, offset) => {
     const id = `history-${row.index ?? history.before + offset}`;
-    // Older Agents cannot tell which part of a flattened reply was the summary.
+    // Older Hosts cannot tell which part of a flattened reply was the summary.
     const turnId = row.index === undefined ? id : "history";
     if (row.user) items.push(userItem(id, turnId, row.text, row));
     else if (!row.parts) items.push({ kind: "message", id, turnId, text: row.text });
@@ -22,7 +22,7 @@ export function remoteTranscript(history: History | undefined, live: Live | unde
       const base = { id: `${id}-${i}`, turnId };
       switch (part.kind) {
         case "message": items.push({ ...base, kind: "message", text: part.text }); break;
-        case "thought": items.push({ ...base, kind: "thought", text: "Thinking details stay on the Agent." }); break;
+        case "thought": items.push({ ...base, kind: "thought", text: "Thinking details stay on the Host." }); break;
         case "tool": items.push({ ...base, kind: "tool", toolKind: part.toolKind, status: part.status,
           title: toolTitles.get(part.toolKind) ?? "Tool call", locations: [], content: [], rawInput: undefined, rawOutput: undefined }); break;
       }

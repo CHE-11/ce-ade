@@ -168,6 +168,42 @@ export function check() {
   if (field().value !== "Second item") throw Error("Stale line after insertion");
   type(field(), "Updated");
   if (model.getLineContent(9) !== "- Updated") throw Error("Wrong list item updated");
+
+  const yaml = `agent: pi\nsessionId: ${"a".repeat(78)}\nstatus: pi`;
+  const body = "# Plan\nFirst **line**\nSecond line  \nThird line";
+  flushSync(() => model.setValue(`---\n${yaml}\n---\n${body}`));
+  for (const [width, mode] of layouts) {
+    host.style.width = width + "px";
+    document.documentElement.dataset.mode = mode;
+    for (const live of [false, true]) {
+      render(live);
+      pane.scrollTop = 0;
+      const header = pane.querySelector("pre");
+      if (header?.textContent !== yaml || header.scrollWidth > header.clientWidth || pane.scrollWidth > pane.clientWidth) {
+        throw Error(`Missing or overflowing YAML at ${width}px ${mode}`);
+      }
+      const [agent, first, session, second, status, last] = Array.from(header.children, el => el.getBoundingClientRect());
+      if (agent.top !== first.top || session.top !== second.top || status.top !== last.top ||
+          first.left !== second.left || first.left !== last.left || session.top < first.bottom || status.top < second.bottom) {
+        throw Error(`YAML fields are not in aligned rows at ${width}px ${mode}`);
+      }
+      const paragraph = pane.querySelector("p");
+      const height = parseFloat(getComputedStyle(paragraph).lineHeight);
+      if (Math.abs(paragraph.getBoundingClientRect().height - 3 * height) > 1) throw Error("Lost or doubled a Markdown line break");
+      if (!live) continue;
+      click(header.querySelector("[data-md-text]:last-child"));
+      if (field()?.value !== yaml || field().selectionStart < yaml.lastIndexOf("status:")) throw Error("Wrong live YAML position");
+      if (field().scrollWidth > field().clientWidth) throw Error("YAML editor overflowed");
+      key(field(), "Escape");
+    }
+  }
+  key(pane, "Enter");
+  type(field(), yaml + "\nowner: team");
+  if (pane.querySelector("h1")?.dataset.mdStart !== "7") throw Error("Heading did not follow live YAML edit");
+  key(field(), "Escape");
+  if (model.getValue(monaco.editor.EndOfLinePreference.LF) !== `---\n${yaml}\nowner: team\n---\n${body}`) {
+    throw Error("YAML edit changed delimiters or Markdown body");
+  }
   root.unmount();
   model.dispose();
 }

@@ -10,6 +10,31 @@ export function selectionWindow(source: string, anchor: number, focus: number, s
   return { start, end, caret: left - start, selectionEnd: right - start, backward: anchor > focus };
 }
 
+// Recognize a leading YAML mapping, not an ordinary pair of Markdown rules.
+// Keep the original spelling and offsets: values can contain Markdown or HTML.
+export function markdownFrontMatter(source: string) {
+  const match = /^(\uFEFF?---[ \t]*\r?\n)([\s\S]*?)(\r?\n(?:---|\.\.\.)[ \t]*)(?=\r?\n|$)/.exec(source);
+  if (!match) return;
+  const [block, prefix, yaml, suffix] = match;
+  const keyPattern = /^(?:[\p{L}\p{N}_.-][\p{L}\p{N}_. -]*|"[^"\n]+"|'[^'\n]+'):(?:[ \t]|$)/u;
+  const lines = yaml.split("\n");
+  const first = lines.find(line => !/^\s*(?:#|$)/.test(line));
+  if (!first || !keyPattern.test(first.trimEnd())) return;
+
+  let offset = prefix.length;
+  const rows = lines.map(line => {
+    const start = offset;
+    offset += line.length + 1;
+    const text = line.replace(/\r$/, "");
+    const key = keyPattern.exec(text)?.[0] ?? "";
+    return { start, key, value: text.slice(key.length) };
+  });
+  // Blank lines keep headings, folds and edit ranges on their Monaco lines.
+  const last = rows.length + 2;
+  const body = "\n".repeat(last - 1) + source.slice(block.length);
+  return { prefix, suffix, rows, last, body };
+}
+
 // The rendered block already supplies the marker or frame. Keep its exact
 // spelling in the model while the caret is inside the visible content.
 export function blockMarkers(tag: string, text: string) {
@@ -23,6 +48,8 @@ export function blockMarkers(tag: string, text: string) {
   } else if (tag === "BLOCKQUOTE") {
     prefix = text.match(/^ {0,3}>[ \t]?/)?.[0] ?? "";
   } else if (tag === "PRE") {
+    const header = markdownFrontMatter(text);
+    if (header) return { prefix: header.prefix, suffix: header.suffix };
     const fence = text.match(/^ {0,3}(`{3,}|~{3,})[^\n]*\n/);
     if (fence) {
       prefix = fence[0];

@@ -1,5 +1,5 @@
 //! v5. The static P-256 channel carries only the signed offer and answer.
-//! A Controller proves possession of both fresh secrets with its encrypted finish.
+//! A Pilot proves possession of both fresh secrets with its encrypted finish.
 //! No invitation, name, grant or application message is sent before the key change.
 use super::{Channel, Identity, STANDARD, computer_id, digest, new_key, point, shared, traffic_key, valid_sid};
 use base64::Engine;
@@ -48,7 +48,7 @@ impl Channel {
             "signature": signature, "pqSignature": identity.pq_sign(&text), "ephemeral": ephemeral, "kem": kem, "commit": commit}))
     }
 
-    /// Controller. Check the Agent's public identity and signed offer before encapsulation.
+    /// Pilot. Check the Host's public identity and signed offer before encapsulation.
     pub fn answer(&mut self, identity: &Identity, owner: &str, nonce: &str, data: &Value) -> Option<Value> {
         if self.offer.is_some() || self.transcript.is_some() || !valid_sid(nonce) || data["owner"] != owner { return None; }
         let public = data["publicKey"].as_str()?;
@@ -81,7 +81,7 @@ impl Channel {
         Some(hello)
     }
 
-    /// Agent. Consume the one-use KEM key and pin the Controller's signer.
+    /// Host. Consume the one-use KEM key and pin the Pilot's signer.
     pub fn accept(&mut self, nonce: String, data: &Value) -> Option<()> {
         let offer = self.offer.take()?;
         if !nonce.strip_prefix(&self.nonce).is_some_and(valid_sid) { return None; }
@@ -94,7 +94,7 @@ impl Channel {
         let secret = offer.kem.decapsulate(ct.as_slice().try_into().ok()?);
         self.nonce = nonce;
         self.install(&offer.ec, &ec_point(ephemeral)?, secret, &answer)?;
-        self.controller_pin = Some(digest(pq));
+        self.pilot_pin = Some(digest(pq));
         Some(())
     }
 

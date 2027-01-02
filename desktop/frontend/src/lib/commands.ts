@@ -12,6 +12,8 @@ export type Command = {
   /** `Mod` is Ctrl, or Cmd on macOS. A space separates chord parts: `Mod+K Z`. */
   keybinding?: string;
   disabled?: boolean;
+  /** Keep a disabled command discoverable in Quick Open with its explanation. */
+  disabledReason?: string;
   /** Also runs while a text field outside the editor has focus. */
   global?: boolean;
   run: () => void;

@@ -63,6 +63,8 @@ it("purges drafts, pending mutations and view state only for the forgotten compu
   storage.setItem(`ce-ade.pending.${kept}.op-2`, "save");
   storage.setItem(`companion.list.${forgotten}.0`, "{}");
   storage.setItem(`companion.views.${forgotten}`, "{}");
+  storage.setItem(`companion.seen.${forgotten}`, "[]");
+  storage.setItem(`companion.seen.${kept}`, "[]");
   storage.setItem(`relay.push.${forgotten}`, "on");
   storage.setItem("appearance", "dark");
 
@@ -74,6 +76,8 @@ it("purges drafts, pending mutations and view state only for the forgotten compu
   expect(storage.getItem(`ce-ade.pending.${kept}.op-2`)).toBe("save");
   expect(storage.getItem(`companion.list.${forgotten}.0`)).toBeNull();
   expect(storage.getItem(`companion.views.${forgotten}`)).toBeNull();
+  expect(storage.getItem(`companion.seen.${forgotten}`)).toBeNull();
+  expect(storage.getItem(`companion.seen.${kept}`)).toBe("[]");
   expect(storage.getItem(`relay.push.${forgotten}`)).toBeNull();
   expect(storage.getItem("appearance")).toBe("dark");
 });

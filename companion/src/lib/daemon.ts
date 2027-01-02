@@ -1,4 +1,4 @@
-// Requests to an Agent, over whichever link this device has. Both the phone and the desktop use it,
+// Requests to a Host, over whichever link this device has. Both the phone and the desktop use it,
 // so they share the replay after a lost connection and the check for unfinished changes.
 import type { Link } from "./relay";
 
@@ -13,7 +13,7 @@ export type HostMode = "agent" | "ask" | "build";
 export type Chat = { id: string; title: string; project: number; workspace?: string; provider: string; running: boolean; waiting: boolean;
   outcome?: string; updated: string; turn: string | null; requests: Decision[] };
 export type Catalog = {
-  /** Release of the running daemon, not the protocol version. Absent on older Agents. */
+  /** Release of the running daemon, not the protocol version. Absent on older Hosts. */
   daemonVersion?: string;
   receipts?: boolean;
   agents?: boolean;
@@ -73,7 +73,7 @@ export type HistoryPart =
   | { kind: "tool"; toolKind: string; status: string };
 export type HistoryRow = Includes & {
   user: boolean; text: string;
-  /** Optional on older Agents and for chat-only companion links. */
+  /** Optional on older Hosts and for chat-only companion links. */
   index?: number; parts?: HistoryPart[];
 };
 export type History = {
@@ -288,9 +288,9 @@ export function connectDaemon(
         catch { return Promise.reject(Error("Enable device storage before changing this workspace.")); }
       }
       return new Promise<Actions[K][1]>((resolve, reject) => {
-        // The Agent allows 90 seconds for a provider to start and enumerate models.
+        // The Host allows 90 seconds for a provider to start and enumerate models.
         const timer = setTimeout(() => fail(Error(op === "models"
-          ? "Model discovery timed out. Check the provider on the Agent and refresh models."
+          ? "Model discovery timed out. Check the provider on the Host and refresh models."
           : "No reply from the host. Review the workspace before retrying.")), op === "models" ? 100_000 : 25_000);
         const finish = (answered: boolean) => {
           clearTimeout(timer);

@@ -94,7 +94,7 @@ export function pickerLimits(agent: string, reading: Reading | undefined, models
   };
 }
 
-// Sessions change on reconnect. Never let a late reply, or a local turn, update another Agent.
+// Sessions change on reconnect. Never let a late reply, or a local turn, update another Host.
 const remoteStores = new WeakMap<Session, ReturnType<typeof createUsageStore>>();
 export function remoteUsageStore(session: Session) {
   const existing = remoteStores.get(session);
@@ -132,7 +132,7 @@ export function createUsageStore(fetchUsage: (name: string, localSessions: boole
     return Array.from(viewers.values()).some(names => names.includes(name));
   }
   function pump() {
-    // Leave room for model discovery and file requests on the Agent's bounded worker pool.
+    // Leave room for model discovery and file requests on the Host's bounded worker pool.
     while (running < (remote ? 1 : 3) && pending.size) {
       const [name, entry] = pending.entries().next().value!;
       pending.delete(name);

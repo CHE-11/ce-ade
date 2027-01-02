@@ -16,8 +16,8 @@ import { useRailBottomDropIndex, useRailToolDragging } from "../../../lib/rail-d
 import { usePanelDrag } from "../../ActivityRail";
 import { TOOL_ICONS } from "../../tool-icons";
 import { useLayout, TOOL_LABELS, isToolId, type ToolId } from "../../../lib/stores/layout";
-import { selectedAgent, useConnect } from "@/lib/stores/connect";
-import { useAgentRuns } from "@/lib/connect/runs";
+import { selectedHost, useConnect } from "@/lib/stores/connect";
+import { useHostRuns } from "@/lib/connect/runs";
 import { useTerminals } from "../../../lib/stores/terminals";
 import { ContextMenu, ContextMenuItem } from "../../ContextMenu";
 
@@ -83,14 +83,14 @@ export const BottomPanel = memo(function BottomPanel({ children, project, visibl
   }, [visible, tab, compact]);
   const collapsed = useLayout((state) => state.bottomCollapsed);
   const files = Object.values(useFileErrors()).filter((file) => file.project === project);
-  const remote = useConnect(selectedAgent);
+  const remote = useConnect(selectedHost);
   const count = remote ? 0 : files.reduce((sum, file) => sum + file.errors.length, 0);
   const owner = !remote && project ? projectKey(project) : null;
   const localCount = useTerminals((state) =>
     owner ? state.terminals.filter((terminal) => terminal.project === owner).length : 0,
   );
-  const agentCount = useAgentRuns(state => state.current?.host === remote?.id ? state.current?.list.length : 0);
-  const terminalCount = remote ? agentCount ?? 0 : localCount;
+  const hostCount = useHostRuns(state => state.current?.host === remote?.id ? state.current?.list.length : 0);
+  const terminalCount = remote ? hostCount ?? 0 : localCount;
   const tabsRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
 

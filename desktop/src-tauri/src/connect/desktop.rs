@@ -12,9 +12,10 @@ const LOGIN: &str = "--connect-login";
 /// What an earlier version wrote into the login items.
 const OLD_LOGIN: &str = "--workspace-host-login";
 
+// Browser tabs share the main window. Check the invoking webview, not its parent window.
 #[tauri::command]
-pub(crate) async fn connect(window: tauri::WebviewWindow, request: Value) -> Result<Value, String> {
-    if window.label() != "main" {
+pub(crate) async fn connect(webview: tauri::Webview, request: Value) -> Result<Value, String> {
+    if webview.label() != "main" {
         return Err("Open Connect in the main window.".into());
     }
     crate::spawn_git(move || {
@@ -25,7 +26,7 @@ pub(crate) async fn connect(window: tauri::WebviewWindow, request: Value) -> Res
         if request["passive"] == true && !hosting() && saved()["devices"].as_array().is_none_or(|devices| devices.is_empty()) {
             return Ok(Value::Null);
         }
-        let mut view = crate::agents::remote::connect(request)?;
+        let mut view = call(request)?;
         if view["revision"].is_u64() && view["devices"].is_array() {
             view["login"] = json!(login(None)?);
         }
@@ -226,7 +227,18 @@ pub fn command_line() -> i32 {
 }
 
 fn call(request: Value) -> Result<Value, String> {
-    crate::agents::remote::connect(request)
+    let mut view = crate::agents::remote::connect(request)?;
+    // A busy v5 daemon may predate the role rename and outlive its window.
+    if let Some(devices) = view.get_mut("devices").and_then(Value::as_array_mut) {
+        for device in devices {
+            match device["role"].as_str() {
+                Some("controller") => device["role"] = json!("pilot"),
+                Some("agent") => device["role"] = json!("host"),
+                _ => {}
+            }
+        }
+    }
+    Ok(view)
 }
 
 fn run(args: &[String]) -> Result<(), String> {
@@ -330,7 +342,7 @@ fn pair(access: &str) -> Result<(), String> {
     if !["phone", "chat", "edit", "full"].contains(&access) {
         return Err("Choose phone, chat, edit or full access.".into());
     }
-    let known = |view: &Value| view["devices"].as_array().map_or(0, |devices| devices.iter().filter(|device| device["role"] == "controller").count());
+    let known = |view: &Value| view["devices"].as_array().map_or(0, |devices| devices.iter().filter(|device| device["role"] == "pilot").count());
     let state = call(json!({"action": "state"}))?;
     // An older daemon would silently grant Edit for an unrecognized level.
     if access == "phone" && !state["shareAll"].is_boolean() {

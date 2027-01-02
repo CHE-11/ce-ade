@@ -112,6 +112,7 @@ import type {
   AgentEvent,
   AgentLog,
   AgentQuestionAnswer,
+  AgentPermissionRequest,
   AgentQuestionRequest,
   AgentRuntimeStatus,
   AgentSession,
@@ -122,7 +123,7 @@ import type {
 import type { AgentHistoryCursor, AgentHistoryPage, ThinkingMode } from "../../../../types/git";
 import { inactiveHistories, retainTail, reuseItems, trimSnapshots, type HistoryBoundary, type ProjectSnapshot } from "../performance/history-retention";
 import { mediaFromFile, mediaFromPath, mediaInfo, releasePreview, type AgentMedia } from "../agent-media";
-import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, AGENT_MOVE_DRAFT_EVENT, fileContext, formatAgentContext, resolveAttachedPath, simpleAttachmentContext, type AgentContext } from "../agent-context";
+import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, AGENT_MOVE_DRAFT_EVENT, fileContext, formatAgentContext, hasPromptAttachment, pastedTextContext, pasteLimitError, resolveAttachedPath, simpleAttachmentContext, type AgentContext } from "../agent-context";
 import { rulePaths, transcriptPrompt, withAttachments } from "../transcript-prompt";
 import { appendAttachments, sameContext, type ComposerTransfer } from "../composer-transfer";
 import {
@@ -146,6 +147,7 @@ import {
   truncateAgentSession,
   joinAgentTurn,
   runningAgentTurns,
+  orchestratorPending,
   sendAgentPrompt,
   setAgentSessionComputerUse,
   setSessionWorktree,
@@ -212,18 +214,7 @@ export type ToolItem = {
   rawOutput: unknown;
 };
 
-export type AgentPermissionRequest = {
-  turnId: string | null;
-  requestId: string;
-  project?: string | null;
-  agent?: string | null;
-  session?: string | null;
-  source?: "acp" | "task";
-  toolCall: { toolCallId?: string; title?: string; kind?: string; rawInput?: unknown } | null;
-  prompt: string;
-  /** Why this call is waiting, such as Always Ask, Custom Rule, or Custom Policy. */
-  reason?: string;
-};
+export type { AgentPermissionRequest } from "../../../../types/agents";
 
 export type TranscriptItem =
   | { kind: "user"; rules?: string[]; skills?: string[]; ruleCount?: number; skillCount?: number; historyLabels?: string[]; cheapId?: string; swarmId?: string; planId?: string; id: string; turnId: string; text: string; context: AgentContext[]; media: AgentAttachment[]; at: number }
@@ -238,6 +229,7 @@ type AgentTarget = { agent: string; session: string };
 type ComposerAttachments = { context: AgentContext[]; media: AgentMedia[] };
 const EMPTY_ATTACHMENTS: ComposerAttachments = { context: [], media: [] };
 
+export type QueuedAttachment = string | File | { path: string; folder: boolean; project?: string } | { pastedText: string };
 type QueueOptions = { model: string; thinking: ThinkingMode | null; fast: boolean; workMode: WorkModeId };
 
 function queueOptions(chat: Pick<SessionState, "agent" | "model" | "thinking" | "fast" | "workMode">, cheap?: CheapLimits): QueueOptions {
@@ -273,8 +265,8 @@ function resolveQueue(agent: string, queue: Queued[]): Queued[] {
   });
 }
 
+type ManagedTurn = RunningAgentTurn & { done: boolean; status: TurnStatus | null };
 type QueuedMedia = AgentAttachment & { mentionToken?: string };
-type QueuedAttachment = string | File | { path: string; folder: boolean; project?: string };
 type Queued = QueueOptions & { reviewRepo?: string | null; retryReview?: string; provider?: string | null; queueAgent?: string; worktree?: WorktreeIntent; previousConversation?: string; fromComposer?: boolean; modeCommand?: WorkModeId; swarm?: SwarmOptions; validationFiles?: string[]; turnId: string; text: string; context: AgentContext[]; media: QueuedMedia[]; policyOverride: string | null; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } };
 
 let flushAgentEvents: ((turnId: string) => void) | undefined;
@@ -371,13 +363,14 @@ type AgentStore = {
     continuation?: { agent: string; name: string; context: string },
     attachments?: ComposerAttachments, enqueue?: boolean) => boolean;
   prepareSession: (agent: string, name: string) => Promise<void>;
+  managedTurn: (row: ManagedTurn) => void;
   loadOlder: (agent: string, name: string) => Promise<void>;
   /** Allocates a chat immediately. The agent session is created in the background. */
   createSession: (agent: string, name?: string, detached?: boolean, simple?: boolean) => string | null;
   /** Seeds a destination chat with the previous conversation after a provider switch. */
   carryConversation: (target: { agent: string; session: string }, carry: { continuedContext: string; continueTried: string[]; workMode: WorkModeId; model: string; thinking: ThinkingMode | null }) => void;
   pasteAttachments: (key: string, draft: ComposerTransfer) => void;
-  closeSession: (agent: string, name: string) => Promise<void>;
+  closeSession: (agent: string, name: string) => Promise<boolean>;
   deleteSession: (target: import("../../../../types/git").DeleteAgentSession) => Promise<void>;
   /** Soft-closes every named chat. Chats that fail to close stay in `error`. */
   closeChats: (project: string, agent: string, names: string[], records?: ReadonlyMap<string, string>) => Promise<{ closed: string[]; error: string | null }>;
@@ -688,8 +681,9 @@ function applyUpdate(items: TranscriptItem[], turnId: string, event: AgentEvent,
   }
   if (kind === "ce_ade_rules" && Array.isArray(update.rules)) {
     const rules = update.rules.filter((v): v is string => typeof v === "string");
-    return items.map(item => item.kind === "user" && item.turnId === turnId
-      ? { ...item, rules } : item);
+    const skills = Array.isArray(update.skills) ? update.skills.filter((v): v is string => typeof v === "string") : undefined;
+    return items.map(item => item.kind === "user" && (item.turnId === turnId || item.id === turnId)
+      ? { ...item, rules, skills: skills ?? item.skills } : item);
   }
   if (kind === "agent_message" || kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
     const content = update.content as AcpContent | AcpContent[];
@@ -923,12 +917,15 @@ const agentStore = () => create<AgentStore>((set, get) => {
     return state.project && sameProject(state.project, project) ? state.states : backgroundRunning.get(projectKey(project));
   };
   const turnOwners = new Map<string, CommandOwner>();
+  // A running-turn listing can resolve after a coordinated completion event.
+  const endedManaged = new Set<string>();
   const releaseTurn = (turnId: string) => {
     turnOwners.delete(turnId);
     useCommands.getState().finishTurn(turnId);
   };
   // A native cancellation can race the request event on a different thread.
   const clearedQuestions = new Set<string>();
+  const clearedPermissions = new Set<string>();
   const mergedCaptures = new Set<string>();
   const pendingQueueCancels = new Set<string>();
   // No agent owns the session during preparation or final transcript recovery.
@@ -969,6 +966,8 @@ const agentStore = () => create<AgentStore>((set, get) => {
   const attachmentKey = (target?: AgentTarget) => sessionKey(target?.agent ?? get().active.agent, target?.session ?? get().active.name);
   const attachmentsFor = (key: string) => get().attachments[key] ?? EMPTY_ATTACHMENTS;
   const patchAttachments = (key: string, patch: Partial<ComposerAttachments>) => {
+    const notice = patch.context && pasteLimitError(patch.context);
+    if (notice) return set({ notice });
     set({ attachments: { ...get().attachments, [key]: { ...attachmentsFor(key), ...patch } } });
   };
   const releaseAttachments = (attachments: Record<string, ComposerAttachments>) => {
@@ -1015,6 +1014,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
   /** Continues a turn that outlived its window. Every event since its start arrives again. */
   const join = (project: string, key: string, row: RunningAgentTurn) => {
     const { turnId, agent, session, startedAt, prompt } = row;
+    if (endedManaged.has(turnId)) return;
     const workMode = workModeOf(row.workMode ?? "agent").id;
     const turn: Queued = { ...queueOptions(get().states[key]), turnId, text: prompt, workMode, context: [], media: [], policyOverride: null };
     turnOwners.set(turnId, { project, agent, session, title: null });
@@ -1024,6 +1024,20 @@ const agentStore = () => create<AgentStore>((set, get) => {
       recordId: row.recordId,
       running: { stage: "launched", turnId, startedAt, prompt, workMode, context: [], cancelling: false },
     }));
+    // Native coordinator owns the follower. Taking it over would stop the run.
+    if (row.coordinated) {
+      // A webview reload can miss the original prompt while Rust is still
+      // waiting. Rehydrate the controls, not the stream or a second follower.
+      void orchestratorPending(turnId).then(({ permission, questions }) => {
+        const running = sessionsFor(project)?.[key]?.running;
+        if (running?.turnId !== turnId || running.cancelling || endedManaged.has(turnId)) return;
+        if (permission?.turnId === turnId && !clearedPermissions.has(permission.requestId)) get().applyPermissionRequest(permission);
+        for (const q of questions) if (q.turnId === turnId) get().applyQuestionRequest(q);
+      }, error => {
+        if (get().states[key]?.running?.turnId === turnId && get().project === project) get().showNotice(messageOf(error));
+      });
+      return;
+    }
     void joinAgentTurn(turnId)
       .catch((caught): TurnResult => ({ turnId, status: "error", code: null, stopReason: null, recordId: row.recordId, message: messageOf(caught), stderr: "", argv: [] }))
       .then(result => finish(project, agent, session, key, result, turn, startedAt));
@@ -1036,14 +1050,14 @@ const agentStore = () => create<AgentStore>((set, get) => {
     for (const row of rows) {
       if (get().project !== project || generation !== projectGeneration) return;
       if (isLegacyNoteSession(row.session)) continue;
-      if (!sameProject(row.project, project) || turnOwners.has(row.turnId)) continue;
+      if (!sameProject(row.project, project) || (!row.coordinated && turnOwners.has(row.turnId))) continue;
       const key = ensureState(row.agent, row.session);
       const state = get().states[key];
       if (state.running || (state.recordId && state.recordId !== row.recordId)) continue;
       await loadHistory(row.agent, row.session);
       // Its history was already loaded, so only the turn itself is missing.
-      if (get().project === project && !get().states[key]?.running && !turnOwners.has(row.turnId)) {
-        patchSession(key, current => ({ items: beforeTurn(current.items, row) }));
+      if (get().project === project && !get().states[key]?.running && (row.coordinated || !turnOwners.has(row.turnId))) {
+        if (!row.coordinated) patchSession(key, current => ({ items: beforeTurn(current.items, row) }));
         join(project, key, row);
       }
     }
@@ -1057,6 +1071,20 @@ const agentStore = () => create<AgentStore>((set, get) => {
     const show = (history: TranscriptItem[], older: AgentHistoryPage["older"], revision?: string | null) => patchSession(key, state => {
       const saved = reuseItems(restored, history);
       const added = state.items.slice(restored.length);
+      // A managed start can arrive while this read is in flight. Its saved
+      // prompt has the turn ID; keep just one copy and the live reply.
+      const turn = state.running?.turnId;
+      if (turn && added.length && /^(orchestrator|assignment)-[0-9a-f-]{36}$/.test(name)) {
+        const live = added.findIndex(item => item.kind === "user" && item.id === turn);
+        const at = live < 0 ? -1 : saved.findIndex(item => item.kind === "user" && item.id === turn);
+        if (at >= 0) {
+          const prompt = added[live], record = saved[at];
+          if (prompt.kind === "user" && record.kind === "user") {
+            const merged = { ...prompt, rules: prompt.rules ?? record.rules, skills: prompt.skills ?? record.skills };
+            return { older, items: [...saved.slice(0, at), merged, ...added.slice(live + 1)] };
+          }
+        }
+      }
       if (revision) historyPages.set(saved, { revision, older });
       restored = saved;
       return { older, items: added.length ? [...saved, ...added] : saved };
@@ -1099,8 +1127,8 @@ const agentStore = () => create<AgentStore>((set, get) => {
       ]);
       if (!current()) return;
       restoredHistory.delete(key);
-      const joined = alive && !get().states[key]?.running && !turnOwners.has(alive.turnId) ? alive : undefined;
-      const history = joined ? beforeTurn(itemsOf(raw), joined) : itemsOf(raw);
+      const joined = alive && !endedManaged.has(alive.turnId) && !get().states[key]?.running && !turnOwners.has(alive.turnId) ? alive : undefined;
+      const history = joined && !joined.coordinated ? beforeTurn(itemsOf(raw), joined) : itemsOf(raw);
       const page = paged ? raw as AgentHistoryPage : undefined;
       const older = olderOf(raw);
       if (profiling && page) sample(page.cacheHit ? "agent.history.hit" : "agent.history.miss", performance.now(), 0);
@@ -1593,7 +1621,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
           kept.push(text ? { ...item, text } : item);
           continue;
         }
-        if (item.page || item.chat) {
+        if (item.page || item.chat || (item.pasted && item.text != null)) {
           kept.push(item);
           continue;
         }
@@ -2513,6 +2541,61 @@ const agentStore = () => create<AgentStore>((set, get) => {
       return started;
     },
     prepareSession: loadHistory,
+    managedTurn: row => {
+      const { project, agent, session, turnId } = row;
+      const key = sessionKey(agent, session);
+      if (endedManaged.has(turnId)) return;
+      if (row.done) {
+        endedManaged.add(turnId);
+        if (endedManaged.size > 512) endedManaged.delete(endedManaged.values().next().value!);
+        releaseTurn(turnId);
+        transcriptDestinations.delete(turnId);
+        transcriptActivity.get(turnId)?.();
+        for (const q of Object.values(get().pendingQuestions)) if (q.turnId === turnId) get().clearQuestionRequest(q.requestId);
+        for (const p of Object.values(get().pendingPermissions)) if (p.turnId === turnId) get().clearPermissionRequest(p.requestId);
+        const running = sessionsFor(project)?.[key]?.running;
+        if (running && running.turnId !== turnId) return;
+        const owner = projectKey(project);
+        const cached = projectSnapshots.get(owner);
+        if (cached) delete cached.states[key];
+        remember(project, agent, session, outcomeOf(row.status ?? "error", null), true);
+        // The daemon has saved this reply. A background copy is not a new
+        // tail to append when the user reopens the persisted conversation.
+        const background = backgroundRunning.get(owner);
+        if (background?.[key] && !background[key].queue.length) {
+          delete background[key];
+          if (!Object.keys(background).length) backgroundRunning.delete(owner);
+        }
+        patchOwnedSession(project, key, () => ({ running: null, historyLoaded: false }));
+        if (get().project && sameProject(get().project!, project)) {
+          const generation = projectGeneration;
+          const pending = pendingHistory.get(JSON.stringify([generation, key, get().states[key]?.recordId]));
+          void Promise.resolve(pending).then(() => {
+            if (generation !== projectGeneration || get().states[key]?.running) return;
+            restoredHistory.add(key);
+            patchSession(key, () => ({ historyLoaded: false }));
+            return loadHistory(agent, session);
+          });
+          void get().refreshSessions();
+        }
+        return;
+      }
+      // A running-turn listing may have already installed the same owner.
+      if (turnOwners.has(turnId)) return;
+      remember(project, agent, session, { kind: "running", label: "Running", detail: null }, true);
+      if (get().project && sameProject(get().project!, project)) {
+        ensureState(agent, session);
+        // Unlike ordinary sends, a coordinator start has no local composer
+        // echo. Associate the live inclusion labels with the displayed prompt.
+        patchSession(key, current => current.items.some(item => item.kind === "user" && item.id === turnId) ? {} : {
+          items: [...current.items, { kind: "user", id: turnId, turnId, text: row.prompt, context: [], media: [], at: row.startedAt }],
+        });
+        join(project, key, { ...row, coordinated: true });
+        void get().refreshSessions();
+      } else {
+        turnOwners.set(turnId, { project, agent, session, title: null });
+      }
+    },
     loadOlder: async (agent, name) => {
       const { project, states } = get();
       const key = sessionKey(agent, name);
@@ -2584,9 +2667,16 @@ const agentStore = () => create<AgentStore>((set, get) => {
     },
     closeSession: async (agent, name) => {
       const project = get().project;
-      if (!project) return;
+      if (!project) return false;
+      if (/^(orchestrator|assignment)-[0-9a-f-]{36}$/.test(name)) {
+        try {
+          const { prepareManagedClose } = await import("../orchestrator-lifecycle");
+          if (!await prepareManagedClose(project, agent, [name]) || project !== get().project) return false;
+        } catch (error) { get().showNotice(messageOf(error)); return false; }
+      }
       const { error } = await get().closeChats(project, agent, [name]);
       if (error) patchOwnedSession(project, sessionKey(agent, name), () => ({ error }));
+      return !error && project === get().project;
     },
     closeChats: async (project, agent, names, records) => {
       const closed: string[] = [];
@@ -2825,12 +2915,13 @@ const agentStore = () => create<AgentStore>((set, get) => {
       if (!project) return;
       const agent = options.agent ?? get().active.agent;
       const name = options.session ?? get().active.name;
+      if (/^(orchestrator|assignment)-[0-9a-f-]{36}$/.test(name)) return get().showNotice("Send instructions through the Orchestrator.");
       const key = ensureState(agent, name);
       const draft = attachmentsFor(key);
       const media = options.media ?? draft.media.map(attachmentOf);
-      if (!trimmed && media.length === 0) return;
-      get().clearRewind(key);
       const context = options.context ?? draft.context;
+      if (!trimmed && !hasPromptAttachment(context, media)) return;
+      get().clearRewind(key);
       const chat = get().states[key];
       const worktree = options.fromComposer ? chat.worktreeIntent : undefined;
       if (worktree && (chat.running || chat.queue.some(item => item.worktree) || !trimmed)) return;
@@ -2939,6 +3030,10 @@ const agentStore = () => create<AgentStore>((set, get) => {
             }
             continue;
           }
+          if (typeof input !== "string" && "pastedText" in input) {
+            files.push({ ...pastedTextContext(input.pastedText), id: newId("ctx") });
+            continue;
+          }
           const folder = typeof input !== "string" && input.folder;
           const path = typeof input === "string" ? input
             : resolveAttachedPath(project, multiProject, input.project, input.path).mediaPath;
@@ -2965,6 +3060,11 @@ const agentStore = () => create<AgentStore>((set, get) => {
           const media = [...item.media];
           for (const file of files) {
             if (!context.some(other => sameContext(other, file))) context.push(file);
+          }
+          const limit = pasteLimitError(context);
+          if (limit) {
+            notice = limit;
+            return item;
           }
           for (const file of mediaFiles) {
             if (!media.some(other => projectKey(other.path) === projectKey(file.path))) media.push(file);
@@ -2997,7 +3097,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
             }
           }
           const trimmed = text.trim();
-          if (!trimmed && (!media.length || item.worktree)) {
+          if (!trimmed && (!hasPromptAttachment(context, media) || item.worktree)) {
             empty = true;
             return item;
           }
@@ -3067,11 +3167,11 @@ const agentStore = () => create<AgentStore>((set, get) => {
         const draft = attachmentsFor(key);
         const duplicate = draft.context.some(item => sameContext(item, context));
         if (!duplicate) {
-          patchAttachments(key, { context: [...draft.context, { ...context, id: newId("ctx") }] });
           set({ notice: null });
+          patchAttachments(key, { context: [...draft.context, { ...context, id: newId("ctx") }] });
         }
       };
-      if (!project || context.chat) {
+      if (!project || context.chat || (context.pasted && context.text != null)) {
         apply();
         return;
       }
@@ -3273,7 +3373,9 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const agent = request.agent ?? owner?.agent ?? get().active.agent;
       const session = request.session ?? owner?.session ?? get().active.name;
       const project = request.project ?? owner?.project ?? null;
-      if ((request.turnId && allowAllTurns.has(request.turnId)) || chatAllowsAll(project, agent, session)) {
+      const managed = /^(orchestrator|assignment)-[0-9a-f-]{36}$/.test(owner?.session ?? session);
+      if (managed && clearedPermissions.has(request.requestId)) return;
+      if (!managed && ((request.turnId && allowAllTurns.has(request.turnId)) || chatAllowsAll(project, agent, session))) {
         void get().respondPermission(request.turnId, request.requestId, true, "once").catch((caught: unknown) => get().showNotice(messageOf(caught)));
         return;
       }
@@ -3308,6 +3410,8 @@ const agentStore = () => create<AgentStore>((set, get) => {
       }).catch(() => undefined);
     },
     clearPermissionRequest: (requestId) => {
+      clearedPermissions.add(requestId);
+      if (clearedPermissions.size > 512) clearedPermissions.delete(clearedPermissions.values().next().value!);
       set((state) => {
         if (!state.pendingPermissions[requestId]) return state;
         const pendingPermissions = { ...state.pendingPermissions };
@@ -3600,6 +3704,10 @@ export function startAgentEventPump() {
   flushAgentEvents = streams.flush;
   const unlistenSwarm = listen<SwarmSnapshot>("swarm-state", event => snapshot(event.payload));
   const unlistenCheap = listen<CheapProgress>("cheap-state", event => updateCheap(event.payload));
+  const unlistenManaged = listen<ManagedTurn>("orchestrator-turn", event => {
+    streams.flush(event.payload.turnId);
+    useAgents.getState().managedTurn(event.payload);
+  });
   const unlistenEvent = listen<AgentEvent>("agent-event", (event) => {
     if (observeSwarm(event.payload)) return;
     const { turnId, message } = event.payload;
@@ -3645,6 +3753,7 @@ export function startAgentEventPump() {
     streams.dispose();
     void unlistenSwarm.then(stop => stop());
     void unlistenCheap.then(stop => stop());
+    void unlistenManaged.then(stop => stop());
     void unlistenEvent.then((stop) => stop());
     void unlistenLog.then((stop) => stop());
     void unlistenPermission.then((stop) => stop());

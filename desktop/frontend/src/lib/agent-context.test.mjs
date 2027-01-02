@@ -1,6 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { remoteAttachmentContext } from "./agent-context.ts";
+import { hasPromptAttachment, isLargePaste, pastedTextContext, remoteAttachmentContext } from "./agent-context.ts";
+
+test("paste thresholds cover long lines and many short lines without counting CRLF twice", () => {
+  assert.equal(isLargePaste("x".repeat(8192)), false);
+  assert.equal(isLargePaste("x".repeat(8193)), true);
+  for (const newline of ["\n", "\r", "\r\n"]) {
+    assert.equal(isLargePaste(newline.repeat(99)), false);
+    assert.equal(isLargePaste(newline.repeat(100)), true);
+  }
+});
+
+test("clipboard context keeps the exact input and can stand alone without changing file-only sends", () => {
+  const text = "  café\r\n@foo\n".repeat(1000);
+  const clip = pastedTextContext(text, true);
+  assert.match(clip.path, /^Pasted code/);
+  assert.equal(clip.text, text);
+  assert.ok(formatAgentContext(clip).includes(text));
+  assert.equal(hasPromptAttachment([clip], []), true);
+  assert.equal(hasPromptAttachment([fileContext("/p", false, "foo")], []), false);
+  assert.equal(hasPromptAttachment([], [{}]), true);
+});
 
 test("remote drafts resolve media once and never include another chat or a browser page", () => {
   const result = remoteAttachmentContext("/a", [

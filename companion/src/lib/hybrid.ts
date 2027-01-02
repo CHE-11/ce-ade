@@ -1,4 +1,4 @@
-// Connect v5 Controller. Keep this transcript in sync with connect/wire/hybrid.rs.
+// Connect v5 Pilot. Keep this transcript in sync with connect/wire/hybrid.rs.
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
 

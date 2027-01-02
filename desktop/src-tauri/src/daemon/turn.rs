@@ -18,6 +18,7 @@ pub enum Control {
     Question { id: String, answers: Option<Answers>, reply: Sender<Result<(), String>> },
     /// A question from ce-ade's own tool. Dropping `reply` tells the tool that the turn ended.
     Ask { body: Value, reply: Sender<Option<Answers>> },
+    Coordinate { body: Value, reply: Sender<Result<Value, String>> },
     Stop,
 }
 
@@ -206,6 +207,7 @@ impl<'a> Turn<'a> {
         let deadline = (self.spec.timeout_secs > 0).then(|| Instant::now() + Duration::from_secs(self.spec.timeout_secs));
         let mut stopping: Option<(Instant, Status)> = None;
         let mut healthy = true;
+        let mut pending = Value::Null;
         let outcome = loop {
             // Withdraw before draining the inbox so a late answer cannot win a timeout.
             let mut stop = deadline.filter(|end| stopping.is_none() && Instant::now() >= *end).map(|_| Status::Timeout);
@@ -222,6 +224,17 @@ impl<'a> Turn<'a> {
                         let _ = reply.send(None);
                     }
                     Control::Ask { body, reply } => self.ask(Asker::Tool(reply), body),
+                    Control::Coordinate { body, reply } => {
+                        let result = if self.spec.unattended || stopping.is_some() || stop.is_some() {
+                            Err("No active Orchestrator".into())
+                        } else {
+                            self.host.coordinate(&self.spec, &mut pending, body).map(|(result, decision)| {
+                                if let Some(batch) = decision { self.publish("orchestration", batch); }
+                                result
+                            })
+                        };
+                        let _ = reply.send(result);
+                    }
                     Control::Stop => {
                         self.withdraw();
                         stop = Some(Status::Cancelled);

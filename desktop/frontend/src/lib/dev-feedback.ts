@@ -554,11 +554,11 @@ async function revealView(params: URLSearchParams, signal: AbortSignal) {
     throw Error("Cannot see " + target + ". Check the profile, panel, dialog and required data in workspace and ui_tree.");
   }
   await settle();
-  if (devPair?.role === "controller" && open === "daemon-changes-tab") {
+  if (devPair?.role === "pilot" && open === "daemon-changes-tab") {
     // Only navigate the paired fixture. Never click a Git action or start a chat.
     const { remote, view } = useConnect.getState();
-    const agents = view?.devices.filter(device => device.role === "agent" && device.online);
-    if (!remote && agents?.length === 1) useConnect.setState({ remote: agents[0].id });
+    const hosts = view?.devices.filter(device => device.role === "host" && device.online);
+    if (!remote && hosts?.length === 1) useConnect.setState({ remote: hosts[0].id });
     const button = await reveal(open);
     if (button.getAttribute("aria-pressed") !== "true") button.click();
     else document.getElementById("host-review-open")?.click(); // Refresh a previously open diff.
@@ -569,9 +569,10 @@ async function revealView(params: URLSearchParams, signal: AbortSignal) {
       "projects-tree-settings-sort", "projects-tree-settings-chat-sort", "connect-settings-toggle", "connect-tab-settings-toggle"];
     const workModes = open.endsWith("-agent-work-mode") && button.getAttribute("aria-haspopup") === "menu" &&
       button.getAttribute("aria-label")?.startsWith("Work mode, ");
+    const newTabMenu = /^editor-tab-new-[\w-]+-chevron$/.test(open) && button.getAttribute("aria-haspopup") === "menu" && button.getAttribute("aria-label") === "New tab";
     if (!(button instanceof HTMLButtonElement) || button.disabled || button.getAttribute("aria-disabled") === "true" ||
-        (!allowed.includes(open) && !workModes && !button.classList.contains("combobox-trigger"))) {
-      throw Error("Only enabled app comboboxes, work modes, Projects menus and Connect settings can be opened.");
+        (!allowed.includes(open) && !workModes && !newTabMenu && !button.classList.contains("combobox-trigger"))) {
+      throw Error("Only enabled app comboboxes, work modes, New tab, Projects menus and Connect settings can be opened.");
     }
     if (button.getAttribute("aria-expanded") !== "true") button.click();
     await settle();

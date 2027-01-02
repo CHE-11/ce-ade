@@ -70,7 +70,11 @@ function markText(node: Element, lineStart: number) {
     return {
       type: "element",
       tagName: "span",
-      properties: { "data-md-text": child.position.start.offset - lineStart },
+      properties: {
+        "data-md-text": child.position.start.offset - lineStart,
+        // Preserve soft returns only in source text, not layout whitespace after <br> or between blocks.
+        className: child.value.includes("\n") ? ["whitespace-pre-line"] : undefined,
+      },
       children: [child],
     };
   });

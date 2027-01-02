@@ -125,6 +125,18 @@ export function changeWorktree(project:string, repo:string, row:Checkout, action
   return invoke<void>(action+"_worktree",{project,repo,row,reason});
 }
 
+export function createOrchestrator(project: string, agent: string) {
+  return invoke<import("../../../types/agents").AgentSession>("orchestrator_create", { project, agent });
+}
+
+export function orchestratorSnapshot(project: string, agent: string, session: string) {
+  return invoke<import("../../../types/git").OrchestratorSnapshot>("orchestrator_snapshot", { project, agent, session });
+}
+
+export function orchestratorControl(state: import("../../../types/git").OrchestratorSnapshot, action: import("../../../types/git").OrchestratorAction) {
+  return invoke<void>("orchestrator_control", { project: state.project, agent: state.agent, session: state.parent.name, revision: state.revision, action });
+}
+
 export function swarmWorktreeTasks(project: string, repo: string) {
   return invoke<import("../../../types/git").SwarmWorktreeTasks>("swarm_worktree_tasks", { project, repo });
 }

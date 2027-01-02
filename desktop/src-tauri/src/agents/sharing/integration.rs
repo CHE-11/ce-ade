@@ -91,7 +91,7 @@ fn patch(root: &Path, refs: &[&str]) -> Result<String, String> {
 }
 
 impl Share {
-    /// The Controller watches these even when another computer is open. No catalog,
+    /// The Pilot watches these even when another computer is open. No catalog,
     /// chat data, absolute paths or patches, and never enumerate unshared Git worktrees.
     pub(super) fn worktree_summaries(&self) -> Result<Value, String> {
         let spaces = self.spaces.lock().map_err(|_| DENIED)?.clone();

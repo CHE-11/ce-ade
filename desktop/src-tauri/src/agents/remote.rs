@@ -360,6 +360,7 @@ pub(crate) fn shutdown(keep: bool) {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunningTurn {
+    coordinated: bool,
     turn_id: String,
     project: String,
     agent: String,
@@ -398,6 +399,7 @@ pub fn running_turns() -> Vec<RunningTurn> {
         };
         let request = rules.request;
         Some(RunningTurn {
+            coordinated: orchestrator::owns_turn(turn),
             turn_id: turn.to_owned(), record_id: chat, project: request.project, agent: request.agent,
             session: request.session, prompt: request.prompt, work_mode: request.work_mode, started_at,
         })
@@ -439,6 +441,7 @@ pub(super) fn create_chat(project: &str, agent: &str, name: &str) -> Result<Agen
 /// Marks a chat closed. The provider's conversation stays, so reopening it continues.
 pub(crate) fn close_chat(project: &str, agent: &str, name: &str) -> Result<bool, String> {
     let Some(chat) = open_chat(project, agent, name) else { return Ok(false) };
+    let _idle = orchestrator::require_idle(project, agent, name)?;
     let path = session_file(agent, &chat.record_id)?;
     crate::fs_edit::atomic_write(&path.with_extension("ce-ade-closed"), b"true").map_err(|e| format!("Could not close the chat: {e}"))?;
     release(&chat.record_id);
@@ -471,6 +474,11 @@ fn only_active_turns_count_as_running_chats() {
 }
 
 /// Record IDs of the chats whose agent is open.
+/// Recovery must not confuse an unavailable service with an idle one.
+pub(super) fn confirmed_turns() -> Result<Vec<Value>, String> {
+    client(true)?.call(json!({"op":"status"}), CALL_WAIT)?["turns"].as_array().cloned().ok_or_else(|| "Could not confirm daemon activity".into())
+}
+
 pub(super) fn live_chats() -> Vec<String> {
     let Ok(status) = call(json!({"op": "status"})) else { return Vec::new() };
     active_chat_ids(&status).chain(status["open"].as_array().into_iter().flatten().filter_map(Value::as_str)).map(str::to_owned).collect()
@@ -524,6 +532,7 @@ impl View<'_> {
         let (request, turn, data) = (self.request, &self.request.turn_id, &event["data"]);
         let open = !answered.contains(data["id"].as_str().unwrap_or_default());
         match event["event"].as_str().unwrap_or_default() {
+            "orchestration" => orchestrator::observe(turn, Some(data), None),
             "finished" => return Some(serde_json::from_value(data.clone()).unwrap_or_else(|error| crate::daemon::turn::failed(error.to_string()))),
             "update" => self.emit(session_update(data)),
             "waiting" => self.emit(session_update(&drivers::say("agent_thought_chunk", checkout::WAITING))),
@@ -531,20 +540,23 @@ impl View<'_> {
             "permission" if open => {
                 let app = self.app?;
                 let id = data["id"].as_str().unwrap_or_default().to_owned();
-                if super::allow_all_active(Some(turn), &request.project, Some(&request.agent), Some(&request.session)) {
+                if !orchestrator::managed_name(&request.session) && super::allow_all_active(Some(turn), &request.project, Some(&request.agent), Some(&request.session)) {
                     let _ = permission(self.source, &id, "once");
                     return None;
                 }
                 let rule = serde_json::from_value(data["rule"].clone()).unwrap_or_default();
+                let managed = orchestrator::managed_name(&request.session);
+                let payload = json!({
+                    "turnId": turn, "requestId": id, "toolCall": data["call"], "prompt": data["preview"],
+                    "reason": data["reason"].as_str().filter(|text| !text.is_empty()).unwrap_or("Provider request"),
+                });
                 pending_permissions().lock().unwrap_or_else(|e| e.into_inner()).insert(turn.clone(), PendingPermission {
+                    managed, managed_request: managed.then(|| payload.clone()),
                     request_id: id.clone(), reply: PermissionReply::Daemon(self.source.to_owned()), project: request.project.clone(), rule,
                 });
                 super::runaway::permission(turn, json!({"requestId":id,"turnId":turn,"prompt":data["preview"],"call":data["call"]}));
                 self.emit(json!({"method": "session/request_permission", "params": {"toolCall": data["call"]}}));
-                let _ = crate::windows::emit_turn(app, turn, "agent-permission-request", json!({
-                    "turnId": turn, "requestId": id, "toolCall": data["call"], "prompt": data["preview"],
-                    "reason": data["reason"].as_str().filter(|text| !text.is_empty()).unwrap_or("Provider request"),
-                }));
+                let _ = crate::windows::emit_turn(app, turn, "agent-permission-request", payload);
             }
             "permissionCleared" => clear_permission(self.app?, turn, &data["id"]),
             "question" if open => {
@@ -630,6 +642,9 @@ impl View<'_> {
             clear_permission(app, &self.request.turn_id, &Value::Null);
         }
         if finished.usage.is_object() {
+            if self.request.session.starts_with("assignment-") || self.request.session.starts_with("orchestrator-") {
+                orchestrator::observe(&self.request.turn_id, None, Some(&finished.usage));
+            }
             self.emit(json!({"result": {"stopReason": finished.stop_reason, "usage": finished.usage}}));
         }
         emit_log(AgentRuntime::Daemon, &self.request.turn_id, "ce-ade", format!("← {}", finished.message.as_deref().unwrap_or(match finished.status {
@@ -915,27 +930,85 @@ impl AgentBackend for Remote {
         create_chat(chat.project, chat.agent, chat.session)
     }
 
-    fn send(&self, app: &AppHandle, mut request: PromptRequest, _profile: bool) -> Result<TurnResult, String> {
+    fn send(&self, app: &AppHandle, request: PromptRequest, _profile: bool) -> Result<TurnResult, String> {
+        send_persistent(app, request, None)
+    }
+
+    fn cancel(&self, app: &AppHandle, chat: &Chat, turn: Option<&str>, cooperative: bool) -> Result<(), String> {
+        cancel_persistent(app, chat, turn, cooperative)
+    }
+
+    fn set_model(&self, _app: &AppHandle, _chat: &Chat, model: &str) -> Result<Value, String> {
+        validate_token(model, "model")?;
+        Ok(Value::Null)
+    }
+}
+
+// The owner and display text come only from the native coordinator. A worker
+// has a display prompt but never a coordination scope.
+pub(super) struct ManagedTurn<'a> {
+    pub owner: &'a str,
+    pub display: &'a str,
+    pub coordination: Option<Value>,
+}
+
+pub(super) fn send_persistent(app: &AppHandle, mut request: PromptRequest, managed: Option<ManagedTurn<'_>>) -> Result<TurnResult, String> {
+        let owner = managed.as_ref().map(|turn| turn.owner);
         let saved = open_chat(&request.project, &request.agent, &request.session).ok_or("This chat was closed. Reopen it to continue.")?;
+        if owner != saved.orchestrator_id.as_deref() {
+            return Err("Use the owning Orchestrator to send instructions.".into());
+        }
         if request.record_id.as_deref().is_some_and(|id| !id.is_empty() && id != saved.record_id) {
             return Err("This chat changed. Reopen it and try again.".into());
         }
-        let rules = prepare(app, &mut request)?;
+        let rules = if owner.is_some() {
+            if request.permission_mode != "full-access" || request.work_mode.as_deref() != Some("agent") || request.mode_spec.is_some() || request.policy_override.is_some() || request.expected_worktree.is_none() || request.allow_all {
+                return Err("Invalid managed turn configuration".into());
+            }
+            let policy = request.policy_json.clone();
+            let rules = prepare_scoped_prompt(app, &mut request, true)?;
+            request.policy_json = policy;
+            rules
+        } else { prepare(app, &mut request)? };
+        // Capture the actual turn's labels before any transcript replay. The
+        // parent's saved message intentionally omits its internal instructions.
+        let mut includes = json!({"sessionUpdate": "ce_ade_rules", "rules": rules});
+        if owner.is_some() {
+            includes["skills"] = json!(display_user_message(&request.prompt).2.unwrap_or_default());
+        }
         if let Some(prior) = chats::prior_context(&saved.record_id) {
             request.prompt = format!("Continue this conversation from the earlier transcript.\n\n{prior}\n\n{}", request.prompt);
         }
         let request = &request;
         let _registered = Registered::new(request);
-        let _scope = (!request.simple_turn()).then(|| crate::codemode::enter(app, request, false));
-        begin(request, &spec(Some(app), request, &saved.record_id, servers(app, request)?)?)?;
-        emit(app, request, session_update(&json!({"sessionUpdate": "ce_ade_rules", "rules": rules})));
+        let _scope = (owner.is_none() && !request.simple_turn()).then(|| crate::codemode::enter(app, request, false));
+        let tools = if owner.is_some() {
+            // Never start primary-checkout servers for isolated workers.
+            let mut servers = vec![crate::agent_questions::agent_server(&request.project, &request.session)?];
+            if managed.as_ref().is_some_and(|turn| turn.coordination.is_some()) && owner == Some(saved.record_id.as_str()) {
+                servers.push(orchestrator::tools::server()?);
+            }
+            mcp_document(&servers)["mcpServers"].take().as_array().cloned().unwrap_or_default()
+        } else { servers(app, request)? };
+        let mut spec = spec(Some(app), request, &saved.record_id, tools)?;
+        if let Some(turn) = managed {
+            spec.rules["managedTeam"] = json!(true);
+            spec.rules["managedIncludes"] = json!({"rules": rules, "skills": includes["skills"]});
+            spec.rules["request"]["prompt"] = json!(turn.display);
+            if let Some(scope) = turn.coordination {
+                if turn.owner != saved.record_id { return Err("Only the parent may coordinate".into()); }
+                spec.rules["orchestration"] = scope;
+            }
+        }
+        begin(request, &spec)?;
+        emit(app, request, session_update(&includes));
         report_launch(app, request);
         let mut result = follow(app, request)?;
         result.record_id = Some(saved.record_id);
         Ok(result)
     }
 
-    fn cancel(&self, _app: &AppHandle, chat: &Chat, turn: Option<&str>, _cooperative: bool) -> Result<(), String> {
+fn cancel_persistent(_app: &AppHandle, chat: &Chat, turn: Option<&str>, _cooperative: bool) -> Result<(), String> {
         if let Some(turn) = turn {
             // The turn can still be at a step before the chat's own reply.
             cheap::cancel(turn, chat.project, chat.agent, chat.session)?;
@@ -962,12 +1035,7 @@ impl AgentBackend for Remote {
         Ok(())
     }
 
-    // Every prompt carries its model, so the next one applies the change.
-    fn set_model(&self, _app: &AppHandle, _chat: &Chat, model: &str) -> Result<Value, String> {
-        validate_token(model, "model")?;
-        Ok(Value::Null)
-    }
-}
+
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

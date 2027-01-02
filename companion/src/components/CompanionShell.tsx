@@ -11,7 +11,7 @@ import { SettingsView } from "./SettingsView";
 import { UpdateBanner } from "./CompanionUpdates";
 import { useConfirm } from "./ConfirmDialog";
 import { ChatComposer, Timeline } from "./ConversationView";
-import { needsAttention, type Catalog, type Chat, type Inference, type Request } from "../lib/catalog";
+import { needsAttention, unreadCompletion, type Catalog, type Chat, type Inference, type Request } from "../lib/catalog";
 import { daemonVersionWarning } from "../lib/daemon";
 import { version } from "../release.json";
 import type { Feed, MobileClient } from "../lib/feed";
@@ -423,7 +423,6 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
     // Every fresh snapshot supersedes a push, even if both snapshots had zero items.
     if (badge !== undefined) return watchAppBadge(badge);
   }, [badge, feed.threads]);
-  const urgent = attention.filter((e) => e.chat.actions.length);
   const targets: Target[] = projects.filter(({desktop, project}) => canCreate(desktop) && project.agents.length)
           .map(({ desktop, project }) => ({ desktop, project: project.id, agent: project.agents[0] }));
   const projectCreateDesktops = all.filter(
@@ -618,13 +617,15 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
     thread = selected?.desktop.thread,
     id = selected?.chat.id;
   const modern = !!selected?.desktop.catalog;
+  const unread = selected && unreadCompletion(selected.chat) ? selected.chat.updated : undefined;
   // A new aggregate snapshot changes the router, not the chat being watched.
   const prepareRead = useEffectEvent((device: string, thread: string, id: string) =>
     client.prepare({ device, thread }, { kind: "read", id, limit: 60 }));
   useEffect(() => {
     if (!modern || !id || !readDevice || !thread) return;
     let closed = false;
-    const read = () =>
+    const read = () => {
+      if (document.hidden) return;
       void prepareRead(readDevice, thread, id)
         .then(async (send) => {
           if (!closed) {
@@ -635,13 +636,16 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
         .catch(() => {
           if (!closed) warn("History request failed. Reopen to retry.");
         });
+    };
     read();
+    document.addEventListener("visibilitychange", read);
     const timer = setInterval(read, 60000);
     return () => {
       closed = true;
+      document.removeEventListener("visibilitychange", read);
       clearInterval(timer);
     };
-  }, [readDevice, thread, id, modern]);
+  }, [readDevice, thread, id, modern, unread]);
   function commandState(key: string, d?: Desktop, chat?: Chat) {
     const p = pending[key];
     if (!p) return { blocked: false };
@@ -1214,7 +1218,7 @@ export function CompanionShell({ client, feed, error, disconnect, forget, reconn
         tab={tab}
         files={!!files}
         connectionProblem={problems.length > 0}
-        count={urgent.length}
+        count={attention.length}
         onTab={(n) => {
           if (openChat !== undefined) onOpenChat?.();
           if (n === tab) {

@@ -182,7 +182,7 @@ pub struct Channel {
     incoming: LessSafeKey,
     offer: Option<hybrid::Offer>,
     transcript: Option<String>,
-    pub controller_pin: Option<String>,
+    pub pilot_pin: Option<String>,
     pub nonce: String,
     received: u64,
     sent: u64,
@@ -220,7 +220,7 @@ impl Channel {
             local: local.to_owned(), remote: remote.to_owned(), key: key.to_owned(), own: identity.key.clone(),
             outgoing: traffic_key(&handshake, "handshake", &identity.key, key)?,
             incoming: traffic_key(&handshake, "handshake", key, &identity.key)?,
-            offer: None, transcript: None, controller_pin: None,
+            offer: None, transcript: None, pilot_pin: None,
             nonce: uuid::Uuid::new_v4().to_string(), received: 0, sent: 0,
         })
     }
@@ -275,9 +275,9 @@ impl Channel {
 
 /// What both screens show while someone compares them. The host commits to `reveal` before it
 /// learns the other nonce, so a dishonest relay gets a single guess instead of a search.
-pub fn match_code(channel: &Channel, reveal: &str, agent: bool) -> String {
-    let (host, controller) = if agent { (&channel.own, &channel.key) } else { (&channel.key, &channel.own) };
-    digest(&format!("ce-ade-v5:match:{host}:{controller}:{}:{reveal}", channel.transcript.as_deref().unwrap_or_default()))[..8].to_uppercase()
+pub fn match_code(channel: &Channel, reveal: &str, is_host: bool) -> String {
+    let (host, pilot) = if is_host { (&channel.own, &channel.key) } else { (&channel.key, &channel.own) };
+    digest(&format!("ce-ade-v5:match:{host}:{pilot}:{}:{reveal}", channel.transcript.as_deref().unwrap_or_default()))[..8].to_uppercase()
 }
 
 #[cfg(test)]
@@ -386,7 +386,7 @@ mod tests {
         let (nonce, data) = server.open(&hello).unwrap();
         assert!(data.get("token").is_none());
         server.accept(nonce, &data).unwrap();
-        assert_eq!(server.controller_pin, Some(digest(&phone.pq_public)));
+        assert_eq!(server.pilot_pin, Some(digest(&phone.pq_public)));
         let finish = client.seal("finish", &json!({"name": "Phone"})).unwrap();
         assert_eq!(server.open(&finish).unwrap().1["name"], "Phone");
         assert_eq!(match_code(&server, "secret", true), match_code(&client, "secret", false));

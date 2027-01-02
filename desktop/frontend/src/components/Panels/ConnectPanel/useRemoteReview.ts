@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { Change, Entry, Integration, Review, Session } from "../../../../../../companion/src/lib/daemon";
 
-const message = (error: unknown) => error instanceof Error ? error.message : "Could not read changes on the Agent.";
+const message = (error: unknown) => error instanceof Error ? error.message : "Could not read changes on the Host.";
 type Snapshot = { entries: Entry[]; review?: Review; error?: string };
 type Preview = { entry: Entry; text: string; revision?: string; error?: string; warning?: string };
 
-// The Agent limits concurrent slow reads, including model discovery at startup.
+// The Host limits concurrent slow reads, including model discovery at startup.
 async function readGit<T>(read: () => Promise<T>, active: () => boolean) {
   for (let attempt = 0; ; attempt++) {
     try { return await read(); }
@@ -109,7 +109,7 @@ export function useRemotePatch(session: Session, workspace: string, entry: Entry
           next.revision = file.revision;
         } else {
           // Capture the file revision before its diff. A later edit then fails the
-          // Agent's revision check instead of silently staging a newer version.
+          // Host's revision check instead of silently staging a newer version.
           if (canStage) {
             try { next.revision = (await client.call("openFile", { workspace, path })).revision; }
             catch (err) { next.warning = message(err); }
@@ -117,7 +117,7 @@ export function useRemotePatch(session: Session, workspace: string, entry: Entry
           if (!live) return;
           next.text = await readGit(() => client.call("diff", { workspace, path }), () => live);
           if (next.text.endsWith("…") && new TextEncoder().encode(next.text).length >= 160 * 1024) {
-            next.warning = "Only part of this diff fits here. Review the full file on the Agent.";
+            next.warning = "Only part of this diff fits here. Review the full file on the Host.";
           }
         }
       } catch (err) { next.error = message(err); }

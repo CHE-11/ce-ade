@@ -1,8 +1,8 @@
-import { devPair } from "@/lib/dev-pair";
-import { selectedAgent, useConnect } from "@/lib/stores/connect";
-import { useAgentRuns } from "@/lib/connect/runs";
-import { useAgentFiles } from "@/lib/connect/agent-files";
-import { AgentExplorerPanelView } from "../components/Panels/ExplorerPanel/AgentExplorerPanelView";
+import { devPair, devPairProject } from "@/lib/dev-pair";
+import { selectedHost, useConnect } from "@/lib/stores/connect";
+import { useHostRuns } from "@/lib/connect/runs";
+import { useHostFiles } from "@/lib/connect/host-files";
+import { HostExplorerPanelView } from "../components/Panels/ExplorerPanel/HostExplorerPanelView";
 import { RemoteWorkbench } from "../components/Panels/ConnectPanel/RemoteWorkbench";
 import { ConnectRuntime } from "../components/Panels/ConnectPanel/ConnectRuntime";
 import { initialMode, useWorkspaceMode } from "../lib/window-state";
@@ -42,6 +42,7 @@ import { WelcomeView } from "../components/WelcomeView";
 import { WorkbenchStatusBar } from "../components/StatusBar/WorkbenchStatusBar";
 import { AGENT_CONTEXT_EVENT, AGENT_FOCUS_EVENT, type AgentContextRequest } from "../lib/agent-context";
 import { openNewAgentChat } from "../lib/reuse-editor-tab";
+import { openNewOrchestrator, useOrchestratorAvailability } from "../lib/orchestrator";
 import { startBrowserAgent } from "../lib/browser-agent";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { chooseFile, closeAgentFile, saveFile, confirmFileExit, leaveFile, openFiles, restoreFiles, useFiles } from "../lib/standalone";
@@ -207,7 +208,8 @@ function useBootstrap() {
 export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeof takeCliOpen>> }) {
   const pendingLaunches = useRef(launches);
   const boot = useBootstrap();
-  const active = useActiveProject();
+  const currentProject = useActiveProject();
+  const active = useMemo(() => import.meta.env.DEV && currentProject ? devPairProject(currentProject) : currentProject, [currentProject]);
   const projects = useProjects((state) => state.projects);
   const savedProjectCount = projects.length;
   const allProjects = useAllProjectsActive();
@@ -255,9 +257,9 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     if (boot.ready && launchMode === "chat") useLayout.getState().showTool("history");
   }, [boot.ready, launchMode]);
   const agentMode = mode === "agent";
-  const remote = useConnect(selectedAgent);
-  const remoteProjectsExplorerOpen = useAgentFiles(state => !!remote && state.host === remote.id && !!state.closeProjectsExplorer);
-  const canLaunch = useAgentRuns(state => !!state.current && state.current.host === remote?.id && !state.current.busy);
+  const remote = useConnect(selectedHost);
+  const remoteProjectsExplorerOpen = useHostFiles(state => !!remote && state.host === remote.id && !!state.closeProjectsExplorer);
+  const canLaunch = useHostRuns(state => !!state.current && state.current.host === remote?.id && !state.current.busy);
   useEffect(() => {
     if (remote) showWorkspace("agent");
   }, [remote?.id, showWorkspace]);
@@ -770,7 +772,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     setSearchSeed((current) => ({ text: seed ?? "", nonce: (current?.nonce ?? 0) + 1 }));
   };
   const openTerminal = useCallback((cwd?: string) => {
-    if (selectedAgent(useConnect.getState())) return;
+    if (selectedHost(useConnect.getState())) return;
     const target = projectPathRef.current;
     if (!target) return;
     useTerminals.getState().add(target, cwd);
@@ -833,6 +835,8 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
 
   const busy = ui.busy;
   const hasProject = projectPath !== null;
+  const harnessUnavailable = useOrchestratorAvailability();
+  const orchestratorUnavailable = !hasProject ? "Open a Git project first" : chatKey ? "Switch to a project workspace first" : harnessUnavailable;
   const hasSingleProject = active !== null;
   const hasActive = !multiProject && workspace.activePath !== null;
   const hasRepos = !multiProject && workspace.repos.length > 0;
@@ -1035,6 +1039,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
       setAgentFocus((nonce) => nonce + 1);
     } },
     { id: "agent-add-selection", label: "Add selection to agent", group: "Agent", keybinding: "Mod+L", disabled: !hasTabs, run: () => runEditorAction("ce-ade.addSelectionToAgent") },
+    { id: "agent-new-orchestrator", label: "New Orchestrator", group: "Agent", disabled: !!orchestratorUnavailable, disabledReason: orchestratorUnavailable, run: () => void openNewOrchestrator() },
     { id: "agent-new-chat", label: "New agent chat", group: "Agent", keybinding: "Mod+N", global: true, disabled: !hasProject || !!chatKey, run: () => {
       openNewAgentChat(useAgents.getState().active.agent);
     } },
@@ -1073,11 +1078,11 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
   const commands: Command[] = remote ? [
     ...localCommands.filter(command => ["new-window", "show-connect", "show-projects", "toggle-side",
       "toggle-right", "toggle-bottom", "toggle-terminal"].includes(command.id)),
-    { id: "show-tasks", label: "Show Agent tasks", group: "View", run: () => useLayout.getState().showTool("tasks") },
-    { id: "open-terminal", label: "Open Agent terminal", group: "View", run: () => useLayout.getState().showTool("terminal") },
-    { id: "new-terminal", label: "New Agent terminal", group: "Terminal", disabled: !canLaunch,
+    { id: "show-tasks", label: "Show Host tasks", group: "View", run: () => useLayout.getState().showTool("tasks") },
+    { id: "open-terminal", label: "Open Host terminal", group: "View", run: () => useLayout.getState().showTool("terminal") },
+    { id: "new-terminal", label: "New Host terminal", group: "Terminal", disabled: !canLaunch,
       keybinding: applyShortcut("new-terminal", "Mod+Shift+Backquote", keybindings),
-      run: () => useAgentRuns.getState().current?.launch() },
+      run: () => useHostRuns.getState().current?.launch() },
   ] : localCommands;
   commandsRef.current = agentMode ? commands : [];
   useKeybindings(agentMode ? commands : commands.filter(c => c.id === "new-window"), boot.ready && !(agentMode && remote));
@@ -1158,7 +1163,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
     [projectsExplorerProjectId, projects, groups],
   );
   const projectsExplorer = remote
-    ? remoteProjectsExplorerOpen && <AgentExplorerPanelView computerId={remote.id} workspace={workspace} projects />
+    ? remoteProjectsExplorerOpen && <HostExplorerPanelView computerId={remote.id} workspace={workspace} projects />
     : hasProjectsExplorerTarget && projectsExplorerProjectId && <ProjectsFilesPanel
         targetId={projectsExplorerProjectId}
         activeProjectPath={projectPath}
@@ -1462,7 +1467,7 @@ export function WorkbenchPage({ launches }: { launches: Awaited<ReturnType<typeo
         ) : null}
       </div>
 
-      {!zen && agentMode ? <WorkbenchStatusBar agentName={remote?.name} workspace={workspace} ui={ui} updates={updates} hasProject={hasProject} allProjects={multiProject} onFocusAgent={focusAgent} /> : null}
+      {!zen && agentMode ? <WorkbenchStatusBar hostName={remote?.name} workspace={workspace} ui={ui} updates={updates} hasProject={hasProject} allProjects={multiProject} onFocusAgent={focusAgent} /> : null}
 
       </div>
       </ProjectFocusVisible>

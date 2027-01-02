@@ -12,6 +12,7 @@ import { agentSettingsWithDefaultProvider, defaultChoiceMenuLabel } from "../../
 import { useChatProviders } from "./useChatProviders";
 import { ComposerQuotas, useQuotas } from "./ComposerQuotas";
 import { AgentBrandIcon, hasAgentBrand } from "./AgentBrandIcon";
+import { OrchestratorComposer } from "./Orchestrator/OrchestratorComposer";
 import { cn } from "../../lib/cn";
 import { sessionKey, useSessionSlice, useAgents, type TranscriptItem } from "../../lib/stores/agents";
 import { CodeModeCard } from "./CodeMode/CodeModeCard";
@@ -200,11 +201,12 @@ function ProviderPicker({ sid, agent, agents, running, labelOf, menu, open, dism
 
 const remoteId = (id: string) => "daemon-" + id;
 
-export function HostProviderPicker({ agent, providers, disabled, running = false, newChat = false, unavailable, onChange }: {
+export function HostProviderPicker({ agent, providers, disabled, running = false, newChat = false, unavailable, onChange, sid }: {
+  sid?: (id: string) => string;
   agent: string; providers: string[]; disabled: boolean; running?: boolean; newChat?: boolean; unavailable?: (agent: string) => string | undefined; onChange: (provider: string) => void;
 }) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  return <ProviderPicker sid={newChat ? id => "daemon-new-" + id : remoteId} newChatMenu={newChat}
+  return <ProviderPicker sid={sid ?? (newChat ? id => "daemon-new-" + id : remoteId)} newChatMenu={newChat}
     agent={agent} agents={providers} labelOf={builtinAgentLabel} running={running} menu={menu} disabled={disabled} unavailable={unavailable}
     open={event => {
       const rect = event.currentTarget.getBoundingClientRect();
@@ -367,8 +369,9 @@ const LocalAgentChat = memo(function LocalAgentChat({ project, repos, agent, ses
         if (savedEdit.current !== edit || !edit.element.isConnected || document.activeElement !== edit.element ||
             edit.element.textContent !== value) return;
         restoreEdit(edit);
-        if (typeof result === "string") document.execCommand("insertText", false, result);
-        else composer.current?.paste(result);
+        if (typeof result !== "string") composer.current?.paste(result);
+        else if (chatMenu?.draft) composer.current?.paste({ text: result, context: [], media: [] });
+        else document.execCommand("insertText", false, result);
       }).catch((caught: unknown) => useAgents.getState().showNotice(messageOf(caught)));
     }
   };
@@ -587,7 +590,8 @@ const LocalAgentChat = memo(function LocalAgentChat({ project, repos, agent, ses
             disabled={!sessions.some((item) => item.name === sessionName) || header.running}
             onClick={() => {
               closeChatMenu();
-              void useAgents.getState().closeSession(agent, sessionName).then(() => {
+              void useAgents.getState().closeSession(agent, sessionName).then(closed => {
+                if (!closed) return;
                 const ids = Object.values(useEditor.getState().tabs)
                   .filter((tab) => tab.kind === "agent" && tab.agent === agent && tab.session === sessionName)
                   .map((tab) => tab.id);
@@ -836,6 +840,7 @@ const ChatBody = memo(function ChatBody({
   const [answeringPermission, setAnsweringPermission] = useState(false);
   const [askingApproval, setAskingApproval] = useState(false);
   const activeSession = useAgents((state) => state.active);
+  const managed = /^(orchestrator|assignment)-[0-9a-f-]{36}$/.test(sessionName);
   const permission = useMemo(
     () =>
       permissionForSession(pendingPermissions, {
@@ -880,7 +885,7 @@ const ChatBody = memo(function ChatBody({
   });
   const retry = useCallback<typeof onRetry>((...args) => retryRef.current(...args), []);
   const openDiff = useCallback((path: string) => openDiffRef.current(path), []);
-  return (
+  const conversation = (runSummary?: React.ReactElement) => (
     <>
       {session?.continuedContext ? (
         <details id={sid("agent-continued-context")} className="mx-3 mt-2 shrink-0 rounded border border-zinc-800 bg-zinc-950/60 px-2 py-1.5">
@@ -900,11 +905,12 @@ const ChatBody = memo(function ChatBody({
       )}
       {session?.running?.workMode === "cheap" && <CheapRunCard project={project} id={sid("agent-cheap-live")} turn={session.running.turnId} live />}
       {transcriptSession?.running?.workMode==="swarm" && <SwarmRunCard project={project} id={sid("agent-swarm-live")} turn={transcriptSession.running.turnId} compact />}
-      {transcriptSession ? (
+      {sessionName.startsWith("orchestrator-") && !session?.items.length ? null : transcriptSession ? (
         <AgentTranscript
           key={sessionIdentity}
           scope={scope}
           session={transcriptSession}
+          runSummary={runSummary}
           project={project}
           visible={visible}
           onRetry={retry}
@@ -1078,7 +1084,7 @@ const ChatBody = memo(function ChatBody({
                 Ask AI
               </Button>
             </div>
-            <div id={sid("agent-permission-allow-all-actions")} className="flex flex-wrap items-center gap-1.5 border-t border-zinc-800/80 pt-1.5 text-[11px]">
+            {!managed && <><div id={sid("agent-permission-allow-all-actions")} className="flex flex-wrap items-center gap-1.5 border-t border-zinc-800/80 pt-1.5 text-[11px]">
               <Button id={sid("agent-permission-allow-turn")} size="xs" variant="ghost" disabled={answeringPermission} title="Allow this request and skip later approval asks for this turn. Hard denials still apply." onClick={() => answerPermission(true, "allowTurn")}>Allow All in this Turn</Button>
               <Button id={sid("agent-permission-allow-chat")} size="xs" variant="ghost" disabled={answeringPermission} title="Allow this request and skip later approval asks for this chat. Hard denials still apply." onClick={() => answerPermission(true, "allowChat")}>Allow All in this Chat</Button>
             </div>
@@ -1087,7 +1093,7 @@ const ChatBody = memo(function ChatBody({
               <Button id={sid("agent-permission-always-project")} size="xs" variant="ghost" disabled={answeringPermission} onClick={() => answerPermission(true, "alwaysProject")}>Always (Project)</Button>
               <Button id={sid("agent-permission-always-any")} size="xs" variant="ghost" disabled={answeringPermission} onClick={() => answerPermission(true, "alwaysAny")}>Always (All)</Button>
               <Button id={sid("agent-permission-never")} size="xs" variant="ghost" disabled={answeringPermission} onClick={() => answerPermission(false, "never")}>Never Allow</Button>
-            </div>
+            </div></>}
           </div>
         </div>
       ) : null}
@@ -1131,6 +1137,15 @@ const ChatBody = memo(function ChatBody({
         </p>
       ) : null}
       <WriterNotice id={sid("agent-writer")} access={access} />
+    </>
+  );
+  if (managed) return (
+    <OrchestratorComposer key={JSON.stringify([project, agent, sessionName])} project={project} agent={agent} name={sessionName} group={groupId} sid={sid} Picker={HostProviderPicker}
+      focusNonce={visible ? focusNonce : 0} disabled={!access.writable || !visible} empty={!session?.items.length} onDirty={setDraftDirty} conversation={conversation} />
+  );
+  return (
+    <>
+      {conversation()}
       <AgentComposer
         providerPicker={providerPicker}
         onDirty={setDraftDirty}

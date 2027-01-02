@@ -308,7 +308,7 @@ function ToolbarButton({ id, label, onClick, children }: { id: string; label: st
 /** Controlled by the current session. Remote choices never change local agent defaults. */
 export function AgentSelectors({ sid, agent, providerPicker, model, catalog, modelsLoading, setModel, modelTitle,
   thinkingValue, thinkingOverride, savedThinkingShown = null, offered, setThinking, openDefaultMenu,
-  workMode, setWorkMode, options, editMode, closeMenu, disabled = false, allowThinking = true }: {
+  workMode, setWorkMode, options, editMode, closeMenu, disabled = false, allowThinking = true, managed = false }: {
   sid: (id: string) => string; agent: string; providerPicker: ReactNode;
   model: string; catalog: AgentModelQuote[]; modelsLoading: boolean; modelTitle: string;
   setModel: (model: string) => void; thinkingValue: ThinkingMode | null; thinkingOverride: ThinkingMode | null;
@@ -317,7 +317,7 @@ export function AgentSelectors({ sid, agent, providerPicker, model, catalog, mod
   openDefaultMenu?: (event: MouseEvent<HTMLElement>, next: DefaultMenu) => void;
   workMode: string; setWorkMode: (mode: string) => void; editMode?: (mode: string) => void;
   options?: { id: string; label: string; hint: string }[];
-  closeMenu: () => void; disabled?: boolean; allowThinking?: boolean;
+  closeMenu: () => void; disabled?: boolean; allowThinking?: boolean; managed?: boolean;
 }) {
   const [menu, setMenu] = useState<{ x: number; y: number; right: number } | null>(null);
   const dismiss = () => { setMenu(null); closeMenu(); };
@@ -374,10 +374,10 @@ export function AgentSelectors({ sid, agent, providerPicker, model, catalog, mod
         <ThinkingLevelIcon id={sid("agent-thinking-icon")} level={thinking?.id} size={14} />
         <span id={sid("agent-thinking-label")}>{thinking?.label ?? "Default"}</span>
       </button>
-      <WorkModePicker id={sid("agent-work-mode")} value={workMode}
+      {managed ? <span id={sid("orchestrator-permissions")} className="inline-flex items-center gap-1 px-1 text-[11px] text-zinc-400"><Shield size={12}/>Agent · Full Access</span> : <WorkModePicker id={sid("agent-work-mode")} value={workMode}
         options={options} disabled={disabled} onChange={setWorkMode}
         onEdit={editMode}
-        onDismiss={closeMenu} />
+        onDismiss={closeMenu} />}
     </div>
     {menu ? (
       <ContextMenu id={sid("agent-thinking-menu")} label="Thinking" x={menu.x} y={menu.y} anchorRight={menu.right} above retainOnNested onClose={() => setMenu(null)} onEscape={() => { dismiss(); return true; }}>

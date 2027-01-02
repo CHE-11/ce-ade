@@ -1,11 +1,12 @@
 import { ArrowUp, Check, GripVertical, Paperclip, Pencil, Sparkles, X } from "lucide-react";
 import { memo, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { hasPromptAttachment, isLargePaste } from "../../lib/agent-context";
 import { clipboardMediaFiles, filePath, pickAttachmentPaths } from "../../lib/agent-media";
 import { contextMentionToken, displayMentions } from "../../lib/agent-mentions";
 import { cn } from "../../lib/cn";
 import { pastedDraft } from "../../lib/composer-transfer";
 import { clipboardFilePaths } from "../../lib/git-client";
-import { useAgents, type SessionState } from "../../lib/stores/agents";
+import { useAgents, type QueuedAttachment, type SessionState } from "../../lib/stores/agents";
 import { useSettings } from "../../lib/stores/settings";
 import { domId, messageOf } from "../../lib/tree";
 
@@ -39,7 +40,10 @@ function pastedFiles(data: DataTransfer, project: string) {
     return Promise.resolve([...copied.context, ...copied.media].map(file => file.path));
   }
   const files = clipboardMediaFiles(data).map(file => filePath(file) ?? file);
-  if (!files.length && data.types.length && !data.types.includes("Files")) return null;
+  if (!files.length && data.types.length && !data.types.includes("Files")) {
+    const pastedText = data.getData("text/plain");
+    return isLargePaste(pastedText) ? Promise.resolve([{ pastedText }]) : null;
+  }
   if (files.length && files.every(file => typeof file === "string")) return Promise.resolve(files);
   // WebView2 exposes file contents without disk paths. Prefer the native list
   // for copied files, keeping clipboard-only images such as screenshots intact.
@@ -153,7 +157,7 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target, project,
       setEditingId(null);
     }
     if (trimmed === original) return;
-    if (!trimmed && (!queued?.media.length || queued.worktree)) return;
+    if (!trimmed && (!queued || !hasPromptAttachment(queued.context, queued.media) || queued.worktree)) return;
     useAgents.getState().updateQueued(turnId, trimmed, target);
   };
 
@@ -167,7 +171,7 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target, project,
     if (editingRef.current === turnId) {
       const trimmed = draft.trim();
       const queued = queue.find((item) => item.turnId === turnId);
-      if (!trimmed && (!queued?.media.length || queued.worktree)) return;
+      if (!trimmed && (!queued || !hasPromptAttachment(queued.context, queued.media) || queued.worktree)) return;
       if (trimmed !== queued?.text) useAgents.getState().updateQueued(turnId, trimmed, target);
       closeEdit();
     }
@@ -179,7 +183,7 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target, project,
     useAgents.getState().removeQueued(turnId, target);
   };
 
-  const attach = async (turnId: string, source: Promise<(string | File)[]>) => {
+  const attach = async (turnId: string, source: Promise<QueuedAttachment[]>) => {
     if (!project) return;
     setAttachingId(turnId);
     try {
@@ -331,7 +335,7 @@ export const AgentQueue = memo(function AgentQueue({ id, queue, target, project,
     <ul id={id} ref={listRef} aria-label="Queued messages" className="mb-1.5 flex max-h-40 flex-col gap-1 overflow-y-auto">
       {queue.map((item, index) => {
         const editing = editingId === item.turnId;
-        const invalidDraft = editing && !draft.trim() && (!item.media.length || !!item.worktree);
+        const invalidDraft = editing && !draft.trim() && (!hasPromptAttachment(item.context, item.media) || !!item.worktree);
         const row = domId(id + "-item", item.turnId);
         // A mentioned image has both a path reference and a previewable media entry.
         const mediaTokens = new Set(item.media.map(file => file.mentionToken).filter(Boolean));

@@ -1,12 +1,15 @@
 /** The test desktop that this window belongs to, and the project it opens. */
-export type DevPairLaunch = { role: "controller" | "agent"; project: string };
+export type DevPairLaunch = { role: ConnectRole; project: string };
+
+/** The Pilot uses projects shared by the Host. A computer can play both roles. */
+export type ConnectRole = "pilot" | "host";
 
 /** What a paired device may do. Each level includes the ones before it. */
 export type ConnectAccess = "phone" | "chat" | "edit" | "full";
 export type ConnectDevice = {
   id: string; name: string; online: boolean;
-  /** A controller uses this computer. An agent is a computer that this one uses. */
-  role: "controller" | "agent"; access: ConnectAccess | null;
+  /** The other device's role in this pairing. */
+  role: ConnectRole; access: ConnectAccess | null;
 };
 /** Everything Connect shows. `src-tauri/src/connect/mod.rs` saves it as connect.json. */
 export type ConnectView = {
@@ -938,6 +941,82 @@ export interface SwarmRecovery {
   updatedAt: number;
   tasks: { role: string; state: "queued" | "done" | "cancelled" }[];
 }
+
+export interface OrchestratorAttempt {
+  assignment: OrchestratorTask["assignment"] | null;
+  chat: import("./agents").AgentSession;
+  turn: string;
+  startedAt: number;
+  endedAt: number | null;
+  tree: OrchestratorTree;
+  result: string;
+}
+
+export interface OrchestratorTree {
+  name: string;
+  path: string;
+  base: string;
+  commit: string;
+  diff: string;
+  checks: string[];
+}
+
+export interface OrchestratorTask {
+  assignment: { id: string; title: string; objective: string; acceptance: string; files: string[]; after: string[]; model: string; thinking: string | null };
+  state: "queued" | "waiting" | "running" | "stopping" | "submitted" | "reviewed" | "failed" | "stopped" | "retired";
+  retirement?: string;
+  attempts: OrchestratorAttempt[];
+}
+
+export interface OrchestratorGuidance {
+  rulePaths: string[];
+  linkedSkills: string[];
+}
+
+export interface OrchestratorRun {
+  id: string;
+  guidance?: OrchestratorGuidance;
+  goal: string;
+  model: string;
+  thinking: ThinkingMode | null;
+  startedAt: number;
+  phase: "planning" | "running" | "reviewing" | "verifying" | "completed" | "integrated" | "blocked" | "failed" | "cancelled" | "interrupted";
+  detail: string;
+  branch: string;
+  base: string;
+  checks: string[];
+  tasks: OrchestratorTask[];
+  integration: OrchestratorTree | null;
+  rounds: number;
+  parentTurn: string | null;
+  usage: Record<string, { inputTokens?: number; outputTokens?: number; totalCostUsd?: number }>;
+  corrections: OrchestratorTree[];
+  conflicts: string[];
+  summary: string;
+  review: OrchestratorTree | null;
+  cleaned: string[];
+  notes: string[];
+}
+
+export interface OrchestratorSnapshot {
+  project: string;
+  agent: string;
+  parent: import("./agents").AgentSession;
+  revision: number;
+  runs: OrchestratorRun[];
+}
+
+export type OrchestratorAction =
+  | { action: "start"; goal: string; model: string; thinking: string | null; confirmed: true; guidance: OrchestratorGuidance }
+  | { action: "stop"; task?: string }
+  | { action: "stopForArchive"; run: string }
+  | { action: "retry"; task: string; confirmed: true }
+  | { action: "integrate"; confirmed: true }
+  | { action: "harness"; agent: string }
+  | { action: "cleanup"; run: string; branch: string }
+  | { action: "reconcile" }
+  | { action: "resume"; confirmed: true }
+  | { action: "instruct"; text: string; guidance: OrchestratorGuidance };
 
 export interface SwarmWorktreeTasks {
   check: string[];

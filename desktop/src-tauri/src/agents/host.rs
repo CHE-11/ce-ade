@@ -56,6 +56,12 @@ fn decide_rules(rules: &Rules, call: &Value, preview: &str) -> access::Access {
         return Access::Allow;
     }
     let request = &rules.request;
+    if orchestrator::managed_name(&request.session)
+        && call["kind"] == "other" && call["rawInput"]["name"].as_str().is_some_and(|name| {
+            matches!(name.to_ascii_lowercase().as_str(), "agent" | "task" | "subagent" | "spawn_agent" | "delegate" | "teamcreate")
+        }) {
+        return Access::Deny(Some("Use the managed Orchestrator assignments instead of provider delegation.".into()));
+    }
     let verdict = policy::verdict(request, call);
     if verdict == Verdict::Deny {
         return Access::Deny(None);
@@ -140,6 +146,10 @@ impl Host for AppHost {
         }
     }
 
+    fn coordinate(&self, spec: &Spec, pending: &mut Value, body: Value) -> Result<(Value, Option<Value>), String> {
+        orchestrator::tools::call(spec, pending, body)
+    }
+
     fn prepare(&self, spec: &mut Spec) {
         // The daemon runs from a copy. Tools started from the window's own file would block its next update.
         if let Ok(own) = std::env::current_exe() {
@@ -148,7 +158,7 @@ impl Host for AppHost {
             }
         }
         // The window can close while a question waits. The daemon stays, so the tool talks to it.
-        for server in spec.servers.iter_mut().filter(|server| server["name"] == crate::agent_questions::SERVER_NAME) {
+        for server in spec.servers.iter_mut().filter(|server| server["name"] == crate::agent_questions::SERVER_NAME || server["name"] == orchestrator::tools::NAME) {
             server["env"] = json!([
                 {"name": crate::agent_questions_mcp::DAEMON_ADDRESS, "value": spec.tools.address},
                 {"name": crate::agent_questions_mcp::DAEMON_TOKEN, "value": spec.tools.token},
@@ -174,12 +184,12 @@ impl Host for AppHost {
             return Err("Invalid chat record.".into());
         }
         // Replaying a transcript to the provider must not duplicate it in the saved chat.
-        let prompt = if spec.rules["resumingTranscript"] == true {
+        let prompt = if spec.rules["resumingTranscript"] == true || spec.rules["managedTeam"] == true || spec.rules["orchestration"].is_object() {
             spec.rules["request"]["prompt"].as_str().ok_or("Missing conversation prompt.")?
         } else {
             &spec.text
         };
-        let turn = chats::Turn::begin(self.chats.join(format!("{}.json", spec.chat)), prompt, &spec.turn)?;
+        let turn = chats::Turn::begin_with_includes(self.chats.join(format!("{}.json", spec.chat)), prompt, &spec.turn, spec.rules.get("managedIncludes"))?;
         let handle = turn.link().handle.clone();
         Ok((Box::new(Saved(turn)), handle))
     }
@@ -201,6 +211,9 @@ impl Host for AppHost {
     }
 
     fn remember(&self, spec: &mut Spec, rule: &Value, choice: &str) -> Result<(), String> {
+        if spec.rules["managedTeam"] == true {
+            return Err("Managed chats require individual approvals.".into());
+        }
         let mut rules = Rules::read(&spec.rules)?;
         if matches!(choice, "allowTurn" | "allowChat") {
             rules.request.allow_all = true;
@@ -351,6 +364,31 @@ mod tests {
         assert_eq!(reason, "Custom Rule: deploy");
         host.remember(&mut spec, &rule, "alwaysAny").unwrap();
         assert_eq!(host.decide(&spec, &call, ""), Decision::Allow);
+    }
+
+    #[test]
+    fn managed_turns_cannot_remember_approvals_or_delegate() {
+        let host = AppHost::new(Path::new("."));
+        let mut rules = rules("full-access", "", &["deploy"]);
+        let repo = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&repo).unwrap();
+        rules.request.project = repo.to_string_lossy().into_owned();
+        rules.request.session = format!("assignment-{}", uuid::Uuid::new_v4());
+        let mut spec = Spec { rules: json!(rules), ..Default::default() };
+        spec.rules["managedTeam"] = json!(true);
+        let deploy = json!({"kind":"execute","title":"deploy","rawInput":{"command":"deploy"}});
+        let Decision::Ask { rule, .. } = host.decide(&spec, &deploy, "") else { panic!("not asked") };
+        for choice in ["allowTurn", "allowChat", "alwaysAny", "alwaysProject", "never"] {
+            assert!(host.remember(&mut spec, &rule, choice).is_err());
+        }
+        assert!(matches!(host.decide(&spec, &deploy, ""), Decision::Ask { .. }));
+        let blocked = json!({"kind":"execute","rawInput":{"command":"npm test"}});
+        let deny = crate::agent_permissions::rule_for(Some(&blocked), "");
+        crate::agent_permissions::remember(None, repo.to_str().unwrap(), &deny, "never").unwrap();
+        assert!(matches!(host.decide(&spec, &blocked, ""), Decision::Deny(_)));
+        fs::remove_dir_all(repo).unwrap();
+        let delegate = json!({"kind":"other","rawInput":{"name":"spawn_agent"}});
+        assert!(matches!(host.decide(&spec, &delegate, ""), Decision::Deny(_)));
     }
 
     #[test]

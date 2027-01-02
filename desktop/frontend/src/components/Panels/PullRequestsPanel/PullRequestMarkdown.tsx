@@ -6,6 +6,8 @@ import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { cn } from "../../../lib/cn";
 import { markdownSections, type EditingBlock } from "../../../lib/markdown-sections";
+import { markdownFrontMatter } from "../../../lib/markdown-selection";
+import { MarkdownFrontMatter } from "../../Editor/MarkdownFrontMatter";
 import { MermaidDiagram } from "../../Editor/MermaidDiagram";
 
 type PullRequestMarkdownProps = {
@@ -49,7 +51,8 @@ const baseComponents: Components = {
         </div>
       );
     }
-    return <pre {...props} className="my-2 overflow-x-auto rounded-md bg-zinc-950 p-3 font-mono text-xs [&>code]:bg-transparent [&>code]:p-0">{children}</pre>;
+    return <pre {...props} className={cn("my-2 overflow-x-auto rounded-md bg-zinc-950 p-3 font-mono text-xs [&>code]:bg-transparent [&>code]:p-0",
+      "[&>textarea]:min-w-full [&>textarea]:w-auto [&>textarea]:whitespace-pre [&>textarea]:text-[0.85em]! [&>textarea]:leading-4!")}>{children}</pre>;
   },
   code: ({ node: _node, ...props }) => <code {...props} className={cn("rounded bg-zinc-800 px-1 py-0.5 font-mono text-[0.85em]", props.className)} />,
   table: ({ node: _node, ...props }) => (
@@ -86,14 +89,17 @@ function buildComponents(onOpenUrl: (url: string) => void, editorSection?: Compo
 }
 
 export function PullRequestMarkdown({ id, source, className, onOpenUrl, editorSection, editorBlock, editorImage }: PullRequestMarkdownProps) {
+  const header = editorSection ? markdownFrontMatter(source) : undefined;
+  const Slot = header && editorBlock?.first === 1 && editorBlock.last === header.last ? editorBlock.slot : undefined;
   return (
     <div id={id} className={cn("text-sm wrap-break-word text-zinc-200", className)}>
+      {header && <MarkdownFrontMatter id={id + "-frontmatter"} header={header}>{Slot && <Slot />}</MarkdownFrontMatter>}
       <Markdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeRaw, rehypeSanitize, ...(editorSection ? [() => markdownSections(editorBlock)] : [])]}
         components={{ ...buildComponents(onOpenUrl, editorSection), slot: editorBlock?.slot, img: editorImage ?? baseComponents.img }}
       >
-        {source}
+        {header?.body ?? source}
       </Markdown>
     </div>
   );

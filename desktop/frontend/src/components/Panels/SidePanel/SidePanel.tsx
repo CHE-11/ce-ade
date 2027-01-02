@@ -1,8 +1,8 @@
 import { Button } from "../../Button";
 import { ErrorsPanel } from "../ErrorsPanel/ErrorsPanel";
 import { LogsPanel } from "../LogsPanel/LogsPanel";
-import { selectedAgent, useConnect } from "@/lib/stores/connect";
-import { AgentRunsPanelView } from "../ConnectPanel/AgentRunsPanelView";
+import { selectedHost, useConnect } from "@/lib/stores/connect";
+import { HostRunsPanelView } from "../ConnectPanel/HostRunsPanelView";
 import { TerminalPanel } from "../TerminalPanel/TerminalPanel";
 import { SidekickPanel } from "../SidekickPanel/SidekickPanel";
 import { EndpointerPanel } from "../EndpointerPanel/EndpointerPanel";
@@ -14,7 +14,7 @@ import type { GitUi, Workspace } from "../../../lib/use-git-ui";
 import { AIHistoryPanel } from "../AIHistoryPanel/AIHistoryPanel";
 import { ConnectPanel } from "../ConnectPanel/ConnectPanel";
 import { ExplorerPanel } from "../ExplorerPanel/ExplorerPanel";
-import { AgentExplorerPanelView } from "../ExplorerPanel/AgentExplorerPanelView";
+import { HostExplorerPanelView } from "../ExplorerPanel/HostExplorerPanelView";
 import { MultiRootExplorerPanel } from "../MultiRootExplorerPanel/MultiRootExplorerPanel";
 import { ProjectsPanel } from "../ProjectsPanel/ProjectsPanel";
 import { SearchPanel } from "../SearchPanel/SearchPanel";
@@ -41,7 +41,7 @@ type Props = {
 
 /** Tools on one side stay mounted so switching views keeps their state. A side shows one tool at a time. */
 export const SidePanel = memo(function SidePanel({ side, project, projectName, allProjects, workspace, ui, explorerReveal, searchSeed, onOpenTerminal, onAddProject }: Props) {
-  const remote = useConnect(selectedAgent);
+  const remote = useConnect(selectedHost);
   const order = useLayout((state) => side === "bottom" ? state.bottomTools : state[side].order);
   const sidekickView = useLayout(state => state.sidekickView);
   const view = useLayout((state) => side === "bottom" ? state.bottomTab : state[side].active);
@@ -68,11 +68,11 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
         </div>
       )}
       {remote && sideVisible && (view === "terminal" || view === "tasks") &&
-        <AgentRunsPanelView computer={remote} tasks={view === "tasks"} />}
+        <HostRunsPanelView computer={remote} tasks={view === "tasks"} />}
       {remote && sideVisible && (view === "logs" || view === "errors" || view === "sidekick") &&
         <div id={"agent-tools-" + side} className="m-auto flex flex-col items-center gap-2 p-3 text-center text-xs text-zinc-400">
-          <p id={"agent-tools-message-" + side}>This panel is local. Agent task output is in Terminal.</p>
-          <Button id={"agent-tools-terminal-" + side} size="xs" onClick={() => useLayout.getState().showTool("terminal")}>Show Agent terminal</Button>
+          <p id={"agent-tools-message-" + side}>This panel is local. Host task output is in Terminal.</p>
+          <Button id={"agent-tools-terminal-" + side} size="xs" onClick={() => useLayout.getState().showTool("terminal")}>Show Host terminal</Button>
         </div>}
       {!remote && sideVisible && view === "logs" && <LogsPanel project={project} />}
       {!remote && sideVisible && view === "errors" && <ErrorsPanel project={project} />}
@@ -100,7 +100,7 @@ export const SidePanel = memo(function SidePanel({ side, project, projectName, a
           </div>
         </div>
       ) : null}
-      {remote && explorerVisible && <AgentExplorerPanelView computerId={remote.id} workspace={workspace} side={side} />}
+      {remote && explorerVisible && <HostExplorerPanelView computerId={remote.id} workspace={workspace} side={side} />}
       {!remote && project && order.includes("explorer") ? (
         <div id="side-view-explorer" ref={setExplorerHost} className={cn("min-h-0 flex-1 flex-col", view === "explorer" ? "flex" : "hidden")}>
           {/* Keep the files above the shared Focus portal when switching root modes. */}

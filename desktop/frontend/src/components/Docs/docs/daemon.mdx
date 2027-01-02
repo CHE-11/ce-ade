@@ -9,30 +9,30 @@ The daemon is the background process that runs your agents. ce-ade starts it for
 
 | Part | What it is | What it needs |
 | --- | --- | --- |
-| **Agent** | The computer that has the projects and runs the agents | ce-ade, the project folders and signed-in [provider CLIs](agent-setup.mdx) |
-| **Controller** | A phone or another computer that uses the Agent | ce-ade, or a browser on a phone |
+| **Host** | The computer that shares projects and runs coding agents | ce-ade, the project folders and signed-in [provider CLIs](agent-setup.mdx) |
+| **Pilot** | The phone or computer you use to work on the Host | ce-ade, or a browser on a phone |
 | **Relay** | The web service that both sides connect to | One deployment with an HTTPS address |
 
-A computer can be an Agent and a Controller at once. Both sides connect out to the relay, so no computer has to open a port. Chats and files are encrypted between the two devices. The relay cannot read them.
+A computer can be a Host and a Pilot at once. Both sides connect out to the relay, so no computer has to open a port. Chats and files are encrypted between the two devices. The relay cannot read them.
 
-## Set up the Agent
+## Set up the Host
 
 1. Open **Connect**. Enter the relay address and a name for this computer. For QR links, enter the trusted **Companion site** on a separate HTTPS origin. Choose **Save**.
-2. Turn on **Remote access to this computer**. The open project is shared. Use **Share a project…** to add up to 32 folders manually, or choose **Share all projects** to follow the local Projects list. Adding or removing a project updates access for every paired device. Turn this option off to restore the manual list.
+2. Turn on **Host · Allow remote access**. The open project is shared. Use **Share a project…** to add up to 32 folders manually, or choose **Share all projects** to follow the local Projects list. Adding or removing a project updates access for every paired device. Turn this option off to restore the manual list.
 3. If you see **Needs relay approval**, choose **Copy computer ID**. Ask the relay operator to add the ID to `COMPANION_DESKTOP_IDS` and restart the relay. Then choose **Retry**.
 
 **Ready** means that paired devices can connect. Remote access stays on after you close ce-ade. Check **Start when I log in** to have it back after a restart. The computer has to be awake.
 
-Use **Connect** in the main window. The gear next to the computer's name changes the relay address, Companion site and name. Connect v5 adds post-quantum signatures and key exchange. After upgrading, replace each Agent’s ID in the relay allowlist and pair every device again.
+Use **Connect** in the main window. The gear next to the computer's name changes the relay address, Companion site and name. Connect v5 adds post-quantum signatures and key exchange. When upgrading from v4 to v5, replace each Host’s ID in the relay allowlist and pair every device again. Existing v5 pairings keep working with the new role names.
 
 ## Pair a device
 
-1. On the Agent choose **Pair a device**. Choose **Phone** (the default) or **Desktop** under **Device type**. For Desktop, choose the access level too. Each change generates a new code.
+1. On the Host, choose **Pair a device**. Choose **Phone** (the default) or **Desktop** under **Device type**. For Desktop, choose the access level too. Each change generates a new code.
 2. On a phone, scan the QR code and confirm. Or open the Companion site in its browser and scan or type the code there.
-3. On a computer, open **Connect** and enter the same relay address. Paste the link or type the nine digits under **Control another computer**, then choose **Connect**.
-4. If you typed the digits, compare the eight characters on both screens and choose **Allow** on the Agent, then **Codes match** on the Controller. **Decline** if they differ or if you did not expect the request.
+3. On a computer, open **Connect** and enter the same relay address. Paste the link or type the nine digits under **Pilot · Connect to a Host**, then choose **Connect**.
+4. If you typed the digits, compare the eight characters on both screens and choose **Allow** on the Host, then **Codes match** on the Pilot. **Decline** if they differ or if you did not expect the request.
 
-The QR code and the link connect at once, because they contain the Agent's identity. Send the link only to yourself. Links and codes work once, for five minutes, and a new one cancels the one before. An Agent can have up to 24 paired devices.
+The QR code and the link connect at once, because they contain the Host's identity. Send the link only to yourself. Links and codes work once, for five minutes, and a new one cancels the one before. A Host can have up to 24 paired Pilots.
 
 ### Access
 
@@ -43,7 +43,7 @@ The QR code and the link connect at once, because they contain the Agent's ident
 | **Chats and edits** | Also edit files, stage, commit, sync with origin and discard in the worktrees of agents |
 | **Full control** | Also edit the original folders, run tasks and terminals, use language servers, merge and publish |
 
-Change the device type or access level in **Connect** on the Agent. Changes apply immediately. Existing pairings keep their access as **Desktop** until you change them. Select **Phone** for any previously paired phone you want to restrict.
+On the Host, open **Connect → Paired Pilots** to change the device type or access level. Changes apply immediately. Existing pairings keep their access as **Desktop** until you change them. Select **Phone** for any previously paired phone you want to restrict.
 
 - A device sees every shared project and all chats in it.
 - A chat that a device starts in a Git repository gets its own worktree. Your folder keeps its files and its branch.
@@ -54,67 +54,67 @@ Change the device type or access level in **Connect** on the Agent. Changes appl
 
 Choose **Open** next to the computer in **Connect**, or select it at the top of **Projects**. The same project tree shows that computer’s shared folders. Expand a folder and choose a chat to open it in an editor tab. Your local tabs stay open in the background.
 
-With a relay and a paired Agent, open **Project tree settings** in **Projects** and choose **Computer view**.
+With a relay and a paired Host, open **Project tree settings** in **Projects** and choose **Computer view**.
 
 - **Selector** is the default. Choose one computer or **All Computers**.
 - **Flat list** shows all projects together. A monitor icon and computer name appear below each remote project.
-- **Group by computer** puts local projects under **This computer** and shared projects under each Agent. Collapse or expand each computer independently.
+- **Group by computer** puts local projects under **This computer** and shared projects under each Host. Collapse or expand each computer independently.
 
-In **Selector**, use the branch icon next to the computer name to search **Worktrees** by project, branch or computer. Choose a checkout to review its changes without switching Git branches or moving your chat. **All Computers** includes local projects and the Git checkouts shared by each Agent.
+In **Selector**, use the branch icon next to the computer name to search **Worktrees** by project, branch or computer. Choose a checkout to review its changes without switching Git branches or moving your chat. **All Computers** includes local projects and the Git checkouts shared by each Host.
 
-A red branch icon beside an Agent means a shared checkout has uncommitted changes or commits not yet on that Agent’s `main`. A clean branch that is only behind `main` is not marked. This comparison does not fetch or push.
+A red branch icon beside a Host means a shared checkout has uncommitted changes or commits not yet on that Host’s `main`. A clean branch that is only behind `main` is not marked. This comparison does not fetch or push.
 
 In either combined view, opening a chat switches to its computer. Switch back to **Selector** to see your saved local project groups.
 
 Choose **New agent chat** on the project row to start in that project. The new chat button on the tab bar uses the current directory, including the current worktree. Use the arrow beside it to choose the provider for new chats. **Search in files** and **Changes** open from the tab bar when your access allows them. Select the same tool again to hide it.
 
-With **Full control**, the terminal icon in the tab bar opens the usual **Terminal** panel. It shows Connect terminals and task output for the selected Agent project or chat worktree. Terminals opened directly on the Agent desktop stay private to that window. In **Tasks**, expand a shared task to review its command and choose **Run on Agent**. Use **Take control** to interact with a terminal owned by another paired device. Press **Alt+Left** to return to your local terminals.
+With **Full control**, the terminal icon in the tab bar opens the usual **Terminal** panel. It shows Connect terminals and task output for the selected Host project or chat worktree. Terminals opened directly on the Host desktop stay private to that window. In **Tasks**, expand a shared task to review its command and choose **Run on Host**. Use **Take control** to interact with a terminal owned by another paired device. Press **Alt+Left** to return to your local terminals.
 
-Use the usual chat controls to choose a provider, model, thinking level and mode. Your own **Presets** work here too. Providers, models and presets that the Agent lacks are listed but cannot be chosen. Custom agents and local tools such as computer use stay on the computer that has them. Paste images or choose **Attach images** to send them with a message. The Controller asks the Agent for its available models the first time you use each provider on a connection. The provider’s default works while the list loads. Select a model to see which thinking levels it supports. If the list is empty, check the provider sign-in on the Agent and choose **Refresh models**. Changing providers continues the chat in a new session in the same workspace, with the most recent page of messages and your draft. The original chat stays available. Access is set on the Agent.
+Use the usual chat controls to choose a provider, model, thinking level and mode. Your own **Presets** work here too. Providers, models and presets that the Host lacks are listed but cannot be chosen. Custom agents and local tools such as computer use stay on the computer that has them. Paste images or choose **Attach images** to send them with a message. The Pilot asks the Host for its available models the first time you use each provider on a connection. The provider’s default works while the list loads. Select a model to see which thinking levels it supports. If the list is empty, check the provider sign-in on the Host and choose **Refresh models**. Changing providers continues the chat in a new session in the same workspace, with the most recent page of messages and your draft. The original chat stays available. Access is set on the Host.
 
 | Key | Action |
 | --- | --- |
 | **Enter** | Send, or use **Ctrl+Enter** if configured. **Shift+Enter** starts a new line. |
-| `@` | Choose an Agent file or folder, or a skill from **Every project** on the Controller |
+| `@` | Choose a file or folder on the Host, or a skill from **Every project** on the Pilot |
 | **Shift+Tab** | Cycle through the available modes in the composer |
 | **Ctrl+N** | Start a new agent chat |
-| **Ctrl+W** | Close the active chat tab. A running turn continues on the Agent. |
+| **Ctrl+W** | Close the active chat tab. A running turn continues on the Host. |
 | **Ctrl+P** | Find a file in the **Explorer** |
-| **Ctrl+S** | Save the open file on the Agent |
+| **Ctrl+S** | Save the open file on the Host |
 | **Ctrl+1**, **Ctrl+2** | Go to the projects or to the chat |
 | **Alt+Left** | Return to this computer |
 
-Type `@skill:` to show only skills. Select a skill or a folder of skills with the mouse, **Enter** or **Tab**. When you send, the Controller includes the selected skills’ instructions. Other files in their folders stay on the Controller. Remove a skill from the draft to leave it out. Typing or pasting a skill name alone won’t share its instructions.
+Type `@skill:` to show only skills. Select a skill or a folder of skills with the mouse, **Enter** or **Tab**. When you send, the Pilot includes the selected skills’ instructions. Other files in their folders stay on the Pilot. Remove a skill from the draft to leave it out. Typing or pasting a skill name alone won’t share its instructions.
 
 **Ask** and **Plan** only read. Choose **Build** to carry out a plan. While an agent works, you can queue up to 20 messages for its chat.
 
-Several devices can use the same chat. An approval or a question is answered once, by whoever is first. Any paired device can answer what a chat started on the Agent itself asks, whatever its access level. It can allow the request once, for the turn or always in that project, or deny it once or always. For a chat that another device started, a device can only allow what its own access covers. Closing a device does not stop a turn. Choose **Stop** to end it.
+Several devices can use the same chat. An approval or a question is answered once, by whoever is first. Any paired device can answer what a chat started on the Host itself asks, whatever its access level. It can allow the request once, for the turn or always in that project, or deny it once or always. For a chat that another device started, a device can only allow what its own access covers. Closing a device does not stop a turn. Choose **Stop** to end it.
 
-### Chats on the Agent
+### Chats on the Host
 
-**Projects** on the Agent lists the chats that other devices start, next to your own, and shows which ones are running. A tree icon marks a chat in its own worktree. Chats in the same worktree have the same color, and each other worktree has a different one. A branch icon marks chats in the project folder when other chats work somewhere else. Point at an icon to see the worktree and its branch. The Controller shows the same icons.
+**Projects** on the Host lists the chats that other devices start, next to your own, and shows which ones are running. A tree icon marks a chat in its own worktree. Chats in the same worktree have the same color, and each other worktree has a different one. A branch icon marks chats in the project folder when other chats work somewhere else. Point at an icon to see the worktree and its branch. The Pilot shows the same icons.
 
 ### Files
 
-The **Explorer** in the side panel shows the files of the selected project or chat worktree on the Agent. Files open as editor tabs beside your chats. Create, rename, move and delete files as usual when your access allows it. Otherwise the Explorer says that it is read only.
+The **Explorer** in the side panel shows the files of the selected project or chat worktree on the Host. Files open as editor tabs beside your chats. Create, rename, move and delete files as usual when your access allows it. Otherwise the Explorer says that it is read only.
 
 - **Upload.** Drag files or folders from this computer into the Explorer, or choose **Upload files** or **Upload folder** in its menu.
 - **Download.** Right-click a file or folder and choose **Download**.
 - **Limits.** A file can have up to 256 MB, and one transfer up to 2,000 files. Git data, dependencies and files with secrets, such as `.env`, are never transferred.
 
-You can edit UTF-8 text files up to 160 KiB. If a file changed on the Agent since you opened it, ce-ade shows both versions and asks which one to keep. Text that you have not saved is kept as plain text on the device that you typed it on. Save or discard it to remove it from there.
+You can edit UTF-8 text files up to 160 KiB. If a file changed on the Host since you opened it, ce-ade shows both versions and asks which one to keep. Text that you have not saved is kept as plain text on the device that you typed it on. Save or discard it to remove it from there.
 
 If a connection drops while you change something, the change may or may not have happened. ce-ade never repeats it by itself. Choose **Check again**, or look at the file or the commit before you repeat it.
 
-### Review changes from a Controller
+### Review changes from a Pilot
 
 Open the chat that made the edits and choose **Changes** in the tab bar. The first file opens as a diff. Use the arrows or the file picker to switch files. No fetch is needed.
 
 1. Choose **Stage & next** for each file you want to include. **Unstage** keeps your edits but leaves the file out of the commit.
-2. Open **Staged** to check the exact changes, describe them and choose **Commit staged**. This saves a commit on the Agent, not on origin.
+2. Open **Staged** to check the exact changes, describe them and choose **Commit staged**. This saves a commit on the Host, not on origin.
 3. Under **Committed**, check the target branch and choose one route with **Full control**:
    - **Publish branch** pushes the worktree branch to origin. Open and merge a pull request on your Git host, then pull the target branch on your main computer. Publishing here supports one commit directly on top of the target.
-   - **Merge on Agent** updates the Agent’s original checkout only. Push the target branch from the Agent before pulling it elsewhere. Both checkouts must be clean and the merge must be a fast-forward.
+   - **Merge on Host** updates the Host’s original checkout only. Push the target branch from the Host before pulling it elsewhere. Both checkouts must be clean and the merge must be a fast-forward.
 
 ### On a phone
 
@@ -154,8 +154,8 @@ After a restart of the server, run `ce-ade daemon start` again as the same user.
 
 ## Remove access or turn it off
 
-- **One device.** Choose **Remove access** next to it on the Agent. It is disconnected at once and has to pair again.
-- **All devices, for now.** Turn off **Remote access to this computer**. Devices stay paired. Hosted terminals and tasks end.
+- **One device.** Choose **Remove access** next to it on the Host. It is disconnected at once and has to pair again.
+- **All devices, for now.** Turn off **Host · Allow remote access**. Devices stay paired. Hosted terminals and tasks end.
 - **A computer you controlled.** Choose **Forget** in **Connect**. That only clears it from this computer. Its owner can still see the pairing and remove it.
 
 A changed relay address needs new pairings for the devices that control this computer.
@@ -169,7 +169,7 @@ A changed relay address needs new pairings for the devices that control this com
 | **Another ce-ade with this computer's identity is already connected** | A copy of the state folder is in use somewhere else. Turn off remote access there. |
 | The code is not accepted | It is older than five minutes, was used, or a newer one replaced it. Choose **Pair a device** again. Both sides need the same relay address. |
 | The computer is offline | It sleeps, is off, or remote access is turned off there |
-| No agent to choose | Install a provider CLI on the Agent and sign in as the user who runs ce-ade |
+| No agent to choose | Install a provider CLI on the Host and sign in as the user who runs ce-ade |
 
 ## How long the daemon runs
 

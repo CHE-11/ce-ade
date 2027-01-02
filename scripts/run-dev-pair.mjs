@@ -20,9 +20,11 @@ const filename = process.platform === "win32" ? "ce-ade.exe" : "ce-ade";
 const binary = join(target, "debug", filename);
 const config = options(process.argv.slice(2), process.env.CE_ADE_PAIR_ORIGIN);
 const children = new Map(), watchers = [], projects = {};
+// Keep the profile paths in sync with dev_pair::profile so saved pairings survive.
+const profiles = { pilot: "ce-ade-dev-controller", host: "ce-ade-dev-agent" };
 const desktops = Object.fromEntries(roles.map(role => [role, daemonOf(join(process.platform === "win32"
-  ? join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "ce-ade-dev-" + role)
-  : join(homedir(), ".ce-ade-dev-" + role), "state-dev", "daemon"))]));
+  ? join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), profiles[role])
+  : join(homedir(), "." + profiles[role]), "state-dev", "daemon"))]));
 const environment = role => ({ ...process.env, CE_ADE_DEV_HIDDEN: "0", CE_ADE_DEV_PAIR: role, CE_ADE_PAIR_PROJECT: projects[role].project });
 let relay, vite, cargo, stopping = false, debounce, program;
 let pending = Promise.resolve();
@@ -62,8 +64,8 @@ async function shutdown(code) {
   for (const watcher of watchers) watcher.close();
   cargo?.kill();
   await Promise.all(roles.map(stop));
-  // Without a relay nobody can reach the Agent, so its daemon ends as the Controller's does.
-  if (relay) await desktops.agent.request({ action: "configure", hosting: false }).catch(() => {});
+  // Without a relay nobody can reach the Host, so its daemon ends as the Pilot's does.
+  if (relay) await desktops.host.request({ action: "configure", hosting: false }).catch(() => {});
   for (const desktop of Object.values(desktops)) desktop.close();
   relay?.close();
   await vite?.close();
@@ -117,23 +119,23 @@ async function reload() {
   })));
   // After a rebuild that replaced both daemons.
   for (const desktop of Object.values(desktops)) desktop.close();
-  const outcome = await pairDesktops(desktops, { ...config, allow: relay?.allow, project: projects.agent.project });
+  const outcome = await pairDesktops(desktops, { ...config, allow: relay?.allow, project: projects.host.project });
   for (const role of roles) launch(role);
   const end = Date.now() + 90_000;
   // A window can be open while its page is still loading.
-  while (!(await Promise.all([["controller", 1424], ["agent", 1423]].map(async ([role, port]) =>
-    (await published("ce-ade-dev-" + role, port, children.get(role)?.pid))?.body?.workspace))).every(Boolean)) {
+  while (!(await Promise.all([["pilot", 1424], ["host", 1423]].map(async ([role, port]) =>
+    (await published(profiles[role], port, children.get(role)?.pid))?.body?.workspace))).every(Boolean)) {
     if (stopping) return;
     if (children.size < roles.length) throw Error("A test desktop closed while it was starting.");
     if (Date.now() > end) throw Error("Both desktops must finish loading within 90 seconds.");
     await delay(500);
   }
   console.log("Dev pair ready (" + (config.local ? "local" : "hosted") + " relay)");
-  console.log({ paired: "Paired the Controller with the Agent.", saved: "Reused the saved pairing.",
-    manual: "Pair them in Connect. Choose Pair a device in the Agent window." }[outcome]);
+  console.log({ paired: "Paired the Pilot with the Host.", saved: "Reused the saved pairing.",
+    manual: "Pair them in Connect. Choose Pair a device in the Host window." }[outcome]);
   if (!config.scenario) return;
   await checkReconnect(desktops, relay.drop);
-  console.log("Scenario passed: both desktops returned to the relay and the Agent's project.");
+  console.log("Scenario passed: both desktops returned to the relay and the Host's project.");
   await shutdown(0);
 }
 

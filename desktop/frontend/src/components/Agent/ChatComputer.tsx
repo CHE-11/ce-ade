@@ -16,7 +16,7 @@ export function ChatComputer({ id, host = "", onChange, locked }: {
   id: string; host?: string; onChange?: (host: string) => void; locked?: string;
 }) {
   const devices = useConnect(state => state.view?.devices);
-  const computers = devices?.filter(device => device.role === "agent") ?? [];
+  const computers = devices?.filter(device => device.role === "host") ?? [];
   const paired = computers.find(device => device.id === host);
   const label = host ? paired?.name || "Unavailable computer" : "This computer";
   const icon = (value: string) => value ? <Monitor size={14} aria-hidden className="shrink-0"/> : <Laptop size={14} aria-hidden className="shrink-0"/>;
@@ -42,7 +42,7 @@ export function ChatComputer({ id, host = "", onChange, locked }: {
 export function useRemoteDestination(sid: (name: string) => string, project: string, preferred: string,
   draft: RemoteDraft, change: (draft?: RemoteDraft) => void, blocked?: string) {
   const { host } = draft;
-  const device = useConnect(state => state.view?.devices.find(d => d.role === "agent" && d.id === host));
+  const device = useConnect(state => state.view?.devices.find(d => d.role === "host" && d.id === host));
   const link = useComputerLink(device ? host : "", true);
   const { catalog, session } = link;
   const local = useProjects(state => state.projects.find(row => row.localPath && sameProject(row.path, project)));

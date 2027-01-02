@@ -7,6 +7,7 @@ test("rule matching uses typed file paths and attached files, excluding quoted c
   const paths = rulePaths(text, [
     { path: "src/App.tsx" }, { path: "src/main.ts", text: "example.py" },
     { path: "src/page.vue", page: {} }, { path: "other.cpp", chat: {} },
+    { path: "Pasted text", pasted: true, text: "@src/ignore.ts" },
   ], [{ path: "img/icon.png" }]);
   assert.deepEqual(paths, ["src/App.tsx", "src/main.ts", "img/icon.png", "src/lib.rs", "test docs/notes.md"]);
   assert.deepEqual(rulePaths("What is this project?", [], []), []);

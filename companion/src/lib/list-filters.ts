@@ -1,4 +1,4 @@
-import { needsAttention, type Chat, type Catalog } from "./catalog";
+import { failed, needsAttention, unreadCompletion, type Chat, type Catalog } from "./catalog";
 import type { Feed } from "./feed";
 
 type Row = Feed["threads"][number] & { storageDevice?: string };
@@ -31,17 +31,13 @@ export function preferences(raw: string | null, attention: boolean) {
     return defaults;
   }
 }
-export const failed = (c: Chat) => c.status === "failure" || !!c.error;
 export function section(c: Chat) {
-  return c.actions.length
-    ? "Waiting for you"
-    : failed(c)
-      ? "Failures"
-      : c.status === "running"
-        ? "Running"
-        : "Activity";
+  if (c.actions.length) return "Waiting for you";
+  if (failed(c)) return "Failures";
+  if (unreadCompletion(c)) return "Unread completions";
+  return c.status === "running" ? "Running" : "Activity";
 }
-export const sections = ["Waiting for you", "Failures", "Running", "Activity"];
+export const sections = ["Waiting for you", "Failures", "Unread completions", "Running", "Activity"];
 export function projectList(
   all: Desktop[],
   device: string,
@@ -101,8 +97,8 @@ export function projectList(
       !(f.status === "failure"
         ? failed(c)
         : f.status === "attention"
-          ? c.actions.length || c.status === "attention"
-          : c.status === f.status)
+          ? c.actions.length
+          : f.status === "unread" ? unreadCompletion(c) : c.status === f.status)
     )
       return false;
     if (

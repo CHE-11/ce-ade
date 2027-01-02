@@ -66,14 +66,21 @@ beforeEach(async () => {
     getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value),
     removeItem: (key: string) => storage.delete(key),
   });
-  Object.assign(row, { turn: null, running: false, requests: [], outcome: "done" });
+  Object.assign(row, { turn: null, running: false, requests: [], outcome: "done", updated: "2026-01-02T03:04:05Z" });
+  await connect();
+});
+async function connect() {
   computer = office();
+  const previous = view;
   session = openComputer({
     computer: { origin: "https://relay.test", owner: "a".repeat(64), key: "key", name: "Office" }, name: "Phone",
     link: computer.link, update: next => { view = next; },
   });
-  await vi.waitFor(() => expect(view.feed.threads).toHaveLength(1));
-});
+  await vi.waitFor(() => {
+    expect(view).not.toBe(previous);
+    expect(view.feed.threads).toHaveLength(1);
+  });
+}
 afterEach(() => { session.stop(); vi.unstubAllGlobals(); });
 
 it("warns about different daemon releases without blocking the composer and clears on refresh", async () => {
@@ -144,6 +151,42 @@ it("lists projects without their worktrees and puts each chat under its project"
   await command({ kind: "read", id: "chat-1", limit: 60 });
   expect(chat().messages!.map(message => message.text)).toEqual(["Hi", "Hello"]);
   expect(chat().more).toBe(false);
+});
+
+it("baselines existing results and remembers completions across time away until successfully opened", async () => {
+  expect(chat().status).toBe("done");
+  session.stop();
+  row.updated = "2026-01-02T03:05:00Z";
+  await connect();
+  expect(chat().status).toBe("attention");
+  const read = { kind: "read", id: row.id, limit: 60 } as const;
+  const history = computer.answers.read;
+  computer.answers.read = () => { throw Error("History unavailable"); };
+  await expect(command(read)).rejects.toThrow("History unavailable");
+  expect(chat().status).toBe("attention");
+  computer.answers.read = history;
+  await command(read);
+  expect(chat().status).toBe("done");
+  session.stop();
+  await connect();
+  expect(chat().status).toBe("done");
+});
+
+it("does not mark a watched chat read when it finishes in the background", async () => {
+  await command({ kind: "read", id: row.id, limit: 60 });
+  Object.assign(row, { turn: "turn-1", running: true });
+  computer.answers.live = () => ({ turn: "turn-1", prompt: "Go", text: "", offset: 0, more: false });
+  computer.change({ changed: row.id, list: true, history: true });
+  await vi.waitFor(() => expect(chat().status).toBe("running"));
+  Object.assign(row, { turn: null, running: false });
+  computer.change({ changed: row.id, list: true, history: true });
+  await vi.waitFor(() => expect(chat().status).toBe("attention"));
+  vi.stubGlobal("document", { hidden: true });
+  await command({ kind: "read", id: row.id, limit: 60 });
+  expect(chat().status).toBe("attention");
+  vi.stubGlobal("document", { hidden: false });
+  await command({ kind: "read", id: row.id, limit: 60 });
+  expect(chat().status).toBe("done");
 });
 
 it("hides a previously opened chat and rejects creation when its project is no longer shared", async () => {
@@ -266,14 +309,16 @@ it("tracks an unanswered decision without saving its text or sending a second an
     await Promise.all([submit(), submit()]);
     await vi.advanceTimersByTimeAsync(25_000);
     expect(await outcome(submit.id)).toBe("uncertain");
-    expect(localStorage.length).toBe(1);
-    expect(localStorage.getItem(localStorage.key(0)!)).toBe("question");
+    const pending = () => Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!)
+      .filter(key => key.startsWith("ce-ade.pending.")).map(key => localStorage.getItem(key));
+    expect(pending()).toEqual(["question"]);
+    expect(localStorage.getItem(`companion.seen.${view.feed.me}`) ?? "").not.toContain("Private answer");
     expect(await outcome(await command(answer("Changed answer")))).toBe("rejected");
     computer.answers.receipt = () => ({ status: "completed" });
     await vi.advanceTimersByTimeAsync(3000);
     expect(await outcome(submit.id)).toBe("submitted");
     expect(computer.calls.filter(call => call.op === "question")).toHaveLength(1);
-    expect(localStorage.length).toBe(0);
+    expect(pending()).toEqual([]);
   } finally { vi.useRealTimers(); }
 });
 
@@ -295,7 +340,7 @@ it("enables archiving only when the host supports it and removes archived idle c
 
   Object.assign(row, { turn: null, running: false });
   computer.change({ changed: "chat-1", list: true, history: false });
-  await vi.waitFor(() => expect(chat().status).toBe("done"));
+  await vi.waitFor(() => expect(chat().status).toBe("attention"));
   computer.answers.archive = () => {
     computer.answers.list = () => ({ ...advertised, count: 0, chats: [] });
     return { archived: true };

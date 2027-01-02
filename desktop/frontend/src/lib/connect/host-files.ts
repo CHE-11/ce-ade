@@ -42,14 +42,14 @@ export type ExplorerHost = {
   removed: (path: string) => void;
 };
 
-export const useAgentFiles = create<{
+export const useHostFiles = create<{
   host?: string;
   current?: ExplorerHost;
   unavailable?: string;
   closeProjectsExplorer?: () => void;
 }>(() => ({}));
 
-/** An Agent answers only a few requests at once, and a large tree opens many folders. */
+/** A Host answers only a few requests at once, and a large tree opens many folders. */
 export function limited(limit: number) {
   const waiting: (() => void)[] = [];
   let active = 0;
@@ -77,9 +77,12 @@ export function directoryRow({ path, directory }: Entry): DirEntry {
   return { name, relativePath: path, kind: directory ? "folder" : "file", hidden: name.startsWith(".") };
 }
 
+// Keep the original prefix so existing Explorer views still match their saved state.
+export const hostWorkspaceKey = (host: string, workspace: string) => `ce-ade-agent:${host}/${workspace}`;
+
 export function hostFiles(host: string, client: Pick<Daemon, "call">, listeners: Session["listeners"], workspace: string): HostFiles {
   const queue = limited(6);
-  const key = "ce-ade-agent:" + host + "/" + workspace;
+  const key = hostWorkspaceKey(host, workspace);
   const target = { key, client, workspace };
   return {
     key,
@@ -116,7 +119,7 @@ type Input = Omit<ExplorerHost, "files" | "changes" | "online"> & {
 };
 
 /** Publishes the selected worktree for the Explorer and the Projects companion pane. */
-export function useFollowAgentFiles(input: Input) {
+export function useFollowHostFiles(input: Input) {
   const { host, session, workspace, git, computer, title, writable, reason, active, unavailable, closeProjectsExplorer } = input;
   const { client, listeners, online } = session;
   const files = useMemo(() => workspace ? hostFiles(host, client, listeners, workspace) : undefined, [host, client, listeners, workspace]);
@@ -151,7 +154,7 @@ export function useFollowAgentFiles(input: Input) {
 
   const canAttach = !!input.attach;
   useLayoutEffect(() => {
-    useAgentFiles.setState({
+    useHostFiles.setState({
       host, unavailable, closeProjectsExplorer: files ? closeProjectsExplorer : undefined,
       current: files && {
         files, computer, title, online, writable, reason, active,
@@ -165,6 +168,6 @@ export function useFollowAgentFiles(input: Input) {
     });
   }, [host, files, computer, title, online, writable, reason, active, changes, canAttach, unavailable, closeProjectsExplorer]);
   useLayoutEffect(() => () => {
-    if (useAgentFiles.getState().host === host) useAgentFiles.setState({}, true);
+    if (useHostFiles.getState().host === host) useHostFiles.setState({}, true);
   }, [host]);
 }

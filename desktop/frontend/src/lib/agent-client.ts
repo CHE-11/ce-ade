@@ -4,7 +4,7 @@ import { invoke } from "./performance/ipc";
 import { timedAgentRead } from "./performance/agent-timing";
 import type { AgentHistoryCursor, AgentHistoryHit, AgentHistoryMatch, AgentHistoryPage, StoredPlan, StoredPlanRecord } from "../../../types/git";
 import { profiling } from "./performance/profiler";
-import type { AgentAttachment, AgentPermissionDecision, AgentProcessStatus, AgentQuestionAnswer, AgentRuntimeStatus, AgentServiceDiagnostics, AgentServiceStatus, AgentSession, CompatMatrixInput, CompatMatrixResult, DaemonTestPromptInput, DaemonTestResult, PromptRequest, RunningAgentTurn, TurnResult } from "../../../types/agents";
+import type { AgentAttachment, AgentPermissionDecision, AgentPermissionRequest, AgentProcessStatus, AgentQuestionAnswer, AgentQuestionRequest, AgentRuntimeStatus, AgentServiceDiagnostics, AgentServiceStatus, AgentSession, CompatMatrixInput, CompatMatrixResult, DaemonTestPromptInput, DaemonTestResult, PromptRequest, RunningAgentTurn, TurnResult } from "../../../types/agents";
 
 export function agentRuntimeStatus() {
   return invoke<AgentRuntimeStatus>("agent_runtime_status");
@@ -134,6 +134,10 @@ export function sendAgentPrompt(request: PromptRequest) {
 /** Turns that ce-ade's agents kept running while the window was closed or reloading. */
 export function runningAgentTurns() {
   return invoke<RunningAgentTurn[]>("agent_running_turns");
+}
+
+export function orchestratorPending(turnId: string) {
+  return invoke<{ permission: AgentPermissionRequest | null; questions: AgentQuestionRequest[] }>("orchestrator_pending", { turnId });
 }
 
 /** Shows a running turn again from its first event. Resolves when the turn ends. */

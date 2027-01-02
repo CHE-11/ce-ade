@@ -197,7 +197,7 @@ fn clipped(text: &str, limit: usize) -> String {
     format!("{}…", &text[..text.floor_char_boundary(limit)])
 }
 
-/// Keep the companion's text rows, but give desktop Controllers the public
+/// Keep the companion's text rows, but give desktop Pilots the public
 /// boundaries of a saved turn. Never send thoughts, tool payloads or rule bodies.
 fn shared_history_row(message: &Value, index: usize, rich: bool) -> Option<Value> {
     if let Some(user) = message.get("User").or_else(|| message.get("user")) {
@@ -274,9 +274,9 @@ fn fake() -> bool {
     cfg!(debug_assertions) && std::env::var_os("CE_ADE_REMOTE_TEST").is_some()
 }
 
-// Controller selections travel as an inline skill group. Keep the group out of
-// previews and before mode guidance, alongside the Agent's own skill catalog.
-pub(crate) fn controller_message(text: &str) -> (&str, &str) {
+// Pilot selections travel as an inline skill group. Keep the group out of
+// previews and before mode guidance, alongside the Host's own skill catalog.
+pub(crate) fn pilot_message(text: &str) -> (&str, &str) {
     if text.starts_with("The user invoked these skills for this message.")
         && text.contains(SKILL_GROUP_END)
         && let Some(message) = strip_one_skill_group(text)
@@ -288,14 +288,14 @@ pub(crate) fn controller_message(text: &str) -> (&str, &str) {
 }
 
 #[test]
-fn controller_skills_stay_out_of_previews_and_history() {
-    let group = "The user invoked these skills for this message. Follow the instructions below.\n\n### React\nFolder: Controller (text only)\nCheck hooks.\n\n<!-- end of skills -->\n\n";
+fn pilot_skills_stay_out_of_previews_and_history() {
+    let group = "The user invoked these skills for this message. Follow the instructions below.\n\n### React\nFolder: Pilot (text only)\nCheck hooks.\n\n<!-- end of skills -->\n\n";
     let draft = "Check @skill:react";
     let sent = format!("{group}{draft}");
-    let (skills, message) = controller_message(&sent);
+    let (skills, message) = pilot_message(&sent);
     assert_eq!((skills, message), (group, draft));
-    assert_eq!(controller_message(draft), ("", draft));
-    assert_eq!(controller_message(group), ("", group));
+    assert_eq!(pilot_message(draft), ("", draft));
+    assert_eq!(pilot_message(group), ("", group));
     let prompt = format!("{skills}<!-- ce-ade-mode -->\nRead only.\n<!-- /ce-ade-mode -->\n\n{message}");
     let (shown, _, names) = display_user_message(&prompt);
     assert_eq!(shown, draft);
@@ -303,7 +303,7 @@ fn controller_skills_stay_out_of_previews_and_history() {
 }
 
 // Resolve skills from the actual host checkout. Project metadata never expands
-// the remotely accessible roots, imports the Controller's library or starts MCPs.
+// the remotely accessible roots, imports the Pilot's library or starts MCPs.
 fn project_skills(root: &Path) -> String {
     use files::plain;
     use crate::skills::{SkillScope, list_root};
@@ -403,7 +403,7 @@ impl Share {
         let meta = fs::symlink_metadata(&path).ok()?;
         if !meta.is_file() || path.with_extension("ce-ade-closed").exists() { return None; }
         let h = if listing.is_some() { cached_session_header(&path, Ok(meta)) } else { read_session_header(&path) }?;
-        if h.closed || h.record_id != id || h.name == "ce-ade-git"
+        if h.closed || h.orchestrator_id.is_some() || h.record_id != id || h.name == "ce-ade-git"
             || h.name.starts_with("ce-ade-swarm-") || h.name.starts_with("ce-ade-cheap-") { return None; }
         // Worktree membership requires Git. Validate once per directory in
         // this listing, and again on every subsequent operation.
@@ -495,7 +495,7 @@ impl Share {
         if text.trim().is_empty() || text.len() > 64 * 1024 { return Err("Enter a message up to 64 KiB.".into()); }
         let project = self.root(chat.project)?;
         let mode = match mode.as_deref() {
-            Some("plan") => "ask", // older controllers
+            Some("plan") => "ask", // older Pilots
             other => other.unwrap_or("agent"),
         };
         let guidance = match mode {
@@ -517,7 +517,7 @@ impl Share {
             let audience = self.spaces.lock().map_err(|_| DENIED)?[chat.project].identity.clone();
             return Ok(json!({"audience":audience, "turn":turn}));
         }
-        let (skills, message) = controller_message(&text);
+        let (skills, message) = pilot_message(&text);
         let summary = clip_summary(message);
         let mut req = PromptRequest {
             project, agent: chat.provider, session: chat.name, record_id: Some(chat.id.clone()),

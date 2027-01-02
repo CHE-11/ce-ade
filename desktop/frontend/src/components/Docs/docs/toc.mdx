@@ -61,6 +61,18 @@ Work modes:
 - **Cheap** uses a cheaper model for routine work, then the selected model reviews and finishes.
 - **Swarm** splits the work across specialists, then the lead integrates and verifies.
 
+### Orchestrator chats
+
+In a Git project, choose **New Orchestrator** from the project menu or new tab menu, or run **Agent: New Orchestrator** in the command palette. Unlike Swarm, this is a persistent chat, not a work mode. Choose Pi, Claude, or Codex before your first goal. The parent can choose different models and thinking levels from that same harness for its assignments.
+
+Review the **Full Access** confirmation before starting. Worktrees separate working files, not permissions. Agents start from committed HEAD; they do not see your uncommitted changes in their checkout. Ordinary chats keep their permissions. The scheduler shares four worker slots, allows up to 20 assignments per run, and keeps up to three attempts per assignment.
+
+The Orchestrator and its workers receive the project's standing rules and skill catalog. Conditional rules use file paths in your goal and updates, plus the worker's assigned files or the files under parent review. Expand the rule and skill counts beneath a message to see what was included. A listed skill is available to read, not necessarily used.
+
+Expand the parent in Projects or AI History, or select a task to read its conversation, answer questions, handle approvals, or stop a worker. Send changes of direction to the parent. Closing a tab does not stop the run. Use **Stop all** to cancel. After an interruption, check daemon activity and inspect retained work before retrying.
+
+Reviewed changes are combined and checked in an integration worktree. Automatic fast-forward requires passing saved standalone project checks, a clean destination, and the original branch and HEAD. If blocked, inspect the changes and worktree before retrying. Resolve conflicts or a changed base manually. Nothing is automatically pushed.
+
 ### Project plans
 
 Chat plans are Markdown files in `.ce-ade/plans/`. YAML front matter records the agent, session ID, original turn ID, status, and creation and update dates. Keep this folder with the project and review its contents before sharing it. ce-ade imports older local plans when it loads them.

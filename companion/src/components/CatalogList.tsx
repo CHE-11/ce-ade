@@ -31,10 +31,9 @@ import {
   ChevronsDownUp,
   type LucideIcon,
 } from "lucide-react";
-import type { Access } from "../lib/catalog";
+import { failed, unreadCompletion, type Access } from "../lib/catalog";
 import {
   blank,
-  failed,
   preferences,
   section,
   sections,
@@ -161,6 +160,7 @@ const states: Record<string, [LucideIcon, string]> = {
   cancelled: [CircleSlash, "Cancelled"],
   idle: [Circle, "Idle"],
   attention: [CircleAlert, "Waiting"],
+  unread: [CircleCheck, "Unread completion"],
   approval: [ShieldQuestion, "Approval required"],
   question: [MessageCircleQuestion, "Question pending"],
   plan: [ClipboardList, "Plan review"],
@@ -281,7 +281,7 @@ function ChatRow({ entry, open, now, archive }: {
         <Signal key={kind} kind={kind} />
       ))}
       {(!kinds.length || failed(c) || c.status === "running") && (
-        <Signal kind={failed(c) ? "failure" : c.status} />
+        <Signal kind={failed(c) ? "failure" : unreadCompletion(c) ? "unread" : c.status} />
       )}
       <span>
         {c.title || "Untitled conversation"}
@@ -335,8 +335,8 @@ export function CatalogList({
       "Status",
       options(
         attention
-          ? ["attention", "failure", "running"]
-          : ["running", "failure", "attention", "done", "cancelled", "idle"],
+          ? ["attention", "failure", "unread"]
+          : ["running", "failure", "attention", "unread", "done", "cancelled", "idle"],
       ),
     ],
     ["tree", "Worktree", options(["Has worktrees", "Using a worktree"])],

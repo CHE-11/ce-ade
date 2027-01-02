@@ -2,6 +2,7 @@ import { confirm } from "@tauri-apps/plugin-dialog";
 import { ChatHistoryTools, ChatWorkspaceContext } from "../../ChatMode/ChatWorkspaceContext";
 import { historyRowClass, useApiHistory } from "../../ChatMode/useApiHistory";
 import { MessageMatches } from "./MessageMatches";
+import { historyTeams } from "../ProjectsPanel/orchestrator-tree";
 import { agentTranscripts, transcriptSettings } from "../../../lib/git-client";
 import { useSavedChats, withSavedChats, type ChatListItem } from "../../Agent/SavedTranscripts";
 import { SavedChatRow, useSyncedChat } from "../../Agent/SavedChatRow";
@@ -18,7 +19,7 @@ import { beginComposerDrag } from "../../../lib/composer-drag";
 import { PROJECT_DROP_EVENT, type ProjectDrop } from "../../../lib/agent-context";
 import { openNewAgentChat } from "../../../lib/reuse-editor-tab";
 import { PanelRows, usePanelScroll } from "../../PanelRows";
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, ChevronDown, ChevronRight, CircleX, FileSearch, List, ListTree, Loader2, MessageSquare, Pencil, RefreshCw, Search, Sparkles, Trash2, Type, X } from "lucide-react";
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, ChevronDown, ChevronRight, CircleX, FileSearch, List, ListTree, Loader2, MessageSquare, Network, Pencil, RefreshCw, Search, Sparkles, Trash2, Type, X } from "lucide-react";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ContextType, type ReactNode } from "react";
 import type { AgentSession } from "../../../../../types/agents";
 import { agentRecentSessions, agentSessions, reopenAgentSession } from "../../../lib/agent-client";
@@ -36,7 +37,7 @@ import { AgentBrandIcon, hasAgentBrand } from "../../Agent/AgentBrandIcon";
 import { cn } from "../../../lib/cn";
 import { sameProject } from "../../../lib/paths";
 import { sessionKey, useAgents, type SessionState } from "../../../lib/stores/agents";
-import { useEditor } from "../../../lib/stores/editor";
+import { activeTabOf, useEditor } from "../../../lib/stores/editor";
 import { useSettings } from "../../../lib/stores/settings";
 import { absoluteTime, relativeTime } from "../../../lib/time";
 import { domId, messageOf } from "../../../lib/tree";
@@ -176,6 +177,8 @@ function ChatRow({
   hasPlan,
   selected,
   grouped,
+  parent,
+  team,
   editing,
   renamingValue,
   onOpen,
@@ -195,6 +198,8 @@ function ChatRow({
   hasPlan: boolean;
   selected: boolean;
   grouped: boolean;
+  parent?: AgentSession;
+  team?: { children: AgentSession[]; expanded: boolean; toggle?: () => void };
   editing: boolean;
   renamingValue: string;
   onOpen: () => void;
@@ -212,7 +217,7 @@ function ChatRow({
   const dragged = useRef(false);
   useEffect(() => () => cancel.current?.(), [project, agent, session.name]);
   const runtime = chatRuntimeOf(session.recordId, agent);
-  const tip = [provider, `Runs on ${RUNTIME_LABELS[runtime]}`, label, session.closed ? "Closed — select to reopen" : "", session.lastUsedAt ? absoluteTime(session.lastUsedAt) : ""].filter(Boolean).join(" · ");
+  const tip = [team ? "Orchestrator" : parent ? `Assignment in ${chatLabel(parent)}` : "", provider, `Runs on ${RUNTIME_LABELS[runtime]}`, label, session.closed ? "Closed — select to reopen" : "", session.lastUsedAt ? absoluteTime(session.lastUsedAt) : ""].filter(Boolean).join(" · ");
   return (
     <div
       id={chatId}
@@ -249,7 +254,16 @@ function ChatRow({
         if (!dragged.current || event.detail === 0) onOpen();
       }}
       onKeyDown={(event) => {
-        if (!editing && (event.key === "Enter" || event.key === " ") && event.target === event.currentTarget) {
+        if (editing || event.target !== event.currentTarget) return;
+        if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+          const right = event.key === "ArrowRight";
+          const target = right ? team?.children[0] : parent;
+          if (team?.toggle && right !== team.expanded) team.toggle();
+          else if (target) document.getElementById(domId("agent-history-chat", `${agent}:${target.name}`))?.focus();
+          else return;
+          event.preventDefault();
+        }
+        if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           onOpen();
         }
@@ -261,7 +275,7 @@ function ChatRow({
       }}
       className={cn(
         "group flex h-[22px] w-full cursor-pointer items-center gap-1.5 pr-3 text-left select-none",
-        grouped ? "pl-7" : "pl-2",
+        parent ? grouped ? "pl-12" : "pl-7" : grouped ? "pl-7" : "pl-2",
         historyRowClass(selected),
       )}
     >
@@ -271,7 +285,12 @@ function ChatRow({
           {label}
         </div>, document.body,
       )}
-      {hasAgentBrand(agent) ? (
+      {parent && <span aria-hidden className="-mr-0.5 h-3 w-2 shrink-0 self-start rounded-bl border-b border-l border-zinc-600" />}
+      {team?.toggle && <button id={`${chatId}-expand`} type="button" aria-expanded={team.expanded}
+        aria-label={`${team.expanded ? "Collapse" : "Expand"} assignments for ${label}`}
+        className="-mr-1 grid size-4 shrink-0 place-items-center rounded text-zinc-400 hover:bg-zinc-700 focus-visible:ring-1 focus-visible:ring-sky-400"
+        onClick={team.toggle}>{team.expanded ? <ChevronDown size={13}/> : <ChevronRight size={13}/>}</button>}
+      {team ? <Network id={`${chatId}-icon`} size={13} role="img" aria-label="Orchestrator" className="shrink-0 text-sky-400" /> : hasAgentBrand(agent) ? (
         <AgentBrandIcon id={`${chatId}-icon`} agent={agent} className="size-3" />
       ) : (
         <Sparkles id={`${chatId}-icon`} size={12} className="shrink-0 text-violet-300" />
@@ -316,6 +335,7 @@ function ChatRow({
           <span id={`${chatId}-name`} className="min-w-0 flex-1 truncate">
             {label}
           </span>
+          {team?.toggle && !team.expanded && <span className="text-[10px] text-zinc-400 tabular-nums" title="Assignment chats">{team.children.length}</span>}
           {session.recordId ? (
             <button
               id={`${chatId}-rename`}
@@ -380,6 +400,7 @@ function HistoryContents({ project, active, chat }: Props & { chat: NonNullable<
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [collapsedTimes, setCollapsedTimes] = useState<Partial<Record<TimeGroup, boolean>>>({});
   const [grouped, setGrouped] = useState(readGroupedByProvider);
+  const [collapsedTeams, setCollapsedTeams] = useState<Record<string, boolean>>({});
   const { namesOnly, setNamesOnly } = chat;
   const { query, search: setQuery } = chat.history;
   const [oldestFirst, setOldestFirst] = useState(readHistoryOldestFirst);
@@ -408,9 +429,15 @@ function HistoryContents({ project, active, chat }: Props & { chat: NonNullable<
     return parts.join("|");
   }, [listProject, listAgent, summaryStamp, listedSessions, records]);
   const runningStamp = useAgents(state => active ? sessionSummary(state.states).runningKeys : "");
-  const selectedKey = useAgents((state) =>
+  const lastChat = useAgents((state) =>
     project && state.project && sameProject(state.project, project) ? `${state.active.agent}:${state.active.name}` : "",
   );
+  // Switching between already-open editor tabs does not select a chat in the store.
+  const selectedKey = useEditor(state => {
+    const tab = activeTabOf(state);
+    return project && state.project && sameProject(state.project, project) && tab?.kind === "agent"
+      ? `${tab.agent}:${tab.session}` : "";
+  }) || lastChat;
 
   const load = useCallback(() => {
     const request = ++ticket.current;
@@ -458,6 +485,7 @@ function HistoryContents({ project, active, chat }: Props & { chat: NonNullable<
     if (seenProject.current === project) return;
     seenProject.current = project;
     loadedProject.current = null;
+    setCollapsedTeams({});
     setAgents([]);
     setError(null);
     setNotice(null);
@@ -519,9 +547,22 @@ function HistoryContents({ project, active, chat }: Props & { chat: NonNullable<
       return { ...agent, sessions };
     }).filter(agent => agent.sessions.length > 0);
   }, [groups, query, customAgents, oldestFirst]);
+  const teams = useMemo(() => historyTeams(groups), [groups]);
+  const selectedFamily = teams.parentKeys.get(selectedKey);
+  useEffect(() => {
+    // Reveal a newly selected assignment once, not on every list refresh.
+    if (selectedFamily) setCollapsedTeams(old => old[selectedFamily] ? { ...old, [selectedFamily]: false } : old);
+  }, [selectedKey, selectedFamily]);
+  const visible = (agent: string, session: ChatListItem) => {
+    const parent = teams.parents.get(session);
+    return searching || !parent || !collapsedTeams[`${agent}:${parent.recordId}`];
+  };
+  const groupedRows = useMemo(() => !grouped ? [] : filteredGroups.map(group => ({
+    ...group, sessions: teams.arrange(group.sessions.map(session => ({ session }))).map(row => row.session),
+  })), [grouped, filteredGroups, teams]);
   const timeline = useMemo(() => grouped || api.openOnly ? [] :
-    historyTimeline(filteredGroups, api.results, searching && oldestFirst),
-    [filteredGroups, grouped, api.openOnly, api.results, searching, oldestFirst]);
+    teams.arrange(historyTimeline(filteredGroups, api.results, searching && oldestFirst)),
+    [teams, filteredGroups, grouped, api.openOnly, api.results, searching, oldestFirst]);
   const timeBuckets = useMemo(() => {
     if (grouped || searching) return [];
     const buckets = new Map<TimeGroup, typeof timeline>();
@@ -576,6 +617,10 @@ function HistoryContents({ project, active, chat }: Props & { chat: NonNullable<
         const { path } = await transcriptSettings();
         await agentTranscripts(project, [], undefined, undefined, path, transcript.id);
       } else {
+        if (session.orchestratorId) {
+          const { prepareManagedClose } = await import("../../../lib/orchestrator-lifecycle");
+          if (!await prepareManagedClose(project, agent, [name], "delete") || seenProject.current !== project) return;
+        }
         await useAgents.getState().deleteSession({ project, agent, name, recordId });
         if (seenProject.current !== project || useAgents.getState().project !== project) return;
         closeChatTabs(agent, name);
@@ -598,7 +643,8 @@ function HistoryContents({ project, active, chat }: Props & { chat: NonNullable<
 
   const closeChat = (agent: string, name: string) => {
     const key = sessionKey(agent, name);
-    void useAgents.getState().closeSession(agent, name).then(() => {
+    void useAgents.getState().closeSession(agent, name).then(closed => {
+      if (!closed || project !== seenProject.current) return;
       const failed = useAgents.getState().states[key];
       if (failed) {
         setNotice(failed.error ?? "Could not close that chat.");
@@ -665,6 +711,10 @@ function HistoryContents({ project, active, chat }: Props & { chat: NonNullable<
         project, item, enabled: agentNames.includes(agentName), onDelete: saved.refresh,
       })} />;
     const editing = renaming?.key === chatKey;
+    const children = teams.members.get(session)?.sessions;
+    const key = `${agentName}:${session.recordId}`;
+    const expanded = searching || !collapsedTeams[key];
+    const attention = children && !expanded ? [session, ...children] : [session];
     return (
       <ChatRow
         key={chatKey}
@@ -672,9 +722,12 @@ function HistoryContents({ project, active, chat }: Props & { chat: NonNullable<
         agent={agentName}
         session={session}
         provider={provider}
-        running={Boolean(current.states[sessionKey(agentName, session.name)]?.running)}
-        hasApproval={Boolean(project && approvals.includes(activityKey(project, agentName, session.name)))}
-        hasQuestion={Boolean(project && questions.includes(activityKey(project, agentName, session.name)))}
+        parent={teams.parents.get(session)}
+        team={children && { children: searching ? [] : children, expanded, toggle: !searching && children.length
+          ? () => setCollapsedTeams(old => ({ ...old, [key]: !old[key] })) : undefined }}
+        running={attention.some(chat => current.states[sessionKey(agentName, chat.name)]?.running)}
+        hasApproval={!!project && attention.some(chat => approvals.includes(activityKey(project, agentName, chat.name)))}
+        hasQuestion={!!project && attention.some(chat => questions.includes(activityKey(project, agentName, chat.name)))}
         hasPlan={Boolean(project && !session.closed && plans.includes(activityKey(project, agentName, session.name)))}
         selected={!chat.history.active && !session.closed && selectedKey === chatKey}
         grouped={groupedRow}
@@ -871,8 +924,9 @@ function HistoryContents({ project, active, chat }: Props & { chat: NonNullable<
             </section>
           )}
           {grouped
-            ? filteredGroups.map((agent) => {
+            ? groupedRows.map((agent) => {
                 const open = !collapsed[agent.name];
+                const sessions = agent.sessions.filter(session => visible(agent.name, session));
                 const agentId = domId("agent-history-agent", agent.name);
                 return (
                   <section id={agentId} key={agent.name}>
@@ -903,9 +957,9 @@ function HistoryContents({ project, active, chat }: Props & { chat: NonNullable<
                     {open ? (
                       <div id={`${agentId}-chats`}>
                         <PanelRows
-                          items={agent.sessions}
+                          items={sessions}
                           height="22px"
-                          pinned={renaming ? agent.sessions.findIndex((session) => renaming.key === `${agent.name}:${session.name}`) : -1}
+                          pinned={renaming ? sessions.findIndex((session) => renaming.key === `${agent.name}:${session.name}`) : -1}
                         >{session => renderChatRow(agent.name, session, null, true)}</PanelRows>
                       </div>
                     ) : null}
@@ -938,7 +992,7 @@ function HistoryContents({ project, active, chat }: Props & { chat: NonNullable<
                     </button>
                     {open ? (
                       <div id={`${sectionId}-chats`}>
-                        {renderRows(bucket.rows)}
+                        {renderRows(bucket.rows.filter(row => row.kind === "chat" || visible(row.agent, row.session)))}
                       </div>
                     ) : null}
                   </section>

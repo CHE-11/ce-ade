@@ -43,7 +43,7 @@
 
   "Run Dev Pair":
     command: "node scripts/run-dev-pair.mjs"
-    detail: "Launch isolated Controller and Agent desktops, paired through a local relay. Reuse the running debug server."
+    detail: "Launch isolated Pilot and Host desktops, paired through a local relay. Reuse the running debug server."
     group: Companion
     isBackground: true
     readyPattern: "Dev pair ready"
@@ -79,7 +79,7 @@
 
   "Dev Pair UI Tests":
     command: "node desktop/frontend/tests/dev-pair.mjs"
-    detail: "Pair two hidden Windows WebViews in Connect, then chat and edit a file on the Agent from the Controller."
+    detail: "Pair two hidden Windows WebViews in Connect, then chat and edit a file on the Host from the Pilot."
     group: Tests
     showInStatusBar: false
 

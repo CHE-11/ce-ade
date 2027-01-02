@@ -92,15 +92,23 @@ export function rollupActivity(items: AgentActivity[]) {
 }
 
 /** Live events take precedence over the last daemon snapshot, which can predate a completion. */
-export function projectChatStatus(record: TurnRecord | undefined, turn: RunningAgentTurn | undefined, recordId: string | undefined, live: boolean) {
+export function projectChatStatus(record: TurnRecord | undefined, turn: RunningAgentTurn | undefined, recordId: string | undefined, live: boolean, phase?: string): AgentActivity | null {
   if (live) return chatStatus(undefined, undefined, true);
+  if (phase === "blocked" || phase === "interrupted") return { kind: "attention", label: phase === "blocked" ? "Integration blocked" : "Interrupted", detail: null };
+  if (phase === "failed") return { kind: "failure", label: "Failed", detail: null };
+  if (phase === "cancelled" || phase === "stopped") return { kind: "cancelled", label: "Stopped", detail: null };
+  if (phase === "retired") return { kind: "cancelled", label: "Retired", detail: "Excluded from the current plan" };
+  if (phase === "previous") return null;
+  if (phase === "reviewed" || phase === "integrated" || phase === "completed") return { kind: "done", label: "Completed", detail: phase };
+  // A coordinating parent between turns must not add a phantom worker.
+  if (phase === "running" && !turn && record?.activity.kind === "done") return null;
   return chatStatus(record, undefined, Boolean(recordId && turn?.recordId === recordId));
 }
 
 /** Archived chats can still have cached activity or pending requests. Only listed chats contribute. */
 export function projectChatActivity(
   projectPath: string,
-  sessions: { agent: string; session: string; recordId: string }[],
+  sessions: { agent: string; session: string; recordId: string; phase?: string }[],
   activity: Record<string, TurnRecord>,
   turns: Record<string, RunningAgentTurn>,
   liveProject: string | null,
@@ -109,12 +117,12 @@ export function projectChatActivity(
 ) {
   const keys = new Set<string>();
   const statuses: AgentActivity[] = [];
-  for (const { agent, session, recordId } of sessions) {
+  for (const { agent, session, recordId, phase } of sessions) {
     const key = activityKey(projectPath, agent, session);
     if (keys.has(key)) continue;
     keys.add(key);
     const live = Boolean(liveProject && sameProject(liveProject, projectPath) && liveRunning.has(`${agent}\0${session}`));
-    const status = projectChatStatus(activity[key], turns[key], recordId, live);
+    const status = projectChatStatus(activity[key], turns[key], recordId, live, phase);
     if (status) statuses.push(status);
   }
   return {

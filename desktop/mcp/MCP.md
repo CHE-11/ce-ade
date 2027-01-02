@@ -30,7 +30,7 @@ The repository includes [ce-ade configuration](../../.ce-ade/mcp.json). For Curs
 
 ## Available tools
 
-Each tool accepts an optional `profile`. Omit it for the ordinary debug window, or use `controller` and `agent` with **Run Dev Pair**. For example, call `ui_tree` with `{"profile":"controller","idPrefix":"dev-pair"}` and then repeat with `agent`. Each profile has its own token file and port. The Controller uses `ce-ade-dev-controller.json` on 1424 and the Agent uses `ce-ade-dev-agent.json` on 1423. A missing profile never falls back to a different desktop. Restart an older agent session to load the new tool schema.
+Each tool accepts an optional `profile`. Omit it for the ordinary debug window, or use `pilot` and `host` with **Run Dev Pair**. For example, call `ui_tree` with `{"profile":"pilot","idPrefix":"dev-pair"}` and then repeat with `host`. The Pilot uses port 1424 and the Host uses 1423. Each keeps its original profile directory and token file so existing dev pairings still work. A missing profile never falls back to a different desktop. Restart an older agent session to load the new tool schema.
 
 - `app_status`: reports whether the debug app is reachable, its PID, title, readiness, and snapshot age.
 - `workspace`: returns workspace roots, selection, active repository, dialogs, changed file names, and recent activity.
@@ -48,10 +48,10 @@ node desktop/mcp/dev-server.mjs view --panel connect --id connect-host-toggle
 
 Use the panel key from `workspace` or pass `--tab` with the ID of an existing editor tab. Use `--open` to expand an app combobox, the Projects computer selector, project tree settings or Connect settings. The command scrolls to the requested ID and focuses it when possible. It cannot submit a form or select a menu option.
 
-For example, with **Run Dev Pair** and the Agent's Connect tab active, inspect the open project picker.
+For example, with **Run Dev Pair** and the Host's Connect tab active, inspect the open project picker.
 
 ```sh
-node desktop/mcp/dev-server.mjs view --profile agent --open connect-tab-host-projects-add --id connect-tab-host-projects-add-browse
+node desktop/mcp/dev-server.mjs view --profile host --open connect-tab-host-projects-add --id connect-tab-host-projects-add-browse
 ```
 
 Use the same profile for `ui_tree` and `screenshot`. Pass the option ID as `idPrefix` and look for the exact ID with `inView: true`. Pass it as `targetId` and verify the image shows the intended state. An offscreen or covered element may still be in the layout. If a required state is unavailable, report that gap and use a relevant native test.

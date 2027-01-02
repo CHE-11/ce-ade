@@ -51,13 +51,13 @@ async function open(t, link, peer = crypto.randomUUID()) {
   return Object.assign(session, client);
 }
 
-async function pairPhone(agent, access, name = "Phone", code, signer) {
+async function pairPhone(host, access, name = "Phone", code, signer) {
   const self = await phoneKey(signer);
-  const text = code ?? (await agent.invite(access)).link;
+  const text = code ?? (await host.invite(access)).link;
   const outcome = Promise.withResolvers();
   let match, confirm;
   const cancel = pair({
-    self, name, origin: agent.origin, invitation: invitation(text, companion, agent.origin), paired: outcome.resolve,
+    self, name, origin: host.origin, invitation: invitation(text, companion, host.origin), paired: outcome.resolve,
     update(state) {
       match = state.match ?? match;
       confirm = state.confirm;
@@ -88,99 +88,99 @@ async function setup(t, { git = false } = {}) {
     await run("add", ".");
     await run("commit", "-qm", "base");
   }
-  const agent = Object.assign(await startDaemon(join(root, "agent")), { origin: relay.origin });
-  t.after(agent.stop);
-  relay.allow((await agent.view()).id);
-  const view = await agent.configure({ name: "Office", relay: relay.origin, companion, projects: [project], hosting: true });
+  const host = Object.assign(await startDaemon(join(root, "host")), { origin: relay.origin });
+  t.after(host.stop);
+  relay.allow((await host.view()).id);
+  const view = await host.configure({ name: "Office", relay: relay.origin, companion, projects: [project], hosting: true });
   assert.equal(view.status, "online");
-  return { root, relay, project, agent, view, git: run };
+  return { root, relay, project, host, view, git: run };
 }
 
 test("a computer registers with its allowed ID and hosting ends when it is turned off", { timeout: 60_000 }, async t => {
-  const { agent, project, relay, view } = await setup(t);
+  const { host, project, relay, view } = await setup(t);
   assert.match(view.id, /^[a-f0-9]{64}$/);
   assert.equal(basename(view.projects[0]), "shared");
-  const saved = readFileSync(join(agent.state, "connect", "connect.json"), "utf8");
+  const saved = readFileSync(join(host.state, "connect", "connect.json"), "utf8");
   assert.ok(!("credential" in JSON.parse(saved)));
-  const identity = JSON.parse(readFileSync(join(agent.state, "connect", "identity.json"), "utf8"));
+  const identity = JSON.parse(readFileSync(join(host.state, "connect", "identity.json"), "utf8"));
   assert.ok(!identity.sign.d && !identity.box.d);
-  const phone = await connectPhone(t, await pairPhone(agent, "chat"));
-  assert.equal((await agent.request({ action: "configure", hosting: false })).status, "off");
+  const phone = await connectPhone(t, await pairPhone(host, "chat"));
+  assert.equal((await host.request({ action: "configure", hosting: false })).status, "off");
   await until(() => !phone.connected);
   assert.match(phone.status, /offline/);
-  await assert.rejects(agent.request({ action: "pair", access: "chat" }), /Turn on/);
-  assert.equal((await agent.configure({ hosting: true })).status, "online");
+  await assert.rejects(host.request({ action: "pair", access: "chat" }), /Turn on/);
+  assert.equal((await host.configure({ hosting: true })).status, "online");
   await until(() => phone.connected);
   assert.equal((await phone.call("list", {})).projects.length, 1);
-  await assert.rejects(agent.request({ action: "configure", projects: [join(project, "missing")] }), /existing project/);
+  await assert.rejects(host.request({ action: "configure", projects: [join(project, "missing")] }), /existing project/);
   relay.drop();
-  await until(async () => (await agent.view()).status !== "online");
-  await until(async () => (await agent.view()).status === "online");
+  await until(async () => (await host.view()).status !== "online");
+  await until(async () => (await host.view()).status === "online");
   await until(() => phone.connected);
 });
 
 test("v5 requires the pinned ML-DSA key on reconnect, including the wrapped mobile signer", { timeout: 60_000 }, async t => {
-  const { agent } = await setup(t);
+  const { host } = await setup(t);
   const signer = await createWrappedSigner();
   assert.equal(signer.key.extractable, false);
-  const phone = await pairPhone(agent, "chat", "Mobile", undefined, signer);
+  const phone = await pairPhone(host, "chat", "Mobile", undefined, signer);
   await phone.computer;
   const wrong = await connectPhone(t, { ...phone, self: { ...phone.self, signer: await createWrappedSigner() } });
   assert.equal(wrong.connected, false);
   assert.match(wrong.status, /no longer/);
   const restored = await connectPhone(t, { ...phone, self: structuredClone(phone.self) });
   assert.equal(restored.connected, true);
-  assert.equal((await agent.view()).devices.length, 1);
+  assert.equal((await host.view()).devices.length, 1);
 });
 
 test("a link pairs at once, a code needs both screens, and each works a single time", { timeout: 60_000 }, async t => {
-  const { agent, relay } = await setup(t);
-  const { link, code } = await agent.invite("chat");
+  const { host, relay } = await setup(t);
+  const { link, code } = await host.invite("chat");
   assert.match(code, /^\d{9}$/);
   assert.equal(new URL(link).origin, companion);
   assert.ok(!link.includes(relay.origin));
-  const first = await pairPhone(agent, "", "First", link);
+  const first = await pairPhone(host, "", "First", link);
   assert.equal((await first.computer).name, "Office");
-  assert.equal((await agent.view()).request, null);
-  await assert.rejects((await pairPhone(agent, "", "Late", link)).computer, /expired or/);
-  await assert.rejects((await pairPhone(agent, "", "Late", code)).computer, /expired or/);
+  assert.equal((await host.view()).request, null);
+  await assert.rejects((await pairPhone(host, "", "Late", link)).computer, /expired or/);
+  await assert.rejects((await pairPhone(host, "", "Late", code)).computer, /expired or/);
 
-  const typed = await pairPhone(agent, "", "Typed", (await agent.invite("edit")).code);
+  const typed = await pairPhone(host, "", "Typed", (await host.invite("edit")).code);
   const match = await typed.match();
-  const request = await until(async () => (await agent.view()).request);
+  const request = await until(async () => (await host.view()).request);
   assert.deepEqual(request, { name: "Typed", match });
-  await assert.rejects(agent.request({ action: "approve", match: "00000000" }), /ended/);
-  assert.equal((await agent.view()).devices.length, 1);
-  await agent.request({ action: "approve", match });
+  await assert.rejects(host.request({ action: "approve", match: "00000000" }), /ended/);
+  assert.equal((await host.view()).devices.length, 1);
+  await host.request({ action: "approve", match });
   (await typed.confirm())();
   await typed.computer;
-  assert.deepEqual((await agent.view()).devices.map(d => [d.name, d.role, d.access]), [["First", "controller", "chat"], ["Typed", "controller", "edit"]]);
+  assert.deepEqual((await host.view()).devices.map(d => [d.name, d.role, d.access]), [["First", "pilot", "chat"], ["Typed", "pilot", "edit"]]);
 
-  const declined = await pairPhone(agent, "", "Stranger", (await agent.invite("full")).code);
+  const declined = await pairPhone(host, "", "Stranger", (await host.invite("full")).code);
   await declined.match();
-  await until(async () => (await agent.view()).request);
-  await agent.request({ action: "cancelPairing" });
+  await until(async () => (await host.view()).request);
+  await host.request({ action: "cancelPairing" });
   await assert.rejects(declined.computer, /declined/);
-  const replaced = await agent.invite("full");
-  await agent.invite("full");
-  await assert.rejects((await pairPhone(agent, "", "Stranger", replaced.link)).computer, /expired or/);
-  assert.equal((await agent.view()).devices.length, 2);
+  const replaced = await host.invite("full");
+  await host.invite("full");
+  await assert.rejects((await pairPhone(host, "", "Stranger", replaced.link)).computer, /expired or/);
+  assert.equal((await host.view()).devices.length, 2);
 });
 
 test("another computer pairs by code and by link, and works through its own daemon", { timeout: 90_000 }, async t => {
-  const { root, relay, agent } = await setup(t);
+  const { root, relay, host } = await setup(t);
   const laptop = await startDaemon(join(root, "laptop"));
   t.after(laptop.stop);
-  const { code, link } = await agent.invite("edit");
+  const { code, link } = await host.invite("edit");
   await assert.rejects(laptop.request({ action: "join", code }), /relay's address/);
   await assert.rejects(laptop.request({ action: "join", code: "12345" }), /9-digit/);
-  await assert.rejects(agent.request({ action: "join", code: link }), /this computer/);
-  // A Controller only needs the address. It never registers with the relay.
+  await assert.rejects(host.request({ action: "join", code: link }), /this computer/);
+  // A Pilot only needs the address. It never registers with the relay.
   await laptop.request({ action: "configure", name: "Laptop", relay: relay.origin });
   await laptop.request({ action: "join", code: code.replace(/(...)(...)/, "$1 $2-") });
-  const request = await until(async () => (await agent.view()).request);
+  const request = await until(async () => (await host.view()).request);
   await until(async () => (await laptop.view()).joining.match === request.match);
-  await agent.request({ action: "approve", match: request.match });
+  await host.request({ action: "approve", match: request.match });
   await until(async () => (await laptop.view()).joining.confirm);
   assert.equal((await laptop.view()).devices.length, 0);
   await assert.rejects(laptop.request({ action: "confirmJoin", match: "wrong" }), /changed/);
@@ -190,7 +190,7 @@ test("another computer pairs by code and by link, and works through its own daem
     return joining.closed && joining;
   });
   const [device] = (await laptop.view()).devices;
-  assert.deepEqual([device.id, device.name, device.role, device.access], [joined.device, "Office", "agent", null]);
+  assert.deepEqual([device.id, device.name, device.role, device.access], [joined.device, "Office", "host", null]);
   assert.equal((await laptop.view()).status, "off");
 
   const session = await open(t, daemonLink(laptop.request, device.id));
@@ -208,10 +208,10 @@ test("another computer pairs by code and by link, and works through its own daem
   await until(() => session.connected);
   assert.match((await session.call("read", { chat })).history.at(-1).text, /Hello from the office/);
 
-  await agent.request({ action: "forget", device: (await agent.view()).devices[0].id });
+  await host.request({ action: "forget", device: (await host.view()).devices[0].id });
   await until(() => /no longer has access/.test(session.status));
   // The same computer can pair again, and a link needs no comparison.
-  await laptop.request({ action: "join", code: (await agent.invite("chat")).link });
+  await laptop.request({ action: "join", code: (await host.invite("chat")).link });
   await until(async () => (await laptop.view()).joining.device === device.id);
   assert.equal((await laptop.view()).devices.length, 1);
   const again = await open(t, daemonLink(laptop.request, device.id));
@@ -221,10 +221,10 @@ test("another computer pairs by code and by link, and works through its own daem
 });
 
 test("two devices share turns, questions, approvals and the queue without a window", { timeout: 90_000 }, async t => {
-  const { root, agent, project } = await setup(t, { git: true });
-  const alice = await pairPhone(agent, "phone", "Alice");
+  const { root, host, project } = await setup(t, { git: true });
+  const alice = await pairPhone(host, "phone", "Alice");
   const a = await connectPhone(t, alice);
-  const b = await connectPhone(t, await pairPhone(agent, "chat", "Bob"));
+  const b = await connectPhone(t, await pairPhone(host, "chat", "Bob"));
   const list = await a.call("list", {});
   await b.call("list", {});
   const workspace = list.workspaces[0].id;
@@ -248,7 +248,7 @@ test("two devices share turns, questions, approvals and the queue without a wind
   await assert.rejects(a.call("create", { ...create, project: 1 }, operation), /different request/);
 
   // A chat of a project that is not shared stays invisible.
-  const chats = join(agent.state, "chats"), hidden = "chat-" + crypto.randomUUID(), other = join(root, "private");
+  const chats = join(host.state, "chats"), hidden = "chat-" + crypto.randomUUID(), other = join(root, "private");
   mkdirSync(other);
   const record = JSON.parse(readFileSync(join(chats, chat + ".json"), "utf8"));
   writeFileSync(join(chats, hidden + ".json"), JSON.stringify({ ...record, record_id: hidden, cwd: other }));
@@ -260,7 +260,7 @@ test("two devices share turns, questions, approvals and the queue without a wind
   const turn = crypto.randomUUID();
   await assert.rejects(a.call("send", { chat, mode: "full-access", turn: crypto.randomUUID(), text: "say skipped" }), /Unknown host agent mode/);
   await assert.rejects(a.call("send", { chat, turn: crypto.randomUUID(), model: "--flag", text: "say skipped" }), /model available/);
-  assert.deepEqual(list.models.fake, [], "a new Agent has no cached models");
+  assert.deepEqual(list.models.fake, [], "a new Host has no cached models");
   assert.deepEqual(await a.call("models", { provider: "fake" }), { refreshed: true });
   const discovered = await a.call("list", {});
   assert.deepEqual(discovered.models.fake, ["fixture", "fixture-fast"]);
@@ -297,7 +297,10 @@ test("two devices share turns, questions, approvals and the queue without a wind
   await assert.rejects(b.call("create", { ...continuation, source: hidden }), /unavailable/);
   await assert.rejects(b.call("create", { ...continuation, project: 0, workspace }), /unavailable/);
   const copy = await b.call("create", continuation);
-  assert.deepEqual((await b.call("read", copy)).history, (await b.call("read", { chat })).history);
+  // The Host copies visible messages, not the prompt prefix that records invoked skills.
+  const original = (await b.call("read", { chat })).history;
+  assert.equal(original[0].skillCount, 0);
+  assert.deepEqual((await b.call("read", copy)).history, [{ ...original[0], skillCount: null }, ...original.slice(1)]);
   for (const choice of ["deny", "once"]) {
     const turn = crypto.randomUUID();
     await b.call("send", { chat, turn, text: "ask edit ran.txt" });
@@ -353,21 +356,21 @@ test("two devices share turns, questions, approvals and the queue without a wind
 });
 
 test("sharing all follows local folders and restores manual shares", { timeout: 60_000 }, async t => {
-  const { root, agent, project } = await setup(t);
-  const phone = await connectPhone(t, await pairPhone(agent, "phone"));
+  const { root, host, project } = await setup(t);
+  const phone = await connectPhone(t, await pairPhone(host, "phone"));
   const second = join(root, "second");
   mkdirSync(second);
   const original = await phone.call("list", {});
-  const view = await agent.configure({ shareAll: true, localProjects: [second, second, root, join(root, "missing")] });
+  const view = await host.configure({ shareAll: true, localProjects: [second, second, root, join(root, "missing")] });
   assert.equal(view.shareAll, true);
   assert.deepEqual(view.projects, [second]);
   assert.deepEqual((await phone.call("list", {})).projects, [second]);
-  const sync = paths => agent.request({ action: "syncProjects", localProjects: paths });
+  const sync = paths => host.request({ action: "syncProjects", localProjects: paths });
   await sync([project, second]);
   assert.equal((await phone.call("list", {})).projects.length, 2);
   await sync([]);
   assert.deepEqual((await phone.call("list", {})).projects, []);
-  await agent.configure({ shareAll: false });
+  await host.configure({ shareAll: false });
   await sync([second]);
   const restored = await phone.call("list", {});
   assert.deepEqual(restored.projects, original.projects);
@@ -375,17 +378,17 @@ test("sharing all follows local folders and restores manual shares", { timeout: 
 });
 
 test("access levels limit files, Git and programs, and a change applies at once", { timeout: 90_000 }, async t => {
-  const { agent } = await setup(t, { git: true });
-  const phone = await connectPhone(t, await pairPhone(agent, "chat"));
+  const { host } = await setup(t, { git: true });
+  const phone = await connectPhone(t, await pairPhone(host, "chat"));
   const list = await phone.call("list", {});
   const main = list.workspaces[0].id;
   const { chat } = await phone.call("create", { project: 0, provider: "fake" });
   const catalog = await phone.call("list", {});
   const workspace = catalog.chats.find(row => row.id === chat).workspace;
   assert.notEqual(workspace, main);
-  const { id: device } = (await agent.view()).devices[0];
+  const { id: device } = (await host.view()).devices[0];
   const level = async access => {
-    await agent.request({ action: "update", device, access });
+    await host.request({ action: "update", device, access });
     return phone.call("list", {});
   };
   const save = async (space, text) => {
@@ -416,9 +419,9 @@ test("access levels limit files, Git and programs, and a change applies at once"
 });
 
 test("the Explorer changes and transfers files as far as the access level goes", { timeout: 90_000 }, async t => {
-  const { agent, project } = await setup(t, { git: true });
-  const phone = await connectPhone(t, await pairPhone(agent, "edit"));
-  const other = await connectPhone(t, await pairPhone(agent, "edit", "Other"));
+  const { host, project } = await setup(t, { git: true });
+  const phone = await connectPhone(t, await pairPhone(host, "edit"));
+  const other = await connectPhone(t, await pairPhone(host, "edit", "Other"));
   const { chat } = await phone.call("create", { project: 0, provider: "fake" });
   await other.call("list", {});
   const catalog = await phone.call("list", {});
@@ -467,14 +470,14 @@ test("the Explorer changes and transfers files as far as the access level goes",
   await phone.call("upload", { upload: image, offset: 0 });
   await assert.rejects(phone.call("send", { ...send, turn: crypto.randomUUID(), images: [image] }), /missing/);
 
-  const device = (await agent.view()).devices.find(row => row.name === "Phone").id;
-  await agent.request({ action: "update", device, access: "chat" });
+  const device = (await host.view()).devices.find(row => row.name === "Phone").id;
+  await host.request({ action: "update", device, access: "chat" });
   assert.equal((await phone.call("stat", { workspace, path: target.path })).size, bytes.length);
   for (const [op, params] of [["newFolder", { path: "no" }], ["removePath", { path: "assets" }],
     ["movePath", { path: "assets", destination: "no", replace: false }], ["place", { ...target, upload, path: "no" }]]) {
     await assert.rejects(phone.call(op, { workspace, ...params }), /access does not include/);
   }
-  await agent.request({ action: "update", device, access: "phone" });
+  await host.request({ action: "update", device, access: "phone" });
   for (const [op, params] of [["stat", { workspace, path: "papers" }], ["fileIndex", { workspace }], ["download", { workspace, path: target.path, offset: 0 }],
     ["upload", { upload, offset: 0, data: "" }], ["send", { ...send, turn: crypto.randomUUID(), images: [] }]]) {
     await assert.rejects(phone.call(op, params), /access does not include/);
@@ -482,10 +485,10 @@ test("the Explorer changes and transfers files as far as the access level goes",
 });
 
 test("agents only read a folder without Git, unless the device has full control", { timeout: 60_000 }, async t => {
-  const { agent, project } = await setup(t);
-  const owner = await connectPhone(t, await pairPhone(agent, "full", "Owner"));
-  const guest = await connectPhone(t, await pairPhone(agent, "edit", "Guest"));
-  const guestId = (await agent.view()).devices.find(device => device.name === "Guest").id;
+  const { host, project } = await setup(t);
+  const owner = await connectPhone(t, await pairPhone(host, "full", "Owner"));
+  const guest = await connectPhone(t, await pairPhone(host, "edit", "Guest"));
+  const guestId = (await host.view()).devices.find(device => device.name === "Guest").id;
   const { chat } = await guest.call("create", { project: 0, provider: "fake" });
   const file = join(project, "ran.txt");
   const send = async (client, values) => {
@@ -495,7 +498,7 @@ test("agents only read a folder without Git, unless the device has full control"
   };
   const ended = () => until(async () => !(await owner.call("read", { chat })).turn);
   for (const access of ["edit", "chat", "phone"]) {
-    await agent.request({ action: "update", device: guestId, access });
+    await host.request({ action: "update", device: guestId, access });
     // A provider that never asks gets the same limit, because the whole turn is read-only.
     await send(guest, { text: "ask edit ran.txt" });
     await ended();
@@ -515,15 +518,15 @@ test("agents only read a folder without Git, unless the device has full control"
 });
 
 test("a phone answers what a chat in this computer's own window asks", { timeout: 60_000 }, async t => {
-  const { agent, project } = await setup(t);
-  const phone = await connectPhone(t, await pairPhone(agent, "phone"));
+  const { host, project } = await setup(t);
+  const phone = await connectPhone(t, await pairPhone(host, "phone"));
   const { chat } = await phone.call("create", { project: 0, provider: "fake" });
-  const session = JSON.parse(readFileSync(join(agent.state, "chats", chat + ".json"), "utf8")).name;
+  const session = JSON.parse(readFileSync(join(host.state, "chats", chat + ".json"), "utf8")).name;
   const ran = () => existsSync(join(project, "ran.txt")) ? readFileSync(join(project, "ran.txt"), "utf8").trim().split("\n") : [];
   // The same message that a window sends. Full Access asks here only about what the user listed.
   const start = async (prompt, window = true) => {
     const turn = crypto.randomUUID();
-    await agent.call({ op: "prompt", spec: { turn, chat, provider: "fake", cwd: project, text: prompt, access: "full", rules: { window, worktree: null, memory: {},
+    await host.call({ op: "prompt", spec: { turn, chat, provider: "fake", cwd: project, text: prompt, access: "full", rules: { window, worktree: null, memory: {},
       request: { turnId: turn, project, agent: "fake", session, recordId: chat, prompt, permissionMode: "full-access", alwaysAsk: ["cargo", "npm"] } } } });
     return turn;
   };
@@ -570,8 +573,8 @@ test("a phone answers what a chat in this computer's own window asks", { timeout
 });
 
 test("worktrees report shared changes against main, not the upstream or the selected chat", { timeout: 60_000 }, async t => {
-  const { root, agent, project, git } = await setup(t, { git: true });
-  const desktop = await connectPhone(t, await pairPhone(agent, "chat", "Controller"));
+  const { root, host, project, git } = await setup(t, { git: true });
+  const desktop = await connectPhone(t, await pairPhone(host, "chat", "Pilot"));
   const [main] = (await desktop.call("list", {})).workspaces;
   const rows = () => desktop.call("worktrees", {});
   assert.deepEqual(await rows(), [{ id: main.id, managed: false, project: "shared", branch: "main", dirty: false, ahead: false }]);
@@ -599,9 +602,9 @@ test("worktrees report shared changes against main, not the upstream or the sele
 });
 
 test("reviewed changes merge, publish and retire without touching anything else", { timeout: 120_000 }, async t => {
-  const { root, agent, project, git } = await setup(t, { git: true });
-  const desktop = await connectPhone(t, await pairPhone(agent, "full", "Desktop"));
-  const mobile = await connectPhone(t, await pairPhone(agent, "full", "Phone"));
+  const { root, host, project, git } = await setup(t, { git: true });
+  const desktop = await connectPhone(t, await pairPhone(host, "full", "Desktop"));
+  const mobile = await connectPhone(t, await pairPhone(host, "full", "Phone"));
   const main = (await desktop.call("list", {})).workspaces[0];
   const { chat } = await desktop.call("create", { project: 0, workspace: main.id, provider: "fake" });
   const catalog = await mobile.call("list", {});
@@ -677,17 +680,17 @@ test("reviewed changes merge, publish and retire without touching anything else"
 });
 
 test("turning remote access off ends the terminals that a device opened", { timeout: 60_000 }, async t => {
-  const { root, agent, project } = await setup(t);
+  const { root, host, project } = await setup(t);
   const beat = join(root, "beat.txt");
   writeFileSync(join(project, "beat.mjs"), `import { writeFileSync } from "node:fs";
 setInterval(() => writeFileSync(${JSON.stringify(beat)}, String(Date.now())), 50);
 setTimeout(() => process.exit(), 40_000);`);
-  const phone = await connectPhone(t, await pairPhone(agent, "full"));
+  const phone = await connectPhone(t, await pairPhone(host, "full"));
   const workspace = (await phone.call("list", {})).workspaces[0].id;
   const { id: run } = await phone.call("launch", { workspace });
   await phone.call("control", { workspace, run, action: { kind: "input", text: "node beat.mjs\r" } });
   await until(() => existsSync(beat));
-  await agent.request({ action: "configure", hosting: false });
+  await host.request({ action: "configure", hosting: false });
   // The program writes every 50 ms while it lives.
   await until(async () => {
     const last = readFileSync(beat, "utf8");
@@ -697,8 +700,8 @@ setTimeout(() => process.exit(), 40_000);`);
 });
 
 test("projects can change while work continues, and a restarted daemon hosts again", { timeout: 90_000 }, async t => {
-  const { root, agent, project } = await setup(t);
-  const phone = await pairPhone(agent, "phone");
+  const { root, host, project } = await setup(t);
+  const phone = await pairPhone(host, "phone");
   const session = await connectPhone(t, phone);
   await session.call("list", {});
   const { chat } = await session.call("create", { project: 0, provider: "fake" });
@@ -708,21 +711,21 @@ test("projects can change while work continues, and a restarted daemon hosts aga
   await session.call("send", { chat, turn: crypto.randomUUID(), text: "say Queued", queue: true });
   const second = join(root, "second");
   mkdirSync(second);
-  await agent.request({ action: "configure", projects: [project, second] });
+  await host.request({ action: "configure", projects: [project, second] });
   assert.equal((await session.call("list", {})).projects.length, 2);
   const live = await session.call("live", { chat, turn, offset: 0 });
   assert.equal((await session.call("read", { chat })).queue.length, 1);
-  await agent.request({ action: "configure", projects: [second] });
+  await host.request({ action: "configure", projects: [second] });
   assert.equal((await session.call("list", {})).chats.length, 0);
   await assert.rejects(session.call("question", { chat, turn, request: live.requests[0].id, answers: ["Yes"] }), /unavailable/);
-  await agent.request({ action: "configure", projects: [project] });
+  await host.request({ action: "configure", projects: [project] });
   await session.call("question", { chat, turn, request: live.requests[0].id, answers: ["Yes"] });
   await until(async () => (await session.call("read", { chat })).history.at(-1)?.text.includes("Queued"));
 
-  await agent.configure({ shareAll: true, localProjects: [project, second] });
-  await agent.stop();
+  await host.configure({ shareAll: true, localProjects: [project, second] });
+  await host.stop();
   await until(() => !session.connected);
-  const restarted = await startDaemon(join(root, "agent"));
+  const restarted = await startDaemon(join(root, "host"));
   t.after(restarted.stop);
   await until(async () => (await restarted.view()).status === "online");
   await until(() => session.connected);
@@ -760,7 +763,7 @@ test("the command line hosts, pairs and stops outside the checkout", { timeout: 
   const { link } = await until(async () => (await daemon.request({ action: "state" })).invite);
   await (await pairPhone({ origin: relay.origin }, "", "Phone", link)).computer;
   const devices = await cli(["devices"]);
-  assert.match(devices, /controller\s+chat\s+Phone/);
+  assert.match(devices, /pilot\s+chat\s+Phone/);
   const id = devices.slice(0, 16);
   await cli(["access", id, "full"]);
   assert.match(await cli(["devices"]), /full/);

@@ -23,10 +23,10 @@ export function remainingSkills(skills: PickedSkill[], spans: { token: string }[
   return [...kept.values()];
 }
 
-/** Use the Agent's existing skill group format without sending Controller paths or sibling files. */
+/** Use the Host's existing skill group format without sending Pilot paths or sibling files. */
 export async function remotePrompt({ text, skills }: RemoteDraft, read: typeof readSkillBody) {
   if (!skills.length) return text;
-  const intro = "The user invoked these skills for this message. Follow the instructions below. Only the included text is available from the Controller.";
+  const intro = "The user invoked these skills for this message. Follow the instructions below. Only the included text is available from the Pilot.";
   const end = "<!-- end of skills -->";
   const blocks = [intro];
   const encoder = new TextEncoder();
@@ -36,7 +36,7 @@ export async function remotePrompt({ text, skills }: RemoteDraft, read: typeof r
     if (!data || data.name.trim() !== skill.name) {
       throw Error(`Could not load ${skill.name}. Remove its mention or select the skill again.`);
     }
-    const block = [`### ${skill.name}`, "Folder: Controller (text only)", data.description, data.body]
+    const block = [`### ${skill.name}`, "Folder: Pilot (text only)", data.description, data.body]
       .filter(Boolean).join("\n").replaceAll(end, "&lt;!-- end of skills --&gt;");
     size += encoder.encode(block).length + 2;
     if (size > 64 * 1024) throw Error("Message and selected skills exceed 64 KiB. Remove a skill or shorten the message.");
@@ -45,7 +45,7 @@ export async function remotePrompt({ text, skills }: RemoteDraft, read: typeof r
   return [...blocks, end, text].join("\n\n");
 }
 
-/** The Agent searches for literal substrings. The popover indexes Unicode characters, not UTF-16 units. */
+/** The Host searches for literal substrings. The popover indexes Unicode characters, not UTF-16 units. */
 function matchIndices(path: string, query: string) {
   if (!query) return [];
   const offset = path.toLowerCase().lastIndexOf(query.toLowerCase());
@@ -55,7 +55,7 @@ function matchIndices(path: string, query: string) {
 }
 
 export async function remoteMentionHits(client: Pick<Daemon, "call">, workspace: string, query: string, limit: number): Promise<MentionHit[]> {
-  // The Agent requires a nonempty search term. Browse the directory for @ and folder clicks.
+  // The Host requires a nonempty search term. Browse the directory for @ and folder clicks.
   const entries = !query || query.endsWith("/")
     ? await client.call("entries", { workspace, path: query.slice(0, -1) })
     : (await client.call("search", { workspace, query, content: false })).matches;

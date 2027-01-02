@@ -1,13 +1,15 @@
 /** A piece of editor context the user attached to the next agent prompt. */
 export type AgentContext = {
   id: string;
-  /** Project-relative path. A page element uses the page URL. */
+  /** Project-relative path, page URL, or display label for a clipboard attachment. */
   path: string;
   startLine: number | null;
   endLine: number | null;
   /** The selected text. Null attaches the whole file or folder by path. */
   text: string | null;
   language: string;
+  /** Clipboard text is self-contained, never a file to resolve or open. */
+  pasted?: boolean;
   /** Diagnostics reported on the attached lines when the context was captured. */
   diagnostics?: string[];
   /** The path is a directory. The prompt mentions it with a trailing slash. */
@@ -104,6 +106,30 @@ export function requestAgentFocus() {
 }
 
 export type AgentContextInput = Omit<AgentContext, "id">;
+
+/** Bound both unbroken strings and the number of lines WebView would insert. */
+export function isLargePaste(text: string) {
+  if (text.length > 8192) return true;
+  let lines = 1;
+  for (const _ of text.matchAll(/\r\n|[\r\n]/g)) if (++lines > 100) return true;
+  return false;
+}
+
+export function pastedTextContext(text: string, code = false): AgentContextInput {
+  const path = `Pasted ${code ? "code" : "text"} · ${text.length.toLocaleString()} chars`;
+  return { pasted: true, path, text, startLine: null, endLine: null, language: "" };
+}
+
+/** The prompt includes pasted text, so bound the total even when copying several chips. */
+export function pasteLimitError(context: AgentContextInput[]) {
+  const length = context.reduce((sum, item) => sum + (item.pasted ? item.text?.length ?? 0 : 0), 0);
+  return length > 2_000_000 ? "Pasted text exceeds 2 million characters. Attach a project file or paste a smaller excerpt." : null;
+}
+
+/** Like a screenshot, pasted text can be sent without an additional caption. */
+export function hasPromptAttachment(context: AgentContext[], media: readonly unknown[]) {
+  return media.length > 0 || context.some(item => item.pasted && item.text);
+}
 
 export function pathMentionToken(path: string, folder = false) {
   const label = path.replace(/[\\/]+$/, "") + (folder ? "/" : "");

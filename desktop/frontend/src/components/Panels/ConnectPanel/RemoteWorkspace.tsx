@@ -27,8 +27,8 @@ import type { ComposerInputHandle } from "../../Agent/ComposerInput";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Files, Folder, FolderTree, GitBranch, MessageSquarePlus, Paperclip, RefreshCw, SquareTerminal, TextSearch, TreePine } from "lucide-react";
 import type { ConnectDevice } from "../../../../../types/git";
-import { useAgentRuns, useFollowAgentRuns } from "@/lib/connect/runs";
-import { useFollowAgentFiles } from "@/lib/connect/agent-files";
+import { useHostRuns, useFollowHostRuns } from "@/lib/connect/runs";
+import { hostWorkspaceKey, useFollowHostFiles } from "@/lib/connect/host-files";
 import { hostPresetProblem, hostProviders, presetMode } from "@/lib/connect/host-presets";
 import { addPictures, clearPictures, movePictures, PICTURE_TYPES, removePicture, usePictures } from "@/lib/connect/pictures";
 import { clipboardMediaFiles } from "@/lib/agent-media";
@@ -311,7 +311,7 @@ function Chats({ host, name, session, drafts, wide, visible, covered }: {
   const files = catalog?.files === "read" || catalog?.files === "write";
   const execution = catalog?.execution;
   const canRun = !!(execution?.terminal || execution?.tasks.length);
-  useFollowAgentRuns(host, session, space?.id, visible && canRun);
+  useFollowHostRuns(host, session, space?.id, visible && canRun);
   const tool = !files || (view === "changes" ? !reviewSpace?.git : !space) ? "chats" : view;
   const split = wide && !!selected && tool === "files";
   const showChat = split || tool === "chats";
@@ -395,7 +395,7 @@ function Chats({ host, name, session, drafts, wide, visible, covered }: {
   const place = (folder ? fileName(folder) : "Files") + (space?.managed ? " / " + space.name : "");
   const activeFile = tool === "files" && opened?.path || "";
   const fileTab = (path: string) => "file:" + space?.id + ":" + path;
-  useFollowAgentFiles({
+  useFollowHostFiles({
     host, session, workspace: files && explorer ? space?.id : undefined, git: !!space?.git, computer: name, title: place,
     writable: space?.writable ?? false, active: opened?.path || undefined,
     closeProjectsExplorer: projectsExplorerOpen ? closeProjectsExplorer : undefined,
@@ -431,7 +431,7 @@ function Chats({ host, name, session, drafts, wide, visible, covered }: {
       keybinding: shortcutBinding("show-tasks", bindings), run: () => useLayout.getState().toggleTool("tasks") },
     { id: "new-terminal", label: "New terminal", group: "Terminal", global: true,
       keybinding: shortcutBinding("new-terminal", bindings), disabled: !execution?.terminal || !online || !space,
-      run: () => useAgentRuns.getState().current?.launch() },
+      run: () => useHostRuns.getState().current?.launch() },
     { id: "agent-new-chat", label: "New agent chat", group: "Agent", global: true,
       keybinding: shortcutBinding("agent-new-chat", bindings), disabled: !space || !canCreate,
       run: () => void create() },
@@ -516,8 +516,8 @@ function Chats({ host, name, session, drafts, wide, visible, covered }: {
             }}>
             <Icon id={"daemon-" + id + "-icon"} size={14}/>{wide && id === "changes" && label}
           </button>)}
-        {space && canRun && <button id="daemon-runs-tab" type="button" aria-label="Show Agent terminal"
-          title={["Show Agent terminal", shortcutLabel("toggle-terminal", bindings)].filter(Boolean).join(" · ")}
+        {space && canRun && <button id="daemon-runs-tab" type="button" aria-label="Show Host terminal"
+          title={["Show Host terminal", shortcutLabel("toggle-terminal", bindings)].filter(Boolean).join(" · ")}
           className={button} onClick={() => useLayout.getState().showTool(execution?.terminal ? "terminal" : "tasks")}>
           <SquareTerminal id="daemon-runs-icon" size={14}/>
         </button>}
@@ -612,7 +612,7 @@ function ChatSession({ host, computer, attach, providers, unavailable, branch, s
   const [result, setResult] = useState<{ request: typeof request; hits: MentionHit[]; error?: string }>();
   const current = request && result?.request === request ? result : undefined;
   const searching = !!request && !current;
-  // Don't offer the first library skill as the default for a bare @ while waiting for the Agent.
+  // Don't offer the first library skill as the default for a bare @ while waiting for the Host.
   const choices = useComposerMentionItems(searching && !mention?.query ? null : mention ?? null, commands, current?.hits ?? noHits);
   // Keep the user's highlighted row when a slower file search adds results above it.
   const [choiceKey, setChoiceKey] = useState<string>();
@@ -686,7 +686,7 @@ function ChatSession({ host, computer, attach, providers, unavailable, branch, s
     const box = document.getElementById(sid("agent-composer"));
     const drop = (event: Event) => {
       const { project, relativePath } = (event as CustomEvent<{ project?: string; relativePath?: string }>).detail ?? {};
-      if (relativePath && workspace && project === "ce-ade-agent:" + host + "/" + workspace) mentionFile.current?.(relativePath);
+      if (relativePath && workspace && project === hostWorkspaceKey(host, workspace)) mentionFile.current?.(relativePath);
     };
     box?.addEventListener("ce-ade-attach-path", drop);
     return () => {
@@ -794,7 +794,7 @@ function ChatSession({ host, computer, attach, providers, unavailable, branch, s
 
   const items = useMemo(() => remoteTranscript(history, live), [history, live]);
   const startedAt = useMemo(() => Date.now(), [running]);
-  // There is no Controller project or local provider session associated with these messages.
+  // There is no Pilot project or local provider session associated with these messages.
   const remote: SessionState = {
     key, agent, name: chat, recordId: chat, items, historyLoaded: !!history, readingHistory: !history, readingOlder: busy,
     running: running ? { turnId: running, startedAt, prompt: live?.prompt ?? "", context: [], cancelling: false, workMode: mode } : null,
@@ -824,7 +824,7 @@ function ChatSession({ host, computer, attach, providers, unavailable, branch, s
       {(error || unread) && <div id="daemon-chat-error" role="alert" className="text-red-400">{error || unread} <Button id="daemon-reload" size="xs" disabled={!online} onClick={() => { setError(""); refresh(n => n + 1); }}>Reload</Button></div>}
       {ready && invalid && <p id="daemon-invalid" role="alert">{installed
         ? "Choose an available model, thinking level and mode to send."
-        : "This provider is unavailable on the Agent. Choose another provider."}</p>}
+        : "This provider is unavailable on the Host. Choose another provider."}</p>}
       {installed && probe?.error && <p id="daemon-model-error" role="status" className="text-amber-400">{probe.error}</p>}
     </div>}
     composer={{

@@ -4,23 +4,23 @@ import { desktops } from "../../src/components/CompanionShell";
 import { blank, projectList } from "../../src/lib/list-filters";
 import type { Feed } from "../../src/lib/feed";
 
-it("keeps unfinished chats and counts a conversation with two actions once", () => {
-  const chats = ["done", "idle", "cancelled", "running", "attention", "failure"].map(
+it("counts requests, unread completions and failures, not ordinary activity", () => {
+  const chats = ["done", "idle", "cancelled", "running", "attention", "failure", "unknown"].map(
     (status) => ({ status, actions: [] }) as unknown as Chat,
   );
   chats.push({
-    ...chats[0],
+    ...chats[3],
     actions: [
       { id: "1", kind: "approval", title: "Run", body: "" },
       { id: "2", kind: "plan", title: "Review", body: "" },
     ],
   });
   expect(chats.filter(needsAttention).map((c) => c.status)).toEqual([
-    "running",
     "attention",
     "failure",
-    "done",
+    "running",
   ]);
+  expect(needsAttention({ ...chats[1], error: "Message not sent" })).toBe(true);
   expect(chats.filter((c) => needsAttention(c) && c.actions.length)).toHaveLength(1);
 });
 it("keeps creation, sending and approval permissions independent", () => {

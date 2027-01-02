@@ -47,8 +47,8 @@ export const useHostProjects = create<{
   source?: HostProjects; pending?: Navigation; archiving: ReadonlySet<string>; seen: Seen;
 }>(() => ({ archiving: new Set(), seen: new Map() }));
 
-// The Agent clears the live turn ID on completion. Its saved timestamp identifies
-// the reply that this Controller viewed, even across catalog refreshes and tab switches.
+// The Host clears the live turn ID on completion. Its saved timestamp identifies
+// the reply that this Pilot viewed, even across catalog refreshes and tab switches.
 export function markHostSeen(host: string, chat: Chat) {
   if (chat.running || chat.waiting || chat.outcome !== "done") return;
   const key = JSON.stringify([host, chat.id]);
@@ -164,7 +164,7 @@ export function hostChatTitle(title: string) {
 }
 
 /** Feed the normal tree, including its ordering, provider groups and Focus
- * list. Use opaque keys instead of passing Agent paths to Controller services. */
+ * list. Use opaque keys instead of passing Host paths to Pilot services. */
 export function hostProjectTree(host: string, source: HostProjects | undefined, view: ProjectsTreeView, compare: Tree["compareProjects"], seen: Seen) {
   const catalog = source?.catalog;
   const spaces = catalog?.workspaces ?? [];

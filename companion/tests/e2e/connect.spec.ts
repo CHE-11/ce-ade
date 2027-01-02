@@ -2,11 +2,11 @@ import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { startRelay, startDaemon, target, type Agent } from "./computer";
+import { startRelay, startDaemon, target, type Host } from "./computer";
 
 const origin = "http://127.0.0.1:3000";
 let relay: Awaited<ReturnType<typeof startRelay>>;
-let root: string, project: string, agent: Agent;
+let root: string, project: string, host: Host;
 
 test.describe.configure({ mode: "serial" });
 test.use({ hasTouch: true, viewport: { width: 375, height: 780 }, reducedMotion: "reduce" });
@@ -19,15 +19,15 @@ test.beforeAll(async () => {
   git("init", "-q", "-b", "main");
   git("add", ".");
   git("commit", "-qm", "base");
-  agent = await startDaemon(join(root, "agent"));
+  host = await startDaemon(join(root, "host"));
   relay = await startRelay(3001, origin);
-  relay.allow((await agent.view()).id);
-  const view = await agent.configure({ name: "Office", relay: "http://127.0.0.1:3001", companion: origin, projects: [project], hosting: true });
+  relay.allow((await host.view()).id);
+  const view = await host.configure({ name: "Office", relay: "http://127.0.0.1:3001", companion: origin, projects: [project], hosting: true });
   expect(view.status).toBe("online");
 });
 test.afterAll(async () => {
   relay?.close();
-  await agent?.stop();
+  await host?.stop();
   try { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
   catch { /* A process that is still ending can hold a file. */ }
 });
@@ -41,7 +41,7 @@ async function fits(page: Page, widths = [320, 375, 768, 1440]) {
 }
 
 async function pairByLink(page: Page, access: string) {
-  const { link } = await agent.invite(access);
+  const { link } = await host.invite(access);
   await page.goto(link);
   // Opening a link that someone sent is not enough. The person has to confirm it.
   await expect(page.locator("#invitation-status")).toBeVisible();
@@ -63,16 +63,16 @@ test("a typed code needs the same letters on both screens", async ({ page }) => 
   await expect(page.locator("#pairing-error")).toContainText("code expired");
 
   await page.getByLabel("Phone name").fill("Pocket");
-  await code.fill((await agent.invite("chat")).code);
+  await code.fill((await host.invite("chat")).code);
   await connect.tap();
   const match = await page.locator("#pairing-match").textContent();
-  await expect.poll(async () => (await agent.view()).request).toEqual({ name: "Pocket", match });
+  await expect.poll(async () => (await host.view()).request).toEqual({ name: "Pocket", match });
   await fits(page);
-  await agent.request({ action: "approve", match });
+  await host.request({ action: "approve", match });
   await page.locator("#pairing-confirm").tap();
   await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
   await expect(page.getByRole("button", { name: "New chat in shared" }).first()).toBeVisible();
-  await expect.poll(async () => (await agent.view()).devices[0]).toMatchObject({ name: "Pocket", role: "controller", access: "chat", online: true });
+  await expect.poll(async () => (await host.view()).devices[0]).toMatchObject({ name: "Pocket", role: "pilot", access: "chat", online: true });
 });
 
 test("a paired phone starts a chat, answers it, edits a file and returns after a reload", async ({ page }) => {
@@ -169,7 +169,7 @@ test("a paired phone starts a chat, answers it, edits a file and returns after a
   await expect(page.locator(".chatRow.result:visible")).toHaveCount(0);
   await expect(notice).toHaveCount(0);
 
-  const device = (await agent.view()).devices.find(device => device.access === "edit")!;
-  await agent.request({ action: "forget", device: device.id });
+  const device = (await host.view()).devices.find(device => device.access === "edit")!;
+  await host.request({ action: "forget", device: device.id });
   await expect(page.getByText(/no longer has access/).first()).toBeVisible();
 });

@@ -1,7 +1,7 @@
 import { createPortal } from "react-dom";
 import { ALL_COMPUTERS_VALUE, ComputerSelector } from "./ComputerSelector";
 import { WorktreeSelector } from "./WorktreeSelector";
-import { useAgentComputers } from "../ConnectPanel/RemoteWorkbench";
+import { useHostComputers } from "../ConnectPanel/RemoteWorkbench";
 import { ChatWorkspaceContext } from "../../ChatMode/ChatWorkspaceContext";
 import { SavedChatRow, useSyncedChat } from "../../Agent/SavedChatRow";
 import { AgentApprovalIcon } from "../../Agent/AgentApprovalIcon";
@@ -79,7 +79,7 @@ import { isDraft } from "../../../lib/unused-chats";
 import { activeTabOf, closeAgentEditorTabs, listedAgentTabs, listedTabs, tabTitle, useEditor, type Tab } from "../../../lib/stores/editor";
 import { useLayout } from "../../../lib/stores/layout";
 import { useTasks } from "../../../lib/stores/tasks";
-import { useAgentRuns } from "@/lib/connect/runs";
+import { useHostRuns } from "@/lib/connect/runs";
 import { summarizeTerminals, terminalLabel, terminalStatus, useTerminals, type TerminalStatus, type TerminalTab } from "../../../lib/stores/terminals";
 import { ALL_PROJECTS_ID, groupIdOf, useProjects } from "../../../lib/stores/projects";
 import { useSettings } from "../../../lib/stores/settings";
@@ -106,6 +106,10 @@ import { PanelRows, usePanelScroll } from "../../PanelRows";
 import { beginComposerDrag } from "../../../lib/composer-drag";
 import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, PROJECT_DROP_EVENT, projectFolders, projectTabDrop, type ProjectDrop } from "../../../lib/agent-context";
 import { openNewAgentChat } from "../../../lib/reuse-editor-tab";
+import { Network } from "lucide-react";
+import { openNewOrchestrator, useOrchestratorAvailability } from "../../../lib/orchestrator";
+import { orchestrationRows } from "./orchestrator-tree";
+import { managedChat, prepareManagedClose, stopManagedChat } from "../../../lib/orchestrator-lifecycle";
 import { readProjectsTreeView, writeProjectsTreeView as patchView } from "./projects-tree-view";
 import { projectChatKey } from "./project-chat-order";
 import { reorderSiblingKeys } from "./project-order";
@@ -282,7 +286,7 @@ function tabOpenIcon(tab: Tab) {
 export const ProjectFocusVisible = createContext(true);
 
 export const ProjectsPanel = memo(function ProjectsPanel(props: Props) {
-  const computers = useAgentComputers();
+  const computers = useHostComputers();
   const remote = useConnect(state => state.remote);
   const view = useProjectsTreeView();
   const settingsCombined = useComputerViewAvailable() && view.computerView !== "selector";
@@ -312,7 +316,7 @@ export const ProjectsPanel = memo(function ProjectsPanel(props: Props) {
   </>;
 });
 
-const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject, computers, visible = true, explorerHost, focusOnly = false, onFocusOpen, onAddProject }: Props & { host: string; combined: boolean; mergeByProject: boolean; computers: ReturnType<typeof useAgentComputers> }) {
+const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject, computers, visible = true, explorerHost, focusOnly = false, onFocusOpen, onAddProject }: Props & { host: string; combined: boolean; mergeByProject: boolean; computers: ReturnType<typeof useHostComputers> }) {
   useProjectScopeRevision();
   const chatWorkspace = useContext(ChatWorkspaceContext);
   const view = useProjectsTreeView();
@@ -385,6 +389,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
   const localFiles = useLayout(state => state.projectsExplorerProjectId);
   const filesProjectId = host ? (source?.browsing ? activeId : null) : localFiles;
   const singleOpen = useSettings((state) => state.singleProjectOpen);
+  const orchestratorUnavailable = useOrchestratorAvailability();
   const [collapsedAgents, setCollapsedAgents] = useState<Record<string, boolean>>({});
   const [focusedGroupId, setFocusedGroupId] = useState<string | null>(null);
   const [focusedProjectId, setFocusedProjectId] = useState<string | null>(null);
@@ -435,6 +440,17 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
   const [missingPrompt, setMissingPrompt] = useState<Project | null>(null);
   const [confirmCloseAll, setConfirmCloseAll] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  // Find must see collapsed assignments without rewriting the saved tree.
+  const [findExpansion, setFindExpansion] = useState<Record<string, boolean> | null>(null);
+  useEffect(() => {
+    const panel = rootRef.current;
+    if (!panel) return;
+    const find = () => setFindExpansion(current => panel.querySelector("[data-find-bar]") ? current ?? {} : null);
+    find();
+    panel.addEventListener("ce-ade-panel-find", find);
+    return () => panel.removeEventListener("ce-ade-panel-find", find);
+  }, []);
+  const teamExpansion = findExpansion ?? expanded;
   const { dragOver, dropHandlers } = useProjectDrop(rootRef, !focusOnly && !host);
   const scrollRef = usePanelScroll(null);
   const projectDragApi = useRef({
@@ -456,16 +472,16 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
       .join("\0"),
   );
   const focusActive = focusVisible && view.focusEnabled && !view.focusCollapsed;
-  const agentRuns = useAgentRuns(state => remote && state.current?.host === remote &&
+  const hostRuns = useHostRuns(state => remote && state.current?.host === remote &&
     state.current.workspace === source?.workspace ? state.current.list : undefined);
-  const agentTerminals = useMemo(() => agentRuns?.map((run, index) => ({
+  const hostTerminals = useMemo(() => hostRuns?.map((run, index) => ({
     ...run, label: run.task || "Terminal " + (index + 1),
     status: terminalStatus({ shell: run.id, hasCommand: !!run.task, exited: run.exit !== null, exitCode: run.exit }),
     open() {
-      const current = useAgentRuns.getState().current;
+      const current = useHostRuns.getState().current;
       if (current?.host === remote && current.workspace === source?.workspace) current.show(run.id);
     },
-  } as const)), [agentRuns, remote, source?.workspace]);
+  } as const)), [hostRuns, remote, source?.workspace]);
   const panelTerminals = useTerminals((state) => !remote && (focusActive || (treeVisible && !view.hideTerminals)) ? state.terminals : null);
   const focusedKey = useEditor((state) => {
     if (!treeVisible || remote) return "";
@@ -529,6 +545,23 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
     });
   };
 
+  const revealedChild = useRef("");
+  useEffect(() => {
+    if (focusedKey === revealedChild.current) return;
+    const [, root, agent, name] = focusedKey.split("\0");
+    if (!name?.startsWith("assignment-")) { revealedChild.current = ""; return; }
+    const parent = chats[root]?.agents.find(a => a.name === agent)?.sessions.find(s => s.name === name)?.orchestratorId;
+    if (!parent) return;
+    revealedChild.current = focusedKey;
+    const key = `group:orchestrator:${parent}`;
+    if (expanded[key] === false) setOpen(key, true);
+    const project = ordered.find(item => projectKey(item.path) === root);
+    if (!project) return;
+    const merged = allMergedProjects.find(group => group.sources.some(item => item.project.id === project.id));
+    const section = view.agents === "computer" ? domId("project-chat-computer-group", project.id) : `${merged?.id ?? project.id}:${agent}`;
+    setCollapsedAgents(current => current[section] ? { ...current, [section]: false } : current);
+  }, [focusedKey, chats, expanded, ordered, allMergedProjects, view.agents]);
+
   // A catalog refresh or a background turn must leave the user's folders alone.
   const currentId = remote ? hosts.find(owner => owner.device.id === remote)?.tree.activeId : activeId;
   const activePath = allOrdered.find(project => project.id === currentId)?.path;
@@ -584,7 +617,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
 
   const projectActivity = (project: Project, rows: ReturnType<typeof displayedChats>["flatChats"]) => {
     const sessions = rows.filter(row => !row.session.transcript)
-      .map(({ agentName, session }) => ({ agent: agentName, session: session.name, recordId: session.recordId }));
+      .map(({ agentName, session }) => ({ agent: agentName, session: session.name, recordId: session.recordId, phase: session.orchestration?.phase }));
     const tree = owners.get(project.id)?.tree ?? local;
     return projectChatActivity(project.path, sessions, tree.activity, tree.turns, tree.liveProject, tree.liveRunning, tree);
   };
@@ -668,7 +701,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
       }
       if (remote) {
         if (owner?.device.id === remote && owner.tree.activeId === project.id) {
-          for (const run of agentTerminals ?? []) {
+          for (const run of hostTerminals ?? []) {
             const status = focusTerminalStatus(run.status, !!run.task);
             const key = JSON.stringify([path, "agent-run", run.id]);
             if (!status || (status === "complete" && reviewed.has(key))) continue;
@@ -719,14 +752,16 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
     }
     return items;
   }, [focusActive, allOrdered, owners, chats, approvals, questions, plans, activity, turns, liveProject, liveRunning,
-    terminalsByProject, editorProject, tabsByProject, reviewed, onFocusOpen, remote, agentTerminals]);
+    terminalsByProject, editorProject, tabsByProject, reviewed, onFocusOpen, remote, hostTerminals]);
 
   const stopChats = (project: Project, agent: string, sessions: string[]) => {
     const keys = sessions.map((session) => activityKey(project.path, agent, session));
     if (keys.length === 0 || keys.every((key) => stopping[key])) return;
     setStopping((current) => ({ ...current, ...Object.fromEntries(keys.map((key) => [key, true])) }));
     void (async () => {
-      const results = await Promise.allSettled(sessions.map((session) => useAgents.getState().stopChat(project.path, agent, session)));
+      const results = await Promise.allSettled(sessions.map(session => managedChat(session)
+        ? stopManagedChat(project.path, agent, session)
+        : useAgents.getState().stopChat(project.path, agent, session)));
       setStopping((current) => {
         const next = { ...current };
         for (const key of keys) delete next[key];
@@ -1014,8 +1049,13 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
   };
 
   /** Hides the chats and their tabs at once. The agent service shuts the agent down in the background. */
-  const dropChats = (project: Project, agent: string, names: string[]) => {
+  const dropChats = async (project: Project, agent: string, names: string[]) => {
     if (names.length === 0) return;
+    if (names.some(managedChat)) {
+      try {
+        if (!await prepareManagedClose(project.path, agent, names)) return;
+      } catch (error) { notice(messageOf(error)); return; }
+    }
     const keys = names.map((name) => closingKey(project.path, agent, name));
     for (const key of keys) {
       pendingOpens.current.get(key)?.abort();
@@ -1041,7 +1081,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
       };
     });
     window.dispatchEvent(new Event(AGENT_FLUSH_DRAFT_EVENT));
-    const drafts = names.filter((name) => isDraft(project.path, agent, name));
+    const drafts = names.filter((name) => !managedChat(name) && isDraft(project.path, agent, name));
     const archives = names.filter((name) => !drafts.includes(name));
     closeAgentEditorTabs(project.path, agent, names);
     void (async () => {
@@ -1211,7 +1251,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
       const workspace = owner?.tree.workspaceIds.get(id);
       if (!owner || !workspace) return null;
       const { source, device, tree } = owner;
-      const name = device.name || "Agent computer";
+      const name = device.name || "Host computer";
       const run = (action: () => void) => {
         dismissProject(rowId);
         setOpen(expandKey, true);
@@ -1304,6 +1344,17 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                   startAgent(project);
                 }}
               />
+              <ContextMenuItem id={domId("project-menu-new-orchestrator", project.id)} icon={<Network />} label="New Orchestrator"
+                disabled={!!orchestratorUnavailable} title={orchestratorUnavailable ?? "Start a team in this Git project"}
+                onClick={() => {
+                  close(); showLocal();
+                  void openSavedProject(project.id).then(opened => {
+                    const current = useEditor.getState();
+                    if (!opened || !current.project || !sameProject(current.project, project.path)) return;
+                    setOpen(projectKey(project.path), true);
+                    void openNewOrchestrator(current.activeGroup);
+                  });
+                }}/>
               {chatWorkspace && (
                 <ContextMenuItem
                   id={domId("project-menu-new-api-chat", project.id)}
@@ -1758,7 +1809,8 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
         const status = statusFor(project.path, agentName, session);
         const busy = Boolean(stopping[activityKey(project.path, agentName, session.name)]);
         const { flatChats } = displayedChats(project);
-        const rows = view.agents === "provider" ? flatChats.filter((row) => row.agentName === agentName) : flatChats;
+        const visible = orchestrationRows(flatChats, teamExpansion).rows;
+        const rows = view.agents === "provider" ? visible.filter((row) => row.agentName === agentName) : visible;
         const index = rows.findIndex((row) => row.agentName === agentName && row.session.name === session.name);
         const above = index < 0 ? [] : rows.slice(0, index);
         const below = index < 0 ? [] : rows.slice(index + 1);
@@ -2169,7 +2221,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                 </div>
               );
             };
-            const renderChatRow = (project: Project, agentName: string, session: ProjectChat, depth: number, chatComputerName?: string, list?: ManualList) => {
+            const renderChatRow = (project: Project, agentName: string, session: ProjectChat, depth: number, chatComputerName?: string, list?: ManualList, team?: ChatRow[], parentId?: string, firstChildId?: string) => {
               const owner = owners.get(project.id);
               const source = owner?.source;
               const sourceHost = source?.host;
@@ -2222,6 +2274,25 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                   id={domId("project-chat", chatKey)}
                   key={chatKey}
                   chatKey={chatKey}
+                  progress={session.orchestration}
+                  parentId={parentId}
+                  firstChildId={firstChildId}
+                  level={depth + 1}
+                  team={team && {
+                    open: teamExpansion[`group:orchestrator:${session.recordId}`] !== false,
+                    count: team.length,
+                    running: team.filter(row => statusFor(project.path, agentName, row.session)?.kind === "running").length,
+                    attention: team.some(row => {
+                      const k = activityKey(project.path, agentName, row.session.name);
+                      const kind = statusFor(project.path, agentName, row.session)?.kind;
+                      return questions.includes(k) || approvals.includes(k) || kind === "failure" || kind === "attention";
+                    }),
+                    toggle: open => {
+                      const key = `group:orchestrator:${session.recordId}`;
+                      if (findExpansion) setFindExpansion({ ...findExpansion, [key]: open });
+                      else setOpen(key, open);
+                    },
+                  }}
                   agent={agentName}
                   label={chatLabel(session)}
                   computerName={chatComputerName}
@@ -2332,24 +2403,32 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
             type ChatRow = { agentName: string; session: ProjectChat; source?: CombinedProjectSource };
             const renderChatRows = (project: Project, rows: ChatRow[], depth: number) => {
               if (!rows.length) return null;
+              const hierarchy = orchestrationRows(rows, teamExpansion);
+              rows = hierarchy.rows;
               const byComputer = view.agents === "computer";
               const rowKey = (row: ChatRow) => projectChatKey(row.source?.project.id ?? project.id, row.agentName, row.session.name);
               // Use all siblings, not just the mounted window of PanelRows. Running-first
               // creates two independent ranges that cannot be dragged into each other.
               const lists = new Map<ChatRow, ManualList>();
               if (view.chatSort === "manual") {
-                const running: ManualList = { projectId: project.id, keys: [] };
-                const idle: ManualList = { projectId: project.id, keys: [] };
+                const siblings = new Map<string, ManualList>();
                 for (const row of rows) {
                   const owner = row.source?.project ?? project;
                   const tree = owners.get(owner.id)?.tree ?? local;
-                  const list = view.runningFirst && tree.statusFor(owner.path, row.agentName, row.session)?.kind === "running" ? running : idle;
+                  const running = (item: ChatRow) => tree.statusFor(owner.path, item.agentName, item.session)?.kind === "running";
+                  const busy = view.runningFirst && (running(row) || hierarchy.parents.get(row)?.some(running));
+                  const family = hierarchy.nested.has(row) ? rowKey(hierarchy.nested.get(row)!) : "roots";
+                  const range = `${family}:${busy ? "running" : "idle"}`;
+                  const list = siblings.get(range) ?? { projectId: project.id, keys: [] as string[] };
+                  siblings.set(range, list);
                   list.keys.push(rowKey(row));
                   lists.set(row, list);
                 }
               }
+              const chatId = (row?: ChatRow) => row && domId("project-chat", rowKey(row));
               const render = (row: ChatRow) => renderChatRow(row.source?.project ?? project, row.agentName, row.session,
-                depth + Number(byComputer), byComputer ? undefined : row.source?.computerName, lists.get(row));
+                depth + Number(byComputer) + Number(hierarchy.nested.has(row)), byComputer ? undefined : row.source?.computerName, lists.get(row),
+                hierarchy.parents.get(row), chatId(hierarchy.nested.get(row)), chatId(hierarchy.parents.get(row)?.[0]));
               const children = () => view.chatDetails || (mergeByProject && !byComputer) ? rows.map(render) : (
                 <PanelRows items={rows} height="var(--projects-row-height)"
                   pinned={renaming ? rows.findIndex(row => renaming.key === rowKey(row)) : -1}>
@@ -2404,7 +2483,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
               const summary = rollupActivity(statuses);
               const listed = tabsByProject.get(project.id) ?? [];
               const tabs = listed.filter(tab => tab.kind !== "terminal");
-              const sharedRuns = host && host === remote && paired?.activeId === project.id ? agentTerminals : undefined;
+              const sharedRuns = host && host === remote && paired?.activeId === project.id ? hostTerminals : undefined;
               const editorTerminals = remote ? [] : listed.filter(tab => tab.kind === "terminal");
               const projectTerminals = terminalsByProject.get(project.id);
               const terminals = projectTerminals?.panel ?? [];
@@ -2882,7 +2961,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
               const listed = liveLocal ? (tabsByProject.get(liveLocal.project.id) ?? []) : [];
               const tabs = listed.filter(tab => tab.kind !== "terminal");
               const activeRemoteSource = group.remoteSources.find(item => item.owner?.device.id === remote && item.owner.tree.activeId === item.project.id);
-              const sharedRuns = activeRemoteSource ? agentTerminals : undefined;
+              const sharedRuns = activeRemoteSource ? hostTerminals : undefined;
               const editorTerminals = !remote && liveLocal ? listed.filter(tab => tab.kind === "terminal") : [];
               const projectTerminals = liveLocal ? terminalsByProject.get(liveLocal.project.id) : undefined;
               const terminals = projectTerminals?.panel ?? [];

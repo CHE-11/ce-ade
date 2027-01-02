@@ -70,6 +70,8 @@ export function openComputer({ computer, name, update, link }: {
   const results: Record<string, string> = {};
   let commands: Feed["commands"] = [];
   let rows: Row[] = [];
+  const seenKey = "companion.seen." + computer.owner;
+  const seen = new Map<string, string>();
   let shared: Shared | undefined;
   let recovery: Recovery[] = [];
   let client: Session["client"] | undefined;
@@ -117,6 +119,42 @@ export function openComputer({ computer, name, update, link }: {
     };
   }
 
+  function saveSeen() {
+    try { localStorage.setItem(seenKey, JSON.stringify([...seen])); } catch { /* Session only. */ }
+  }
+
+  // The Host reports outcomes, not read receipts. Baseline only the first catalog
+  // on this device, then compare the Host's timestamps, not the phone's clock.
+  function syncSeen(found: Map<string, Row>) {
+    if (!shared) {
+      let saved: unknown;
+      try { saved = JSON.parse(localStorage.getItem(seenKey) ?? "null"); } catch { /* Start fresh. */ }
+      if (!Array.isArray(saved)) {
+        for (const row of found.values()) {
+          if (!row.turn && row.outcome === "done") seen.set(row.id, row.updated);
+        }
+        saveSeen();
+        return;
+      }
+      for (const pair of saved) {
+        if (Array.isArray(pair) && typeof pair[0] === "string" && typeof pair[1] === "string") seen.set(pair[0], pair[1]);
+      }
+    }
+    const before = seen.size;
+    for (const [id, updated] of seen) {
+      const row = found.get(id);
+      if (!row || row.turn || row.updated !== updated) seen.delete(id);
+    }
+    if (seen.size !== before) saveSeen();
+  }
+
+  function chatStatus(row: Row) {
+    if (row.turn) return "running";
+    if (!row.outcome) return "idle";
+    if (row.outcome === "done") return seen.get(row.id) === row.updated ? "done" : "attention";
+    return row.outcome === "cancelled" ? "cancelled" : "failure";
+  }
+
   function chat(row: Row, project: string, worktree?: string): Chat {
     const watch = watched.get(row.id), note = unsent.get(row.id);
     const live = watch?.live;
@@ -125,7 +163,7 @@ export function openComputer({ computer, name, update, link }: {
     const stuck = watch?.queue.some(item => item.failed);
     return {
       id: row.id, project, worktree, agent: row.provider, title: row.title, updated: Date.parse(row.updated) || 0,
-      status: row.turn ? "running" : !row.outcome ? "idle" : ["done", "cancelled"].includes(row.outcome) ? row.outcome : "failure",
+      status: chatStatus(row),
       stopTurn: row.turn ?? undefined,
       actions: row.requests.map(request => request.kind === "permission" ? {
         id: request.id, kind: "approval", title: request.title, choices: answers(request),
@@ -144,7 +182,7 @@ export function openComputer({ computer, name, update, link }: {
     };
   }
 
-  // The Agent updates its cache and returns only a flag. Read the catalog again
+  // The Host updates its cache and returns only a flag. Read the catalog again
   // even on failure, since a provider may have been removed on the computer.
   async function refreshModels(provider: string, force = false) {
     if (closed || !online || !client || !shared?.refreshModels || !shared.providers.includes(provider)) return;
@@ -190,6 +228,8 @@ export function openComputer({ computer, name, update, link }: {
           for (const row of page.chats) if (!found.has(row.id)) found.set(row.id, row);
           offset += page.chats.length;
         }
+        if (closed) return;
+        syncSeen(found);
         shared = first;
         for (const id of probes.keys()) if (!first.providers.includes(id)) probes.delete(id);
         rows = [...found.values()];
@@ -249,15 +289,27 @@ export function openComputer({ computer, name, update, link }: {
   }
   const message = ({ user, text }: History["history"][number]): Message => ({ role: user ? "user" : "agent", text });
 
-  function watch(id: string, limit: number) {
+  async function watch(id: string, limit: number) {
+    const row = rows.find(item => item.id === id);
+    const unread = row && chatStatus(row) === "attention";
     const known = watched.get(id) ?? { limit, before: 0, turn: null, queue: [], dirty: true, stale: true };
+    if (unread) known.stale = true;
     // The newest comes last.
     watched.delete(id);
     watched.set(id, known);
     for (const old of [...watched.keys()].slice(0, -watchedChats)) watched.delete(old);
     known.limit = limit;
     known.dirty = true;
-    return drain(id, known);
+    await drain(id, known);
+    // Only an explicit read of this completion counts, not follow() updating a cached chat.
+    if (!unread || closed || known.turn || known.stale || watched.get(id) !== known ||
+        (typeof document !== "undefined" && document.hidden)) return;
+    const current = rows.find(item => item.id === id);
+    if (current && current.updated === row.updated && chatStatus(current) === "attention") {
+      seen.set(id, current.updated);
+      saveSeen();
+      publish();
+    }
   }
   function touch(id: string) {
     const watch = watched.get(id);

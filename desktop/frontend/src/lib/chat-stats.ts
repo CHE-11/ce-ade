@@ -212,7 +212,7 @@ export function sourcesFromTurn(context: AgentContext[], media: AgentAttachment[
     }
     const path = item.folder ? `${item.path.replace(/\/+$/, "")}/` : item.path;
     const range = item.startLine ? `:${item.startLine}${item.endLine && item.endLine !== item.startLine ? `-${item.endLine}` : ""}` : "";
-    sources.push({ kind: "context", label: `${path}${range}`, path: item.folder ? undefined : item.path, line: item.startLine ?? undefined, count: 1 });
+    sources.push({ kind: "context", label: `${path}${range}`, path: item.folder || item.pasted ? undefined : item.path, line: item.startLine ?? undefined, count: 1 });
   }
   for (const item of media) {
     const shown = shownPath(project, item.path);

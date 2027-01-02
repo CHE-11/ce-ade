@@ -45,7 +45,7 @@ test("paging does not change saved row IDs, and live replies do not collapse", (
   assert.equal(remoteTranscript({ ...history, turn: null }, live).some(item => item.turnId === "active"), false);
 });
 
-test("older Agents still display their original text without inferring a final summary", () => {
+test("older Hosts still display their original text without inferring a final summary", () => {
   const history = [{ user: true, text: "Hello" }, { user: false, text: "Still readable" }];
   const items = remoteTranscript({ before: 0, turn: null, history });
   assert.deepEqual(groupTranscript(items).map(row => row.kind), ["item", "item"]);

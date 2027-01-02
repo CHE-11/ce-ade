@@ -45,20 +45,23 @@ fn exercise(app: &AppHandle, profile: &Path, restart: bool) {
         return;
     }
     assert_eq!(call(&main, "save"), "primary");
-    // Exercise conversation access and activity while a browser child is attached.
+    // A passive Connect poll in this empty profile must work with or without a browser child.
+    assert_eq!(call(&main, "connect"), "null");
     let child = app.get_window("main").unwrap().add_child(
         tauri::webview::WebviewBuilder::new("fixture-child", WebviewUrl::External("about:blank".parse().unwrap())),
         tauri::LogicalPosition::new(0., 0.),
         tauri::LogicalSize::new(10., 10.),
     ).unwrap();
+    assert_eq!(call(&main, "connect"), "null");
     call(&main, "shared");
     until("first writer", || call(&main, "status") == "writer");
     assert_eq!(call(&main, "busy"), "false");
     child.close().unwrap();
-    eprintln!("Conversation access and activity with child webview passed");
+    eprintln!("Connect, conversation access and activity with child webview passed");
     call(&main, "toggle");
     call(&main, "shortcut");
     let second = ready("workspace-chat-1");
+    assert_eq!(call(&second, "connect"), "Open Connect in the main window.");
     assert_eq!(call(&second, "mode"), "CHAT MODE");
     assert_eq!(call(&second, "read"), "fresh");
     call(&second, "save");
@@ -145,6 +148,7 @@ fn multi_window() {
     let app = tauri::Builder::default().any_thread()
         .invoke_handler(tauri::generate_handler![
             super::new_window, super::conversation_access, super::window_activity,
+            crate::connect::desktop::connect,
             crate::workspace_state, crate::save_workspace_state, crate::read_text_file, crate::write_text_file
         ])
         .register_uri_scheme_protocol("fixture", move |_, request| {

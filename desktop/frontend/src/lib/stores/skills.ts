@@ -147,7 +147,7 @@ async function migrateLegacy(project: string | null, listing: { roots: SkillRoot
 
 const LINK_PREFIX = "skill-links:";
 
-function linkedFolders(project: string) {
+export function linkedFolders(project: string) {
   const folders = readState<unknown>(LINK_PREFIX + projectKey(project), []);
   return new Set<string>(Array.isArray(folders) ? folders.filter(item => typeof item === "string") : []);
 }
@@ -183,7 +183,7 @@ function withState(entries: SkillEntry[], project: string | null): Skill[] {
   });
 }
 
-/** Read the shared library without switching the Agent workspace's project. */
+/** Read the shared library without switching the Host workspace's project. */
 export async function chatLibrary() {
   const listing = await listSkills(null);
   return withState([...listing.rootSkills, ...listing.skills].filter(entry => entry.scope === "library"), null);

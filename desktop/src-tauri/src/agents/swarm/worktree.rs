@@ -16,13 +16,13 @@ pub struct Run {
 
 pub use crate::git::worktrees::{head, repository};
 
-fn current(path: &Path) -> Result<String, String> {
+pub(in crate::agents) fn current(path: &Path) -> Result<String, String> {
     Ok(git(path, &["symbolic-ref", "--short", "HEAD"])?
         .trim()
         .to_owned())
 }
 
-fn clean(path: &Path) -> Result<(), String> {
+pub(in crate::agents) fn clean(path: &Path) -> Result<(), String> {
     let dir = PathBuf::from(git(path, &["rev-parse", "--absolute-git-dir"])?.trim());
     for marker in [
         "MERGE_HEAD",
@@ -152,14 +152,14 @@ impl Run {
     }
 
     pub fn create(&self, label: &str, parents: &[String]) -> Result<Branch, String> {
+        let name = format!("swarm/{}/{}", self.folder.file_name().unwrap().to_string_lossy(), label);
+        self.create_named(label, parents, name)
+    }
+
+    pub(in crate::agents) fn create_named(&self, label: &str, parents: &[String], name: String) -> Result<Branch, String> {
         static CREATE: Mutex<()> = Mutex::new(());
         let _guard = CREATE.lock().map_err(|_| "Worktree lock unavailable")?;
         let path = self.folder.join(label);
-        let name = format!(
-            "swarm/{}/{}",
-            self.folder.file_name().unwrap().to_string_lossy(),
-            label
-        );
         let dir = path.to_str().ok_or("Invalid worktree path")?;
         let start = parents.first().unwrap_or(&self.base);
         git(&self.repo, &["worktree", "add", "-b", &name, dir, start])?;
@@ -261,7 +261,8 @@ impl Branch {
             return Err("Unexpected staged file".into());
         }
         let tree = git(root, &["write-tree"])?;
-        git(root, &["commit", "-m", &format!("Swarm: {}", task.role)])?;
+        let label = if self.name.starts_with("orchestrator/") { "Orchestrator" } else { "Swarm" };
+        git(root, &["commit", "-m", &format!("{label}: {}", task.role)])?;
         if git(root, &["rev-parse", "HEAD^{tree}"])? != tree {
             return Err("Commit changed during capture".into());
         }

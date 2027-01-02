@@ -56,6 +56,17 @@ test("composer offers previews only for supported files and keeps removal availa
   assert.doesNotMatch(html, /<dialog/);
 });
 
+test("large clipboard chips expose preview and removal without rendering their payload", async () => {
+  const component = await attachmentsComponent();
+  const html = renderToStaticMarkup(createElement(component, {
+    sid: id => id, project: "/repo", onRemoveContext() {}, onRemoveMedia() {}, media: [],
+    context: [{ id: "clip", path: "Pasted text", pasted: true, text: "private log\n".repeat(100_000) }],
+  }));
+  assert.match(html, /aria-label="Preview Pasted text"/);
+  assert.match(html, /aria-label="Remove Pasted text"/);
+  assert.doesNotMatch(html, /private log|Outside project|<dialog/);
+});
+
 test("remote pictures show the same thumbnail, preview and remove actions without a local project", async () => {
   const AgentComposerAttachments = await attachmentsComponent();
   const html = renderToStaticMarkup(createElement(AgentComposerAttachments, {

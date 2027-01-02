@@ -7,6 +7,7 @@ import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { cn } from "../../lib/cn";
 import { markdownOutline } from "../../lib/markdown-sections";
+import { markdownFrontMatter } from "../../lib/markdown-selection";
 
 const modes = [
   { value: "edit", label: "Edit", icon: Pencil },
@@ -130,7 +131,7 @@ export const MarkdownToc = memo(function MarkdownToc({ groupId, model, onJump, o
               </li>
             );
           },
-        }}>{source}</Markdown>
+        }}>{markdownFrontMatter(source)?.body ?? source}</Markdown>
       </ol>
       <p id={id + "-empty"} className="hidden px-3 py-4 text-zinc-400 peer-empty:block">Add a Markdown heading to see it here.</p>
     </nav>

@@ -2,28 +2,28 @@ import { Monitor, Plus, RefreshCw } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { ConnectDevice } from "../../../../../types/git";
 import { useComputers } from "@/lib/connect/computers";
-import { useAgentRuns, type AgentRun, type AgentRuns } from "@/lib/connect/runs";
+import { useHostRuns, type HostRun, type HostRuns } from "@/lib/connect/runs";
 import { useLayout } from "@/lib/stores/layout";
 import { fileName } from "@/lib/paths";
 import { Button } from "../../Button";
 import { Combobox } from "../../Combobox";
 
-export function AgentRunsPanelView({ computer, tasks = false }: { computer: ConnectDevice; tasks?: boolean }) {
+export function HostRunsPanelView({ computer, tasks = false }: { computer: ConnectDevice; tasks?: boolean }) {
   const link = useComputers(state => state[computer.id]);
-  const current = useAgentRuns(state => state.current);
+  const current = useHostRuns(state => state.current);
   const runs = current?.host === computer.id ? current : undefined;
   const catalog = link?.catalog;
   const space = catalog?.workspaces?.find(item => item.id === runs?.workspace);
   const project = space && catalog?.projects[space.main];
   const target = [computer.name, project && fileName(project), space?.managed && space.name].filter(Boolean).join(" · ");
-  const id = tasks ? "agent-tasks" : "agent-runs";
+  const id = tasks ? "host-tasks" : "host-runs";
   const available = tasks ? catalog?.execution?.tasks.length : catalog?.execution?.terminal;
   const reason = !link?.session?.online ? link?.status ?? "Connecting…"
     : !catalog ? link.error || "Loading shared projects…"
-    : !available ? "Terminals and tasks require Full control. You can change access in Connect on the Agent."
-    : !space || !runs ? "Select a shared project on the Agent." : "";
+    : !available ? "Terminals and tasks require Full control. You can change access in Connect on the Host."
+    : !space || !runs ? "Select a shared project on the Host." : "";
 
-  return <section id={id} aria-label={tasks ? "Agent tasks" : "Agent terminal"} className="flex min-h-0 min-w-0 flex-1 flex-col gap-1 overflow-auto p-2 text-xs">
+  return <section id={id} aria-label={tasks ? "Host tasks" : "Host terminal"} className="flex min-h-0 min-w-0 flex-1 flex-col gap-1 overflow-auto p-2 text-xs">
     <div id={id + "-header"} className="flex shrink-0 items-center gap-1">
       <Monitor id={id + "-icon"} size={14} className="shrink-0 text-zinc-400"/>
       <span id={id + "-target"} className="min-w-0 flex-1 truncate text-zinc-300" title={target}>{target}</span>
@@ -34,12 +34,12 @@ export function AgentRunsPanelView({ computer, tasks = false }: { computer: Conn
       : runs && <>
         {runs.error && <p id={id + "-error"} role="alert" className="break-words text-red-400">{runs.error}</p>}
         {!runs.data ? !runs.error && <p id={id + "-loading"} role="status">Loading runs…</p>
-          : tasks ? <AgentTasks state={runs}/> : <AgentTerminal key={computer.id + runs.workspace} state={runs}/>}
+          : tasks ? <HostTasks state={runs}/> : <HostTerminal key={computer.id + runs.workspace} state={runs}/>}
       </>}
   </section>;
 }
 
-function AgentTasks({ state }: { state: AgentRuns }) {
+function HostTasks({ state }: { state: HostRuns }) {
   const tasks = state.data!.tasks;
   return tasks.length ? tasks.map((task, index) => {
     const running = state.list.find(run => run.task === task.name && run.exit === null);
@@ -50,25 +50,25 @@ function AgentTasks({ state }: { state: AgentRuns }) {
       <pre id={"host-task-command-" + index} className="max-h-36 overflow-auto px-1 py-2 break-all whitespace-pre-wrap text-zinc-400">{task.command}</pre>
       <Button id={"host-task-start-" + index} size="xs" disabled={state.busy}
         onClick={() => running ? state.show(running.id) : state.launch(task)}>
-        {running ? "Show terminal" : "Run on Agent"}
+        {running ? "Show terminal" : "Run on Host"}
       </Button>
     </details>;
-  }) : <p id="agent-tasks-empty" className="m-auto text-center text-zinc-400">No shared tasks in this workspace.</p>;
+  }) : <p id="host-tasks-empty" className="m-auto text-center text-zinc-400">No shared tasks in this workspace.</p>;
 }
 
-function AgentTerminal({ state }: { state: AgentRuns }) {
+function HostTerminal({ state }: { state: HostRuns }) {
   const { runs, tasks } = state.data!;
   const active = runs.find(run => run.id === state.selected);
   if (!active && state.selected) return <p id="host-run-opening" role="status">Opening terminal…</p>;
   return <>
     <div id="host-run-controls" className="flex shrink-0 items-center gap-1">
-      {active && <Combobox id="host-run" aria-label="Agent terminal" className="min-w-0 flex-1"
+      {active && <Combobox id="host-run" aria-label="Host terminal" className="min-w-0 flex-1"
         value={active.id} onValueChange={state.show}>
         {runs.map((run, index) => <option id={"host-run-" + index} key={run.id} value={run.id}>
           {run.task || "Terminal"} · {index + 1} · {run.exit === null ? "Running" : "Exit " + run.exit}
         </option>)}
       </Combobox>}
-      <Button id="host-run-shell" size="xs" title="New terminal on Agent" aria-label="New terminal on Agent"
+      <Button id="host-run-shell" size="xs" title="New terminal on Host" aria-label="New terminal on Host"
         disabled={state.busy} onClick={() => state.launch()}>
         <Plus id="host-run-shell-icon" size={14}/>{!active && "New terminal"}
       </Button>
@@ -79,7 +79,7 @@ function AgentTerminal({ state }: { state: AgentRuns }) {
   </>;
 }
 
-function RunOutput({ state, run }: { state: AgentRuns; run: AgentRun }) {
+function RunOutput({ state, run }: { state: HostRuns; run: HostRun }) {
   const output = useRef<HTMLPreElement>(null);
   const pinned = useRef(true);
   const [input, setInput] = useState("");
@@ -87,7 +87,7 @@ function RunOutput({ state, run }: { state: AgentRuns; run: AgentRun }) {
     if (output.current && pinned.current) output.current.scrollTop = output.current.scrollHeight;
   }, [run.text]);
   return <>
-    <pre id="host-output" ref={output} tabIndex={0} aria-label="Agent terminal output"
+    <pre id="host-output" ref={output} tabIndex={0} aria-label="Host terminal output"
       className="min-h-12 flex-1 overflow-auto py-1 font-mono break-all whitespace-pre-wrap select-text"
       onScroll={event => {
         const el = event.currentTarget;
@@ -100,7 +100,7 @@ function RunOutput({ state, run }: { state: AgentRuns; run: AgentRun }) {
           event.preventDefault();
           if (input.trim() && await state.control(run.id, { kind: "input", text: input + "\r" })) setInput("");
         }}>
-          <input id="host-input" aria-label="Agent shell input" placeholder="Command on Agent" className="min-w-0 flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 font-mono"
+          <input id="host-input" aria-label="Host shell input" placeholder="Command on Host" className="min-w-0 flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 font-mono"
             readOnly={state.busy} spellCheck={false} autoComplete="off" value={input} onChange={event => setInput(event.target.value)}/>
           <Button id="host-send" type="submit" size="xs" disabled={state.busy || !input.trim()}>Send</Button>
         </form>}

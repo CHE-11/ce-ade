@@ -5,7 +5,7 @@ Companion is a client-side mobile app. Publish the static export on its own trus
 ## Deploy the static site
 
 1. Choose a trusted site such as `https://phone.example.org` and a different relay such as `https://relay.example.org`. Reserve the site and its release credentials for Companion. Use a fresh origin when migrating from a combined service.
-2. Deploy the [relay](../relay/README.md) with `COMPANION_ORIGIN` set to the site address. Add the Agent's public computer ID to the relay allowlist.
+2. Deploy the [relay](../relay/README.md) with `COMPANION_ORIGIN` set to the site address. Add the Host's public computer ID to the relay allowlist.
 3. Configure [the static site template](.do/app.yaml) with your repository, branch and `NEXT_PUBLIC_RELAY_ORIGIN`. This public build variable is the relay's exact HTTPS origin without a trailing slash. Rebuild to change it. Keep credentials out of the static build.
 4. In `companion` use Node.js 24 and run `pnpm install --frozen-lockfile` and `pnpm build`. Publish only `out/` at the site root. No Node process is required at runtime. Serve HTML, `build.json` and `sw.js` with revalidation, and allow long caching for hashed assets. The build injects a hash-pinned `Content-Security-Policy` and `no-referrer` meta tag into each HTML page; add `frame-ancestors 'none'` and `X-Content-Type-Options: nosniff` at the CDN when custom headers are available.
 5. In **Connect** save the relay address and the separate **Companion site**. A QR link opens the trusted site with the computer identity and a one-time secret in the fragment. A blank site leaves numeric pairing available. The phone only connects to the relay selected at build time.
@@ -24,7 +24,7 @@ On an iPhone, add the Companion site to the Home Screen first, open it from ther
 | --- | --- |
 | **Desktops** | Connection status and controls to add, disconnect or forget computers |
 | **Projects** | The projects and chats of the selected computers |
-| **Needs Attention** | Chats that wait for an approval or an answer |
+| **Needs Attention** | Pending requests, failures and unread completions |
 | **Files** | Files, changes and runs in each workspace |
 | **Settings** | Version, notifications and appearance |
 
@@ -48,11 +48,13 @@ You get an alert when a chat finishes, fails or needs you, also while the app is
 
 An alert has the type of event and the ID of the chat, no text and no project name. The computer encrypts it, and the relay hands it to the push service of the browser. The relay needs outbound HTTPS for that and no extra keys.
 
-On devices with app icon badges, the badge shows the number in **Needs Attention** as of the last time the app was open.
+On devices with app icon badges, the badge shows the number in **Needs Attention** as of the last time the app was open. Each chat counts once. Running a task alone doesn’t count.
+
+Companion treats chats already finished at the first sync with each computer as read. New completions, including ones that happen while you’re away, count until you open the chat in Companion. Read status is local to this device.
 
 ### Update from an earlier version
 
-Save drafts, retire the combined service and update every desktop and daemon. Install Companion from the new trusted address. Pair every device again and enable notifications again. V5 creates a fresh phone identity and clears old phone connection lists. Replace the Agent IDs in the relay allowlist before pairing.
+Save drafts, retire the combined service and update every desktop and daemon. Install Companion from the new trusted address. Pair every device again and enable notifications again. V5 creates a fresh phone identity and clears old phone connection lists. Replace the Host IDs in the relay allowlist before pairing.
 
 ## Develop
 

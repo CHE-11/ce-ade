@@ -8,5 +8,5 @@ export function useProjectsTreeView() {
 }
 
 export function useComputerViewAvailable() {
-  return useConnect(state => !!state.view?.relay.trim() && state.view.devices.some(device => device.role === "agent"));
+  return useConnect(state => !!state.view?.relay.trim() && state.view.devices.some(device => device.role === "host"));
 }

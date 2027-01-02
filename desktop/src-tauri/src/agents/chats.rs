@@ -48,6 +48,8 @@ struct Record {
     closed: bool,
     created_at: String,
     last_used_at: String,
+    #[serde(default, rename = "orchestratorId", skip_serializing_if = "Option::is_none")]
+    orchestrator_id: Option<String>,
     /// Older daemon chats stored the provider handle under `paseo`.
     #[serde(default, alias = "paseo")]
     link: Link,
@@ -62,20 +64,44 @@ fn write(path: &Path, record: &Record) -> Result<(), String> {
     crate::fs_edit::atomic_write(path, &bytes).map_err(|e| format!("Could not save the chat: {e}"))
 }
 
+pub(super) fn rewrite_managed(path: &Path, value: Value) -> Result<(), String> {
+    let record: Record = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    write(path, &record)
+}
+
 pub(super) fn create(owner: Owner, dir: &Path, project: &str, agent: &str, name: &str) -> Result<AgentSession, String> {
+    create_record(owner, dir, project, agent, name, None)
+}
+
+/// A managed identity is written with the first record, never added by a prompt.
+pub(super) fn managed(project: &str, agent: &str, parent: Option<&str>, title: &str) -> Result<AgentSession, String> {
+    let prefix = if parent.is_some() { "assignment" } else { "orchestrator" };
+    let name = format!("{prefix}-{}", uuid::Uuid::new_v4());
+    let chat = create_record(Owner::Daemon, &Owner::Daemon.dir(), project, agent, &name, Some((parent, title)))?;
+    crate::project_identity::remember_chat(project, &chat.record_id)?;
+    Ok(chat)
+}
+
+fn create_record(owner: Owner, dir: &Path, project: &str, agent: &str, name: &str, managed: Option<(Option<&str>, &str)>) -> Result<AgentSession, String> {
     fs::create_dir_all(dir).map_err(|e| format!("Could not save the chat: {e}"))?;
     let id = format!("{}{}", owner.prefix(), uuid::Uuid::new_v4());
     let now = jiff::Timestamp::now().to_string();
+    let mut extra = Map::new();
+    let orchestrator_id = managed.map(|(parent, title)| {
+        let root = parent.unwrap_or(&id).to_owned();
+        extra.insert("title".into(), json!(title));
+        root
+    });
     let record = Record {
         record_id: id.clone(), running: None, name: name.into(), cwd: project.into(),
         agent_command: format!("ce-ade {agent}"),
         closed: false, created_at: now.clone(), last_used_at: now.clone(),
-        link: Link::default(), extra: Map::new(), messages: Vec::new(),
+        orchestrator_id: orchestrator_id.clone(), link: Link::default(), extra, messages: Vec::new(),
     };
     write(&dir.join(format!("{id}.json")), &record)?;
     Ok(AgentSession {
-        record_id: id, name: name.into(), cwd: project.into(), closed: false,
-        last_used_at: Some(now.clone()), created_at: Some(now), title: None, request_summary: None, empty: true,
+        orchestration: None, orchestrator_id, record_id: id, name: name.into(), cwd: project.into(), closed: false,
+        last_used_at: Some(now.clone()), created_at: Some(now), title: managed.map(|(_, title)| title.to_owned()), request_summary: None, empty: true,
     })
 }
 
@@ -101,6 +127,7 @@ pub(super) fn adopt(project: &str, agent: &str, name: &str, leftover: &Value) ->
     }
     write(&path, &record)?;
     Ok(AgentSession {
+        orchestration: None, orchestrator_id: None,
         record_id: chat.record_id,
         name: chat.name,
         cwd: record.cwd,
@@ -159,9 +186,15 @@ pub(super) struct Turn {
 impl Turn {
     /// Saves the user's message right away, so a crash cannot lose it.
     pub(super) fn begin(path: PathBuf, prompt: &str, turn_id: &str) -> Result<Self, String> {
+        Self::begin_with_includes(path, prompt, turn_id, None)
+    }
+
+    pub(super) fn begin_with_includes(path: PathBuf, prompt: &str, turn_id: &str, includes: Option<&Value>) -> Result<Self, String> {
         let mut record: Record = serde_json::from_value(read_session_file(&path)?)
             .map_err(|e| format!("Chat record is not valid: {e}"))?;
-        record.messages.push(json!({"User": {"id": turn_id, "content": [{"Text": prompt}]}}));
+        let mut user = json!({"id": turn_id, "content": [{"Text": prompt}]});
+        if let Some(labels) = includes { user["managedIncludes"] = labels.clone(); }
+        record.messages.push(json!({"User": user}));
         record.messages.push(json!({"Agent": {"content": [], "tool_results": {}}}));
         record.running = Some(turn_id.to_owned());
         let mut turn = Self { path, record, saved: Instant::now() };

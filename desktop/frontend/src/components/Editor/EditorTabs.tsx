@@ -5,6 +5,9 @@ import { useShallow } from "zustand/react/shallow";
 import { TOOL_ICONS } from "../tool-icons";
 import { CLOSE_ARCHIVE_TAB_EVENT, CLOSE_TAB_EVENT, closeAndArchiveTabs, closeTabsGuarded, diffDocumentPath, requestNewFile } from "../../lib/editor-actions";
 import { archiveMenuTabIds, archiveTabIds, canArchiveTabs } from "../../lib/editor-archive";
+import { Network } from "lucide-react";
+import { openNewOrchestrator, useOrchestratorAvailability } from "../../lib/orchestrator";
+import { managedChat } from "../../lib/orchestrator-lifecycle";
 import { openNewAgentChat, reuseEditorTab } from "../../lib/reuse-editor-tab";
 import { PROJECT_DROP_EVENT, projectTabDrop, type ProjectDrop } from "../../lib/agent-context";
 import { cn } from "../../lib/cn";
@@ -71,6 +74,7 @@ function TabIcon({ tab, status }: { tab: Tab; status?: ReturnType<typeof chatSta
     case "apiChat":
       return <MessageSquare id={id} size={13} className="shrink-0 text-sky-300" />;
     case "agent":
+      if (tab.session.startsWith("orchestrator-")) return <Network id={id} size={14} />;
       if (status) {
         const Icon = status.kind === "running" ? Loader2 : status.kind === "attention" ? CircleAlert : status.kind === "failure" ? CircleX : status.kind === "cancelled" ? CircleSlash : status.kind === "done" ? CircleCheck : CircleDashed;
         const tone = status.kind === "running" ? "text-violet-300" : status.kind === "attention" ? "text-amber-300" : status.kind === "failure" ? "text-red-300" : status.kind === "cancelled" ? "text-zinc-500" : status.kind === "done" ? "text-emerald-400" : "text-zinc-600";
@@ -531,6 +535,7 @@ function ControlledEditorTabs({ entries, selected, activate, close, actions }: C
 }
 
 const LocalEditorTabs = memo(function LocalEditorTabs({ group, focused, project, onReveal }: Props) {
+  const unavailable = useOrchestratorAvailability();
   const root = useActiveProject()?.path;
   const iconOnlyTabs = useSettings(state => state.iconOnlyTabs);
   const showIconNamesOnHover = useSettings(state => state.showIconNamesOnHover);
@@ -667,6 +672,7 @@ const LocalEditorTabs = memo(function LocalEditorTabs({ group, focused, project,
     const editorTabs = useEditor.getState().tabs;
     const runningId = tabIds.find((id) => {
       const tab = editorTabs[id];
+      if (tab?.kind === "agent" && managedChat(tab.session)) return false;
       return Boolean(agentState.project && tab?.kind === "agent" && agentState.states[sessionKey(tab.agent, tab.session)]?.running);
     });
     if (runningId) {
@@ -686,6 +692,7 @@ const LocalEditorTabs = memo(function LocalEditorTabs({ group, focused, project,
     const editorTabs = useEditor.getState().tabs;
     const runningId = targets.find((id) => {
       const tab = editorTabs[id];
+      if (tab?.kind === "agent" && managedChat(tab.session)) return false;
       return Boolean(agentState.project && tab?.kind === "agent" && agentState.states[sessionKey(tab.agent, tab.session)]?.running);
     });
     if (runningId) {
@@ -824,6 +831,7 @@ const LocalEditorTabs = memo(function LocalEditorTabs({ group, focused, project,
             menuActions={[
               ...project ? [
               { id: `editor-tab-chat-${group.id}`, icon: <MessageSquarePlus />, label: "New agent chat", run: () => addChat(group) },
+              { id: `editor-tab-orchestrator-${group.id}`, icon: <Network />, label: "New Orchestrator", disabled: !!unavailable, title: unavailable, run: () => void openNewOrchestrator(group.id) },
               ] : [],
               ...chatWorkspace ? [
               { id: `editor-tab-api-chat-${group.id}`, icon: <MessageSquarePlus />, label: "New API chat", run: () => chatWorkspace.newChat(group.id) },

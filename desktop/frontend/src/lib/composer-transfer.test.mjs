@@ -87,6 +87,14 @@ test("clipboard only reattaches trusted copies and preserves source references a
   assert.equal(file.path, "src/main.ts");
 });
 
+test("clipboard chips copy as original text and never become project paths", () => {
+  const text = "  hello\r\n@file\n".repeat(500);
+  const pasted = { id: "clip", ...context.pastedTextContext(text) };
+  const draft = { text: "", context: [pasted], media: [] };
+  assert.equal(transfer.readableDraft(draft), text);
+  assert.equal(transfer.inProject(draft, "/one", "/two").context[0], pasted);
+});
+
 test("paste appends independent attachment IDs and previews and ignores duplicates", () => {
   const input = { ...draft, media:[{ ...media,previewFile:new Blob(["preview"]),previewUrl:"blob:old" },video] };
   let index = 0;

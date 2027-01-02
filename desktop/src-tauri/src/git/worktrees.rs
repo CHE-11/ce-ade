@@ -99,7 +99,7 @@ pub(crate) fn managed_project(cwd: &str) -> Option<String> {
 }
 
 // Keep the host path independent of the portable settings and project folders.
-fn storage(repo: &Path) -> Result<PathBuf, String> {
+pub(crate) fn storage(repo: &Path) -> Result<PathBuf, String> {
     use sha2::{Digest, Sha256};
     #[cfg(not(test))]
     let base = crate::app_settings::state_folder();

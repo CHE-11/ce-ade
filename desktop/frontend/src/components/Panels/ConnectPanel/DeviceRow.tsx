@@ -43,7 +43,7 @@ export function DeviceRow({ id, device }: { id: string; device: ConnectDevice })
     setError(await changeConnect({ action: "update", device: device.id, access }));
     setSaving(false);
   }
-  const agent = device.role === "agent";
+  const isHost = device.role === "host";
   const Icon = device.access === "phone" ? Smartphone : Monitor;
   return <div id={id} className="grid min-w-0 gap-1">
     {name !== undefined ? <form id={id + "-rename"} className="flex min-w-0 items-center gap-1" onSubmit={event => {
@@ -60,21 +60,21 @@ export function DeviceRow({ id, device }: { id: string; device: ConnectDevice })
       <span id={id + "-name"} className="min-w-0 flex-1 truncate" title={device.name}>{device.name}
         {device.online && <span id={id + "-online"} className="ml-2 text-emerald-400">Connected</span>}
       </span>
-      {agent && <Button id={id + "-open"} size="xs" onClick={() => useConnect.setState({ remote: device.id })}>Open</Button>}
+      {isHost && <Button id={id + "-open"} size="xs" onClick={() => useConnect.setState({ remote: device.id })}>Open</Button>}
       <Button id={id + "-edit"} size="xs" variant="ghost" title="Rename" aria-label={"Rename " + device.name} onClick={() => setName(device.name)}><Pencil id={id + "-edit-icon"} size={13}/></Button>
-      <Button id={id + "-forget"} size="xs" variant="ghost" title={agent ? "Forget" : "Remove access"}
-        aria-label={(agent ? "Forget " : "Remove access for ") + device.name} onClick={() => setConfirm(true)}><Trash2 id={id + "-forget-icon"} size={13}/></Button>
+      <Button id={id + "-forget"} size="xs" variant="ghost" title={isHost ? "Forget" : "Remove access"}
+        aria-label={(isHost ? "Forget " : "Remove access for ") + device.name} onClick={() => setConfirm(true)}><Trash2 id={id + "-forget-icon"} size={13}/></Button>
     </div>}
-    {!agent && <div id={id + "-permissions"} className="flex flex-wrap items-center gap-2 pl-[23px]">
+    {!isHost && <div id={id + "-permissions"} className="flex flex-wrap items-center gap-2 pl-[23px]">
       <AccessSelect id={id + "-access"} value={device.access ?? "phone"}
         disabled={saving} change={access => void setAccess(access)}/>
       {device.access === "phone" && <span id={id + "-scope"} className="text-zinc-400">Chats only</span>}
     </div>}
     {error && <p id={id + "-error"} role="alert" className="text-red-400">{error}</p>}
     <ActionConfirmDialog id={id + "-confirm"} open={confirm} confirmTone="destructive"
-      title={agent ? "Forget " + device.name + "?" : "Remove access for " + device.name + "?"}
-      copy={agent ? "You have to pair again to control it. Its chats and files stay there." : "It disconnects now and has to pair again. Its chats and worktrees stay here."}
-      confirmLabel={agent ? "Forget" : "Remove access"} onClose={() => setConfirm(false)}
+      title={isHost ? "Forget " + device.name + "?" : "Remove access for " + device.name + "?"}
+      copy={isHost ? "You have to pair again to use this Host. Its chats and files stay there." : "It disconnects now and has to pair again. Its chats and worktrees stay here."}
+      confirmLabel={isHost ? "Forget" : "Remove access"} onClose={() => setConfirm(false)}
       onConfirm={() => { setConfirm(false); void changeConnect({ action: "forget", device: device.id }).then(setError); }}/>
   </div>;
 }

@@ -49,7 +49,7 @@ type Props = {
   id: string;
   disabled?: boolean;
   menuLabel?: string;
-  menuActions?: { id: string; icon: ReactNode; label: string; run: () => void }[];
+  menuActions?: { id: string; icon: ReactNode; label: string; disabled?: boolean; title?: string; run: () => void }[];
   label: string;
   icon: ReactNode;
   buttonClassName: string;

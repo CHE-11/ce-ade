@@ -12,15 +12,17 @@ const NOT_PUBLISHED = "The window has not published a snapshot yet. Wait a momen
 const target = join(dirname(fileURLToPath(import.meta.url)), "..", "src-tauri", "target");
 const profiles = new Map([
   ["dev", { file: "ce-ade-dev.json", port: 1422 }],
-  ["controller", { file: "ce-ade-dev-controller.json", port: 1424 }],
-  ["agent", { file: "ce-ade-dev-agent.json", port: 1423 }],
+  ["pilot", { file: "ce-ade-dev-controller.json", port: 1424 }],
+  ["host", { file: "ce-ade-dev-agent.json", port: 1423 }],
 ]);
+// Older sessions and navigation commands use the original debug profile names.
+const profileName = name => name === "controller" ? "pilot" : name === "agent" ? "host" : name;
 
 const INSTRUCTIONS = `Read-only dev feedback for the ce-ade debug window ("ce-ade (dev)").
-Use profile "controller" or "agent" to inspect Run Dev Pair. Omit profile for ordinary development.
+Use profile "pilot" or "host" to inspect Run Dev Pair. Omit profile for ordinary development.
 Use app_status, workspace, ui_tree and console. Before visual checks, open the changed panel or tab and reveal the actual control.
 From the repo root use the separate debug CLI, e.g. node desktop/mcp/dev-server.mjs view --panel connect --id connect-host-toggle.
-Use --profile controller or --profile agent for Run Dev Pair. Check ui_tree with the target idPrefix. On Windows pass its exact visible ID to screenshot as targetId.
+Use --profile pilot or --profile host for Run Dev Pair. Check ui_tree with the target idPrefix. On Windows pass its exact visible ID to screenshot as targetId.
 Verify the image shows the requested state. An unrelated viewport is not evidence. If blocked, report the unverified state.
 If app_status reports running: false, use the tasks MCP. ${NOT_RUNNING}`;
 
@@ -82,7 +84,7 @@ for (const tool of tools) {
 }
 
 export async function runTool(name, args, request = loadFeedback) {
-  const profile = args?.profile ?? "dev";
+  const profile = profileName(args?.profile ?? "dev");
   if (!profiles.has(profile)) return fail("Unknown debug profile.");
   const load = path => request(profile, path);
   if (name === "screenshot") {
@@ -325,14 +327,15 @@ function takeHeaders(buffer, offset) {
 
 // Navigation is an explicit CLI command, never a tool on the read-only stdio server.
 async function view() {
-  const { values: { profile = "dev", ...target } } = parseArgs({
+  const { values: { profile: requested = "dev", ...target } } = parseArgs({
     args: process.argv.slice(3),
     options: { profile: { type: "string" }, panel: { type: "string" }, tab: { type: "string" },
       open: { type: "string" }, id: { type: "string" } },
   });
+  const profile = profileName(requested);
   if (!profiles.has(profile)) throw Error("Unknown debug profile.");
   if (!target.id && !target.panel && !target.tab && !target.open) {
-    throw Error("Use view [--profile dev|controller|agent] [--panel TOOL | --tab ID] [--open MENU_ID] [--id ELEMENT_ID].");
+    throw Error("Use view [--profile dev|pilot|host] [--panel TOOL | --tab ID] [--open MENU_ID] [--id ELEMENT_ID].");
   }
   const loaded = await loadFeedback(profile, "view?" + new URLSearchParams(target), "POST");
   if (!loaded.ok) throw Error(loaded.message);

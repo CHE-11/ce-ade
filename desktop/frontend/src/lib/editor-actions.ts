@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { disposeDocument, revertDocument, saveDocument, type SaveOutcome } from "./monaco/documents";
 import { useAgents } from "./stores/agents";
 import { chatsToArchive } from "./editor-archive";
+import { managedChat, prepareManagedClose } from "./orchestrator-lifecycle";
 import { activeTabOf, closeAgentEditorTabs, dirtyPaths, useEditor, type Tab } from "./stores/editor";
 import { useLayout } from "./stores/layout";
 import { dismissToast, showToast } from "./stores/toasts";
@@ -199,6 +200,20 @@ export async function closeAndArchiveTabs(tabIds: string[]) {
   const state = useEditor.getState();
   const root = state.project;
   const agentTargets = chatsToArchive(tabIds.map((id) => state.tabs[id]));
+  if (root) {
+    for (const [agent, names] of agentTargets) {
+      const managed = [...names].filter(managedChat);
+      if (!managed.length) continue;
+      try {
+        if (!await prepareManagedClose(root, agent, managed)) return false;
+      } catch (error) {
+        showToast({ tone: "error", title: "Could not archive chat", message: String(error) });
+        return false;
+      }
+      const latest = useEditor.getState();
+      if (latest.project !== root || tabIds.some(id => latest.tabs[id]?.id !== state.tabs[id]?.id)) return false;
+    }
+  }
   const closed = await closeTabsGuarded(tabIds);
   if (!closed) return false;
   if (root && agentTargets.size > 0) {

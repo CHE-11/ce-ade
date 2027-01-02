@@ -29,7 +29,7 @@ const initial: Computer = {
 };
 export const useComputers = create<Record<string, Computer>>(() => ({}));
 
-// A visible selector and the open workspace share one channel per Agent.
+// A visible selector and the open workspace share one channel per Host.
 // The selector requests counts and Git summaries, never a catalog or transcript.
 const links = new Map<string, ReturnType<typeof follow>>();
 const offsets = new Map<string, number>();
@@ -123,12 +123,12 @@ function follow(id: string) {
     let problem: string | undefined;
     try {
       const { refreshed } = await session.client.call("models", { provider });
-      if (!refreshed) problem = "No models reported. Check the provider on the Agent and refresh models.";
+      if (!refreshed) problem = "No models reported. Check the provider on the Host and refresh models.";
     } catch (error) {
-      problem = error instanceof Error ? error.message : "Could not refresh models on the Agent.";
+      problem = error instanceof Error ? error.message : "Could not refresh models on the Host.";
     }
     if (stopped || current.session !== session) return;
-    // Even a rejected lookup can mean the Agent's provider list changed.
+    // Even a rejected lookup can mean the Host's provider list changed.
     await readCatalog();
     update(false, problem);
   }

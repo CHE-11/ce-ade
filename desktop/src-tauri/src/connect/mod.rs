@@ -1,17 +1,17 @@
 //! Connect lets one computer work on another one through a relay.
 //!
-//! Every computer runs the same daemon with one identity. An **Agent** shares projects and runs
-//! the work. A **Controller** is a phone or another computer that uses them. A computer can be
+//! Every computer runs the same daemon with one identity. A **Host** shares projects and runs
+//! the work. A **Pilot** is a phone or another computer that uses them. A computer can be
 //! both at once. Everything that is saved is in `connect.json`; see [`Config`].
 //!
 //! - `wire` holds the identity and the encryption.
 //! - `relay` keeps a socket to the relay open.
-//! - `host` is the Agent's side: pairing, permissions and requests.
-//! - `control` is the Controller's side: joining and talking to an Agent.
+//! - `host` handles pairing, permissions and requests on the Host.
+//! - `pilot` joins a Host and sends requests from the Pilot.
 //! - `desktop` is what the window and the command line call.
-mod control;
 pub(crate) mod desktop;
 mod host;
+mod pilot;
 mod relay;
 mod wire;
 
@@ -32,7 +32,7 @@ const SWEEP: Duration = Duration::from_secs(5);
 /// The window asks again before its own request times out.
 const POLL: Duration = Duration::from_secs(20);
 
-/// What a Controller may do. Each level includes the ones before it.
+/// What a Pilot may do. Each level includes the ones before it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Access {
@@ -50,8 +50,10 @@ pub(crate) enum Access {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Role {
-    Controller,
-    Agent,
+    #[serde(alias = "controller")]
+    Pilot,
+    #[serde(alias = "agent")]
+    Host,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -70,15 +72,15 @@ struct Device {
     name: String,
     role: Role,
     key: String,
-    /// SHA-256 of the paired Controller’s ML-DSA public key.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    controller_pin: Option<String>,
-    /// For a Controller.
+    /// SHA-256 of the paired Pilot’s ML-DSA public key.
+    #[serde(default, alias = "controllerPin", skip_serializing_if = "Option::is_none")]
+    pilot_pin: Option<String>,
+    /// For a Pilot.
     #[serde(default)]
     access: Access,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     push: Option<Push>,
-    /// For an Agent: its ID and where to reach it.
+    /// For a Host: its ID and where to reach it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     owner: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -86,7 +88,9 @@ struct Device {
 }
 
 fn device_id(role: Role, key: &str) -> String {
-    wire::digest(&format!("{role:?}:{key}"))[..16].to_owned()
+    // These original v5 prefixes are part of the ID, not display names.
+    let prefix = match role { Role::Pilot => "Controller", Role::Host => "Agent" };
+    wire::digest(&format!("{prefix}:{key}"))[..16].to_owned()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -185,7 +189,7 @@ struct Invite {
 }
 
 struct Joining {
-    link: Arc<control::Link>,
+    link: Arc<pilot::Link>,
     _connection: relay::Handle,
 }
 
@@ -424,10 +428,10 @@ impl Service {
             "joining": state.joining.as_ref().map(|joining| joining.link.view()),
             "devices": config.devices.iter().map(|device| json!({
                 "id": device.id, "name": device.name, "role": device.role,
-                "access": (device.role == Role::Controller).then_some(device.access),
+                "access": (device.role == Role::Pilot).then_some(device.access),
                 "online": match device.role {
-                    Role::Controller => state.peers.values().any(|peer| peer.is(&device.id)),
-                    Role::Agent => state.channels.values().any(|channel| channel.link.serves(&device.id)),
+                    Role::Pilot => state.peers.values().any(|peer| peer.is(&device.id)),
+                    Role::Host => state.channels.values().any(|channel| channel.link.serves(&device.id)),
                 },
             })).collect::<Vec<_>>(),
         })
@@ -448,8 +452,8 @@ impl Service {
             "open" => {
                 let device = text(&request, "device")?;
                 let mut state = self.state();
-                let link = control::Link::saved(self, state.config.devices.iter()
-                    .find(|saved| saved.id == device && saved.role == Role::Agent).ok_or("Pair that computer again.")?)?;
+                let link = pilot::Link::saved(self, state.config.devices.iter()
+                    .find(|saved| saved.id == device && saved.role == Role::Host).ok_or("Pair that computer again.")?)?;
                 let channel = Uuid::new_v4().to_string();
                 state.channels.insert(channel.clone(), link.dial());
                 return Ok(json!({"channel": channel}));
@@ -481,7 +485,7 @@ impl Service {
             "approve" => host::approve(self, text(&request, "match")?)?,
             "join" => {
                 let mut state = self.state();
-                let link = control::Link::pairing(self, &state, text(&request, "code")?)?;
+                let link = pilot::Link::pairing(self, &state, text(&request, "code")?)?;
                 state.joining = Some(link.dial());
                 self.touch(&mut state);
             }
@@ -635,6 +639,25 @@ mod tests {
         assert_eq!(service.state().config.projects, [Project { id, path: project.canonicalize().unwrap() }]);
         assert!(set(json!([folder.path()])).unwrap_err().contains("own settings"));
         assert!(set(json!(["missing"])).is_err());
+    }
+
+    #[test]
+    fn v5_pairings_keep_device_ids_and_trust_across_the_role_rename() {
+        let old = json!({"version": 5, "devices": [
+            {"id": &wire::digest("Controller:p")[..16], "name": "Laptop", "role": "controller",
+             "key": "p", "controllerPin": "pin", "access": "chat"},
+            {"id": &wire::digest("Agent:h")[..16], "name": "Office", "role": "agent",
+             "key": "h", "owner": "office", "relay": "https://relay.example"}
+        ]});
+        let config: Config = serde_json::from_value(old).unwrap();
+        assert_eq!(config.devices[0].id, device_id(Role::Pilot, "p"));
+        assert_eq!(config.devices[1].id, device_id(Role::Host, "h"));
+        let saved = json!(config);
+        assert_eq!(saved["devices"][0]["role"], "pilot");
+        assert_eq!(saved["devices"][0]["pilotPin"], "pin");
+        assert_eq!(saved["devices"][0]["access"], "chat");
+        assert_eq!(saved["devices"][1]["role"], "host");
+        assert_eq!(serde_json::from_value::<Config>(saved).unwrap().devices, config.devices);
     }
 
     #[test]

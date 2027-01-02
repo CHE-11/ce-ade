@@ -115,6 +115,10 @@ pub trait Record: Send {
 pub trait Host: Send + Sync + 'static {
     /// Changes a turn before anything else sees it. The result must be the same for every turn.
     fn prepare(&self, _spec: &mut Spec) {}
+    /// A chat-bound tool may stage a decision. Only the window executes it after a successful turn.
+    fn coordinate(&self, _spec: &Spec, _pending: &mut Value, _body: Value) -> Result<(Value, Option<Value>), String> {
+        Err("No coordinator for this turn".into())
+    }
     /// Replace large tool payloads before both recording and publishing the update.
     fn prepare_update(&self, _spec: &Spec, _update: &mut Value) {}
     /// Opens a conversation, continuing `handle` when there is one.

@@ -10,27 +10,32 @@ function git(cwd, ...args) {
 }
 
 export async function checkouts(root) {
-  const controller = join(root, "Controller"), agent = join(root, "Agent");
   const marker = join(root, "base.txt");
+  // Reuse existing checkouts in place: moving one could break linked worktrees.
+  const legacy = existsSync(marker) && !existsSync(join(root, "Pilot")) && !existsSync(join(root, "Host"));
+  const pilot = join(root, legacy ? "Controller" : "Pilot"), host = join(root, legacy ? "Agent" : "Host");
   await mkdir(root, { recursive: true });
   if (!existsSync(marker)) {
     // Never populate or reset an existing folder, even after an interrupted setup.
-    if (existsSync(controller) || existsSync(agent)) throw Error("Incomplete pair fixtures in " + root + ". Choose a fresh CE_ADE_PAIR_ROOT.");
-    await mkdir(controller);
-    git(controller, "init", "-b", "main");
-    await writeFile(join(controller, ".gitignore"), "/.ce-ade/\n", { flag: "wx" });
-    await writeFile(join(controller, "README.md"), "# Pair workspace\n\nEdit on either computer, then compare changes.\n", { flag: "wx" });
-    git(controller, "add", "README.md", ".gitignore");
-    git(controller, "-c", "user.name=ce-ade test", "-c", "user.email=pair@example.invalid",
+    if ([pilot, host, join(root, "Controller"), join(root, "Agent")].some(existsSync)) {
+      throw Error("Incomplete pair fixtures in " + root + ". Choose a fresh CE_ADE_PAIR_ROOT.");
+    }
+    await mkdir(pilot);
+    git(pilot, "init", "-b", "main");
+    await writeFile(join(pilot, ".gitignore"), "/.ce-ade/\n", { flag: "wx" });
+    await writeFile(join(pilot, "README.md"), "# Pair workspace\n\nEdit on either computer, then compare changes.\n", { flag: "wx" });
+    git(pilot, "add", "README.md", ".gitignore");
+    git(pilot, "-c", "user.name=ce-ade test", "-c", "user.email=pair@example.invalid",
       "-c", "commit.gpgsign=false", "commit", "-m", "Shared starting point");
-    git(root, "clone", "--no-local", "--", controller, agent);
-    git(agent, "remote", "remove", "origin");
-    await writeFile(marker, git(controller, "rev-parse", "HEAD"), { flag: "wx" });
+    git(root, "clone", "--no-local", "--", pilot, host);
+    git(host, "remote", "remove", "origin");
+    await writeFile(marker, git(pilot, "rev-parse", "HEAD"), { flag: "wx" });
   }
   const base = (await readFile(marker, "utf8")).trim();
   const result = {};
-  for (const [role, project] of Object.entries({ controller, agent })) {
-    const inbox = join(root, role + "-inbox");
+  for (const [role, project] of Object.entries({ pilot, host })) {
+    const prefix = legacy ? (role === "pilot" ? "controller" : "agent") : role;
+    const inbox = join(root, prefix + "-inbox");
     await mkdir(inbox, { recursive: true });
     if (!/^[0-9a-f]{40,64}$/.test(base) || !(await lstat(join(project, ".git"))).isDirectory()
         || await realpath(project) !== resolve(project) || await realpath(inbox) !== resolve(inbox)

@@ -32,6 +32,11 @@ fn eligible(repo: &Path, task: &ProjectTask) -> Option<&'static str> {
     }
 }
 
+// Keep the exact task that was checked, rather than reopening the task file by name.
+pub(in crate::agents) fn standalone(repo: &Path, task: ProjectTask) -> Option<Suite> {
+    (eligible(repo, &task) == Some("check")).then_some(Suite { install: None, check: task })
+}
+
 pub fn choices(project: &str, relative: &str) -> Result<Value, String> {
     let repo = worktree::repository(project, relative)?;
     let mut options = json!({"check":[],"install":[]});
@@ -62,6 +67,12 @@ pub fn resolve(repo: &Path, settings: &worktree::Settings) -> Result<Suite, Stri
             .map(|name| select(name, "install"))
             .transpose()?,
     })
+}
+
+// A normal failing process reports both an exit code and an error string.
+// Only a confirmed nonzero exit can be used as evidence for a repair.
+pub(in crate::agents) fn check_failed(stopped: bool, code: Option<i32>) -> bool {
+    !stopped && code.is_some_and(|c| c != 0)
 }
 
 pub fn check(
@@ -132,17 +143,15 @@ fn run_task(
                     .unwrap_or_else(|| "unknown".into())
             );
             branch.checks.push(status.clone());
-            if run.stopped || run.error.is_some() || run.exit_code.is_none() {
-                return Err(run
-                    .error
-                    .unwrap_or_else(|| format!("Task interrupted: {status}")));
-            }
-            if run.exit_code != Some(0) {
+            if check_failed(run.stopped, run.exit_code) {
                 let lines = crate::tasks::log_lines(project, &name);
                 return Err(format!(
                     "Check failed: {status}\n{}",
                     lines[lines.len().saturating_sub(10)..].join("\n")
                 ));
+            }
+            if run.stopped || run.error.is_some() || run.exit_code.is_none() {
+                return Err(run.error.unwrap_or_else(|| format!("Task interrupted: {status}")));
             }
             return branch.verify();
         }

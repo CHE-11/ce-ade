@@ -44,7 +44,7 @@ function Runtime() {
   useSharedProjects();
   const request = useConnect(state => state.view?.request);
   const joined = useConnect(state => state.view?.joining?.device);
-  const remote = useConnect(state => state.view?.devices.find(device => device.id === state.remote && device.role === "agent"));
+  const remote = useConnect(state => state.view?.devices.find(device => device.id === state.remote && device.role === "host"));
   const match = request?.match, name = request?.name;
   useEffect(() => {
     if (!match || connectShown()) return;

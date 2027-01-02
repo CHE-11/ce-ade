@@ -5,9 +5,9 @@ import { RemoteWorkspace } from "./RemoteWorkspace";
 
 const close = () => useConnect.setState({ remote: "" });
 
-export function useAgentComputers() {
+export function useHostComputers() {
   const devices = useConnect(state => state.view?.devices);
-  return useMemo(() => devices?.filter(device => device.role === "agent") ?? [], [devices]);
+  return useMemo(() => devices?.filter(device => device.role === "host") ?? [], [devices]);
 }
 
 // The local editor stays mounted behind the selected computer. Its commands

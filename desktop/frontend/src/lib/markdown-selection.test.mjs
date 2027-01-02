@@ -29,6 +29,7 @@ test("in-place edits preserve block delimiters without hiding ordinary content",
     ["H2", " ##  ", "Title", " ##"], ["H1", "", "Title", "\n===="],
     ["LI", "12) ", "Step", ""], ["BLOCKQUOTE", "> ", "Note", ""],
     ["PRE", "~~~~js\n", "code\n~~~", "\n~~~~"], ["PRE", "", "```\n```", ""],
+    ["PRE", "---\n", "agent: pi\nstatus: active", "\n---"], ["PRE", "\uFEFF--- \n", "name: Task", "\n... "],
     ["P", "", "#hashtag", ""], ["H2", "## ", "C#", ""],
   ]) {
     assert.deepEqual(blockMarkers(tag, prefix + body + suffix), { prefix, suffix });

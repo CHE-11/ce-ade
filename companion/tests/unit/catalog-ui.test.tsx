@@ -142,13 +142,14 @@ it("stacks running, waiting, and failure, and puts worktrees beside the chat cou
   expect(ade.slice(ade.indexOf('class="clusterSignals"'))).not.toContain("Available worktrees");
   expect(html).not.toContain("Available worktrees · 0");
 });
-it("renders requests above activity, with accessible status names", () => {
+it("shows requests in attention and keeps ordinary running chats in Projects", () => {
   const html = renderToStaticMarkup(<Preview attention />);
   expect(html).not.toContain("Starred only");
   expect(html).not.toMatch(/aria-label="(?:Star|Unstar) /);
   expect(html).toContain("Waiting for you");
-  expect(html.indexOf("Waiting for you")).toBeLessThan(html.indexOf("Sync session history"));
-  for (const name of ["Approval required", "Question pending", "Running"])
+  expect(html).not.toContain("Sync session history");
+  expect(renderToStaticMarkup(<Preview query="Sync session" />)).toContain('aria-label="Running"');
+  for (const name of ["Approval required", "Question pending"])
     expect(html).toContain('aria-label="' + name + '"');
 });
 it("separates missing, mixed, read-only and optional desktop grants", () => {

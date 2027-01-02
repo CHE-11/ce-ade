@@ -1,4 +1,4 @@
-// Moves files between this computer and an Agent in pieces, so chats and approvals stay quick.
+// Moves files between this computer and a Host in pieces, so chats and approvals stay quick.
 import { create } from "zustand";
 import type { Daemon } from "../../../../../companion/src/lib/daemon";
 import * as local from "./transfer-client";
@@ -69,7 +69,7 @@ export async function pieces(from: number, size: number, signal: AbortSignal, wo
   if (problem) throw problem.reason;
 }
 
-/** Sends one file to the Agent without placing it in a project yet. */
+/** Sends one file to the Host without placing it in a project yet. */
 export async function stage(client: Target["client"], read: (offset: number) => Promise<string>, size: number, signal: AbortSignal, sent: (bytes: number) => void = () => {}) {
   const upload = crypto.randomUUID();
   try {

@@ -1,4 +1,6 @@
 import { createRoot, type Root } from "react-dom/client";
+import { isLargePaste } from "../../lib/agent-context";
+import { fenceCode } from "../../lib/markdown-fences";
 import { beginInteraction, finishInteraction } from "../../lib/interaction-metrics";
 import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, type ClipboardEvent as ReactClipboardEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { composerParts, movePlainMentions, mentionSpans, mentionTokenLabel, removeMentionSpan, tidyMentionDeletion, type MentionSpan } from "../../lib/agent-mentions";
@@ -15,7 +17,7 @@ export type ComposerInputHandle = {
   chips: () => MentionSpan[];
   restore: (caret: number, chips: MentionSpan[]) => void;
   placeCaret: (offset: number) => void;
-  insertText: (text: string) => void;
+  insertText: (text: string, format?: "code") => void;
   /** True when a chip or expanded mention owns this `@token` range, so the mention menu should stay closed. */
   ownsMention: (start: number, end: number) => boolean;
 };
@@ -31,6 +33,7 @@ type Props = {
   onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
   /** Return true when the paste was handled, such as an image or video. */
   onPaste: (event: ReactClipboardEvent<HTMLDivElement>) => boolean;
+  onLargePaste?: (text: string, code: boolean) => void;
   onBlur: () => void;
 };
 
@@ -423,7 +426,7 @@ function writeClipboard(event: ReactClipboardEvent<HTMLDivElement>, cut: boolean
 }
 
 export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function ComposerInput(
-  { id, value, disabled, placeholder, spellCheck = false, onValue, onCaret, onKeyDown, onPaste, onBlur },
+  { id, value, disabled, placeholder, spellCheck = false, onValue, onCaret, onKeyDown, onPaste, onLargePaste, onBlur },
   ref,
 ) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -459,8 +462,12 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
     onValueRef.current(next, caret, inputType);
   };
 
-  const insertText = (root: HTMLElement, text: string) => {
-    if (inserting.current) return;
+  const insertText = (root: HTMLElement, text: string, format?: "plain" | "code") => {
+    if (disabled || inserting.current) return;
+    // Check the raw clipboard before adding spaces, code fences or editable DOM nodes.
+    if (onLargePaste && isLargePaste(text)) return onLargePaste(text, format === "code");
+    if (format === "plain" && needsSpaceBeforeInsert(root)) text = " " + text;
+    if (format === "code") text = (valueRef.current ? "\n" : "") + fenceCode(text) + "\n";
     inserting.current = true;
     root.focus({ preventScroll: true });
     const wrote = document.execCommand("insertText", false, text);
@@ -546,9 +553,9 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
         if (placeSerial.current === serial) pendingPlace.current = null;
       });
     },
-    insertText(text: string) {
+    insertText(text, format) {
       const root = rootRef.current;
-      if (root) insertText(root, text);
+      if (root) insertText(root, text, format);
     },
     ownsMention(start: number, end: number) {
       const root = rootRef.current;
@@ -716,9 +723,7 @@ export const ComposerInput = forwardRef<ComposerInputHandle, Props>(function Com
           event.preventDefault();
           const root = rootRef.current;
           if (!root) return;
-          const plain = event.clipboardData.getData("text/plain");
-          const prefix = needsSpaceBeforeInsert(root) ? " " : "";
-          insertText(root, prefix + plain);
+          insertText(root, event.clipboardData.getData("text/plain"), "plain");
         }}
         onCopy={(event) => writeClipboard(event, false)}
         onCut={(event) => writeClipboard(event, true)}

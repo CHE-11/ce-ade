@@ -5,7 +5,7 @@ import ts from "typescript";
 import * as models from "./agent-models.ts";
 import * as fast from "./fast-mode.ts";
 import { planDirective, planRequest } from "./agent-plan.ts";
-import { fileContext, resolveAttachedPath } from "./agent-context.ts";
+import { fileContext, hasPromptAttachment, pastedTextContext, pasteLimitError, resolveAttachedPath, simpleAttachmentContext } from "./agent-context.ts";
 
 // Exercise the store actions through the native prompt boundary, holding the
 // dispatched turn open so the remaining queue and composer can be inspected.
@@ -41,7 +41,7 @@ function setup(background = false) {
   const saved = new Map([["codex:chat", "draft"]]);
   const mocks = {
     ...models, ...fast, get: () => state, set: patch => Object.assign(state, patch),
-    fileContext, resolveAttachedPath, planDirective, planRequest,
+    fileContext, hasPromptAttachment, pastedTextContext, pasteLimitError, resolveAttachedPath, planDirective, planRequest,
     planForTurn: async () => state.plan,
     savePlan: (...args) => { state.savedPlan = args; },
     sameContext: (a,b) => a.path === b.path && a.text === b.text,
@@ -75,7 +75,7 @@ function setup(background = false) {
     isSimpleMode: () => true, workModeOf: id => ({ id }), modeOf: () => ({}), engineOf: noop, modeSpecOf: noop,
     useChatStats: { getState: () => ({ beginTurn: noop, noteInputs: noop }) },
     localStops: new Map(), pendingSession: new Map(), currentAgentPermissions: async () => ({}),
-    simpleAttachmentContext: () => ({}), withAttachments: (text, prior) => prior + "|" + text,
+    simpleAttachmentContext, withAttachments: (text, prior) => prior + "|" + text,
     transcriptDestinations: new Map(), transcriptDestination: noop, turnOwners: new Map(), signalActivity: noop,
     sendAgentPrompt: request => { requests.push(request); return new Promise(noop); },
   };
@@ -94,6 +94,24 @@ test("Simple receives the plan present at dispatch without changing the queued r
   assert.equal(requests[0].prompt.split("# Latest from disk").length, 2);
   assert.match(requests[0].prompt, /Plan only.*\n\ndesign the widget$/);
   assert.equal(chat().running.prompt, "/plan design the widget");
+});
+
+test("a queued paste needs no caption and sends its content, not a project file reference", async () => {
+  const { actions, chat, requests, state } = setup();
+  const text = "content from clipboard\r\n".repeat(500);
+  const attach = pastedText => actions.attachQueued("a", [{ pastedText }], { agent: "codex", session: "chat" }, "p", false);
+  await attach(text);
+  await attach("x".repeat(2_000_000));
+  assert.match(state.notice, /2 million/);
+  assert.equal(chat().queue[0].context.length, 1);
+  actions.updateQueued("a", "");
+  assert.equal(chat().queue[0].text, "");
+  actions.updateQueued("a", { removeContext: chat().queue[0].context[0].id });
+  assert.equal(chat().queue[0].context.length, 1, "cannot leave an empty queued message");
+  actions.sendQueuedNow("a");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(requests[0].prompt.includes(text));
+  assert.deepEqual(requests[0].rulePaths, []);
 });
 
 test("queued files follow the turn through reordering and send without changing the draft", async () => {

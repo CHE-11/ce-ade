@@ -37,6 +37,12 @@ function fixture() {
 
 it("shows both online computers when names, project IDs and chat IDs coincide", () => {
   const { feed, client, items, sources } = fixture();
+  const chats = feed.threads[0].catalog!.chats;
+  chats.push(
+    { ...chats[0], id: "busy", title: "Still working", actions: [] },
+    { ...chats[0], id: "failed", title: "Failed job", actions: [], status: "failure" },
+    { ...chats[0], id: "finished", title: "Unread result", actions: [], status: "attention" },
+  );
   const html = renderToStaticMarkup(
     <ConfirmProvider>
       <CompanionShell feed={feed} client={client} error="" disconnect={async () => {}}
@@ -45,8 +51,8 @@ it("shows both online computers when names, project IDs and chat IDs coincide", 
     </ConfirmProvider>,
   );
   expect(html).toContain('<section><div id="companion-list-1"');
-  expect(html).toContain('id="companion-attention-count">2</b>');
-  expect(html).toContain('class="queueCount">2</small>');
+  expect(html).toContain('id="companion-attention-count">4</b>');
+  expect(html).toContain('class="queueCount">4</small>');
   expect(html).toContain("Permissions · Varies by desktop");
   const projects = html.split('id="companion-list-0"')[1].split("</section>")[0];
   const attention = html.split('id="companion-list-1"')[1].split("</section>")[0];
@@ -60,6 +66,11 @@ it("shows both online computers when names, project IDs and chat IDs coincide", 
   expect(attention).toContain("Request 0");
   expect(attention).toContain("Request 1");
   expect(attention).not.toContain("Request 2");
+  expect(attention).not.toContain("Still working");
+  expect(attention).toContain("Failed job");
+  expect(attention).toContain("Unread result");
+  expect(attention).toContain('aria-label="Unread completion"');
+  expect(attention.indexOf("Waiting for you")).toBeLessThan(attention.indexOf("Unread completions"));
 });
 
 it("routes reads and decisions to the owner, never to another available computer", async () => {

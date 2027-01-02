@@ -31,7 +31,7 @@ export function isAbandoned(project: string, agent: string, session: ProjectChat
 function canDiscard(project: string, agent: string, row: AgentSession) {
   const used = Date.parse(row.lastUsedAt ?? row.createdAt ?? "");
   // An unknown date fails this comparison, so the chat stays.
-  if (!row.recordId || row.closed || !(Date.now() - used > GRACE_MS)) return false;
+  if (row.orchestratorId || !row.recordId || row.closed || !(Date.now() - used > GRACE_MS)) return false;
   const { project: open, active } = useAgents.getState();
   if (open && sameProject(open, project) && active.agent === agent && active.name === row.name) return false;
   return isAbandoned(project, agent, row, listedAgentTabs(project));

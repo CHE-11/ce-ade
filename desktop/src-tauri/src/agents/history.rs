@@ -225,6 +225,8 @@ fn listed(
     }
     let request_summary = read_session_summary(path.parent()?, id).or(header.request_summary);
     Some(AgentSession {
+        orchestration: None,
+        orchestrator_id: header.orchestrator_id,
         record_id: header.record_id,
         name: header.name,
         cwd: header.cwd,

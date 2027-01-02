@@ -109,15 +109,19 @@ test("pointer drops preserve Explorer selections and single search attachments",
   assert.equal(opened.length, 2);
 });
 
-test("queue paste leaves text alone and handles native file lists and screenshots", async () => {
+test("queue paste diverts large text and preserves small edits, native files and screenshots", async () => {
   let paths = ["C:/docs/readme.md"];
   const { pastedFiles } = await load("../components/Agent/AgentQueue.tsx", {
     react: await import("react"),
+    "../../lib/agent-context": await import("./agent-context.ts"),
     "../../lib/agent-media": await load("./agent-media.ts", {}),
     "../../lib/composer-transfer": { pastedDraft: () => null },
     "../../lib/git-client": { clipboardFilePaths: async () => paths },
   }, {}, "\nexport { pastedFiles };");
-  assert.equal(pastedFiles({ files: [], items: [], types: ["text/plain"] }, "p"), null);
+  const plain = text => ({ files: [], items: [], types: ["text/plain"], getData: () => text });
+  assert.equal(pastedFiles(plain("hello"), "p"), null);
+  const log = "line\n".repeat(2000);
+  assert.equal((await pastedFiles(plain(log), "p"))[0].pastedText, log);
   const data = { files: [new File(["doc"], "readme.md")], items: [], types: ["Files"] };
   assert.deepEqual(await pastedFiles(data, "p"), paths);
   paths = [];
@@ -131,7 +135,8 @@ test("desktop, webview and Explorer file drops target the hit queue row only onc
   let nativeDrop, fallback, highlighted;
   const listeners = {}, drops = [];
   class Element {
-    closest(selector) { return selector === "[data-queue-turn]" ? this : null; }
+    closest(selector) { return selector.split(/,\s*/).includes("[data-queue-turn]") ? this : null; }
+    hasAttribute(name) { return name === "data-queue-turn"; }
   }
   const row = Object.assign(new Element(), { id: "row", dataset: { queueTurn: "b" } });
   const root = {

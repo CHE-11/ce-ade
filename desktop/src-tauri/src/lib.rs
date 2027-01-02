@@ -99,6 +99,10 @@ pub fn headless() -> bool {
         return true;
     }
     let has = |flag: &str| std::env::args().any(|arg| arg == flag);
+    if has(agents::orchestrator::tools::FLAG) {
+        agents::orchestrator::tools::serve();
+        return true;
+    }
     if has(SWARM_READER_FLAG) {
         serve_swarm_reader();
         return true;
@@ -2018,7 +2022,8 @@ async fn agent_sessions(
                 return Ok(Vec::new());
             }
         }
-        let sessions = agents::sessions_with_closed(&project, &agent, include_closed.unwrap_or(false))?;
+        let mut sessions = agents::sessions_with_closed(&project, &agent, include_closed.unwrap_or(false))?;
+        agents::orchestrator::annotate(&project, &agent, &mut sessions);
         if index_history == Some(true) && let Some(root) = agents::page_root(&app) {
             agents::history::schedule(&app,root,&project,&agent,&sessions);
         }
@@ -2095,7 +2100,12 @@ async fn agent_session_worktree(
     record_id: String, path: Option<String>,
 ) -> Result<(), String> {
     let _write = windows::agent(&window, &project, &agent, &name)?;
-    blocking(move || agents::set_session_worktree(&project, &agent, &name, &record_id, path)).await
+    blocking(move || {
+        if agents::sessions(&project, &agent)?.iter().any(|s| s.record_id == record_id && s.orchestrator_id.is_some()) {
+            return Err("The Orchestrator owns this worktree.".into());
+        }
+        agents::set_session_worktree(&project, &agent, &name, &record_id, path)
+    }).await
 }
 
 #[tauri::command]
@@ -2473,6 +2483,9 @@ async fn agent_join(window: tauri::Webview, app: tauri::AppHandle, turn_id: Stri
     windows::verify_turn(window.label(), &turn_id)?;
     let id = turn_id.clone();
     let request = blocking(move || {
+        if agents::orchestrator::owns_turn(&id) {
+            return Err("This turn is already followed by the Orchestrator.".into());
+        }
         agents::remote::take_over(&id);
         let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while windows::shows_turn(&id) && std::time::Instant::now() < end {
@@ -3207,6 +3220,10 @@ pub fn run() {
             validation_cancel,
             agent_runtime_status,
             agent_sessions,
+            agents::orchestrator::orchestrator_create,
+            agents::orchestrator::orchestrator_snapshot,
+            agents::orchestrator::orchestrator_pending,
+            agents::orchestrator::orchestrator_control,
             agent_session_presence,
             agent_session_ensure,
             agent_session_reopen,

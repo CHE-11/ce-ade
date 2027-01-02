@@ -64,7 +64,7 @@ export function readableDraft(draft: ComposerTransfer) {
       if (at >= 0 && (at === 0 || /\s/.test(draft.text[at - 1])) &&
           (at + token.length === draft.text.length || /\s/.test(draft.text[at + token.length]))) continue;
     }
-    parts.push(formatAgentContext(item));
+    parts.push(item.pasted && item.text != null ? item.text : formatAgentContext(item));
   }
   for (const item of draft.media) parts.push(item.path);
   return parts.filter(Boolean).join("\n\n");
@@ -74,7 +74,7 @@ export function readableDraft(draft: ComposerTransfer) {
 export function inProject(draft: ComposerTransfer, source: string, destination: string): ComposerTransfer {
   if (source === destination) return draft;
   const context = draft.context.map(item => {
-    if (item.page) return item;
+    if (item.page || item.pasted) return item;
     if (item.chat) return { ...item, chat: { ...item.chat, project: item.chat.project || source } };
     const { contextPath } = resolveAttachedPath(destination, false, source, item.path);
     return { ...item, path: contextPath };
@@ -95,7 +95,11 @@ export function restoreCopy(copy: Copy | undefined, plain: string, html: string,
 }
 
 export function pastedDraft(data: DataTransfer, project: string) {
-  return copied ? restoreCopy(copied, data.getData("text/plain"), data.getData("text/html"), project) : null;
+  if (!copied) return null;
+  const plain = data.getData("text/plain");
+  // Avoid materializing a potentially huge HTML version of an unrelated paste.
+  if (plain.length > copied.plain.length * 2 || copied.plain.length > plain.length * 2) return null;
+  return restoreCopy(copied, plain, data.getData("text/html"), project);
 }
 
 export async function copyDraft(project: string, draft: ComposerTransfer) {

@@ -7,7 +7,7 @@ const end = "<!-- /ce-ade-attachments -->";
 export function rulePaths(text: string, context: AgentContext[], media: { path: string }[]) {
   const paths = new Set<string>();
   for (const entry of context) {
-    if (!entry.chat && !entry.page && !entry.folder) paths.add(entry.path);
+    if (!entry.chat && !entry.page && !entry.pasted && !entry.folder) paths.add(entry.path);
   }
   for (const file of media) paths.add(file.path);
   // Preserve quoted paths with spaces and accept editor-style line and column suffixes.

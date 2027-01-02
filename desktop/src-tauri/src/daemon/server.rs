@@ -380,25 +380,38 @@ impl Daemon {
         }
     }
 
-    /// The connection for ce-ade's own MCP servers. It can only ask the user something, and only
-    /// in the chat whose token it has. It never sees events and cannot answer anything.
+    /// ce-ade's MCP servers can only act in the active chat whose token they hold.
+    /// They never see other events and cannot answer approvals or questions.
     fn tool(&self, stream: Stream) {
         let Ok(input) = stream.try_clone() else { return };
         let (mut output, mut reader) = (stream, BufReader::new(input));
         while let Ok(Some(mut message)) = read_frame(&mut reader, TOOL_FRAME) {
             let id = message["id"].take();
             let result = match message["op"].as_str() {
-                Some("question") => self.tool_question(&mut message),
+                Some("question") => self.tool_question(&mut message).map(|answers| json!({"answers": answers})),
+                Some("orchestrate") => self.tool_coordinate(&mut message),
                 _ => Err("Unknown request.".to_owned()),
             };
             let reply = match result {
-                Ok(answers) => json!({"id": id, "result": {"answers": answers}}),
+                Ok(value) => json!({"id": id, "result": value}),
                 Err(error) => json!({"id": id, "error": error}),
             };
             if writeln!(output, "{reply}").is_err() {
                 break;
             }
         }
+    }
+
+    fn tool_coordinate(&self, message: &mut Value) -> Result<Value, String> {
+        let token = text(message, "token")?;
+        let control = {
+            let chats = self.chats();
+            let (chat, _) = chats.tokens.iter().find(|(_, known)| **known == token).ok_or("No active parent")?;
+            chats.active.get(chat).ok_or("Parent turn ended")?.control.clone()
+        };
+        let (reply, answer) = channel();
+        control.send(Control::Coordinate { body: message["body"].take(), reply }).map_err(|_| "Parent turn ended")?;
+        answer.recv_timeout(ANSWER_WAIT).map_err(|_| "Parent turn ended")?
     }
 
     fn tool_question(&self, message: &mut Value) -> Result<Option<Answers>, String> {

@@ -451,7 +451,7 @@ export function MarkdownPreview({ groupId, project, path, workspace, view, setVi
         }
       }}
     >
-      <div id={id + "-body"} className="mx-auto max-w-4xl text-sm text-zinc-200">
+      <div id={id + "-body"} className="mx-auto max-w-4xl text-sm text-zinc-200 [&_pre>code]:block [&_pre>code]:leading-4">
         <Field.Provider value={active ? (
           <textarea
             id={id + "-edit"}
@@ -461,7 +461,7 @@ export function MarkdownPreview({ groupId, project, path, workspace, view, setVi
             data-md-end={endLine}
             rows={1}
             className={cn("block w-full field-sizing-content resize-none border-0 bg-transparent p-0 text-inherit caret-sky-400 outline-none",
-              "[pre_&]:min-w-full [pre_&]:w-auto [pre_&]:whitespace-pre [pre_&]:text-[0.85em]! [pre_&]:leading-4!", split && "my-2")}
+              split && "my-2")}
             value={fieldValue}
             onChange={event => {
               change(prefix + event.currentTarget.value + suffix);

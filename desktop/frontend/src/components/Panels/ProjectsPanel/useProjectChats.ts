@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { attentionStatus } from "../../../../../../companion/src/lib/catalog";
 import type { AgentSession, RunningAgentTurn } from "../../../../../types/agents";
 import type { Project, RepoStatus } from "../../../../../types/git";
@@ -30,6 +31,7 @@ import { foldersPresent } from "../../../lib/workbench-client";
 import { readState, writeState } from "../../../lib/workspace-state";
 import { loadSavedChats, watchSavedChats, withSavedChats } from "../../Agent/SavedTranscripts";
 import { orderProjectChats } from "./project-chat-order";
+import { indexTeams } from "./orchestrator-tree";
 import { projectComparator } from "./project-order";
 import { useProjectsTreeView } from "./useProjectsTreeView";
 
@@ -64,7 +66,7 @@ function sameGitStatuses(left: Record<string, RepoStatus>, right: Record<string,
 function useRunningTurns(visible: boolean) {
   const [turns, setTurns] = useState<Record<string, RunningAgentTurn>>({});
   // Other devices start turns here without this window.
-  const hosting = useConnect(state => !!state.view?.hosting && state.view.devices.some(device => device.role !== "agent"));
+  const hosting = useConnect(state => !!state.view?.hosting && state.view.devices.some(device => device.role === "pilot"));
   useEffect(() => {
     if (!visible) return;
     let cancelled = false;
@@ -270,7 +272,7 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
   const statusFor = useCallback((path: string, agent: string, session: AgentSession) => {
     const key = activityKey(path, agent, session.name);
     const live = Boolean(liveProject && sameProject(liveProject, path) && liveRunning.has(`${agent}\0${session.name}`));
-    return projectChatStatus(activity[key], turns[key], session.recordId, live);
+    return projectChatStatus(activity[key], turns[key], session.recordId, live, session.orchestration?.phase);
   }, [activity, turns, liveProject, liveRunning]);
 
   const plans = useMemo(() => {
@@ -294,7 +296,7 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
       const key = projectKey(project.path);
       const cache = chats[key];
       const sessions = withSavedChats(cache?.agents ?? [], cache?.saved ?? [], true).flatMap(agent =>
-        agent.sessions.filter(session => !session.transcript).map(session => ({ agent: agent.name, session: session.name, recordId: session.recordId })),
+        agent.sessions.filter(session => !session.transcript).map(session => ({ agent: agent.name, session: session.name, recordId: session.recordId, phase: session.orchestration?.phase })),
       );
       const { statuses, hasApproval, hasQuestion, hasPlan } = projectChatActivity(
         project.path, sessions, activity, turns, liveProject, liveRunning, { approvals, questions, plans },
@@ -434,6 +436,15 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
       void refreshSaved(project, agents);
     })();
   }, [agentNames, onDisk, runtime?.message, hasWork, refreshSaved, folder]);
+
+  useEffect(() => {
+    if (!treeVisible) return;
+    const stop = listen<{ project: string }>("orchestrator-changed", ({ payload }) => {
+      const owner = projects.find(p => projectKey(p.path) === projectKey(payload.project));
+      if (owner) loadProject(owner);
+    });
+    return () => { void stop.then(unlisten => unlisten()); };
+  }, [treeVisible, projects, loadProject]);
 
   useEffect(() => {
     const paths = projects.filter((project) => project.localPath).map((project) => project.path);
@@ -576,15 +587,33 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
     const drafts = [...tabs, ...closed].filter(tab => !closing.current.has(closingKey(project.path, tab.agent, tab.session)) &&
       isDraft(project.path, tab.agent, tab.session));
     const agents = withDraftChats(local, drafts, project.path);
-    const rank = (agent: string, session: AgentSession) => statusFor(project.path, agent, session)?.kind === "running" ? 0 : 1;
+    const running = (agent: string, session: AgentSession) => statusFor(project.path, agent, session)?.kind === "running";
+    const { members, active } = indexTeams(agents, running);
+    const rank = (agent: string, session: AgentSession) => active.has(session) || running(agent, session) ? 0 : 1;
+    const nested = new Set<AgentSession>();
+    for (const group of members.values()) {
+      if (!group.sessions.length) continue;
+      orderProjectChats([group], { ...view, agents: "provider" }, rank, tabs, project.id);
+      for (const child of group.sessions) nested.add(child);
+    }
     const visible = agents.map((agent) => ({
       ...agent,
       sessions: agent.sessions.filter((session) =>
         session.transcript ? !hiddenChats[project.id]?.includes(session.transcript.id)
-          : !isAbandoned(project.path, agent.name, session, tabs),
+          : !nested.has(session) && (!!session.orchestratorId || !isAbandoned(project.path, agent.name, session, tabs)),
       ),
     })).filter((agent) => agent.sessions.length || agent.error);
-    return orderProjectChats(visible, view, rank, tabs, project.id);
+    const result = orderProjectChats(visible, view, rank, tabs, project.id);
+    // Keep the complete list for activity, archives and editor navigation. Only
+    // rendering applies the collapse preference, never the project totals.
+    if (nested.size) {
+      for (const agent of result.shown) {
+        agent.sessions = agent.sessions.flatMap(session => [session, ...(members.get(session)?.sessions ?? [])]);
+      }
+      result.flatChats = result.flatChats.flatMap(row => [row, ...(members.get(row.session)?.sessions ?? [])
+        .map(session => ({ agentName: row.agentName, session }))]);
+    }
+    return result;
   };
 
   /** Lets a chat load its own record. Without it, every saved chat is searched by name. */

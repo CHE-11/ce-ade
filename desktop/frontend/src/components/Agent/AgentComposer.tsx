@@ -4,7 +4,7 @@ import { pluginCommands } from "@/lib/plugins/configuration";
 import { ArrowUp, ListPlus, Square } from "lucide-react";
 import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, AGENT_MOVE_DRAFT_EVENT, insertMentionTokens, insertPathMentions, pathMentionToken, type AgentContext } from "../../lib/agent-context";
+import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, AGENT_MOVE_DRAFT_EVENT, hasPromptAttachment, insertMentionTokens, insertPathMentions, pastedTextContext, pathMentionToken, type AgentContext } from "../../lib/agent-context";
 import { mediaInfo, mediaFromFile, releasePreview, type AgentMedia } from "../../lib/agent-media";
 import { ComposerHistory } from "../../lib/composer-history";
 import { pastedDraft, type ComposerTransfer } from "../../lib/composer-transfer";
@@ -18,12 +18,13 @@ import { useAgentComposerModels } from "./useAgentComposerModels";
 import { nextWorkMode } from "../../lib/agent-work-modes";
 import { cn } from "../../lib/cn";
 import { backspaceEmptyListMarker, continueListOnEnter, indentListOnTab, toggleListOnLine } from "../../lib/composer-lists";
-import { fenceCode, fencedCodeRanges } from "../../lib/markdown-fences";
+import { fencedCodeRanges } from "../../lib/markdown-fences";
 import { usePathDragComposer } from "../../lib/path-drag";
 import { composerDraftKey, sessionKey, useAgents, useSessionSlice } from "../../lib/stores/agents";
 import { useEditor } from "../../lib/stores/editor";
 import { indexingLabel } from "../../lib/stores/project-index";
 import { useSettings } from "../../lib/stores/settings";
+import { toastWarning } from "../../lib/stores/toasts";
 import { useSkills } from "../../lib/stores/skills";
 import { useTabDragComposer } from "../../lib/tab-drag";
 import { readState, writeState } from "../../lib/workspace-state";
@@ -37,7 +38,7 @@ import { backgroundProjects } from "../Panels/ProjectsPanel/host-projects";
 import type { RemoteDraft } from "@/lib/connect/host-composer";
 import { appVersion } from "@/lib/git-client";
 import { daemonVersionWarning } from "../../../../../companion/src/lib/daemon";
-import { selectedAgent, useConnect } from "@/lib/stores/connect";
+import { selectedHost, useConnect } from "@/lib/stores/connect";
 import { FastToggle } from "../FastToggle";
 import { AgentComposerToolbar, AgentSelectors, ComposerToolbarRow } from "./AgentComposerToolbar";
 import { componentPrompt, pickComponent } from "../../lib/component-picker";
@@ -148,7 +149,7 @@ export const AgentComposer = memo(function AgentComposer(props: Props | { contro
   </>}>
     {attachments && <AgentComposerAttachments sid={sid} {...attachments} />}
     <ComposerRow sid={sid} {...row}>
-      <ComposerInput {...input}/>
+      <ComposerInput onLargePaste={() => toastWarning("This remote chat can’t attach pasted text. Paste a smaller excerpt instead.")} {...input}/>
     </ComposerRow>
     {mentions && <MentionPopover {...mentions}/>}
     <ComposerToolbarRow sid={sid}>
@@ -567,8 +568,9 @@ const LocalComposer = memo(function LocalComposer({ onDirty, actions, project, s
     setSlash(null);
   };
 
+  const hasAttachment = hasPromptAttachment(context, media);
   const send = () => {
-    if (disabled || imageBlocked || configuration || scopeError || (!security && !text.trim() && media.length === 0)) return;
+    if (disabled || imageBlocked || configuration || scopeError || (!security && !text.trim() && !hasAttachment)) return;
     const store = useAgents.getState();
     if (!session || store.project !== project) return;
     const chat = store.states[session.key];
@@ -578,6 +580,12 @@ const LocalComposer = memo(function LocalComposer({ onDirty, actions, project, s
     clearDraft();
   };
 
+  const attachPaste = (plain: string, code = false) => {
+    const store = useAgents.getState();
+    if (!session || !target || disabled || !visible || draftId !== draftIdRef.current || store.project !== project) return;
+    if (security) return toastWarning("Security Test doesn’t accept attachments. Paste a shorter review focus instead.");
+    store.addContext(pastedTextContext(plain, code), undefined, target);
+  };
   const draft = (): ComposerTransfer => ({ text: textRef.current, context, media });
   const paste = (value: ComposerTransfer) => {
     if (!session || !visible || disabled || !inputRef.current || draftId !== draftIdRef.current) return;
@@ -622,7 +630,7 @@ const LocalComposer = memo(function LocalComposer({ onDirty, actions, project, s
       }}/>;
   }
   const queue = session?.queue ?? [];
-  const sendDisabled = disabled || !!configuration || !!scopeError || imageBlocked || (!security && !text.trim() && (media.length === 0 || !!session?.worktreeIntent)) ||
+  const sendDisabled = disabled || !!configuration || !!scopeError || imageBlocked || (!security && !text.trim() && (!hasAttachment || !!session?.worktreeIntent)) ||
     (!!session?.worktreeIntent && (running || queue.some(turn => turn.worktree)));
 
   return (
@@ -681,9 +689,9 @@ const LocalComposer = memo(function LocalComposer({ onDirty, actions, project, s
         </div>
       )}
       </>}>
-      {session?.worktreeIntent && !running && (session.worktreeIntent.failed || (!text.trim() && media.length > 0)) && (
+      {session?.worktreeIntent && !running && (session.worktreeIntent.failed || (!text.trim() && hasAttachment)) && (
           <p id={sid("agent-worktree-retry")} role="status" className="px-2.5 pt-2 text-xs text-amber-300">
-            {!text.trim() && media.length ? "Enter a prompt to name the worktree."
+            {!text.trim() && hasAttachment ? "Enter a prompt to name the worktree."
               : session.worktreeIntent.path ? "Worktree created. Send again to reconnect or choose a directory."
               : "Send again to retry or choose a directory in the worktree menu."}
           </p>
@@ -758,8 +766,7 @@ const LocalComposer = memo(function LocalComposer({ onDirty, actions, project, s
                   const previous = textRef.current;
                   void readClipboardText().then((clipboard) => {
                     if (!clipboard || document.activeElement !== editor || draftIdRef.current !== draftId || textRef.current !== previous) return;
-                    const code = fenceCode(clipboard);
-                    inputRef.current?.insertText(previous ? `\n${code}\n` : `${code}\n`);
+                    inputRef.current?.insertText(clipboard, "code");
                   }).catch(() => useAgents.getState().showNotice("Could not read clipboard text."));
                   return;
                 }
@@ -859,6 +866,7 @@ const LocalComposer = memo(function LocalComposer({ onDirty, actions, project, s
                   inputRef.current?.insertText("\n");
                 }
               }}
+              onLargePaste={attachPaste}
               onPaste={event => {
                 const copied = project && pastedDraft(event.clipboardData, project);
                 if (!copied) return onPaste(event);
@@ -917,7 +925,7 @@ function RemoteDraftComposer({ sid, project, preferred, draft, change, text, inp
   const focus = () => inputRef.current?.focusAtLastCaret();
   const sendDisabled = disabled || !!issue || !space || !link.session?.online || !text.trim();
   function send() {
-    if (sendDisabled || !space || selectedAgent(useConnect.getState())) return;
+    if (sendDisabled || !space || selectedHost(useConnect.getState())) return;
     warnOnSend(quotas, agent, model);
     flush();
     backgroundProjects(host, link).start(space.id, agent, {

@@ -114,11 +114,14 @@ export type Bridge = (
   receipt?: string,
   scope?: SharingScope,
 ) => Promise<Catalog | boolean>;
+/** Desktop Projects also uses this to keep running chats out of its finished group. */
 export function attentionStatus(kind?: string) {
   return !!kind && !["done", "cancelled", "idle"].includes(kind);
 }
+export const failed = (chat: Chat) => chat.status === "failure" || !!chat.error;
+export const unreadCompletion = (chat: Chat) => chat.status === "attention" && !chat.actions.length;
 export function needsAttention(chat: Chat) {
-  return chat.actions.length > 0 || attentionStatus(chat.status);
+  return chat.actions.length > 0 || unreadCompletion(chat) || failed(chat);
 }
 export function permitted(access: Access, command: Request) {
   if (command.kind === "worktree" || command.kind === "switchProvider" || command.kind === "createProject")

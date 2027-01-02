@@ -27,7 +27,7 @@ export function matchingWorkspace(rows: ReturnType<typeof sharedProjects>, proje
   return matches.length === 1 ? matches[0].id : "";
 }
 
-/** Both the first turn and follow-ups use the selected Agent's catalog, never the Controller's defaults. */
+/** Both the first turn and follow-ups use the selected Host's catalog, never the Pilot's defaults. */
 export function useHostOptions(host: string, session: Session | undefined, catalog: Catalog | undefined, agent: string,
   { mode, model, thinking }: HostSettings, ready: boolean, build = false) {
   const rules = useSettings(state => state.agents.modelIgnore);
