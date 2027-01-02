@@ -72,9 +72,10 @@ export function SavedChatRow({ id, item, grouped, style, wrap, computerName, com
   onOpen: (details: boolean) => void;
   onMenu?: (x: number, y: number) => void;
 }) {
-  const brand = hasAgentBrand(item.agent)
-    ? <AgentBrandIcon id={id + "-icon"} agent={item.agent} className="size-[0.92em]" />
-    : <Sparkles id={id + "-icon"} size="0.92em" className="shrink-0 text-violet-300" />;
+  const iconClass = computerName ? "mr-0.5 size-[0.8em]" : "size-[0.92em]";
+  const brand = (!style || !grouped) && (hasAgentBrand(item.agent)
+    ? <AgentBrandIcon id={id + "-icon"} agent={item.agent} className={iconClass} />
+    : <Sparkles id={id + "-icon"} className={cn("shrink-0 text-violet-300", iconClass)} />);
   const title = item.title.trim() || "Untitled chat";
   const hint = [title, "Synced", item.runningOn?.length && "Running on " + item.runningOn.join(", "), "Right-click for sharing details", item.sourceDevice, item.updatedAt && absoluteTime(item.updatedAt)].filter(Boolean).join(" · ");
   return (
@@ -89,11 +90,12 @@ export function SavedChatRow({ id, item, grouped, style, wrap, computerName, com
       className={cn("flex w-full cursor-pointer items-center text-left select-none hover:bg-zinc-800/60 hover:text-zinc-200 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-400",
         !compactMetadata && (item.archived ? "text-zinc-500" : "text-zinc-400"),
         style ? "gap-1" : "h-[22px] gap-1.5 pr-3", !style && (grouped ? "pl-7" : "pl-2"), (wrap || computerName) && "py-1")}>
-      {(!style || !grouped) && brand}
+      {!computerName && brand}
       {computerName ? (
         <span id={id + "-text"} className="flex min-w-0 flex-1 flex-col leading-tight">
           <span id={id + "-name"} className={cn(wrap ? "break-all whitespace-normal" : "truncate")}>{title}</span>
           <span id={id + "-computer"} className="mt-0.5 flex min-w-0 items-center gap-1 text-[0.85em] font-normal text-zinc-400">
+            {brand}
             <Monitor id={id + "-computer-icon"} size="0.92em" className="shrink-0" aria-hidden />
             <span id={id + "-computer-name"} className="truncate">{computerName}</span>
           </span>

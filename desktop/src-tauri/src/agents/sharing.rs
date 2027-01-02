@@ -272,6 +272,34 @@ fn fake() -> bool {
     cfg!(debug_assertions) && std::env::var_os("CE_ADE_REMOTE_TEST").is_some()
 }
 
+// Controller selections travel as an inline skill group. Keep the group out of
+// previews and before mode guidance, alongside the Agent's own skill catalog.
+pub(crate) fn controller_message(text: &str) -> (&str, &str) {
+    if text.starts_with("The user invoked these skills for this message.")
+        && text.contains(SKILL_GROUP_END)
+        && let Some(message) = strip_one_skill_group(text)
+        && !message.trim().is_empty()
+    {
+        return text.split_at(text.len() - message.len());
+    }
+    ("", text)
+}
+
+#[test]
+fn controller_skills_stay_out_of_previews_and_history() {
+    let group = "The user invoked these skills for this message. Follow the instructions below.\n\n### React\nFolder: Controller (text only)\nCheck hooks.\n\n<!-- end of skills -->\n\n";
+    let draft = "Check @skill:react";
+    let sent = format!("{group}{draft}");
+    let (skills, message) = controller_message(&sent);
+    assert_eq!((skills, message), (group, draft));
+    assert_eq!(controller_message(draft), ("", draft));
+    assert_eq!(controller_message(group), ("", group));
+    let prompt = format!("{skills}<!-- ce-ade-mode -->\nRead only.\n<!-- /ce-ade-mode -->\n\n{message}");
+    let (shown, _, names) = display_user_message(&prompt);
+    assert_eq!(shown, draft);
+    assert_eq!(names.unwrap(), ["React"]);
+}
+
 // Resolve skills from the actual host checkout. Project metadata never expands
 // the remotely accessible roots, imports the Controller's library or starts MCPs.
 fn project_skills(root: &Path) -> String {
@@ -485,10 +513,11 @@ impl Share {
             let audience = self.spaces.lock().map_err(|_| DENIED)?[chat.project].identity.clone();
             return Ok(json!({"audience":audience, "turn":turn}));
         }
-        let summary = clip_summary(&text);
+        let (skills, message) = controller_message(&text);
+        let summary = clip_summary(message);
         let mut req = PromptRequest {
             project, agent: chat.provider, session: chat.name, record_id: Some(chat.id.clone()),
-            turn_id: turn.to_string(), prompt: text, model, thinking, fast: Some(fast),
+            turn_id: turn.to_string(), prompt: message.to_owned(), model, thinking, fast: Some(fast),
             work_mode: Some(if mode == "build" { "agent" } else { mode }.into()),
             permission_mode: self.mode(chat.project, access).into(),
             always_ask: vec!["edit".into(), "write".into()],
@@ -501,7 +530,7 @@ impl Share {
         if !guidance.is_empty() {
             req.prompt = format!("<!-- ce-ade-mode -->\n{guidance}\n<!-- /ce-ade-mode -->\n\n{}", req.prompt);
         }
-        let prompt = project_skills(root) + &req.prompt;
+        let prompt = project_skills(root) + skills + &req.prompt;
         let (guided, _) = crate::agent_rules::prepend(root, &prompt, &[]);
         let guided = crate::agent_ignore::wrap_prompt(root, &guided);
         req.prompt = wrap_project_policy(&req.permission_mode, req.cwd(), &guided, &[], &[]);

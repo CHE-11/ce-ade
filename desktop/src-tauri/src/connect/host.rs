@@ -3,7 +3,7 @@
 use super::relay::{self, End, Sender};
 use super::wire::{self, Channel};
 use super::{Access, DEVICES, Device, INVITE, Invite, Project, Push, Role, Service, State, Status, device_id, label};
-use crate::agents::sharing::Hosting;
+use crate::agents::sharing::{Hosting, controller_message};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -623,7 +623,7 @@ impl Host {
                 let mut page = call(request.clone())?;
                 page["queue"] = queues.0.get(chat).into_iter().flatten().filter(|item| item.workspace["id"] == page["workspace"])
                     .map(|item| json!({"turn": item.request["turn"], "failed": item.failed,
-                        "text": item.request["text"].as_str().unwrap_or_default().chars().take(4000).collect::<String>()})).collect();
+                        "text": controller_message(item.request["text"].as_str().unwrap_or_default()).1.chars().take(4000).collect::<String>()})).collect();
                 Ok(page)
             }
             "cancel" if request["queued"] == true => {
