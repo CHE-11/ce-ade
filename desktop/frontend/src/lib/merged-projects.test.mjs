@@ -102,7 +102,7 @@ test("orderMergedChats sorts combined chats across computers by recency, name, t
   assert.deepEqual(byProvider.providerGroups[1].items.map(item => item.session.name), ["c3"]);
 });
 
-test("ProjectChatRow renders computer name under the chat title when provided", async () => {
+test("Projects puts the agent logo and desktop icon together under the chat title", async () => {
   const cn = { cn: (...classes) => classes.filter(Boolean).join(" ") };
   const brand = await load("../components/Agent/AgentBrandIcon.tsx", {
     "react/jsx-runtime": runtime, "../../lib/cn": cn,
@@ -127,9 +127,22 @@ test("ProjectChatRow renders computer name under the chat title when provided", 
   assert.match(html, /id="project-chat-text"/);
   assert.match(html, /id="project-chat-name"[^>]*>Fix login<\/span>/);
   assert.match(html, /id="project-chat-computer"[^>]*font-normal/);
-  assert.match(html, /id="project-chat-computer-icon"/);
-  assert.match(html, /id="project-chat-computer-name"[^>]*>Office workstation<\/span>/);
   assert.match(html, /title="Fix login · Office workstation"/);
+
+  const { SavedChatRow } = await load("../components/Agent/SavedChatRow.tsx", {
+    "react/jsx-runtime": runtime, "lucide-react": await import("lucide-react"),
+    "@/lib/cn": cn, "./AgentBrandIcon": brand,
+  });
+  const saved = renderToStaticMarkup(React.createElement(SavedChatRow, {
+    id: "saved", item: { agent: "pi", title: "Fix login" }, grouped: false, style: {},
+    computerName: "Office workstation", onOpen: () => {},
+  }));
+  for (const [prefix, row] of [["project-chat", html], ["saved", saved]]) {
+    const ids = [...row.matchAll(/id="([^"]+)"/g)].map(match => match[1]);
+    const parts = ["name", "computer", "icon", "computer-icon", "computer-name"].map(part => `${prefix}-${part}`);
+    assert.deepEqual(ids.filter(id => parts.includes(id)), parts);
+    assert.match(row, /-computer-name"[^>]*>Office workstation<\/span>/);
+  }
 });
 
 test("allComputers tree view preference defaults to false for older saves and persists", async () => {
