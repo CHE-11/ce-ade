@@ -27,6 +27,7 @@ function load({ tabs = [], saved = {}, secondary = false, store = {}, refuse = [
     "./project-chat-drafts": drafts,
     "./stores/agents": {
       composerDraftKey: (...parts) => parts.join("/"), sessionKey: (agent, name) => agent + "/" + name,
+      savedPlans: (...parts) => saved["plans/" + parts.join("/")] ?? {},
       useAgents: { getState: () => state },
     },
     "./stores/editor": { listedAgentTabs: () => tabs },
@@ -50,6 +51,17 @@ test("only old chats that nobody used are deleted", async () => {
     chat("new", { lastUsedAt: hoursAgo(0.5) }), chat("undated", { lastUsedAt: null }), chat("closed", { closed: true }), chat("unsaved", { recordId: "" }),
   ]), true);
   assert.deepEqual(asked, ["unused"]);
+});
+
+test("a plan alone keeps an unsent chat visible and out of the deletion queue", async () => {
+  const { run, asked, isAbandoned } = load({ saved: {
+    "plans/other/codex/linked": { active: { linkedPath: "missing.md", markdown: "" } },
+    "plans/other/codex/managed": { active: { markdown: "# Notes" } },
+  } });
+  const rows = [chat("linked"), chat("managed")];
+  for (const row of rows) assert.equal(isAbandoned("other", "codex", row, []), false);
+  assert.equal(await run(rows, "other"), false);
+  assert.deepEqual(asked, []);
 });
 
 test("a window without the saved tabs deletes nothing", async () => {

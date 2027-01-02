@@ -18,8 +18,8 @@ test("composer drags use the release target and clean up after cancellation", (t
     releasePointerCapture() { this.captured = false; },
   };
   const drops = [];
-  const start = () => beginComposerDrag({ pointerId: 1, clientX: 0, clientY: 0 }, handle, {
-    move() {}, stop() {}, drop: (_, target) => drops.push(target),
+  const start = (allowComposer) => beginComposerDrag({ pointerId: 1, clientX: 0, clientY: 0 }, handle, {
+    allowComposer, move() {}, stop() {}, drop: (_, target) => drops.push(target),
   });
   const send = (type, clientX, pointerId = 1) => win.dispatchEvent(
     Object.assign(new Event(type), { pointerId, clientX, clientY: 0, key: "Escape" }),
@@ -46,4 +46,9 @@ test("composer drags use the release target and clean up after cancellation", (t
   send("pointermove", 6);
   send("pointerup", 20);
   assert.deepEqual(drops, [null, composer]);
+  start(false); // Reordering a remote chat must not offer it to a local composer.
+  send("pointermove", 20);
+  assert.equal(composer.over, false);
+  send("pointerup", 20);
+  assert.deepEqual(drops, [null, composer, null]);
 });

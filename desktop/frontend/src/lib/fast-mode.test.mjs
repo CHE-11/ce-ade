@@ -262,7 +262,7 @@ test("preset and composer pickers share visible modes, including custom modes", 
   function open(optional) {
     nodes.clear();
     menu = null;
-    const render = () => WorkModePicker({ id: "mode", optional, value: "plan", onChange: id => { selected = id; } });
+    const render = () => WorkModePicker({ id: "mode", optional, value: "ask", onEdit: () => {}, onDismiss: () => {}, onChange: id => { selected = id; } });
     render();
     nodes.get("mode").onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, right: 10 }) } });
     render();
@@ -273,6 +273,7 @@ test("preset and composer pickers share visible modes, including custom modes", 
   assert.deepEqual(open(true), composer);
   assert.ok(composer.includes("My review"));
   assert.ok(!nodes.has("mode-cheap"));
+  assert.ok(!nodes.has("mode-plan"));
   nodes.get("mode-my-review").onClick();
   assert.equal(selected, "my-review");
   open(true);
@@ -308,7 +309,7 @@ test("the preset editor resets dependent fields and saves only a complete select
   field("add").onClick(event);
   field("name").onChange({ target: { value: " Review " } });
   assert.equal(field("mode").value, undefined);
-  field("mode").onChange("plan");
+  field("mode").onChange("ask");
   assert.equal(field("save").disabled, true);
   field("model").onChange("one");
   field("thinking").onChange("high");
@@ -322,7 +323,7 @@ test("the preset editor resets dependent fields and saves only a complete select
   field("thinking").onChange("low");
   assert.equal(field("save").disabled, false);
   field("form").onSubmit({ preventDefault() {} });
-  assert.deepEqual(value.presets, [{ name: "Review", provider: "claude", model: "two", thinking: "low", mode: "plan" }]);
+  assert.deepEqual(value.presets, [{ name: "Review", provider: "claude", model: "two", thinking: "low", mode: "ask" }]);
   assert.equal(field("0-brand").agent, "claude");
   assert.equal(field("0-thinking").children, "Low");
   assert.equal(field("0-thinking").className, colors.thinkingLevelColor("low"));
@@ -332,7 +333,7 @@ test("the preset editor resets dependent fields and saves only a complete select
   assert.equal(focused, 2);
   assert.equal(value.presets[0].name, "Review");
   field("0-edit").onClick(event);
-  assert.equal(field("mode").value, "plan");
+  assert.equal(field("mode").value, "ask");
   field("mode").onChange(undefined);
   field("form").onSubmit({ preventDefault() {} });
   assert.equal(value.presets[0].mode, undefined);

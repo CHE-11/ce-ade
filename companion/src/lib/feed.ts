@@ -53,7 +53,7 @@ const watchedChats = 2;
 const conversation = ["create", "send", "cancel", "archive", "permission", "question"];
 const modes = [
   { id: "agent", label: "Agent" }, { id: "ask", label: "Ask · read only" },
-  { id: "plan", label: "Plan · read only" }, { id: "build", label: "Build the plan" },
+  { id: "build", label: "Build the plan" },
 ];
 const text = (error: unknown) => error instanceof Error ? error.message : String(error);
 

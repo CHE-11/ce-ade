@@ -6,7 +6,7 @@ import type { Skill } from "./stores/skills";
 export type SlashModeId = string;
 
 export type SlashCommand = {
-  kind: "mode" | "skill";
+  kind: "mode" | "skill" | "request";
   /** Characters typed after `/`. */
   id: string;
   label: string;
@@ -26,12 +26,17 @@ export function skillSlashId(name: string) {
     .slice(0, 40);
 }
 
+export const planCommand: SlashCommand = {
+  kind: "request", id: "plan", label: "Plan", hint: "Ask for a plan without switching modes.",
+};
+
 /** Work modes reserve their names before assigning one command per skill. */
 export function slashCommands(skills: Skill[]): SlashCommand[] {
-  const commands: SlashCommand[] = allModes().filter((mode) => mode.slash && !mode.hidden).map((mode) => {
+  const commands: SlashCommand[] = allModes().filter((mode) => mode.slash && mode.slash !== "plan" && !mode.hidden).map((mode) => {
     const view = workModeOf(mode.id);
     return { kind: "mode", id: mode.slash!, label: view.label, hint: view.hint };
   });
+  commands.unshift(planCommand);
   const taken = new Set(commands.map((command) => command.id));
   // Installed copies keep their short commands even if the Library is listed first.
   const available = skills

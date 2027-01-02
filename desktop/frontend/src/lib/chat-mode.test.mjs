@@ -129,7 +129,7 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
   live = "last keystroke ";
   assert.equal(switchAgentProvider("p", source, "codex"), undefined);
   const preset = { name: "Review", provider: "other", model: "review-model", thinking: "high" };
-  agents.useAgents.getState().setWorkMode("plan", source);
+  agents.useAgents.getState().setWorkMode("ask", source);
   applyAgentPreset("p", source, preset);
   const moved = group().active;
   const next = editor.useEditor.getState().tabs[moved];
@@ -138,7 +138,7 @@ test("Repeated New Chat actions reuse one editor tab before and after provisioni
   const current = () => agents.useAgents.getState().states[to];
   assert.equal(current().model, preset.model);
   assert.equal(current().thinking, "high");
-  assert.equal(current().workMode, "plan");
+  assert.equal(current().workMode, "ask");
   applyAgentPreset("p", next, { ...preset, mode: "simple" });
   assert.equal(current().workMode, "simple");
   applyAgentPreset("p", next, { ...preset, model: "draft", thinking: "low" });
@@ -433,7 +433,7 @@ test("a late completion updates only the original Chat Mode tab and uses its sto
 test("Agent preset popover explains stale choices inline and only applies valid presets", async () => {
   const nodes = new Map();
   const jsx = (_, props) => nodes.set(props.id, props);
-  const valid = { name: "Review", provider: "pi", model: "one", thinking: "low", mode: "plan" };
+  const valid = { name: "Review", provider: "pi", model: "one", thinking: "low", mode: "ask" };
   const presets = [
     { ...valid, provider: "retired" }, { ...valid, model: "gone" },
     { ...valid, thinking: "high" }, { ...valid, mode: "removed" }, valid,

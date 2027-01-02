@@ -10,17 +10,27 @@ const hooks = registerHooks({
 const { securityRoles, securityProblem, BUILTIN_MODES, blankTurnMode, cloneAsCustom, engineOf, mergeCatalog, modeOf, modeProviders, modeSpecOf, multiProviderMode, previewPrompt, reviewLoopMode, sequenceMode, validateMode, visibleModes } = await import("./agent-modes.ts");
 const { addEdge, addNode, addNodeWithId, canAddEdge, duplicateNode, layoutModeGraph, moveNodeOrder, removeEdge, removeNode, updateEdge } = await import("./mode-graph.ts");
 const { catalogWorkModes, nextWorkMode, planBuildAction, workModeOf } = await import("./agent-work-modes.ts");
+const { slashCommands, slashEffects } = await import("./agent-slash.ts");
 hooks.deregister();
 
 test("built-in catalog keeps the work modes and their engines", () => {
-  assert.deepEqual(BUILTIN_MODES.map((mode) => mode.id), ["plan", "agent", "cheap", "ask", "debug", "jev", "simple", "swarm", "security-test"]);
+  assert.deepEqual(BUILTIN_MODES.map((mode) => mode.id), ["agent", "cheap", "ask", "debug", "jev", "simple", "swarm", "security-test"]);
   assert.equal(engineOf(modeOf("agent", [])), "turn");
   assert.equal(engineOf(modeOf("cheap", [])), "cheap");
   assert.equal(engineOf(modeOf("swarm", [])), "swarm");
   assert.equal(workModeOf("plan").permission, "read-project-strict");
   assert.equal(workModeOf("simple").directive, "");
   assert.equal(nextWorkMode("agent").id, "cheap");
-  assert.equal(planBuildAction("plan").workMode, "agent");
+  assert.equal(planBuildAction("plan").disabled, true);
+});
+
+test("old overrides cannot resurrect Plan; /plan reserves a request, not a mode", () => {
+  const saved = [{ ...modeOf("agent"), id: "plan", permission: "full-access" }];
+  assert.equal(modeOf("plan", saved).id, "ask");
+  assert.ok(!visibleModes(saved).some(mode => mode.id === "plan"));
+  assert.equal(slashCommands([])[0].kind, "request");
+  assert.equal(slashEffects("/plan a change", []).mode, null);
+  assert.equal(slashEffects("/ask /plan details", []).mode, "ask");
 });
 
 test("Security Test locks the graph and preserves all three role settings", () => {
@@ -105,7 +115,7 @@ test("All models is opt-in and only travels with a Jev router", () => {
 
 test("saved overlays and custom modes merge into the catalog", () => {
   const custom = sequenceMode("research-then-act", "Research then act");
-  const overlay = { ...BUILTIN_MODES[1], hint: "Edited agent hint", graph: BUILTIN_MODES[1].graph };
+  const overlay = { ...modeOf("agent", []), hint: "Edited agent hint" };
   const merged = mergeCatalog([overlay, custom]);
   assert.equal(merged.find((mode) => mode.id === "agent")?.hint, "Edited agent hint");
   assert.equal(merged.some((mode) => mode.id === "research-then-act"), true);
@@ -115,7 +125,7 @@ test("saved overlays and custom modes merge into the catalog", () => {
 });
 
 test("hidden modes leave the picker but stay resolvable", () => {
-  const hidden = mergeCatalog([{ ...BUILTIN_MODES[3], hidden: true }]);
+  const hidden = mergeCatalog([{ ...modeOf("ask", []), hidden: true }]);
   assert.equal(visibleModes(hidden).some((mode) => mode.id === "ask"), false);
   assert.equal(modeOf("ask", hidden).id, "ask");
   assert.equal(catalogWorkModes().some((mode) => mode.id === "agent"), true);

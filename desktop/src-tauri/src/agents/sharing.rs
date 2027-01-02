@@ -465,11 +465,13 @@ impl Share {
         }
         if text.trim().is_empty() || text.len() > 64 * 1024 { return Err("Enter a message up to 64 KiB.".into()); }
         let project = self.root(chat.project)?;
-        let mode = mode.as_deref().unwrap_or("agent");
+        let mode = match mode.as_deref() {
+            Some("plan") => "ask", // older controllers
+            other => other.unwrap_or("agent"),
+        };
         let guidance = match mode {
             "agent" => "",
             "ask" => "Answer the question from this workspace. Read only.",
-            "plan" => "Investigate read only. Return a Markdown implementation plan with a title and checklist. Ask clarifying questions when needed.",
             "build" if self.mode(chat.project, access) == "edit-project-ask" =>
                 "Implement the plan reviewed in this conversation within the current workspace. Verify the result and report what remains.",
             "build" => return Err("Agents can only read this folder. Build needs a worktree or Full control.".into()),

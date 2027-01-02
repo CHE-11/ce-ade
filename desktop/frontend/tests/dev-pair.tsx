@@ -288,6 +288,53 @@ async function checkLocalProjectExplorer(host: HTMLElement, projectPath: string)
   useProjects.setState({ projects: original });
 }
 
+async function checkChatOrdering(pane: HTMLElement, chat: string, other: string) {
+  await press("projects-tree-settings");
+  await press("projects-tree-settings-agents");
+  check(get("projects-tree-settings-agents-provider")?.textContent === "By Harness", "Missing harness layout");
+  await press("projects-tree-settings-agents-computer");
+  await press("projects-tree-settings-chat-sort");
+  await press("projects-tree-settings-chat-sort-manual");
+  await press("projects-tree-settings");
+  const section = await until("computer section inside the project", () => get(chat)?.closest('[id^="project-chat-computer-group-"][role="none"]'));
+  const toggle = section.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+  check(toggle.title.includes("Office workstation") && section.contains(get(other)), "Agent chats grouped under the wrong computer");
+  check(!get(chat)?.querySelector('[id^="project-chat-computer-name-"]'), "Computer repeated on every chat");
+  for (const mode of ["light", "dark"] as const) {
+    applyAppearance("zinc", mode);
+    for (const width of [196, 420]) {
+      pane.style.width = width + "px";
+      await new Promise(requestAnimationFrame);
+      check(toggle.scrollWidth <= toggle.clientWidth + 1 && toggle.getBoundingClientRect().right <= pane.getBoundingClientRect().right + 1,
+        "Chat section clipped at " + width + " in " + mode);
+    }
+  }
+  pane.style.width = "";
+  await press(toggle.id);
+  await until("collapsed chat section", () => !get(chat) && !get(other));
+  toggle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  const rows = () => [...section.querySelectorAll<HTMLElement>("[data-chat-order]")];
+  await until("reopened manual chat list", () => rows().length >= 2);
+  const [first, second] = rows();
+  first.focus();
+  first.scrollIntoView({ block: "nearest", inline: "nearest" });
+  first.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", altKey: true, bubbles: true, cancelable: true }));
+  await until("chat moved by keyboard", () => rows()[0] === second && rows()[1] === first);
+  check(document.activeElement === first, "Reordering lost keyboard focus");
+  const pointer = (type: string, row: HTMLElement) => {
+    const rect = row.getBoundingClientRect();
+    first.dispatchEvent(new PointerEvent(type, { clientX: rect.left + rect.width / 2, clientY: rect.top + 3,
+      pointerId: 42, pointerType: "mouse", bubbles: true, cancelable: true }));
+  };
+  pointer("pointerdown", first);
+  pointer("pointermove", second);
+  pointer("pointerup", second);
+  await until("chat moved by pointer", () => rows()[0] === first && rows()[1] === second);
+  check(get("daemon-agent-input")?.textContent === "unsubmitted draft", "Reordering switched the active chat");
+  writeProjectsTreeView({ chatSort: "tab", agents: "flat" });
+  await until("restored flat tab order", () => get(chat)?.querySelector('[id^="project-chat-computer-name-"]'));
+}
+
 async function checkComputerViews(computer: string, chat: string, backgroundChat: string, projectPath: string) {
   const original = useProjects.getState().projects;
   const local = { id: "fixture-local-project", name: "Controller", path: projectPath, paths: [], localPath: true, pinned: false, lastOpenedAt: 0 };
@@ -381,6 +428,7 @@ async function checkComputerViews(computer: string, chat: string, backgroundChat
     }
   }
   pane.style.width = "";
+  await checkChatOrdering(pane, chat, backgroundChat);
   await press("projects-return-local");
   await until("local editor with All Computers kept", () => !get("projects-host-view") && get("projects-host-label")?.textContent === "All Computers" && localRow() && get(chat));
   const background = await until("the other Agent chat", () => get(backgroundChat));
@@ -657,7 +705,7 @@ async function controller(host: HTMLElement, args: Args) {
       const rect = archive.getBoundingClientRect();
       const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
       check(document.activeElement === archive && rect.width > 0 && rect.right <= pane.getBoundingClientRect().right + 1 && archive.contains(hit),
-        `Focused archive button clipped at ${width} in ${theme}: focus=${document.activeElement?.id}, hit=${hit?.id}, right=${rect.right}, top=${rect.top}`);
+        `Focused archive button clipped at ${width} in ${theme}: focus=${document.activeElement?.id}, hit=${hit?.id}, right=${rect.right}, top=${rect.top}, paneRight=${pane.getBoundingClientRect().right}, focusWithin=${archive.parentElement?.matches(":focus-within")}`);
     }
   }
   pane.style.width = "";

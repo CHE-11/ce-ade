@@ -2915,10 +2915,6 @@ pub fn run() {
             browser::install(app.handle());
             agent_questions::install(app.handle());
             agents::install_emitter(app.handle().clone());
-            let plans_app = app.handle().clone();
-            std::thread::spawn(move || {
-                agent_plans::cleanup(&plans_app);
-            });
             let _ = app_settings::app_settings(app.handle());
             if let Some(window) = app.get_webview_window("main") {
                 windows::configure(&window)?;
@@ -3261,7 +3257,10 @@ pub fn run() {
             agent_service_test_matrix_cancel,
             agent_plans::agent_plans_list,
             agent_plans::agent_plan_save,
-            agent_plans::agent_plan_delete,
+            agent_plans::agent_plan_source,
+            agent_plans::agent_plan_archive,
+            agent_plans::agent_plans_open_folder,
+            agent_plans::agent_plans_clear_archive,
             agent_question_respond,
             agent_cancel,
             agent_set_model,

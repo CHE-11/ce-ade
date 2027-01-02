@@ -598,6 +598,18 @@ export function abortMerge(path: string) {
   return invoke<string>("abort_merge", { path });
 }
 
+export function readPlanSource(project: string, path: string) {
+  return invoke<import("../../../types/git").PlanSource>("agent_plan_source", { project, path });
+}
+
+export function openPlansFolder(project: string, archive: boolean) {
+  return invoke<void>("agent_plans_open_folder", { project, archive });
+}
+
+export function clearPlanArchive(project: string) {
+  return invoke<number>("agent_plans_clear_archive", { project });
+}
+
 export function revealInExplorer(path: string, options?: RevealInExplorerOptions) {
   return invoke<void>("reveal_in_explorer", { path, openFolder: options?.openFolder });
 }

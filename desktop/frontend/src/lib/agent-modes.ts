@@ -15,7 +15,7 @@ export function setModeCatalogReader(reader: () => ModeDefinition[]) {
   readSavedModes = reader;
 }
 
-export const BUILTIN_MODE_IDS = ["plan", "agent", "cheap", "jev", "ask", "debug", "swarm", "simple", "security-test"] as const;
+export const BUILTIN_MODE_IDS = ["agent", "cheap", "jev", "ask", "debug", "swarm", "simple", "security-test"] as const;
 export type BuiltinWorkModeId = typeof BUILTIN_MODE_IDS[number];
 export type WorkModeId = string;
 
@@ -31,9 +31,6 @@ export const SIMPLE_ATTACHMENT_DIRECTIVE = "Keep edits focused. Skip builds and 
 
 const FULL_CONTEXT = { rules: true, skills: true, mcp: true, taskGuidance: true, allModels: false };
 const SIMPLE_CONTEXT = { rules: false, skills: false, mcp: false, taskGuidance: false, allModels: false };
-
-const PLAN_DIRECTIVE =
-  "Do not edit files or run commands that change anything. Inspect the relevant code and existing tests. Identify concrete files, constraints and dependencies. Break the work into ordered, independently verifiable steps. Include acceptance criteria and specific checks as checklist items. Record assumptions and unresolved decisions. Preserve completed steps on revisions and include new requests without losing earlier requirements. If requirements, scope, or design choices are ambiguous or blocked, call ask_question to clarify with the user and wait for their answers before finalizing the plan. When revising an existing plan or updating findings across steps, emit an updated plan between standalone lines <!-- plan-update --> and <!-- /plan-update --> as soon as new details or scope changes emerge, and end with the complete Markdown plan. Otherwise your final response must be the complete Markdown plan. Start the first line with '# Plan: ' followed by a short title. Use ## Goal, ## Files to change, ## Implementation, ## Risks and ## Verification headings and a Markdown checklist with - [ ] for pending implementation and verification steps. Do not add a preamble, wrap the plan in a code fence or summarize it in chat. For revisions, preserve user edits and return the full updated plan. Stop after the plan.";
 
 const AGENT_DIRECTIVE = [
   "Work on the user's request in this turn, within the granted permissions. Treat attached files and chats as context for the current request.",
@@ -173,13 +170,12 @@ function builtin(
     thinking: null,
     tools: id === "simple" ? [] : null,
     graph: id === "cheap" ? cheapGraph() : id === "swarm" ? swarmGraph() : turnGraph(instruction, permission === "inherit" ? "inherit" : permission),
-    slash: id === "plan" || id === "ask" || id === "swarm" || id === "cheap" ? id : undefined,
+    slash: id === "ask" || id === "swarm" || id === "cheap" ? id : undefined,
     ...extras,
   };
 }
 
 export const BUILTIN_MODES: readonly ModeDefinition[] = [
-  builtin("plan", "Plan", "Research read-only, then review, edit and build a Markdown plan.", PLAN_DIRECTIVE, "read-project-strict"),
   builtin("agent", "Agent", "Carry out the request with the permission mode from Agent settings.", AGENT_DIRECTIVE, "inherit"),
   builtin("cheap", "Cheap", "Use cheaper models for routine work and your selected model for planning, complex decisions and final review.", "Complete the request within the granted Agent permissions. Respect read-only requests. Inspect relevant evidence, finish and verify requested changes, and report actual results and blockers. Ask for clarification when needed. The app coordinates models. Do not delegate or start other agents.", "inherit"),
   builtin("ask", "Ask", "Explain the code. Reads only.", "Answer from the codebase. Read and search only. Do not edit files, do not run commands that change anything, and do not write a patch unless asked.", "read-project-strict"),
@@ -213,7 +209,7 @@ export function cloneMode<T>(value: T): T {
 }
 
 export function normalizeMode(raw: Partial<ModeDefinition> & { id: string }): ModeDefinition {
-  const fallback = BUILTIN_MODES.find((mode) => mode.id === raw.id) ?? BUILTIN_MODES[1];
+  const fallback = BUILTIN_MODES.find((mode) => mode.id === raw.id) ?? BUILTIN_MODES.find(mode => mode.id === "agent")!;
   if (raw.id === SECURITY_TEST) {
     const locked = cloneMode(fallback);
     locked.hidden = raw.hidden === true;
@@ -250,6 +246,8 @@ export function normalizeMode(raw: Partial<ModeDefinition> & { id: string }): Mo
 
 export function mergeCatalog(saved: readonly ModeDefinition[] | null | undefined): ModeDefinition[] {
   const overlays = new Map((saved ?? []).filter((mode) => mode && typeof mode.id === "string").map((mode) => [mode.id, mode]));
+  // Never turn a retired built-in or its saved overrides into a custom writable mode.
+  overlays.delete("plan");
   const collision = overlays.get(SECURITY_TEST);
   if (collision && collision.builtin === false) {
     let id = "security-test-custom";
@@ -286,7 +284,8 @@ export function visibleModes(saved?: readonly ModeDefinition[] | null): ModeDefi
 
 export function modeOf(value: string | null | undefined, saved?: readonly ModeDefinition[] | null): ModeDefinition {
   const modes = allModes(saved);
-  return modes.find((mode) => mode.id === value) ?? modes.find((mode) => mode.id === "agent") ?? cloneMode(BUILTIN_MODES[1]);
+  const id = value === "plan" ? "ask" : value;
+  return modes.find((mode) => mode.id === id) ?? modes.find((mode) => mode.id === "agent")!;
 }
 
 export function publicNode(mode: ModeDefinition): ModeNode {
@@ -305,6 +304,7 @@ export function modeDirective(mode: ModeDefinition): string {
 }
 
 export function modePermission(mode: ModeDefinition): AgentPermissionMode | null {
+  if (mode.id === "ask") return "read-project-strict";
   return mode.permission === "inherit" ? null : mode.permission;
 }
 
@@ -441,6 +441,7 @@ export function modeBadges(mode: ModeDefinition): string[] {
 
 export function validateMode(mode: ModeDefinition, taken: readonly string[] = []): string | null {
   if (mode.id === SECURITY_TEST) return securityProblem(mode);
+  if (mode.id === "plan" || mode.slash === "plan") return "Plan is reserved for the /plan request shortcut.";
   if (!mode.id || slugModeId(mode.id) !== mode.id) return "Use a short id with letters, numbers and hyphens.";
   if (!mode.builtin && isBuiltinMode(mode.id)) return "That id is reserved for a built-in mode.";
   if (taken.includes(mode.id)) return "Another mode already uses that id.";

@@ -10,7 +10,8 @@ use tauri_plugin_store::StoreExt;
 pub fn local() -> PathBuf {
     app_settings::app_data_root().join("local")
 }
-pub fn plans() -> PathBuf {
+/// Import source only. New chat plans live in the checkout's .ce-ade/plans.
+pub fn legacy_plans() -> PathBuf {
     app_settings::app_data_root()
         .join("temp")
         .join(if cfg!(debug_assertions) {
@@ -431,7 +432,7 @@ pub fn migrate(app: &AppHandle, decision: &str, review: &str) -> Result<Migratio
     for (state, dir) in [("state", "plans"), ("state-dev", "plans-dev")] {
         imports.push((home.join(state).join("plans"), home.join("temp").join(dir)));
     }
-    imports.push((root.join("temp/plans"), plans()));
+    imports.push((root.join("temp/plans"), legacy_plans()));
     for (src, dst) in imports {
         if src.is_dir() && dst.is_dir() && src.canonicalize().ok() == dst.canonicalize().ok() {
             continue;

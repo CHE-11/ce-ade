@@ -5,7 +5,7 @@ import { domId } from "../../../lib/tree";
 import { AgentBrandIcon, hasAgentBrand } from "../../Agent/AgentBrandIcon";
 import type { ProjectsTreeView } from "./projects-tree-view";
 
-type Props = Pick<HTMLAttributes<HTMLDivElement>, "onPointerDown" | "onContextMenu"> & {
+type Props = Pick<HTMLAttributes<HTMLDivElement>, "onPointerDown" | "onContextMenu" | "onKeyDown" | "className"> & {
   id: string;
   chatKey?: string;
   agent: string;
@@ -28,12 +28,12 @@ export function chatBackground(alternating: boolean) {
     : "hover:bg-zinc-800/60";
 }
 
-const CHAT_ICONS_HOVER_CLASS =
-  "pointer-events-none absolute right-0 size-0 overflow-hidden opacity-0 group-hover/chat:pointer-events-auto group-hover/chat:static group-hover/chat:size-auto group-hover/chat:overflow-visible group-hover/chat:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:static has-[:focus-visible]:size-auto has-[:focus-visible]:overflow-visible has-[:focus-visible]:opacity-100";
+export const CHAT_ICONS_HOVER_CLASS =
+  "pointer-events-none absolute right-0 size-0 overflow-hidden opacity-0 group-hover/chat:pointer-events-auto group-hover/chat:static group-hover/chat:size-auto group-hover/chat:overflow-visible group-hover/chat:opacity-100 focus-within:pointer-events-auto focus-within:static focus-within:size-auto focus-within:overflow-visible focus-within:opacity-100";
 
 export function ProjectChatRow({
   id, chatKey, agent, label, computerName, title, focused, editing, view, style,
-  onOpen, onPointerDown, onContextMenu, children, actions, status,
+  onOpen, onPointerDown, onContextMenu, onKeyDown, className, children, actions, status,
 }: Props) {
   const part = (name: string) => chatKey ? domId(`project-chat-${name}`, chatKey) : `${id}-${name}`;
   const brand = hasAgentBrand(agent)
@@ -44,13 +44,17 @@ export function ProjectChatRow({
       id={id}
       role="treeitem"
       aria-selected={focused}
+      data-chat-order={onKeyDown ? chatKey : undefined}
+      aria-keyshortcuts={onKeyDown ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
       tabIndex={editing ? -1 : 0}
       title={editing ? undefined : title ?? (computerName ? `${label} · ${computerName}` : label)}
       onPointerDown={onPointerDown}
       onClick={editing ? undefined : onOpen}
       onContextMenu={onContextMenu}
       onKeyDown={(event) => {
-        if (editing || event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
+        if (editing || event.target !== event.currentTarget) return;
+        onKeyDown?.(event);
+        if (event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault();
         onOpen();
       }}
@@ -59,6 +63,7 @@ export function ProjectChatRow({
         chatBackground(view.alternatingRows),
         (view.chatDetails || computerName) && "py-1",
         focused ? "font-bold text-zinc-100" : "text-zinc-400 hover:text-zinc-200",
+        className,
       )}
       style={style}
     >

@@ -54,10 +54,10 @@ import {
   XCircle,
   type LucideIcon,
 } from "lucide-react";
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { AgentSession } from "../../../../../types/agents";
 import type { ChatCheckout, Project, ProjectGroup } from "../../../../../types/git";
-import { chatBackground, ProjectChatRow } from "./ProjectChatRow";
+import { CHAT_ICONS_HOVER_CLASS, chatBackground, ProjectChatRow } from "./ProjectChatRow";
 import { useComputers } from "@/lib/connect/computers";
 import { backgroundProjects, hostProjectTree, useHostProjects, WatchProjects, type HostProjects } from "./host-projects";
 import { useConnect } from "@/lib/stores/connect";
@@ -105,11 +105,20 @@ import { PanelRows, usePanelScroll } from "../../PanelRows";
 import { beginComposerDrag } from "../../../lib/composer-drag";
 import { AGENT_DRAFT_PRESENCE_EVENT, AGENT_FLUSH_DRAFT_EVENT, PROJECT_DROP_EVENT, projectFolders, projectTabDrop, type ProjectDrop } from "../../../lib/agent-context";
 import { openNewAgentChat } from "../../../lib/reuse-editor-tab";
-import { writeProjectsTreeView as patchView } from "./projects-tree-view";
+import { readProjectsTreeView, writeProjectsTreeView as patchView } from "./projects-tree-view";
+import { projectChatKey, reorderChatKeys } from "./project-chat-order";
 import { useComputerViewAvailable, useProjectsTreeView } from "./useProjectsTreeView";
 import { mergeProjectsByProject, orderMergedChats, type MergeProjectSource, type MergedProject } from "./merged-projects";
 
 type DragKind = "project" | "group" | "chat" | "tab" | "all";
+type ChatList = { projectId: string; keys: string[] };
+
+function moveChat({ projectId, keys }: ChatList, key: string, target: string, after: boolean) {
+  const { chatSort, manualChatOrder } = readProjectsTreeView();
+  if (chatSort !== "manual") return;
+  const next = reorderChatKeys(manualChatOrder[projectId] ?? [], keys, key, target, after);
+  if (next) patchView({ manualChatOrder: { ...manualChatOrder, [projectId]: next } });
+}
 
 type Props = {
   sidebar?: boolean;
@@ -849,12 +858,21 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
     void useProjects.getState().moveToGroup(projectId, groupId).catch((caught) => notice(messageOf(caught)));
   };
 
-  const beginPointerDrag = (event: ReactPointerEvent, kind: DragKind, id: string, label: string, payload: () => ProjectDrop) => {
-    if (event.button !== 0 || stopProjectDrag.current) return;
-    const target = event.target;
-    if (target instanceof Element && target.closest("button, input, textarea")) return;
+  const beginPointerDrag = (event: ReactPointerEvent, kind: DragKind, id: string, label: string, payload: (() => ProjectDrop) | null, chats?: ChatList) => {
+    if (event.button !== 0 || stopProjectDrag.current || (!payload && !chats)) return;
+    const control = event.target instanceof Element && event.target.closest("button, input, textarea");
+    if (control && control !== event.currentTarget) return;
     if (!(event.currentTarget instanceof HTMLElement)) return;
+    const chatTarget = (pointer: PointerEvent) => {
+      if (!chats) return null;
+      const row = document.elementFromPoint(pointer.clientX, pointer.clientY)?.closest<HTMLElement>("[data-chat-order]");
+      const key = row?.dataset.chatOrder;
+      if (!row || !key || key === id || !rootRef.current?.contains(row) || !chats.keys.includes(key)) return null;
+      const rect = row.getBoundingClientRect();
+      return { key, after: pointer.clientY >= rect.top + rect.height / 2 };
+    };
     stopProjectDrag.current = beginComposerDrag(event, event.currentTarget, {
+      allowComposer: !!payload,
       move(pointer, overComposer) {
         const list = rootRef.current?.querySelector<HTMLElement>("#projects-list");
         if (list && !overComposer) {
@@ -864,7 +882,8 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
         }
         const dropAt = !overComposer && (kind === "project" || kind === "group")
           ? projectDragApi.current.hit(pointer.clientX, pointer.clientY, kind, id) : null;
-        setDropTarget(dropAt);
+        const chat = !overComposer && chatTarget(pointer);
+        setDropTarget(chat ? `${chat.after ? "after" : "before"}:${chat.key}` : dropAt);
         setProjectDrag({ kind, id, label, x: pointer.clientX, y: pointer.clientY });
       },
       stop() {
@@ -875,13 +894,16 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
       drop(pointer, destination) {
         suppressProjectClick.current = true;
         window.setTimeout(() => { suppressProjectClick.current = false; }, 0);
-        if (destination) {
+        if (destination && payload) {
           const detail = payload();
           if (detail.kind === "folders" && !detail.paths.length) {
             notice("No local project folders to attach.");
             return;
           }
           destination.dispatchEvent(new CustomEvent<ProjectDrop>(PROJECT_DROP_EVENT, { detail }));
+        } else if (chats) {
+          const chat = chatTarget(pointer);
+          if (chat) moveChat(chats, id, chat.key, chat.after);
         } else if (kind === "project" || kind === "group") {
           projectDragApi.current.drop(kind, id, projectDragApi.current.hit(pointer.clientX, pointer.clientY, kind, id));
         }
@@ -1294,7 +1316,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                   onClick={() => { close(); changeHidden(project.id, () => []); }}
                 />
               )}
-              {view.agents === "flat" && projectChatCount > 0 ? (
+              {view.agents !== "provider" && projectChatCount > 0 ? (
                 <ContextMenuItem
                   id={domId("project-menu-close-chats", project.id)}
                   icon={<MessageSquareX />}
@@ -1698,7 +1720,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
         const status = statusFor(project.path, agentName, session);
         const busy = Boolean(stopping[activityKey(project.path, agentName, session.name)]);
         const { flatChats } = displayedChats(project);
-        const rows = view.agents === "flat" ? flatChats : flatChats.filter((row) => row.agentName === agentName);
+        const rows = view.agents === "provider" ? flatChats.filter((row) => row.agentName === agentName) : flatChats;
         const index = rows.findIndex((row) => row.agentName === agentName && row.session.name === session.name);
         const above = index < 0 ? [] : rows.slice(0, index);
         const below = index < 0 ? [] : rows.slice(index + 1);
@@ -2109,7 +2131,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                 </div>
               );
             };
-            const renderChatRow = (project: Project, agentName: string, session: ProjectChat, depth: number, chatComputerName?: string) => {
+            const renderChatRow = (project: Project, agentName: string, session: ProjectChat, depth: number, chatComputerName?: string, list?: ChatList) => {
               const owner = owners.get(project.id);
               const source = owner?.source;
               const sourceHost = source?.host;
@@ -2120,12 +2142,33 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
               const current = currentId === project.id;
               const live = current && liveProject === project.path && !absent;
               const wrap = view.chatDetails || Boolean(chatComputerName);
+              const chatKey = projectChatKey(project.id, agentName, session.name);
+              const editing = renaming?.key === chatKey;
+              const onMove = list && !editing ? (event: ReactKeyboardEvent<HTMLElement>) => {
+                if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+                event.preventDefault();
+                event.stopPropagation();
+                const down = event.key === "ArrowDown";
+                const target = list.keys[list.keys.indexOf(chatKey) + (down ? 1 : -1)];
+                if (!target) return;
+                const row = event.currentTarget;
+                moveChat(list, chatKey, target, down);
+                requestAnimationFrame(() => {
+                  if (row.isConnected) row.scrollIntoView({ block: "nearest" });
+                });
+              } : undefined;
+              const orderStyle = onMove && cn("cursor-grab",
+                dropTarget === `before:${chatKey}` && "shadow-[inset_0_2px_0_var(--color-sky-500)]",
+                dropTarget === `after:${chatKey}` && "shadow-[inset_0_-2px_0_var(--color-sky-500)]");
               const item = session.transcript;
               if (item) return (
                 <div id={domId("project-saved-row", project.id + item.id)} key={project.id + ":" + item.id}
-                  className={cn("grid grid-cols-[minmax(0,1fr)_var(--projects-icon-slot)_1.08em] items-center gap-x-1 [&>button>span]:mr-(--projects-indent)", chatBackground(view.alternatingRows))} style={projectsRowStyle(depth, wrap)}>
+                  data-chat-order={onMove ? chatKey : undefined}
+                  className={cn("grid grid-cols-[minmax(0,1fr)_var(--projects-icon-slot)_1.08em] items-center gap-x-1 [&>button>span]:mr-(--projects-indent)", chatBackground(view.alternatingRows), orderStyle)} style={projectsRowStyle(depth, wrap)}>
                   <SavedChatRow id={domId("project-saved", project.id + item.id)}
                     item={item} grouped={false} wrap={view.chatDetails} computerName={chatComputerName}
+                    onKeyDown={onMove}
+                    onPointerDown={list ? event => beginPointerDrag(event, "chat", chatKey, chatLabel(session), null, list) : undefined}
                     style={{ minWidth: 0, alignSelf: "stretch", gridColumn: "1 / -1", gridRow: 1 }}
                     onOpen={details => conversation.open({
                       details,
@@ -2140,12 +2183,9 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                   </RowAction>
                 </div>
               );
-              const agentKey = `${project.id}:${agentName}`;
-              const chatKey = `${agentKey}:${session.name}`;
               const extras = sourceHost ? [] : chatProjects(scopeKey(project.path, agentName, session.name));
               const checkout = (paired?.marks ?? localMarks).get(activityKey(project.path, agentName, session.name));
               const CheckoutIcon = checkout?.color ? TreePine : GitBranch;
-              const editing = renaming?.key === chatKey;
               const focused = sourceHost ? sourceHost === remote && source?.selected === session.name : focusedKey === `agent\0${key}\0${agentName}\0${session.name}`;
               const status = statusFor(project.path, agentName, session);
               const hasApproval = approvals.includes(activityKey(project.path, agentName, session.name));
@@ -2165,12 +2205,13 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                   editing={editing}
                   view={view}
                   style={projectsRowStyle(depth, wrap)}
-                  onPointerDown={(event) => {
-                    if (!sourceHost && !editing && session.recordId) beginPointerDrag(event, "chat", chatKey, chatLabel(session), () => ({
+                  className={orderStyle}
+                  onKeyDown={onMove}
+                  onPointerDown={editing ? undefined : event => beginPointerDrag(event, "chat", chatKey, chatLabel(session),
+                    !sourceHost && session.recordId ? () => ({
                       kind: "chat",
                       chat: { project: project.path, agent: agentName, session: session.name, recordId: session.recordId, title: chatLabel(session) },
-                    }));
-                  }}
+                    }) : null, list)}
                   onOpen={() => {
                     if (!sourceHost) showLocal();
                     void openChat(project, agentName, session.name);
@@ -2179,7 +2220,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                   actions={!editing && (!source || archive) && (
                     <div
                       id={domId("project-chat-actions", chatKey)}
-                      className={cn("flex gap-1", CHAT_ACTIONS_HOVER_CLASS)}
+                      className={cn("flex gap-1", CHAT_ICONS_HOVER_CLASS)}
                     >
                       {!source && session.recordId && (
                         <RowAction id={domId("project-chat-rename", chatKey)} label="Rename chat" onClick={() => startRename(chatKey, session)}>
@@ -2264,6 +2305,59 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                 </ProjectChatRow>
               );
             };
+            type ChatRow = { agentName: string; session: ProjectChat; source?: CombinedProjectSource };
+            const renderChatRows = (project: Project, rows: ChatRow[], depth: number) => {
+              if (!rows.length) return null;
+              const byComputer = view.agents === "computer";
+              const rowKey = (row: ChatRow) => projectChatKey(row.source?.project.id ?? project.id, row.agentName, row.session.name);
+              // Use all siblings, not just the mounted window of PanelRows. Running-first
+              // creates two independent ranges that cannot be dragged into each other.
+              const lists = new Map<ChatRow, ChatList>();
+              if (view.chatSort === "manual") {
+                const running: ChatList = { projectId: project.id, keys: [] };
+                const idle: ChatList = { projectId: project.id, keys: [] };
+                for (const row of rows) {
+                  const owner = row.source?.project ?? project;
+                  const tree = owners.get(owner.id)?.tree ?? local;
+                  const list = view.runningFirst && tree.statusFor(owner.path, row.agentName, row.session)?.kind === "running" ? running : idle;
+                  list.keys.push(rowKey(row));
+                  lists.set(row, list);
+                }
+              }
+              const render = (row: ChatRow) => renderChatRow(row.source?.project ?? project, row.agentName, row.session,
+                depth + Number(byComputer), byComputer ? undefined : row.source?.computerName, lists.get(row));
+              const children = () => view.chatDetails || (mergeByProject && !byComputer) ? rows.map(render) : (
+                <PanelRows items={rows} height="var(--projects-row-height)"
+                  pinned={renaming ? rows.findIndex(row => renaming.key === rowKey(row)) : -1}>
+                  {render}
+                </PanelRows>
+              );
+              if (!byComputer) return children();
+              const origin = rows[0].source?.project ?? project;
+              const computer = rows[0].source?.computerName ?? owners.get(origin.id)?.device.name ?? localComputerName;
+              const section = domId("project-chat-computer-group", origin.id);
+              const open = !collapsedAgents[section];
+              const setSectionOpen = (value: boolean) => setCollapsedAgents(previous => ({ ...previous, [section]: !value }));
+              return (
+                <div id={section} key={section} role="none">
+                  <button id={`${section}-toggle`} type="button" role="treeitem" aria-expanded={open} title={computer}
+                    onClick={() => setSectionOpen(!open)}
+                    onKeyDown={event => {
+                      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                      event.preventDefault();
+                      setSectionOpen(event.key === "ArrowRight");
+                    }}
+                    style={projectsRowStyle(depth)}
+                    className="flex w-full items-center gap-1 text-left text-zinc-300 hover:bg-zinc-800/60 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-400">
+                    <ChevronRight id={`${section}-chevron`} size="1em" aria-hidden className={cn("w-(--projects-icon-slot) shrink-0 text-zinc-400", open && "rotate-90")} />
+                    <Monitor id={`${section}-icon`} size="1em" aria-hidden className="shrink-0 text-zinc-400" />
+                    <span id={`${section}-name`} className="min-w-0 flex-1 truncate">{computer}</span>
+                    <span id={`${section}-count`} className="pr-1 text-xs tabular-nums text-zinc-400">{rows.length}</span>
+                  </button>
+                  {open && <div id={`${section}-chats`} role="group" aria-label={computer}>{children()}</div>}
+                </div>
+              );
+            };
             const renderProject = (project: Project, depth: number) => {
               const owner = owners.get(project.id);
               const source = owner?.source;
@@ -2300,7 +2394,6 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
               const tabsKey = `${project.id}:tabs`;
               const tabsOpen = !collapsedAgents[tabsKey];
               const tabRow = (tab: Tab, depth: number) => renderTabRow(project, tab, depth);
-              const chatRow = (agentName: string, session: ProjectChat, depth: number) => renderChatRow(project, agentName, session, depth);
               return (
                 <div id={domId("project-node", project.id)} key={project.id} role="none" style={{ paddingBottom: "var(--projects-bottom-padding)" }}>
                   <div
@@ -2665,12 +2758,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                                     {agent.error}
                                   </p>
                                 ) : null}
-                                {view.chatDetails ? agent.sessions.map(session => chatRow(agent.name, session, depth + 2)) : (
-                                  <PanelRows items={agent.sessions} height="var(--projects-row-height)"
-                                    pinned={renaming ? agent.sessions.findIndex(session => renaming.key === `${agentKey}:${session.name}`) : -1}>
-                                    {session => chatRow(agent.name, session, depth + 2)}
-                                  </PanelRows>
-                                )}
+                                {renderChatRows(project, agent.sessions.map(session => ({ agentName: agent.name, session })), depth + 2)}
                               </div>
                             ) : null}
                           </div>
@@ -2689,12 +2777,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                                 {agent.error}
                               </p>
                             ))}
-                          {view.chatDetails ? flatChats.map(row => chatRow(row.agentName, row.session, depth + 1)) : (
-                            <PanelRows items={flatChats} height="var(--projects-row-height)"
-                              pinned={renaming ? flatChats.findIndex(row => renaming.key === `${project.id}:${row.agentName}:${row.session.name}`) : -1}>
-                              {row => chatRow(row.agentName, row.session, depth + 1)}
-                            </PanelRows>
-                          )}
+                          {renderChatRows(project, flatChats, depth + 1)}
                         </>
                       )}
                     </div>
@@ -2758,11 +2841,12 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                 }
               }
 
-              const { providerGroups, flatChats } = orderMergedChats(
+              const { providerGroups, computerGroups, flatChats } = orderMergedChats(
                 allChatItems,
                 view,
                 row => (row.source.owner?.tree ?? local).statusFor(row.source.project.path, row.agentName, row.session)?.kind === "running" ? 0 : 1,
                 row => tabPositions.get(`${row.source.project.id}\0${row.agentName}\0${row.session.name}`) ?? tabIndex,
+                group.id,
               );
               const summary = rollupActivity(allStatuses);
               const listed = liveLocal ? (tabsByProject.get(liveLocal.project.id) ?? []) : [];
@@ -3181,7 +3265,7 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                                         {error.text}
                                       </p>
                                     ))}
-                                    {providerGroup.items.map(item => renderChatRow(item.source.project, item.agentName, item.session, depth + 2, item.computerName))}
+                                    {renderChatRows(group.primary.project, providerGroup.items, depth + 2)}
                                   </div>
                                 ) : null}
                               </div>
@@ -3202,7 +3286,9 @@ const ProjectsTree = memo(function ProjectsTree({ host, combined, mergeByProject
                               {error.text}
                             </p>
                           ))}
-                          {flatChats.map(item => renderChatRow(item.source.project, item.agentName, item.session, depth + 1, item.computerName))}
+                          {view.agents === "computer"
+                            ? computerGroups.map(section => renderChatRows(group.primary.project, section.items, depth + 1))
+                            : renderChatRows(group.primary.project, flatChats, depth + 1)}
                         </>
                       )}
                     </div>
@@ -3633,9 +3719,6 @@ const ROW_ICONS_HOVER_CLASS =
 
 const HOVER_ICON_SLOT_CLASS =
   "pointer-events-none absolute right-0 size-0 overflow-hidden opacity-0 group-hover:pointer-events-auto group-hover:relative group-hover:z-10 group-hover:size-(--projects-icon-slot) group-hover:overflow-visible group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:relative focus-visible:z-10 focus-visible:size-(--projects-icon-slot) focus-visible:overflow-visible focus-visible:opacity-100";
-
-const CHAT_ACTIONS_HOVER_CLASS =
-  "pointer-events-none absolute right-0 size-0 overflow-hidden opacity-0 group-hover/chat:pointer-events-auto group-hover/chat:static group-hover/chat:size-auto group-hover/chat:overflow-visible group-hover/chat:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:static has-[:focus-visible]:size-auto has-[:focus-visible]:overflow-visible has-[:focus-visible]:opacity-100";
 
 function RowIcons({ id, visible = true, children }: { id: string; visible?: boolean; children: ReactNode }) {
   return (

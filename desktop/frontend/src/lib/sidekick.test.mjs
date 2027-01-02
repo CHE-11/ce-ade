@@ -118,7 +118,8 @@ test("all Sidekick views follow editor focus even when the agent store remembers
     "./DashboardPanelView": {DashboardPanelView: owner},
     "./ChatStatsPanelView": {ChatStatsPanelView: owner},
   };
-  for (const file of ["CommandsPanelView","SidekickViewToolbar"]) {
+  modules.zustand = {create: () => ({})};
+  for (const file of ["CommandsPanelView","SidekickViewToolbar","PlanPanelView"]) {
     modules["./"+file] = loadComponent("Panels/SidekickPanel/"+file, modules);
   }
   const {SidekickPanel} = loadComponent("Panels/SidekickPanel/SidekickPanel", modules);
@@ -139,7 +140,10 @@ test("all Sidekick views follow editor focus even when the agent store remembers
     for (const inactive of [null, {kind:"file"}, {kind:"view",tool:"sidekick"}]) {
       editor.active = inactive;
       const empty = render(view);
-      assert.match(empty, /Select a Chat to Use the Sidekick/);
+      if (view === "Plan") {
+        assert.match(empty, /Select a chat to see its checklist/);
+        assert.match(empty, /Open folder.*Open archive.*Clear archive/);
+      } else assert.match(empty, /Select a Chat to Use the Sidekick/);
       assert.doesNotMatch(empty, /running|focused-command|codex\/|previous/);
     }
   }

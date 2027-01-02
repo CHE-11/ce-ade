@@ -113,6 +113,7 @@ export function switchAgentProvider(project: string, source: { agent: string; se
   if (!destination || destination.kind !== "agent" || destination.agent !== nextAgent) return;
   if (simple) agents.setWorkMode("simple", { agent: nextAgent, session: destination.session });
   const to = sessionKey(nextAgent, destination.session);
+  if (agents.states[from]?.plan) agents.inheritPlan(from, to);
   const oldKey = composerDraftKey(project, agent, session);
   const newKey = composerDraftKey(project, nextAgent, destination.session);
   const text = readState<string>(oldKey, "");

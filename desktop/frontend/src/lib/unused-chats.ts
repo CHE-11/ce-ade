@@ -1,7 +1,7 @@
 import type { AgentSession } from "../../../types/agents";
 import { projectKey, sameProject } from "./paths";
 import { hasNewChatDraft, isUnusedChat, type ProjectChat } from "./project-chat-drafts";
-import { composerDraftKey, sessionKey, useAgents } from "./stores/agents";
+import { composerDraftKey, savedPlans, sessionKey, useAgents } from "./stores/agents";
 import { listedAgentTabs } from "./stores/editor";
 import { readState, secondaryWindow } from "./workspace-state";
 
@@ -21,7 +21,8 @@ export function isDraft(project: string, agent: string, name: string) {
 export function isAbandoned(project: string, agent: string, session: ProjectChat, tabs: readonly ChatTab[]) {
   const store = useAgents.getState();
   const key = sessionKey(agent, session.name);
-  if (!isUnusedChat(session, store.projectSessions(project)?.[key])) return false;
+  const chat = store.projectSessions(project)?.[key];
+  if (!isUnusedChat(session, chat) || chat?.plan || savedPlans(project, agent, session.name).active) return false;
   if (tabs.some(tab => tab.agent === agent && tab.session === session.name) || isDraft(project, agent, session.name)) return false;
   const attached = store.project && sameProject(store.project, project) ? store.attachments[key] : undefined;
   return !attached?.context.length && !attached?.media.length;

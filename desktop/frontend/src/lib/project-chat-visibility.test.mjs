@@ -145,6 +145,12 @@ test("old chat age preferences retire on save without losing other tree settings
   assert.equal(kept.hideTerminals, false);
   assert.equal(kept.alternatingRows, true);
   assert.equal(kept.chatSort, "recent");
+  view.writeProjectsTreeView({ agents: "computer", chatSort: "manual", manualChatOrder: { p: ["p:one:b", "p:one:a"] } });
+  assert.equal(view.readProjectsTreeView().agents, "computer");
+  assert.equal(view.readProjectsTreeView().chatSort, "manual");
+  view.writeProjectsTreeView({ chatSort: "name" });
+  assert.deepEqual([...view.readProjectsTreeView().manualChatOrder.p], ["p:one:b", "p:one:a"]);
+  assert.equal(view.readProjectsTreeView({ manualChatOrder: { p: 42 } }).manualChatOrder.p, undefined);
 });
 
 test("inside project sorting respects layout, visible labels, drafts and running chats", async () => {
@@ -177,6 +183,44 @@ test("inside project sorting respects layout, visible labels, drafts and running
   assert.equal(order("tab", "provider"), "abcd");
   assert.equal(order("recent", "flat", true), "adbc");
   assert.equal(order("recent", "provider", true), "abdc");
+});
+
+test("tab order puts open tabs first, then sorts closed chats by visible label rather than recency", async () => {
+  const { orderProjectChats } = await load("../components/Panels/ProjectsPanel/project-chat-order.ts", {
+    "../../../lib/agent-summary": await load("./agent-summary.ts", {}),
+  });
+  for (const agents of ["flat", "provider", "computer"]) {
+    const groups = [{ name: "pi", sessions: [
+      { name: "a", title: "Alpha", lastUsedAt: "2025-02-01" },
+      { name: "b", requestSummary: "Beta", lastUsedAt: "2025-03-01" },
+      { name: "c", title: "Charlie" }, { name: "z", title: "Zulu" },
+    ] }];
+    const tabs = ["z", "c", "z"].map(session => ({ agent: "pi", session }));
+    const result = orderProjectChats(groups, { agents, chatSort: "tab" }, () => 1, tabs, "p");
+    assert.equal(result.flatChats.map(row => row.session.name).join(""), "zcab");
+  }
+});
+
+test("manual moves keep other groups and projects intact, then append unarranged chats oldest first", async () => {
+  const { orderProjectChats, reorderChatKeys } = await load("../components/Panels/ProjectsPanel/project-chat-order.ts", {
+    "../../../lib/agent-summary": await load("./agent-summary.ts", {}),
+  });
+  const keys = ["p:pi:a", "p:pi:b", "p:pi:c"];
+  const saved = [keys[0], "p:other:x", keys[1]];
+  const moved = reorderChatKeys(saved, keys, keys[0], keys[2], true);
+  assert.deepEqual([...moved], [keys[1], "p:other:x", keys[2], keys[0]]);
+  assert.deepEqual([...reorderChatKeys(moved, [keys[1], keys[2], keys[0]], keys[0], keys[1], false)],
+    [keys[0], "p:other:x", keys[1], keys[2]]);
+  assert.equal(reorderChatKeys(saved, keys, keys[0], "another:pi:a", true), null);
+  assert.equal(reorderChatKeys(saved, keys, keys[0], keys[1], false), null);
+  const order = projectId => orderProjectChats([{ name: "pi", sessions: [
+    { name: "draft", lastUsedAt: null }, { name: "c", lastUsedAt: "2026-03-01" },
+    { name: "new", lastUsedAt: "2026-04-01" }, { name: "old", lastUsedAt: "2026-01-01" },
+    { name: "a", lastUsedAt: "2026-05-01" }, { name: "b", lastUsedAt: "2026-02-01" },
+  ] }], { agents: "flat", chatSort: "manual", manualChatOrder: { p: moved } }, () => 1, [], projectId)
+    .flatChats.map(row => row.session.name).join(",");
+  assert.equal(order("p"), "b,c,a,old,new,draft");
+  assert.equal(order("q"), "old,b,c,new,a,draft");
 });
 
 test("tab order reads across split columns before moving down", async () => {

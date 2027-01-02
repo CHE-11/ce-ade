@@ -45,24 +45,24 @@ test("the compatibility matrix covers every provider, work mode and security lev
   }
 });
 
-test("simple checks omit the work-mode directive and plan checks keep it", async () => {
+test("simple checks omit the work-mode directive and Ask checks keep it", async () => {
   const { compatPrompt } = await loadMatrix();
   const simple = WORK_MODES.find((mode) => mode.id === "simple");
-  const plan = WORK_MODES.find((mode) => mode.id === "plan");
-  assert.ok(simple && plan);
+  const ask = WORK_MODES.find((mode) => mode.id === "ask");
+  assert.ok(simple && ask);
   assert.doesNotMatch(compatPrompt(simple, "full-access"), /ce-ade-mode/);
-  assert.match(compatPrompt(plan, "full-access"), /ce-ade-mode/);
-  assert.match(compatPrompt(plan, "full-access"), /single word ok/);
+  assert.match(compatPrompt(ask, "full-access"), /ce-ade-mode/);
+  assert.match(compatPrompt(ask, "full-access"), /single word ok/);
 });
 
-test("the copied report names failures and Plan's effective Read Only override", async () => {
+test("the copied report names failures and Ask's effective Read Only override", async () => {
   const { formatCompatReport } = await loadMatrix();
   const report = formatCompatReport([
     {
       ok: false,
       skipped: false,
       provider: "claude",
-      workMode: "plan",
+      workMode: "ask",
       permissionMode: "full-access",
       effectivePermission: "read-project-strict",
       durationMs: 12,
@@ -72,7 +72,7 @@ test("the copied report names failures and Plan's effective Read Only override",
       error: "handshake failed",
     },
   ], "1 compatibility checks failed.");
-  assert.match(report, /\[FAIL\] Claude Code · Plan · Full Access/);
+  assert.match(report, /\[FAIL\] Claude Code · Ask · Full Access/);
   assert.match(report, /Effective security: read-project-strict/);
   assert.match(report, /handshake failed/);
 });

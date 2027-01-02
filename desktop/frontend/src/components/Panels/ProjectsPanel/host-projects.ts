@@ -200,7 +200,7 @@ export function hostProjectTree(host: string, source: HostProjects | undefined, 
     activity[activityKey(path, agent, session.name)]?.activity ?? null;
   const displayedChats: Tree["displayedChats"] = project => orderProjectChats(
     chats[projectKey(project.path)].agents.map(group => ({ ...group, sessions: [...group.sessions] })), view,
-    (agent, session) => statusFor(project.path, agent, session)?.kind === "running" ? 0 : 1, tabs);
+    (agent, session) => statusFor(project.path, agent, session)?.kind === "running" ? 0 : 1, tabs, project.id);
   const openChat: Tree["openChat"] = async (_project, _agent, id) => {
     const chat = rows.get(id);
     if (!chat || !source) return;

@@ -45,6 +45,7 @@ export function continueChatOnProvider(
       thinking: defaults.thinking,
     },
   );
+  if (current.plan) agents.inheritPlan(from, sessionKey(nextAgent, name));
   const tab = agentTabFor(useEditor.getState().tabs, source.agent, source.session);
   if (tab) useEditor.getState().retargetAgent(tab.id, nextAgent, name);
   else useEditor.getState().openAgent(nextAgent, name, options.groupId ? { group: options.groupId } : undefined);

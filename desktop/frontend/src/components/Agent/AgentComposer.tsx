@@ -10,7 +10,7 @@ import { ComposerHistory } from "../../lib/composer-history";
 import { pastedDraft, type ComposerTransfer } from "../../lib/composer-transfer";
 import { contextMentionToken, mentionFilter, mentionSpans, parseMention, type ParsedMention } from "../../lib/agent-mentions";
 import { planFileName } from "../../lib/agent-plan";
-import { filterSlashCommands, slashCommands, type SlashCommand } from "../../lib/agent-slash";
+import { filterSlashCommands, planCommand, slashCommands, type SlashCommand } from "../../lib/agent-slash";
 import { ImageInputNotice } from "../ModelInputs";
 import { isThinkingLevel, rejectsImages } from "../../lib/agent-models";
 import { modeOf, securityProblem, modeProviders } from "../../lib/agent-modes";
@@ -42,7 +42,7 @@ import { componentPrompt, pickComponent } from "../../lib/component-picker";
 import { pickDevComponent, pickWindowElement } from "../../lib/git-client";
 import { browserPick, browserPickCancel } from "../../lib/browser-client";
 import { desktopContext, pageContext, selectionFile, type Capture, type PickSource } from "../../lib/selection-capture";
-import { AgentPlan } from "./AgentPlan";
+import { AgentPlan, AgentPlanDrop } from "./AgentPlan";
 import { AgentQueue } from "./AgentQueue";
 import { ComposerInput, type ComposerInputHandle } from "./ComposerInput";
 import { useAgentComposerAttachments } from "./useAgentComposerAttachments";
@@ -368,7 +368,7 @@ const LocalComposer = memo(function LocalComposer({ onDirty, actions, project, s
   const skills = useSkills((state) => state.skills);
   const plugins = usePlugins(state=>state.items);
   const allSlashCommands = useMemo(() => {
-    return workMode === "simple" ? [] : [...slashCommands(skills), ...pluginCommands(plugins,project,session?.agent??activeAgent)];
+    return workMode === "simple" ? [planCommand] : [...slashCommands(skills), ...pluginCommands(plugins,project,session?.agent??activeAgent)];
   }, [workMode,skills,plugins,project,session?.agent,activeAgent]);
   const slashQuery = slash?.query ?? null;
   const slashHits = useMemo(() => (slashQuery == null ? [] : filterSlashCommands(allSlashCommands, slashQuery)), [allSlashCommands, slashQuery]);
@@ -620,6 +620,10 @@ const LocalComposer = memo(function LocalComposer({ onDirty, actions, project, s
         <span>Read only · {scopeError || configuration || modeProviders(mode).join(" · ")}</span>
         <button type="button" className="text-sky-400 hover:underline" onClick={() => useEditor.getState().openModes(mode.id)}>Configure agents</button>
       </div>}
+      {session && project && !session.plan && !disabled && (
+        <AgentPlanDrop id={sid("agent-plan-drop")} project={project} chatKey={session.key}
+          highlighted={dropTarget === sid("agent-plan-drop")} busy={running || queue.length > 0} />
+      )}
       {session?.plan && target && (
         <AgentPlan
           key={session.plan.turnId}
@@ -629,9 +633,10 @@ const LocalComposer = memo(function LocalComposer({ onDirty, actions, project, s
           id={sid("agent-plan")}
           project={project}
           markdown={session.plan.markdown}
-          busy={running || queue.length > 0}
+          busy={disabled || running || queue.length > 0}
           disabled={disabled || !project}
-          filename={planFileName(session.name)}
+          filename={session.plan.linkedPath ?? planFileName(session.name)}
+          onReload={session.plan.linkedPath ? () => void useAgents.getState().reloadPlan(session.key) : undefined}
           onEdit={() => useEditor.getState().openPlan(session.agent, session.name)}
           onDiscard={() => useAgents.getState().editPlan(session.key, null)}
           onBuild={() => useAgents.getState().usePlan(session.key, session.plan!.turnId, true)}
@@ -651,11 +656,11 @@ const LocalComposer = memo(function LocalComposer({ onDirty, actions, project, s
               mentionRef.current = null;
               setMention(null);
               useAgents.getState().setRemoteDraft(session.key, {
-                host, mode: workMode === "ask" || workMode === "plan" ? workMode : "agent", model: "", thinking: null,
+                host, mode: workMode === "ask" ? workMode : "agent", model: "", thinking: null,
               });
             } : undefined}/>
           {!multiProject && (
-            <ChatProjects getDraft={getDraft} readOnly={security || workMode === "plan" || workMode === "ask"} id={sid("agent-projects")} project={project}
+            <ChatProjects getDraft={getDraft} readOnly={security || workMode === "ask"} id={sid("agent-projects")} project={project}
               agent={session.agent} session={session.name} recordId={session.recordId} running={running} />
           )}
         </div>
@@ -713,7 +718,6 @@ const LocalComposer = memo(function LocalComposer({ onDirty, actions, project, s
                   : workMode === "cheap" ? "Describe the task. Cheap mode will route routine work to lower-cost models..."
                   : workMode === "jev" ? "Describe the task. TypeSafe Jev checks prompt complexity and risk..."
                   : workMode === "swarm" ? "Describe the goal. Swarm will coordinate research, changes and verification..."
-                  : workMode === "plan" ? (session?.plan ? "Ask for changes to the plan..." : "What should we plan?")
                   : `Ask ${agent} (@ for mentions, Ctrl+Shift+V to paste as code, /plan)`
               }
               onValue={(value, caret, type) => {

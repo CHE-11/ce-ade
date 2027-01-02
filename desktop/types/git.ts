@@ -1664,6 +1664,27 @@ export interface CodeGraphStatus {
   error: string | null;
 }
 
+export interface StoredPlan {
+  turnId: string;
+  markdown: string;
+  linkedPath?: string;
+}
+
+export interface PlanSource {
+  path: string;
+  markdown: string;
+}
+
+export interface StoredPlanRecord {
+  project: string;
+  projectKey: string;
+  agent: string;
+  session: string;
+  updatedAtMs: number;
+  active?: StoredPlan;
+  completed: StoredPlan[];
+}
+
 export interface AgentHistoryCursor {
   message: number;
   part: number;

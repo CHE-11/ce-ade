@@ -4,7 +4,7 @@ import { useAgentCatalog } from "./agent-catalog";
 import { activeCheap, cheapPrompt, pipelinePrompt } from "../git-client";
 import { validationFixMode } from "../agent/validation-policy";
 import { updateCheap, useCheap } from "./cheap";
-import type { CheapLimits, CheapProgress } from "../../../../types/git";
+import type { CheapLimits, CheapProgress, StoredPlan } from "../../../../types/git";
 import { agentTranscripts, deleteAgentSession, transcriptSettings } from "../git-client";
 const transcriptActivity = new Map<string, () => void>();
 function signalActivity(turnId: string, project: string, agent: string, record: string, active: () => boolean) {
@@ -133,7 +133,7 @@ import {
   agentPathBlocked,
   cancelAgentTurn,
   closeAgentSession,
-  deleteAgentPlan,
+  archiveAgentPlans,
   discardEmptyAgentSession,
   ensureAgentSession,
   listAgentPlans,
@@ -155,11 +155,11 @@ import {
   isLegacyNoteSession,
 } from "../agent-client";
 import { BUILTIN_AGENTS, agentEnabled, modelIgnore, antigravityBaseModel, antigravityEffort, composerModels, providerModels, rejectsImages, defaultThinking, isThinkingLevel, offeredThinking, clampThinking } from "../agent-models";
-import { pluginContext, pluginMemory } from "../git-client";
+import { pluginContext, pluginMemory, readPlanSource } from "../git-client";
 import { compressAttachments, usePlugins } from "./plugins";
 import { pluginEnabled } from "../plugins/configuration";
 import { slashEffects } from "../agent-slash";
-import { livePlanUpdate, planDetails, planDirective, planMarkdown, planProgress } from "../agent-plan";
+import { livePlanUpdate, planDetails, planDirective, planProgress, planRequest } from "../agent-plan";
 import { useEditor } from "./editor";
 import { useWorkspace } from "./workspace";
 import { allowsSwarmDrafts } from "../agent-security";
@@ -176,7 +176,7 @@ import { conversationContext, isUsageExhausted } from "../agent-continue";
 import { identity, linkProvider } from "../companion/provider-chain";
 import { copyForTextBatch, finalReplyIndex, savedFinalReply } from "../agent-transcript-rows";
 import { chatProjects, saveChatProjects, scopeKey } from "../chat-projects";
-import { newId, projectKey, relativeTo, sameProject } from "../paths";
+import { newId, projectKey, projectOwner, relativeTo, sameProject } from "../paths";
 import { alertAgentApproval, alertAgentQuestion, alertAgentTurn } from "../agent-alerts";
 import { companionApprovalDetail, watchingPermissionTurn } from "../agent-permissions";
 import { activityKey, outcomeOf, type AgentActivity, type TurnRecord } from "../agent-activity";
@@ -186,7 +186,7 @@ import { editedPaths, mergeToolEdits, reviewPath, toolLocations } from "../agent
 import { useChatStats } from "./chat-stats";
 import { messageOf, normalizePath } from "../tree";
 import { corroborate, turnProjectPath, useTurns } from "../turn-changes";
-import { toastError } from "./toasts";
+import { dismissToast, showToast, toastError } from "./toasts";
 import { preferences, snapshot, dispatchSwarm, observeSwarm, reconnectSwarm, settleSwarm } from "./swarm";
 import { activeSwarm, waitForSwarm } from "../git-client";
 import type { SwarmOptions, SwarmSnapshot } from "../../../../types/git";
@@ -316,7 +316,7 @@ export type SessionState = {
   changed: Record<string, number>;
   /** Composer mode selected for this chat. Captured onto each queued turn. */
   workMode: WorkModeId;
-  plan?: { turnId: string; markdown: string };
+  plan?: StoredPlan;
   /** Prior chat text carried in when the provider changes. */
   continuedContext?: string;
   /** True until the first send on this chat includes `continuedContext`. */
@@ -348,7 +348,7 @@ type AgentStore = {
   activity: Record<string, TurnRecord>;
   /** `projectKey(project)` once persisted plans for the open project have hydrated from disk. */
   plansHydratedFor: string | null;
-  preloadPlans: (project: string) => void;
+  preloadPlans: (project: string, refresh?: boolean) => void;
   activePlanKeys: ReadonlySet<string>;
   /** Bumps when a chat's request summary is saved or a turn ends, so the projects tree reloads that project. */
   summaryStamp: string;
@@ -398,6 +398,10 @@ type AgentStore = {
   send: (text: string, options?: { retryReview?: string; fromComposer?: boolean; cheap?: CheapLimits; resumeSwarm?: string; repairs?: SwarmOptions['repairs']; validationFiles?: string[]; policyOverride?: string | null; context?: AgentContext[]; media?: AgentAttachment[]; agent?: string; session?: string; workMode?: WorkModeId; buildPlan?: boolean; validationAttempt?: number; isAutoFix?: boolean; handoff?: { group?: string } }) => void;
   usePlan: (key: string, id: string, build: boolean) => void;
   editPlan: (key: string, markdown: string | null) => void;
+  /** Pass null to start a new, project-managed Markdown draft in the plan editor. */
+  attachPlan: (key: string, path: string | null) => Promise<void>;
+  inheritPlan: (from: string, to: string) => void;
+  reloadPlan: (key: string) => Promise<void>;
   setRemoteDraft: (key: string, draft?: SessionState["remoteDraft"]) => void;
   selectAIWorktree: (key: string, intent?: WorktreeIntent) => void;
   setWorkMode: (mode: WorkModeId, target?: { agent: string; session: string }) => void;
@@ -472,10 +476,72 @@ const planCache = new Map<string, SavedPlanSet>();
 const hydratedPlanProjects = new Set<string>();
 // Track local edits and deletions while a project's saved plans are loading.
 const loadingPlans = new Map<string, Set<string>>();
-const pendingPlanWrites = new Map<string, { projectKey: string; timer: number | null; run: () => void }>();
+const pendingPlanWrites = new Map<string, { projectKey: string; timer: number; run: () => void }>();
+type PlanWrite = { write: () => Promise<void>; turnId?: string };
+type PlanQueue = { jobs: PlanWrite[]; saving?: Promise<void>; toast?: string };
+const planWrites = new Map<string, PlanQueue>();
+// Consecutive editor revisions share the last *durable* body, not the last keystroke.
+const linkedBases = new WeakMap<ChatPlan, { markdown: string }>();
 
-function planKey(project: string, agent: string, name: string) {
-  return "agent-plan:" + workModeKey(project, agent, name);
+async function linkedPlan(project: string, path: string, turnId: string): Promise<ChatPlan> {
+  const source = await readPlanSource(project, relativeTo(project, path) ?? path);
+  return { turnId, linkedPath: source.path, markdown: source.markdown };
+}
+
+function legacyPlanKeys(project: string, agent: string, name: string) {
+  return ["agent-plan:" + workModeKey(project, agent, name), `agent-plan:${projectKey(project)}\0${agent}\0${name}`];
+}
+
+// A chat may be closed directly from the projects tree, before its plans have loaded.
+async function importWorkspacePlans(project: string, agent: string, name: string) {
+  for (const key of legacyPlanKeys(project, agent, name)) {
+    const legacy = readState<SavedPlanSet | null>(key, null);
+    if (!legacy?.active && !legacy?.completed?.length) continue;
+    await saveAgentPlan(project, agent, name, legacy.active ?? null, legacy.completed ?? [], true);
+    writeState(key, null);
+  }
+}
+
+// Keep a failed save ahead of any archive request. Retry resumes at the failed job.
+function enqueuePlanWrite(project: string, agent: string, name: string, job?: PlanWrite) {
+  const key = planCacheKey(project, agent, name);
+  const queue: PlanQueue = planWrites.get(key) ?? { jobs: [] };
+  planWrites.set(key, queue);
+  if (job) {
+    // Only coalesce unsent revisions of the same document, never an archive operation.
+    const inFlight = queue.saving && !queue.toast ? 1 : 0;
+    if (job.turnId && queue.jobs.length > inFlight && queue.jobs.at(-1)?.turnId === job.turnId) queue.jobs.pop();
+    queue.jobs.push(job);
+  }
+  if (queue.saving && !queue.toast) return;
+  if (queue.toast) dismissToast(queue.toast);
+  queue.toast = undefined;
+  queue.saving = importWorkspacePlans(project, agent, name).then(async () => {
+    while (queue.jobs.length) {
+      await queue.jobs[0].write();
+      queue.jobs.shift();
+    }
+    planWrites.delete(key);
+  });
+  void queue.saving.catch(error => {
+    queue.toast = showToast({
+      tone: "error", duration: null, projectKey: projectKey(project),
+      title: `Could not save the plan for ${agent} / ${name}`,
+      message: `Check .ce-ade/plans and retry. ${messageOf(error)}`,
+      action: { label: "Retry", onClick: () => {
+        if (planWrites.get(key) === queue) enqueuePlanWrite(project, agent, name);
+      } },
+    });
+  });
+}
+
+function discardFailedPlanEdit(key: string, turnId: string, action: string) {
+  const queue = planWrites.get(key);
+  if (!queue?.toast || !queue.jobs.every(job => job.turnId === turnId)) return false;
+  if (!window.confirm(`Discard unsaved plan edits and ${action}?`)) return false;
+  dismissToast(queue.toast);
+  planWrites.delete(key);
+  return true;
 }
 
 function planCacheKey(project: string, agent: string, name: string) {
@@ -486,50 +552,86 @@ function syncActivePlans() {
   const previous = useAgents.getState().activePlanKeys;
   const keys = new Set<string>();
   for (const [key, plans] of planCache) {
-    if (plans.active?.markdown.trim()) keys.add(key);
+    if (plans.active) keys.add(key);
   }
   if (keys.size !== previous.size || [...keys].some(key => !previous.has(key))) {
     useAgents.setState({ activePlanKeys: keys });
   }
 }
 
+function flushPlan(key: string) {
+  const entry = pendingPlanWrites.get(key);
+  if (!entry) return;
+  window.clearTimeout(entry.timer);
+  pendingPlanWrites.delete(key);
+  entry.run();
+}
+
 export function flushPendingPlanWrites(targetProjectKey?: string) {
-  for (const [key, entry] of [...pendingPlanWrites.entries()]) {
-    if (targetProjectKey && entry.projectKey !== targetProjectKey) continue;
-    if (entry.timer !== null) window.clearTimeout(entry.timer);
-    pendingPlanWrites.delete(key);
-    entry.run();
+  for (const [key, entry] of pendingPlanWrites) {
+    if (!targetProjectKey || entry.projectKey === targetProjectKey) flushPlan(key);
   }
 }
 
 if (typeof window !== "undefined") {
-  window.addEventListener("beforeunload", () => {
+  window.addEventListener("beforeunload", () => flushPendingPlanWrites());
+  const warned = new Set<string>();
+  window.addEventListener("check-window-close", event => {
+    warned.clear();
+    for (const { toast } of planWrites.values()) if (toast) warned.add(toast);
+    if (warned.size) (event as CustomEvent<{ dirty: boolean }>).detail.dirty = true;
+  });
+  window.addEventListener("flush-chat-layout", event => {
     flushPendingPlanWrites();
+    // Only skip failures already covered by the user's discard confirmation.
+    for (const { saving, toast } of planWrites.values()) {
+      if (saving && !(toast && warned.has(toast))) (event as CustomEvent<Promise<void>[]>).detail.push(saving);
+    }
   });
 }
 
 export function savedPlans(project: string, agent: string, name: string): SavedPlanSet {
-  const cached = planCache.get(planCacheKey(project, agent, name));
-  if (cached) return cached;
-  const legacy = readState<SavedPlanSet | null>(planKey(project, agent, name), null);
-  return legacy ?? {};
+  const key = planCacheKey(project, agent, name);
+  const cached = planCache.get(key);
+  if (cached || planWrites.has(key)) return cached ?? {};
+  for (const legacyKey of legacyPlanKeys(project, agent, name)) {
+    const legacy = readState<SavedPlanSet | null>(legacyKey, null);
+    if (legacy) return legacy;
+  }
+  return {};
 }
 
-function savePlan(project: string, agent: string, name: string, active?: ChatPlan, finished?: ChatPlan, options?: { debounce?: boolean }) {
+function savePlan(project: string, agent: string, name: string, active?: ChatPlan, finished?: ChatPlan, options?: { debounce?: boolean; editedFrom?: ChatPlan; inheritedFrom?: string }) {
   const cacheKey = planCacheKey(project, agent, name);
   loadingPlans.get(projectKey(project))?.add(cacheKey);
   const previous = savedPlans(project, agent, name).completed ?? [];
-  const completed = finished ? [finished, ...previous.filter(p => p.turnId !== finished.turnId)].slice(0, 10) : previous;
-  planCache.set(cacheKey, active || completed.length > 0 ? { active, completed } : {});
-  if (Boolean(active?.markdown.trim()) !== useAgents.getState().activePlanKeys.has(cacheKey)) syncActivePlans();
-  writeState(planKey(project, agent, name), null);
+  const completed = previous.filter(p => p.turnId !== (finished ?? active)?.turnId);
+  if (finished) completed.unshift(finished);
+  planCache.set(cacheKey, { active, completed });
+  if (Boolean(active) !== useAgents.getState().activePlanKeys.has(cacheKey)) syncActivePlans();
+  if (!active && !finished) flushPlan(cacheKey);
   const existing = pendingPlanWrites.get(cacheKey);
-  if (existing?.timer !== null && existing?.timer !== undefined) {
-    window.clearTimeout(existing.timer);
-  }
-  const run = () => {
-    void saveAgentPlan(project, agent, name, active ?? null, completed).catch(() => undefined);
-  };
+  if (existing) window.clearTimeout(existing.timer);
+  // Send only the changed document. Replaying history would resurrect archived files.
+  const document = finished ?? active;
+  const from = options?.editedFrom;
+  const base = from?.linkedPath && document?.linkedPath === from.linkedPath && document.turnId === from.turnId
+    ? linkedBases.get(from) ?? { markdown: from.markdown } : undefined;
+  if (base && document) linkedBases.set(document, base);
+  // A provider switch can follow the last keystroke before the editor debounce fires.
+  const predecessor = active?.linkedPath ? options?.inheritedFrom : undefined;
+  if (predecessor && predecessor !== cacheKey) flushPlan(predecessor);
+  const run = () => enqueuePlanWrite(project, agent, name, {
+    // The initial link must be durable before a revision may write its source.
+    turnId: document?.linkedPath && !base ? undefined : document?.turnId,
+    write: async () => {
+      if (predecessor && predecessor !== cacheKey) await planWrites.get(predecessor)?.saving;
+      const completed = finished ? [finished] : [];
+      if (!base || !document) return saveAgentPlan(project, agent, name, active ?? null, completed);
+      await saveAgentPlan(project, agent, name, active ?? null, completed, false, base.markdown);
+      base.markdown = document.markdown;
+    },
+  });
   if (options?.debounce && typeof window !== "undefined") {
     const timer = window.setTimeout(() => {
       pendingPlanWrites.delete(cacheKey);
@@ -746,7 +848,10 @@ function workModeKey(project: string, agent: string, name: string) {
 }
 
 function savedWorkMode(project: string, agent: string, name: string): WorkModeId {
-  return workModeOf(readState<string | null>(workModeKey(project, agent, name), null)).id;
+  const key = workModeKey(project, agent, name);
+  const saved = readState<string | null>(key, null);
+  if (saved === "plan") writeState(key, "ask");
+  return workModeOf(saved === "plan" ? "ask" : saved).id;
 }
 
 export { savedChatOptions, savedWorkMode };
@@ -1231,6 +1336,8 @@ const agentStore = () => create<AgentStore>((set, get) => {
       if (!current()) return;
       const original = records.find(row => row.name === from && row.recordId === recordId && !row.closed);
       if (recordId && !original) throw new Error("The source chat is no longer available.");
+      const plan = await planForTurn(project, previous, from);
+      if (!current()) return;
       const record = await newAgentSession(project, agent, name, isSimpleMode(source.queue[0].workMode));
       created = record.recordId;
       if (!current()) return;
@@ -1248,7 +1355,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const model = useSettings.getState().agents.models[agent] ?? "";
       const destination: SessionState = {
         ...emptySession(project, agent, name, chat.workMode, model, null, null, {}),
-        recordId: created, historyLoaded: true, continuedContext: context, plan: chat.plan,
+        recordId: created, historyLoaded: true, continuedContext: context, plan,
         continueTried: [...new Set([...(chat.continueTried ?? []), previous])],
         queue: [{ ...head, previousConversation: context }, ...rest],
       };
@@ -1269,7 +1376,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       writeState(workModeKey(project, agent, name), chat.workMode);
       const projects = chatProjects(scopeKey(project, previous, from));
       if (projects.length) saveChatProjects(scopeKey(project, agent, name), projects);
-      if (chat.plan) savePlan(project, agent, name, chat.plan);
+      if (plan) savePlan(project, agent, name, plan);
       if (prior) linkProvider(prior, segment);
       const old = { ...chat, queue: [], error: null };
       if (foreground) {
@@ -1514,16 +1621,25 @@ const agentStore = () => create<AgentStore>((set, get) => {
           };
         });
       }
+      // Resolve at dispatch, not enqueue: previous turns may have changed or cleared the plan.
+      const plan = await planForTurn(project, agentName, sessionName);
+      if (!active()) return;
+      if (next.buildPlan && !plan?.markdown.trim()) throw new Error("There is no plan to build. Check the attached file.");
+      if (plan !== state.plan) patchOwnedSession(project, key, () => ({ plan }));
+      const requestText = next.buildPlan || next.handoff ? next.text : planRequest(next.text);
+      const planning = planDirective("", modeForTurn.id, plan?.markdown, next.buildPlan,
+        permissionMode === "edit-project-ask" || permissionMode === "full-access", plan?.linkedPath);
       let prompt: string;
       let paths: string[];
       let skillNames: string[] = [];
       if (reviewing) {
         paths = [];
-        prompt = next.text;
+        prompt = requestText;
       } else if (simple) {
         const { files, inline, content } = simpleAttachmentContext(project, kept, keptMedia);
         paths = files;
-        prompt = withAttachments(next.text, [next.previousConversation, content].filter(Boolean).join("\n\n"), inline);
+        const body = withAttachments(requestText, [next.previousConversation, content].filter(Boolean).join("\n\n"), inline);
+        prompt = `<!-- ce-ade-plan -->\n${planning}\n<!-- /ce-ade-plan -->\n\n${body}`;
       } else {
         paths = rulePaths(next.text, kept, keptMedia);
         const context = kept.map(formatAgentContext).join("\n\n");
@@ -1545,15 +1661,13 @@ const agentStore = () => create<AgentStore>((set, get) => {
         ]);
         if (!active()) return;
         const skills = [recall, plugin, skillsCatalogPrompt(standing), invokedText].filter(Boolean).join("\n\n");
-        const directive = next.handoff
-          ? modeForTurn.directive
-          : planDirective(modeForTurn.directive, modeForTurn.id, state.plan?.markdown, next.buildPlan);
+        const directive = [modeForTurn.directive, planning].filter(Boolean).join("\n\n");
         // History strips this block by its markers so directive wording can evolve independently.
         const shared = share && !boundRecord && edits(modeForTurn.id)
           ? " Other chats may be editing these files at the same time. Read a file again right before you change it. Leave changes you did not make alone. Do not stash, reset or discard them." : "";
         const instruction = "<!-- ce-ade-mode -->\n" + directive + shared + "\n<!-- /ce-ade-mode -->";
-        const buildPlan = next.buildPlan ? state.plan : undefined;
-        let body = next.text;
+        const buildPlan = next.buildPlan ? plan : undefined;
+        let body = requestText;
         if (buildPlan) body += `\n<!-- ce-ade-build:${buildPlan.turnId} -->`;
         if (modeForTurn.id === "swarm") body += `\n<!-- ce-ade-swarm:${next.turnId} -->`;
         if (modeForTurn.id === "cheap") body += `\n<!-- ce-ade-cheap:${next.turnId} -->`;
@@ -1589,17 +1703,17 @@ const agentStore = () => create<AgentStore>((set, get) => {
         : modeEngine === "swarm"
         ? request => dispatchSwarm(request, {
             ...(next.swarm ?? preferences(JSON.stringify([project, agentName, sessionName]))),
-            brief: next.buildPlan && state.plan ? `${next.text}\nImplement and verify the remaining checklist.\n\n${state.plan.markdown}` : next.text,
+            brief: plan ? `${requestText}\n${next.buildPlan ? "Implement and verify the remaining checklist." : "Plan context, not an instruction to implement:"}\n\n${plan.markdown}` : requestText,
             validationAttempt: next.validationAttempt,
-            resumable: !next.context.length && !next.media.length && !next.buildPlan && !next.handoff && !next.policyOverride,
+            resumable: !plan && !next.context.length && !next.media.length && !next.buildPlan && !next.handoff && !next.policyOverride,
           })
         : modeEngine === "pipeline"
         ? request => pipelinePrompt(request,
-            reviewing ? JSON.stringify({ repo: next.reviewRepo, retry: next.retryReview }) :
+            reviewing ? JSON.stringify({ repo: next.reviewRepo, retry: next.retryReview, plan: plan?.markdown }) :
             modeDef.graph.nodes.some(node => node.kind === "jev")
               && !next.context.length && !next.media.length && !next.buildPlan && !next.handoff
               && !next.isAutoFix && !next.previousConversation && !next.validationAttempt
-              ? next.text : undefined)
+              ? requestText : undefined)
         : sendAgentPrompt;
       if (additionalProjects.length && modeForTurn.id === "swarm") {
         throw new Error("Switch from Swarm to Agent to work across projects.");
@@ -1647,7 +1761,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         result = await waitForSummary(project, agentName, sessionName, key, result);
         if (!localStops.has(next.turnId)) return;
       }
-      finish(project, agentName, sessionName, key, result, { ...next, workMode: modeForTurn.id, context: kept, media: keptMedia }, startedAt);
+      await finish(project, agentName, sessionName, key, result, { ...next, workMode: modeForTurn.id, context: kept, media: keptMedia }, startedAt);
     })().catch((caught) => {
       if (sessionsFor(project)?.[key]?.running?.turnId !== next.turnId) return;
       const failed = preparingWorktree ? intent : undefined;
@@ -1713,7 +1827,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
     }
   };
 
-  const finish = (project: string, agent: string, session: string, key: string, result: TurnResult, turn: Queued, startedAt: number) => {
+  const finish = async (project: string, agent: string, session: string, key: string, result: TurnResult, turn: Queued, startedAt: number) => {
     // Final tool updates and text can still be waiting for the next frame.
     localStops.delete(result.turnId);
     flushAgentEvents?.(result.turnId);
@@ -1747,27 +1861,43 @@ const agentStore = () => create<AgentStore>((set, get) => {
     }
     const planUpdate: Pick<SessionState, "plan"> = {};
     let finished: ChatPlan | undefined;
-    if (!isSimpleMode(turn.workMode) && result.status === "done" && !turn.handoff) {
-      if (turn.workMode === "plan") {
-        const markdown = planProgress(turnSession.items, result.turnId, "plan")?.markdown ?? planMarkdown(turnSession.items, result.turnId);
-        if (markdown) planUpdate.plan = { turnId: turnSession.plan?.turnId ?? result.turnId, markdown };
-        else if (turnSession.plan) planUpdate.plan = turnSession.plan;
-      } else if (turnSession.plan) {
-        const progress = planProgress(turnSession.items, result.turnId, turn.workMode);
-        if (progress?.complete) {
-          finished = { ...turnSession.plan, markdown: progress.markdown };
+    if (result.status === "done" && !turn.handoff && !turnSession.running.cancelling) {
+      const progress = planProgress(turnSession.items, result.turnId, turn.workMode);
+      if (progress?.clear && turnSession.plan) {
+        planUpdate.plan = undefined;
+        closePlanTab(project, key);
+      } else if (progress?.attach) {
+        try {
+          if (turnSession.plan) throw new Error("Clear the current plan before attaching another.");
+          planUpdate.plan = await linkedPlan(project, progress.attach, result.turnId);
+        } catch (error) {
+          showToast({ tone: "error", title: "Could not attach plan", message: messageOf(error), projectKey: projectKey(project) });
+        }
+        const running = sessionsFor(project)?.[key]?.running;
+        if (running?.turnId !== result.turnId) return;
+        if (running.cancelling) delete planUpdate.plan;
+      } else if (progress?.markdown) {
+        const plan = { turnId: result.turnId, ...turnSession.plan, markdown: progress.markdown };
+        if (progress.complete) {
+          finished = plan;
           planUpdate.plan = undefined;
           closePlanTab(project, key);
-        } else if (progress) {
-          planUpdate.plan = { ...turnSession.plan, markdown: progress.markdown };
-        } else {
-          planUpdate.plan = turnSession.plan;
-        }
+        } else planUpdate.plan = plan;
       }
-    } else if (turnSession.plan) {
-      planUpdate.plan = turnSession.plan;
     }
-    if ("plan" in planUpdate) savePlan(project, agent, session, planUpdate.plan, finished);
+    if (finished?.linkedPath) {
+      // Commit the original before detaching. On conflict the editor can still recover the draft.
+      savePlan(project, agent, session, finished, undefined, { editedFrom: turnSession.plan });
+      try {
+        await planWrites.get(planCacheKey(project, agent, session))?.saving;
+      } catch {
+        planUpdate.plan = finished;
+      }
+      if (sessionsFor(project)?.[key]?.running?.turnId !== result.turnId) return;
+      if (!planUpdate.plan) savePlan(project, agent, session, undefined, finished);
+    } else if ("plan" in planUpdate) {
+      savePlan(project, agent, session, planUpdate.plan, finished, { editedFrom: turnSession.plan });
+    } else flushPlan(planCacheKey(project, agent, session));
     set((state) => {
       const pendingPermissions = { ...state.pendingPermissions };
       let permissionsChanged = false;
@@ -1896,6 +2026,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
       patchSession(destination, () => ({ model: turnSession.model, thinking: turnSession.thinking, fast: turnSession.fast }));
       saveChatOptions(project, get().states[destination]);
       get().setWorkMode(turnSession.workMode, { agent, session: name });
+      if (turnSession.plan) get().inheritPlan(key, destination);
       writeState(composerDraftKey(project, agent, name), "Previous chat summary (for context only)\n\n" + summary + "\n\n");
       useEditor.getState().openAgent(agent, name, turn.handoff);
       return;
@@ -2001,13 +2132,10 @@ const agentStore = () => create<AgentStore>((set, get) => {
       summaryWanted.delete(id);
       titleRequests.cancel(id);
       const pCacheKey = planCacheKey(project, agent, name);
-      const pendingWrite = pendingPlanWrites.get(pCacheKey);
-      if (pendingWrite?.timer !== null && pendingWrite?.timer !== undefined) window.clearTimeout(pendingWrite.timer);
-      pendingPlanWrites.delete(pCacheKey);
+      flushPlan(pCacheKey);
       loadingPlans.get(owner)?.add(pCacheKey);
       planCache.delete(pCacheKey);
-      void deleteAgentPlan(project, agent, name).catch(() => undefined);
-      writeState(planKey(project, agent, name), null);
+      enqueuePlanWrite(project, agent, name, { write: () => archiveAgentPlans(project, agent, name) });
       writeState(workModeKey(project, agent, name), null);
       writeState(chatOptionsKey(project, agent, name), null);
     }
@@ -2033,41 +2161,49 @@ const agentStore = () => create<AgentStore>((set, get) => {
     void get().refreshSessions();
   };
 
-  const hydrateProjectPlans = async (project: string) => {
+  const planLoads = new Map<string, Promise<void>>();
+  const hydrateProjectPlans = (project: string) => {
+    const owner = projectKey(project);
+    const pending = planLoads.get(owner);
+    if (pending) return pending;
+    const load = loadProjectPlans(project).finally(() => planLoads.delete(owner));
+    planLoads.set(owner, load);
+    return load;
+  };
+  const loadProjectPlans = async (project: string) => {
     const pKey = projectKey(project);
-    if (loadingPlans.has(pKey)) return;
-    const changed = new Set<string>();
+    const changed = new Set([...pendingPlanWrites.keys(), ...planWrites.keys()]);
     loadingPlans.set(pKey, changed);
-    const records = await listAgentPlans(project).catch(() => null);
+    const records = await listAgentPlans(project).catch(error => {
+      if (get().project === project) set({ notice: `Could not load .ce-ade/plans. ${messageOf(error)}` });
+      return null;
+    });
     loadingPlans.delete(pKey);
-    for (const record of records ?? []) {
+    if (!records) return;
+    const prefix = projectOwner(project) + "\0";
+    for (const key of planCache.keys()) {
+      if (key.startsWith(prefix) && !changed.has(key)) planCache.delete(key);
+    }
+    for (const record of records) {
       const cKey = planCacheKey(project, record.agent, record.session);
-      if (pendingPlanWrites.has(cKey) || changed.has(cKey)) continue;
+      if (changed.has(cKey)) continue;
       planCache.set(cKey, {
         ...(record.active ? { active: record.active } : {}),
         completed: record.completed ?? [],
       });
     }
-    const legacyPrefix = `agent-plan:${pKey}\0`;
-    for (const [key, raw] of stateEntries(legacyPrefix)) {
-      const rest = key.slice(legacyPrefix.length);
-      const sep = rest.indexOf("\0");
-      if (sep <= 0) continue;
-      const agent = rest.slice(0, sep);
-      const name = rest.slice(sep + 1);
-      if (!name) continue;
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-      const legacy = raw as SavedPlanSet;
-      const cKey = planCacheKey(project, agent, name);
-      if (!planCache.has(cKey) && (legacy.active || (legacy.completed && legacy.completed.length > 0))) {
-        const active = legacy.active;
-        const completed = legacy.completed ?? [];
-        planCache.set(cKey, { active, completed });
-        void saveAgentPlan(project, agent, name, active ?? null, completed)
-          .then(() => writeState(key, null)).catch(() => undefined);
+    for (const legacyPrefix of [`agent-plan:agent-work-mode:${pKey}\0`, `agent-plan:${pKey}\0`]) {
+      for (const [key, raw] of stateEntries(legacyPrefix)) {
+        const [agent, name] = key.slice(legacyPrefix.length).split("\0");
+        if (!agent || !name || !raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+        const { active, completed = [] } = raw as SavedPlanSet;
+        const cKey = planCacheKey(project, agent, name);
+        if (changed.has(cKey) || planWrites.has(cKey) || (!active && !completed.length)) continue;
+        if (!planCache.has(cKey)) planCache.set(cKey, { active, completed });
+        enqueuePlanWrite(project, agent, name);
       }
     }
-    if (records) hydratedPlanProjects.add(pKey);
+    hydratedPlanProjects.add(pKey);
     syncActivePlans();
     const current = get().project;
     if (!current || !sameProject(current, project)) return;
@@ -2077,14 +2213,30 @@ const agentStore = () => create<AgentStore>((set, get) => {
     const currentStates = get().states;
     let nextStates: Record<string, SessionState> | null = null;
     for (const [key, session] of Object.entries(currentStates)) {
-      if (session.running || session.plan) continue;
-      const cached = planCache.get(planCacheKey(project, session.agent, session.name))?.active;
-      if (cached) {
+      const cacheKey = planCacheKey(project, session.agent, session.name);
+      if (session.running || changed.has(cacheKey)) continue;
+      const cached = planCache.get(cacheKey)?.active;
+      if (cached?.turnId !== session.plan?.turnId || cached?.markdown !== session.plan?.markdown || cached?.linkedPath !== session.plan?.linkedPath) {
         nextStates ??= { ...currentStates };
         nextStates[key] = { ...session, plan: cached };
       }
     }
     set(nextStates ? { states: nextStates, plansHydratedFor: pKey } : { plansHydratedFor: pKey });
+  };
+
+  const planForTurn = async (project: string, agent: string, name: string) => {
+    const key = planCacheKey(project, agent, name);
+    const owner = projectKey(project);
+    if (!hydratedPlanProjects.has(owner) || planLoads.has(owner)) await hydrateProjectPlans(project);
+    if (!hydratedPlanProjects.has(owner)) throw new Error("Could not check this chat’s plan. Check .ce-ade/plans and retry.");
+    flushPlan(key);
+    await planWrites.get(key)?.saving;
+    const saved = savedPlans(project, agent, name);
+    const plan = saved.active;
+    if (!plan?.linkedPath) return plan;
+    const latest = await linkedPlan(project, plan.linkedPath, plan.turnId);
+    if (planCache.get(key) === saved) planCache.set(key, { ...saved, active: latest });
+    return latest;
   };
 
   return {
@@ -2105,8 +2257,8 @@ const agentStore = () => create<AgentStore>((set, get) => {
     activity: {},
     plansHydratedFor: null,
     activePlanKeys: new Set(),
-    preloadPlans: project => {
-      if (!hydratedPlanProjects.has(projectKey(project))) void hydrateProjectPlans(project);
+    preloadPlans: (project, refresh) => {
+      if (refresh || !hydratedPlanProjects.has(projectKey(project))) void hydrateProjectPlans(project);
     },
     summaryStamp: "",
     commandOwnership: command => {
@@ -2317,6 +2469,8 @@ const agentStore = () => create<AgentStore>((set, get) => {
       if (continuation) {
         const source = sessionsFor(project)?.[sessionKey(continuation.agent, continuation.name)];
         if (previous || source?.running || source?.queue.length) return false;
+        const inherited = source?.plan ?? savedPlans(project, continuation.agent, continuation.name).active;
+        if (!plan && inherited) plan = { ...inherited };
         configured = { ...chat, workMode: source?.workMode ?? savedWorkMode(project, continuation.agent, continuation.name) };
       }
       if (inference) {
@@ -2351,6 +2505,9 @@ const agentStore = () => create<AgentStore>((set, get) => {
       }
       runNext(key, project);
       const started = sessionsFor(project)?.[key]?.running?.turnId === turn.turnId;
+      if (started && plan && plan !== chat.plan) savePlan(project, agent, name, plan, undefined, {
+        inheritedFrom: continuation && planCacheKey(project, continuation.agent, continuation.name),
+      });
       if (started && inference) saveChatOptions(project, ready);
       if (started && continuation) writeState(workModeKey(project, agent, name), ready.workMode);
       return started;
@@ -2483,9 +2640,13 @@ const agentStore = () => create<AgentStore>((set, get) => {
       return { deleted, error };
     },
     discardChats: async (project, agent, rows, unused) => {
+      // A plan can be the only work in a chat. Sidebar cleanup may race initial hydration.
+      const owner = projectKey(project);
+      if (!hydratedPlanProjects.has(owner) || planLoads.has(owner)) await hydrateProjectPlans(project);
+      if (!hydratedPlanProjects.has(owner)) return [];
       const gone: string[] = [];
       for (const row of rows) {
-        if (!unused(row) || get().hasChatWork(project, agent, row.name)) continue;
+        if (savedPlans(project, agent, row.name).active || !unused(row) || get().hasChatWork(project, agent, row.name)) continue;
         // Nobody asked for this cleanup. A chat that cannot be deleted stays for the next one.
         if (await discardEmptyAgentSession(project, agent, row.name, row.recordId).catch(() => false)) gone.push(row.name);
       }
@@ -2529,9 +2690,8 @@ const agentStore = () => create<AgentStore>((set, get) => {
       const userIndex = users.findIndex((item) => item.id === itemId);
       if (userIndex < 0) return;
       const kept = mode === "edit" ? state.items.slice(0, index) : state.items.slice(0, index + 1);
-      if (project) savePlan(project, state.agent, state.name);
       const rewind = { notice: null };
-      patchSession(key, () => ({ items: kept, queue: [], error: null, plan: undefined, rewind }));
+      patchSession(key, () => ({ items: kept, queue: [], error: null, rewind }));
       const last = [...kept].reverse().find((item) => item.kind === "user");
       if (project) titleRequests.cancel(summaryKey(project, agent, name));
       if (project && last?.kind === "user") noteRequestSummary(project, agent, name, requestSummary(last.text, last.media));
@@ -2578,12 +2738,78 @@ const agentStore = () => create<AgentStore>((set, get) => {
         ...target, workMode: action.workMode, buildPlan: true, context: [], media: [],
       });
     },
+    inheritPlan: (from, to) => {
+      const { project, states } = get();
+      const source = states[from];
+      const chat = states[to];
+      if (!project || !source?.plan || !chat || chat.plan || chat.running || chat.queue.length) return;
+      const plan = { ...source.plan };
+      savePlan(project, chat.agent, chat.name, plan, undefined, { inheritedFrom: planCacheKey(project, source.agent, source.name) });
+      patchSession(to, () => ({ plan }));
+    },
+    attachPlan: async (key, path) => {
+      const { project, states } = get();
+      const chat = states[key];
+      if (!project || !chat) return;
+      try {
+        const owner = projectKey(project);
+        if (!hydratedPlanProjects.has(owner) || planLoads.has(owner)) await hydrateProjectPlans(project);
+        if (!hydratedPlanProjects.has(owner)) return;
+        const turnId = newId("plan");
+        const plan = path === null ? { turnId, markdown: "# Plan\n\n" } : await linkedPlan(project, path, turnId);
+        const current = get().states[key];
+        if (project !== get().project || !current || current.remoteDraft) return;
+        if (current.running || current.queue.length) throw new Error("Wait for this chat to finish before attaching a plan.");
+        if (current.plan || savedPlans(project, chat.agent, chat.name).active) throw new Error("Clear the current plan before attaching another.");
+        savePlan(project, chat.agent, chat.name, plan);
+        patchSession(key, () => ({ plan }));
+        if (path === null) useEditor.getState().openPlan(chat.agent, chat.name);
+      } catch (error) {
+        if (project === get().project) set({ notice: messageOf(error) });
+      }
+    },
+    reloadPlan: async key => {
+      const { project, states } = get();
+      const chat = states[key];
+      const from = chat?.plan;
+      if (!project || !from?.linkedPath || chat.running || chat.queue.length) return;
+      const cacheKey = planCacheKey(project, chat.agent, chat.name);
+      flushPlan(cacheKey);
+      const queue = planWrites.get(cacheKey);
+      try {
+        if (!queue?.toast) await queue?.saving;
+        const plan = await linkedPlan(project, from.linkedPath, from.turnId);
+        const current = get().states[key];
+        if (project !== get().project || current?.plan !== from || current.running || current.queue.length) return;
+        if (queue?.toast && !discardFailedPlanEdit(cacheKey, from.turnId, "reload the original file")) return;
+        loadingPlans.get(projectKey(project))?.add(cacheKey);
+        planCache.set(cacheKey, { ...savedPlans(project, chat.agent, chat.name), active: plan });
+        patchSession(key, () => ({ plan }));
+      } catch (error) {
+        if (project === get().project) set({ notice: messageOf(error) });
+      }
+    },
     editPlan: (key, markdown) => {
       const { project, states } = get();
-      if (!project || !states[key]?.plan || states[key].running || states[key].queue.length) return;
+      const chat = states[key];
+      if (!project || !chat?.plan || chat.running || chat.queue.length) return;
+      if (markdown === null && chat.plan.linkedPath) {
+        const cacheKey = planCacheKey(project, chat.agent, chat.name);
+        flushPlan(cacheKey);
+        const queue = planWrites.get(cacheKey);
+        if (queue?.toast) {
+          if (!discardFailedPlanEdit(cacheKey, chat.plan.turnId, "unlink the file")) return;
+        } else if (queue?.saving) {
+          void queue.saving.then(() => {
+            if (get().project === project && get().states[key]?.plan === chat.plan) get().editPlan(key, null);
+          }, () => { /* Keep the unsaved revision attached for retry or reload. */ });
+          return;
+        }
+      }
       if (markdown === null) closePlanTab(project, key);
-      savePlan(project, states[key].agent, states[key].name, markdown === null ? undefined : { ...states[key].plan!, markdown });
-      patchSession(key, (state) => ({ plan: state.plan && markdown !== null ? { ...state.plan, markdown } : undefined }));
+      const plan = markdown === null ? undefined : { ...chat.plan, markdown };
+      savePlan(project, chat.agent, chat.name, plan, undefined, { debounce: markdown !== null, editedFrom: chat.plan });
+      patchSession(key, () => ({ plan }));
     },
     setRemoteDraft: (key, remoteDraft) => patchSession(key, () => ({ remoteDraft })),
     selectAIWorktree: (key, intent) => {
@@ -3162,6 +3388,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         const known = target && states[sessionKey(target.agent, target.session)];
         const owner = known?.running?.turnId === event.turnId ? known : target && target.project !== project ? null : turnIdFor(states, event.turnId);
         const updateKind = event.message.params?.update?.sessionUpdate;
+        const mayUpdatePlan = updateKind === "agent_message_chunk" || updateKind === "agent_message" || updateKind === "plan";
         if (updateKind === "ce_ade_progress") {
           const stage = (event.message.params?.update as { stage?: unknown }).stage;
           if (owner?.running && (stage === "integration" || stage === "launched")) {
@@ -3198,8 +3425,8 @@ const agentStore = () => create<AgentStore>((set, get) => {
                   }
                 }
                 bgMap[bgKey] = nextSession;
-                if (updateKind === "agent_message_chunk" || updateKind === "plan") {
-                  livePlanTurns.set(`bg:${bgKey}`, { project: bgOwner.project, turnId: event.turnId, bgKey, bgMap });
+                if (mayUpdatePlan) {
+                  livePlanTurns.set(`bg:${event.turnId}`, { project: bgOwner.project, turnId: event.turnId, bgKey, bgMap });
                 }
               }
             }
@@ -3212,7 +3439,7 @@ const agentStore = () => create<AgentStore>((set, get) => {
         if (items !== owner.items || items.length > ITEM_LIMIT) {
           if (states === before) states = { ...before };
           states[owner.key] = { ...owner, ...retainTail(owner, items, ITEM_LIMIT) };
-          if (project && (updateKind === "agent_message_chunk" || updateKind === "plan")) {
+          if (project && mayUpdatePlan) {
             livePlanTurns.set(owner.key, { project, turnId: event.turnId });
           }
           const update = event.message.params?.update;
@@ -3237,10 +3464,11 @@ const agentStore = () => create<AgentStore>((set, get) => {
       }
       for (const [mapKey, info] of livePlanTurns) {
         const session = info.bgMap && info.bgKey ? info.bgMap[info.bgKey] : states[mapKey];
-        if (!session) continue;
+        // Do not write intermediary chunks or inferred ACP checkmarks to an original file.
+        if (!session || session.plan?.linkedPath) continue;
         const mode = session.running?.workMode ?? session.workMode;
-        if (mode === "simple" || mode === "security-test") continue;
         const update = livePlanUpdate(session.items, info.turnId, mode, session.plan?.markdown);
+        if ((mode === "simple" || mode === "security-test") && update?.source !== "explicit") continue;
         if (!update || update.markdown === session.plan?.markdown) continue;
         const nextPlan: ChatPlan = { turnId: session.plan?.turnId ?? info.turnId, markdown: update.markdown };
         const updatedSession: SessionState = { ...session, plan: nextPlan };
@@ -3348,6 +3576,11 @@ export const TURN_LABELS: Record<TurnStatus, string> = {
 
 /** Listens to agent events once and applies them in animation-frame batches. */
 export function startAgentEventPump() {
+  // Also age completed plans in a project that stays open for weeks.
+  const archivePlans = setInterval(() => {
+    const { project, preloadPlans } = useAgents.getState();
+    if (project) preloadPlans(project, true);
+  }, 6 * 60 * 60 * 1000);
   const retry = setInterval(() => {
     retryTranscripts();
     reconcileCommands();
@@ -3405,6 +3638,7 @@ export function startAgentEventPump() {
   });
   return () => {
     clearInterval(retry);
+    clearInterval(archivePlans);
     window.removeEventListener("online", retryTranscripts);
     window.removeEventListener("focus", retryTranscripts);
     if (flushAgentEvents === streams.flush) flushAgentEvents = undefined;

@@ -358,7 +358,6 @@ pub async fn bind_project_identity(
             return Err("Project ID changed during registration.".into());
         }
         let key = crate::project_ade::project_key(&path);
-        let root = crate::agent_plans::plans_dir(&app)?;
         let last = registry.get(&format!("checkout:{id}")).cloned();
         if last.as_ref().is_some_and(|old| {
             previous
@@ -378,10 +377,10 @@ pub async fn bind_project_identity(
             {
                 return Err("The previous checkout could not be verified.".into());
             }
-            crate::agent_plans::migrate(&root, &old, &id)?;
+            // Only a verified previous checkout can contribute its path-keyed plans.
+            crate::agent_plans::migrate(&path, &[&id, &path, &old])?;
         }
         crate::agents::relocate_chats(&old, &path, &id, &mut registry)?;
-        crate::agent_plans::migrate(&root, &path, &id)?;
         registry.insert(format!("checkout:{id}"), path);
         save_registry(&registry)?;
         let mut owners = OWNERS.lock().unwrap_or_else(|e| e.into_inner());

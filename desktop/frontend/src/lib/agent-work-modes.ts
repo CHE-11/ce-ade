@@ -48,10 +48,10 @@ export function planBuildAction(mode: WorkModeId) {
   if (resolved.id === "simple" || (!resolved.builtin && !resolved.context.rules && !resolved.context.mcp)) {
     return { disabled: true, title: "Switch to Agent to build a plan." };
   }
-  if (resolved.id === "ask" || (!resolved.builtin && resolved.permission === "read-project-strict")) {
+  if (modePermission(resolved) === "read-project-strict") {
     return { disabled: true, title: "Ask about the project or plan in the composer. Switch to Agent, Cheap, Debug, or Swarm to build." };
   }
-  const workMode = resolved.id === "plan" ? "agent" : resolved.id;
+  const workMode = resolved.id;
   return { disabled: false, workMode, title: `Run this plan in ${workModeOf(workMode).label} mode` } as const;
 }
 

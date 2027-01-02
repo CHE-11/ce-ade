@@ -117,7 +117,7 @@ export function CompatMatrixPanelView({ scope, project, disabled }: {
         <div id={`${prefix}-title-group`} className="min-w-0">
           <h3 id={`${prefix}-heading`} className="text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">Compatibility matrix</h3>
           <p id={`${prefix}-hint`} className="mt-0.5 text-[11px] text-zinc-500">
-            One run checks every provider, chat mode and security level. Plan and Ask still run as Read Only.
+            One run checks every provider, chat mode and security level. Ask always runs as Read Only.
           </p>
         </div>
         <div id={`${prefix}-actions`} className="flex flex-wrap items-center gap-1.5">

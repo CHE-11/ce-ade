@@ -6,15 +6,15 @@ import { clipboardMediaFiles, filePath, mediaFromFile, mediaFromPath, mediaInfo,
 import { chatMentionToken } from "../../lib/agent-mentions";
 import { includeProjects } from "../../lib/chat-projects";
 import { useProjects } from "../../lib/stores/projects";
-import { sameProject } from "../../lib/paths";
-import { useAgents } from "../../lib/stores/agents";
+import { filePath as projectFilePath, sameProject } from "../../lib/paths";
+import { sessionKey, useAgents } from "../../lib/stores/agents";
 import { dragHas, isPathDrag, readPathDrag } from "../../lib/workbench-drag";
 import type { ComposerInputHandle } from "./ComposerInput";
 
 type DroppedPath = { path: string; folder: boolean; project?: string };
 
-function queueRow(target: EventTarget | null) {
-  return target instanceof Element ? target.closest<HTMLElement>("[data-queue-turn]") : null;
+function dropRow(target: EventTarget | null) {
+  return target instanceof Element ? target.closest<HTMLElement>("[data-queue-turn], [data-plan-drop]") : null;
 }
 
 export function useAgentComposerAttachments({ rootId, project, target, visible, multiProject, inputRef, insertPaths }: {
@@ -33,6 +33,19 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
   targetRef.current = target;
   projectRef.current = project;
 
+  function dropPlan(items: DroppedPath[]) {
+    const store = useAgents.getState();
+    const current = targetRef.current;
+    if (!current || !projectRef.current || store.project !== projectRef.current) return;
+    const [item] = items;
+    if (items.length !== 1 || !item.path || item.folder) {
+      store.showNotice("Drop one Markdown file from this project to attach a plan.");
+      return;
+    }
+    const path = item.project ? projectFilePath(item.project, item.path) : item.path;
+    void store.attachPlan(sessionKey(current.agent, current.session), path);
+  }
+
   useEffect(() => {
     if (!visible) return;
     let unlisten: (() => void) | null = null;
@@ -48,12 +61,13 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
         const scale = window.devicePixelRatio || 1;
         const hit = document.elementFromPoint(payload.position.x / scale, payload.position.y / scale);
         const over = document.getElementById(rootId)?.contains(hit);
-        const row = queueRow(hit);
+        const row = dropRow(hit);
         if (payload.type === "drop") {
           setPathTarget(null);
           if (!over) return;
           osDropAt.current = Date.now();
-          void diskDropRef.current(payload.paths, row?.dataset.queueTurn);
+          if (row?.hasAttribute("data-plan-drop")) dropPlan(payload.paths.map(path => ({ path, folder: false })));
+          else void diskDropRef.current(payload.paths, row?.dataset.queueTurn);
           return;
         }
         setPathTarget(over ? row?.id ?? rootId : null);
@@ -140,13 +154,16 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
   };
 
   const attachDroppedPath = (event: DragEvent) => {
-    const turnId = queueRow(event.target)?.dataset.queueTurn;
+    const row = dropRow(event.target);
+    const plan = row?.hasAttribute("data-plan-drop");
+    const turnId = row?.dataset.queueTurn;
     setPathTarget(null);
     if (isPathDrag(event.dataTransfer.types)) {
       event.preventDefault();
       const dragged = readPathDrag(event.dataTransfer);
       if (!dragged?.path) return;
-      dropPaths([dragged], turnId);
+      if (plan) dropPlan([dragged]);
+      else dropPaths([dragged], turnId);
       return;
     }
     const files = [...event.dataTransfer.files];
@@ -155,7 +172,9 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
     const paths = files.map(filePath).filter((path): path is string => Boolean(path));
     window.setTimeout(() => {
       if (Date.now() - osDropAt.current < 500 || targetRef.current !== target || projectRef.current !== project) return;
-      if (turnId && paths.length < files.length) {
+      if (plan) {
+        dropPlan(paths.length === files.length ? paths.map(path => ({ path, folder: false })) : []);
+      } else if (turnId && paths.length < files.length) {
         const inputs = files.map(file => filePath(file) ?? file);
         if (project && target) void useAgents.getState().attachQueued(turnId, inputs, target, project, multiProject);
       } else if (paths.length > 0) void diskDrop(paths, turnId);
@@ -170,11 +189,18 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
     const attach = (event: Event) => {
       const detail = (event as CustomEvent<DroppedPath | DroppedPath[]>).detail;
       const items = Array.isArray(detail) ? detail : [detail];
-      if (items.length && items.every(item => item?.path)) dropRef.current(items, queueRow(event.target)?.dataset.queueTurn);
+      const row = dropRow(event.target);
+      if (row?.hasAttribute("data-plan-drop")) dropPlan(items);
+      else if (items.length && items.every(item => item?.path)) dropRef.current(items, row?.dataset.queueTurn);
     };
     const attachProjectItem = (event: Event) => {
       const detail = (event as CustomEvent<ProjectDrop>).detail;
-      const turnId = queueRow(event.target)?.dataset.queueTurn;
+      const row = dropRow(event.target);
+      if (row?.hasAttribute("data-plan-drop")) {
+        dropPlan(detail.kind === "file" ? [{ path: detail.path, folder: false }] : []);
+        return;
+      }
+      const turnId = row?.dataset.queueTurn;
       if (turnId && (detail.kind === "file" || detail.kind === "folders")) {
         const paths = detail.kind === "file" ? [detail.path] : detail.paths;
         dropRef.current(paths.map(path => ({ path, folder: detail.kind === "folders" })), turnId);
@@ -219,7 +245,7 @@ export function useAgentComposerAttachments({ rootId, project, target, visible, 
     if (!isPathDrag(event.dataTransfer.types) && !dragHas(event.dataTransfer.types, "Files")) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
-    setPathTarget(queueRow(event.target)?.id ?? rootId);
+    setPathTarget(dropRow(event.target)?.id ?? rootId);
   };
 
   const onDragLeave = (event: DragEvent<HTMLDivElement>) => {

@@ -4,6 +4,7 @@ import test from "node:test";
 import ts from "typescript";
 import * as models from "./agent-models.ts";
 import * as fast from "./fast-mode.ts";
+import { planDirective, planRequest } from "./agent-plan.ts";
 import { fileContext, resolveAttachedPath } from "./agent-context.ts";
 
 // Exercise the store actions through the native prompt boundary, holding the
@@ -40,7 +41,9 @@ function setup(background = false) {
   const saved = new Map([["codex:chat", "draft"]]);
   const mocks = {
     ...models, ...fast, get: () => state, set: patch => Object.assign(state, patch),
-    fileContext, resolveAttachedPath,
+    fileContext, resolveAttachedPath, planDirective, planRequest,
+    planForTurn: async () => state.plan,
+    savePlan: (...args) => { state.savedPlan = args; },
     sameContext: (a,b) => a.path === b.path && a.text === b.text,
     mediaInfo: path => path.endsWith(".png"),
     mediaFromPath: async (_, path) => ({ media: { path, name: path.split("/").at(-1), kind: "image", mime: "image/png", previewUrl: null } }),
@@ -79,6 +82,19 @@ function setup(background = false) {
   const actions = new Function(...Object.keys(mocks), js + "\nreturn actions;")(...Object.values(mocks));
   return { actions, state, requests, tabs, binds, links, saved, settings, chat: () => state.states[source.key] };
 }
+
+test("Simple receives the plan present at dispatch without changing the queued request or mode", async () => {
+  const { actions, state, chat, requests } = setup();
+  chat().queue[0].text = "/plan design the widget";
+  state.plan = { turnId: "plan", markdown: "# Latest from disk", linkedPath: "docs/roadmap.md" };
+  actions.sendQueuedNow("a");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests[0].workMode, "simple");
+  assert.match(requests[0].prompt, /docs\/roadmap.md/);
+  assert.equal(requests[0].prompt.split("# Latest from disk").length, 2);
+  assert.match(requests[0].prompt, /Plan only.*\n\ndesign the widget$/);
+  assert.equal(chat().running.prompt, "/plan design the widget");
+});
 
 test("queued files follow the turn through reordering and send without changing the draft", async () => {
   const {actions, state, chat, requests} = setup();
@@ -166,8 +182,8 @@ test("send now continues on the new record with context, draft, worktree and rem
   assert.deepEqual(state.active, {agent:"claude",name:"chat"});
   assert.equal(requests.length, 1);
   const [r] = requests;
-  assert.deepEqual([r.agent,r.recordId,r.turnId,r.model,r.thinking,r.prompt],
-    ["claude","new","b","two","high","recent reply|b"]);
+  assert.deepEqual([r.agent,r.recordId,r.turnId,r.model,r.thinking], ["claude","new","b","two","high"]);
+  assert.match(r.prompt, /<!-- \/ce-ade-plan -->\n\nrecent reply\|b$/);
   assert.deepEqual(binds,[["p","claude","chat","new","tree"]]);
   assert.deepEqual(links,[["project/p/codex/old","project/p/claude/new"]]);
   assert.deepEqual(tabs,[["p","codex","chat","claude","chat"]]);
@@ -175,6 +191,18 @@ test("send now continues on the new record with context, draft, worktree and rem
   assert.deepEqual(state.attachments["claude:chat"].media,["preview"]);
   assert.equal(saved.get("claude:chat"),"draft");
   assert.equal(chat().queue.length, 0);
+});
+
+test("a provider switch takes the freshly hydrated link, not the old composer snapshot", async () => {
+  const {actions, state, chat, requests} = setup();
+  state.plan = { turnId: "p7", linkedPath: "design.md", markdown: "# Updated plan" };
+  chat().plan = { ...state.plan, markdown: "# Old plan" };
+  actions.configureQueued("a", {provider:"claude"});
+  actions.sendQueuedNow("a");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(state.savedPlan, ["p", "claude", "chat", state.plan]);
+  assert.match(requests[0].prompt, /# Updated plan/);
+  assert.doesNotMatch(requests[0].prompt, /# Old plan/);
 });
 
 test("a mobile switch on a background project leaves the active composer alone", async () => {

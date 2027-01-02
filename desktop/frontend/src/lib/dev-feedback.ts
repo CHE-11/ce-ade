@@ -11,6 +11,7 @@ import { interactionMetrics } from "./interaction-metrics";
 import { sessionKey, useAgents } from "./stores/agents";
 import { tabTitle, useEditor } from "./stores/editor";
 import { isToolId, TOOL_LABELS, useLayout } from "./stores/layout";
+import { sidekickView } from "./sidekick-navigation";
 import { useProjectIndex } from "./stores/project-index";
 import { useProjects } from "./stores/projects";
 import { useTerminals } from "./stores/terminals";
@@ -527,6 +528,9 @@ async function revealView(params: URLSearchParams, signal: AbortSignal) {
   if (panel) {
     if (!isToolId(panel)) throw Error("Available panels: " + Object.keys(TOOL_LABELS).join(", "));
     useLayout.getState().showTool(panel);
+    // Sidekick mounts a dashboard only once its view is selected. Navigate without clicking any action.
+    const view = panel === "sidekick" && id?.match(/^(?:left|right|bottom)-sidekick-dashboard-(Plan|Agents|Changes|Worktrees|Activity)-/);
+    if (view) useLayout.getState().update({ sidekickView: sidekickView(view[1]) });
   }
   if (tab) {
     const editor = useEditor.getState();
@@ -552,10 +556,13 @@ async function revealView(params: URLSearchParams, signal: AbortSignal) {
   await settle();
   if (open) {
     const button = await reveal(open);
-    const allowed = ["projects-host", "projects-tree-settings", "connect-settings-toggle", "connect-tab-settings-toggle"];
+    const allowed = ["projects-host", "projects-tree-settings", "projects-tree-settings-agents",
+      "projects-tree-settings-chat-sort", "connect-settings-toggle", "connect-tab-settings-toggle"];
+    const workModes = open.endsWith("-agent-work-mode") && button.getAttribute("aria-haspopup") === "menu" &&
+      button.getAttribute("aria-label")?.startsWith("Work mode, ");
     if (!(button instanceof HTMLButtonElement) || button.disabled || button.getAttribute("aria-disabled") === "true" ||
-        (!allowed.includes(open) && !button.classList.contains("combobox-trigger"))) {
-      throw Error("Only enabled app comboboxes, Projects menus and Connect settings can be opened.");
+        (!allowed.includes(open) && !workModes && !button.classList.contains("combobox-trigger"))) {
+      throw Error("Only enabled app comboboxes, work modes, Projects menus and Connect settings can be opened.");
     }
     if (button.getAttribute("aria-expanded") !== "true") button.click();
     await settle();

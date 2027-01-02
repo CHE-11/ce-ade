@@ -89,7 +89,7 @@ A skill needs a `SKILL.md` that ce-ade can read before it is listed. A folder wi
 
 ### Call a skill with `/`
 
-Type `/` in the composer to list commands. `/plan` and `/ask` come first, then one command per skill. Pick one, or keep typing to filter by name. You can also write `@skill:name` anywhere in the message.
+Type `/` in the composer to list commands. `/plan` requests a plan without switching modes. `/ask` selects read-only Ask for that message. Skills have their own commands. Pick one, or keep typing to filter by name. You can also write `@skill:name` anywhere in the message.
 
 ```text
 /postgres-migrations add an orders table
@@ -97,7 +97,7 @@ Type `/` in the composer to list commands. `/plan` and `/ask` come first, then o
 
 That message includes the skill's whole `SKILL.md`, even when the skill is off, and the agent is told you asked for it. The `/postgres-migrations` text stays in your message.
 
-The command comes from the skill's `name` in lowercase, with spaces and symbols turned into dashes. The modes reserve `plan`, `ask`, and `swarm`. When two skills share a name, the first one keeps the short command, with project skills taking priority. Pick the other skill by its folder in the suggestions to insert its distinct command.
+The command comes from the skill's `name` in lowercase, with spaces and symbols turned into dashes. The planning shortcut reserves `plan`. Work modes reserve their own commands, such as `ask` and `swarm`. When two skills share a name, the first one keeps the short command, with project skills taking priority. Pick the other skill by its folder in the suggestions to insert its distinct command.
 
 ### Skills from older versions
 
@@ -110,7 +110,7 @@ For each message, ce-ade puts the parts in this order:
 1. Matching [project rules](rules.mdx) from `.ce-ade/rules/*.mdc` (`rules.mdc` first, then the rest by name)
 2. The list of skills that are on: name, description, and the path to each `SKILL.md`, project skills first
 3. The full `SKILL.md` of skills you called with `/name` in this message
-4. The instruction for the current mode, such as plan or ask
+4. The instructions for the current mode and the latest attached plan, if any
 5. Files and selections you attached
 6. Your message
 

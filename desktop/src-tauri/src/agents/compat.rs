@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 use tauri::{AppHandle, Emitter};
 
-const WORK_MODES: &[&str] = &["plan", "agent", "cheap", "ask", "debug", "swarm", "simple"];
+const WORK_MODES: &[&str] = &["agent", "cheap", "ask", "debug", "swarm", "simple"];
 const PERMISSIONS: &[&str] = &["read-project-strict", "edit-project-ask", "full-access", "policy"];
 const POLICY_JSON: &str = r#"{"defaultAction":"deny"}"#;
 const EVENT: &str = "compat-matrix";

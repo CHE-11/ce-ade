@@ -2,6 +2,9 @@
 
 ce-ade is a heavily opintionated Agentic Development Environment. You add the folders you work in as projects, open one, and get a quiet editor, a fast file index, terminals, Source Control, and an agent panel in the same window. Built-in agents run in ce-ade's own background service, which starts Codex, Claude, Copilot, OpenCode, Pi, Antigravity, and Grok Build through each agent's CLI.
 
+While the primary focus is for a sole developer coding factory, the workspace can be treated as an agentic platform where you can conduct many agents to do whatever you may need, not just code. 
+
+
 Project Goals:
 - Isolation
   - Eliminate ai agents from primary workspace
@@ -59,14 +62,25 @@ Type `@` in the composer to attach a file, or press `Ctrl+L` to add the current 
 Work modes:
 
 - **Agent** carries out the request with the selected permissions.
-- **Plan** stays read only and writes an editable Markdown plan.
 - **Ask** stays read only and answers from the code.
 - **Debug** gathers evidence, then makes a targeted fix.
 - **Simple** chats or edits without project rules, skills, task guidance, or MCP servers.
 - **Cheap** uses a cheaper model for routine work, then the selected model reviews and finishes.
 - **Swarm** splits the work across specialists, then the lead integrates and verifies.
 
-Permission modes:
+### Project plans
+
+ce-ade saves each chat plan as Markdown in `.ce-ade/plans/`. Its YAML front matter identifies the agent, session, original turn, status, and creation and update dates. Move this folder with the project. ce-ade imports available plans from older local storage when it loads the project. Review the files for sensitive content before committing or sharing them.
+
+Use **New plan** to write a draft yourself, ask for a plan in any mode, or start a message with `/plan` to request planning without implementation. This does not switch modes. Older Plan chats and presets open in read-only Ask.
+
+Drop a project Markdown file onto **Attach plan** or click to choose one. Choose a readable `.md`, `.markdown`, or `.mdown` file up to 256 KiB, not a protected or ignored file or a symbolic link. ce-ade stores a relative link and reads the original at the start of every turn, including queued turns. You and the agent can edit the attached plan even in read-only modes. Edits go back to the original, preserving its YAML front matter. If it changes on disk, copy any unsaved edits before reloading it. Clearing the link leaves the original in place.
+
+An agent can save a plan or checklist with the full Markdown between separate lines `<!-- plan-update -->` and `<!-- /plan-update -->`. It can link a file with `<!-- plan-attach: docs/plan.md -->`, detach with `<!-- plan-clear -->`, or close a fully checked update with `<!-- plan-complete -->`. Ordinary replies and fenced examples are not saved. Standalone files remain outside cleanup.
+
+Active plans never expire. Completed plans older than 14 days move to `.ce-ade/plans/archive/`. Discarding a draft archives it; archiving or deleting a chat archives all its plans. Use **Sidekick → Plan** to open either folder or **Clear archive** to move archived chat plans to the system trash after confirmation.
+
+### Permission modes
 
 - **Read Only** reads the primary and included projects. It does not edit, install, or open environment access or credentials.
 - **Read and Edit** edits the primary project and included projects marked Edit.
@@ -102,7 +116,7 @@ In **Settings → App**, choose **Browse** and select a private folder. An empty
 | `ai/` | Conversations, deletion records and saved agent transcripts |
 | `ai/chat-mode-ai-chats/` | Chat Mode projects, files and conversations |
 
-On Windows the default is `%LOCALAPPDATA%\ce-ade\config`. Workspace state, temporary plans and local profiles use sibling folders `state`, `temp` and `local`. Debug builds use a separate `%LOCALAPPDATA%\ce-ade-dev` folder with their own `config` and `state-dev` folders. Credentials and plugin execution approvals stay on each machine.
+On Windows the default is `%LOCALAPPDATA%\ce-ade\config`. Workspace state and local profiles use sibling folders `state` and `local`. Debug builds use a separate `%LOCALAPPDATA%\ce-ade-dev` folder with their own `config` and `state-dev` folders. Credentials and plugin execution approvals stay on each machine.
 
 To share settings with MEGA, select an empty synced folder on the first computer. Wait for it to finish syncing before selecting that same folder on the second computer. Keep access private. Conversations can include source code and sensitive messages. Review plugins before enabling them on another computer. Use **Locate folder** to link local project paths.
 

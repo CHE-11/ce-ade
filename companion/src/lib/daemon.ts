@@ -6,7 +6,7 @@ import type { Link } from "./relay";
 export type Subscription = { endpoint: string; keys: { auth: string; p256dh: string } };
 export type Workspace = { id: string; project: string; main: number; name: string; git: boolean; managed: boolean; writable?: boolean;
   branch?: string | null };
-export type HostMode = "agent" | "ask" | "plan" | "build";
+export type HostMode = "agent" | "ask" | "build";
 export type Chat = { id: string; title: string; project: number; workspace?: string; provider: string; running: boolean; waiting: boolean;
   outcome?: string; updated: string; turn: string | null; requests: Decision[] };
 export type Catalog = {

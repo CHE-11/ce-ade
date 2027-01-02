@@ -54,7 +54,6 @@ export function useHostOptions(host: string, session: Session | undefined, catal
     { id: "agent", label: "Agent", hint: "Work in the shared workspace" },
     ...(catalog?.modes ? [
       { id: "ask", label: "Ask", hint: "Answer questions, read only" },
-      { id: "plan", label: "Plan", hint: "Prepare a plan, read only" },
       ...(build ? [{ id: "build", label: "Build", hint: "Implement the reviewed plan" }] : []),
     ] : []),
   ];

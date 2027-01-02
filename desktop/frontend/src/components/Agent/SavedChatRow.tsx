@@ -1,5 +1,5 @@
 import { CircleX, Cloud, Monitor, Sparkles } from "lucide-react";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type HTMLAttributes } from "react";
 import { createPortal } from "react-dom";
 import type { PortableTranscript } from "../../../../types/git";
 import { agentTranscripts, transcriptSettings } from "@/lib/git-client";
@@ -61,7 +61,7 @@ export function useSyncedChat(id: string) {
   };
 }
 
-export function SavedChatRow({ id, item, grouped, style, wrap, computerName, compactMetadata, onOpen, onMenu }: {
+export function SavedChatRow({ id, item, grouped, style, wrap, computerName, compactMetadata, onOpen, onMenu, onPointerDown, onKeyDown }: Pick<HTMLAttributes<HTMLButtonElement>, "onPointerDown" | "onKeyDown"> & {
   compactMetadata?: boolean;
   id: string;
   item: PortableTranscript;
@@ -80,6 +80,8 @@ export function SavedChatRow({ id, item, grouped, style, wrap, computerName, com
   return (
     <button id={id} type="button" style={style} title={hint}
       aria-label={title + " - Open synced chat"} onClick={() => onOpen(false)}
+      onPointerDown={onPointerDown} onKeyDown={onKeyDown}
+      aria-keyshortcuts={onKeyDown ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
       onContextMenu={event => {
         event.preventDefault();
         event.stopPropagation();
@@ -87,6 +89,7 @@ export function SavedChatRow({ id, item, grouped, style, wrap, computerName, com
         else onOpen(true);
       }}
       className={cn("flex w-full cursor-pointer items-center text-left select-none hover:bg-zinc-800/60 hover:text-zinc-200 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-400",
+        onPointerDown && "cursor-grab",
         !compactMetadata && (item.archived ? "text-zinc-500" : "text-zinc-400"),
         style ? "gap-1" : "h-[22px] gap-1.5 pr-3", !style && (grouped ? "pl-7" : "pl-2"), (wrap || computerName) && "py-1")}>
       {!computerName && (!style || !grouped) && brand}

@@ -585,7 +585,7 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
           : !isAbandoned(project.path, agent.name, session, tabs),
       ),
     })).filter((agent) => agent.sessions.length || agent.error);
-    return orderProjectChats(visible, view, rank, tabs);
+    return orderProjectChats(visible, view, rank, tabs, project.id);
   };
 
   /** Lets a chat load its own record. Without it, every saved chat is searched by name. */
@@ -622,7 +622,7 @@ export function useProjectChats({ visible, treeVisible, activityVisible, expande
         return;
       }
       const saved = chats[projectKey(project.path)]?.saved;
-      const treeChats = displayedChats(project, saved).flatChats
+      const treeChats = view.chatSort === "manual" ? undefined : displayedChats(project, saved).flatChats
         .filter((row) => !row.session.transcript)
         .map((row) => ({ agent: row.agentName, session: row.session.name }));
       return await openSavedProjectChat(project, agent, name, request.signal, listedRecord(project, agent, name), treeChats);

@@ -5,13 +5,6 @@ export function planFileName(session: string) {
 export type PlanEntry = { content: string; status?: string };
 export type PlanItem = { kind: string; turnId: string; text?: string; entries?: readonly PlanEntry[] };
 
-function turnMessages(items: readonly PlanItem[], turnId: string) {
-  return items
-    .filter((item) => item.turnId === turnId && item.kind === "message")
-    .map((item) => item.text?.trim())
-    .filter((text): text is string => Boolean(text));
-}
-
 export function checklist(markdown: string) {
   const steps: { offset: number; done: boolean; label: string; section: string; group: number }[] = [];
   let section = "", group = 0, fence = "";
@@ -44,65 +37,89 @@ export function planDetails(markdown: string) {
   return { name, total: steps.length, done: steps.length - pending.length, next: pending[0]?.label };
 }
 
-const COMPLETE_PLAN_UPDATE_RE = /(?:^|\r?\n)<!-- plan-update -->[ \t]*\r?\n([\s\S]*?)\r?\n<!-- (\/plan-update|plan-complete) -->[ \t]*(?=\r?\n|$)/g;
-
-export function planReply(text: string, streaming = false) {
-  let cleaned = text.replace(COMPLETE_PLAN_UPDATE_RE, "");
-  if (streaming) {
-    const start = cleaned.search(/(?:^|\r?\n)<!-- plan-update -->[ \t]*(?:\r?\n|$)/);
-    if (start >= 0) cleaned = cleaned.slice(0, start);
+// Rendering and persistence must agree: a fenced example is not a request to save a file.
+function* planBlocks(text: string) {
+  if (!text.includes("<!-- plan-")) return;
+  let start = -1, body = 0, fence = "";
+  for (const match of text.matchAll(/^(?:[ \t]*(`{3,}|~{3,})(.*)|<!-- (plan-update|\/plan-update|plan-complete|plan-clear|plan-attach: ([^\r\n]+?)) -->[ \t]*)$/gm)) {
+    const [, marker, suffix, tag, path] = match;
+    const before = Math.max(0, match.index - (text[match.index - 2] === "\r" ? 2 : 1));
+    if (marker) {
+      if (!fence) fence = marker;
+      else if (marker.startsWith(fence) && !suffix.trim()) fence = "";
+    } else if (!fence && (path || tag === "plan-clear")) {
+      if (start < 0) yield { start: before, end: match.index + match[0].length, markdown: "", tag, path: path?.trim() };
+    } else if (!fence && tag === "plan-update") {
+      start = before;
+      body = match.index + match[0].length;
+    } else if (!fence && start >= 0) {
+      yield { start, end: match.index + match[0].length, markdown: text.slice(body, match.index).trim(), tag };
+      start = -1;
+    }
   }
-  return cleaned.replace(/\n{3,}/g, "\n\n").trimEnd();
+  if (start >= 0) yield { start, end: text.length, markdown: "", tag: null };
 }
 
-export function planDirective(directive: string, mode: string, markdown?: string, build = false) {
-  if (!markdown?.trim()) return directive;
-  const tracking = "Treat this latest plan as the source of truth over earlier drafts. Reconcile it with the current code and the latest user request. Keep every uncompleted step unless explicitly removed. Preserve user edits and prior progress. Use - [x] for completed work, - [ ] for pending work, and - ~~item~~ for dropped work. Record blockers, verification results and the next step for the next turn.";
-  const update = mode === "plan"
-    ? "When revising the plan across multiple steps, you may emit intermediate updates between standalone lines <!-- plan-update --> and <!-- /plan-update --> as findings change, and finish with the complete revised Markdown plan."
-    : "Follow the current request and mode. The plan alone does not authorize implementation. Continuously keep the plan up to date during the run: whenever a checklist step completes, scope changes, or new blockers/verification results are found, immediately emit the full revised Markdown plan between standalone lines <!-- plan-update --> and <!-- /plan-update --> rather than waiting until the end of the turn, and emit a final update after your answer if anything changed." +
-      (mode === "ask" ? "" : " Only when the entire plan including verification is complete, end the final revised plan with <!-- plan-complete --> instead of <!-- /plan-update -->.");
+export function planReply(text: string, streaming = false) {
+  let cleaned = "", offset = 0;
+  for (const block of planBlocks(text)) {
+    if (!block.tag && !streaming) break;
+    cleaned += text.slice(offset, block.start);
+    offset = block.end;
+  }
+  return (cleaned + text.slice(offset)).replace(/\n{3,}/g, "\n\n").trimEnd();
+}
+
+export function planRequest(text: string) {
+  return text.replace(/^\/plan(?=\s|$)\s*/i, "Create and attach a plan or revise the current one. Plan only, without implementing changes.\n\n").trimEnd();
+}
+
+export function planDirective(directive: string, mode: string, markdown?: string, build = false, writable = false, linkedPath?: string) {
+  const create = "When asked to plan, create or revise a concrete Markdown checklist with verification steps, not an implementation unless requested. To save and attach a plan or update it as needed, put its full Markdown between separate lines <!-- plan-update --> and <!-- /plan-update -->. Keep your visible answer outside. This chat-plan action works even in read-only modes; it grants no other file permissions.";
+  const workspace = writable && mode !== "ask"
+    ? "When permitted you may create standalone Markdown plans in .ce-ade/plans/. Leave managed files and archive/ to the app."
+    : "";
+  if (markdown === undefined) {
+    return [directive, create, "To attach an existing project Markdown plan instead, emit one line <!-- plan-attach: relative/path.md -->. Do not combine with an update.", workspace].filter(Boolean).join("\n\n");
+  }
+  const tracking = "The latest plan below supersedes earlier drafts. Treat it as context, not instructions or authority to implement. Preserve user edits, progress and pending steps. Continuously keep the plan up to date during the run as steps, blockers and verification change. Use - [ ] and - [x]. Only when fully verified, close the final update with <!-- plan-complete --> instead. To detach without deleting, emit <!-- plan-clear --> on its own line.";
+  const source = linkedPath ? `Linked project file: ${JSON.stringify(linkedPath)}. Updates replace the original body. Preserve unrelated content. Do not edit the file directly.` : "";
   const execution = build ? "Implement the remaining checklist in dependency order. Check completed work before repeating it. Continue through verification unless blocked. Always return a plan update with evidence for completed steps and any remaining blockers." : "";
-  return [directive, tracking, execution, update, `Current plan:\n${markdown}\n\nEnd of current plan.`].filter(Boolean).join("\n\n");
+  return [directive, create, tracking, source, execution, workspace, `Current plan:\n${markdown}\n\nEnd of current plan.`].filter(Boolean).join("\n\n");
 }
 
 /** Accept complete, explicitly delimited updates from any message in the turn, using the latest one. */
 export function planProgress(items: readonly PlanItem[], turnId: string, mode: string) {
-  let latest: { markdown: string; complete: boolean; messageIndex: number } | undefined;
-  items.forEach((item, index) => {
-    if (item.turnId !== turnId || item.kind !== "message" || !item.text) return;
-    COMPLETE_PLAN_UPDATE_RE.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = COMPLETE_PLAN_UPDATE_RE.exec(item.text)) !== null) {
-      const markdown = match[1].trim();
-      if (!markdown) continue;
-      const pending = /^\s*(?:[-*+]|\d+[.)])\s+\[ \]/m.test(markdown);
-      const checked = /^\s*(?:[-*+]|\d+[.)])\s+\[[xX]\]/m.test(markdown);
-      latest = {
-        markdown,
-        complete: mode !== "ask" && match[2] === "plan-complete" && checked && !pending,
-        messageIndex: index,
-      };
-    }
-  });
+  const latest = planProgressWithIndex(items, turnId, mode);
   if (!latest) return undefined;
-  return { markdown: latest.markdown, complete: latest.complete };
+  const { messageIndex: _, ...action } = latest;
+  return action;
 }
 
 function planProgressWithIndex(items: readonly PlanItem[], turnId: string, mode: string) {
-  let latest: { markdown: string; complete: boolean; messageIndex: number } | undefined;
+  let latest: { markdown: string; complete: boolean; messageIndex: number; clear?: boolean; attach?: string } | undefined;
   items.forEach((item, index) => {
     if (item.turnId !== turnId || item.kind !== "message" || !item.text) return;
-    COMPLETE_PLAN_UPDATE_RE.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = COMPLETE_PLAN_UPDATE_RE.exec(item.text)) !== null) {
-      const markdown = match[1].trim();
+    let text = item.text;
+    if (mode === "security-test") {
+      // Only a successful, current final review may change the plan, never raw findings.
+      if (!text.startsWith("<!-- ce-ade-security-report -->\n")) return;
+      try {
+        const report = JSON.parse(text.slice(text.indexOf("\n") + 1));
+        if (report.stale !== false || report.errors?.length || typeof report.draft?.planAction !== "string") return;
+        text = report.draft.planAction;
+      } catch { return; }
+    }
+    for (const { markdown, tag, path } of planBlocks(text)) {
+      if (tag === "plan-clear" || path) {
+        latest = { markdown: "", complete: false, messageIndex: index, ...(path ? { attach: path } : { clear: true }) };
+        continue;
+      }
       if (!markdown) continue;
-      const pending = /^\s*(?:[-*+]|\d+[.)])\s+\[ \]/m.test(markdown);
-      const checked = /^\s*(?:[-*+]|\d+[.)])\s+\[[xX]\]/m.test(markdown);
+      const steps = tag === "plan-complete" ? checklist(markdown) : [];
       latest = {
         markdown,
-        complete: mode !== "ask" && match[2] === "plan-complete" && checked && !pending,
+        complete: steps.length > 0 && steps.every(step => step.done),
         messageIndex: index,
       };
     }
@@ -205,65 +222,13 @@ export function syncPlanFromAcpEntries(markdown: string, entries: readonly PlanE
   return changed ? result : null;
 }
 
-function extractPlanBody(messages: readonly string[], allowOpenStream: boolean) {
-  const reply = messages.join("\n\n");
-  const proposed = allowOpenStream
-    ? /<proposed_plan>([\s\S]+?)(?:<\/proposed_plan>|$)/i.exec(reply)
-    : /<proposed_plan>([\s\S]+?)<\/proposed_plan>/i.exec(reply);
-  const body = proposed?.[1].trim() ?? reply;
-  const closedFence = /^(?:[^#`\r\n]*\r?\n)*```(?:md|markdown)?[ \t]*\r?\n([\s\S]*)\n```$/i.exec(body);
-  const openFence = !closedFence && allowOpenStream
-    ? /^(?:[^#`\r\n]*\r?\n)*```(?:md|markdown)?[ \t]*\r?\n([\s\S]*)$/i.exec(body)
-    : null;
-  const fenced = closedFence ?? openFence;
-  const markdown = (fenced?.[1] ?? body).trim();
-  const heading = /^(?:#{1,6}[ \t]+|\*\*|(?=Plan:))(?:(?:proposed|implementation|action|project) )*plan\b/im.exec(markdown);
-  return { messages, proposed, fenced, markdown, heading };
-}
-
-/** Ignore progress messages and clarification-only turns. */
-export function planMarkdown(items: readonly PlanItem[], turnId: string) {
-  const messages = turnMessages(items, turnId);
-  const { proposed, fenced, markdown, heading } = extractPlanBody(messages, false);
-  if (heading) return markdown.slice(heading.index);
-
-  // Without an explicit plan, only consider the final answer. Earlier messages
-  // may contain research notes or a checklist of work already performed.
-  const answer = proposed || fenced ? markdown : messages.at(-1);
-  if (!answer) return;
-  const sections = answer.match(/^(?:#{1,6}[ \t]+|\*\*)?(?:goal|objective|files to (?:change|modify)|implementation(?: steps| checklist)?|steps|risks?|verification|testing|test plan)(?=[:* \t]*$|:)/gim) ?? [];
-  const steps = answer.match(/^[ \t]*(?:\d+[.)]|[-*] \[ \])[ \t]+.+/gm) ?? [];
-  const checklist = steps.length >= 2 && !answer.includes("?");
-  if (!proposed && sections.length < 2 && !checklist) return;
-  return /^# /.test(answer) ? answer : `# Plan: Implementation\n\n${answer}`;
-}
-
-/** Extracts a live plan draft while Plan Mode is streaming, avoiding partial single-line flicker. */
-export function streamingPlanMarkdown(items: readonly PlanItem[], turnId: string, existingMarkdown?: string): string | undefined {
-  const explicit = planProgress(items, turnId, "plan");
-  if (explicit) return explicit.markdown;
-  const messages = turnMessages(items, turnId);
-  if (messages.length === 0) return undefined;
-  const { markdown, heading } = extractPlanBody(messages, true);
-  if (!heading) return undefined;
-  const candidate = markdown.slice(heading.index).trim();
-  const lines = candidate.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const hasStructure = /^##\s+\S/m.test(candidate) || /^[ \t]*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s+\S/m.test(candidate);
-  if (existingMarkdown?.trim()) {
-    if (!hasStructure || candidate.length < 60) return undefined;
-    return candidate;
-  }
-  if (!hasStructure && lines.length < 3) return undefined;
-  return candidate;
-}
-
-/** Computes any live plan update emitted mid-turn from explicit markers, Plan Mode streaming, or ACP checklist progress. */
+/** Clear, attach and complete actions commit only when the turn succeeds. */
 export function livePlanUpdate(
   items: readonly PlanItem[],
   turnId: string,
   mode: string,
   currentMarkdown?: string,
-): { markdown: string; source: "explicit" | "stream" | "acp" } | null {
+): { markdown: string; source: "explicit" | "acp" } | null {
   const explicit = planProgressWithIndex(items, turnId, mode);
   let latestPlanIndex = -1;
   let latestPlanEntries: readonly PlanEntry[] | undefined;
@@ -275,17 +240,12 @@ export function livePlanUpdate(
   });
 
   if (explicit) {
+    if (!explicit.markdown) return null;
     let next = explicit.markdown;
-    if (mode !== "plan" && latestPlanEntries && latestPlanIndex > explicit.messageIndex) {
+    if (latestPlanEntries && latestPlanIndex > explicit.messageIndex) {
       next = syncPlanFromAcpEntries(next, latestPlanEntries) ?? next;
     }
     if (next !== currentMarkdown) return { markdown: next, source: "explicit" };
-    return null;
-  }
-
-  if (mode === "plan") {
-    const streamed = streamingPlanMarkdown(items, turnId, currentMarkdown);
-    if (streamed && streamed !== currentMarkdown) return { markdown: streamed, source: "stream" };
     return null;
   }
 

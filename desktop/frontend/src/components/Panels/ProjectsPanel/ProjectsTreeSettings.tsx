@@ -144,7 +144,8 @@ export function ProjectsTreeSettings({ triggerId = "projects-tree-settings", anc
           label="Agent grouping"
           value={view.agents}
           options={[
-            { id: "provider", label: "By provider" },
+            { id: "provider", label: "By Harness" },
+            { id: "computer", label: "By Computer", title: "Group chats by computer inside each project. Choose All computers to see them together." },
             { id: "flat", label: "Flat" },
           ]}
           onChange={(agents) => onView({ agents })}
@@ -158,7 +159,8 @@ export function ProjectsTreeSettings({ triggerId = "projects-tree-settings", anc
           options={[
             { id: "recent", label: "Last modified", title: "Show the most recently modified chats first" },
             { id: "creation", label: "Creation", title: "Show the newest chats first by creation date" },
-            { id: "tab", label: "Tab order", title: "Show open chats left to right, top to bottom, then other chats by last modified time" },
+            { id: "tab", label: "Tab order", title: "Show open chats left to right, top to bottom, then other chats by name (A-Z)" },
+            { id: "manual", label: "Manual", title: "Drag chats or use Alt + Up/Down to reorder. Unarranged chats follow, oldest modified first." },
             { id: "name", label: "Name (A-Z)", title: "Sort chats by name from A to Z" },
             { id: "nameDesc", label: "Name (Z-A)", title: "Sort chats by name from Z to A" },
           ]}

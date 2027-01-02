@@ -1,8 +1,7 @@
 import type { Project } from "../../../../../types/git";
 import type { ChatListItem } from "../../Agent/SavedTranscripts";
-import { chatLabel } from "../../../lib/agent-summary";
+import { compareChatSessions, manualPositions, projectChatKey, type ChatOrderView } from "./project-chat-order";
 import { fileName, projectKey } from "../../../lib/paths";
-import type { ProjectsTreeView } from "./projects-tree-view";
 
 const names = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
@@ -93,63 +92,49 @@ export type MergedChatItem = {
   agentName: string;
   session: ChatListItem;
   computerName: string;
+  source: MergeProjectSource;
 };
-
-function recentFirst(left: ChatListItem, right: ChatListItem) {
-  return (right.lastUsedAt ?? "\uffff").localeCompare(left.lastUsedAt ?? "\uffff");
-}
 
 /** Order combined chats across computers using the same sort preferences as single-computer projects. */
 export function orderMergedChats<T extends MergedChatItem>(
   items: readonly T[],
-  { agents, chatSort, runningFirst }: Pick<ProjectsTreeView, "agents" | "chatSort" | "runningFirst">,
+  view: ChatOrderView,
   rank: (item: T) => number,
   tabPosition: (item: T) => number,
+  projectId: string,
 ) {
+  const { agents, chatSort, runningFirst } = view;
+  const manual = manualPositions(view, projectId);
+  const position = (item: T) => chatSort === "tab" ? tabPosition(item)
+    : manual.size ? manual.get(projectChatKey(item.source.project.id, item.agentName, item.session.name)) ?? manual.size : 0;
   const compare = (left: T, right: T) => {
     if (runningFirst) {
       const diff = rank(left) - rank(right);
       if (diff) return diff;
     }
-    let diff = 0;
-    switch (chatSort) {
-      case "tab":
-        diff = tabPosition(left) - tabPosition(right) || recentFirst(left.session, right.session);
-        break;
-      case "name":
-        diff = names.compare(chatLabel(left.session), chatLabel(right.session));
-        break;
-      case "nameDesc":
-        diff = names.compare(chatLabel(right.session), chatLabel(left.session));
-        break;
-      case "recent":
-        diff = recentFirst(left.session, right.session);
-        break;
-      case "creation":
-        diff = (right.session.createdAt ?? right.session.lastUsedAt ?? "\uffff")
-          .localeCompare(left.session.createdAt ?? left.session.lastUsedAt ?? "\uffff");
-        break;
-    }
+    const diff = compareChatSessions(chatSort, left.session, right.session, position(left) - position(right));
     return diff || names.compare(left.computerName, right.computerName);
   };
 
-  const providerMap = new Map<string, { name: string; items: T[] }>();
-  for (const item of items) {
-    const key = item.agentName.toLowerCase();
-    let group = providerMap.get(key);
-    if (!group) {
-      group = { name: item.agentName, items: [] };
-      providerMap.set(key, group);
-    }
-    group.items.push(item);
-  }
-  const providerGroups = [...providerMap.values()];
-  if (agents === "provider") {
-    for (const group of providerGroups) group.items.sort(compare);
-  }
+  const groups = new Map<string, { name: string; items: T[] }>();
   const flatChats = [...items];
   if (agents === "flat") {
     flatChats.sort(compare);
+  } else {
+    for (const item of items) {
+      const key = agents === "computer" ? item.source.computerId : item.agentName.toLowerCase();
+      let group = groups.get(key);
+      if (!group) {
+        group = { name: agents === "computer" ? item.computerName : item.agentName, items: [] };
+        groups.set(key, group);
+      }
+      group.items.push(item);
+    }
+    for (const group of groups.values()) group.items.sort(compare);
   }
-  return { providerGroups, flatChats };
+  return {
+    providerGroups: agents === "provider" ? [...groups.values()] : [],
+    computerGroups: agents === "computer" ? [...groups.values()] : [],
+    flatChats,
+  };
 }

@@ -2,7 +2,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { capturedFiles, rememberTurn } from "./turn-changes";
 import { invoke } from "./performance/ipc";
 import { timedAgentRead } from "./performance/agent-timing";
-import type { AgentHistoryCursor, AgentHistoryHit, AgentHistoryMatch, AgentHistoryPage } from "../../../types/git";
+import type { AgentHistoryCursor, AgentHistoryHit, AgentHistoryMatch, AgentHistoryPage, StoredPlan, StoredPlanRecord } from "../../../types/git";
 import { profiling } from "./performance/profiler";
 import type { AgentAttachment, AgentPermissionDecision, AgentProcessStatus, AgentQuestionAnswer, AgentRuntimeStatus, AgentServiceDiagnostics, AgentServiceStatus, AgentSession, CompatMatrixInput, CompatMatrixResult, DaemonTestPromptInput, DaemonTestResult, PromptRequest, RunningAgentTurn, TurnResult } from "../../../types/agents";
 
@@ -238,21 +238,6 @@ export function agentStatus(project: string, agent: string, session: string) {
   return invoke<AgentProcessStatus>("agent_status", { project, agent, session });
 }
 
-export interface StoredPlan {
-  turnId: string;
-  markdown: string;
-}
-
-export interface StoredPlanRecord {
-  project: string;
-  projectKey: string;
-  agent: string;
-  session: string;
-  updatedAtMs: number;
-  active?: StoredPlan;
-  completed: StoredPlan[];
-}
-
 export function listAgentPlans(project: string) {
   return invoke<StoredPlanRecord[]>("agent_plans_list", { project });
 }
@@ -263,10 +248,12 @@ export function saveAgentPlan(
   session: string,
   active: StoredPlan | null,
   completed: StoredPlan[],
+  importing = false,
+  expectedBody?: string,
 ) {
-  return invoke<void>("agent_plan_save", { project, agent, session, active, completed });
+  return invoke<void>("agent_plan_save", { project, agent, session, active, completed, importing, expectedBody });
 }
 
-export function deleteAgentPlan(project: string, agent: string, session: string) {
-  return invoke<void>("agent_plan_delete", { project, agent, session });
+export function archiveAgentPlans(project: string, agent: string, session: string) {
+  return invoke<void>("agent_plan_archive", { project, agent, session });
 }

@@ -1,4 +1,5 @@
 type DragCallbacks = {
+  allowComposer?: boolean;
   move: (pointer: PointerEvent, overComposer: boolean) => void;
   stop: () => void;
   drop: (pointer: PointerEvent, composer: HTMLElement | null) => void;
@@ -13,7 +14,7 @@ export function beginComposerDrag(
   const { pointerId, clientX, clientY } = start;
   let moved = false;
   let composer: HTMLElement | null = null;
-  const composerAt = (event: PointerEvent) =>
+  const composerAt = (event: PointerEvent) => callbacks.allowComposer === false ? null :
     document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-agent-composer]") ?? null;
 
   const stop = () => {

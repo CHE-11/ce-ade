@@ -5,6 +5,7 @@ import { checklist, planDetails, toggleStep } from "../../../lib/agent-plan";
 import { planBuildAction } from "../../../lib/agent-work-modes";
 import { activityKey } from "../../../lib/agent-activity";
 import { sameProject } from "../../../lib/paths";
+import { clearPlanArchive, openPlansFolder } from "../../../lib/git-client";
 import { latestTurnItem, savedPlans, sessionKey, useAgents } from "../../../lib/stores/agents";
 import { useEditor } from "../../../lib/stores/editor";
 import { AgentMarkdown } from "../../Agent/AgentMarkdown";
@@ -16,6 +17,34 @@ type Draft = { base: string; value: string; turn: string };
 const drafts = create<Record<string, Draft | undefined>>(() => ({}));
 export const action = "min-h-7 rounded px-2 py-1 text-xs hover:bg-zinc-800 focus-visible:outline-sky-400 disabled:opacity-40 aria-pressed:bg-zinc-800 aria-pressed:text-sky-400";
 type Props = { project: string; id: string; agent: string; name: string; title: string };
+
+export function ProjectPlans({ project, id }: Pick<Props, "project" | "id">) {
+  const [pending, setPending] = useState(false);
+  const [message, setMessage] = useState("");
+  async function manage(target: "plans" | "archive" | "clear") {
+    if (pending) return;
+    if (target === "clear" && !window.confirm(`Move all archived chat plans for ${project} to the trash? Active plans and standalone files will stay in place.`)) return;
+    setPending(true);
+    setMessage("");
+    try {
+      if (target === "clear") {
+        const count = await clearPlanArchive(project);
+        setMessage(count ? `Moved ${count} archived ${count === 1 ? "plan" : "plans"} to the trash.` : "No archived chat plans to clear.");
+      } else await openPlansFolder(project, target === "archive");
+    } catch (error) { setMessage(String(error)); }
+    finally { setPending(false); }
+  }
+  return <section id={id} className="space-y-1 border-t border-zinc-800 pt-3 text-xs text-zinc-400">
+    <h3 id={id+"-title"} className="font-medium text-zinc-200">Project plans</h3>
+    <p id={id+"-description"}>Saved in <code id={id+"-path"}>.ce-ade/plans/</code>. Completed plans move to the archive after 14 days. Archiving or deleting a chat moves its plans there immediately.</p>
+    <div id={id+"-actions"} className="-mx-2 flex flex-wrap gap-x-1 text-zinc-300">
+      <button id={id+"-open"} type="button" className={action} disabled={pending} onClick={() => void manage("plans")}>Open folder</button>
+      <button id={id+"-archive"} type="button" className={action} disabled={pending} onClick={() => void manage("archive")}>Open archive</button>
+      <button id={id+"-clear"} type="button" className={action} disabled={pending} onClick={() => void manage("clear")}>Clear archive…</button>
+    </div>
+    {message && <p id={id+"-status"} role="status" className="break-words">{message}</p>}
+  </section>;
+}
 
 export function PlanPanelView({ project, id, agent, name, title }: Props) {
   const key = sessionKey(agent, name);
@@ -64,7 +93,11 @@ export function PlanPanelView({ project, id, agent, name, title }: Props) {
     } catch (e) { setError(String(e)); }
     finally { setPending(false); }
   }
-  if (!plan && !draft) return <p id={id} className="py-2 text-zinc-400">No current plan. Start a chat in Plan mode.</p>;
+  const files = <ProjectPlans id={id+"-files"} project={project}/>;
+  if (!plan && !draft) return <div id={id}>
+    <p id={id+"-empty"} className="py-2 text-zinc-400">No current plan. Ask the agent to save a plan or checklist in this chat.</p>
+    {files}
+  </div>;
   const locked = busy || pending || !plan;
   const visible = steps.filter(s => filter === "All" || s.done === (filter === "Completed"));
   return <section id={id} className="min-w-0 space-y-2 py-2 text-xs break-words">
@@ -80,7 +113,7 @@ export function PlanPanelView({ project, id, agent, name, title }: Props) {
       {!draft && <>
         <button id={id+"-edit"} className={action} onClick={() => setDraft({ base: md, value: md, turn: plan!.turnId })}>Edit</button>
         <button id={id+"-build"} className={action} disabled={locked || !ready || build.disabled || !md.trim()} title={build.title} onClick={() => void apply(true)}>{info.done ? "Continue" : "Build"}</button>
-        <button id={id+"-discard"} className={action} disabled={locked} onClick={() => { if (window.confirm("Discard the plan for "+title+" ("+agent+" / "+name+")?")) void apply(null); }}>Discard</button>
+        <button id={id+"-discard"} className={action} disabled={locked} onClick={() => { if (window.confirm(`Clear the plan for ${title} (${agent} / ${name})? ${plan?.linkedPath ? "The original file stays in place." : "The draft moves to the archive."}`)) void apply(null); }}>Clear</button>
       </>}
       <button id={id+"-open"} className={action} disabled={!plan} onClick={() => useEditor.getState().openPlan(agent,name)}>Open in Plan Editor</button>
     </div>
@@ -119,5 +152,6 @@ export function PlanPanelView({ project, id, agent, name, title }: Props) {
           </label>)}
         </details>;
       })}
+    {files}
   </section>;
 }

@@ -220,7 +220,7 @@ export function AgentComposerToolbar({
           <button
             id={sid("agent-permission")}
             type="button"
-            title={`${workMode === "ask" || workMode === "plan" ? "This work mode uses Read Only. Saved protection: " : ""}${permission.label}. ${permission.hint} Changes apply on the next turn.`}
+            title={`${workMode === "ask" ? "This work mode uses Read Only. Saved protection: " : ""}${permission.label}. ${permission.hint} Changes apply on the next turn.`}
             disabled={workMode === "security-test"}
             aria-label={permission.label}
             onClick={(event) => {

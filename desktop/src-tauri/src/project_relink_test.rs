@@ -72,6 +72,8 @@ fn run_profile(prefix: &str, timeout: u64) {
             markdown_drop_path, read_binary_file,
             folders_present, project_identity::resolve_project_identity,
             project_identity::bind_project_identity,
+            agent_plans::agent_plans_list, agent_plans::agent_plan_save, agent_plans::agent_plan_archive,
+            agent_plans::agent_plans_clear_archive, agent_plans::agent_plan_source,
             transfer::transfer_scan, transfer::transfer_digest, transfer::transfer_read, transfer::transfer_free_name,
             transfer::transfer_folder, transfer::transfer_write, transfer::transfer_finish, transfer::transfer_discard,
             relink_finished

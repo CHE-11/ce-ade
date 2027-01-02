@@ -10,6 +10,7 @@ import { useAgents } from "../../../lib/stores/agents";
 import { sameProject } from "../../../lib/paths";
 import { activeTabOf, useEditor } from "../../../lib/stores/editor";
 import { DashboardPanelView } from "./DashboardPanelView";
+import { ProjectPlans } from "./PlanPanelView";
 
 import { useWorktreeProject } from "../../../lib/use-worktree-project";
 
@@ -64,6 +65,11 @@ function Shell({ project, scope, view: requested = DEFAULT_SIDEKICK_VIEW, tabId 
           <DashboardPanelView project={chat.project} agent={chat.agent} name={chat.session}
             view={item} id={scope+"-dashboard-"+item}/>
         </Retained>)}
-    </Fragment> : <p id={scope+"-empty"} className="m-auto px-4 py-6 text-center text-zinc-400">Select a Chat to Use the Sidekick</p>}
+    </Fragment> : project && view === "Plan" ? (
+      <div id={scope+"-dashboard-Plan-body"} className="min-h-0 overflow-auto px-3 pb-3">
+        <ProjectPlans key={project} id={scope+"-dashboard-Plan-files"} project={project}/>
+        <p id={scope+"-empty"} className="py-3 text-zinc-400">Select a chat to see its checklist.</p>
+      </div>
+    ) : <p id={scope+"-empty"} className="m-auto px-4 py-6 text-center text-zinc-400">Select a Chat to Use the Sidekick</p>}
   </section>;
 }

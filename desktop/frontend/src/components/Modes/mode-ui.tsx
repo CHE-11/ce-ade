@@ -7,7 +7,6 @@ import {
   GitBranch,
   GitFork,
   GitMerge,
-  ListTree,
   MessageCircle,
   SearchCheck,
   ShieldCheck,
@@ -180,7 +179,6 @@ export function NodeKindIcon({ id, kind, size = 13, className }: { id: string; k
 
 export function ModeGlyph({ id, mode, size = 13, className }: { id: string; mode: ModeDefinition; size?: number; className?: string }) {
   const props = { id, size, className: cn("shrink-0", className) };
-  if (mode.id === "plan") return <ListTree {...props} className={cn("shrink-0 text-amber-300", className)} />;
   if (mode.id === "ask") return <MessageCircle {...props} className={cn("shrink-0 text-emerald-400", className)} />;
   if (mode.id === "debug") return <Bug {...props} className={cn("shrink-0 text-amber-400", className)} />;
   if (mode.id === "swarm") return <Users {...props} className={cn("shrink-0 text-red-400", className)} />;

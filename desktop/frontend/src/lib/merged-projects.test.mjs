@@ -22,7 +22,7 @@ const paths = await load("./paths.ts", {});
 const summary = await load("./agent-summary.ts", {});
 const { mergeProjectsByProject, orderMergedChats } = await load("../components/Panels/ProjectsPanel/merged-projects.ts", {
   "../../../lib/paths": paths,
-  "../../../lib/agent-summary": summary,
+  "./project-chat-order": await load("../components/Panels/ProjectsPanel/project-chat-order.ts", { "../../../lib/agent-summary": summary }),
 });
 
 const project = (id, name, path, lastOpenedAt = 0) => ({
@@ -53,7 +53,7 @@ test("mergeProjectsByProject combines matching UUID and name projects across com
   assert.ok(ceAde);
   assert.equal(ceAde.name, "ce-ade");
   assert.equal(ceAde.localSource?.computerName, "Laptop");
-  assert.deepEqual(ceAde.remoteSources.map(item => item.computerName), ["Office"]);
+  assert.deepEqual(Array.from(ceAde.remoteSources, item => item.computerName), ["Office"]);
   assert.equal(ceAde.lastOpenedAt, 500);
   assert.equal(ceAde.expandKey, paths.projectKey("C:\\repos\\ce-ade"));
 
@@ -65,11 +65,11 @@ test("mergeProjectsByProject combines matching UUID and name projects across com
   const relay = alpha.find(item => item.name.toLowerCase() === "relay");
   assert.ok(relay);
   assert.equal(relay.localSource, undefined);
-  assert.deepEqual(relay.remoteSources.map(item => item.computerName), ["Office", "MacBook"]);
+  assert.deepEqual(Array.from(relay.remoteSources, item => item.computerName), ["Office", "MacBook"]);
   assert.equal(relay.lastOpenedAt, 600);
 
   const recent = mergeProjectsByProject(sources, recentFirst);
-  assert.deepEqual(recent.map(item => item.name), ["relay", "ce-ade", "app", "app"]);
+  assert.deepEqual(Array.from(recent, item => item.name), ["relay", "ce-ade", "app", "app"]);
 });
 
 test("orderMergedChats sorts combined chats across computers by recency, name, tab, running status and provider", () => {
@@ -81,7 +81,7 @@ test("orderMergedChats sorts combined chats across computers by recency, name, t
   ];
 
   const byRecent = orderMergedChats(items, { agents: "flat", chatSort: "recent", runningFirst: false }, () => 1, () => 99);
-  assert.deepEqual(byRecent.flatChats.map(item => item.session.name), ["c4", "c2", "c3", "c1"]);
+  assert.deepEqual(Array.from(byRecent.flatChats, item => item.session.name), ["c4", "c2", "c3", "c1"]);
 
   const byRunning = orderMergedChats(
     items,
@@ -89,17 +89,35 @@ test("orderMergedChats sorts combined chats across computers by recency, name, t
     item => item.session.name === "c1" ? 0 : 1,
     () => 99,
   );
-  assert.deepEqual(byRunning.flatChats.map(item => item.session.name), ["c1", "c4", "c2", "c3"]);
+  assert.deepEqual(Array.from(byRunning.flatChats, item => item.session.name), ["c1", "c4", "c2", "c3"]);
 
   const byName = orderMergedChats(items, { agents: "flat", chatSort: "name", runningFirst: false }, () => 1, () => 99);
-  assert.deepEqual(byName.flatChats.map(item => `${item.session.name}:${item.computerName}`), [
+  assert.deepEqual(Array.from(byName.flatChats, item => `${item.session.name}:${item.computerName}`), [
     "c1:Laptop", "c3:Office", "c2:Office", "c4:MacBook",
   ]);
 
   const byProvider = orderMergedChats(items, { agents: "provider", chatSort: "recent", runningFirst: false }, () => 1, () => 99);
-  assert.deepEqual(byProvider.providerGroups.map(group => group.name), ["Claude", "Codex"]);
-  assert.deepEqual(byProvider.providerGroups[0].items.map(item => item.session.name), ["c4", "c2", "c1"]);
-  assert.deepEqual(byProvider.providerGroups[1].items.map(item => item.session.name), ["c3"]);
+  assert.deepEqual(Array.from(byProvider.providerGroups, group => group.name), ["Claude", "Codex"]);
+  assert.deepEqual(Array.from(byProvider.providerGroups[0].items, item => item.session.name), ["c4", "c2", "c1"]);
+  assert.deepEqual(Array.from(byProvider.providerGroups[1].items, item => item.session.name), ["c3"]);
+});
+
+test("combined projects group by computer ID, not display name, and sort inside each section", () => {
+  const row = (id, name, title, lastUsedAt) => ({
+    source: { computerId: id, project: { id: id || "p" } }, computerName: "Desktop",
+    agentName: "pi", session: { name, title, lastUsedAt },
+  });
+  const items = [row("", "a", "Alpha", "2026-01-01"), row("", "b", "Beta", "2026-03-01"),
+    row("", "z", "Zulu", "2026-02-01"), row("remote", "a", "Alpha", "2026-04-01")];
+  const sort = (agents, chatSort) => orderMergedChats(items, {
+    agents, chatSort, manualChatOrder: { p: ["remote:pi:a", "p:pi:b"] },
+  }, () => 1, item => item.session.name === "z" ? 0 : 1, "p");
+  const { computerGroups } = sort("computer", "tab");
+  assert.equal(computerGroups.length, 2);
+  assert.equal(computerGroups[0].items.map(item => item.session.name).join(""), "zab");
+  assert.equal(computerGroups[1].items[0], items[3]);
+  assert.deepEqual([...sort("flat", "manual").flatChats], [items[3], items[1], items[0], items[2]]);
+  assert.equal(sort("computer", "manual").computerGroups[0].items.map(item => item.session.name).join(""), "baz");
 });
 
 test("Projects puts the agent logo and desktop icon together under the chat title", async () => {

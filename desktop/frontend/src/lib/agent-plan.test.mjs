@@ -12,10 +12,9 @@ test("toggle only the chosen marker, retaining numbered lists, fences and CRLF",
   assert.equal(toggleStep(source, 0), source);
   assert.equal(syncPlanFromAcpEntries(source,[{content:"ignored",status:"completed"}]),null);
 });
-import { livePlanUpdate, planDetails, planDirective, planMarkdown, planProgress, planReply, syncPlanFromAcpEntries } from "./agent-plan.ts";
+import { livePlanUpdate, planDetails, planDirective, planRequest, planProgress, planReply, syncPlanFromAcpEntries } from "./agent-plan.ts";
 
 const message = (text) => ({ kind: "message", turnId: "current", text });
-const parse = (...texts) => planMarkdown(texts.map(message), "current");
 
 const update = (body, end = "/plan-update", mode = "agent") =>
   planProgress([message(`Summary\n<!-- plan-update -->\n${body}\n<!-- ${end} -->`)], "current", mode);
@@ -24,17 +23,34 @@ test("carries the latest checklist across modes without duplicating it", () => {
   const markdown = "# Plan: Fix\n- [x] Edit\n- ~~Old step~~\n- [ ] Verify";
   const progress = update(markdown);
   assert.deepEqual(progress, { markdown, complete: false });
-  for (const mode of ["plan", "ask", "agent", "debug", "swarm"]) {
+  for (const mode of ["simple", "ask", "agent", "debug", "swarm"]) {
     assert.equal(planDirective("rules", mode, progress.markdown).split(markdown).length, 2);
-    assert.equal(planDirective("rules", mode), "rules");
+    assert.ok(planDirective("rules", mode).startsWith("rules"));
   }
+});
+
+test("any mode can start a saved checklist explicitly, never from ordinary replies or examples", () => {
+  const markdown = "# Plan: Tasks\n- [ ] Check results";
+  const block = `<!-- plan-update -->\n${markdown}\n<!-- /plan-update -->`;
+  for (const mode of ["agent", "ask", "simple", "security-test", "custom"]) {
+    const output = mode === "security-test" ? "<!-- ce-ade-security-report -->\n" + JSON.stringify({ stale: false, draft: { planAction: block } }) : block;
+    assert.deepEqual(livePlanUpdate([message(output)], "current", mode), { markdown, source: "explicit" });
+    assert.equal(livePlanUpdate([message(markdown)], "current", mode), null);
+    const example = "Example:\n```md\n" + block + "\n```";
+    assert.equal(livePlanUpdate([message(example)], "current", mode), null);
+    assert.equal(planReply(example), example);
+  }
+  assert.match(planDirective("rules", "ask"), /<!-- plan-update -->/);
+  assert.doesNotMatch(planDirective("rules", "ask"), /standalone/i);
+  assert.match(planDirective("rules", "agent", undefined, false, true), /\.ce-ade\/plans\//);
+  assert.match(planDirective("rules", "agent", markdown, false, true), /standalone Markdown/i);
 });
 
 test("requires explicit completion with no outstanding work", () => {
   assert.equal(update("Done", "plan-complete").complete, false);
   assert.equal(update("- [x] Done").complete, false);
   assert.equal(update("- [x] Done", "plan-complete").complete, true);
-  assert.equal(update("- [x] Done", "plan-complete", "ask").complete, false);
+  assert.equal(update("- [x] Done", "plan-complete", "ask").complete, true);
   assert.equal(update("- [x] Done\n  1. [ ] Verify", "plan-complete").complete, false);
   assert.equal(update(" ", "plan-complete"), undefined);
   for (const text of ["Done", "<!-- plan-update -->\nPartial", "<!-- plan-complete -->"]) {
@@ -59,34 +75,13 @@ test("keeps the visible summary and preserves interrupted updates for recovery",
   assert.equal(planReply(draft + "\n<!-- /plan-update -->"), "Added tests.");
 });
 
-test("keeps the complete plan across messages and skips progress", () => {
-  assert.equal(parse("Reading files", "# Plan: Fix previews", "## Goal\nShow drafts"),
-    "# Plan: Fix previews\n\n## Goal\nShow drafts");
-});
-
-test("unwraps Markdown and native plan responses", () => {
-  const draft = "### Implementation Plan\n\n1. Update the parser";
-  assert.equal(parse("```markdown\n" + draft + "\n```"), draft);
-  assert.equal(parse("Here's the plan\n```md\n" + draft + "\n```"), draft);
-  assert.equal(parse("Notes\n<proposed_plan>\n# Fix previews\nDetails\n</proposed_plan>"), "# Fix previews\nDetails");
-});
-
-test("recognizes custom titles, structured sections and plain checklists", () => {
-  const draft = "# Fix previews\n## Goal\nShow drafts\n## Verification\nTest";
-  assert.equal(parse(draft), draft);
-  for (const text of ["1. Update parser\n2. Test previews", "- [ ] Edit\n- [ ] Test", "**Goal**\nFix\n**Risks**\nNone"]) {
-    assert.equal(parse("Reading files", text), "# Plan: Implementation\n\n" + text);
-  }
-});
-
-test("ignores questions, progress, other turns and internal notes", () => {
-  assert.equal(parse("1. Which file?\n2. Which branch?"), undefined);
-  assert.equal(parse("Which one?\n1. Red\n2. Blue"), undefined);
-  assert.equal(parse("Reading files", "I need more context."), undefined);
-  assert.equal(planMarkdown([
-    { ...message("# Plan: Old"), turnId: "old" },
-    { ...message("# Plan: Internal"), kind: "thought" },
-  ], "current"), undefined);
+test("unmarked proposals, other turns and internal notes never modify the plan", () => {
+  assert.equal(planProgress([
+    message("# Plan: Fix previews\n- [ ] Edit\n- [ ] Test"),
+    message("<proposed_plan>\n# Fix previews\nDetails\n</proposed_plan>"),
+    { ...message("<!-- plan-clear -->"), turnId: "old" },
+    { ...message("<!-- plan-clear -->"), kind: "thought" },
+  ], "current", "ask"), undefined);
 });
 
 test("strips mid-turn plan-update blocks cleanly and picks the latest update across messages", () => {
@@ -101,16 +96,26 @@ test("strips mid-turn plan-update blocks cleanly and picks the latest update acr
   assert.deepEqual(planProgress(items, "current", "agent"), { markdown: secondUpdate, complete: false });
 });
 
-test("livePlanUpdate streams Plan Mode drafts and syncs ACP checklist completions", () => {
-  const streamed = livePlanUpdate(
-    [message("# Plan: Refactor\n## Goal\nClean up state\n- [ ] Step one")],
-    "current",
-    "plan",
-  );
-  assert.deepEqual(streamed, {
-    markdown: "# Plan: Refactor\n## Goal\nClean up state\n- [ ] Step one",
-    source: "stream",
-  });
+test("/plan is a planning request; attach and clear only act on explicit unfenced lines", () => {
+  assert.match(planRequest("/plan a new widget"), /Plan only.*\n\na new widget/);
+  assert.equal(planRequest("/plans/notes.md"), "/plans/notes.md");
+  const attach = "<!-- plan-attach: docs/Design notes.md -->";
+  const clear = "<!-- plan-clear -->";
+  assert.equal(planProgress([message(attach)], "current", "ask").attach, "docs/Design notes.md");
+  assert.equal(planProgress([message(attach), message(clear)], "current", "simple").clear, true);
+  assert.equal(planReply(`OK\r\n${attach}\r\n${clear}`), "OK");
+  for (const text of [`~~~md\n${attach}\n${clear}\n~~~`, `Example: ${clear}`, '<!-- plan-update -->\n' + clear]) {
+    assert.equal(planProgress([message(text)], "current", "agent"), undefined);
+  }
+  const report = (stale, errors = []) => message("<!-- ce-ade-security-report -->\n" + JSON.stringify({ stale, errors, draft: { planAction: clear } }));
+  assert.equal(planProgress([message(clear)], "current", "security-test"), undefined);
+  assert.equal(planProgress([report(false, ["Review failed"])], "current", "security-test"), undefined);
+  assert.equal(planProgress([report(true)], "current", "security-test"), undefined);
+  assert.equal(planProgress([report(false)], "current", "security-test").clear, true);
+});
+
+test("livePlanUpdate ignores unmarked prose and syncs ACP checklist completions", () => {
+  assert.equal(livePlanUpdate([message("# Plan: Refactor\n## Goal\nClean up state\n- [ ] Step one")], "current", "ask"), null);
 
   const basePlan = "# Plan: Build\n- [ ] Update backend router\n- [ ] Update frontend panel\n- [ ] Run test suite";
   const synced = syncPlanFromAcpEntries(basePlan, [
@@ -132,7 +137,7 @@ test("livePlanUpdate streams Plan Mode drafts and syncs ACP checklist completion
   });
 });
 
-test("planDirective instructs continuous mid-run updates outside plan mode", () => {
+test("planDirective instructs continuous mid-run updates", () => {
   const md = "# Plan: Live\n- [ ] Step 1";
   const prompt = planDirective("Base", "agent", md, true);
   assert.match(prompt, /Continuously keep the plan up to date during the run/);

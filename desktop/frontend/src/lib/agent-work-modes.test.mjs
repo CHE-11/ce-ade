@@ -19,13 +19,13 @@ test("Cheap follows Agent and uses its permissions and plan build support", () =
     assert.ok(isWorkMode(id));
     const disabled = id === "ask" || id === "simple" || id === "security-test";
     assert.equal(planBuildAction(id).disabled, disabled);
-    if (!disabled) assert.equal(planBuildAction(id).workMode, id === "plan" ? "agent" : id);
+    if (!disabled) assert.equal(planBuildAction(id).workMode, id);
   }
 });
 
 test("Simple cycles like other modes without a workflow directive", () => {
   assert.equal(nextWorkMode("swarm").id, "security-test");
-  assert.equal(nextWorkMode("security-test").id, "plan");
+  assert.equal(nextWorkMode("security-test").id, "agent");
   assert.equal(workModeOf("security-test").permission, "read-project-strict");
   assert.equal(nextWorkMode("debug").id, "jev");
   assert.equal(nextWorkMode("jev").id, "simple");
@@ -33,6 +33,8 @@ test("Simple cycles like other modes without a workflow directive", () => {
   assert.equal(workModeOf("simple").permission, null);
 });
 
-test("Build in Plan mode advertises the same action as Agent", () => {
-  assert.deepEqual(planBuildAction("plan"), planBuildAction("agent"));
+test("retired Plan resolves to read-only Ask, never a writable fallback", () => {
+  assert.equal(isWorkMode("plan"), false);
+  assert.deepEqual(workModeOf("plan"), workModeOf("ask"));
+  assert.deepEqual(planBuildAction("plan"), planBuildAction("ask"));
 });

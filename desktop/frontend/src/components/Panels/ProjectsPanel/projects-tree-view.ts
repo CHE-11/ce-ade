@@ -4,9 +4,9 @@ export const PROJECTS_TREE_VIEW_KEY = "projects-tree-view";
 
 /** `split` keeps file tabs under Open tabs. `flat` lists file tabs and chats together. */
 export type TabsLayout = "split" | "flat";
-/** `provider` nests chats under each agent. `flat` lists every chat together. */
-export type AgentsLayout = "provider" | "flat";
-export type ChatSort = "recent" | "creation" | "name" | "nameDesc" | "tab";
+/** Keep the persisted `provider` key for the By Harness layout. */
+export type AgentsLayout = "provider" | "computer" | "flat";
+export type ChatSort = "recent" | "creation" | "name" | "nameDesc" | "tab" | "manual";
 
 export type ProjectsTreeView = {
   computerView: "selector" | "flat" | "grouped";
@@ -27,6 +27,7 @@ export type ProjectsTreeView = {
   alternatingRows: boolean;
   recentFirst: boolean;
   chatSort: ChatSort;
+  manualChatOrder: Record<string, string[]>;
   runningFirst: boolean;
   editedProjectsOnly: boolean;
   needsAttentionOnly: boolean;
@@ -50,6 +51,7 @@ const DEFAULT_PROJECTS_TREE_VIEW: ProjectsTreeView = {
   alternatingRows: false,
   recentFirst: false,
   chatSort: "tab",
+  manualChatOrder: {},
   runningFirst: false,
   editedProjectsOnly: false,
   needsAttentionOnly: false,
@@ -66,7 +68,7 @@ export function readProjectsTreeView(saved = projectsTreeSnapshot()): ProjectsTr
       ? saved.computerView : DEFAULT_PROJECTS_TREE_VIEW.computerView,
     allComputers: saved.allComputers === true,
     tabs: saved.tabs === "flat" ? "flat" : DEFAULT_PROJECTS_TREE_VIEW.tabs,
-    agents: saved.agents === "provider" || saved.agents === "flat"
+    agents: saved.agents === "provider" || saved.agents === "computer" || saved.agents === "flat"
       ? saved.agents : DEFAULT_PROJECTS_TREE_VIEW.agents,
     agentsOnly: saved.agentsOnly !== false,
     hideTerminals: typeof saved.hideTerminals === "boolean"
@@ -84,8 +86,12 @@ export function readProjectsTreeView(saved = projectsTreeSnapshot()): ProjectsTr
     chatDetails: saved.chatDetails === true,
     alternatingRows: saved.alternatingRows === true,
     recentFirst: saved.recentFirst === true,
-    chatSort: saved.chatSort === "recent" || saved.chatSort === "tab" || saved.chatSort === "creation" || saved.chatSort === "name" || saved.chatSort === "nameDesc"
+    chatSort: saved.chatSort === "recent" || saved.chatSort === "tab" || saved.chatSort === "manual"
+      || saved.chatSort === "creation" || saved.chatSort === "name" || saved.chatSort === "nameDesc"
       ? saved.chatSort : DEFAULT_PROJECTS_TREE_VIEW.chatSort,
+    manualChatOrder: Object.fromEntries(Object.entries(saved.manualChatOrder ?? {})
+      .filter(([, order]) => Array.isArray(order) && order.every(key => typeof key === "string"))
+      .map(([project, order]) => [project, [...new Set(order)]])),
     runningFirst: saved.runningFirst === true,
     editedProjectsOnly: saved.editedProjectsOnly === true,
     needsAttentionOnly: saved.needsAttentionOnly === true,

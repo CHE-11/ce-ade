@@ -709,6 +709,7 @@ fn read_agent_presets<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Agen
         if preset.name.is_empty() || !is_agent_name(&preset.provider) || preset.model.is_empty() {
             return None;
         }
+        if preset.mode.as_deref() == Some("plan") { preset.mode = Some("ask".into()); }
         preset.thinking = preset.thinking.filter(|level| THINKING_MODES.contains(&level.as_str()));
         Some(preset)
     }).collect())
@@ -4825,7 +4826,7 @@ mod tests {
         assert_eq!(loaded.agents.hidden_models.len(), 1);
         assert_eq!(loaded.agents.presets.len(), 4);
         assert_eq!(loaded.agents.presets[0].mode, None);
-        assert_eq!(loaded.agents.presets[1].mode.as_deref(), Some("plan"));
+        assert_eq!(loaded.agents.presets[1].mode.as_deref(), Some("ask"));
         assert_eq!(loaded.agents.presets[2].mode.as_deref(), Some("my-review"));
         assert_eq!(loaded.agents.presets[3].mode, None);
         assert_eq!(loaded.agents.presets[0].thinking.as_deref(), Some("low"));

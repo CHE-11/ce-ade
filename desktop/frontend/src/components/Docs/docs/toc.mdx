@@ -55,14 +55,25 @@ Type `@` in the composer to attach a file, or press `Ctrl+L` to add the current 
 Work modes:
 
 - **Agent** carries out the request with the selected permissions.
-- **Plan** stays read only and writes an editable Markdown plan.
 - **Ask** stays read only and answers from the code.
 - **Debug** gathers evidence, then makes a targeted fix.
 - **Simple** chats or edits without project rules, skills, task guidance, or MCP servers.
 - **Cheap** uses a cheaper model for routine work, then the selected model reviews and finishes.
 - **Swarm** splits the work across specialists, then the lead integrates and verifies.
 
-Permission modes:
+### Project plans
+
+Chat plans are Markdown files in `.ce-ade/plans/`. YAML front matter records the agent, session ID, original turn ID, status, and creation and update dates. Keep this folder with the project and review its contents before sharing it. ce-ade imports older local plans when it loads them.
+
+Choose **New plan** to write a Markdown draft yourself, ask for a plan in any mode, or start a message with `/plan` to request planning without implementation. This does not switch modes. Existing Plan chats and presets open in Ask.
+
+Drop one project Markdown file on **Attach plan**, or click to browse. Choose a readable `.md`, `.markdown`, or `.mdown` file up to 256 KiB. Protected files, ignored files, and symbolic links are not allowed. The chat stores a relative link and rereads the original before every turn, including queued messages. You and the agent can edit the attached plan in any mode, even Ask. Edits save to the original, preserving its YAML front matter. If another edit conflicts, copy your changes before reloading the file. Clearing the link keeps the original.
+
+Agents save a checklist between separate lines `<!-- plan-update -->` and `<!-- /plan-update -->`. They can attach an existing plan with `<!-- plan-attach: docs/plan.md -->`, detach it with `<!-- plan-clear -->`, or end a fully checked update with `<!-- plan-complete -->`. Ordinary replies and fenced examples do not become plans.
+
+Active plans never expire. Completed plans older than 14 days move to `.ce-ade/plans/archive/`. Discarding a plan archives it. Archiving or deleting a chat archives all its plans. In **Sidekick → Plan**, open either folder or choose **Clear archive** to move archived chat plans to the system trash after confirmation.
+
+### Permission modes
 
 - **Read Only** reads the primary and included projects. It does not edit, install, or open environment access or credentials.
 - **Read and Edit** edits the primary project and included projects marked Edit.
@@ -119,7 +130,7 @@ In **Settings → App**, choose **Browse** and select a private folder. An empty
 | `ai/receipts/` | Device acknowledgments for synced agent transcript revisions |
 | `ai/chats/` | Chat projects, files, conversations and local workspace chats |
 
-On Windows the default is `%LOCALAPPDATA%\ce-ade\config`. Workspace state, temporary plans and local profiles use sibling folders `state`, `temp` and `local`. Live agent chats stay in `state/chats/`. Debug builds use a separate `%LOCALAPPDATA%\ce-ade-dev` folder with their own `config` and `state-dev` folders, including `state-dev/chats/`. Credentials and plugin execution approvals stay on each machine. Synced copies of saved transcripts go in `ai/agents/`.
+On Windows the default is `%LOCALAPPDATA%\ce-ade\config`. Workspace state and local profiles use sibling folders `state` and `local`. Live agent chats stay in `state/chats/`. Debug builds use a separate `%LOCALAPPDATA%\ce-ade-dev` folder with their own `config` and `state-dev` folders, including `state-dev/chats/`. Credentials and plugin execution approvals stay on each machine. Synced copies of saved transcripts go in `ai/agents/`.
 
 To share settings with MEGA, select an empty synced folder on the first computer. Wait for it to finish syncing before selecting that same folder on the second computer. Keep access private. Conversations can include source code and sensitive messages. Review plugins before enabling them on another computer. Use **Locate folder** to link local project paths.
 
