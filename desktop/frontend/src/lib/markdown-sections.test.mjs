@@ -95,6 +95,17 @@ function render(source, lines = [], offset = 0, continues = false) {
     createElement(PullRequestMarkdown, { id: "doc", source, editorSection: MarkdownSection })));
 }
 
+test("wiki links and embeds keep literal paths without disabling surrounding Markdown", () => {
+  const links = "[[_inbox_/connor.md]] ![[_inbox_/image.png]]";
+  const html = render(`${links} _outside_ [note](_inbox_/connor.md)`);
+  assert.equal(html.replace(/<[^>]*>/g, ""), `${links} outside note`);
+  assert.equal(html.match(/<em>/g)?.length, 1);
+  assert.match(html, /href="_inbox_\/connor.md"/);
+  assert.match(render("[[unfinished _still italic_"), /<em>/);
+  const model = { getValue: () => `# ${links}` };
+  assert.ok(renderToStaticMarkup(createElement(MarkdownToc, { groupId: "g1", model })).includes(links));
+});
+
 test("a section ends at its next peer or ancestor, including skipped heading levels", () => {
   const source = "# **Parent**\nIntro\n### Child\nText\n## Peer\nMore\n# Next\nEnd";
   const html = render(source, [1, 3]);

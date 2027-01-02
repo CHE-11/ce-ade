@@ -48,7 +48,8 @@ const layouts = [[340, "light"], [340, "dark"], [760, "light"], [760, "dark"]];
 export async function checkImages({ project, image }) {
   const path = "2027.01.01_article/article.md";
   const embed = "![Two passes on a make-believe Texas plate.](two_masks.png)";
-  const text = `## How to print a license plate\n\n${embed}\n\n![Map](./assets/map%20%231.svg)`;
+  const links = "[[_inbox_/connor.md]] ![[_inbox_/image.png]]";
+  const text = `## How to print a license plate\n\n${embed}\n\n![Map](./assets/map%20%231.svg)\n\n${links}`;
   const model = monaco.editor.createModel(text);
   const host = document.body.appendChild(document.createElement("div"));
   host.className = "flex flex-col";
@@ -66,9 +67,18 @@ export async function checkImages({ project, image }) {
   for (const [width, mode] of layouts) {
     host.style.width = width + "px";
     document.documentElement.dataset.mode = mode;
-    render(false);
-    await decoded("Two passes", 32);
-    render(true);
+    for (const live of [false, true]) {
+      render(live);
+      await decoded("Two passes", 32);
+      const paragraph = host.querySelector("p:last-child");
+      if (paragraph?.textContent !== links || paragraph.querySelector("em")) throw Error("Wiki path rendered as emphasis");
+      if (live) {
+        click(paragraph);
+        const field = host.querySelector("textarea");
+        if (field?.value !== links) throw Error("Wiki paths changed on edit");
+        key(field, "Escape");
+      }
+    }
     click(await decoded("Two passes", 32));
     const field = host.querySelector("textarea");
     if (field?.value !== embed) throw Error("Clicking the image lost its relative reference");

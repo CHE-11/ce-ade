@@ -3,6 +3,31 @@ import type { ExtraProps } from "react-markdown";
 type Element = NonNullable<ExtraProps["node"]>;
 type Children = Element["children"];
 
+// GFM parses _folder_ in [[_folder_/note.md]] and ![[_folder_/image.png]]
+// as emphasis. Restore the delimiters without shifting Live Preview offsets.
+function preserveWikiPaths(tree: Pick<Element, "children">, source: string) {
+  const links = source.matchAll(/\[\[[^\[\]\r\n]+\]\]/g);
+  let link = links.next().value;
+  function visit(children: Children) {
+    for (const [index, child] of children.entries()) {
+      if (!link) return;
+      if (child.type !== "element") continue;
+      const { position, tagName } = child;
+      const start = position?.start.offset;
+      const end = position?.end.offset;
+      if ((tagName === "em" || tagName === "strong") && start != null && end != null) {
+        while (link && link.index + link[0].length <= start) link = links.next().value;
+        if (link && link.index <= start && end <= link.index + link[0].length && /[_*]/.test(source[start])) {
+          children[index] = { type: "text", value: source.slice(start, end), position };
+          continue;
+        }
+      }
+      visit(child.children);
+    }
+  }
+  if (link) visit(tree.children);
+}
+
 function headingText(node: Element): string {
   return node.children.map(child => {
     if (child.type === "text") return child.value;
@@ -24,7 +49,8 @@ export function outlineHeadings(tree: Pick<Element, "children">, min = 1, max = 
 
 // Keep the same document-level headings and source positions as the preview.
 export function markdownOutline() {
-  return (tree: Pick<Element, "children">) => {
+  return (tree: Pick<Element, "children">, file: unknown) => {
+    preserveWikiPaths(tree, String(file));
     tree.children = outlineHeadings(tree).map(({ line, depth, text }) => ({
       type: "element",
       tagName: "li",
@@ -59,7 +85,8 @@ export function canEditInPlace(tag: string) {
 // Run after sanitizing. Only document-level headings start sections, never
 // headings inside a quote, a list item or a fenced code block.
 export function markdownSections(edit?: EditingBlock) {
-  return (tree: Pick<Element, "children">) => {
+  return (tree: Pick<Element, "children">, file: unknown) => {
+    preserveWikiPaths(tree, String(file));
     const result: Children = [];
     const stack = [{ level: 0, children: result }];
     const lineOf = (line: number) => edit && line > edit.last ? line + edit.delta : line;
