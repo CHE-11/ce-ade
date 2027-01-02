@@ -791,7 +791,7 @@ test("taskbar keeps partial failures visible and disables restart while busy", a
   const imports = {
     jsx: render, jsxs: render, useMemo: fn => fn(), cn: (...args) => args.join(" "),
     useRef: current => ({ current }), useLayoutEffect() {}, useState: value => [value, () => {}],
-    useId: () => "test",
+    useId: () => "test", useEffect() {}, useSettings: select => select({ statusBarTasksView: "all" }),
     projectKey: p => p, useActiveProject: () => ({ path: "repo" }),
     taskRunKey: (_, name) => name, useTasks: Object.assign(fn => fn(state), { getState: () => state }),
   };
@@ -820,7 +820,7 @@ test("taskbar keeps partial failures visible and disables restart while busy", a
   const menu = grouped[0].type(grouped[0].props);
   const [trigger, popup] = menu.props.children;
   assert.equal(trigger.props.title, "Web UI");
-  assert.equal(trigger.props.children[0].props.style.backgroundColor, "#08cab4");
+  assert.equal(trigger.props.style.color, "#08cab4");
   assert.deepEqual(Array.from(popup.props.children, item => item.props["aria-label"]), ["Run Check", "Run Test"]);
   options.groupInTaskbar = false;
   assert.deepEqual(Array.from(items(), item => item.props.id), ["status-task-check", "status-task-test"]);
@@ -896,13 +896,16 @@ test("task restart preserves split panes and resets only the replaced session", 
   assert.equal(useTerminals.getState().terminals[1].group, frontend.group);
 });
 
-test("agent tasks reveal output without claiming keyboard focus or hiding an in-use terminal", async () => {
+test("only manual Show opens Terminal; task starts, attachments and failures respect the panel", async () => {
   let seq = 0, workingInPanel = false;
   const events = {};
   const zustand = { create: (await import("zustand/vanilla")).createStore };
   const paths = { projectKey: p => p, projectOwner: p => p, newId: () => String(++seq), fileName: p => p };
   const { useTerminals } = await load("stores/terminals", {}, { zustand, "../paths": paths });
-  const layout = { bottomOpen: false, showTool(tool) { this.bottomOpen = tool === "terminal"; } };
+  const layout = {
+    left: { open: false }, right: { open: false }, bottomOpen: false, bottomTab: "terminal",
+    showTool(tool) { this.bottomOpen = true; this.bottomCollapsed = false; this.bottomTab = tool; },
+  };
   const document = { getElementById: () => ({ contains: () => workingInPanel }) };
   const replies = [];
   const { useTasks, startTaskPump } = await load("stores/tasks", { document }, {
@@ -911,7 +914,7 @@ test("agent tasks reveal output without claiming keyboard focus or hiding an in-
     zustand, "../paths": paths,
     "../runtime/task-config": { coalesceRefresh: () => (_, run) => run() },
     "./terminals": { useTerminals },
-    "./layout": { useLayout: { getState: () => layout } },
+    "./layout": { useLayout: { getState: () => layout }, toolIsShowing: (side, tool) => side.open && side.active === tool },
     "@tauri-apps/api/event": { emit: (name, ok) => replies.push([name, ok]), listen: async (name, fn) => {
       events[name] = fn;
       return () => { delete events[name]; };
@@ -924,22 +927,46 @@ test("agent tasks reveal output without claiming keyboard focus or hiding an in-
   });
   const shell = state().add("repo");
   launch("check", 1, "agent");
-  const check = state().active.repo;
-  assert.notEqual(check, shell);
-  assert.equal(layout.bottomOpen, true);
-  assert.equal(state().focusNonce, 0);
+  const check = state().terminals.find(tab => tab.task === "check").key;
+  assert.equal(layout.bottomOpen, false);
+  launch("manual", 2, "user");
+  assert.equal(layout.bottomOpen, false);
+  // Approved temporary commands arrive as agent requests with focus forced on.
+  launch("approved", 3, "agent");
+  assert.equal(layout.bottomOpen, false);
+  for (const origin of ["agent", "user"]) {
+    events["task-reveal"]({ payload: ["repo", "check", origin] });
+    assert.equal(layout.bottomOpen, false);
+  }
+  useTasks.setState({ loaded: { repo: { tasks: [{ name: "manual", presentation: { reveal: "silent" } }] } } });
+  events["task-status"]({ payload: { project: "repo", name: "manual", runId: 2, running: false, state: "failed", exitCode: 1 } });
+  state().exited(state().terminals.find(tab => tab.task === "manual").key, 1);
+  assert.equal(layout.bottomOpen, false);
+  assert.equal(state().active.repo, shell);
+  layout.bottomOpen = true;
+  layout.bottomCollapsed = true;
+  events["task-reveal"]({ payload: ["repo", "check", "user"] });
+  assert.equal(layout.bottomCollapsed, true);
+  layout.bottomCollapsed = false;
+  layout.bottomTab = "tasks";
+  events["task-reveal"]({ payload: ["repo", "check", "agent"] });
+  assert.equal(layout.bottomTab, "tasks");
 
+  layout.bottomOpen = false;
   useTasks.getState().show("repo", "check");
+  assert.equal(layout.bottomOpen, true);
+  assert.equal(layout.bottomTab, "terminal");
+  assert.equal(state().active.repo, check);
   assert.ok(state().focusNonce > 0);
-  launch("check", 2, "agent", false);
+  launch("check", 4, "agent", false);
   assert.equal(state().active.repo, check);
   assert.equal(state().focusNonce, 0);
 
   state().activate("repo", shell);
   const before = state().focusNonce;
   workingInPanel = true;
-  launch("build", 3, "agent");
-  assert.equal(state().terminals.length, 3);
+  launch("build", 5, "agent");
+  assert.equal(state().terminals.length, 5);
   assert.equal(state().active.repo, shell);
   assert.equal(state().focusNonce, before);
 
@@ -947,7 +974,7 @@ test("agent tasks reveal output without claiming keyboard focus or hiding an in-
   events["task-reveal"]({ payload: ["repo", "check", "agent"] });
   assert.equal(state().active.repo, check);
   assert.equal(state().focusNonce, 0);
-  launch("manual", 4, "user");
+  launch("manual", 6, "user");
   assert.ok(state().focusNonce > 0);
   const manual = state().active.repo;
   const other = state().add("other");
@@ -955,9 +982,9 @@ test("agent tasks reveal output without claiming keyboard focus or hiding an in-
     name: "check", project: "repo", runId, terminalId: null, reply: "ack",
   } });
   dismiss(1);
-  assert.ok(state().terminals.some(tab => tab.taskRunId === 2));
-  dismiss(2);
-  assert.ok(!state().terminals.some(tab => tab.taskRunId === 2));
+  assert.ok(state().terminals.some(tab => tab.taskRunId === 4));
+  dismiss(4);
+  assert.ok(!state().terminals.some(tab => tab.taskRunId === 4));
   assert.deepEqual(replies, [["ack", true], ["ack", true]]);
   assert.equal(state().active.repo, manual);
   assert.equal(state().active.other, other);

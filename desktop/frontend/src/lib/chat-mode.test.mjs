@@ -998,7 +998,6 @@ test("one searchable chat list includes formerly collapsed chats and has no proj
     [UNFILED]: [{ id: "two", project: UNFILED, title: "Two", updatedAt: 2 }],
   });
   let created = false;
-  let createdInTab = false;
   let toolSelected, toolClosed;
   const tools = {
     tabs: [{ id: "shell", kind: "terminal", title: "PowerShell" }, { id: "web", kind: "browser", title: "", url: "https://example.org" }],
@@ -1019,7 +1018,7 @@ test("one searchable chat list includes formerly collapsed chats and has no proj
     const api = useApiHistory({
       tools, files: [{ id: "doc", kind: "file", title: "notes.md", dirty: true }], search: () => {},
       visible: true, act: next => { action = next; }, select: chat => { selected = chat; },
-      history, query, state, matches, newChat: () => { created = true; }, newChatInTab: () => { createdInTab = true; },
+      history, query, state, matches, newChat: () => { created = true; },
       active: state.tabs.find(tab => tab.key === state.active), attach: id => { attached = id; },
       close: key => { state = closeChat(state, key); },
     }, namesOnly);
@@ -1030,7 +1029,7 @@ test("one searchable chat list includes formerly collapsed chats and has no proj
   const withChats = state;
   state = { ...state, tabs: [] };
   const empty = sidebar();
-  assert.equal(empty.get("chat-new-tab").disabled, true);
+  assert.equal(empty.has("chat-new-tab"), false);
   assert.ok(!empty.get("chat-new").disabled);
   empty.get("chat-new").onClick();
   assert.equal(created, true);
@@ -1044,10 +1043,10 @@ test("one searchable chat list includes formerly collapsed chats and has no proj
   assert.doesNotMatch(view.get("history-row-two").className, /(?:^|\s)text-/);
   assert.match(view.get("history-row-one").className, /row-selected/);
   assert.equal(view.get("history-open-two")["aria-label"], "API chat: Two");
-  assert.equal(view.get("chat-new-tab").disabled, false);
-  view.get("chat-new-tab").onClick();
-  assert.equal(createdInTab, true);
-  assert.equal(created, false);
+  assert.equal(view.has("chat-new-tab"), false);
+  view.get("chat-new").onClick();
+  assert.equal(created, true);
+  created = false;
   assert.deepEqual([...view.keys()].filter(id => id.startsWith("history-row-")), ["history-row-two", "history-row-one"]);
   assert.equal(view.has("chat-project-add"), false);
   assert.equal(view.has("chat-projects-heading"), false);

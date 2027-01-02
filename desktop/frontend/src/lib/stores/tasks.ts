@@ -6,7 +6,7 @@ import { create } from "zustand";
 import type { ProjectAde, TaskOrigin, TaskPhase, ProjectTask, TaskStatusEvent, TaskTerminalRequest } from "../../../../types/workbench";
 import { projectKey, projectOwner } from "../paths";
 import { projectAde, runTask, stopTask, taskLog } from "../workbench-client";
-import { useLayout } from "./layout";
+import { toolIsShowing, useLayout } from "./layout";
 import { useTerminals } from "./terminals";
 
 export type TaskRunState = {
@@ -184,7 +184,9 @@ export const useTasks = create<TasksStore>((set, get) => ({
       }
     };
     const key = find(name);
-    if (key) revealTerminal(project, key, true);
+    if (!key) return;
+    useTerminals.getState().activate(project, key);
+    useLayout.getState().showTool("terminal");
   },
   terminalEnded: (terminalKey, code, removed) => {
     const owner = taskForTerminal(terminalKey);
@@ -192,7 +194,7 @@ export const useTasks = create<TasksStore>((set, get) => ({
     const run = get().runs[owner.key];
     if (!run || run.stopped || run.running) return;
     const failed = Boolean(run.error) || (code != null && code !== 0);
-    if (failed && owner.task.presentation.reveal === "silent") revealTerminal(owner.project, terminalKey, false);
+    if (failed && owner.task.presentation.reveal === "silent") selectIfVisible(owner.project, terminalKey, false);
     if (!failed && run.state === "completed" && owner.task.presentation.close) {
       const terminals = useTerminals.getState();
       const wasActive = terminals.active[owner.project] === terminalKey;
@@ -252,12 +254,14 @@ export const useTasks = create<TasksStore>((set, get) => ({
   },
 }));
 
-function revealTerminal(project: string, terminalKey: string, focus: boolean) {
+// Task presentation can select a tab, but only an explicit Show action opens the panel.
+function selectIfVisible(project: string, terminalKey: string, focus: boolean) {
   const layout = useLayout.getState();
+  const bottom = layout.bottomOpen && !layout.bottomCollapsed && layout.bottomTab === "terminal";
+  if (layout.zen || !(bottom || toolIsShowing(layout.left, "terminal") || toolIsShowing(layout.right, "terminal"))) return;
   // Switching panes would hide the user's input even without calling focus().
-  if (!focus && (layout.zen || document.getElementById("bottom-panel")?.contains(document.activeElement))) return;
+  if (!focus && document.getElementById("bottom-panel")?.contains(document.activeElement)) return;
   useTerminals.getState().activate(project, terminalKey, focus);
-  layout.showTool("terminal");
 }
 
 let watchingTerminals = false;
@@ -302,7 +306,7 @@ export function startTaskPump() {
   const unlistenReveal = listen<[string, string, TaskOrigin]>("task-reveal", ({ payload: [project, name, origin] }) => {
     const owner = projectKey(project);
     const tab = useTerminals.getState().terminals.find((item) => item.project === owner && item.task === name && !item.exited);
-    if (tab) revealTerminal(project, tab.key, origin === "user");
+    if (tab) selectIfVisible(project, tab.key, origin === "user");
   });
   const unlistenRequest = listen<TaskTerminalRequest>("task-terminal-request", (event) => {
     const { project, task, runId, origin } = event.payload;
@@ -328,7 +332,7 @@ export function startTaskPump() {
       background: true,
     });
     if (task.presentation.focus && !existing.some(item => item.group === useTerminals.getState().terminals.find(t => t.key === returnTerminalKey)?.group)) {
-      revealTerminal(project, terminalKey, origin === "user");
+      selectIfVisible(project, terminalKey, origin === "user");
     }
     useTasks.setState((state) => ({
       logs: { ...state.logs, [key]: [] },

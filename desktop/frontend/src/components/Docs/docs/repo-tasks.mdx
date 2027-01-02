@@ -56,8 +56,8 @@ The other keys use the names from VS Code `tasks.json`, so you can copy a task a
 | `options.cwd` | The working directory. A relative path starts at the project folder. |
 | `options.env` | Environment variables for the command. |
 | `presentation.group` | Tasks with the same group open side by side in one split terminal. |
-| `presentation.reveal` | `always` (the default) shows the terminal. `silent` shows it only when the task fails. `never` leaves it in the background. |
-| `presentation.focus` | `true` shows the terminal even when `reveal` is not `always`. |
+| `presentation.reveal` | When Terminal is visible, `always` (the default) selects the task tab on launch, `silent` selects it on failure, and `never` leaves it in the background. |
+| `presentation.focus` | `true` requests tab selection in a visible Terminal even when `reveal` is not `always`. |
 | `presentation.close` | `true` closes the terminal when the task exits with code 0. |
 | `windows`, `osx`, `linux` | Keys here replace the ones above on that platform. |
 
@@ -93,7 +93,7 @@ Play runs the command in a terminal titled with the task name. The terminal's wo
 
 A task with `dependsOn` starts its dependencies first, then its own command if it has one. Under that task, the panel lists each dependency with its own status dot. In `sequence`, a dependency that fails stops the chain, and the row shows the error. Stop on that task also stops the dependencies it started.
 
-Click the row to bring that terminal forward while it is open. Stop ends it, and closing the terminal stops it too. When a task exits with an error, the row shows the exit code.
+Running a task leaves the Terminal panel closed if it was closed, even on failure. Click the task row to open Terminal and see its output. Stop ends it, and closing the terminal stops it too. When a task exits with an error, the row shows the exit code.
 
 ## Split terminals
 
@@ -111,7 +111,7 @@ ce-ade builds an MCP server named `tasks` from `.ce-ade/tasks.yml`. You do not a
 
 The next agent session receives it. Close an open session and start it again after you add, remove, or rename a task, so the agent reloads the tools. The server needs `node` on PATH. A server already named `tasks` is replaced by this one for that session. Every other server is left as it is. See [MCP](mcp.mdx).
 
-A call runs inside ce-ade. `run_task` opens the task's command in a Terminal tab in its working directory and keeps the output for `task_log`. Its `dependsOn` tasks start first, in the same order as in the panel. Play in the panel uses the same terminal. `run_task` attaches to an already running task instead of starting another copy. After exit, calling `run_task` again starts a fresh run. To replace a stuck run, pass its current `restartRunId`. A stale ID cannot stop a newer run. Set `reveal: true` to show the terminal. A new name plus `command` requests approval for a temporary task in the project root. Its terminal opens automatically and the task remains available for this session without changing the YAML file.
+A call runs inside ce-ade. `run_task` opens the task's command in a Terminal tab in its working directory and keeps the output for `task_log`. Its `dependsOn` tasks start first, in the same order as in the panel. Play in the panel uses the same terminal. `run_task` attaches to an already running task instead of starting another copy. After exit, calling `run_task` again starts a fresh run. To replace a stuck run, pass its current `restartRunId`. A stale ID cannot stop a newer run. `reveal: true` requests tab selection only if Terminal is already visible. A new name plus `command` requests approval for a temporary task in the project root. Approval runs the command without opening the panel. The task remains available for this session without changing the YAML file.
 
 When a project lists a loopback MCP in `.ce-ade/mcp.json`, such as a Tauri app's development server, and that server is not listening, ce-ade starts the matching task before the agent turn. A task named `Run Dev` or `Run Tauri`, or one whose command is `tauri dev`, is the usual match. `mcpServer` on a task names the server it starts. ce-ade waits until that loopback address accepts connections, then includes the MCP server in the turn. The agent is also told which tasks exist and to use `run_task` for them.
 

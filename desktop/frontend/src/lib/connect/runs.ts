@@ -95,7 +95,7 @@ export function useFollowAgentRuns(host: string, session: Session, workspace: st
         if (!task) useLayout.getState().showTool("terminal");
         void perform(async () => {
           const run = await client.call("launch", { ...scope, task: task?.name, revision: task?.revision });
-          show(run.id);
+          publish({ selected: run.id });
         });
       },
       control: (run, action) => run === current.selected

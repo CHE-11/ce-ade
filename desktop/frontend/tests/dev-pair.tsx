@@ -871,6 +871,9 @@ async function controller(host: HTMLElement, args: Args) {
   await until("the command", () => usable("host-task-start-0"));
   layout(bottom, "host-task-label-0");
   await press("host-task-start-0");
+  await until("the Agent task terminal", () => get("bottom-tab-terminal-count")?.textContent === "1");
+  check(usable("host-task-label-0") && !usable("host-output"), "Starting an Agent task switched away from Tasks");
+  await press("bottom-tab-terminal");
   const worktree = await until("the Agent worktree path", () => shared.worktree as string);
   await until("task output from the Agent worktree", () => get("host-output")?.textContent?.includes(worktree));
   await press("host-run-shell");

@@ -538,7 +538,7 @@ export function ChatWorkspace({ explorerChat, onShowChat, visible: agentVisible,
     visible: visible && panelOpen && sidebar === "chats", history: loaded ? rows : [], active,
     state: { ...state, tabs: openChats }, query, search: setQuery, matches: matches?.search === search ? matches.ids : undefined, files: documents.tabs,
     tools: { tabs: [], active: documents.active?.id ?? null, select: openDocument, close: documents.close },
-    act: begin, newChat: active ? () => replaceChat(active.key) : newChat, newChatInTab: newChat,
+    act: begin, newChat: active ? () => replaceChat(active.key) : newChat,
     close: key => {
       const tab = editorTab(key);
       if (tab) void closeTabsGuarded([tab.id]);

@@ -1,6 +1,6 @@
 import { useChatTreeStyle } from "@/lib/chat-appearance";
 import { useSettings } from "@/lib/stores/settings";
-import { ListCollapse, PanelsTopLeft, SquarePlus, X, MessageSquarePlus, Pencil, Trash2, MessageSquare } from "lucide-react";
+import { ListCollapse, PanelsTopLeft, X, MessageSquarePlus, Pencil, Trash2, MessageSquare } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { ContextMenu, ContextMenuItem } from "../ContextMenu";
 import type { ChatRow } from "@/lib/stores/chat-mode";
@@ -24,7 +24,6 @@ export type ApiHistoryProps = WorkspaceTabs & {
   select: (chat: ChatRow) => void;
   attach?: (id: string) => void;
   newChat: () => void;
-  newChatInTab: () => void;
 };
 
 type MenuAction = { label: string; icon: ReactNode; run: () => void; danger?: boolean };
@@ -37,7 +36,7 @@ export function historyRowClass(selected: boolean) {
   return selected ? "row-selected text-zinc-100" : "hover:bg-zinc-800/60 hover:text-zinc-200";
 }
 
-export function useApiHistory({ visible, history, query = "", search, matches, active, state, close, act, openMany, select, newChat, newChatInTab, attach, files, tools }: ApiHistoryProps, namesOnly = false, oldest = false) {
+export function useApiHistory({ visible, history, query = "", search, matches, active, state, close, act, openMany, select, newChat, attach, files, tools }: ApiHistoryProps, namesOnly = false, oldest = false) {
   const press = useRef<{ x: number; y: number; target: string; moved: boolean } | null>(null);
   const [drag, setDrag] = useState<{ x: number; y: number; valid: boolean }>();
   const overChat = (x: number, y: number) => !!document.elementFromPoint(x, y)?.closest("#chat-column");

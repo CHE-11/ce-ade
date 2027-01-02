@@ -45,8 +45,8 @@ mcpServer: MCP server name this task starts. startsMcp: true marks the task as t
 options.cwd: working directory. Relative paths start at the project folder.
 options.env: map of environment variables.
 presentation.group: tasks with the same group open side by side in one split terminal. Parallel dependencies share a group automatically.
-presentation.reveal: always (default), silent (show only on failure), or never.
-presentation.focus: true shows the terminal even when reveal is not always.
+presentation.reveal: select the task tab in a visible Terminal always (default), on failure (silent), or never.
+presentation.focus: true requests tab selection in a visible Terminal even when reveal is not always.
 presentation.close: true closes the terminal when the task exits with code 0.
 windows / osx / linux: map of the keys above that replace them on that platform.
 
@@ -88,7 +88,7 @@ fn tools() -> Value {
         },
         {
             "name": "run_task",
-            "description": "Start a fresh run after any exit, or attach if still active. Set reveal to show output in the built-in Terminal. For a new temporary task, supply a unique name and command. This shows the terminal and asks the user to approve the command. Waits up to 20 seconds for exit or background readiness. If still running, keep waiting with task_status using its runId; read task_log for the final output.",
+            "description": "Start a fresh run after any exit, or attach if still active. Runs without opening the Terminal panel. For a new temporary task, supply a unique name and command for the user to approve. Waits up to 20 seconds for exit or background readiness. If still running, keep waiting with task_status using its runId; read task_log for the final output.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -102,7 +102,7 @@ fn tools() -> Value {
                         "minimum": 1,
                         "description": "Check canRestart first. Only to intentionally stop and replace a stuck or active run. Pass its current runId. Omit after exit."
                     },
-                    "reveal": {"type": "boolean", "description": "Show the Terminal panel when the user should see output."},
+                    "reveal": {"type": "boolean", "description": "Request selection of the task tab if Terminal is already visible."},
                     "command": {"type": "string", "minLength": 1, "description": "New temporary task only. Runs in the project root. Prefer existing tasks."}
                 },
                 "required": ["name"]
